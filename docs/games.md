@@ -43,8 +43,28 @@ arquivos do instalador.
 não é um teste imediato como o Madagascar (que já vem com os arquivos soltos).
 Fica registrado como **2º alvo** para quando o Madagascar estiver renderizando.
 
-## Como testar um jogo novo
+## Batman: Vengeance — **PC, DirectX 8**
 
+Pasta: `/storage/emulated/0/Download/mdg-emu-games/BATMAN/`.
+
+**Jogo de PC (Ubi Soft, 2001)**, CD de instalação com autorun
+(`RunTester.exe`). Arquitetura de **plugins de renderização**:
+- `osr_dx8_vf.dll` → importa **somente `d3d8.dll!Direct3DCreate8`** (D3D8);
+- `osr_opengl_vf.dll` → OpenGL/Glide (fallback);
+- `video_vf.dll` → DirectDraw (só vídeo);
+- `DirectX8/` no CD traz `DX80eng.exe`/`DX81eng.exe`.
+**Sem DRM detectado.**
+
+O engine está em `Data/Batman.exe` (launcher) + ~19 DLLs `*_vf.dll` em `Data/`.
+O `Batman.exe` usa a **CRT compartilhada** (`msvcrt.dll`) — o CD traz
+`msvcrt.dll`.
+
+**Estado no emulador:** carrega (loader de DLLs do guest implementado, HLE de
+MSVCRT) e roda a inicialização da CRT; o launcher sai sozinho (é fino e depende
+do comportamento completo do engine). **Não é alvo imediato** (o Madagascar é),
+mas exercitou o carregamento de DLLs do jogo.
+
+## Como testar um jogo novo
 1. `pe-info ARQUIVO.exe` → seções, imports, TLS, relocações.
 2. Procurar imports de `d3d8.dll`/`ddraw.dll`/`opengl32.dll`/`dsound`/`dinput`.
 3. Se for `.bin/.cue/.iso`: montar/extrair e analisar o conteúdo; confirmar se

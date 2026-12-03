@@ -77,7 +77,10 @@ fn get_module_handle_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn load_library_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name_ptr = ctx.arg32(0)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
-    eprintln!("[LoadLibraryA] {name}");
+    // DLL do guest? tenta carregar como PE real.
+    if let Some(base) = ctx.load_guest_module(&name) {
+        return Ok(base);
+    }
     Ok(ctx.load_library(&name))
 }
 
@@ -1304,8 +1307,7 @@ pub fn module() -> HleModule {
             f("FreeEnvironmentStringsA", 1, free_environment_strings),
             f("SetEnvironmentVariableA", 2, unimplemented_stub),
             f("GetEnvironmentVariableA", 3, get_environment_variable),
-            f("IsProcessorFeaturePresent", 1, is_processor_feature_present),
-            // sistema/arquivos (stubs com valores plausíveis)
+            f("IsProcessorFeaturePresent", 1, is_processor_feature_present), // sistema/arquivos (stubs com valores plausíveis)
             f("GetSystemMetrics", 1, unimplemented_stub),
             f("GetDriveTypeA", 1, get_drive_type),
             f("GetLogicalDrives", 0, get_logical_drives),
@@ -1356,6 +1358,264 @@ pub fn module() -> HleModule {
             f("UnhandledExceptionFilter", 1, unimplemented_stub),
             f("RaiseException", 4, unimplemented_stub),
             f("RtlUnwind", 4, unimplemented_stub),
+        ],
+    }
+}
+
+// ---- MSVCRT (CRT compartilhada do MSVC) ----
+//
+// O Batman: Vengeance usa `msvcrt.dll` (CRT compartilhada). O `_initterm`
+// precisa chamar de volta os construtores estáticos do guest; `__getmainargs`
+// devolve argc/argv; o resto são wrappers simples.
+
+fn crt_set_app_type(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __set_app_type(int type): nada a fazer.
+    Ok(0)
+}
+
+fn crt_pf_mode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __p__fmode(): ponteiro para um int em memória do guest (FILE mode).
+    let addr = ctx.guest_alloc(4, 4);
+    ctx.memory_write_u32(addr, 0)?;
+    Ok(addr)
+}
+
+fn crt_pf_commode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let addr = ctx.guest_alloc(4, 4);
+    ctx.memory_write_u32(addr, 0)?;
+    Ok(addr)
+}
+
+fn crt_adjust_fdiv(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn crt_setusermatherr(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn crt_controlfp(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0008_001F) // máscara-padrão conservadora
+}
+
+fn crt_acmdln(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _acmdln: ponteiro para o endereço da linha de comando.
+    let p = ctx.command_line_ptr();
+    Ok(p)
+}
+
+fn crt_initterm(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _initterm(void (**pfbegin)(void), void (**pfend)(void)):
+    // chama cada ponteiro não-nulo no intervalo.
+    let mut begin = ctx.arg32(0)?;
+    let end = ctx.arg32(1)?;
+    while begin < end && begin != 0 {
+        let f = ctx.memory_read_u32(begin)?;
+        if f != 0 {
+            let _ = ctx.call_guest(f, &[]);
+        }
+        begin = begin.wrapping_add(4);
+    }
+    Ok(0)
+}
+
+fn crt_getmainargs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __getmainargs(int *argc, char ***argv, char ***envp, int expand, _startupinfo*)
+    let argc_ptr = ctx.arg32(0)?;
+    let argv_ptr = ctx.arg32(1)?;
+    let envp_ptr = ctx.arg32(2)?;
+    // Uma única string de argumento (o nome do módulo).
+    let name = ctx.module_path();
+    let s = ctx.guest_write_str(&name);
+    let argv_arr = ctx.guest_alloc(8, 4);
+    ctx.memory_write_u32(argv_arr, s)?;
+    ctx.memory_write_u32(argv_arr.wrapping_add(4), 0)?;
+    let env_arr = ctx.guest_alloc(4, 4);
+    ctx.memory_write_u32(env_arr, 0)?;
+    if argc_ptr != 0 {
+        ctx.memory_write_u32(argc_ptr, 1)?;
+    }
+    if argv_ptr != 0 {
+        ctx.memory_write_u32(argv_ptr, argv_arr)?;
+    }
+    if envp_ptr != 0 {
+        ctx.memory_write_u32(envp_ptr, env_arr)?;
+    }
+    Ok(0)
+}
+
+fn crt_exit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let code = ctx.arg32(0)?;
+    ctx.request_exit(code);
+    Ok(0)
+}
+
+fn crt_abort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    ctx.request_exit(3);
+    Ok(0)
+}
+
+fn crt_except_handler3(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __except_handler3: filtro de exceção do SEH. Devolve "continuar busca".
+    Ok(1)
+}
+
+// --- wrappers de string/memória ---
+
+fn crt_strlen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    Ok(ctx.memory_read_cstr(p, 1 << 20)?.len() as u32)
+}
+
+fn crt_strcat(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let d = ctx.memory_read_cstr(dst, 1 << 20)?;
+    let s = ctx.memory_read_cstr(src, 1 << 20)?;
+    let mut out = d.clone();
+    out.extend_from_slice(&s);
+    out.push(0);
+    ctx.memory_write_buf(dst, &out)?;
+    Ok(dst)
+}
+
+fn crt_memset(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let val = ctx.arg32(1)? as u8;
+    let n = ctx.arg32(2)? as usize;
+    let buf = vec![val; n];
+    ctx.memory_write_buf(dst, &buf)?;
+    Ok(dst)
+}
+
+fn crt_memmove(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    let mut buf = vec![0u8; n];
+    ctx.memory_read_buf(src, &mut buf)?;
+    ctx.memory_write_buf(dst, &buf)?;
+    Ok(dst)
+}
+
+fn crt_sprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // sprintf mínimo: copia o formato sem expandir (suficiente para o boot).
+    let dst = ctx.arg32(0)?;
+    let fmt = ctx.arg32(1)?;
+    let s = ctx.memory_read_cstr(fmt, 4096)?;
+    ctx.memory_write_buf(dst, &s)?;
+    ctx.memory_write_buf(dst.wrapping_add(s.len() as u32), &[0])?;
+    Ok(s.len() as u32)
+}
+
+fn crt_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn crt_new(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ??2@YAPAXI@Z = operator new(size_t)
+    let size = ctx.arg32(0)?;
+    Ok(ctx.guest_alloc(size, 8))
+}
+
+fn crt_atoi(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    let s = ctx.memory_read_cstr(p, 64)?;
+    let text = String::from_utf8_lossy(&s);
+    let n: i32 = text.trim().parse().unwrap_or(0);
+    Ok(n as u32)
+}
+
+fn get_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetPrivateProfileStringA(app, key, def, out, n, file): devolve o default.
+    let def = ctx.arg32(2)?;
+    let out = ctx.arg32(3)?;
+    let n = ctx.arg32(4)? as usize;
+    if out == 0 || n == 0 {
+        return Ok(0);
+    }
+    let s = if def != 0 {
+        ctx.memory_read_cstr(def, n)?
+    } else {
+        Vec::new()
+    };
+    let m = s.len().min(n.saturating_sub(1));
+    ctx.memory_write_buf(out, &s[..m])?;
+    ctx.memory_write_buf(out.wrapping_add(m as u32), &[0])?;
+    Ok(m as u32)
+}
+
+fn set_priority_class(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn create_semaphore(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_D000)
+}
+
+fn create_mutex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_D100)
+}
+
+fn get_current_directory_a_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    get_current_directory_a(ctx)
+}
+
+/// Módulo HLE de `msvcrt.dll` (CRT compartilhada do MSVC).
+pub fn msvcrt_module() -> HleModule {
+    let g = |name: &'static str, args: u32, handler: emu_api::hle::HleHandler| HleFunction {
+        dll: "msvcrt.dll",
+        name,
+        convention: CallingConvention::Cdecl,
+        stack_args: args,
+        handler,
+    };
+    HleModule {
+        dll: "msvcrt.dll",
+        functions: vec![
+            g("_except_handler3", 4, crt_except_handler3),
+            g("__p__fmode", 0, crt_pf_mode),
+            g("__p__commode", 0, crt_pf_commode),
+            g("_adjust_fdiv", 0, crt_adjust_fdiv),
+            g("__setusermatherr", 1, crt_setusermatherr),
+            g("_initterm", 2, crt_initterm),
+            g("__getmainargs", 5, crt_getmainargs),
+            g("_acmdln", 0, crt_acmdln),
+            g("__set_app_type", 1, crt_set_app_type),
+            g("_controlfp", 2, crt_controlfp),
+            g("abort", 0, crt_abort),
+            g("_XcptFilter", 0, crt_except_handler3),
+            g("_exit", 1, crt_exit),
+            g("exit", 1, crt_exit),
+            g("free", 1, crt_free),
+            g("sprintf", 2, crt_sprintf),
+            g("??2@YAPAXI@Z", 1, crt_new),
+            g("memset", 3, crt_memset),
+            g("memmove", 3, crt_memmove),
+            g("strlen", 1, crt_strlen),
+            g("strcat", 2, crt_strcat),
+            g("atoi", 1, crt_atoi),
+        ],
+    }
+}
+
+/// Módulo HLE de `kernel32` (extras usados pelo Batman/Batman engine).
+pub fn kernel32_extra_module() -> HleModule {
+    let g = |name: &'static str, args: u32, handler: emu_api::hle::HleHandler| HleFunction {
+        dll: "kernel32.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args: args,
+        handler,
+    };
+    HleModule {
+        dll: "kernel32.dll",
+        functions: vec![
+            g("GetPrivateProfileStringA", 6, get_private_profile_string_a),
+            g("SetPriorityClass", 2, set_priority_class),
+            g("CreateSemaphoreA", 4, create_semaphore),
+            g("CreateMutexA", 3, create_mutex),
+            g("GetCurrentDirectoryA", 2, get_current_directory_a_real),
         ],
     }
 }

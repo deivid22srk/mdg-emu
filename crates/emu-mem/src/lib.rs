@@ -200,11 +200,19 @@ impl GuestMemory for GuestArena {
             return true;
         }
         let end = addr as usize + len;
-        if end > self.len {
+        // Detecta overflow (endereço além do espaço de 4 GB).
+        if end < addr as usize || end > self.len {
             return false;
         }
         let start_page = addr as usize / 4096;
         let end_page = end.div_ceil(4096);
+        if end_page > self.pages.len() {
+            return false;
+        }
+        let end_page = end.div_ceil(4096);
+        if end_page > self.pages.len() {
+            return false;
+        }
         self.pages[start_page..end_page]
             .iter()
             .all(|p| p & 0x80 != 0)

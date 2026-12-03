@@ -138,6 +138,12 @@ pub trait HleContext {
     /// Resolução da tela virtual `(largura, altura)`.
     fn display_size(&self) -> (u32, u32);
 
+    /// Chama uma função do guest (stdcall) a partir de um handler HLE.
+    ///
+    /// Usado por `_initterm` (construtores estáticos), `WndProc` e callbacks.
+    /// `args` são os argumentos na ordem de chamada (arg0 primeiro).
+    fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32>;
+
     // ---- Arquivos (delegado à tabela de arquivos do VFS) ----
 
     /// Abre um arquivo. Devolve handle (0 em falha).
@@ -188,6 +194,9 @@ pub trait HleContext {
 
     /// Registra/retorna um handle de módulo carregado.
     fn load_library(&mut self, name: &str) -> u32;
+
+    /// Carrega um módulo do guest (DLL do jogo). Devolve a base, se for do jogo.
+    fn load_guest_module(&mut self, name: &str) -> Option<u32>;
 
     /// Resolve `DLL!função` para o endereço do thunk HLE (0 se desconhecido).
     fn resolve_import(&mut self, dll: &str, func: &str) -> Address;

@@ -1,14 +1,15 @@
-### Game.exe: estado (M4)
+### Madagascar M4/M5 — estado
 carregado em 0x00400000, entry 0x0055a0b2
-DUMP [0x005ca0c8] = 0x70000370
-DUMP [0x005ca104] = 0x70000460
-DUMP [0x005ca108] = 0x70000470
-DUMP [0x005ca10c] = 0x70000480
-DUMP [0x00611960] = 0xbb40e64e
-[LoadLibraryA] user32.dll
-[MessageBoxA] titulo=Ok("Microsoft Visual C++ Runtime Library") texto=Ok("Buffer overrun detected!\n\nProgram: C:\\game\\game.exe\n\nA buffer overrun has been detected which has corrupted the program's\ninternal state.  The program cannot safely continue execution and must\nnow be terminated.\n")
 
-código de saída: 3
+código de saída: 1
 
-### contagem de instrucoes
-12347
+### instrucoes executadas
+787826
+
+### ultima saida HLE
+    -> HLE KERNEL32.dll!EnterCriticalSection (esp=0x001ffe38)
+    -> HLE KERNEL32.dll!LeaveCriticalSection (esp=0x001ffe38)
+    -> HLE KERNEL32.dll!LeaveCriticalSection (esp=0x001ffe44)
+    -> HLE KERNEL32.dll!SetUnhandledExceptionFilter (esp=0x001ffe94)
+    -> HLE KERNEL32.dll!GetModuleHandleA (esp=0x001ffe9c)
+    -> HLE KERNEL32.dll!ExitProcess (esp=0x001ffe9c)

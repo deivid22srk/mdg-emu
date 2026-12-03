@@ -133,10 +133,29 @@ fn cmd_mem_info() -> Result<(), emu_api::EmuError> {
 }
 
 /// Executa um PE (M3): loader + interpretador + HLE mínimo.
+///
+/// Roda numa thread com pilha grande, porque o carregamento recursivo de DLLs
+/// do guest pode aninhar bastante.
 fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     let path = args
         .get(2)
+        .cloned()
         .ok_or_else(|| emu_api::EmuError::Internal("uso: emu run ARQUIVO.exe".into()))?;
+    let child = std::thread::Builder::new()
+        .name("emu-core".into())
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || run_pe(&path))
+        .map_err(|e| emu_api::EmuError::Internal(format!("thread: {e}")))?;
+    match child.join() {
+        Ok(r) => r,
+        Err(_) => {
+            eprintln!("erro: falha na thread de emulação");
+            std::process::exit(6);
+        }
+    }
+}
+
+fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     let bytes = std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?;
 
     let mut machine = emu_core::Machine::new()?;

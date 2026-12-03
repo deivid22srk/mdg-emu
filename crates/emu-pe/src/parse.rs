@@ -58,7 +58,8 @@ pub struct PeFile {
     pub checksum: u32,
     pub sections: Vec<Section>,
     pub imports: Vec<ImportDll>,
-    pub exports: Vec<String>,
+    /// Exportações: `(nome, RVA)`.
+    pub exports: Vec<(String, u32)>,
     pub has_tls: bool,
     pub has_relocations: bool,
     pub relocation_size: u32,
@@ -270,7 +271,7 @@ fn parse_imports(pe: &PeFile) -> Option<Vec<ImportDll>> {
     Some(out)
 }
 
-fn parse_exports(pe: &PeFile) -> Option<Vec<String>> {
+fn parse_exports(pe: &PeFile) -> Option<Vec<(String, u32)>> {
     let e_lfanew = u32_at(&pe.bytes, 0x3c)? as usize;
     let coff = e_lfanew + 4;
     let optional = coff + 20;
@@ -285,13 +286,19 @@ fn parse_exports(pe: &PeFile) -> Option<Vec<String>> {
     let exp_off = pe.rva_to_offset(exp_rva)? as usize;
     let num_names = u32_at(&pe.bytes, exp_off + 24)? as usize;
     let names_rva = u32_at(&pe.bytes, exp_off + 32)?;
+    let funcs_rva = u32_at(&pe.bytes, exp_off + 28)?;
+    let ords_rva = u32_at(&pe.bytes, exp_off + 36)?;
     let names_off = pe.rva_to_offset(names_rva)? as usize;
+    let funcs_off = pe.rva_to_offset(funcs_rva)? as usize;
+    let ords_off = pe.rva_to_offset(ords_rva)? as usize;
     let mut out = Vec::with_capacity(num_names);
     for i in 0..num_names {
         let nr = u32_at(&pe.bytes, names_off + i * 4)?;
+        let ord = u16_at(&pe.bytes, ords_off + i * 2)? as usize;
+        let func_rva = u32_at(&pe.bytes, funcs_off + ord * 4)?;
         if let Some(no) = pe.rva_to_offset(nr) {
             if let Some(n) = pe.cstr_at(no as usize, 256) {
-                out.push(n);
+                out.push((n, func_rva));
             }
         }
     }

@@ -12,8 +12,8 @@ Estado atual do emulador. Atualizado a cada marco.
 | M1 — Arquitetura e esqueleto | ✅ | `cargo check`, `cargo clippy -D warnings`, `cargo test --workspace` limpos; `docs/ARCHITECTURE.md`; briefs em `docs/briefs/` |
 | M2 — Radiografia do jogo | ✅ | `tools/pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM) |
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
-| M4 — CPU/runtime completos | 🚧 | `Game.exe` roda ~12k instruções: CRT completo + x87; falha no reportador `/GS` do próprio CRT |
-| M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 (RegisterClass/CreateWindow/GetActiveWindow/MessageBoxA) iniciado |
+| M4 — CPU/runtime completos | ✅ | `Game.exe` executa ~788k instruções: CRT completo + x87 + SSE/SSE2; sai limpo |
+| M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 (RegisterClass/CreateWindow/EnumDisplaySettings/MessageBoxA) |
 | M6 — D3D8 mínimo | ⏳ | — |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |

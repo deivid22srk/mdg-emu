@@ -23,6 +23,30 @@ use emu_vfs::FileTable;
 
 pub mod thunks;
 
+/// Endereço sentinela que marca o retorno de uma chamada host→guest.
+pub const GUEST_CALL_SENTINEL: Address = 0xDEAD_0000;
+
+/// Import de **dados** de uma DLL do sistema: devolve o valor inicial da
+/// variável (a IAT apontará para uma célula no guest com esse valor).
+///
+/// A maioria dos imports são funções; estes são globais da CRT/kernel.
+pub fn data_import(dll: &str, func: &str) -> Option<u32> {
+    let d = dll.trim_end_matches(".dll").to_ascii_lowercase();
+    if d == "msvcrt" {
+        match func {
+            // `_adjust_fdiv` é uma VARIÁVEL da CRT (uint), não função.
+            "_adjust_fdiv" => return Some(0),
+            // `_acmdln` é um `char*` global (preenchido em `start`).
+            "_acmdln" => return Some(0),
+            _ => {}
+        }
+    }
+    if d == "kernel32" {
+        return None;
+    }
+    None
+}
+
 pub use thunks::{ThunkTable, THUNK_BASE};
 
 /// Estado completo do emulador para uma execução.
@@ -84,6 +108,26 @@ pub struct Machine {
     next_reg_handle: u32,
     /// Tamanho de cada alocação do guest (`endereço -> tamanho`).
     pub alloc_sizes: std::collections::HashMap<u32, u32>,
+    /// Profundidade atual de `call_guest` (reentrância).
+    guest_call_depth: u32,
+    /// Células de imports de dados (`dll!func` -> endereço da variável).
+    data_imports: std::collections::HashMap<String, u32>,
+    /// Módulos do guest carregados (nome minúsculo -> base + exports).
+    pub guest_modules: Vec<GuestModule>,
+    /// Módulos em processo de carga (proteção contra ciclo de imports).
+    loading_modules: std::collections::HashSet<String>,
+    /// Profundidade de carga (limite de segurança).
+    load_depth: u32,
+}
+
+/// Uma DLL do guest carregada no espaço do jogo.
+pub struct GuestModule {
+    /// Nome em minúsculas, sem caminho (ex.: `base_vf.dll`).
+    pub name: String,
+    pub base: Address,
+    pub size_of_image: u32,
+    /// Exportações: nome -> endereço absoluto no guest.
+    pub exports: std::collections::HashMap<String, Address>,
 }
 
 impl Machine {
@@ -95,7 +139,9 @@ impl Machine {
             hle: {
                 let mut r = HleRegistry::new();
                 r.add_module(emu_win32_core::module());
+                r.add_module(emu_win32_core::kernel32_extra_module());
                 r.add_module(emu_win32_core::advapi_module());
+                r.add_module(emu_win32_core::msvcrt_module());
                 r.add_module(emu_win32_ui::module());
                 r.add_module(emu_win32_ui::gdi_module());
                 r
@@ -132,10 +178,158 @@ impl Machine {
             registry_handles: Vec::new(),
             next_reg_handle: 0x8000_0001,
             alloc_sizes: std::collections::HashMap::new(),
+            guest_call_depth: 0,
+            data_imports: std::collections::HashMap::new(),
+            guest_modules: Vec::new(),
+            loading_modules: std::collections::HashSet::new(),
+            load_depth: 0,
         })
     }
 
-    /// Carrega um PE no guest, resolve imports e prepara a pilha.
+    /// Informa se um nome de módulo é uma DLL do sistema (HLE) conhecida.
+    pub fn is_hle_module(&self, dll: &str) -> bool {
+        self.hle.resolve(dll, "\u{0}notfound").is_some()
+            || self.hle.modules.iter().any(|m| {
+                m.dll
+                    .trim_end_matches(".dll")
+                    .eq_ignore_ascii_case(dll.trim_end_matches(".dll"))
+            })
+    }
+
+    /// Carrega uma DLL do guest (do diretório do jogo) no espaço do jogo.
+    ///
+    /// Resolve recursivamente os imports dela e registra as exportações.
+    pub fn load_guest_dll(&mut self, win_name: &str) -> EmuResult<Address> {
+        let short = std::path::Path::new(&win_name.replace('/', "\\"))
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| win_name.to_string());
+        let key = short.to_ascii_lowercase();
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!("[dll] carregando {short} (depth {})", self.load_depth);
+        }
+        if let Some(m) = self.guest_modules.iter().find(|m| m.name == key) {
+            return Ok(m.base);
+        }
+        // Proteção contra ciclos / profundidade excessiva de imports.
+        if self.load_depth > 64 || self.loading_modules.contains(&key) {
+            return Err(EmuError::Pe(format!(
+                "ciclo/profundidade ao carregar {short}"
+            )));
+        }
+        // Localiza o arquivo (na raiz do jogo ou em subpastas comuns).
+        let bytes = self
+            .read_guest_dll_bytes(&short)
+            .ok_or_else(|| EmuError::Pe(format!("DLL do guest não encontrada: {win_name}")))?;
+        let pe = emu_pe::parse(&bytes).map_err(|e| EmuError::Pe(e.to_string()))?;
+        let loader = emu_pe::PeLoader::new();
+        // Escolhe base livre (usa a preferida, senão uma alta).
+        let base = if pe.has_relocations {
+            self.pick_free_base(pe.size_of_image)
+        } else {
+            pe.image_base
+        };
+        let img = loader.map(&pe, base)?;
+        let total = pe.size_of_image as usize;
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!(
+                "[dll] {short}: base={base:#x} size={total} exports={}",
+                pe.exports.len()
+            );
+        }
+        self.mem.map_region(
+            base,
+            total,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )?;
+        let copy_len = img.data.len().min(total);
+        self.mem.write(base, &img.data[..copy_len])?;
+        // Exportações.
+        let mut exports = std::collections::HashMap::new();
+        for (name, rva) in &pe.exports {
+            exports.insert(name.clone(), base.wrapping_add(*rva));
+        }
+        self.guest_modules.push(GuestModule {
+            name: key.clone(),
+            base,
+            size_of_image: pe.size_of_image,
+            exports,
+        });
+        // Resolve os imports da DLL (recursivo) ANTES de restringir permissões,
+        // pois o patch escreve na IAT (que pode estar em seção só-leitura).
+        self.loading_modules.insert(key.clone());
+        self.load_depth += 1;
+        let res = self.patch_imports(&pe, base);
+        self.load_depth -= 1;
+        self.loading_modules.remove(&key);
+        res?;
+        // Só agora aplica as permissões reais por seção.
+        for (rva, size, perm) in &img.sections {
+            let addr = base.wrapping_add(*rva);
+            if *size > 0 {
+                self.mem.map_region(addr, *size as usize, *perm)?;
+            }
+        }
+        Ok(base)
+    }
+
+    fn read_guest_dll_bytes(&self, short: &str) -> Option<Vec<u8>> {
+        let root = self.files.game_root.clone()?;
+        // Procura na raiz, em `Data/` e em `Data/dll/`.
+        let candidates = [
+            root.join(short),
+            root.join("Data").join(short),
+            root.join("Data").join("dll").join(short),
+            root.join("Data").join("bin").join(short),
+        ];
+        for c in candidates {
+            if let Ok(b) = std::fs::read(&c) {
+                return Some(b);
+            }
+        }
+        // Busca sem diferenciar caixa no diretório do jogo.
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().eq_ignore_ascii_case(short) {
+                    if let Ok(b) = std::fs::read(e.path()) {
+                        return Some(b);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Endereço de uma exportação de uma DLL do guest (carrega se preciso).
+    pub fn export_address(&mut self, dll: &str, func: &str) -> EmuResult<Address> {
+        let key = std::path::Path::new(&dll.replace('/', "\\"))
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| dll.to_ascii_lowercase());
+        self.load_guest_dll(&key)?;
+        let m = self
+            .guest_modules
+            .iter()
+            .find(|m| m.name == key)
+            .ok_or_else(|| EmuError::Pe(format!("módulo não carregado: {dll}")))?;
+        m.exports
+            .get(func)
+            .copied()
+            .ok_or_else(|| EmuError::Pe(format!("exportação ausente: {dll}!{func}")))
+    }
+
+    fn pick_free_base(&mut self, size: u32) -> Address {
+        // Usa a faixa de DLLs (0x10000000+) e sobe até achar espaço livre.
+        let mut base = 0x1000_0000u32;
+        while self.mem.is_mapped(base, size as usize) {
+            base = base.wrapping_add((size + 0xFFFF) & !0xFFFF);
+            if base >= 0x6000_0000 {
+                base = 0x6000_0000;
+                break;
+            }
+        }
+        base
+    }
     pub fn load_pe(&mut self, bytes: &[u8]) -> EmuResult<emu_pe::LoadedImage> {
         let pe = emu_pe::parse(bytes).map_err(|e| EmuError::Pe(e.to_string()))?;
         let loader = emu_pe::PeLoader::new();
@@ -188,7 +382,12 @@ impl Machine {
         let mut off =
             pe.rva_to_offset(imp_rva)
                 .ok_or_else(|| EmuError::Pe("import dir inválido".into()))? as usize;
+        let mut desc_count = 0usize;
         loop {
+            desc_count += 1;
+            if desc_count > 4096 {
+                break;
+            }
             let oft = read_u32(&pe.bytes, off)?;
             let ft = read_u32(&pe.bytes, off + 16)?;
             let name_rva = read_u32(&pe.bytes, off + 12)?;
@@ -206,9 +405,17 @@ impl Machine {
                 pe.rva_to_offset(thunk_rva)
                     .ok_or_else(|| EmuError::Pe("thunk inválido".into()))? as usize;
             // A IAT real (para escrita) é `ft`.
+            if ft == 0 || ft >= pe.size_of_image {
+                continue;
+            }
             let mut iat_rva = ft;
+            let mut thunk_count = 0usize;
             loop {
-                let val = read_u32(&pe.bytes, t)?;
+                thunk_count += 1;
+                if thunk_count > 8192 || iat_rva >= pe.size_of_image {
+                    break;
+                }
+                let val = read_u32(&pe.bytes, t).ok().unwrap_or(0);
                 if val == 0 {
                     break;
                 }
@@ -224,9 +431,36 @@ impl Machine {
                 if self.thunks.lookup_by_name(&dll, &func).is_none() {
                     self.thunks.register(&dll, &func);
                 }
-                let thunk_addr = self.thunks.register(&dll, &func);
+                // Imports de dados (globais): o slot da IAT aponta para a
+                // própria variável, não para um thunk de código.
+                let data_key = format!("{}!{}", dll.to_ascii_lowercase(), func);
+                let slot_value = if let Some(init) = crate::data_import(&dll, &func) {
+                    let val = self.guest_alloc(4, 4);
+                    self.mem.write_u32(val, init)?;
+                    self.data_imports.insert(data_key, val);
+                    val
+                } else if self.hle.resolve(&dll, &func).is_some() {
+                    // Função HLE.
+                    self.thunks.register(&dll, &func)
+                } else {
+                    // DLL do guest: carrega e resolve a exportação.
+                    match self.export_address(&dll, &func) {
+                        Ok(addr) => addr,
+                        Err(_) => self.thunks.register(&dll, &func),
+                    }
+                };
                 let iat_addr = base.wrapping_add(iat_rva);
-                self.mem.write_u32(iat_addr, thunk_addr)?;
+                if self.mem.is_mapped(iat_addr, 4) {
+                    // Garante que a página da IAT seja gravável (pode ter sido
+                    // deixada read-only por um mprotect anterior).
+                    let page = iat_addr & !0xFFF;
+                    let _ = self.mem.map_region(
+                        page,
+                        0x1000,
+                        emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+                    );
+                    self.mem.write_u32(iat_addr, slot_value)?;
+                }
                 t += 4;
                 iat_rva += 4;
             }
@@ -281,6 +515,15 @@ impl Machine {
         let _ = self.mem.write(cmd_addr + bytes.len() as u32, &[0]);
         self.heap_cursor = page_end;
         self.cmd_line_ptr = cmd_addr;
+        // Se `_acmdln` foi importado como dado, aponta para a linha de comando.
+        if let Some(slot) = self
+            .data_imports
+            .get("msvcrt.dll!_acmdln")
+            .or_else(|| self.data_imports.get("msvcrt!_acmdln"))
+            .copied()
+        {
+            let _ = self.mem.write_u32(slot, cmd_addr);
+        }
     }
 
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
@@ -525,6 +768,50 @@ impl HleContext for Machine {
         self.display
     }
 
+    fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {
+        if self.guest_call_depth > 64 {
+            return Err(EmuError::Internal("reentrância de call_guest".into()));
+        }
+        self.guest_call_depth += 1;
+        let result = (|| -> EmuResult<u32> {
+            // Empilha os argumentos em ordem reversa (stdcall).
+            for &a in args.iter().rev() {
+                self.regs.esp = self.regs.esp.wrapping_sub(4);
+                self.mem.write_u32(self.regs.esp, a)?;
+            }
+            // Endereço de retorno sentinela.
+            self.regs.esp = self.regs.esp.wrapping_sub(4);
+            self.mem.write_u32(self.regs.esp, GUEST_CALL_SENTINEL)?;
+            let saved_eip = self.regs.eip;
+            self.regs.eip = addr;
+            loop {
+                if self.regs.eip == GUEST_CALL_SENTINEL {
+                    break;
+                }
+                if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
+                    self.call_hle(&dll, &func)?;
+                    continue;
+                }
+                match self.interp.step(&mut self.regs, &mut self.mem)? {
+                    StepResult::Continue => {}
+                    other => {
+                        self.regs.eip = saved_eip;
+                        return Err(EmuError::Internal(format!(
+                            "call_guest parou inesperadamente: {other:?}"
+                        )));
+                    }
+                }
+            }
+            let r = self.regs.eax;
+            // Limpa argumentos + sentinela (stdcall).
+            self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * args.len() as u32);
+            self.regs.eip = saved_eip;
+            Ok(r)
+        })();
+        self.guest_call_depth -= 1;
+        result
+    }
+
     fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32 {
         self.files.open(path, create, create, truncate)
     }
@@ -618,7 +905,20 @@ impl HleContext for Machine {
         h
     }
 
+    fn load_guest_module(&mut self, name: &str) -> Option<u32> {
+        // Só tenta carregar se o arquivo existir no diretório do jogo.
+        let short = std::path::Path::new(&name.replace('/', "\\"))
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())?;
+        self.read_guest_dll_bytes(&short)?;
+        self.load_guest_dll(&short).ok()
+    }
+
     fn resolve_import(&mut self, dll: &str, func: &str) -> Address {
+        // Exportação de DLL do guest?
+        if let Ok(addr) = self.export_address(dll, func) {
+            return addr;
+        }
         self.thunks.register(dll, func)
     }
 
