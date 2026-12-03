@@ -329,6 +329,32 @@ fn dispatch_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+fn peek_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Sem mensagens reais ainda: "nada na fila".
+    Ok(0)
+}
+
+fn get_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Bloquearia esperando mensagem; devolve 0 (WM_QUIT acaba o loop).
+    Ok(0)
+}
+
+fn translate_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn post_quit_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn post_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn send_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
 fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
     HleFunction {
         dll: "user32.dll",
@@ -404,6 +430,14 @@ pub fn module() -> HleModule {
             f("GetDesktopWindow", 0, get_desktop_window),
             f("EndPaint", 2, end_paint),
             f("DispatchMessageA", 1, dispatch_message),
+            f("PeekMessageA", 5, peek_message_a),
+            f("GetMessageA", 4, get_message_a),
+            f("TranslateMessage", 1, translate_message),
+            f("PostQuitMessage", 1, post_quit_message),
+            f("PostMessageA", 4, post_message_a),
+            f("SendMessageA", 4, send_message_a),
+            f("GetMessageW", 4, get_message_a),
+            f("PeekMessageW", 5, peek_message_a),
         ],
     }
 }
