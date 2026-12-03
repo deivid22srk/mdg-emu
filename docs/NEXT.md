@@ -56,6 +56,12 @@ achar quem empurra o elemento `0x73752072` (watchpoint na faixa do vetor
 - `EMU_DUMP=1` — despeja slots de vtable conhecidos.
 - No erro, imprime `eip`, `esp` e o topo da pilha.
 - `MessageBoxA`/`LoadLibraryA` logam o texto/argumento.
+- `gdb` disponível para backtraces do host.
+
+## Jogos de teste
+
+Ver `docs/games.md`. Madagascar (D3D8, foco) e Batman: Vengeance (D3D8) são
+candidatos; ATV Mudracer é CD de instalação (não roda direto da imagem).
 
 ## App Android (paralelo, Fase 2/M14)
 

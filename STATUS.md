@@ -46,8 +46,15 @@ Estado atual do emulador. Atualizado a cada marco.
 - **App Android**: projeto Gradle + layout `ConstraintLayout` + `MainActivity`/
   JNI + workflow `.github/workflows/android.yml` (compila o APK no CI) em
   `android/` e `docs/ANDROID.md` (subagente, Fase 2/M14).
-- **x87**: FPU com pilha de 8 registradores, aritmética, comparações, constantes,
-  carga/descarga de memória (`f32`/`f64`/`i16`/`i32`).
+- **x87** e **SSE/SSE2**: FPU com pilha de 8 registradores e os `mov*`/lógicas/
+  comparações/aritmética inteira/conversões SIMD.
+- **Loader de DLLs do guest**: carrega as `*.dll` que o jogo traz, resolve
+  imports recursivamente e registra exportações (usado pelo Batman e pelo
+  Madagascar).
+- **HLE de MSVCRT**: `_initterm` (chama os construtores estáticos do guest via
+  `call_guest`), `__getmainargs`, `_acmdln`/`_adjust_fdiv` (imports de dados),
+  strings/memória. **Chamada host→guest** pronta (base para `WndProc`).
+- **VFS real** de arquivos e **registro virtual** (advapi32).
 
 ## O que não funciona (ainda)
 
