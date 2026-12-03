@@ -90,20 +90,41 @@ fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // BOOL EnumDisplaySettingsA(lpszDeviceName, iModeNum, lpDevMode)
-    // arg0 = nome do dispositivo, arg1 = índice do modo, arg2 = lpDevMode.
     let mode_num = ctx.arg32(1)?;
     let mode = ctx.arg32(2)?;
-    // Só reportamos um modo (índice 0); para os demais, "não há mais".
-    if mode_num != 0 || mode == 0 {
+    if mode == 0 {
         return Ok(0);
     }
-    let (w, h) = ctx.display_size();
+    // Lista de resoluções comuns; o índice escolhe uma. ENUM_CURRENT_SETTINGS
+    // (0xFFFFFFFF) devolve o modo atual.
+    let modes: &[(u32, u32, u32)] = &[
+        (640, 480, 60),
+        (800, 600, 60),
+        (1024, 768, 60),
+        (1280, 720, 60),
+        (1280, 1024, 60),
+        (1600, 900, 60),
+        (1920, 1080, 60),
+    ];
+    let idx = if mode_num == 0xFFFF_FFFF {
+        3
+    } else {
+        mode_num as usize
+    };
+    let (w, h, hz) = match modes.get(idx) {
+        Some(m) => *m,
+        None => {
+            // Oferece o modo nativo da tela como último recurso.
+            let (dw, dh) = ctx.display_size();
+            (dw, dh, 60)
+        }
+    };
     // DEVMODEA: dmBitsPerPel=0x68, dmPelsWidth=0x6c, dmPelsHeight=0x70,
-    // dmDisplayFrequency=0x78. Zera os primeiros campos já preenchidos.
+    // dmDisplayFrequency=0x78.
     ctx.memory_write_u32(mode.wrapping_add(0x68), 32)?;
     ctx.memory_write_u32(mode.wrapping_add(0x6c), w)?;
     ctx.memory_write_u32(mode.wrapping_add(0x70), h)?;
-    ctx.memory_write_u32(mode.wrapping_add(0x78), 60)?;
+    ctx.memory_write_u32(mode.wrapping_add(0x78), hz)?;
     Ok(1)
 }
 
