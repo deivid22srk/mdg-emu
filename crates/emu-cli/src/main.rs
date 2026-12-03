@@ -158,7 +158,7 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     }
     if std::env::var("EMU_DUMP").is_ok() {
         use emu_api::memory::GuestMemory;
-        for a in [0x5ca0c8u32, 0x5ca104, 0x5ca108, 0x5ca10c] {
+        for a in [0x5ca0c8u32, 0x5ca104, 0x5ca108, 0x5ca10c, 0x611960] {
             if let Ok(v) = machine.mem.read_u32(a) {
                 eprintln!("DUMP [{a:#010x}] = {v:#010x}");
             }

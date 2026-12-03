@@ -442,8 +442,19 @@ fn free_environment_strings(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn is_processor_feature_present(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn is_processor_feature_present(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let f = ctx.arg32(0)?;
+    // Só reportamos o que realmente emulamos. SSE/MMX/SSE2/SSE3 = indisponível
+    // faz o CRT usar os caminhos x87 (que temos). FPU presente = sim.
+    let present = match f {
+        1 => 0,  // PF_FLOATING_POINT_EMULATED
+        3 => 0,  // PF_MMX_INSTRUCTIONS_AVAILABLE
+        6 => 0,  // PF_XMMI_INSTRUCTIONS_AVAILABLE (SSE)
+        10 => 0, // PF_XMMI64_INSTRUCTIONS_AVAILABLE (SSE2)
+        13 => 0, // PF_SSE3_INSTRUCTIONS_AVAILABLE
+        _ => 1,
+    };
+    Ok(present)
 }
 
 fn get_drive_type(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
