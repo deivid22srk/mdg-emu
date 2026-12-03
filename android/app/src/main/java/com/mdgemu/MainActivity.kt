@@ -61,6 +61,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     /** Último `.exe` escolhido (relativo à raiz), para reiniciar. */
     private var selectedExe: String? = null
 
+    /** Overlay de estatísticas (FPS, instruções). */
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private var lastFrameCount = 0L
+    private var lastFpsTime = 0L
+    private var currentFps = 0
+    private val statsRunnable = object : Runnable {
+        override fun run() {
+            if (!running.get()) return
+            updateStats()
+            statsHandler.postDelayed(this, STATS_INTERVAL_MS)
+        }
+    }
+
     // --- Seleção de pasta (SAF) --------------------------------------------
 
     private val openTree =
@@ -105,9 +118,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setupButtons()
         requestLegacyStorageIfNeeded()
 
-        // Se já houver pasta salva, monta a biblioteca; senão, estado vazio.
+        // Se já houver pasta + jogo salvos, abre direto na Surface e inicia.
         val saved = prefs.gameFolder
-        if (saved != null && NativeBridge.isAvailable) {
+        val lastExe = prefs.lastExe
+        if (saved != null && lastExe != null && NativeBridge.isAvailable) {
+            selectedExe = lastExe
+            // Mostra a superfície imediatamente (mesmo antes de renderizar).
+            binding.startOverlay.visibility = View.GONE
+            binding.controlsRoot.visibility = View.VISIBLE
+            binding.statsOverlay.visibility = View.VISIBLE
+            // Inicia quando a superfície existir.
+            binding.surfaceView.post { startGame(saved, lastExe) }
+        } else if (saved != null && NativeBridge.isAvailable) {
             loadLibrary(saved)
         } else if (!NativeBridge.isAvailable) {
             showNativeMissing()
@@ -231,6 +253,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.startOverlay.visibility = View.GONE
         binding.controlsRoot.visibility = View.VISIBLE
+        binding.statsOverlay.visibility = View.VISIBLE
         binding.loadingOverlay.visibility = View.VISIBLE
         binding.textLoading.text = getString(R.string.loading_preparing)
 
@@ -241,6 +264,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val gamePath = relativeExe.replace('\\', '/')
 
         running.set(true)
+        binding.statsOverlay.visibility = View.VISIBLE
+        statsHandler.removeCallbacks(statsRunnable)
+        lastFrameCount = 0
+        lastFpsTime = System.currentTimeMillis()
+        statsHandler.post(statsRunnable)
         emuThread = Thread({
             val surface = currentSurface
             val ok = if (surface == null) {
@@ -269,12 +297,65 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun stopGame() {
         if (!running.getAndSet(false)) return
+        statsHandler.removeCallbacks(statsRunnable)
         try {
             NativeBridge.nativeStop()
         } catch (_: Throwable) {
         }
         emuThread?.join(2_000)
         emuThread = null
+        binding.statsOverlay.visibility = View.GONE
+    }
+
+    // --- Overlay de estatísticas ----------------------------------------------
+
+    /**
+     * Atualiza FPS e contadores a cada [STATS_INTERVAL_MS]. O FPS é derivado do
+     * delta de quadros nativos; mesmo sem renderização real, o núcleo conta os
+     * quadros para manter o indicador vivo. Também chama [NativeBridge.nativeFrameTick]
+     * quando o jogo corre em modo ocioso.
+     */
+    private fun updateStats() {
+        val stats = try {
+            NativeBridge.nativeStats()
+        } catch (_: Throwable) {
+            longArrayOf(0, 0)
+        }
+        val instructions = if (stats.isNotEmpty()) stats[0] else 0
+        val frames = if (stats.size > 1) stats[1] else 0
+
+        // Mantém o contador vivo mesmo quando o núcleo está ocioso.
+        try {
+            NativeBridge.nativeFrameTick()
+        } catch (_: Throwable) {
+        }
+
+        val now = System.currentTimeMillis()
+        val dt = now - lastFpsTime
+        if (dt >= STATS_INTERVAL_MS) {
+            currentFps = (((frames - lastFrameCount) * 1000) / dt).toInt().coerceAtLeast(0)
+            lastFrameCount = frames
+            lastFpsTime = now
+        }
+
+        binding.textFps.text = getString(R.string.stats_fps, currentFps)
+        binding.textStats.text = getString(
+            R.string.stats_detail,
+            formatCount(instructions),
+            selectedExe ?: "-",
+        )
+    }
+
+    companion object {
+        /** Intervalo de atualização do overlay de estatísticas. */
+        private const val STATS_INTERVAL_MS = 500L
+    }
+
+    /** "1.2M", "345k", "123". */
+    private fun formatCount(n: Long): String = when {
+        n >= 1_000_000 -> String.format("%.1fM", n / 1_000_000.0)
+        n >= 1_000 -> String.format("%.0fk", n / 1_000.0)
+        else -> n.toString()
     }
 
     // --- SurfaceHolder.Callback ---------------------------------------------

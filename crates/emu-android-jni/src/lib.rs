@@ -26,6 +26,10 @@ struct EmuState {
     window: Mutex<usize>,
     /// Caminho do `.exe` selecionado.
     game_exe: Mutex<Option<String>>,
+    /// Instruções executadas (lidas pelo overlay de estatísticas).
+    instructions: std::sync::atomic::AtomicU64,
+    /// Quadros contados (para o FPS).
+    frames: std::sync::atomic::AtomicU64,
 }
 
 static STATE: EmuState = EmuState {
@@ -34,6 +38,8 @@ static STATE: EmuState = EmuState {
     fps_limit: AtomicI32::new(0),
     window: Mutex::new(0),
     game_exe: Mutex::new(None),
+    instructions: std::sync::atomic::AtomicU64::new(0),
+    frames: std::sync::atomic::AtomicU64::new(0),
 };
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
@@ -157,13 +163,20 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             Ok(_) => {}
             Err(_) => return false,
         }
+        STATE
+            .instructions
+            .store(machine.instructions, Ordering::Relaxed);
     }
 }
 
 /// Loop vazio enquanto não há jogo (mantém a superfície viva).
 fn run_idle_loop() -> bool {
+    // Sem jogo ainda: conta "quadros" a 60 Hz para o overlay de FPS do app
+    // mostrar atividade. Quando o jogo renderizar, quem incrementa é o Present.
+    let frame = std::time::Duration::from_millis(16);
     while STATE.running.load(Ordering::SeqCst) {
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        std::thread::sleep(frame);
+        STATE.frames.fetch_add(1, Ordering::Relaxed);
     }
     true
 }
@@ -251,5 +264,33 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeVersion(
     match env.new_string(version) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeStats() -> long[2]` = `[instruções, quadros]` (para o overlay).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
+    env: JNIEnv,
+    _this: JClass,
+) -> jni::sys::jlongArray {
+    let arr = match env.new_long_array(2) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let ins = STATE.instructions.load(Ordering::Relaxed) as i64;
+    let frames = STATE.frames.load(Ordering::Relaxed) as i64;
+    let _ = env.set_long_array_region(&arr, 0, &[ins, frames]);
+    arr.into_raw()
+}
+
+/// `nativeFrameTick()` — o lado Java chama a cada quadro do overlay para o
+/// contador de FPS ter referência quando ainda não há apresentação real.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    if STATE.running.load(Ordering::SeqCst) {
+        STATE.frames.fetch_add(1, Ordering::Relaxed);
     }
 }

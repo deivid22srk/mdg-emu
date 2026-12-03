@@ -120,4 +120,10 @@ object NativeBridge {
 
     /** Versão do núcleo, para exibir em "sobre". */
     external fun nativeVersion(): String
+
+    /** `[instruções executadas, quadros]` — para o overlay de estatísticas. */
+    external fun nativeStats(): LongArray
+
+    /** Marca um quadro do overlay (mantém o contador de FPS ativo). */
+    external fun nativeFrameTick()
 }

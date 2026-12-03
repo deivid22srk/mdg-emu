@@ -96,7 +96,8 @@ android {
     loadSigningConfig()?.let { creds ->
         signingConfigs {
             create("release") {
-                storeFile = file(creds.getProperty("storeFile"))
+                // O caminho é relativo à raiz do projeto Gradle (`android/`).
+                storeFile = rootProject.file(creds.getProperty("storeFile"))
                 storePassword = creds.getProperty("storePassword")
                 keyAlias = creds.getProperty("keyAlias")
                 keyPassword = creds.getProperty("keyPassword")

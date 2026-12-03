@@ -20,6 +20,19 @@ fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let code = ctx.arg32(0)?;
+    if std::env::var("EMU_TRACE").is_ok() {
+        // Despeja a pilha do guest para achar a cadeia de chamadas.
+        eprintln!("[ExitProcess] code={code} — pilha do guest:");
+        let mut esp = ctx.regs().esp;
+        for i in 0..24 {
+            let a = esp.wrapping_add(4 + i * 4);
+            if let Ok(v) = ctx.memory_read_u32(a) {
+                eprintln!("   [{a:#010x}] = {v:#010x}");
+            }
+        }
+        esp = 0;
+        let _ = esp;
+    }
     ctx.request_exit(code);
     Ok(0)
 }
@@ -79,7 +92,13 @@ fn load_library_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
     // DLL do guest? tenta carregar como PE real.
     if let Some(base) = ctx.load_guest_module(&name) {
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!("[LoadLibraryA] {name} -> guest base {base:#010x}");
+        }
         return Ok(base);
+    }
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[LoadLibraryA] {name} -> handle sintetico");
     }
     Ok(ctx.load_library(&name))
 }
@@ -95,7 +114,12 @@ fn get_proc_address(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let dll = ctx
         .library_name(module)
         .unwrap_or_else(|| "kernel32.dll".to_string());
-    Ok(ctx.resolve_import(&dll, &func))
+    let addr = ctx.resolve_import(&dll, &func);
+    if std::env::var("EMU_TRACE").is_ok() {
+        let ok = if addr != 0 { "ok" } else { "NULL" };
+        eprintln!("[GetProcAddress] {dll}!{func} -> {ok}");
+    }
+    Ok(addr)
 }
 
 fn free_library(_ctx: &mut dyn HleContext) -> EmuResult<u32> {

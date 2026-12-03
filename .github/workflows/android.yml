@@ -197,6 +197,12 @@ jobs:
           apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
           echo "path=$apk" >> "$GITHUB_OUTPUT"
           ls -lh "$apk"
+          # Confirma que saiu assinado (deve ter META-INF/*.RSA).
+          if unzip -l "$apk" | grep -qiE "META-INF/.*\.(RSA|DSA|EC)"; then
+            echo "APK assinado ✓"
+          else
+            echo "AVISO: APK sem assinatura"
+          fi
 
       - name: Publicar APK como artefato
         uses: actions/upload-artifact@v4

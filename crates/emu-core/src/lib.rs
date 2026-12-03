@@ -150,6 +150,10 @@ pub struct Machine {
     pub thread_yield: bool,
     /// Próximo handle de thread.
     next_thread_handle: u32,
+    /// Total de instruções executadas (estatística).
+    pub instructions: u64,
+    /// Quadros apresentados (estatística).
+    pub frames: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -234,6 +238,8 @@ impl Machine {
             cur_thread: 0,
             thread_yield: false,
             next_thread_handle: 0x1000,
+            instructions: 0,
+            frames: 0,
         })
     }
 
@@ -705,6 +711,7 @@ impl Machine {
                         }
                     }
                     executed += 1;
+                    self.instructions += 1;
                 }
                 Ok(StepResult::HleCall) => {
                     // `int3`/`int 0x2D`: sem convenção definida ainda.
