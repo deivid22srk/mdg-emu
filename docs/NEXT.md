@@ -22,41 +22,48 @@ por ~3000 instruções:
 
 ## M4 — onde travou (ponto de retomada)
 
-O jogo **corrompe o controle de fluxo** e salta para um endereço no heap
-(`0x20006f40`), causando falha de leitura. Investigação feita:
+O `Game.exe` executa **~12.000 instruções**, com o CRT do MSVC completo
+(SEH via `fs:[0]`, heap, TLS/FLS, strings, locale, x87) e chega ao **reportador
+de erro `/GS` do próprio CRT** (`"Buffer overrun detected!"`, saída 3).
 
-- **Corrigido:** operand-size 16 (prefixo `0x66`) — o decoder dessincronizava no
-  `cmp word [eax], 0x5a4d` (checagem do header "MZ").
-- **Corrigido:** `GetCommandLineA` retornava um ponteiro não mapeado.
-- **Descartado:** o slot `[0x5ca0c8]` está **correto** (é um thunk HLE que eu
-  instalei). O laço `shl ecx,1; inc edi; test; jge` (contagem de bits) também
-  está correto.
-- **Descoberta final:** o `ret` em `0x561e5e` **não volta** para o endereço de
-  retorno empilhado; em vez disso `eip` vira `0x20006f40`. Como `eip` só é
-  escrito por `ret`/`jmp`/`call`, isso indica uma chamada anterior que deixou o
-  `ret` endereço errado no topo da pilha — provavelmente um handler HLE com
-  `stack_args` errado (limpa de menos/mais) ou uma função HLE que devolve
-  ponteiro que o CRT usa para cálculo de pilha. Próximo passo: para cada
-  `call *%edi` no caminho de init, registrar o thunk chamado (o trace já mostra
-  `-> HLE ...`) e conferir `stack_args` de cada um.
+Já corrigido nesta fase:
+- operand-size 16 (prefixo `0x66`);
+- `GetCommandLineA` (agora aloca a linha de comando no guest);
+- `WideCharToMultiByte` com 8 args (antes 6 — deixava lixo na pilha a cada
+  chamada, corrompendo `esp`/retornos);
+- `GetModuleHandleA("mscoree.dll")` → 0 (senão o CRT chama `CorExitProcess`);
+- `test r/m8, imm8` (F6) lia 4 bytes de imediato em vez de 1;
+- VFS real de arquivos; HLE de user32/gdi32; **x87 completo** (FPU).
+
+**Descoberta do bloqueio atual:** o fluxo de init passa por `0x564dae`
+(`call 0x55c508`, helper de SEH com `push ebp`/`fs:[0]`) e por um ponteiro em
+`0x6303c8` instalado pelo jogo (tabela de `atexit`/`_onexit`). Um handler de
+término do CRT retorna/dispatcha de um jeito que o `/GS` interpreta como
+corrupção de pilha.
 
 ## Próximos passos concretos (M4)
 
-1. Comparar a sequência de init do CRT com um Windows real (ou com o Wine como
-   **referência de comportamento**, sem copiar código), função a função, para
-   achar qual HLE devolve valor errado.
-2. Auditar os stubs "plausíveis" de `kernel32` (`LCMapStringA`, `GetStringTypeA`,
-   `CompareStringA`, `GetLocaleInfoA`, `GetFileAttributesA`, `CreateFileA`)
-   — muitos retornam 0/valores fixos e o CRT pode depender deles.
-3. Implementar `SEH` de verdade (`RaiseException`/`RtlUnwind`) e TLS por thread.
-4. Completar x87 e SSE/SSE2 (o CRT e o jogo usam `double`/`float`).
-5. Investigar o write em `[0x5ca0c8]` (é escrito por ponteiro calculado).
+1. Auditar `atexit`/`_onexit`: o prologue em `0x55c508` grava
+   `ebp`/`fs:[0]` — confirmar que a pilha de SEH e os handlers batem.
+2. Auditar `GetStringTypeA/W`, `LCMapStringA/W`, `GetLocaleInfoA`,
+   `CompareStringA/W` — o CRT monta tabelas de locale com elas e usa o
+   tamanho devolvido.
+3. Implementar `SEH` real (`RaiseException`/`RtlUnwind`) e TLS por thread.
+4. Completar SSE/SSE2.
 
 ## Ferramentas de debug já prontas
 
 - `EMU_TRACE=1 emu run Game.exe` — trace de instruções + chamadas HLE.
 - `EMU_WATCH=ENDERECO emu run Game.exe` — watchpoint de memória.
+- `EMU_DUMP=1` — despeja slots de vtable.
 - No erro, o CLI imprime `eip`, `esp` e o topo da pilha.
+- `MessageBoxA`/`LoadLibraryA` logam o texto/argumento.
+
+## App Android (paralelo, Fase 2/M14)
+
+Pronto: `android/` (Gradle + layout + MainActivity/JNI), workflow
+`.github/workflows/android.yml` (APK no CI) e `docs/ANDROID.md`. O lado Rust
+(`emu-android-jni` cdylib, superfície `VK_KHR_android_surface`) é a pendência.
 
 ## Ações que dependem do usuário
 

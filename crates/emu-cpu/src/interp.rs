@@ -631,6 +631,52 @@ impl Interpreter {
             Insn::X87(x) => {
                 self.exec_x87(x, regs, mem)?;
             }
+            Insn::Pusha => {
+                let sp = regs.esp;
+                Self::push32(mem, regs, regs.eax)?;
+                Self::push32(mem, regs, regs.ecx)?;
+                Self::push32(mem, regs, regs.edx)?;
+                Self::push32(mem, regs, regs.ebx)?;
+                Self::push32(mem, regs, sp)?;
+                Self::push32(mem, regs, regs.ebp)?;
+                Self::push32(mem, regs, regs.esi)?;
+                Self::push32(mem, regs, regs.edi)?;
+            }
+            Insn::Popa => {
+                regs.edi = Self::pop32(mem, regs)?;
+                regs.esi = Self::pop32(mem, regs)?;
+                regs.ebp = Self::pop32(mem, regs)?;
+                let _esp = Self::pop32(mem, regs)?;
+                regs.ebx = Self::pop32(mem, regs)?;
+                regs.edx = Self::pop32(mem, regs)?;
+                regs.ecx = Self::pop32(mem, regs)?;
+                regs.eax = Self::pop32(mem, regs)?;
+            }
+            Insn::Fwait => {}
+            Insn::Cwde => {
+                regs.eax = (regs.eax as i16 as i32) as u32;
+            }
+            Insn::Cdq => {
+                regs.edx = if (regs.eax as i32) < 0 {
+                    0xFFFF_FFFF
+                } else {
+                    0
+                };
+            }
+            Insn::Enter(size, level) => {
+                Self::push32(mem, regs, regs.ebp)?;
+                let frame = regs.esp;
+                if level > 0 {
+                    for _ in 0..level {
+                        regs.ebp = regs.ebp.wrapping_sub(4);
+                        let v = mem.read_u32(regs.ebp)?;
+                        Self::push32(mem, regs, v)?;
+                    }
+                }
+                Self::push32(mem, regs, frame)?;
+                regs.ebp = frame;
+                regs.esp = regs.esp.wrapping_sub(size as u32);
+            }
         }
         let _ = STACK_SEGMENT;
         Ok(StepResult::Continue)

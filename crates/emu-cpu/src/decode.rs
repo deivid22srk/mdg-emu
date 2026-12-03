@@ -185,6 +185,18 @@ pub enum Insn {
     DivZero,
     /// Instrução x87 (`0xD8..=0xDF`).
     X87(crate::x87::X87),
+    /// `pushad`.
+    Pusha,
+    /// `popad`.
+    Popa,
+    /// `fwait` (síncrono aqui).
+    Fwait,
+    /// `cwde`.
+    Cwde,
+    /// `cdq`.
+    Cdq,
+    /// `enter imm16, imm8`.
+    Enter(u16, u8),
 }
 
 /// Erros do decodificador.
@@ -1174,6 +1186,16 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // pushfd/popfd
         0x9C => Insn::Pushf,
         0x9D => Insn::Popf,
+        // pusha/popa (pushad/popad sem prefixo 0x66)
+        0x60 => Insn::Pusha,
+        0x61 => Insn::Popa,
+        // fwait (trata como nop; a FPU é síncrona)
+        0x9B => Insn::Fwait,
+        // cwde (98) / cdq (99)
+        0x98 => Insn::Cwde,
+        0x99 => Insn::Cdq,
+        // enter imm16, imm8
+        0xC8 => Insn::Enter(d.u16()?, d.u8()?),
         // sahf/lahf
         0x9E => Insn::Sahf,
         0x9F => Insn::Lahf,
