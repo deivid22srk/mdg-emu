@@ -486,6 +486,241 @@ fn fls_alloc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+// ---- Locale/ctype (usados pelo CRT para montar a tabela de tipos) ----
+
+fn ctype_of(ch: u16, ansi: bool) -> u16 {
+    // Bits de CT_CTYPE1.
+    const C1_UPPER: u16 = 0x0001;
+    const C1_LOWER: u16 = 0x0002;
+    const C1_DIGIT: u16 = 0x0004;
+    const C1_SPACE: u16 = 0x0008;
+    const C1_PUNCT: u16 = 0x0010;
+    const C1_CNTRL: u16 = 0x0020;
+    const C1_BLANK: u16 = 0x0040;
+    const C1_XDIGIT: u16 = 0x0080;
+    const C1_ALPHA: u16 = 0x0100;
+    let c = if ansi {
+        (ch & 0xFF) as u8 as char
+    } else {
+        char::from_u32(ch as u32).unwrap_or('\u{FFFD}')
+    };
+    let mut t = 0u16;
+    if c.is_ascii_uppercase() || (c as u32) > 127 && c.is_uppercase() {
+        t |= C1_UPPER | C1_ALPHA;
+    }
+    if c.is_ascii_lowercase() || (c as u32) > 127 && c.is_lowercase() {
+        t |= C1_LOWER | C1_ALPHA;
+    }
+    if c.is_ascii_digit() {
+        t |= C1_DIGIT | C1_XDIGIT;
+    }
+    if c.is_ascii_hexdigit() {
+        t |= C1_XDIGIT;
+    }
+    if c == ' ' || c == '\t' {
+        t |= C1_SPACE | C1_BLANK;
+    } else if c.is_whitespace() {
+        t |= C1_SPACE;
+    }
+    if c.is_ascii_punctuation() {
+        t |= C1_PUNCT;
+    }
+    if (ch as u32) < 0x20 || ch == 0x7F {
+        t |= C1_CNTRL;
+    }
+    t
+}
+
+fn get_string_type_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL GetStringTypeW(dwInfoType, lpSrcStr, cchSrc, lpCharType)
+    let src = ctx.arg32(1)?;
+    let cch = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    let count = if cch == -1 {
+        ctx.memory_read_wide(src, 4096)?.len() as u32 + 1
+    } else {
+        cch as u32
+    };
+    for i in 0..count {
+        let ch = if cch == -1 && i + 1 == count {
+            0
+        } else {
+            let lo = ctx.memory_read_u8(src + i * 2)? as u16;
+            let hi = ctx.memory_read_u8(src + i * 2 + 1)? as u16;
+            lo | (hi << 8)
+        };
+        let t = ctype_of(ch, false);
+        ctx.memory_write_u32(out + i * 2, t as u32 & 0xFFFF)?;
+    }
+    Ok(1)
+}
+
+fn get_string_type_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL GetStringTypeA(Locale, dwInfoType, lpSrcStr, cchSrc, lpCharType)
+    let src = ctx.arg32(2)?;
+    let cch = ctx.arg32(3)? as i32;
+    let out = ctx.arg32(4)?;
+    let bytes = if cch < 0 {
+        let mut v = ctx.memory_read_cstr(src, 4096)?;
+        v.push(0);
+        v
+    } else {
+        let mut v = vec![0u8; cch as usize];
+        ctx.memory_read_buf(src, &mut v)?;
+        v
+    };
+    for (i, b) in bytes.iter().enumerate() {
+        let t = ctype_of(*b as u16, true);
+        ctx.memory_write_u32(out + i as u32 * 2, t as u32 & 0xFFFF)?;
+    }
+    Ok(1)
+}
+
+fn lc_map_string_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int LCMapStringW(Locale, dwMapFlags, lpSrc, cchSrc, lpDest, cchDest)
+    let flags = ctx.arg32(1)?;
+    let src = ctx.arg32(2)?;
+    let cch_src = ctx.arg32(3)? as i32;
+    let dest = ctx.arg32(4)?;
+    let cch_dest = ctx.arg32(5)? as i32;
+    let mut wide = if cch_src < 0 {
+        let mut v = ctx.memory_read_wide(src, 4096)?;
+        v.push(0);
+        v
+    } else {
+        let mut v = Vec::with_capacity(cch_src as usize);
+        for i in 0..cch_src as u32 {
+            let lo = ctx.memory_read_u8(src + i * 2)? as u16;
+            let hi = ctx.memory_read_u8(src + i * 2 + 1)? as u16;
+            v.push(lo | (hi << 8));
+        }
+        v
+    };
+    if flags & 0x100 != 0 {
+        // LCMAP_LOWERCASE
+        for c in &mut wide {
+            *c = (*c as u8 as char).to_ascii_lowercase() as u16;
+        }
+    } else if flags & 0x200 != 0 {
+        for c in &mut wide {
+            *c = (*c as u8 as char).to_ascii_uppercase() as u16;
+        }
+    }
+    let n = wide.len() as i32;
+    if dest == 0 || cch_dest == 0 {
+        return Ok(n as u32);
+    }
+    let m = n.min(cch_dest);
+    for (i, w) in wide.iter().take(m as usize).enumerate() {
+        ctx.memory_write_buf(dest + i as u32 * 2, &w.to_le_bytes())?;
+    }
+    Ok(m as u32)
+}
+
+fn lc_map_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let flags = ctx.arg32(1)?;
+    let src = ctx.arg32(2)?;
+    let cch_src = ctx.arg32(3)? as i32;
+    let dest = ctx.arg32(4)?;
+    let cch_dest = ctx.arg32(5)? as i32;
+    let mut bytes = if cch_src < 0 {
+        let mut v = ctx.memory_read_cstr(src, 4096)?;
+        v.push(0);
+        v
+    } else {
+        let mut v = vec![0u8; cch_src as usize];
+        ctx.memory_read_buf(src, &mut v)?;
+        v
+    };
+    if flags & 0x100 != 0 {
+        bytes.make_ascii_lowercase();
+    } else if flags & 0x200 != 0 {
+        bytes.make_ascii_uppercase();
+    }
+    let n = bytes.len() as i32;
+    if dest == 0 || cch_dest == 0 {
+        return Ok(n as u32);
+    }
+    let m = n.min(cch_dest);
+    ctx.memory_write_buf(dest, &bytes[..m as usize])?;
+    Ok(m as u32)
+}
+
+fn compare_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int CompareStringA(Locale, dwCmpFlags, lpString1, cch1, lpString2, cch2)
+    let a = ctx.arg32(2)?;
+    let len_a = ctx.arg32(3)? as i32;
+    let b = ctx.arg32(4)?;
+    let len_b = ctx.arg32(5)? as i32;
+    let sa = if len_a < 0 {
+        ctx.memory_read_cstr(a, 4096)?
+    } else {
+        let mut v = vec![0u8; len_a as usize];
+        ctx.memory_read_buf(a, &mut v)?;
+        v
+    };
+    let sb = if len_b < 0 {
+        ctx.memory_read_cstr(b, 4096)?
+    } else {
+        let mut v = vec![0u8; len_b as usize];
+        ctx.memory_read_buf(b, &mut v)?;
+        v
+    };
+    // Retorno: 1 (<), 2 (=), 3 (>).
+    Ok(match sa.cmp(&sb) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => 2,
+        std::cmp::Ordering::Greater => 3,
+    })
+}
+
+fn get_locale_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int GetLocaleInfoA(Locale, LCType, lpLCData, cchData)
+    let lctype = ctx.arg32(1)? & 0xFFFF;
+    let out = ctx.arg32(2)?;
+    let cch = ctx.arg32(3)? as i32;
+    // Valores plausíveis para a locale "C"/en-US.
+    let val: &[u8] = match lctype {
+        // LOCALE_SLANGUAGE / LOCALE_SLOCALIZEDLANGUAGENAME
+        0x0000_0001 | 0x0000_0002 => b"English\0",
+        0x0000_0004 => b"United States\0", // LOCALE_SCOUNTRY
+        0x0000_0005 => b"English_United States.1252\0",
+        0x0000_0006 => b"English\0",       // LOCALE_SENGLANGUAGE
+        0x0000_0007 => b"United States\0", // LOCALE_SENGCOUNTRY
+        0x0000_0008 => b"USA\0",
+        0x0000_0009 => b"US\0",
+        0x0000_000b => b"United States\0",
+        0x0000_000e => b"1252\0", // LOCALE_IDEFAULTANSICODEPAGE
+        0x0000_000f => b"437\0",  // LOCALE_IDEFAULTCODEPAGE
+        0x0000_0010 => b"1\0",    // LOCALE_IDEFAULTLANGUAGE
+        0x0000_0011 => b"1\0",
+        0x0000_0014 => b"\0",
+        0x0000_0016 => b"1\0",
+        0x0000_0017 => b"1\0",
+        0x0000_0018 => b",\0", // LOCALE_SLIST
+        0x0000_0019 => b".\0", // LOCALE_SDECIMAL
+        0x0000_001a => b".\0", // LOCALE_STHOUSAND
+        0x0000_001b => b"AM\0",
+        0x0000_001c => b"PM\0",
+        0x0000_001d => b"0\0", // LOCALE_ILDATE
+        0x0000_0020 => b"MM/dd/yy\0",
+        0x0000_0022 => b"dddd, MMMM dd, yyyy\0",
+        0x0000_002c => b"1\0",
+        0x0000_002d => b"1\0",
+        0x0000_0032 => b"00000000\0",
+        0x0000_0033 => b"1\0",
+        0x0000_0035 => b"\0",
+        0x0000_0036 => b"1\0", // LOCALE_IDIGITS
+        0x0000_003d => b"\0",
+        _ => b"\0",
+    };
+    if out == 0 || cch == 0 {
+        return Ok(val.len() as u32);
+    }
+    let n = val.len().min(cch as usize);
+    ctx.memory_write_buf(out, &val[..n])?;
+    Ok(n as u32)
+}
 fn fls_set_value(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let idx = ctx.arg32(0)?;
     let v = ctx.arg32(1)?;
@@ -869,13 +1104,13 @@ pub fn module() -> HleModule {
             f("GetCPInfo", 2, get_cp_info),
             f("MultiByteToWideChar", 6, multi_byte_to_wide),
             f("WideCharToMultiByte", 8, wide_char_to_multi),
-            f("LCMapStringA", 6, unimplemented_stub),
-            f("LCMapStringW", 6, unimplemented_stub),
-            f("GetStringTypeA", 5, unimplemented_stub),
-            f("GetStringTypeW", 4, unimplemented_stub),
-            f("CompareStringA", 6, unimplemented_stub),
+            f("GetStringTypeA", 5, get_string_type_a),
+            f("GetStringTypeW", 4, get_string_type_w),
+            f("CompareStringA", 6, compare_string_a),
             f("CompareStringW", 6, unimplemented_stub),
-            f("GetLocaleInfoA", 4, unimplemented_stub),
+            f("GetLocaleInfoA", 4, get_locale_info_a),
+            f("LCMapStringA", 6, lc_map_string_a),
+            f("LCMapStringW", 6, lc_map_string_w),
             f("GetTimeZoneInformation", 1, get_time_zone_information),
             // TLS
             f("TlsAlloc", 0, tls_alloc),

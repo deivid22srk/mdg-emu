@@ -476,8 +476,8 @@ fn decode_x87(
                 },
                 7 => X87::StorePop {
                     mem,
-                    kind: X87MemKind::F64,
-                    integer: false,
+                    kind: X87MemKind::I64,
+                    integer: true,
                 },
                 _ => X87::Nop,
             },
