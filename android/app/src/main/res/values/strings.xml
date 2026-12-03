@@ -9,6 +9,13 @@
     <string name="select_folder_button">Escolher pasta</string>
     <string name="select_folder_hint">Formatos aceitos: pasta com Game.exe (Direct3D 8).</string>
 
+    <!-- Biblioteca de jogos -->
+    <string name="library_title">Meus jogos</string>
+    <string name="library_subtitle">Toque num jogo para iniciar.</string>
+    <string name="library_change_folder">Trocar pasta</string>
+    <string name="library_scanning">Procurando jogos…</string>
+    <string name="library_empty">Nenhum jogo encontrado nesta pasta. Escolha a pasta que contém o .exe do jogo.</string>
+
     <!-- Carregamento -->
     <string name="loading_preparing">Preparando o emulador…</string>
 

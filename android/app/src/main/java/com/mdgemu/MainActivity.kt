@@ -24,7 +24,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.mdgemu.databinding.ActivityMainBinding
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -52,6 +54,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     /** Superfície atual, guardada para avisar o Rust em mudanças. */
     private var currentSurface: Surface? = null
 
+    /** Lista de jogos detectados e o adaptador com capas. */
+    private lateinit var gameAdapter: GameAdapter
+    private val scanExecutor = Executors.newSingleThreadExecutor()
+
+    /** Último `.exe` escolhido (relativo à raiz), para reiniciar. */
+    private var selectedExe: String? = null
+
     // --- Seleção de pasta (SAF) --------------------------------------------
 
     private val openTree =
@@ -76,7 +85,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
 
             prefs.gameFolderUri = uri.toString()
-            startGame(uri)
+            loadLibrary(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,20 +99,80 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.surfaceView.holder.addCallback(this)
 
+        setupLibrary()
         setupControls()
         setupSettings()
         setupButtons()
         requestLegacyStorageIfNeeded()
 
-        // Se já houver uma pasta salva e o núcleo existir, oferece retomar.
+        // Se já houver pasta salva, monta a biblioteca; senão, estado vazio.
         val saved = prefs.gameFolder
         if (saved != null && NativeBridge.isAvailable) {
-            showStartOverlay(pickSavedFolderLabel())
+            loadLibrary(saved)
         } else if (!NativeBridge.isAvailable) {
             showNativeMissing()
         } else {
-            showStartOverlay()
+            showEmptyLibrary()
         }
+    }
+
+    // --- Biblioteca de jogos -------------------------------------------------
+
+    private fun setupLibrary() {
+        gameAdapter = GameAdapter(emptyList()) { game -> onGameClicked(game) }
+        binding.gameList.layoutManager = LinearLayoutManager(this)
+        binding.gameList.adapter = gameAdapter
+    }
+
+    /** Varre a pasta escolhida e popula a lista com capas. */
+    private fun loadLibrary(uri: Uri) {
+        binding.startOverlay.visibility = View.VISIBLE
+        binding.controlsRoot.visibility = View.GONE
+        binding.loadingOverlay.visibility = View.GONE
+        binding.settingsPanel.visibility = View.GONE
+        binding.scrimSettings.visibility = View.GONE
+        binding.emptyState.visibility = View.GONE
+        binding.gameList.visibility = View.VISIBLE
+        binding.textStartSubtitle.text = getString(R.string.library_scanning)
+
+        scanExecutor.execute {
+            val tree = GameFolder.fromTree(this, uri)
+            val games = if (tree != null && tree.canRead()) {
+                GameScanner.scan(this, uri)
+            } else {
+                emptyList()
+            }
+            mainHandler.post {
+                if (isFinishing) return@post
+                gameAdapter.submit(games)
+                binding.textStartSubtitle.text = if (games.isEmpty()) {
+                    getString(R.string.library_empty)
+                } else {
+                    getString(R.string.library_subtitle)
+                }
+                binding.gameList.visibility = if (games.isEmpty()) View.GONE else View.VISIBLE
+                binding.emptyState.visibility = if (games.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    private fun showEmptyLibrary() {
+        binding.startOverlay.visibility = View.VISIBLE
+        binding.controlsRoot.visibility = View.GONE
+        binding.loadingOverlay.visibility = View.GONE
+        binding.settingsPanel.visibility = View.GONE
+        binding.scrimSettings.visibility = View.GONE
+        binding.gameList.visibility = View.GONE
+        binding.emptyState.visibility = View.VISIBLE
+        binding.textStartSubtitle.text = getString(R.string.library_subtitle)
+    }
+
+    /** Inicia o jogo tocado. Monta o caminho `raiz/relativo`. */
+    private fun onGameClicked(game: GameEntry) {
+        val uri = prefs.gameFolder ?: return
+        selectedExe = game.relativeExe
+        startGame(uri, game.relativeExe)
+        prefs.lastExe = game.relativeExe
     }
 
     // --- Ciclo de vida -------------------------------------------------------
@@ -128,6 +197,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun setupButtons() {
         binding.btnChooseFolder.setOnClickListener { openFolderPicker() }
+        binding.btnEmptyChoose.setOnClickListener { openFolderPicker() }
         binding.btnSettings.setOnClickListener { showSettings() }
         binding.scrimSettings.setOnClickListener { hideSettings() }
         binding.btnCloseSettings.setOnClickListener { hideSettings() }
@@ -141,11 +211,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         openTree.launch(prefs.gameFolder)
     }
 
-    /** Rótulo amigável para a pasta salva (último segmento do caminho). */
-    private fun pickSavedFolderLabel(): String =
-        prefs.gameFolder?.let(GameFolder::displayName) ?: "pasta do jogo"
-
-    private fun startGame(uri: Uri) {
+    private fun startGame(uri: Uri, relativeExe: String) {
         if (!NativeBridge.isAvailable) {
             showNativeMissing()
             return
@@ -159,7 +225,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 getString(R.string.error_folder_title),
                 getString(R.string.error_folder_message),
             )
-            showStartOverlay()
+            showEmptyLibrary()
             return
         }
 
@@ -170,6 +236,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val fps = prefs.fpsLimit
         val res = prefs.resolution
+        // O Rust recebe o caminho do .exe relativo à raiz da tree (o VFS resolve
+        // `C:\<subpath>` a partir da pasta escolhida).
+        val gamePath = relativeExe.replace('\\', '/')
 
         running.set(true)
         emuThread = Thread({
@@ -178,7 +247,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 false
             } else {
                 try {
-                    NativeBridge.nativeStart(surface, uri.toString(), fps, res.width, res.height)
+                    NativeBridge.nativeStart(surface, gamePath, fps, res.width, res.height)
                 } catch (t: Throwable) {
                     false
                 }
@@ -191,7 +260,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         getString(R.string.error_start_title),
                         getString(R.string.error_start_message),
                     )
-                    showStartOverlay()
+                    binding.startOverlay.visibility = View.VISIBLE
+                    binding.controlsRoot.visibility = View.GONE
                 }
             }
         }, "mdg-emu-loop").also { it.start() }
@@ -397,26 +467,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     // --- Overlays e erros ----------------------------------------------------
 
-    private fun showStartOverlay(label: String? = null) {
-        binding.startOverlay.visibility = View.VISIBLE
-        binding.controlsRoot.visibility = View.GONE
-        binding.loadingOverlay.visibility = View.GONE
-        binding.settingsPanel.visibility = View.GONE
-        binding.scrimSettings.visibility = View.GONE
-        binding.textStartSubtitle.text = if (label != null) {
-            getString(R.string.select_folder_subtitle) + " (" + label + ")"
-        } else {
-            getString(R.string.select_folder_subtitle)
-        }
-    }
-
     private fun showNativeMissing() {
-        binding.startOverlay.visibility = View.VISIBLE
-        binding.controlsRoot.visibility = View.GONE
-        binding.loadingOverlay.visibility = View.GONE
+        showEmptyLibrary()
         Toast.makeText(this, R.string.error_no_native_title, Toast.LENGTH_LONG).show()
         // O usuário ainda pode tocar em "escolher pasta"; o start avisa de novo.
         binding.btnChooseFolder.setOnClickListener {
+            showError(
+                getString(R.string.error_no_native_title),
+                getString(R.string.error_no_native_message),
+            )
+        }
+        binding.btnEmptyChoose.setOnClickListener {
             showError(
                 getString(R.string.error_no_native_title),
                 getString(R.string.error_no_native_message),

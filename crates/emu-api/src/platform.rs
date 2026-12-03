@@ -81,6 +81,8 @@ pub enum SurfaceDesc {
     Xcb { connection: usize, window: u32 },
     /// X11 sobre Xlib: `(display ptr, window id)`.
     Xlib { display: usize, window: u64 },
+    /// Android: `ANativeWindow*` (opaco).
+    Android { window: usize },
     /// Sem superfície: renderiza offscreen.
     Headless,
 }

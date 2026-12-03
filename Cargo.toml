@@ -20,6 +20,7 @@ members = [
   "crates/emu-platform",
   "crates/emu-platform-android",
   "crates/emu-cli",
+  "crates/emu-android-jni",
   "xtask",
   "tools/pe-info",
 ]

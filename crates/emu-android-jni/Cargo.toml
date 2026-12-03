@@ -1,0 +1,17 @@
+[package]
+name = "emu-android-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "emu"
+crate-type = ["cdylib"]
+
+[dependencies]
+emu-api = { path = "../emu-api" }
+emu-core = { path = "../emu-core" }
+jni = "0.21"
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"

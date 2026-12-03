@@ -48,9 +48,17 @@ class GamePreferences(context: Context) {
     val gameFolder: Uri?
         get() = gameFolderUri?.let(Uri::parse)
 
+    /** Último `.exe` escolhido (relativo à raiz da tree), para "continuar". */
+    var lastExe: String?
+        get() = prefs.getString(KEY_LAST_EXE, null)
+        set(value) {
+            prefs.edit().putString(KEY_LAST_EXE, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "mdg_emu_prefs"
         private const val KEY_GAME_URI = "game_folder_uri"
+        private const val KEY_LAST_EXE = "last_exe"
         private const val KEY_FPS = "fps_limit"
         private const val KEY_RESOLUTION = "resolution"
         const val DEFAULT_FPS = 60

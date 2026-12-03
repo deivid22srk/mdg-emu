@@ -90,6 +90,10 @@ jobs:
       # --- Android SDK + NDK ---------------------------------------------------
       - name: Preparar Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # NÃO incluir "tools": o pacote foi removido do repositório atual e o
+          # sdkmanager falha com "Failed to find package 'tools'".
+          packages: "platform-tools"
 
       - name: Instalar NDK ${{ env.NDK_VERSION }}
         run: |

@@ -23,6 +23,8 @@ pub enum SurfaceKind {
     Headless,
     /// X11 sobre Xlib: `(Display*, Window)`.
     Xlib { display: usize, window: u64 },
+    /// Android: `ANativeWindow*` (opaco).
+    Android { window: usize },
 }
 
 /// Configuração de criação.
@@ -85,6 +87,9 @@ impl VulkanGpu {
             instance_exts.push(ash::vk::KHR_SURFACE_NAME.as_ptr());
             if let SurfaceKind::Xlib { .. } = config.surface {
                 instance_exts.push(ash::vk::KHR_XLIB_SURFACE_NAME.as_ptr());
+            }
+            if let SurfaceKind::Android { .. } = config.surface {
+                instance_exts.push(ash::vk::KHR_ANDROID_SURFACE_NAME.as_ptr());
             }
         }
 
@@ -174,6 +179,24 @@ impl VulkanGpu {
                     // SAFETY: display/window do X11 válidos.
                     surface = unsafe { xlib.create_xlib_surface(&ci, None) }
                         .map_err(|e| EmuError::Gpu(format!("create_xlib_surface: {e}")))?;
+                }
+                SurfaceKind::Android { window } => {
+                    #[cfg(target_os = "android")]
+                    {
+                        let android = ash::khr::android_surface::Instance::new(&entry, &instance);
+                        let ci = vk::AndroidSurfaceCreateInfoKHR::default()
+                            .window(window as *mut _);
+                        // SAFETY: `ANativeWindow*` válido.
+                        surface = unsafe { android.create_android_surface(&ci, None) }
+                            .map_err(|e| EmuError::Gpu(format!("create_android_surface: {e}")))?;
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let _ = window;
+                        return Err(EmuError::Gpu(
+                            "superfície Android só no alvo Android".into(),
+                        ));
+                    }
                 }
                 SurfaceKind::Headless => unreachable!(),
             }
