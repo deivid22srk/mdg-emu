@@ -190,6 +190,14 @@ pub struct Machine {
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
     pub jit: Option<emu_cpu_jit::Jit>,
+    /// Backend gráfico (Vulkan ou nulo). A camada D3D8 fala só com este trait.
+    pub gpu: Option<Box<dyn emu_api::gpu::GpuBackend>>,
+    /// Alvo de renderização atual (superfície/backbuffer).
+    pub render_target: Option<emu_api::gpu::GpuResource>,
+    /// Última cor de limpeza pedida pelo D3D8 (para tirar screenshot).
+    pub last_clear: Option<emu_api::gpu::ClearColor>,
+    /// Se o D3D8 pediu `Present` desde a última leitura.
+    pub present_pending: bool,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -281,6 +289,10 @@ impl Machine {
             instructions: 0,
             frames: 0,
             jit: None,
+            gpu: None,
+            render_target: None,
+            last_clear: None,
+            present_pending: false,
         })
     }
 

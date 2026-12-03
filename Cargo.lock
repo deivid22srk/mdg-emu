@@ -90,6 +90,7 @@ dependencies = [
  "emu-cpu",
  "emu-cpu-jit",
  "emu-d3d8",
+ "emu-gpu",
  "emu-mem",
  "emu-pe",
  "emu-vfs",

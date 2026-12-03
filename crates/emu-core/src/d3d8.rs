@@ -178,7 +178,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         16 => Ok((0, 5)), // Reset
         // Present(pThis, src, dst, hwnd): apresenta o quadro atual.
         17 => {
-            // (o backend GPU real responde ao `Present` da fila de comandos)
+            m.present_pending = true;
+            if let Some(gpu) = m.gpu.as_mut() {
+                let _ = gpu.flush();
+            }
             Ok((0, 7))
         }
         // GetBackBuffer(pThis, swapchain, index, type, **surface)
@@ -263,9 +266,35 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         35 => Ok((0, 4)), // GetDepthStencilSurface
         36 => Ok((0, 3)), // BeginScene
         37 => Ok((0, 3)), // EndScene
-        // Clear(pThis, flags, color, z, stencil)
+        // Clear(pThis, Count, pRects, Flags, Color, Z, Stencil)
+        // args: [0]=Count, [1]=pRects, [2]=Flags, [3]=Color, [4]=Z, [5]=Stencil.
         38 => {
-            let _color = args[3];
+            let flags = args[2];
+            let color = args[3];
+            let clear_color = if (flags & 1) != 0 {
+                // D3DCOLOR é ARGB (u32).
+                let a = ((color >> 24) & 0xFF) as f32 / 255.0;
+                let r = ((color >> 16) & 0xFF) as f32 / 255.0;
+                let g = ((color >> 8) & 0xFF) as f32 / 255.0;
+                let b = (color & 0xFF) as f32 / 255.0;
+                emu_api::gpu::ClearColor { r, g, b, a }
+            } else {
+                emu_api::gpu::ClearColor {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }
+            };
+            m.last_clear = Some(clear_color);
+            if let Some(gpu) = m.gpu.as_mut() {
+                let cmd = emu_api::gpu::GpuCommand::Clear {
+                    color: clear_color,
+                    depth: None,
+                    stencil: None,
+                };
+                let _ = gpu.submit(cmd);
+            }
             Ok((0, 7))
         }
         39..=51 => Ok((0, 5)), // SetTransform..GetClipPlane (aprox)
