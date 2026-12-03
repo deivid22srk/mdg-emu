@@ -64,6 +64,21 @@ MSVCRT) e roda a inicialização da CRT; o launcher sai sozinho (é fino e depen
 do comportamento completo do engine). **Não é alvo imediato** (o Madagascar é),
 mas exercitou o carregamento de DLLs do jogo.
 
+## App Android (Fase 2/M14)
+
+**O APK compila no CI** (`.github/workflows/android.yml`, artefato `mdg-emu-apk`,
+release ~2,4 MB). Contém `libemu.so` (arm64-v8a) com os 10 símbolos JNI e a UI.
+O app tem:
+- **biblioteca de jogos** com capas: varre a pasta (SAF) até 2 níveis, detecta
+  `.exe` (esconde instaladores), procura capa (`game.jpg`, `cover.*`, ...) e gera
+  uma capa com gradiente+iniciais quando não há imagem; toque inicia o jogo;
+- controles touch (d-pad + A/B/X/Y + start/select + gatilhos) e gamepad físico;
+- configurações só de FPS e resolução (filosofia zero-fuss).
+
+Pendências do lado Rust (M14): `emu-platform-android` (ANativeWindow, tempo,
+eventos) já esboçado; a swapchain `VK_KHR_android_surface` já existe no Vulkan.
+Ver `docs/ANDROID.md`.
+
 ## Como testar um jogo novo
 1. `pe-info ARQUIVO.exe` → seções, imports, TLS, relocações.
 2. Procurar imports de `d3d8.dll`/`ddraw.dll`/`opengl32.dll`/`dsound`/`dinput`.

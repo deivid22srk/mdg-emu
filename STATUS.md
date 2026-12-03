@@ -15,6 +15,7 @@ Estado atual do emulador. Atualizado a cada marco.
 | M4 — CPU/runtime completos | ✅ | `Game.exe` roda o init completo (CRT+x87+SSE) e entra no loop; ~800k+ instruções |
 | M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 + loop de mensagens; falta janela real receber teclas |
 | M6 — D3D8 mínimo | 🚧 | Infra COM + dispatcher IDirect3D8/Device8; o jogo ainda não chega ao `Direct3DCreate8` |
+| M14 (adiantado) — App Android | 🚧 | **APK compila no CI** (~2,4 MB, com `libemu.so`); biblioteca de jogos com capas; falta o backend Android em si |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
 | M9 — JIT x86→AArch64 | ⏳ | — |
