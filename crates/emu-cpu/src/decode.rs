@@ -226,8 +226,19 @@ impl<'a> Decoder<'a> {
         let hi = self.u16()? as u32;
         Ok(lo | (hi << 16))
     }
+    fn i16(&mut self) -> Result<i16, DecodeError> {
+        Ok(self.u16()? as i16)
+    }
     fn i32(&mut self) -> Result<i32, DecodeError> {
         Ok(self.u32()? as i32)
+    }
+    /// Imediato sensível ao prefixo 0x66 (16 ou 32 bits).
+    fn imm(&mut self) -> Result<i32, DecodeError> {
+        if self.op16 {
+            Ok(self.i16()? as i32)
+        } else {
+            self.i32()
+        }
     }
 }
 
@@ -252,6 +263,8 @@ fn decode_rm(
     rm: u8,
     size: u8,
 ) -> Result<Operand, DecodeError> {
+    // Prefixo 0x66: operand-size 16 para formas de 32 bits.
+    let size = if size == 4 && d.op16 { 2 } else { size };
     if modbits == 3 {
         return Ok(match size {
             1 => Operand::Reg8(rm),
@@ -386,7 +399,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
             let imm = if op == 0x81 {
-                Operand::Imm(d.i32()?, size)
+                Operand::Imm(d.imm()?, size)
             } else {
                 Operand::Imm(d.i8()? as i32, size)
             };
@@ -456,14 +469,14 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // pop r32
         0x58..=0x5F => Insn::Pop(op - 0x58),
         // push imm32
-        0x68 => Insn::Push(Operand::Imm(d.i32()?, 4)),
+        0x68 => Insn::Push(Operand::Imm(d.imm()?, 4)),
         // push imm8
         0x6A => Insn::Push(Operand::Imm(d.i8()? as i32, 4)),
         // imul r32, r/m32, imm32
         0x69 => {
             let m = d.u8()?;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
-            let imm = d.i32()?;
+            let imm = d.imm()?;
             Insn::Imul {
                 dst: Some(Operand::Reg32((m >> 3) & 7)),
                 src: rm,
@@ -539,7 +552,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             }
             Insn::Mov {
                 dst: rm,
-                src: Operand::Imm(d.i32()?, 4),
+                src: Operand::Imm(d.imm()?, 4),
             }
         }
         // mov r/m8, imm8
@@ -562,7 +575,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // mov r32, imm32
         0xB8..=0xBF => Insn::Mov {
             dst: Operand::Reg32(op - 0xB8),
-            src: Operand::Imm(d.i32()?, 4),
+            src: Operand::Imm(d.imm()?, 4),
         },
         // add/sub/and/or/xor/cmp: 8-bit forms
         0x00 | 0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
@@ -597,7 +610,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         }
         // arith eax, imm32
         0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D => {
-            arith_r_imm(op, Operand::Reg32(0), Operand::Imm(d.i32()?, 4))?
+            arith_r_imm(op, Operand::Reg32(0), Operand::Imm(d.imm()?, 4))?
         }
         // inc/dec r32
         0x40..=0x47 => Insn::Inc(Operand::Reg32(op - 0x40)),
@@ -626,7 +639,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // test eax, imm32
         0xA9 => Insn::Test {
             dst: Operand::Reg32(0),
-            src: Operand::Imm(d.i32()?, 4),
+            src: Operand::Imm(d.imm()?, 4),
         },
         // test al, imm8
         0xA8 => Insn::Test {
@@ -642,7 +655,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             match sub {
                 0 => Insn::Test {
                     dst: rm,
-                    src: Operand::Imm(d.i32()?, size),
+                    src: Operand::Imm(d.imm()?, size),
                 },
                 2 => Insn::Not(rm),
                 3 => Insn::Neg(rm),
@@ -706,8 +719,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             shift_insn(sub, rm, ShiftCount::Cl)?
         }
         // call rel32 / jmp rel32 / jmp rel8
-        0xE8 => Insn::CallRel(d.i32()?),
-        0xE9 => Insn::JmpRel(d.i32()?),
+        0xE8 => Insn::CallRel(d.imm()?),
+        0xE9 => Insn::JmpRel(d.imm()?),
         0xEB => Insn::JmpRel(d.i8()? as i32),
         // ret
         0xC3 => Insn::Ret,
@@ -737,7 +750,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 // jcc rel32
                 0x80..=0x8F => Insn::Jcc {
                     cond: Cond::from_code(op2 - 0x80),
-                    rel: d.i32()?,
+                    rel: d.imm()?,
                 },
                 // setcc r/m8
                 0x90..=0x9F => {
