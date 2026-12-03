@@ -76,8 +76,8 @@ fn get_current_process(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0xFFFF_FFFF)
 }
 
-fn get_command_line_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0020_1000)
+fn get_command_line_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.command_line_ptr())
 }
 
 fn get_module_handle_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {

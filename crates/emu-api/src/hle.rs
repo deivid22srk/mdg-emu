@@ -126,6 +126,9 @@ pub trait HleContext {
     /// Endereço-base do módulo principal.
     fn main_module_base(&self) -> Address;
 
+    /// Ponteiro para a linha de comando do guest.
+    fn command_line_ptr(&self) -> Address;
+
     /// Registra/retorna um handle de módulo carregado.
     fn load_library(&mut self, name: &str) -> u32;
 

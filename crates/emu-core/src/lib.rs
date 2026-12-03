@@ -67,6 +67,8 @@ pub struct Machine {
     pub fault_eip: u32,
     /// Endereço monitorado (watchpoint): imprime `eip` quando muda.
     pub watch_addr: Option<u32>,
+    /// Ponteiro para a linha de comando em memória do guest.
+    pub cmd_line_ptr: u32,
 }
 
 impl Machine {
@@ -104,6 +106,7 @@ impl Machine {
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
             watch_addr: None,
+            cmd_line_ptr: 0,
         })
     }
 
@@ -238,6 +241,21 @@ impl Machine {
             )
             .ok();
         let _ = self.mem.write_u32(stack_top, 0);
+        // Linha de comando real em memória do guest.
+        let cmd = format!("\"{}\"", self.module_path);
+        let bytes = cmd.as_bytes();
+        let cmd_addr = self.heap_cursor;
+        let page_start = cmd_addr & !0xFFF;
+        let page_end = (cmd_addr + bytes.len() as u32 + 1 + 0xFFF) & !0xFFF;
+        let _ = self.mem.map_region(
+            page_start,
+            (page_end - page_start) as usize,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        );
+        let _ = self.mem.write(cmd_addr, bytes);
+        let _ = self.mem.write(cmd_addr + bytes.len() as u32, &[0]);
+        self.heap_cursor = page_end;
+        self.cmd_line_ptr = cmd_addr;
     }
 
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
@@ -450,6 +468,10 @@ impl HleContext for Machine {
 
     fn main_module_base(&self) -> Address {
         self.main_base
+    }
+
+    fn command_line_ptr(&self) -> Address {
+        self.cmd_line_ptr
     }
 
     fn load_library(&mut self, name: &str) -> u32 {
