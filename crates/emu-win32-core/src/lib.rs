@@ -923,12 +923,6 @@ fn reset_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn close_handle_generic(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let h = ctx.arg32(0)?;
-    let _ = ctx.file_close(h);
-    Ok(1)
-}
-
 fn sleep_ms(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
