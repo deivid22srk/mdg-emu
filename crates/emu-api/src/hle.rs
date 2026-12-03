@@ -144,6 +144,25 @@ pub trait HleContext {
     /// `args` são os argumentos na ordem de chamada (arg0 primeiro).
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32>;
 
+    // ---- Objetos COM (D3D8 etc.) ----
+
+    /// Cria um objeto COM no guest com uma vtable de thunks.
+    fn create_com(
+        &mut self,
+        kind: &'static str,
+        methods: &'static [&'static str],
+        data: &[u32],
+    ) -> Address;
+
+    /// Tipo (`kind`) de um objeto COM pelo `this`.
+    fn com_kind(&self, this: Address) -> Option<String>;
+
+    /// Lê um campo de dados de um objeto COM.
+    fn com_data(&self, this: Address, index: usize) -> u32;
+
+    /// Escreve um campo de dados de um objeto COM.
+    fn com_set_data(&mut self, this: Address, index: usize, value: u32);
+
     // ---- Arquivos (delegado à tabela de arquivos do VFS) ----
 
     /// Abre um arquivo. Devolve handle (0 em falha).

@@ -56,6 +56,7 @@ version = "0.1.0"
 dependencies = [
  "emu-api",
  "emu-cpu",
+ "emu-d3d8",
  "emu-mem",
  "emu-pe",
  "emu-vfs",
@@ -80,9 +81,6 @@ dependencies = [
 [[package]]
 name = "emu-d3d8"
 version = "0.1.0"
-dependencies = [
- "emu-api",
-]
 
 [[package]]
 name = "emu-d3d8-shaders"

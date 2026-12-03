@@ -21,10 +21,32 @@ use emu_cpu::Interpreter;
 use emu_mem::GuestArena;
 use emu_vfs::FileTable;
 
+pub mod com;
+pub mod d3d8;
 pub mod thunks;
 
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
 pub const GUEST_CALL_SENTINEL: Address = 0xDEAD_0000;
+
+/// Módulo HLE de `d3d8.dll` (só `Direct3DCreate8`; o resto é COM).
+pub fn d3d8_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn direct3d_create8(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _sdk = ctx.arg32(0)?;
+        let obj = ctx.create_com("IDirect3D8", emu_d3d8::IDIRECT3D8, &[0; 8]);
+        Ok(obj)
+    }
+    HleModule {
+        dll: "d3d8.dll",
+        functions: vec![HleFunction {
+            dll: "d3d8.dll",
+            name: "Direct3DCreate8",
+            convention: CallingConvention::Stdcall,
+            stack_args: 1,
+            handler: direct3d_create8,
+        }],
+    }
+}
 
 /// Import de **dados** de uma DLL do sistema: devolve o valor inicial da
 /// variável (a IAT apontará para uma célula no guest com esse valor).
@@ -118,6 +140,8 @@ pub struct Machine {
     loading_modules: std::collections::HashSet<String>,
     /// Profundidade de carga (limite de segurança).
     load_depth: u32,
+    /// Objetos COM vivos (D3D8 etc.).
+    pub com: crate::com::ComRegistry,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -144,6 +168,7 @@ impl Machine {
                 r.add_module(emu_win32_core::msvcrt_module());
                 r.add_module(emu_win32_ui::module());
                 r.add_module(emu_win32_ui::gdi_module());
+                r.add_module(d3d8_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -183,6 +208,7 @@ impl Machine {
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
             load_depth: 0,
+            com: crate::com::ComRegistry::new(),
         })
     }
 
@@ -298,6 +324,40 @@ impl Machine {
             }
         }
         None
+    }
+
+    /// Cria um objeto COM no guest com uma vtable de thunks.
+    ///
+    /// Devolve o ponteiro `this`. Cada método vira um thunk `com:<kind>:<i>`.
+    pub fn create_com_object(
+        &mut self,
+        kind: &'static str,
+        methods: &[&'static str],
+        data: Vec<u32>,
+    ) -> EmuResult<Address> {
+        let n = methods.len();
+        let vtable = self.guest_alloc((n as u32 + 1) * 4, 4);
+        let this = self.guest_alloc(8, 8);
+        if vtable == 0 || this == 0 {
+            return Err(EmuError::Internal("sem memória para objeto COM".into()));
+        }
+        for (i, _m) in methods.iter().enumerate() {
+            let key = format!("{kind}:{i}");
+            let thunk = self.thunks.register("com", &key);
+            self.mem.write_u32(vtable + i as u32 * 4, thunk)?;
+        }
+        self.mem.write_u32(vtable + n as u32 * 4, 0)?;
+        self.mem.write_u32(this, vtable)?;
+        let id = self.com.alloc_id();
+        self.mem.write_u32(this + 4, id)?;
+        self.com.register(crate::com::ComObject {
+            id,
+            kind,
+            this,
+            methods: methods.to_vec(),
+            data,
+        });
+        Ok(this)
     }
 
     /// Endereço de uma exportação de uma DLL do guest (carrega se preciso).
@@ -595,6 +655,10 @@ impl Machine {
 
     /// Chama um handler HLE: lê argumentos, executa e retorna (`stdcall`).
     fn call_hle(&mut self, dll: &str, func: &str) -> EmuResult<()> {
+        // Métodos COM (`com:<kind>:<index>`)?
+        if dll.eq_ignore_ascii_case("com") {
+            return self.call_com(func);
+        }
         let (handler, convention, stack_args) = {
             let f = self
                 .hle
@@ -620,6 +684,32 @@ impl Machine {
                 self.regs.esp = self.regs.esp.wrapping_add(4);
             }
         }
+        self.regs.eip = ret;
+        Ok(())
+    }
+
+    /// Despacha um método COM (`com:<kind>:<index>`). O `this` está em `ecx`
+    /// e os argumentos na pilha (thiscall: `stdcall` com `this` no registrador).
+    fn call_com(&mut self, func: &str) -> EmuResult<()> {
+        let (kind, index) = func
+            .rsplit_once(':')
+            .ok_or_else(|| EmuError::Internal(format!("método COM inválido: {func}")))?;
+        let index: usize = index
+            .parse()
+            .map_err(|_| EmuError::Internal(format!("índice COM inválido: {func}")))?;
+        let this = self.regs.ecx;
+        let ret = self.mem.read_u32(self.regs.esp)?;
+        // Argumentos na ordem (arg0 = esp+4).
+        let mut args = [0u32; 8];
+        for (i, a) in args.iter_mut().enumerate() {
+            *a = self
+                .mem
+                .read_u32(self.regs.esp.wrapping_add(4 + 4 * i as u32))?;
+        }
+        let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
+        self.regs.eax = result;
+        // thiscall: o método limpa os N argumentos da pilha; ret fica no topo.
+        self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * n);
         self.regs.eip = ret;
         Ok(())
     }
@@ -766,6 +856,28 @@ impl HleContext for Machine {
 
     fn display_size(&self) -> (u32, u32) {
         self.display
+    }
+
+    fn create_com(
+        &mut self,
+        kind: &'static str,
+        methods: &'static [&'static str],
+        data: &[u32],
+    ) -> Address {
+        self.create_com_object(kind, methods, data.to_vec())
+            .unwrap_or(0)
+    }
+
+    fn com_kind(&self, this: Address) -> Option<String> {
+        self.com.by_this(this).map(|o| o.kind.to_string())
+    }
+
+    fn com_data(&self, this: Address, index: usize) -> u32 {
+        self.com.data(this, index)
+    }
+
+    fn com_set_data(&mut self, this: Address, index: usize, value: u32) {
+        self.com.set_data(this, index, value);
     }
 
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {
