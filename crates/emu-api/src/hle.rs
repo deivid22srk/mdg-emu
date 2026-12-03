@@ -215,6 +215,8 @@ pub trait HleContext {
     /// Libera um índice TLS.
     fn tls_free(&mut self, index: u32);
 
+    /// Tamanho de uma alocação do guest (para `HeapSize`). 0 se desconhecido.
+    fn heap_size(&self, addr: Address) -> u32;
     /// Relógio virtual em microssegundos.
     fn now_micros(&self) -> u64;
 

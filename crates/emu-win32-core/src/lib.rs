@@ -186,9 +186,9 @@ fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn heap_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Não rastreamos tamanho; devolve um valor plausível.
-    let _ = ctx.arg32(1)?;
-    Ok(0x1000)
+    // HeapSize(hHeap, flags, lpMem): devolve o tamanho real da alocação.
+    let mem = ctx.arg32(2)?;
+    Ok(ctx.heap_size(mem))
 }
 
 fn virtual_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {

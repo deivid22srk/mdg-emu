@@ -20,51 +20,41 @@ por ~3000 instruções:
 - conversão de strings (`WideCharToMultiByte`), `GetVersionExA`, etc.;
 - HLE com ~130 funções de `kernel32` registradas.
 
-## M4 — onde travou (ponto de retomada)
+## M4/M5 — onde está (ponto de retomada)
 
-O `Game.exe` executa **~12.000 instruções**, com o CRT do MSVC completo
-(SEH via `fs:[0]`, heap, TLS/FLS, strings, locale, x87) e chega ao **reportador
-de erro `/GS` do próprio CRT** (`"Buffer overrun detected!"`, saída 3).
+O `Game.exe` executa **~778.000 instruções** (era 12.347 antes das correções de
+HLE/CPU). O CRT do MSVC inicializa por completo (SEH, heap, TLS, locale, x87,
+SSE/SSE2), o jogo lê arquivos (VFS), usa o registro virtual (ADVAPI32) e chega à
+**inicialização de display/janela** (`EnumDisplaySettingsA`,
+`ChangeDisplaySettingsA`, `CreateWindow`, `DestroyWindow`).
 
-Já corrigido nesta fase:
-- operand-size 16 (prefixo `0x66`);
-- `GetCommandLineA` (agora aloca a linha de comando no guest);
-- `WideCharToMultiByte` com 8 args (antes 6 — deixava lixo na pilha a cada
-  chamada, corrompendo `esp`/retornos);
-- `GetModuleHandleA("mscoree.dll")` → 0 (senão o CRT chama `CorExitProcess`);
-- `test r/m8, imm8` (F6) lia 4 bytes de imediato em vez de 1;
-- VFS real de arquivos; HLE de user32/gdi32; **x87 completo** (FPU).
+Corrigidos nesta fase (cada um destravou milhares de instruções):
+- `GetCPInfo` escrevia 24 B num buffer de 20 → zerava o cookie `/GS`
+  (era o falso "Buffer overrun detected");
+- `WideCharToMultiByte` com 8 args (deixava lixo na pilha a cada chamada);
+- operand-size 16 (`0x66`); `test r/m8, imm8` (F6); `cld`/`std`; `pusha`/`popa`,
+  `cwde`/`cdq`, `enter`, `jecxz`, `xchg r/m8`;
+- **x87** completo e **SSE/SSE2** (mov*, pxor/pand/por, pcmpeq, padd/psub,
+  cvtsi2s, ldmxcsr, ...);
+- `EnumDisplaySettingsA` (DEVMODE em arg(2)) e `RegCreateKeyA` (resultado em
+  arg(2)) — liam argumentos na posição errada e corrompiam memória;
+- `GetModuleHandleA("mscoree")` → 0; `resolve()` ignora sufixo `.dll`.
 
-**Descoberta do bloqueio atual (detalhada):** o CRT chama `__security_check_cookie`
-em `0x55b7cc`. No momento da falha, o cookie **global** `[0x611960]` está correto
-(`0xbb40e64e`), mas o cookie **local** `[ebp-4]` da função em `0x55f6xx` está
-**0** — ou seja, o prólogo que grava o cookie não teve efeito (ou a função foi
-entrada por um caminho que pula o prólogo). O fluxo passa por
-`0x55f6f0 -> 0x55bfc6` (uma rotina de formatação/locale) antes da checagem.
-
-Pistas concretas para a próxima sessão:
-- `0x55f784` faz `mov ecx,[ebp-4]; pop esi; call __security_check_cookie`
-  (comparação direta com o global, sem xor com `ebp`).
-- Investigar se a rotina `0x55bfc6` (chamada 2x com `0x63346c`) ou
-  `0x5652dd` escrevem fora do buffer e zeram `[ebp-4]`.
-- Confirmar o prólogo da função em `0x55f6xx` (começa antes de `0x55f690`).
-
-## Próximos passos concretos (M4)
-
-1. Auditar `atexit`/`_onexit`: o prologue em `0x55c508` grava
-   `ebp`/`fs:[0]` — confirmar que a pilha de SEH e os handlers batem.
-2. Auditar `GetStringTypeA/W`, `LCMapStringA/W`, `GetLocaleInfoA`,
-   `CompareStringA/W` — o CRT monta tabelas de locale com elas e usa o
-   tamanho devolvido.
-3. Implementar `SEH` real (`RaiseException`/`RtlUnwind`) e TLS por thread.
-4. Completar SSE/SSE2.
+**Bloqueio atual:** um `pop_back` de um vetor de ponteiros
+(`[0x6336a8]`/`[0x6336ac]`, elementos de 4 bytes) chama cada elemento como
+função (`call eax` em `0x55bf27`). Um dos elementos vale `0x73752072` = a string
+`"r us"`, então o `call` salta para ASCII e falha. Algo gravou um **ponteiro de
+string onde se esperava um ponteiro de função** (provável HLE devolvendo
+ponteiro, ou o jogo registrando um nome em vez de um callback). Próximo passo:
+achar quem empurra o elemento `0x73752072` (watchpoint na faixa do vetor
+`0x2010c100..0x2010c650`).
 
 ## Ferramentas de debug já prontas
 
-- `EMU_TRACE=1 emu run Game.exe` — trace de instruções + chamadas HLE.
-- `EMU_WATCH=ENDERECO emu run Game.exe` — watchpoint de memória.
-- `EMU_DUMP=1` — despeja slots de vtable.
-- No erro, o CLI imprime `eip`, `esp` e o topo da pilha.
+- `EMU_TRACE=1` — trace de instruções (eax/ecx/ebp/esp) + chamadas HLE.
+- `EMU_WATCH=ENDERECO` — watchpoint de memória (imprime `eip` a cada escrita).
+- `EMU_DUMP=1` — despeja slots de vtable conhecidos.
+- No erro, imprime `eip`, `esp` e o topo da pilha.
 - `MessageBoxA`/`LoadLibraryA` logam o texto/argumento.
 
 ## App Android (paralelo, Fase 2/M14)

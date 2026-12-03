@@ -82,6 +82,8 @@ pub struct Machine {
     pub registry_handles: Vec<(u32, String)>,
     /// Próximo handle de registro.
     next_reg_handle: u32,
+    /// Tamanho de cada alocação do guest (`endereço -> tamanho`).
+    pub alloc_sizes: std::collections::HashMap<u32, u32>,
 }
 
 impl Machine {
@@ -129,6 +131,7 @@ impl Machine {
             registry: std::collections::HashMap::new(),
             registry_handles: Vec::new(),
             next_reg_handle: 0x8000_0001,
+            alloc_sizes: std::collections::HashMap::new(),
         })
     }
 
@@ -639,6 +642,8 @@ impl HleContext for Machine {
             emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
         );
         self.heap_cursor = end;
+        // Registra o tamanho exato (para `HeapSize`).
+        self.alloc_sizes.insert(base, size);
         base
     }
 
@@ -662,6 +667,10 @@ impl HleContext for Machine {
         if let Some(slot) = self.tls.get_mut(index as usize) {
             *slot = 0;
         }
+    }
+
+    fn heap_size(&self, addr: Address) -> u32 {
+        self.alloc_sizes.get(&addr).copied().unwrap_or(0)
     }
 
     fn now_micros(&self) -> u64 {
