@@ -40,7 +40,12 @@ e render `0x55b64f`), chama `DestroyWindow`, `ChangeDisplaySettingsA`
 - **pilha dedicada por thread** em `0x0100_0000`;
 - `WaitForSingleObject` bloqueia até a thread-alvo terminar;
 - `CreateMutexA` com `ERROR_ALREADY_EXISTS`; seed do registro; vários modos de
-  vídeo em `EnumDisplaySettingsA`.
+  vídeo em `EnumDisplaySettingsA`;
+- **IO assíncrono** (`ReadFileEx`/`WriteFileEx`/`GetOverlappedResult`/`CancelIo`)
+  comprimido para síncrono, chamando a rotina de conclusão (APC) — o engine
+  importa esses símbolos para a thread de carregamento de recursos;
+- **`Clear`/`Present` do D3D8 ligados ao `GpuBackend`** (D3DCOLOR ARGB→float),
+  com teste de integração D3D8↔GPU.
 
 **Próximo:** achar por que a thread de render (`0x55b64f`) sai antes de
 `LoadLibraryA("d3d8.dll")` — provável dependência da thread de recursos. Depois,
