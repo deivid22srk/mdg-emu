@@ -278,11 +278,13 @@ impl Machine {
                 let mut b = [0u8; 15];
                 let _ = self.mem.read(self.regs.eip, &mut b);
                 eprintln!(
-                    "#{:<6} eip={:#010x} bytes={:02x?} eax={:#010x} esp={:#010x}",
+                    "#{:<6} eip={:#010x} bytes={:02x?} eax={:#010x} ecx={:#010x} eflags={:#010x} esp={:#010x}",
                     self.trace_count,
                     self.regs.eip,
                     &b[..8],
                     self.regs.eax,
+                    self.regs.ecx,
+                    self.regs.eflags,
                     self.regs.esp
                 );
                 self.trace_count += 1;
