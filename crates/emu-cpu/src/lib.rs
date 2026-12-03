@@ -11,6 +11,8 @@
 pub mod decode;
 pub mod flags;
 pub mod interp;
+pub mod x87;
 
 pub use decode::{decode, insn_len, Insn, MemOperand, Operand};
 pub use interp::Interpreter;
+pub use x87::{BinOp, Fpu, X87MemKind, X87};

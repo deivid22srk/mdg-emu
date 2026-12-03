@@ -185,3 +185,32 @@ mod tests {
         assert!(!Cond::A.eval(EFlags::CF.bits()));
     }
 }
+
+#[cfg(test)]
+mod x87_tests {
+    use crate::x87::{BinOp, Fpu};
+
+    #[test]
+    fn pilha_push_pop() {
+        let mut f = Fpu::new();
+        f.push(1.0);
+        f.push(2.0);
+        assert_eq!(f.st(0), 2.0);
+        assert_eq!(f.st(1), 1.0);
+        assert_eq!(f.pop(), 2.0);
+        assert_eq!(f.st(0), 1.0);
+    }
+
+    #[test]
+    fn aritmetica_e_comparacao() {
+        let mut f = Fpu::new();
+        f.push(3.0);
+        f.push(4.0);
+        f.set_st(0, Fpu::apply(BinOp::Mul, f.st(0), f.st(1)));
+        assert_eq!(f.st(0), 12.0);
+        f.push(12.0);
+        assert_eq!(f.compare(1), std::cmp::Ordering::Equal);
+        f.push(1.0);
+        assert_eq!(f.compare(1), std::cmp::Ordering::Less);
+    }
+}

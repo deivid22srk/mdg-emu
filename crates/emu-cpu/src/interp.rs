@@ -3,6 +3,75 @@
 use crate::decode::{decode, effective_address_seg, Insn, Operand, ShiftCount};
 use crate::flags::{set_add_sub_flags, set_logic_flags};
 
+/// Lê um valor x87 de memória conforme o tipo.
+fn read_x87(
+    mem: &mut dyn GuestMemory,
+    regs: &Registers,
+    m: &crate::decode::MemOperand,
+    kind: crate::x87::X87MemKind,
+) -> EmuResult<f64> {
+    use crate::x87::X87MemKind::*;
+    let addr = effective_address_seg(m, regs);
+    Ok(match kind {
+        F32 => f32::from_bits(mem.read_u32(addr)?) as f64,
+        F64 => {
+            let lo = mem.read_u32(addr)? as u64;
+            let hi = mem.read_u32(addr + 4)? as u64;
+            f64::from_bits(lo | (hi << 32))
+        }
+        I16 => mem.read_u16(addr)? as i16 as f64,
+        I32 => mem.read_u32(addr)? as i32 as f64,
+        I64 => {
+            let lo = mem.read_u32(addr)? as u64;
+            let hi = mem.read_u32(addr + 4)? as u64;
+            ((lo | (hi << 32)) as i64) as f64
+        }
+    })
+}
+
+/// Escreve um valor x87 em memória.
+fn write_x87(
+    mem: &mut dyn GuestMemory,
+    regs: &Registers,
+    m: &crate::decode::MemOperand,
+    kind: crate::x87::X87MemKind,
+    v: f64,
+    _integer: bool,
+) -> EmuResult<()> {
+    use crate::x87::X87MemKind::*;
+    let addr = effective_address_seg(m, regs);
+    match kind {
+        F32 => mem.write_u32(addr, (v as f32).to_bits())?,
+        F64 => {
+            let bits = v.to_bits();
+            mem.write_u32(addr, bits as u32)?;
+            mem.write_u32(addr + 4, (bits >> 32) as u32)?;
+        }
+        I16 => {
+            let i = v as i32;
+            mem.write_u16(addr, i as u16)?;
+        }
+        I32 => {
+            let i = v as i32;
+            mem.write_u32(addr, i as u32)?;
+        }
+        I64 => {
+            let i = v as i64 as u64;
+            mem.write_u32(addr, i as u32)?;
+            mem.write_u32(addr + 4, (i >> 32) as u32)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_flag(regs: &mut Registers, bit: EFlags, on: bool) {
+    if on {
+        regs.eflags |= bit.bits();
+    } else {
+        regs.eflags &= !bit.bits();
+    }
+}
+
 fn mask(size: u8) -> u32 {
     match size {
         1 => 0xFF,
@@ -19,6 +88,8 @@ use emu_api::{Address, EmuError, EmuResult};
 pub struct Interpreter {
     /// Habilita diagnóstico de instruções.
     pub trace: bool,
+    /// Unidade de ponto flutuante x87.
+    pub fpu: crate::x87::Fpu,
 }
 
 const STACK_SEGMENT: u16 = 0x23;
@@ -557,9 +628,196 @@ impl Interpreter {
             | Insn::Cmps(size, rep) => {
                 self.exec_string(insn, size, rep, regs, mem)?;
             }
+            Insn::X87(x) => {
+                self.exec_x87(x, regs, mem)?;
+            }
         }
         let _ = STACK_SEGMENT;
         Ok(StepResult::Continue)
+    }
+
+    /// Executa uma instrução x87.
+    fn exec_x87(
+        &mut self,
+        x: crate::x87::X87,
+        regs: &mut Registers,
+        mem: &mut dyn GuestMemory,
+    ) -> EmuResult<()> {
+        use crate::x87::X87;
+        let fpu = &mut self.fpu;
+        match x {
+            X87::Load { mem: m, kind } => {
+                let v = read_x87(mem, regs, &m, kind)?;
+                fpu.push(v);
+            }
+            X87::Store {
+                mem: m,
+                kind,
+                integer,
+            } => {
+                let v = fpu.st(0);
+                write_x87(mem, regs, &m, kind, v, integer)?;
+            }
+            X87::StorePop {
+                mem: m,
+                kind,
+                integer,
+            } => {
+                let v = fpu.st(0);
+                write_x87(mem, regs, &m, kind, v, integer)?;
+                fpu.pop();
+            }
+            X87::BinaryMem {
+                op,
+                mem: m,
+                kind,
+                pop,
+            } => {
+                let b = read_x87(mem, regs, &m, kind)?;
+                let a = fpu.st(0);
+                let r = crate::x87::Fpu::apply(op, a, b);
+                fpu.set_st(0, r);
+                if pop {
+                    fpu.pop();
+                }
+            }
+            X87::CompareMem { mem: m, kind, pop } => {
+                let b = read_x87(mem, regs, &m, kind)?;
+                fpu.push(b);
+                fpu.compare(1);
+                fpu.pop();
+                if pop {
+                    fpu.pop();
+                }
+            }
+            X87::BinarySt { op, i, pop } => {
+                let b = fpu.st(i);
+                let a = fpu.st(0);
+                let r = crate::x87::Fpu::apply(op, a, b);
+                fpu.set_st(0, r);
+                if pop {
+                    fpu.pop();
+                }
+            }
+            X87::BinaryStRev { op, i, pop } => {
+                let b = fpu.st(i);
+                let a = fpu.st(0);
+                let r = crate::x87::Fpu::apply(op, b, a);
+                if pop {
+                    // Forma `fsubp/fdivp`: resultado vai para st(1), depois pop.
+                    fpu.set_st(1, r);
+                    fpu.pop();
+                } else {
+                    fpu.set_st(0, r);
+                }
+            }
+            X87::CompareSt { i, pops } => {
+                fpu.compare(i);
+                for _ in 0..pops {
+                    fpu.pop();
+                }
+            }
+            X87::UCompareSt { i, pops } => {
+                fpu.compare(i);
+                for _ in 0..pops {
+                    fpu.pop();
+                }
+            }
+            X87::CompareInt { i, pop, .. } => {
+                let ord = fpu.compare(i);
+                // fcomi/fucomi afetam ZF/PF/CF como as instruções inteiras.
+                let (cf, zf, pf) = match ord {
+                    std::cmp::Ordering::Greater => (false, false, false),
+                    std::cmp::Ordering::Less => (true, false, false),
+                    std::cmp::Ordering::Equal => (false, true, false),
+                };
+                set_cf(&mut regs.eflags, cf);
+                set_of(&mut regs.eflags, false);
+                set_flag(regs, EFlags::ZF, zf);
+                set_flag(regs, EFlags::PF, pf);
+                if pop {
+                    fpu.pop();
+                }
+            }
+            X87::LoadSt(i) => {
+                let v = fpu.st(i);
+                fpu.push(v);
+            }
+            X87::Exchange(i) => fpu.exchange(i),
+            X87::StoreSt { i, pop } => {
+                let v = fpu.st(0);
+                if i != 0 {
+                    fpu.set_st(i, v);
+                }
+                if pop {
+                    fpu.pop();
+                }
+            }
+            X87::Free(i) => fpu.free(i),
+            X87::LoadConst(k) => {
+                let v = match k {
+                    1 => 1.0,
+                    2 => std::f64::consts::LOG2_10,
+                    3 => std::f64::consts::LOG2_E,
+                    4 => std::f64::consts::PI,
+                    5 => std::f64::consts::LOG10_2,
+                    6 => std::f64::consts::LN_2,
+                    _ => 0.0,
+                };
+                fpu.push(v);
+            }
+            X87::Neg => {
+                let v = -fpu.st(0);
+                fpu.set_st(0, v);
+            }
+            X87::Abs => {
+                let v = fpu.st(0).abs();
+                fpu.set_st(0, v);
+            }
+            X87::Sqrt => {
+                let v = fpu.st(0).sqrt();
+                fpu.set_st(0, v);
+            }
+            X87::Round => {
+                let v = fpu.st(0).round();
+                fpu.set_st(0, v);
+            }
+            X87::Scale => {
+                let s = fpu.st(0).exp2();
+                let v = fpu.st(1) * s;
+                fpu.set_st(1, v);
+                fpu.pop();
+            }
+            X87::Test => fpu.test(),
+            X87::Examine => fpu.examine(),
+            X87::ComparePop2 => {
+                fpu.compare(1);
+                fpu.pop();
+                fpu.pop();
+            }
+            X87::StoreStatusAx => {
+                let st = fpu.status;
+                regs.eax = (regs.eax & 0xFFFF_00FF) | ((st as u32 & 0xFF) << 8);
+            }
+            X87::StoreStatusMem(m) => {
+                let st = fpu.status;
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u16(addr, st)?;
+            }
+            X87::StoreControlMem(m) => {
+                let cw = fpu.control;
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u16(addr, cw)?;
+            }
+            X87::LoadControlMem(m) => {
+                let addr = effective_address_seg(&m, regs);
+                fpu.control = mem.read_u16(addr)?;
+            }
+            X87::IncStp => fpu.top = fpu.top.wrapping_add(1) & 7,
+            X87::DecStp => fpu.top = fpu.top.wrapping_sub(1) & 7,
+            X87::Nop => {}
+        }
+        Ok(())
     }
 
     /// Executa uma instrução de string, aplicando REP se presente.

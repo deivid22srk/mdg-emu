@@ -7,11 +7,114 @@
 //! A pilha tem 8 registradores `st(0)..st(7)`; `st(0)` é o topo. `top` é o
 //! índice do registrador físico que é `st(0)`.
 
-/// Máscaras de `C0..C3` no `status word` (resultado de comparações).
+use crate::decode::MemOperand;
+
+/// Máscaras de `C0..C3` no `status word`.
 pub const C0: u16 = 1 << 8;
 pub const C1: u16 = 1 << 9;
 pub const C2: u16 = 1 << 10;
 pub const C3: u16 = 1 << 14;
+
+/// Operação aritmética x87.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// Tipo do operando de memória x87.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum X87MemKind {
+    F32,
+    F64,
+    I16,
+    I32,
+    I64,
+}
+
+/// Instrução x87 decodificada (com o operando de memória, se houver).
+#[derive(Debug, Clone, Copy)]
+pub enum X87 {
+    /// `fld`/`fild` (push de memória).
+    Load { mem: MemOperand, kind: X87MemKind },
+    /// `fst`/`fist` (sem pop).
+    Store {
+        mem: MemOperand,
+        kind: X87MemKind,
+        integer: bool,
+    },
+    /// `fstp`/`fistp` (com pop).
+    StorePop {
+        mem: MemOperand,
+        kind: X87MemKind,
+        integer: bool,
+    },
+    /// `fadd`/`fsub`/`fmul`/`fdiv` com memória.
+    BinaryMem {
+        op: BinOp,
+        mem: MemOperand,
+        kind: X87MemKind,
+        pop: bool,
+    },
+    /// `fcom`/`fcomp` com memória.
+    CompareMem {
+        mem: MemOperand,
+        kind: X87MemKind,
+        pop: bool,
+    },
+    /// Operação `st(0)` op= `st(i)`.
+    BinarySt { op: BinOp, i: u8, pop: bool },
+    /// Operação `st(i)` op= `st(0)` (formas DC).
+    BinaryStRev { op: BinOp, i: u8, pop: bool },
+    /// `fcom st(i)`; `pops` indica 0, 1 ou 2 pops (fcompp).
+    CompareSt { i: u8, pops: u8 },
+    /// `fucom st(i)`; `pops` 0, 1 ou 2.
+    UCompareSt { i: u8, pops: u8 },
+    /// `fcomi`/`fcomip`/`fucomi`/`fucomip` (afeta EFLAGS).
+    CompareInt { i: u8, pop: bool, unord: bool },
+    /// `fld st(i)`.
+    LoadSt(u8),
+    /// `fxch st(i)`.
+    Exchange(u8),
+    /// `fst st(i)`/`fstp st(i)`.
+    StoreSt { i: u8, pop: bool },
+    /// `ffree st(i)`.
+    Free(u8),
+    /// `fld1`, `fldz`, `fldl2e`, `fldpi`, `fldl2t`, `fldlg2`, `fldln2`.
+    LoadConst(u8),
+    /// `fchs`.
+    Neg,
+    /// `fabs`.
+    Abs,
+    /// `fsqrt`.
+    Sqrt,
+    /// `frndint`.
+    Round,
+    /// `fscale`.
+    Scale,
+    /// `ftst`.
+    Test,
+    /// `fxam`.
+    Examine,
+    /// `fcompp`/`fucompp` (dois pops após comparar).
+    ComparePop2,
+    /// `fnstsw ax`.
+    StoreStatusAx,
+    /// `fnstsw mem16`.
+    StoreStatusMem(MemOperand),
+    /// `fnstcw mem16`.
+    StoreControlMem(MemOperand),
+    /// `fldcw mem16`.
+    LoadControlMem(MemOperand),
+    /// `fincstp`.
+    IncStp,
+    /// `fdecstp`.
+    DecStp,
+    /// Operações sem efeito relevante (`fnop`, `fwait`, `finit`, ...).
+    Nop,
+}
 
 /// Estado da FPU.
 #[derive(Debug, Clone)]
@@ -19,13 +122,13 @@ pub struct Fpu {
     regs: [f64; 8],
     /// Índice do registrador físico que é `st(0)`.
     pub top: u8,
-    /// Tag word (simplificado: 1 = vazio, 0 = válido).
     tags: [bool; 8],
-    /// Control word (default 0x037F).
+    /// Control word.
     pub control: u16,
     /// Status word.
     pub status: u16,
-    /// Último pointer de instrução/dados (fstore/fstenv).
+    /// Último pointer de dados (para `fstsw` não é necessário aqui).
+    pub data_ptr: u32,
     pub ip: u32,
     pub opcode: u16,
 }
@@ -45,6 +148,7 @@ impl Fpu {
             tags: [true; 8],
             control: 0x037F,
             status: 0,
+            data_ptr: 0,
             ip: 0,
             opcode: 0,
         }
@@ -69,25 +173,25 @@ impl Fpu {
         self.tags[p] = false;
     }
 
-    /// Empilha um valor (push).
+    /// Empilha um valor.
     pub fn push(&mut self, v: f64) {
-        self.top = (self.top.wrapping_sub(1)) & 7;
+        self.top = self.top.wrapping_sub(1) & 7;
         let p = self.phys(0);
         self.regs[p] = v;
         self.tags[p] = false;
     }
 
-    /// Desempilha e devolve `st(0)`.
+    /// Desempilha `st(0)`.
     pub fn pop(&mut self) -> f64 {
         let p = self.phys(0);
         let v = self.regs[p];
         self.tags[p] = true;
         self.regs[p] = 0.0;
-        self.top = (self.top.wrapping_add(1)) & 7;
+        self.top = self.top.wrapping_add(1) & 7;
         v
     }
 
-    /// Marca `st(0)` como vazio (ffree/fstp já faz).
+    /// Libera `st(i)`.
     pub fn free(&mut self, i: u8) {
         let p = self.phys(i);
         self.tags[p] = true;
@@ -99,14 +203,24 @@ impl Fpu {
         self.tags[self.phys(i)]
     }
 
-    /// Troca `st(0)` com `st(i)`.
+    /// Troca `st(0)` e `st(i)`.
     pub fn exchange(&mut self, i: u8) {
         let p0 = self.phys(0);
         let pi = self.phys(i);
         self.regs.swap(p0, pi);
-        let (t0, ti) = (self.tags[p0], self.tags[pi]);
-        self.tags[p0] = ti;
-        self.tags[pi] = t0;
+        let (a, b) = (self.tags[p0], self.tags[pi]);
+        self.tags[p0] = b;
+        self.tags[pi] = a;
+    }
+
+    /// Operação aritmética `a op b`.
+    pub fn apply(op: BinOp, a: f64, b: f64) -> f64 {
+        match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => a / b,
+        }
     }
 
     fn set_cc(&mut self, c3: bool, c2: bool, c0: bool) {
@@ -122,27 +236,31 @@ impl Fpu {
         }
     }
 
-    /// Compara `st(0)` com `st(i)` (para `fcom`/`fucom`).
+    /// Compara `st(0)` com `st(i)`; devolve `Less`/`Equal`/`Greater`.
     pub fn compare(&mut self, i: u8) -> std::cmp::Ordering {
         let a = self.st(0);
         let b = self.st(i);
         if a.is_nan() || b.is_nan() {
-            self.set_cc(false, true, true); // unordered
+            self.set_cc(false, true, true);
             return std::cmp::Ordering::Less;
         }
-        if a > b {
-            self.set_cc(false, false, false);
-            std::cmp::Ordering::Greater
-        } else if a < b {
-            self.set_cc(false, false, true);
-            std::cmp::Ordering::Less
-        } else {
-            self.set_cc(true, false, false);
-            std::cmp::Ordering::Equal
+        match a.partial_cmp(&b).unwrap() {
+            std::cmp::Ordering::Greater => {
+                self.set_cc(false, false, false);
+                std::cmp::Ordering::Greater
+            }
+            std::cmp::Ordering::Less => {
+                self.set_cc(false, false, true);
+                std::cmp::Ordering::Less
+            }
+            std::cmp::Ordering::Equal => {
+                self.set_cc(true, false, false);
+                std::cmp::Ordering::Equal
+            }
         }
     }
 
-    /// Compara `st(0)` com zero (`ftst`).
+    /// `ftst`: compara `st(0)` com 0.
     pub fn test(&mut self) {
         let a = self.st(0);
         if a == 0.0 {
@@ -152,5 +270,20 @@ impl Fpu {
         } else {
             self.set_cc(false, false, false);
         }
+    }
+
+    /// `fxam`: classifica `st(0)`.
+    pub fn examine(&mut self) {
+        let a = self.st(0);
+        let (c3, c2, c0) = if a.is_nan() {
+            (false, true, true)
+        } else if a == 0.0 {
+            (true, false, false)
+        } else if a < 0.0 {
+            (false, false, true)
+        } else {
+            (false, false, false)
+        };
+        self.set_cc(c3, c2, c0);
     }
 }

@@ -183,6 +183,8 @@ pub enum Insn {
     Cmps(u8, u8),
     /// Exceção de divisão por zero.
     DivZero,
+    /// Instrução x87 (`0xD8..=0xDF`).
+    X87(crate::x87::X87),
 }
 
 /// Erros do decodificador.
@@ -318,6 +320,441 @@ fn decode_rm(
         size,
         seg: d.seg,
     }))
+}
+
+/// Decodifica uma instrução x87 (`0xD8..=0xDF`) a partir do segundo byte.
+fn decode_x87(
+    op: u8,
+    d: &mut Decoder,
+    regs: &emu_api::cpu::Registers,
+) -> Result<Insn, DecodeError> {
+    use crate::x87::{BinOp, X87MemKind, X87};
+    let b = d.u8()?;
+    let reg = (b >> 3) & 7;
+    let rm = b & 7;
+    let modbits = b >> 6;
+
+    if modbits != 3 {
+        // Operando de memória: lê o ModRM completo.
+        let mem = match decode_rm(d, regs, modbits, rm, 4)? {
+            Operand::Mem(m) => m,
+            _ => unreachable!(),
+        };
+        let f32m = |k: X87MemKind| k;
+        let _ = f32m;
+        let insn = match op {
+            0xD8 => match reg {
+                0 => X87::BinaryMem {
+                    op: BinOp::Add,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                1 => X87::BinaryMem {
+                    op: BinOp::Mul,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                2 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                3 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: true,
+                },
+                4 => X87::BinaryMem {
+                    op: BinOp::Sub,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                5 => X87::BinaryMem {
+                    op: BinOp::Div,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                6 => X87::BinaryMem {
+                    op: BinOp::Sub,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+                _ => X87::BinaryMem {
+                    op: BinOp::Div,
+                    mem,
+                    kind: X87MemKind::F32,
+                    pop: false,
+                },
+            },
+            0xD9 => match reg {
+                0 => X87::Load {
+                    mem,
+                    kind: X87MemKind::F32,
+                },
+                2 => X87::Store {
+                    mem,
+                    kind: X87MemKind::F32,
+                    integer: false,
+                },
+                3 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::F32,
+                    integer: false,
+                },
+                5 => X87::LoadControlMem(mem),
+                6 => X87::StoreControlMem(mem),
+                7 => X87::StoreStatusMem(mem),
+                _ => X87::Nop,
+            },
+            0xDA => match reg {
+                0 => X87::BinaryMem {
+                    op: BinOp::Add,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                1 => X87::BinaryMem {
+                    op: BinOp::Mul,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                2 | 3 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: true,
+                },
+                4 => X87::BinaryMem {
+                    op: BinOp::Sub,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                5 => X87::BinaryMem {
+                    op: BinOp::Div,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                _ => X87::Nop,
+            },
+            0xDB => match reg {
+                0 => X87::Load {
+                    mem,
+                    kind: X87MemKind::I32,
+                },
+                1 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I32,
+                    integer: true,
+                },
+                3 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I32,
+                    integer: true,
+                },
+                5 => X87::Load {
+                    mem,
+                    kind: X87MemKind::F64,
+                },
+                7 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::F64,
+                    integer: false,
+                },
+                _ => X87::Nop,
+            },
+            0xDC => match reg {
+                0 => X87::BinaryMem {
+                    op: BinOp::Add,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                1 => X87::BinaryMem {
+                    op: BinOp::Mul,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                2 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                3 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: true,
+                },
+                4 => X87::BinaryMem {
+                    op: BinOp::Sub,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                5 => X87::BinaryMem {
+                    op: BinOp::Div,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                _ => X87::Nop,
+            },
+            0xDD => match reg {
+                0 => X87::Load {
+                    mem,
+                    kind: X87MemKind::F64,
+                },
+                2 => X87::Store {
+                    mem,
+                    kind: X87MemKind::F64,
+                    integer: false,
+                },
+                3 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::F64,
+                    integer: false,
+                },
+                7 => X87::StoreStatusMem(mem),
+                _ => X87::Nop,
+            },
+            0xDE => match reg {
+                0 => X87::BinaryMem {
+                    op: BinOp::Add,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: true,
+                },
+                1 => X87::BinaryMem {
+                    op: BinOp::Mul,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: true,
+                },
+                4 => X87::BinaryMem {
+                    op: BinOp::Sub,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: true,
+                },
+                5 => X87::BinaryMem {
+                    op: BinOp::Div,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: true,
+                },
+                _ => X87::Nop,
+            },
+            0xDF => match reg {
+                0 => X87::Load {
+                    mem,
+                    kind: X87MemKind::I16,
+                },
+                1 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I16,
+                    integer: true,
+                },
+                3 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I16,
+                    integer: true,
+                },
+                5 => X87::Load {
+                    mem,
+                    kind: X87MemKind::F64,
+                },
+                6 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I64,
+                    integer: true,
+                },
+                7 => X87::StorePop {
+                    mem,
+                    kind: X87MemKind::I64,
+                    integer: true,
+                },
+                _ => X87::Nop,
+            },
+            _ => X87::Nop,
+        };
+        return Ok(Insn::X87(insn));
+    }
+
+    // Formas com registrador (mod == 3).
+    let insn = match op {
+        0xD8 => match reg {
+            0 => X87::BinarySt {
+                op: BinOp::Add,
+                i: rm,
+                pop: false,
+            },
+            1 => X87::BinarySt {
+                op: BinOp::Mul,
+                i: rm,
+                pop: false,
+            },
+            2 => X87::CompareSt { i: rm, pops: 0 },
+            3 => X87::CompareSt { i: rm, pops: 1 },
+            4 => X87::BinarySt {
+                op: BinOp::Sub,
+                i: rm,
+                pop: false,
+            },
+            5 => X87::BinarySt {
+                op: BinOp::Div,
+                i: rm,
+                pop: false,
+            },
+            6 => X87::BinaryStRev {
+                op: BinOp::Sub,
+                i: rm,
+                pop: false,
+            },
+            _ => X87::BinaryStRev {
+                op: BinOp::Div,
+                i: rm,
+                pop: false,
+            },
+        },
+        0xD9 => match reg {
+            0 => X87::LoadSt(rm),
+            1 => X87::Exchange(rm),
+            4 => match rm {
+                0 => X87::Neg,
+                1 => X87::Abs,
+                4 => X87::Test,
+                5 => X87::Examine,
+                _ => X87::Nop,
+            },
+            5 => match rm {
+                4 => X87::Sqrt,
+                5 => X87::Sqrt, // fsin aproximado por 0 (raro)
+                6 => X87::Nop,
+                _ => X87::Nop,
+            },
+            6 => match rm {
+                6 => X87::DecStp,
+                7 => X87::IncStp,
+                _ => X87::Nop,
+            },
+            7 => match rm {
+                3 => X87::Scale,
+                4 => X87::Round,
+                _ => X87::Nop,
+            },
+            _ => X87::Nop,
+        },
+        0xDA => match reg {
+            0 => X87::LoadConst(0),
+            1 => X87::LoadConst(1),
+            2 => X87::LoadConst(2),
+            3 => X87::LoadConst(3),
+            4 => X87::LoadConst(4),
+            5 => X87::LoadConst(5),
+            6 => X87::LoadConst(6),
+            _ => X87::Nop,
+        },
+        0xDB => match reg {
+            0..=3 => X87::CompareInt {
+                i: rm,
+                pop: false,
+                unord: false,
+            },
+            4 => match rm {
+                2 => X87::StoreStatusAx,
+                3 => X87::Nop,
+                _ => X87::Nop,
+            },
+            5 => X87::CompareInt {
+                i: rm,
+                pop: false,
+                unord: true,
+            },
+            7 => X87::CompareInt {
+                i: rm,
+                pop: true,
+                unord: true,
+            },
+            _ => X87::Nop,
+        },
+        0xDC => match reg {
+            0 => X87::BinarySt {
+                op: BinOp::Add,
+                i: rm,
+                pop: false,
+            },
+            1 => X87::BinarySt {
+                op: BinOp::Mul,
+                i: rm,
+                pop: false,
+            },
+            4 => X87::BinaryStRev {
+                op: BinOp::Sub,
+                i: rm,
+                pop: false,
+            },
+            5 => X87::BinaryStRev {
+                op: BinOp::Div,
+                i: rm,
+                pop: false,
+            },
+            6 => X87::BinarySt {
+                op: BinOp::Sub,
+                i: rm,
+                pop: false,
+            },
+            7 => X87::BinarySt {
+                op: BinOp::Div,
+                i: rm,
+                pop: false,
+            },
+            _ => X87::Nop,
+        },
+        0xDD => match reg {
+            0 => X87::Free(rm),
+            1 => X87::Exchange(rm),
+            2 => X87::StoreSt { i: rm, pop: false },
+            3 => X87::StoreSt { i: rm, pop: true },
+            4 => X87::UCompareSt { i: rm, pops: 0 },
+            5 => X87::CompareInt {
+                i: rm,
+                pop: true,
+                unord: false,
+            },
+            _ => X87::Nop,
+        },
+        0xDE => match reg {
+            3 => X87::ComparePop2,
+            7 => X87::ComparePop2,
+            _ => X87::BinarySt {
+                op: BinOp::Add,
+                i: rm,
+                pop: true,
+            },
+        },
+        0xDF => match reg {
+            5 => X87::CompareInt {
+                i: rm,
+                pop: true,
+                unord: true,
+            },
+            6 => X87::CompareInt {
+                i: rm,
+                pop: true,
+                unord: false,
+            },
+            _ => X87::Nop,
+        },
+        _ => X87::Nop,
+    };
+    Ok(Insn::X87(insn))
 }
 
 fn mem_simple(disp: i32, size: u8, seg: u8) -> MemOperand {
@@ -462,6 +899,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         0xAF => Insn::Scas(if d.op16 { 2 } else { 4 }, d.rep),
         0xA6 => Insn::Cmps(1, d.rep),
         0xA7 => Insn::Cmps(if d.op16 { 2 } else { 4 }, d.rep),
+        // instruções x87
+        0xD8..=0xDF => decode_x87(op, &mut d, regs)?,
         // nop / xchg eax, eax
         0x90 => Insn::Nop,
         // push r32
