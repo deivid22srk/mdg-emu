@@ -895,6 +895,44 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+// ---- Threads (stub cooperativo do M4) ----
+
+fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateThread(attrs, stack, start, param, flags, *tid)
+    let start = ctx.arg32(2)?;
+    let param = ctx.arg32(3)?;
+    let tid_ptr = ctx.arg32(5)?;
+    // Executa a thread de forma síncrona (cooperativa) com orçamento limitado,
+    // cobrindo o padrão "cria worker, espera terminar".
+    let _ = ctx.call_guest(start, &[param]);
+    let _ = tid_ptr;
+    // Handle sintético não-nulo.
+    Ok(0x0000_E000)
+}
+
+fn wait_for_single_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WAIT_OBJECT_0: o objeto está sinalizado (threads rodam síncronas).
+    Ok(0)
+}
+
+fn set_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn reset_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn close_handle_generic(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    let _ = ctx.file_close(h);
+    Ok(1)
+}
+
+fn sleep_ms(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
 // ---- Arquivos (reais, via VFS) ----
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -1339,16 +1377,16 @@ pub fn module() -> HleModule {
             f("FindClose", 1, find_close),
             // eventos/mutex/semáforos (stubs)
             f("CreateEventA", 4, unimplemented_stub),
-            f("CreateMutexA", 3, unimplemented_stub),
-            f("CreateSemaphoreA", 4, unimplemented_stub),
+            f("CreateMutexA", 3, create_mutex),
+            f("CreateSemaphoreA", 4, create_semaphore),
             f("ReleaseMutex", 1, unimplemented_stub),
             f("ReleaseSemaphore", 3, unimplemented_stub),
-            f("WaitForSingleObject", 2, unimplemented_stub),
-            f("SetEvent", 1, unimplemented_stub),
-            f("ResetEvent", 1, unimplemented_stub),
-            f("Sleep", 1, unimplemented_stub),
-            // threads (fila no M4)
-            f("CreateThread", 6, unimplemented_stub),
+            f("WaitForSingleObject", 2, wait_for_single_object),
+            f("SetEvent", 1, set_event),
+            f("ResetEvent", 1, reset_event),
+            f("Sleep", 1, sleep_ms),
+            // threads (cooperativas/síncronas)
+            f("CreateThread", 6, create_thread),
             f("ResumeThread", 1, unimplemented_stub),
             f("SuspendThread", 1, unimplemented_stub),
             f("SetThreadPriority", 2, unimplemented_stub),
