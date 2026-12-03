@@ -1,0 +1,15 @@
+### PE de teste D3D8 (tests/d3d8test.exe)
+carregado em 0x00400000, entry 0x00401000
+
+código de saída: 0
+
+### sequencia de chamadas HLE
+    -> HLE KERNEL32.dll!LoadLibraryA (esp=0x001fffb0)
+    -> HLE KERNEL32.dll!GetProcAddress (esp=0x001fffac)
+    -> HLE d3d8.dll!Direct3DCreate8 (esp=0x001fffb0)
+    -> HLE com!IDirect3D8:15 (esp=0x001fffa0)
+    -> HLE com!IDirect3DDevice8:36 (esp=0x001fffb8)
+    -> HLE com!IDirect3DDevice8:38 (esp=0x001fffb0)
+    -> HLE com!IDirect3DDevice8:37 (esp=0x001fffc8)
+    -> HLE com!IDirect3DDevice8:17 (esp=0x001fffc4)
+    -> HLE KERNEL32.dll!ExitProcess (esp=0x001fffdc)
