@@ -691,6 +691,12 @@ impl Interpreter {
                 regs.ebp = frame;
                 regs.esp = regs.esp.wrapping_sub(size as u32);
             }
+            Insn::Cld => {
+                regs.eflags &= !EFlags::DF.bits();
+            }
+            Insn::Std => {
+                regs.eflags |= EFlags::DF.bits();
+            }
         }
         let _ = STACK_SEGMENT;
         Ok(StepResult::Continue)

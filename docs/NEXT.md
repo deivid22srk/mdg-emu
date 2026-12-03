@@ -35,11 +35,19 @@ Já corrigido nesta fase:
 - `test r/m8, imm8` (F6) lia 4 bytes de imediato em vez de 1;
 - VFS real de arquivos; HLE de user32/gdi32; **x87 completo** (FPU).
 
-**Descoberta do bloqueio atual:** o fluxo de init passa por `0x564dae`
-(`call 0x55c508`, helper de SEH com `push ebp`/`fs:[0]`) e por um ponteiro em
-`0x6303c8` instalado pelo jogo (tabela de `atexit`/`_onexit`). Um handler de
-término do CRT retorna/dispatcha de um jeito que o `/GS` interpreta como
-corrupção de pilha.
+**Descoberta do bloqueio atual (detalhada):** o CRT chama `__security_check_cookie`
+em `0x55b7cc`. No momento da falha, o cookie **global** `[0x611960]` está correto
+(`0xbb40e64e`), mas o cookie **local** `[ebp-4]` da função em `0x55f6xx` está
+**0** — ou seja, o prólogo que grava o cookie não teve efeito (ou a função foi
+entrada por um caminho que pula o prólogo). O fluxo passa por
+`0x55f6f0 -> 0x55bfc6` (uma rotina de formatação/locale) antes da checagem.
+
+Pistas concretas para a próxima sessão:
+- `0x55f784` faz `mov ecx,[ebp-4]; pop esi; call __security_check_cookie`
+  (comparação direta com o global, sem xor com `ebp`).
+- Investigar se a rotina `0x55bfc6` (chamada 2x com `0x63346c`) ou
+  `0x5652dd` escrevem fora do buffer e zeram `[ebp-4]`.
+- Confirmar o prólogo da função em `0x55f6xx` (começa antes de `0x55f690`).
 
 ## Próximos passos concretos (M4)
 

@@ -197,6 +197,10 @@ pub enum Insn {
     Cdq,
     /// `enter imm16, imm8`.
     Enter(u16, u8),
+    /// `cld`.
+    Cld,
+    /// `std`.
+    Std,
 }
 
 /// Erros do decodificador.
@@ -914,6 +918,9 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         0xA7 => Insn::Cmps(if d.op16 { 2 } else { 4 }, d.rep),
         // instruções x87
         0xD8..=0xDF => decode_x87(op, &mut d, regs)?,
+        // fxam / ... / cld (FC) / std (FD)
+        0xFC => Insn::Cld,
+        0xFD => Insn::Std,
         // nop / xchg eax, eax
         0x90 => Insn::Nop,
         // push r32
