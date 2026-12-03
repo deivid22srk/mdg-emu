@@ -175,6 +175,17 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_TRACE").is_ok() {
         machine.trace = true;
     }
+    if std::env::var("EMU_JIT").is_ok() {
+        machine.enable_jit(true);
+        println!(
+            "JIT: {}",
+            if machine.jit.is_some() {
+                "ativo"
+            } else {
+                "indisponível (interpretador)"
+            }
+        );
+    }
     if std::env::var("EMU_DUMP").is_ok() {
         use emu_api::memory::GuestMemory;
         for a in [
