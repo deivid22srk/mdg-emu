@@ -12,8 +12,8 @@ Estado atual do emulador. Atualizado a cada marco.
 | M1 — Arquitetura e esqueleto | ✅ | `cargo check`, `cargo clippy -D warnings`, `cargo test --workspace` limpos; `docs/ARCHITECTURE.md`; briefs em `docs/briefs/` |
 | M2 — Radiografia do jogo | ✅ | `tools/pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM) |
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
-| M4 — CPU/runtime completos | 🚧 | `Game.exe` carrega e executa a inicialização do CRT (SEH via fs:[0], heap, strings); falta corrigir corrupção de fluxo |
-| M5 — Janela/mensagens/entrada | ⏳ | — |
+| M4 — CPU/runtime completos | 🚧 | `Game.exe` roda ~12k instruções: CRT completo + x87; falha no reportador `/GS` do próprio CRT |
+| M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 (RegisterClass/CreateWindow/GetActiveWindow/MessageBoxA) iniciado |
 | M6 — D3D8 mínimo | ⏳ | — |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
@@ -43,15 +43,21 @@ Estado atual do emulador. Atualizado a cada marco.
 - `emu-win32-core`: HLE mínimo (`GetStdHandle`, `WriteFile`, `ExitProcess`,
   `GetModuleHandleA`, etc.).
 - `emu-cli`: `emu run ARQUIVO.exe` executa um PE.
+- **App Android**: projeto Gradle + layout `ConstraintLayout` + `MainActivity`/
+  JNI + workflow `.github/workflows/android.yml` (compila o APK no CI) em
+  `android/` e `docs/ANDROID.md` (subagente, Fase 2/M14).
+- **x87**: FPU com pilha de 8 registradores, aritmética, comparações, constantes,
+  carga/descarga de memória (`f32`/`f64`/`i16`/`i32`).
 
 ## O que não funciona (ainda)
 
-- **M4 em andamento:** o `Game.exe` carrega, o CRT do MSVC inicializa (SEH via
-  `fs:[0]`, heap, conversão de strings, TLS) e roda ~3000 instruções, mas o
-  controle de fluxo se corrompe (salta para endereços inválidos). É necessário
-  completar a semântica da CPU/HLE antes de prosseguir.
-- **x87, SSE/SSE2, SEH real, threads** ainda não implementados.
-- **Janela (user32) e D3D8** ainda não.
+- **M4/M5 em andamento:** o `Game.exe` executa ~12.000 instruções (CRT do MSVC
+  completo: SEH via `fs:[0]`, heap, TLS, strings, locale) e chega ao próprio
+  reportador de erro `/GS` ("Buffer overrun detected"). Investigação em
+  `docs/NEXT.md`; provável causa é um HLE que devolve valor/ponteiro que o CRT
+  interpreta como corrupção.
+- **SSE/SSE2, SEH real, threads** ainda não.
+- **Janela real** (backend de plataforma) e **D3D8** ainda não.
 
 ## Medições
 
