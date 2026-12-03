@@ -158,6 +158,15 @@ pub trait HleContext {
     /// Registra um objeto nomeado.
     fn register_named_object(&mut self, name: &str);
 
+    /// Bloqueia a thread atual à espera de um handle.
+    fn block_current_thread(&mut self, handle: u32);
+
+    /// Estado de uma thread: 0=pronta, 1=bloqueada, 2=terminada.
+    fn thread_state(&self, handle: u32) -> Option<u8>;
+
+    /// Marca uma thread como terminada e acorda quem a esperava.
+    fn thread_terminated(&mut self, handle: u32);
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.

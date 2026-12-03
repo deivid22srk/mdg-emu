@@ -193,6 +193,8 @@ pub struct ThreadCtx {
     pub stack_base: u32,
     /// Endereço sentinela de retorno (fim da thread).
     pub sentinel: u32,
+    /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
+    pub wait_handle: u32,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -651,6 +653,7 @@ impl Machine {
             state: 0,
             stack_base: 0,
             sentinel: 0xDEAD_0000,
+            wait_handle: 0,
         });
         self.cur_thread = 0;
         self.thread_yield = false;
@@ -664,18 +667,19 @@ impl Machine {
             // Se a thread atual retornou ao sentinela, marque como terminada.
             let sent = self.threads[self.cur_thread].sentinel;
             if sent != 0 && self.regs.eip == sent {
-                self.threads[self.cur_thread].state = 2;
+                let h = self.threads[self.cur_thread].handle;
+                self.thread_terminated(h);
             }
         }
         if !self.thread_yield {
             return;
         }
         self.thread_yield = false;
-        // Procura a próxima thread pronta; se não houver, retoma a atual.
         let n = self.threads.len();
         if n <= 1 {
             return;
         }
+        // Procura a próxima thread pronta.
         for step in 1..=n {
             let idx = (self.cur_thread + step) % n;
             if self.threads[idx].state == 0 {
@@ -684,10 +688,14 @@ impl Machine {
                 return;
             }
         }
-        // Ninguém pronta: se a atual terminou, encerra o processo.
-        if self.threads.get(self.cur_thread).map(|t| t.state) == Some(2) {
-            self.exit_code = Some(0);
+        // Ninguém pronta no momento. Se a atual ainda pode rodar, continua nela.
+        if self.threads[self.cur_thread].state == 0 {
+            return;
         }
+        // A atual está bloqueada e ninguém a pode satisfazer agora: acorda-a
+        // (evita deadlock em kernels onde a espera não é atendida).
+        self.threads[self.cur_thread].state = 0;
+        self.threads[self.cur_thread].wait_handle = 0;
     }
 
     /// Liga/desliga o JIT x86→AArch64. Faz a sondagem do dispositivo; se não
@@ -1029,9 +1037,13 @@ impl HleContext for Machine {
         // Aloca uma pilha para a thread.
         let stack = self.guest_alloc(256 * 1024, 0x1000);
         let stack_top = stack.wrapping_add(256 * 1024);
-        let sentinel = stack_top;
-        // Monta a pilha: sentinela (retorno) + argumento.
-        let _ = self.mem.write_u32(stack_top, 0xDEAD_0000);
+        // Sentinela de fim de thread (endereço especial detectado pelo escalonador).
+        let sentinel: u32 = 0xDEAD_1000;
+        // Layout da pilha como se o sistema tivesse feito `push arg; call entry`:
+        //   [esp]   = sentinela (endereço de retorno)
+        //   [esp+4] = argumento
+        let _ = self.mem.write_u32(stack_top, arg);
+        let _ = self.mem.write_u32(stack_top.wrapping_sub(4), sentinel);
         let mut regs = emu_api::cpu::Registers::default();
         regs.esp = stack_top.wrapping_sub(4);
         regs.ebp = regs.esp;
@@ -1039,19 +1051,53 @@ impl HleContext for Machine {
         regs.fs_base = self.teb_base;
         regs.fs = 0x3B;
         regs.cs = 0x1B;
-        let _ = self.mem.write_u32(regs.esp, arg);
         self.threads.push(ThreadCtx {
             handle,
             regs,
             state: 0,
             stack_base: stack,
             sentinel,
+            wait_handle: 0,
         });
         handle
     }
 
     fn request_yield(&mut self) {
         self.thread_yield = true;
+    }
+
+    fn block_current_thread(&mut self, handle: u32) {
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.wait_handle = handle;
+        }
+        self.thread_yield = true;
+    }
+
+    fn thread_state(&self, handle: u32) -> Option<u8> {
+        self.threads
+            .iter()
+            .find(|t| t.handle == handle)
+            .map(|t| t.state)
+    }
+
+    fn thread_terminated(&mut self, handle: u32) {
+        if let Some(t) = self.threads.iter_mut().find(|t| t.handle == handle) {
+            t.state = 2;
+        }
+        // Acorda quem esperava por ele.
+        let wake: Vec<u32> = self
+            .threads
+            .iter()
+            .filter(|t| t.state == 1 && t.wait_handle == handle)
+            .map(|t| t.handle)
+            .collect();
+        for h in wake {
+            if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
+                t.state = 0;
+                t.wait_handle = 0;
+            }
+        }
     }
 
     fn named_object_exists(&self, name: &str) -> bool {

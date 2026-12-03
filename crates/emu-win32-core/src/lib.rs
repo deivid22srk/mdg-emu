@@ -943,9 +943,19 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Cede a vez para as outras threads (podem satisfazer a espera).
-    ctx.request_yield();
-    Ok(0) // WAIT_OBJECT_0
+    let handle = ctx.arg32(0)?;
+    // Se for uma thread viva, cede a vez até ela terminar.
+    // (Se não for uma thread conhecida — evento/mutex — devolve sinalizado.)
+    match ctx.thread_state(handle) {
+        Some(0) => {
+            ctx.block_current_thread(handle);
+            Ok(0) // WAIT_OBJECT_0 (será reavaliado ao acordar)
+        }
+        _ => {
+            // Thread terminada, ou objeto não-thread: sinalizado.
+            Ok(0)
+        }
+    }
 }
 
 fn set_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
