@@ -152,6 +152,14 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_TRACE").is_ok() {
         machine.trace = true;
     }
+    if std::env::var("EMU_DUMP").is_ok() {
+        use emu_api::memory::GuestMemory;
+        for a in [0x5ca0c8u32, 0x5ca104, 0x5ca108, 0x5ca10c] {
+            if let Ok(v) = machine.mem.read_u32(a) {
+                eprintln!("DUMP [{a:#010x}] = {v:#010x}");
+            }
+        }
+    }
     if let Ok(v) = std::env::var("EMU_WATCH") {
         machine.watch_addr = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
