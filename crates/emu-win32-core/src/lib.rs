@@ -1648,12 +1648,15 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         String::new()
     };
     if name.is_empty() {
+        ctx.set_last_error(0);
         return Ok(0x0000_D100);
     }
     let already = ctx.named_object_exists(&name);
     ctx.register_named_object(&name);
     if already {
         ctx.set_last_error(0xB7); // ERROR_ALREADY_EXISTS
+    } else {
+        ctx.set_last_error(0); // sucesso: zera o erro
     }
     Ok(0x0000_D100)
 }

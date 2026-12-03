@@ -28,6 +28,14 @@ pub mod thunks;
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
 pub const GUEST_CALL_SENTINEL: Address = 0xDEAD_0000;
 
+/// Quantas instruções cada thread roda antes de o escalonador trocar (simula o
+/// quantum do Windows). Pequeno o bastante para alternar rapidamente entre o
+/// `main` e as threads do engine.
+pub const THREAD_SLICE: u64 = 20_000;
+
+/// Tamanho da pilha de cada thread de guest (256 KiB).
+pub const THREAD_STACK_SIZE: u32 = 256 * 1024;
+
 /// Módulo HLE de `d3d8.dll` (só `Direct3DCreate8`; o resto é COM).
 pub fn d3d8_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
@@ -162,6 +170,8 @@ pub struct Machine {
     loading_modules: std::collections::HashSet<String>,
     /// Nomes de objetos de sincronização criados (mutex/evento).
     pub named_objects: Vec<String>,
+    /// Próxima base de pilha de thread (região 0x0100_0000).
+    thread_stack_cursor: u32,
     /// Profundidade de carga (limite de segurança).
     load_depth: u32,
     /// Objetos COM vivos (D3D8 etc.).
@@ -261,6 +271,7 @@ impl Machine {
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
             named_objects: Vec::new(),
+            thread_stack_cursor: 0x0100_0000,
             load_depth: 0,
             com: crate::com::ComRegistry::new(),
             threads: Vec::new(),
@@ -589,6 +600,20 @@ impl Machine {
         Ok(())
     }
 
+    /// Reserva uma pilha de thread numa região dedicada (0x0100_0000+).
+    fn alloc_thread_stack(&mut self) -> Address {
+        let stack = self.thread_stack_cursor;
+        let size = THREAD_STACK_SIZE;
+        // Mapeia com folga acima do topo (o sentinela/arg ficam no topo exato).
+        let _ = self.mem.map_region(
+            stack,
+            (size + 0x1000) as usize,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        );
+        self.thread_stack_cursor = stack.wrapping_add(size + 0x2000);
+        stack
+    }
+
     /// Prepara a pilha e posiciona `eip` no ponto de entrada.
     pub fn start(&mut self, entry: Address, stack_top: Address) {
         self.regs = Registers::default();
@@ -715,11 +740,22 @@ impl Machine {
     }
 
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
+    ///
+    /// Faz **time-slicing cooperativo**: troca de thread a cada
+    /// [`THREAD_SLICE`] instruções, simulando a concorrência do Windows (o jogo
+    /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
+        let mut slice = 0u64;
         while executed < budget {
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
+            }
+            // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
+            slice += 1;
+            if slice >= THREAD_SLICE && self.threads.len() > 1 {
+                slice = 0;
+                self.thread_yield = true;
             }
             self.schedule_threads();
             // Intercepta thunk?
@@ -1034,9 +1070,10 @@ impl HleContext for Machine {
     fn spawn_thread(&mut self, entry: Address, arg: Address) -> Address {
         let handle = self.next_thread_handle;
         self.next_thread_handle += 4;
-        // Aloca uma pilha para a thread.
-        let stack = self.guest_alloc(256 * 1024, 0x1000);
-        let stack_top = stack.wrapping_add(256 * 1024);
+        // Aloca uma pilha para a thread numa região própria (0x0100_0000),
+        // longe do heap (0x2000_0000) e da pilha principal (0x0020_0000).
+        let stack = self.alloc_thread_stack();
+        let stack_top = stack.wrapping_add(THREAD_STACK_SIZE);
         // Sentinela de fim de thread (endereço especial detectado pelo escalonador).
         let sentinel: u32 = 0xDEAD_1000;
         // Layout da pilha como se o sistema tivesse feito `push arg; call entry`:
