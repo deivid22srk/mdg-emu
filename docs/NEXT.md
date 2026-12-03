@@ -22,29 +22,29 @@ por ~3000 instruções:
 
 ## M4/M5/M6 — estado atual
 
-O `Game.exe` **executa o init completo e entra no loop** (não sai mais com
-código 1). Em ~1 minuto passa de 500k instruções. O loop atual está em
-`0x55d9xx` / `0x5614xx` (inicialização de engine/threads com
-`EnterCriticalSection` em pares e `HeapSize`).
+O `Game.exe` executa ~790k instruções. O CRT roda por completo, o VFS e o
+registro virtual funcionam, e a camada **D3D8 foi validada de ponta a ponta** por
+um PE de teste (`tests/d3d8test.exe`): `Direct3DCreate8` → `CreateDevice` →
+`BeginScene` → `Clear` → `EndScene` → `Present` → saída 0.
 
-**Já pronto:**
-- CPU: inteiro, x87, SSE/SSE2; `cld`/`std`, `pusha`/`popa`, `cwde`/`cdq`,
-  `enter`, `jecxz`, `xchg r/m8`, operand-size 16.
-- HLE: kernel32 (~150 funções), user32/gdi32 (janela, mensagens, display),
-  advapi32 (registro virtual), msvcrt (`_initterm`/`__getmainargs`/strings),
-  **threads** (`CreateThread` cooperativo inline, `CreateMutexA`,
-  `WaitForSingleObject`, `SetEvent`, `Sleep`).
-- Loader de DLLs do guest (imports/exports/relocação recursiva).
-- **Infra COM** (vtable de thunks) + **dispatcher D3D8** (IDirect3D8,
-  IDirect3DDevice8, texture/surface, ~100 métodos) + `Direct3DCreate8`.
+O Madagascar, porém, **sai com código 1 antes de chegar ao `Direct3DCreate8`**.
+Fluxo observado: cria o mutex `Madagascar Running`, abre `data\mdgdict.bnx`, lê
+`HKCU\Software\Activision\Madagascar\Settings\{Options,Display}\...` (seeded),
+cria 2 threads (recursos `0x51cb70` — sai logo porque o flag em `0x60d80c` é 0 —
+e render `0x55b64f`), chama `DestroyWindow`, `ChangeDisplaySettingsA`
+(CDS_FULLSCREEN) e `ExitProcess(1)`.
 
-**Próximos passos (prioridade):**
-1. **Agendador de threads cooperativas** com troca de contexto real (`esp`/`ebp`
-  por thread) — o jogo cria workers; hoje rodamos inline.
-2. **SEH real** (`RaiseException`/`RtlUnwind`) — o engine usa try/catch.
-3. Fazer o loop de mensagens entregar eventos e **fazer o jogo chegar ao
-  `Direct3DCreate8`** (o dispatcher já está pronto).
-4. `WndProc` real via `call_guest`.
+**Avanços desta fase:**
+- **time-slicing de threads** (troca a cada 20k instruções) — sem isso o `main`
+  nunca cede a vez e as threads não rodam;
+- **pilha dedicada por thread** em `0x0100_0000`;
+- `WaitForSingleObject` bloqueia até a thread-alvo terminar;
+- `CreateMutexA` com `ERROR_ALREADY_EXISTS`; seed do registro; vários modos de
+  vídeo em `EnumDisplaySettingsA`.
+
+**Próximo:** achar por que a thread de render (`0x55b64f`) sai antes de
+`LoadLibraryA("d3d8.dll")` — provável dependência da thread de recursos. Depois,
+ligar `Clear`/`Present` do D3D8 ao backend Vulkan para o primeiro frame real.
 
 ## Ferramentas de debug
 
