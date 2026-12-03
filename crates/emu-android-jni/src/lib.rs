@@ -166,6 +166,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         STATE
             .instructions
             .store(machine.instructions, Ordering::Relaxed);
+        if machine.frames > 0 {
+            // Se o D3D8 está apresentando, usa o contador real de quadros.
+            STATE.frames.store(machine.frames, Ordering::Relaxed);
+        }
     }
 }
 

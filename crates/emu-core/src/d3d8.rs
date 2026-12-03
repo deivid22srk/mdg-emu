@@ -179,6 +179,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // Present(pThis, src, dst, hwnd): apresenta o quadro atual.
         17 => {
             m.present_pending = true;
+            m.frames += 1;
             if let Some(gpu) = m.gpu.as_mut() {
                 let _ = gpu.flush();
             }
