@@ -51,6 +51,20 @@ e render `0x55b64f`), chama `DestroyWindow`, `ChangeDisplaySettingsA`
 `LoadLibraryA("d3d8.dll")` — provável dependência da thread de recursos. Depois,
 ligar `Clear`/`Present` do D3D8 ao backend Vulkan para o primeiro frame real.
 
+## Descoberta do gargalo (init do engine)
+
+O `main` chama a **rotina de init do engine em `0x462aa0`** com os parâmetros de
+vídeo. Ela cria semáforos, cria a thread de render (`0x55b64f`, corpo em
+`0x55cf45`), chama `ResumeThread`, `WaitForSingleObject`, `ReleaseMutex`/
+`ReleaseSemaphore` e `Sleep` — e **retorna 0 (falha)**. O `main` então vai para o
+caminho `0x464a77`, destrói a janela e retorna 1. `Direct3DCreate8` só é chamado
+**depois** que o init passa.
+
+Ou seja, o gargalo é a **coordenação de thread/semáforo** dessa rotina, não o
+D3D8. Próximo passo concreto: dar estado real aos objetos de sincronização
+(semáforo/evento/mutex nomeados com contagem) e revisar `WaitForSingleObject`
+para só acordar quando os semáforos estiverem efetivamente sinalizados.
+
 ## Ferramentas de debug
 
 - `EMU_TRACE=1`, `EMU_WATCH=ENDERECO`, `EMU_DUMP=1`.
