@@ -943,6 +943,9 @@ fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let access = ctx.arg32(1)?;
     let creation = ctx.arg32(4)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[CreateFileA] {name}");
+    }
     let want_write = access & GENERIC_WRITE != 0;
     let create = matches!(creation, CREATE_ALWAYS | CREATE_NEW | OPEN_ALWAYS) || want_write;
     let truncate = matches!(creation, CREATE_ALWAYS | TRUNCATE_EXISTING);
@@ -1030,7 +1033,11 @@ fn set_end_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_file_attributes(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name_ptr = ctx.arg32(0)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
-    Ok(ctx.file_attributes(&name))
+    let a = ctx.file_attributes(&name);
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[GetFileAttributesA] {name} -> {a:#010x}");
+    }
+    Ok(a)
 }
 
 fn get_file_attributes_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {

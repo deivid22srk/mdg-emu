@@ -334,9 +334,23 @@ fn peek_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn get_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Bloquearia esperando mensagem; devolve 0 (WM_QUIT acaba o loop).
-    Ok(0)
+fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IMPORTANTE: devolver 0 significa "WM_QUIT" e encerra o loop do jogo.
+    // Devolvemos uma mensagem WM_NULL (no-op) para manter o loop vivo, e
+    // cedemos a vez para que as threads de trabalho (engine) rodem.
+    let msg = ctx.arg32(0)?;
+    if msg != 0 {
+        let hwnd = ctx.main_hwnd();
+        ctx.memory_write_u32(msg, hwnd)?; // hwnd
+        ctx.memory_write_u32(msg + 4, 0)?; // message = WM_NULL
+        ctx.memory_write_u32(msg + 8, 0)?; // wParam
+        ctx.memory_write_u32(msg + 12, 0)?; // lParam
+        ctx.memory_write_u32(msg + 16, 0)?; // time
+        ctx.memory_write_u32(msg + 20, 0)?; // pt.x
+        ctx.memory_write_u32(msg + 24, 0)?; // pt.y
+    }
+    ctx.request_yield();
+    Ok(1)
 }
 
 fn translate_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
