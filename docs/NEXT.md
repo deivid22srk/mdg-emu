@@ -23,18 +23,22 @@ por ~3000 instruções:
 ## M4 — onde travou (ponto de retomada)
 
 O jogo **corrompe o controle de fluxo** e salta para um endereço no heap
-(`0x20005f40`), causando falha de leitura. Investigação feita:
+(`0x20006f40`), causando falha de leitura. Investigação feita:
+
 - **Corrigido:** operand-size 16 (prefixo `0x66`) — o decoder dessincronizava no
-  `cmp word [eax], 0x5a4d` (checagem do header "MZ"). Foi a causa de uma classe
-  de erros.
-- **Corrigido:** `GetCommandLineA` retornava um ponteiro não mapeado; agora
-  aloca a linha de comando no guest.
-- **Suspeito atual (reduzido):** o slot `[0x5ca0c8]` está **correto** — é um thunk
-  HLE (`0x70000370`) instalado pelo loader; `call *[0x5ca0c8]` é chamada
-  indireta legítima ao HLE. O valor `0x20005f40` que aparece no `eax` é o
-  **retorno de uma função HLE** (via `call *%edi` em `0x561d8f`). Ou seja: algum
-  handler de `kernel32` devolve um ponteiro/valor errado. Próximo passo: rastrear
-  qual thunk é chamado em `0x561d8f` e auditar o handler correspondente.
+  `cmp word [eax], 0x5a4d` (checagem do header "MZ").
+- **Corrigido:** `GetCommandLineA` retornava um ponteiro não mapeado.
+- **Descartado:** o slot `[0x5ca0c8]` está **correto** (é um thunk HLE que eu
+  instalei). O laço `shl ecx,1; inc edi; test; jge` (contagem de bits) também
+  está correto.
+- **Descoberta final:** o `ret` em `0x561e5e` **não volta** para o endereço de
+  retorno empilhado; em vez disso `eip` vira `0x20006f40`. Como `eip` só é
+  escrito por `ret`/`jmp`/`call`, isso indica uma chamada anterior que deixou o
+  `ret` endereço errado no topo da pilha — provavelmente um handler HLE com
+  `stack_args` errado (limpa de menos/mais) ou uma função HLE que devolve
+  ponteiro que o CRT usa para cálculo de pilha. Próximo passo: para cada
+  `call *%edi` no caminho de init, registrar o thunk chamado (o trace já mostra
+  `-> HLE ...`) e conferir `stack_args` de cada um.
 
 ## Próximos passos concretos (M4)
 
