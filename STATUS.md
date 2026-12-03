@@ -12,7 +12,7 @@ Estado atual do emulador. Atualizado a cada marco.
 | M1 — Arquitetura e esqueleto | ✅ | `cargo check`, `cargo clippy -D warnings`, `cargo test --workspace` limpos; `docs/ARCHITECTURE.md`; briefs em `docs/briefs/` |
 | M2 — Radiografia do jogo | ✅ | `tools/pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM) |
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
-| M4 — CPU/runtime completos | ⏳ | — |
+| M4 — CPU/runtime completos | 🚧 | `Game.exe` carrega e executa a inicialização do CRT (SEH via fs:[0], heap, strings); falta corrigir corrupção de fluxo |
 | M5 — Janela/mensagens/entrada | ⏳ | — |
 | M6 — D3D8 mínimo | ⏳ | — |
 | M7 — Pipeline fixo | ⏳ | — |
@@ -46,9 +46,12 @@ Estado atual do emulador. Atualizado a cada marco.
 
 ## O que não funciona (ainda)
 
-- Tudo de M4 para cima: x87, SSE, SEH, threads, janela, D3D8 de verdade.
-- Custom CRT do MSVC (strings/locale) ainda não; o jogo importa funções de
-  `KERNEL32` que ainda não estão no HLE.
+- **M4 em andamento:** o `Game.exe` carrega, o CRT do MSVC inicializa (SEH via
+  `fs:[0]`, heap, conversão de strings, TLS) e roda ~3000 instruções, mas o
+  controle de fluxo se corrompe (salta para endereços inválidos). É necessário
+  completar a semântica da CPU/HLE antes de prosseguir.
+- **x87, SSE/SSE2, SEH real, threads** ainda não implementados.
+- **Janela (user32) e D3D8** ainda não.
 
 ## Medições
 
