@@ -902,11 +902,13 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let start = ctx.arg32(2)?;
     let param = ctx.arg32(3)?;
     let tid_ptr = ctx.arg32(5)?;
-    // Executa a thread de forma síncrona (cooperativa) com orçamento limitado,
-    // cobrindo o padrão "cria worker, espera terminar".
+    if tid_ptr != 0 {
+        ctx.memory_write_u32(tid_ptr, 0x1238)?;
+    }
+    // Execução cooperativa: roda a thread inline (a maioria dos jogos cria um
+    // worker que contém o loop principal). O agendamento com troca de contexto
+    // é o próximo passo; por ora executar inline mantém o jogo vivo.
     let _ = ctx.call_guest(start, &[param]);
-    let _ = tid_ptr;
-    // Handle sintético não-nulo.
     Ok(0x0000_E000)
 }
 
