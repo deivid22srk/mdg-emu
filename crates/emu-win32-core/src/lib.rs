@@ -793,8 +793,9 @@ fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegCreateKeyA(HKEY, lpSubKey, phkResult): o resultado é arg(2).
     let sub_ptr = ctx.arg32(1)?;
-    let out = ctx.arg32(3)?;
+    let out = ctx.arg32(2)?;
     let sub = if sub_ptr == 0 {
         String::new()
     } else {

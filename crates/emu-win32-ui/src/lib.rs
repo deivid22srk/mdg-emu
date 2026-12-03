@@ -89,16 +89,22 @@ fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let mode = ctx.arg32(1)?;
-    if mode == 0 {
-        return Ok(0); // fim da enumeração
+    // BOOL EnumDisplaySettingsA(lpszDeviceName, iModeNum, lpDevMode)
+    // arg0 = nome do dispositivo, arg1 = índice do modo, arg2 = lpDevMode.
+    let mode_num = ctx.arg32(1)?;
+    let mode = ctx.arg32(2)?;
+    // Só reportamos um modo (índice 0); para os demais, "não há mais".
+    if mode_num != 0 || mode == 0 {
+        return Ok(0);
     }
     let (w, h) = ctx.display_size();
-    // DEVMODEA: os campos de resolução são x=0x6c, y=0x70, bits=0x68.
+    // DEVMODEA: dmBitsPerPel=0x68, dmPelsWidth=0x6c, dmPelsHeight=0x70,
+    // dmDisplayFrequency=0x78. Zera os primeiros campos já preenchidos.
     ctx.memory_write_u32(mode.wrapping_add(0x68), 32)?;
     ctx.memory_write_u32(mode.wrapping_add(0x6c), w)?;
     ctx.memory_write_u32(mode.wrapping_add(0x70), h)?;
-    Ok(0) // sem mais modos
+    ctx.memory_write_u32(mode.wrapping_add(0x78), 60)?;
+    Ok(1)
 }
 
 fn change_display_settings_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
