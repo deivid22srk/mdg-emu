@@ -25,6 +25,10 @@ pub struct Registers {
     pub fs: u16,
     pub gs: u16,
     pub ss: u16,
+    /// Base do segmento FS (aponta para o TEB). Segmentos planos usam 0.
+    pub fs_base: u32,
+    /// Base do segmento GS.
+    pub gs_base: u32,
 }
 
 bitflags::bitflags! {

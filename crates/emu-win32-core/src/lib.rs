@@ -81,7 +81,36 @@ fn get_command_line_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_module_handle_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.main_module_base())
+    let name_ptr = ctx.arg32(0)?;
+    if name_ptr == 0 {
+        return Ok(ctx.main_module_base());
+    }
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    Ok(ctx.load_library(&name))
+}
+
+fn load_library_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    Ok(ctx.load_library(&name))
+}
+
+fn get_proc_address(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let module = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let func = if name_ptr > 0xFFFF {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
+    } else {
+        format!("ord#{name_ptr}")
+    };
+    let dll = ctx
+        .library_name(module)
+        .unwrap_or_else(|| "kernel32.dll".to_string());
+    Ok(ctx.resolve_import(&dll, &func))
+}
+
+fn free_library(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
 }
 
 fn is_bad_read_ptr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -115,6 +144,445 @@ fn debug_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+// ---- Lote do CRT/`KERNEL32` ----
+
+fn get_version(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // OSVERSIONINFOA: largura=1, "5.1.2600" (Windows XP), platform 2.
+    let ptr = ctx.arg32(0)?;
+    let size = ctx.memory_read_u32(ptr)?;
+    if size >= 276 {
+        ctx.memory_write_u32(ptr + 4, 5)?; // major
+        ctx.memory_write_u32(ptr + 8, 1)?; // minor
+        ctx.memory_write_u32(ptr + 12, 2600)?; // build
+        ctx.memory_write_u32(ptr + 16, 2)?; // platform = VER_PLATFORM_WIN32_NT
+        ctx.memory_write_buf(ptr + 20, b"Service Pack 3\0")?;
+    }
+    Ok(1)
+}
+
+fn get_version_ex_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let size = ctx.memory_read_u32(ptr)?;
+    if size >= 284 {
+        ctx.memory_write_u32(ptr + 4, 5)?;
+        ctx.memory_write_u32(ptr + 8, 1)?;
+        ctx.memory_write_u32(ptr + 12, 2600)?;
+        ctx.memory_write_u32(ptr + 16, 2)?;
+    }
+    Ok(1)
+}
+
+fn heap_create(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Handle de heap fixo (o alocador é o `guest_alloc`).
+    Ok(0x00A0_0000)
+}
+
+fn get_process_heap(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x00A0_0000)
+}
+
+fn heap_destroy(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn heap_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let size = ctx.arg32(2)?;
+    Ok(ctx.guest_alloc(size, 8))
+}
+
+fn heap_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let size = ctx.arg32(3)?;
+    Ok(ctx.guest_alloc(size, 8))
+}
+
+fn heap_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Não rastreamos tamanho; devolve um valor plausível.
+    let _ = ctx.arg32(1)?;
+    Ok(0x1000)
+}
+
+fn virtual_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let addr = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    if addr != 0 {
+        // Commit de uma região já reservada.
+        let _ = ctx.map_region(
+            addr,
+            size as usize,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        );
+        return Ok(addr);
+    }
+    let a = ctx.guest_alloc(size.max(0x1000), 0x1000);
+    Ok(a)
+}
+
+fn virtual_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn virtual_protect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Devolve a proteção antiga (PAGE_READWRITE = 4).
+    let old = ctx.arg32(3)?;
+    if old != 0 {
+        ctx.memory_write_u32(old, 4)?;
+    }
+    Ok(1)
+}
+
+fn get_system_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    // SYSTEM_INFO: arch=(0=INTEL,1=MIPS,2=ALPHA,3=PPC,0xFFFF=unknown). x86 = 0.
+    ctx.memory_write_u32(ptr, 0)?; // dwOemId/arch
+    ctx.memory_write_u32(ptr + 4, 4096)?; // dwPageSize
+    ctx.memory_write_u32(ptr + 8, 0x0001_0000)?; // lpMinimumApplicationAddress
+    ctx.memory_write_u32(ptr + 12, 0x7FFF_0000)?; // lpMaximumApplicationAddress
+    ctx.memory_write_u32(ptr + 16, 0x1)?; // dwActiveProcessorMask
+    ctx.memory_write_u32(ptr + 20, 1)?; // dwNumberOfProcessors
+    ctx.memory_write_u32(ptr + 24, 0x8664_u32 & 0xFFFF)?; // dwProcessorType (x86)
+    ctx.memory_write_u32(ptr + 28, 0x10000)?; // allocation granularity
+    ctx.memory_write_u32(ptr + 32, 0x1000)?;
+    Ok(0)
+}
+
+fn get_cp_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(1)?;
+    if ptr != 0 {
+        for i in 0..6 {
+            ctx.memory_write_u32(ptr + i * 4, 0)?;
+        }
+        ctx.memory_write_buf(ptr, &[1, 0, 0])?; // MaxCharSize
+    }
+    Ok(1)
+}
+
+fn get_acp(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1252)
+}
+
+fn get_oemcp(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(437)
+}
+
+fn multi_byte_to_wide(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _cp = ctx.arg32(0)?;
+    let _flags = ctx.arg32(1)?;
+    let src = ctx.arg32(2)?;
+    let srclen = ctx.arg32(3)?;
+    let dst = ctx.arg32(4)?;
+    let dstlen = ctx.arg32(5)?;
+    let _def = ctx.arg32(6)?;
+    if srclen == 0 || src == 0 {
+        return Ok(0);
+    }
+    let s = ctx.memory_read_cstr(src, srclen as usize)?;
+    // ASCII/latin1 → UTF-16.
+    let mut n = 0u32;
+    for &b in &s {
+        if dst != 0 && (n >= dstlen) && dstlen != 0 {
+            break;
+        }
+        if dst != 0 {
+            let w = (b as u16).to_le_bytes();
+            ctx.memory_write_buf(dst + n * 2, &w)?;
+        }
+        n += 1;
+    }
+    if dst != 0 && n < dstlen {
+        ctx.memory_write_buf(dst + n * 2, &[0, 0])?;
+    }
+    Ok(n)
+}
+
+fn wide_char_to_multi(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _cp = ctx.arg32(0)?;
+    let _flags = ctx.arg32(1)?;
+    let src = ctx.arg32(2)?;
+    let srclen = ctx.arg32(3)?;
+    let dst = ctx.arg32(4)?;
+    let dstlen = ctx.arg32(5)?;
+    let _def = ctx.arg32(6)?;
+    if srclen == 0 {
+        return Ok(0);
+    }
+    let w = ctx.memory_read_wide(src, srclen as usize)?;
+    let mut out = Vec::with_capacity(w.len());
+    for &ch in &w {
+        out.push(if ch < 0x100 { ch as u8 } else { b'?' });
+    }
+    let n = if dstlen == 0 {
+        out.len() as u32
+    } else {
+        let m = out.len().min(dstlen as usize);
+        ctx.memory_write_buf(dst, &out[..m])?;
+        m as u32
+    };
+    Ok(n)
+}
+
+fn tls_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.tls_alloc())
+}
+
+fn tls_get(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    Ok(ctx.tls_get(idx))
+}
+
+fn tls_set(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    let v = ctx.arg32(1)?;
+    ctx.tls_set(idx, v);
+    Ok(1)
+}
+
+fn tls_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    ctx.tls_free(idx);
+    Ok(1)
+}
+
+fn initialize_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Zera os 24 bytes (CRITICAL_SECTION) e marca como inicializado.
+    let ptr = ctx.arg32(0)?;
+    for i in 0..6 {
+        ctx.memory_write_u32(ptr + i * 4, 0)?;
+    }
+    Ok(0)
+}
+
+fn delete_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn enter_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn leave_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn interlocked_increment(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let v = ctx.memory_read_u32(ptr)?.wrapping_add(1);
+    ctx.memory_write_u32(ptr, v)?;
+    Ok(v)
+}
+
+fn interlocked_decrement(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let v = ctx.memory_read_u32(ptr)?.wrapping_sub(1);
+    ctx.memory_write_u32(ptr, v)?;
+    Ok(v)
+}
+
+fn interlocked_exchange(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let v = ctx.arg32(1)?;
+    let old = ctx.memory_read_u32(ptr)?;
+    ctx.memory_write_u32(ptr, v)?;
+    Ok(old)
+}
+
+fn query_performance_counter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let micros = ctx.now_micros();
+    let ticks = micros * 10; // assume 10 MHz
+    ctx.memory_write_u32(ptr, ticks as u32)?;
+    ctx.memory_write_u32(ptr + 4, (ticks >> 32) as u32)?;
+    Ok(1)
+}
+
+fn query_performance_frequency(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.memory_write_u32(ptr, 10_000_000)?;
+    ctx.memory_write_u32(ptr + 4, 0)?;
+    Ok(1)
+}
+
+fn get_system_time_as_file_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    // FILETIME desde 1601; valor arbitrário grande e positivo.
+    ctx.memory_write_u32(ptr, 0xD000_0000)?;
+    ctx.memory_write_u32(ptr + 4, 0x01C0_0000)?;
+    Ok(0)
+}
+
+fn get_time_zone_information(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    for i in 0..11 {
+        ctx.memory_write_u32(ptr + i * 4, 0)?;
+    }
+    Ok(0)
+}
+
+fn get_startup_info_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    for i in 0..17 {
+        ctx.memory_write_u32(ptr + i * 4, 0)?;
+    }
+    Ok(0)
+}
+
+fn get_module_file_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _module = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let size = ctx.arg32(2)?;
+    let path = ctx.module_path();
+    let bytes = path.as_bytes();
+    let n = bytes.len().min(size.saturating_sub(1) as usize);
+    if buf != 0 {
+        ctx.memory_write_buf(buf, &bytes[..n])?;
+        ctx.memory_write_buf(buf + n as u32, &[0])?;
+    }
+    Ok(n as u32)
+}
+
+fn get_environment_strings(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // "=::=::\" + "\0\0" em wide.
+    let s: Vec<u16> = "=C:=C:\\game\0\0".encode_utf16().collect();
+    let bytes: Vec<u8> = s.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let addr = ctx.guest_alloc(bytes.len() as u32, 2);
+    ctx.memory_write_buf(addr, &bytes)?;
+    Ok(addr)
+}
+
+fn free_environment_strings(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn is_processor_feature_present(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_drive_type(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(3) // DRIVE_FIXED
+}
+
+fn get_logical_drives(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Bit 0 = A:, ... Bit 2 = C: presente.
+    Ok(1 << 2)
+}
+
+fn get_disk_free_space_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let free = ctx.arg32(1)?;
+    let total = ctx.arg32(2)?;
+    let totalfree = ctx.arg32(3)?;
+    if free != 0 {
+        ctx.memory_write_u32(free, 0)?;
+        ctx.memory_write_u32(free + 4, 0x1000)?;
+    }
+    if total != 0 {
+        ctx.memory_write_u32(total, 0)?;
+        ctx.memory_write_u32(total + 4, 0x2000)?;
+    }
+    if totalfree != 0 {
+        ctx.memory_write_u32(totalfree, 0)?;
+        ctx.memory_write_u32(totalfree + 4, 0x2000)?;
+    }
+    Ok(1)
+}
+
+fn set_handle_count(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_environment_variable(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn fls_alloc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn fls_set_value(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    let v = ctx.arg32(1)?;
+    ctx.tls_set(idx, v);
+    Ok(1)
+}
+
+fn fls_get_value(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    Ok(ctx.tls_get(idx))
+}
+
+fn fls_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let idx = ctx.arg32(0)?;
+    ctx.tls_free(idx);
+    Ok(1)
+}
+
+fn encode_pointer(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn decode_pointer(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    for i in 0..6 {
+        ctx.memory_write_u32(ptr + i * 4, 0)?;
+    }
+    Ok(1)
+}
+
+fn get_system_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    // SYSTEMTIME: 2024-01-01 00:00:00.
+    for (i, v) in [2024u16, 1, 1, 1, 0, 0, 0, 0].iter().enumerate() {
+        ctx.memory_write_buf(ptr + i as u32 * 2, &v.to_le_bytes())?;
+    }
+    Ok(0)
+}
+
+fn get_local_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    get_system_time(ctx)
+}
+
+fn get_exit_code_thread(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_thread_locale(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409)
+}
+
+fn set_thread_locale(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409)
+}
+
+fn get_user_default_lc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409)
+}
+
+fn get_user_default_ui(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409)
+}
+
+fn get_double_click_time(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(500)
+}
+
+fn get_system_time_as_file_time_precise(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    get_system_time_as_file_time(ctx)
+}
+
+fn open_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_C000)
+}
+
 fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
     HleFunction {
         dll: "kernel32.dll",
@@ -125,7 +593,7 @@ fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
     }
 }
 
-/// Registro das funções mínimas (imports usados pelo PE de teste).
+/// Registro das funções HLE de kernel32.
 pub fn module() -> HleModule {
     HleModule {
         dll: "kernel32.dll",
@@ -142,11 +610,145 @@ pub fn module() -> HleModule {
             f("GetCurrentProcess", 0, get_current_process),
             f("GetCommandLineA", 0, get_command_line_a),
             f("GetModuleHandleA", 1, get_module_handle_a),
+            f("LoadLibraryA", 1, load_library_a),
+            f("GetProcAddress", 2, get_proc_address),
+            f("FreeLibrary", 1, free_library),
             f("IsBadReadPtr", 2, is_bad_read_ptr),
             f("IsBadWritePtr", 2, is_bad_write_ptr),
             f("IsBadCodePtr", 1, is_bad_code_ptr),
             f("GetStartupInfoA", 1, get_startup_info_a),
+            f("GetStartupInfoW", 1, get_startup_info_w),
             f("OutputDebugStringA", 1, debug_string_a),
+            f("GetVersion", 1, get_version),
+            f("GetVersionExA", 1, get_version),
+            f("GetVersionExW", 1, get_version_ex_w),
+            // heap
+            f("HeapCreate", 3, heap_create),
+            f("HeapDestroy", 1, heap_destroy),
+            f("GetProcessHeap", 0, get_process_heap),
+            f("HeapAlloc", 3, heap_alloc),
+            f("HeapFree", 3, heap_free),
+            f("HeapReAlloc", 4, heap_realloc),
+            f("HeapSize", 3, heap_size),
+            // memória virtual
+            f("VirtualAlloc", 4, virtual_alloc),
+            f("VirtualFree", 3, virtual_free),
+            f("VirtualProtect", 4, virtual_protect),
+            f("VirtualQuery", 3, unimplemented_stub),
+            f("GetSystemInfo", 1, get_system_info),
+            // locale/strings
+            f("GetACP", 0, get_acp),
+            f("GetOEMCP", 0, get_oemcp),
+            f("GetCPInfo", 2, get_cp_info),
+            f("MultiByteToWideChar", 6, multi_byte_to_wide),
+            f("WideCharToMultiByte", 6, wide_char_to_multi),
+            f("LCMapStringA", 6, unimplemented_stub),
+            f("LCMapStringW", 6, unimplemented_stub),
+            f("GetStringTypeA", 5, unimplemented_stub),
+            f("GetStringTypeW", 4, unimplemented_stub),
+            f("CompareStringA", 6, unimplemented_stub),
+            f("CompareStringW", 6, unimplemented_stub),
+            f("GetLocaleInfoA", 4, unimplemented_stub),
+            f("GetTimeZoneInformation", 1, get_time_zone_information),
+            // TLS
+            f("TlsAlloc", 0, tls_alloc),
+            f("TlsGetValue", 1, tls_get),
+            f("TlsSetValue", 2, tls_set),
+            f("TlsFree", 1, tls_free),
+            f("FlsAlloc", 1, fls_alloc),
+            f("FlsSetValue", 2, fls_set_value),
+            f("FlsGetValue", 1, fls_get_value),
+            f("FlsFree", 1, fls_free),
+            f("EncodePointer", 1, encode_pointer),
+            f("DecodePointer", 1, decode_pointer),
+            // sincronização (stubs cooperativos)
+            f("InitializeCriticalSection", 1, initialize_critical_section),
+            f(
+                "InitializeCriticalSectionAndSpinCount",
+                2,
+                init_critical_section_spin,
+            ),
+            f("InitializeCriticalSectionEx", 3, init_critical_section_spin),
+            f("DeleteCriticalSection", 1, delete_critical_section),
+            f("EnterCriticalSection", 1, enter_critical_section),
+            f("LeaveCriticalSection", 1, leave_critical_section),
+            f("InterlockedIncrement", 1, interlocked_increment),
+            f("InterlockedDecrement", 1, interlocked_decrement),
+            f("InterlockedExchange", 2, interlocked_exchange),
+            // tempo
+            f("QueryPerformanceCounter", 1, query_performance_counter),
+            f("QueryPerformanceFrequency", 1, query_performance_frequency),
+            f("GetSystemTimeAsFileTime", 1, get_system_time_as_file_time),
+            f("GetSystemTime", 1, get_system_time),
+            f("GetLocalTime", 1, get_local_time),
+            f("GetThreadLocale", 0, get_thread_locale),
+            f("SetThreadLocale", 1, set_thread_locale),
+            f("GetUserDefaultLCID", 0, get_user_default_lc),
+            f("GetUserDefaultUILanguage", 0, get_user_default_ui),
+            f("GetDoubleClickTime", 0, get_double_click_time),
+            f(
+                "GetSystemTimeAsFileTimePrecise",
+                1,
+                get_system_time_as_file_time_precise,
+            ),
+            f("GetExitCodeThread", 2, get_exit_code_thread),
+            f("OpenEventA", 3, open_event),
+            // módulo/ambiente
+            f("GetModuleFileNameA", 3, get_module_file_name_a),
+            f("GetEnvironmentStringsW", 0, get_environment_strings),
+            f("GetEnvironmentStrings", 0, get_environment_strings),
+            f("FreeEnvironmentStringsW", 1, free_environment_strings),
+            f("FreeEnvironmentStringsA", 1, free_environment_strings),
+            f("SetEnvironmentVariableA", 2, unimplemented_stub),
+            f("GetEnvironmentVariableA", 3, get_environment_variable),
+            f("IsProcessorFeaturePresent", 1, is_processor_feature_present),
+            // sistema/arquivos (stubs com valores plausíveis)
+            f("GetSystemMetrics", 1, unimplemented_stub),
+            f("GetDriveTypeA", 1, get_drive_type),
+            f("GetLogicalDrives", 0, get_logical_drives),
+            f("GetDiskFreeSpaceExA", 4, get_disk_free_space_ex),
+            f("SetHandleCount", 1, set_handle_count),
+            f("GetSystemDirectoryA", 2, unimplemented_stub),
+            f("GetWindowsDirectoryA", 2, unimplemented_stub),
+            f("GetCurrentDirectoryA", 2, unimplemented_stub),
+            f("GetFullPathNameA", 4, unimplemented_stub),
+            f("GetFileAttributesA", 1, unimplemented_stub),
+            f("GetFileAttributesExA", 3, unimplemented_stub),
+            f("CreateFileA", 7, unimplemented_stub),
+            f("CreateFileW", 7, unimplemented_stub),
+            f("ReadFile", 5, unimplemented_stub),
+            f("SetFilePointer", 4, unimplemented_stub),
+            f("GetFileSize", 2, unimplemented_stub),
+            f("CloseHandle", 1, unimplemented_stub),
+            f("GetFileType", 1, unimplemented_stub),
+            f("FlushFileBuffers", 1, unimplemented_stub),
+            f("SetEndOfFile", 1, unimplemented_stub),
+            f("DeleteFileA", 1, unimplemented_stub),
+            f("CreateDirectoryA", 2, unimplemented_stub),
+            f("FindFirstFileA", 2, unimplemented_stub),
+            f("FindNextFileA", 2, unimplemented_stub),
+            f("FindClose", 1, unimplemented_stub),
+            // eventos/mutex/semáforos (stubs)
+            f("CreateEventA", 4, unimplemented_stub),
+            f("CreateMutexA", 3, unimplemented_stub),
+            f("CreateSemaphoreA", 4, unimplemented_stub),
+            f("ReleaseMutex", 1, unimplemented_stub),
+            f("ReleaseSemaphore", 3, unimplemented_stub),
+            f("WaitForSingleObject", 2, unimplemented_stub),
+            f("SetEvent", 1, unimplemented_stub),
+            f("ResetEvent", 1, unimplemented_stub),
+            f("Sleep", 1, unimplemented_stub),
+            // threads (fila no M4)
+            f("CreateThread", 6, unimplemented_stub),
+            f("ResumeThread", 1, unimplemented_stub),
+            f("SuspendThread", 1, unimplemented_stub),
+            f("SetThreadPriority", 2, unimplemented_stub),
+            f("TerminateProcess", 2, exit_process),
+            f("GetExitCodeProcess", 2, unimplemented_stub),
+            f("SetUnhandledExceptionFilter", 1, unimplemented_stub),
+            f("UnhandledExceptionFilter", 1, unimplemented_stub),
+            f("RaiseException", 4, unimplemented_stub),
+            f("RtlUnwind", 4, unimplemented_stub),
         ],
     }
 }

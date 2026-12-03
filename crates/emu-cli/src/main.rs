@@ -149,6 +149,10 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     let stack_top = 0x0020_0000u32;
     machine.start(img.entry_point, stack_top);
 
+    if std::env::var("EMU_TRACE").is_ok() {
+        machine.trace = true;
+    }
+
     match machine.run(50_000_000) {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");
@@ -165,7 +169,7 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
             std::process::exit(4);
         }
         Err(e) => {
-            eprintln!("erro: {e}");
+            eprintln!("erro: {e} (eip={:#010x})", machine.fault_eip);
             std::process::exit(5);
         }
     }

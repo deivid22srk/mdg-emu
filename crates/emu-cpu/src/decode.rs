@@ -23,6 +23,8 @@ pub struct MemOperand {
     pub disp: i32,
     /// Tamanho do acesso em bytes (1, 2, 4).
     pub size: u8,
+    /// Prefixo de segmento (0 = default DS/SS, 0x64 = FS, 0x65 = GS).
+    pub seg: u8,
 }
 
 /// Operando genérico.
@@ -172,6 +174,13 @@ pub enum Insn {
     Int(u8),
     Hlt,
     Ud2,
+    /// Instruções de string (`movs`/`stos`/`lods`/`scas`/`cmps`).
+    /// O segundo campo é o prefixo REP (0, 0xF2 ou 0xF3).
+    Movs(u8, u8),
+    Stos(u8, u8),
+    Lods(u8, u8),
+    Scas(u8, u8),
+    Cmps(u8, u8),
     /// Exceção de divisão por zero.
     DivZero,
 }
@@ -192,6 +201,10 @@ struct Decoder<'a> {
     pos: usize,
     /// Bit 0: operand-size 16. Bit 1: address-size 16.
     op16: bool,
+    /// Último prefixo de segmento (0x26=ES,0x2E=CS,0x36=SS,0x3E=DS,0x64=FS,0x65=GS).
+    seg: u8,
+    /// Prefixo REP/REPE (0xF3) ou REPNE (0xF2); 0 = nenhum.
+    rep: u8,
 }
 
 impl<'a> Decoder<'a> {
@@ -290,10 +303,22 @@ fn decode_rm(
         scale,
         disp,
         size,
+        seg: d.seg,
     }))
 }
 
-/// Soma `base + index*scale + disp` (usado pelo interpretador também).
+fn mem_simple(disp: i32, size: u8, seg: u8) -> MemOperand {
+    MemOperand {
+        base: None,
+        index: None,
+        scale: 1,
+        disp,
+        size,
+        seg,
+    }
+}
+
+/// Soma `base + index*scale + disp` (sem a base de segmento).
 pub fn effective_address(mem: &MemOperand, regs: &emu_api::cpu::Registers) -> u32 {
     let mut addr = mem.disp as u32;
     if let Some(b) = mem.base {
@@ -305,6 +330,16 @@ pub fn effective_address(mem: &MemOperand, regs: &emu_api::cpu::Registers) -> u3
     addr
 }
 
+/// Endereço efetivo já somando a base do segmento (FS→TEB, GS).
+pub fn effective_address_seg(mem: &MemOperand, regs: &emu_api::cpu::Registers) -> u32 {
+    let base = effective_address(mem, regs);
+    match mem.seg {
+        0x64 => base.wrapping_add(regs.fs_base),
+        0x65 => base.wrapping_add(regs.gs_base),
+        _ => base,
+    }
+}
+
 /// Decodifica uma instrução a partir dos bytes fornecidos.
 ///
 /// `bytes` deve conter de preferência 15 bytes a partir de `eip` (o máximo de
@@ -314,6 +349,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         b: bytes,
         pos: 0,
         op16: false,
+        seg: 0,
+        rep: 0,
     };
     // Prefixos.
     loop {
@@ -325,8 +362,15 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             Some(0x67) => {
                 d.pos += 1;
             }
-            Some(0xF0) | Some(0xF2) | Some(0xF3) | Some(0x2E) | Some(0x36) | Some(0x3E)
-            | Some(0x26) | Some(0x64) | Some(0x65) => {
+            Some(0xF0) => {
+                d.pos += 1;
+            }
+            Some(0xF2) | Some(0xF3) => {
+                d.rep = *bytes.get(d.pos).unwrap();
+                d.pos += 1;
+            }
+            Some(0x2E) | Some(0x36) | Some(0x3E) | Some(0x26) | Some(0x64) | Some(0x65) => {
+                d.seg = *bytes.get(d.pos).unwrap();
                 d.pos += 1;
             }
             _ => break,
@@ -360,6 +404,51 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         }
         // test r/m32, imm32 (grupo 3 já cobre F7/0). Aqui: arith r/m32, r32
         // mov r/m32, imm32 (C7) tratado acima.
+        // mov eax, moffs32 (A1) / mov moffs32, eax (A3) com prefixo de segmento
+        0xA0 => {
+            let off = d.i32()?;
+            let m = mem_simple(off, 1, d.seg);
+            Insn::Mov {
+                dst: Operand::Reg8(0),
+                src: Operand::Mem(m),
+            }
+        }
+        0xA1 => {
+            let off = d.i32()?;
+            let m = mem_simple(off, if d.op16 { 2 } else { 4 }, d.seg);
+            Insn::Mov {
+                dst: Operand::Reg32(0),
+                src: Operand::Mem(m),
+            }
+        }
+        0xA2 => {
+            let off = d.i32()?;
+            let m = mem_simple(off, 1, d.seg);
+            Insn::Mov {
+                dst: Operand::Mem(m),
+                src: Operand::Reg8(0),
+            }
+        }
+        0xA3 => {
+            let off = d.i32()?;
+            let m = mem_simple(off, if d.op16 { 2 } else { 4 }, d.seg);
+            Insn::Mov {
+                dst: Operand::Mem(m),
+                src: Operand::Reg32(0),
+            }
+        }
+        // push/pop 16-bit (com prefixo 0x66)
+        // instruções de string
+        0xA4 => Insn::Movs(1, d.rep),
+        0xA5 => Insn::Movs(if d.op16 { 2 } else { 4 }, d.rep),
+        0xAA => Insn::Stos(1, d.rep),
+        0xAB => Insn::Stos(if d.op16 { 2 } else { 4 }, d.rep),
+        0xAC => Insn::Lods(1, d.rep),
+        0xAD => Insn::Lods(if d.op16 { 2 } else { 4 }, d.rep),
+        0xAE => Insn::Scas(1, d.rep),
+        0xAF => Insn::Scas(if d.op16 { 2 } else { 4 }, d.rep),
+        0xA6 => Insn::Cmps(1, d.rep),
+        0xA7 => Insn::Cmps(if d.op16 { 2 } else { 4 }, d.rep),
         // nop / xchg eax, eax
         0x90 => Insn::Nop,
         // push r32
@@ -568,6 +657,17 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 _ => return Err(DecodeError::Unknown),
             }
         }
+        // grupo 4 (FE): inc/dec r/m8
+        0xFE => {
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            match sub {
+                0 => Insn::Inc(rm),
+                1 => Insn::Dec(rm),
+                _ => return Err(DecodeError::Unknown),
+            }
+        }
         // grupo 5 (FF)
         0xFF => {
             let m = d.u8()?;
@@ -711,43 +811,43 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
 }
 
 fn arith_rm_r(op: u8, dst: Operand, src: Operand) -> Result<Insn, DecodeError> {
-    Ok(match op {
-        0x00 => Insn::Add { dst, src },
-        0x08 => Insn::Or { dst, src },
-        0x10 => Insn::Adc { dst, src },
-        0x18 => Insn::Sbb { dst, src },
-        0x20 => Insn::And { dst, src },
-        0x28 => Insn::Sub { dst, src },
-        0x30 => Insn::Xor { dst, src },
-        0x38 => Insn::Cmp { dst, src },
+    Ok(match (op >> 3) & 7 {
+        0 => Insn::Add { dst, src },
+        1 => Insn::Or { dst, src },
+        2 => Insn::Adc { dst, src },
+        3 => Insn::Sbb { dst, src },
+        4 => Insn::And { dst, src },
+        5 => Insn::Sub { dst, src },
+        6 => Insn::Xor { dst, src },
+        7 => Insn::Cmp { dst, src },
         _ => return Err(DecodeError::Unknown),
     })
 }
 
 fn arith_r_rm(op: u8, dst: Operand, src: Operand) -> Result<Insn, DecodeError> {
-    Ok(match op {
-        0x02 => Insn::Add { dst, src },
-        0x0A => Insn::Or { dst, src },
-        0x12 => Insn::Adc { dst, src },
-        0x1A => Insn::Sbb { dst, src },
-        0x22 => Insn::And { dst, src },
-        0x2A => Insn::Sub { dst, src },
-        0x32 => Insn::Xor { dst, src },
-        0x3A => Insn::Cmp { dst, src },
+    Ok(match (op >> 3) & 7 {
+        0 => Insn::Add { dst, src },
+        1 => Insn::Or { dst, src },
+        2 => Insn::Adc { dst, src },
+        3 => Insn::Sbb { dst, src },
+        4 => Insn::And { dst, src },
+        5 => Insn::Sub { dst, src },
+        6 => Insn::Xor { dst, src },
+        7 => Insn::Cmp { dst, src },
         _ => return Err(DecodeError::Unknown),
     })
 }
 
 fn arith_r_imm(op: u8, dst: Operand, imm: Operand) -> Result<Insn, DecodeError> {
-    Ok(match op {
-        0x04 => Insn::Add { dst, src: imm },
-        0x0C => Insn::Or { dst, src: imm },
-        0x14 => Insn::Adc { dst, src: imm },
-        0x1C => Insn::Sbb { dst, src: imm },
-        0x24 => Insn::And { dst, src: imm },
-        0x2C => Insn::Sub { dst, src: imm },
-        0x34 => Insn::Xor { dst, src: imm },
-        0x3C => Insn::Cmp { dst, src: imm },
+    Ok(match (op >> 3) & 7 {
+        0 => Insn::Add { dst, src: imm },
+        1 => Insn::Or { dst, src: imm },
+        2 => Insn::Adc { dst, src: imm },
+        3 => Insn::Sbb { dst, src: imm },
+        4 => Insn::And { dst, src: imm },
+        5 => Insn::Sub { dst, src: imm },
+        6 => Insn::Xor { dst, src: imm },
+        7 => Insn::Cmp { dst, src: imm },
         _ => return Err(DecodeError::Unknown),
     })
 }

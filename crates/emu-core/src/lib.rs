@@ -39,12 +39,32 @@ pub struct Machine {
     pub main_base: Address,
     /// Se `true`, ecoa o stdout no terminal.
     pub echo_stdout: bool,
+    /// Base do TEB (apontada pelo FS).
+    pub teb_base: Address,
     /// Tabela de handles do guest.
     pub handles: Vec<(u32, HandleTag)>,
     /// Próximo handle livre.
     next_handle: u32,
     /// Último erro do guest.
     pub last_error: u32,
+    /// Imprime cada instrução executada (diagnóstico).
+    pub trace: bool,
+    /// Contador de instruções (para limitar o trace).
+    pub trace_count: u64,
+    /// Heap do guest (bump).
+    pub heap_cursor: Address,
+    /// Fim do heap.
+    pub heap_limit: Address,
+    /// Valores TLS alocados.
+    pub tls: Vec<u32>,
+    /// Relógio virtual em microssegundos.
+    pub clock_micros: u64,
+    /// Caminho do módulo principal.
+    pub module_path: String,
+    /// Módulos carregados dinamicamente (handle → nome).
+    pub loaded_libs: std::collections::HashMap<u32, String>,
+    /// EIP da última instrução que falhou (diagnóstico).
+    pub fault_eip: u32,
 }
 
 impl Machine {
@@ -64,6 +84,7 @@ impl Machine {
             exit_code: None,
             main_base: 0,
             echo_stdout: true,
+            teb_base: 0x7FFD_0000,
             handles: vec![
                 (0xF000_0010, HandleTag::StdIn),
                 (0xF000_0011, HandleTag::StdOut),
@@ -71,6 +92,15 @@ impl Machine {
             ],
             next_handle: 0x100,
             last_error: 0,
+            trace: false,
+            trace_count: 0,
+            heap_cursor: 0x2000_0000,
+            heap_limit: 0x4000_0000,
+            tls: Vec::new(),
+            clock_micros: 0,
+            module_path: "C:\\game\\game.exe".to_string(),
+            loaded_libs: std::collections::HashMap::new(),
+            fault_eip: 0,
         })
     }
 
@@ -179,7 +209,23 @@ impl Machine {
         self.regs.esp = stack_top;
         self.regs.ebp = stack_top;
         self.regs.eip = entry;
+        self.regs.cs = 0x1B;
         self.regs.fs = 0x3B;
+        // TEB mínimo: o CRT do MSVC lê a cadeia SEH em fs:[0] já no `_start`.
+        self.mem
+            .map_region(
+                self.teb_base,
+                0x2000,
+                emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+            )
+            .ok();
+        self.regs.fs_base = self.teb_base;
+        let _ = self.mem.write_u32(self.teb_base, 0xFFFF_FFFF);
+        let _ = self.mem.write_u32(self.teb_base + 0x04, stack_top);
+        let _ = self
+            .mem
+            .write_u32(self.teb_base + 0x08, stack_top.wrapping_sub(0x1000));
+        let _ = self.mem.write_u32(self.teb_base + 0x18, self.teb_base);
         // Endereço de retorno sentinela: se o guest der `ret` no topo, encerra.
         self.mem
             .map_region(
@@ -204,15 +250,35 @@ impl Machine {
                 executed += 1;
                 continue;
             }
-            match self.interp.step(&mut self.regs, &mut self.mem)? {
-                StepResult::Continue => executed += 1,
-                StepResult::HleCall => {
+            if self.trace {
+                let mut b = [0u8; 15];
+                let _ = self.mem.read(self.regs.eip, &mut b);
+                eprintln!(
+                    "#{:<6} eip={:#010x} bytes={:02x?} eax={:#010x} esp={:#010x}",
+                    self.trace_count,
+                    self.regs.eip,
+                    &b[..8],
+                    self.regs.eax,
+                    self.regs.esp
+                );
+                self.trace_count += 1;
+                if self.trace_count > 4000 {
+                    return Err(EmuError::Internal("trace limit atingido".into()));
+                }
+            }
+            match self.interp.step(&mut self.regs, &mut self.mem) {
+                Ok(StepResult::Continue) => executed += 1,
+                Ok(StepResult::HleCall) => {
                     // `int3`/`int 0x2D`: sem convenção definida ainda.
                     return Err(EmuError::Internal(
                         "int3 encontrado sem handler (M3 não usa)".into(),
                     ));
                 }
-                other => return Ok(other),
+                Ok(other) => return Ok(other),
+                Err(e) => {
+                    self.fault_eip = self.regs.eip;
+                    return Err(e);
+                }
             }
         }
         Err(EmuError::Internal(
@@ -320,6 +386,10 @@ impl HleContext for Machine {
         self.mem.is_mapped(addr, len)
     }
 
+    fn map_region(&mut self, addr: Address, len: usize, perms: u32) -> EmuResult<()> {
+        self.mem.map_region(addr, len, perms)
+    }
+
     fn alloc_handle(&mut self, tag: HandleTag) -> u32 {
         let h = self.next_handle;
         self.next_handle += 4;
@@ -361,5 +431,76 @@ impl HleContext for Machine {
 
     fn main_module_base(&self) -> Address {
         self.main_base
+    }
+
+    fn load_library(&mut self, name: &str) -> u32 {
+        // Handle sintético estável por nome.
+        let mut h = 0x0040_0000u32;
+        for b in name.bytes() {
+            h = h.wrapping_mul(31).wrapping_add(b as u32) | 0x0040_0000;
+        }
+        self.loaded_libs.insert(h, name.to_string());
+        h
+    }
+
+    fn resolve_import(&mut self, dll: &str, func: &str) -> Address {
+        self.thunks.register(dll, func)
+    }
+
+    fn library_name(&self, handle: u32) -> Option<String> {
+        self.loaded_libs.get(&handle).cloned()
+    }
+
+    fn guest_alloc(&mut self, size: u32, align: u32) -> Address {
+        let align = align.max(1);
+        let base = (self.heap_cursor + align - 1) & !(align - 1);
+        let end = base.wrapping_add(size);
+        if end > self.heap_limit {
+            return 0;
+        }
+        // Garante que a região esteja mapeada e legível/gravável.
+        let page_start = base & !0xFFF;
+        let page_end = (end + 0xFFF) & !0xFFF;
+        let _ = self.mem.map_region(
+            page_start,
+            (page_end - page_start) as usize,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        );
+        self.heap_cursor = end;
+        base
+    }
+
+    fn tls_alloc(&mut self) -> u32 {
+        let idx = self.tls.len() as u32;
+        self.tls.push(0);
+        idx
+    }
+
+    fn tls_get(&self, index: u32) -> u32 {
+        self.tls.get(index as usize).copied().unwrap_or(0)
+    }
+
+    fn tls_set(&mut self, index: u32, value: u32) {
+        if let Some(slot) = self.tls.get_mut(index as usize) {
+            *slot = value;
+        }
+    }
+
+    fn tls_free(&mut self, index: u32) {
+        if let Some(slot) = self.tls.get_mut(index as usize) {
+            *slot = 0;
+        }
+    }
+
+    fn now_micros(&self) -> u64 {
+        self.clock_micros
+    }
+
+    fn tick_count(&self) -> u32 {
+        (self.clock_micros / 1000) as u32
+    }
+
+    fn module_path(&self) -> String {
+        self.module_path.clone()
     }
 }

@@ -1,7 +1,15 @@
 //! Interpretador x86-32 (referência de corretude).
 
-use crate::decode::{decode, effective_address, Insn, Operand, ShiftCount};
+use crate::decode::{decode, effective_address_seg, Insn, Operand, ShiftCount};
 use crate::flags::{set_add_sub_flags, set_logic_flags};
+
+fn mask(size: u8) -> u32 {
+    match size {
+        1 => 0xFF,
+        2 => 0xFFFF,
+        _ => 0xFFFF_FFFF,
+    }
+}
 use emu_api::cpu::{CpuBackend, EFlags, Registers, StepResult};
 use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
@@ -98,7 +106,7 @@ impl Interpreter {
             Operand::Reg8(i) => Ok(Self::reg8_get(regs, *i)),
             Operand::Imm(v, _) => Ok(*v as u32),
             Operand::Mem(m) => {
-                let addr = effective_address(m, regs);
+                let addr = effective_address_seg(m, regs);
                 match size {
                     1 => mem.read_u8(addr).map(u32::from),
                     2 => mem.read_u16(addr).map(u32::from),
@@ -131,7 +139,7 @@ impl Interpreter {
             }
             Operand::Imm(..) => Err(EmuError::Internal("escrita em imediato".into())),
             Operand::Mem(m) => {
-                let addr = effective_address(m, regs);
+                let addr = effective_address_seg(m, regs);
                 match size {
                     1 => mem.write_u8(addr, v as u8),
                     2 => mem.write_u16(addr, v as u16),
@@ -157,7 +165,7 @@ impl Interpreter {
                 Self::write_op(&dst, size, v, mem, regs)?;
             }
             Insn::Lea { dst, mem } => {
-                let addr = effective_address(&mem, regs);
+                let addr = effective_address_seg(&mem, regs);
                 Self::gpr_set(regs, dst, addr);
             }
             Insn::Push(op) => {
@@ -542,9 +550,125 @@ impl Interpreter {
                     faulting_eip: regs.eip,
                 }));
             }
+            Insn::Movs(size, rep)
+            | Insn::Stos(size, rep)
+            | Insn::Lods(size, rep)
+            | Insn::Scas(size, rep)
+            | Insn::Cmps(size, rep) => {
+                self.exec_string(insn, size, rep, regs, mem)?;
+            }
         }
         let _ = STACK_SEGMENT;
         Ok(StepResult::Continue)
+    }
+
+    /// Executa uma instrução de string, aplicando REP se presente.
+    fn exec_string(
+        &mut self,
+        insn: Insn,
+        size: u8,
+        rep: u8,
+        regs: &mut Registers,
+        mem: &mut dyn GuestMemory,
+    ) -> EmuResult<()> {
+        let df = regs.eflags & EFlags::DF.bits() != 0;
+        let step = size as u32;
+        let delta = |i: &mut u32| {
+            if df {
+                *i = i.wrapping_sub(step);
+            } else {
+                *i = i.wrapping_add(step);
+            }
+        };
+        let loop_count = if rep != 0 {
+            regs.ecx
+        } else if regs.ecx == 0 && matches!(insn, Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..))
+        {
+            // Sem REP: executa uma vez mesmo se ecx=0.
+            1
+        } else {
+            1
+        };
+        let mut remaining = loop_count;
+        while remaining > 0 {
+            match insn {
+                Insn::Movs(..) => {
+                    let v = Self::read_mem_size(mem, regs.esi, size)?;
+                    Self::write_mem_size(mem, regs.edi, size, v)?;
+                    delta(&mut regs.esi);
+                    delta(&mut regs.edi);
+                }
+                Insn::Stos(..) => {
+                    let v = if size == 4 {
+                        regs.eax
+                    } else {
+                        regs.eax & mask(size)
+                    };
+                    Self::write_mem_size(mem, regs.edi, size, v)?;
+                    delta(&mut regs.edi);
+                }
+                Insn::Lods(..) => {
+                    let v = Self::read_mem_size(mem, regs.esi, size)?;
+                    regs.eax = if size == 4 {
+                        v
+                    } else {
+                        (regs.eax & !mask(size)) | (v & mask(size))
+                    };
+                    delta(&mut regs.esi);
+                }
+                Insn::Scas(..) => {
+                    let a = regs.eax & mask(size);
+                    let b = Self::read_mem_size(mem, regs.edi, size)?;
+                    set_add_sub_flags(&mut regs.eflags, a, b, a.wrapping_sub(b), size, true);
+                    delta(&mut regs.edi);
+                }
+                Insn::Cmps(..) => {
+                    let a = Self::read_mem_size(mem, regs.esi, size)?;
+                    let b = Self::read_mem_size(mem, regs.edi, size)?;
+                    set_add_sub_flags(&mut regs.eflags, a, b, a.wrapping_sub(b), size, true);
+                    delta(&mut regs.esi);
+                    delta(&mut regs.edi);
+                }
+                _ => {}
+            }
+            remaining -= 1;
+            if rep != 0 {
+                regs.ecx = regs.ecx.wrapping_sub(1);
+                // REPE/REPNE param quando ZF não bate (scas/cmps).
+                if rep == 0xF3
+                    && matches!(insn, Insn::Scas(..) | Insn::Cmps(..))
+                    && regs.eflags & EFlags::ZF.bits() == 0
+                {
+                    break;
+                }
+                if rep == 0xF2
+                    && matches!(insn, Insn::Scas(..) | Insn::Cmps(..))
+                    && regs.eflags & EFlags::ZF.bits() != 0
+                {
+                    break;
+                }
+                if regs.ecx == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_mem_size(mem: &mut dyn GuestMemory, addr: u32, size: u8) -> EmuResult<u32> {
+        match size {
+            1 => mem.read_u8(addr).map(u32::from),
+            2 => mem.read_u16(addr).map(u32::from),
+            _ => mem.read_u32(addr),
+        }
+    }
+
+    fn write_mem_size(mem: &mut dyn GuestMemory, addr: u32, size: u8, v: u32) -> EmuResult<()> {
+        match size {
+            1 => mem.write_u8(addr, v as u8),
+            2 => mem.write_u16(addr, v as u16),
+            _ => mem.write_u32(addr, v),
+        }
     }
 
     fn set_of_cf(regs: &mut Registers, ovf: bool) {

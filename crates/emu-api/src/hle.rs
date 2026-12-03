@@ -97,6 +97,9 @@ pub trait HleContext {
     /// Informa se a região está mapeada.
     fn is_mapped(&mut self, addr: Address, len: usize) -> bool;
 
+    /// Mapeia/altera permissões de uma região do guest.
+    fn map_region(&mut self, addr: Address, len: usize, perms: u32) -> EmuResult<()>;
+
     // ---- Serviços de SO usados pelos handlers de kernel32 ----
 
     /// Aloca um handle para um recurso.
@@ -122,6 +125,72 @@ pub trait HleContext {
 
     /// Endereço-base do módulo principal.
     fn main_module_base(&self) -> Address;
+
+    /// Registra/retorna um handle de módulo carregado.
+    fn load_library(&mut self, name: &str) -> u32;
+
+    /// Resolve `DLL!função` para o endereço do thunk HLE (0 se desconhecido).
+    fn resolve_import(&mut self, dll: &str, func: &str) -> Address;
+
+    /// Identifica a DLL de um handle de módulo.
+    fn library_name(&self, handle: u32) -> Option<String>;
+
+    // ---- Serviços adicionais de runtime ----
+
+    /// Aloca memória dentro do espaço do guest (heap/`malloc`).
+    fn guest_alloc(&mut self, size: u32, align: u32) -> Address;
+
+    /// Libera memória do guest (bump: só marca; reuso real no M4+).
+    fn guest_free(&mut self, _addr: Address) {}
+
+    /// Aloca um índice TLS.
+    fn tls_alloc(&mut self) -> u32;
+
+    /// Lê um valor TLS.
+    fn tls_get(&self, index: u32) -> u32;
+
+    /// Escreve um valor TLS.
+    fn tls_set(&mut self, index: u32, value: u32);
+
+    /// Libera um índice TLS.
+    fn tls_free(&mut self, index: u32);
+
+    /// Relógio virtual em microssegundos.
+    fn now_micros(&self) -> u64;
+
+    /// Avança o relógio virtual e devolve os ticks (`GetTickCount`).
+    fn tick_count(&self) -> u32;
+
+    /// Nome do módulo principal (caminho do exe).
+    fn module_path(&self) -> String;
+
+    /// Lê uma `WCHAR*` (UTF-16) do guest até NUL.
+    fn memory_read_wide(&mut self, addr: Address, max: usize) -> EmuResult<Vec<u16>> {
+        let mut out = Vec::new();
+        let mut cur = addr;
+        while out.len() < max {
+            let lo = self.memory_read_u8(cur)? as u16;
+            let hi = self.memory_read_u8(cur + 1)? as u16;
+            let w = lo | (hi << 8);
+            if w == 0 {
+                break;
+            }
+            out.push(w);
+            cur = cur.wrapping_add(2);
+        }
+        Ok(out)
+    }
+
+    /// Escreve bytes no guest e devolve o endereço.
+    fn guest_write_str(&mut self, s: &str) -> Address {
+        let bytes = s.as_bytes();
+        let addr = self.guest_alloc(bytes.len() as u32 + 1, 1);
+        if addr != 0 {
+            let _ = self.memory_write_buf(addr, bytes);
+            let _ = self.memory_write_buf(addr + bytes.len() as u32, &[0]);
+        }
+        addr
+    }
 }
 
 /// Registro central de funções HLE, resolvidas na hora do import.
