@@ -154,6 +154,8 @@ pub struct Machine {
     pub instructions: u64,
     /// Quadros apresentados (estatística).
     pub frames: u64,
+    /// JIT x86→AArch64 (opcional; desligado por padrão).
+    pub jit: Option<emu_cpu_jit::Jit>,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -240,6 +242,7 @@ impl Machine {
             next_thread_handle: 0x1000,
             instructions: 0,
             frames: 0,
+            jit: None,
         })
     }
 
@@ -662,6 +665,22 @@ impl Machine {
         }
     }
 
+    /// Liga/desliga o JIT x86→AArch64. Faz a sondagem do dispositivo; se não
+    /// for possível executar memória gerada, o JIT fica desligado (interpretador).
+    pub fn enable_jit(&mut self, on: bool) {
+        if on {
+            let mut jit = emu_cpu_jit::Jit::new();
+            jit.enable(true);
+            if jit.is_enabled() {
+                self.jit = Some(jit);
+            } else {
+                self.jit = None;
+            }
+        } else {
+            self.jit = None;
+        }
+    }
+
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
@@ -698,6 +717,27 @@ impl Machine {
                 }
             }
             let watch_before = self.watch_addr.and_then(|a| self.mem.read_u32(a).ok());
+            // JIT: tenta executar o bloco atual nativamente; se não der, segue
+            // no interpretador. (Só ativo se `enable_jit(true)` e o dispositivo
+            // permitir executar memória gerada.)
+            if self.jit.is_some() {
+                let mut code = [0u8; 64];
+                if self.mem.read(self.regs.eip, &mut code).is_ok() {
+                    let base = self.mem.base() as *mut u8;
+                    let mut covered = 0u32;
+                    let mut jit = self.jit.take().unwrap();
+                    // SAFETY: `base` é a base da memória do guest e o JIT só
+                    // fica armado após `probe_exec_support` dar certo.
+                    let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
+                        .unwrap_or(false);
+                    self.jit = Some(jit);
+                    if ran {
+                        executed += covered as u64;
+                        self.instructions += covered as u64;
+                        continue;
+                    }
+                }
+            }
             match self.interp.step(&mut self.regs, &mut self.mem) {
                 Ok(StepResult::Continue) => {
                     if let (Some(a), Some(before)) = (self.watch_addr, watch_before) {

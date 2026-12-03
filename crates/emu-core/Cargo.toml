@@ -11,5 +11,6 @@ emu-pe = { path = "../emu-pe" }
 emu-cpu = { path = "../emu-cpu" }
 emu-vfs = { path = "../emu-vfs" }
 emu-d3d8 = { path = "../emu-d3d8" }
+emu-cpu-jit = { path = "../emu-cpu-jit" }
 emu-win32-core = { path = "../emu-win32-core" }
 emu-win32-ui = { path = "../emu-win32-ui" }

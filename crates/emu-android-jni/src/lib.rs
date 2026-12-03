@@ -286,10 +286,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
 /// `nativeFrameTick()` — o lado Java chama a cada quadro do overlay para o
 /// contador de FPS ter referência quando ainda não há apresentação real.
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv, _this: JClass) {
     if STATE.running.load(Ordering::SeqCst) {
         STATE.frames.fetch_add(1, Ordering::Relaxed);
     }

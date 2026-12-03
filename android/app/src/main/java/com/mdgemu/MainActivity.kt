@@ -51,6 +51,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var emuThread: Thread? = null
     private val running = AtomicBoolean(false)
 
+    /**
+     * Geração da tentativa de start. Cada chamada de [startGame] incrementa isto
+     * e os callbacks atrasados da geração anterior são ignorados (evita que um
+     * `postDelayed` antigo esconda/mostre a UI por cima de um start novo).
+     */
+    private var startGeneration = 0
+
     /** Superfície atual, guardada para avisar o Rust em mudanças. */
     private var currentSurface: Surface? = null
 
@@ -251,7 +258,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        binding.startOverlay.visibility = View.GONE
+        // Estado inicial do start: esconde a biblioteca, mostra a superfície e o
+        // overlay de estatísticas. O loading fica visível por um instante curto.
+        //
+        // IMPORTANTE: [NativeBridge.nativeStart] BLOQUEIA enquanto o loop do jogo
+        // roda. Portanto NÃO podemos esconder o loading só quando ele retorna —
+        // num jogo que trava/não renderiza, ele nunca retorna e o loading cobriria
+        // a Surface para sempre (o bug do "Preparando o emulador…").
+        hideLibrary()
         binding.controlsRoot.visibility = View.VISIBLE
         binding.statsOverlay.visibility = View.VISIBLE
         binding.loadingOverlay.visibility = View.VISIBLE
@@ -263,17 +277,33 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         // `C:\<subpath>` a partir da pasta escolhida).
         val gamePath = relativeExe.replace('\\', '/')
 
+        val generation = ++startGeneration
+        val started = AtomicBoolean(false)
         running.set(true)
         binding.statsOverlay.visibility = View.VISIBLE
         statsHandler.removeCallbacks(statsRunnable)
         lastFrameCount = 0
         lastFpsTime = System.currentTimeMillis()
         statsHandler.post(statsRunnable)
+
+        // Núcleo vivo assim que o loop nativo começa: esconde o loading e deixa
+        // a Surface + FPS à mostra, MESMO sem o jogo renderizar. Feito na main
+        // thread; é uma atualização de UI, não bloqueia nada.
+        val revealGame = Runnable {
+            if (generation == startGeneration && running.get()) {
+                binding.loadingOverlay.visibility = View.GONE
+            }
+        }
+        // A thread do emulador já foi iniciada: agenda a revelação num atraso
+        // curto, sem depender de `nativeStart` retornar.
+        mainHandler.postDelayed(revealGame, LOADING_REVEAL_DELAY_MS)
+
         emuThread = Thread({
             val surface = currentSurface
             val ok = if (surface == null) {
                 false
             } else {
+                started.set(true)
                 try {
                     NativeBridge.nativeStart(surface, gamePath, fps, res.width, res.height)
                 } catch (t: Throwable) {
@@ -281,21 +311,46 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             }
             mainHandler.post {
-                binding.loadingOverlay.visibility = View.GONE
+                // Ignora callbacks de uma geração antiga (start superado/encerrado).
+                if (generation != startGeneration) return@post
                 if (!ok) {
+                    // Falha real: o núcleo nunca começou. Cancela a revelação
+                    // agendada, reexibe o loading como erro e volta à biblioteca.
+                    started.set(false)
                     running.set(false)
+                    statsHandler.removeCallbacks(statsRunnable)
+                    mainHandler.removeCallbacks(revealGame)
+                    binding.loadingOverlay.visibility = View.GONE
+                    binding.statsOverlay.visibility = View.GONE
+                    binding.controlsRoot.visibility = View.GONE
                     showError(
                         getString(R.string.error_start_title),
                         getString(R.string.error_start_message),
                     )
-                    binding.startOverlay.visibility = View.VISIBLE
-                    binding.controlsRoot.visibility = View.GONE
+                    // Volta para a biblioteca (revarre a pasta e repopula a lista).
+                    loadLibrary(uri)
+                } else {
+                    // O loop terminou sozinho (ex.: jogo encerrou). Se a revelação
+                    // ainda não aconteceu, aplique-a; depois ajusta o estado.
+                    if (started.get()) {
+                        binding.loadingOverlay.visibility = View.GONE
+                    }
+                    if (running.get()) {
+                        stopGame()
+                    }
                 }
             }
         }, "mdg-emu-loop").also { it.start() }
     }
 
+    /** Esconde a biblioteca (startOverlay). */
+    private fun hideLibrary() {
+        binding.startOverlay.visibility = View.GONE
+    }
+
     private fun stopGame() {
+        // Invalida callbacks pendentes desta geração (reveal/erro atrasados).
+        startGeneration++
         if (!running.getAndSet(false)) return
         statsHandler.removeCallbacks(statsRunnable)
         try {
@@ -304,6 +359,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         emuThread?.join(2_000)
         emuThread = null
+        binding.loadingOverlay.visibility = View.GONE
         binding.statsOverlay.visibility = View.GONE
     }
 
@@ -349,6 +405,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     companion object {
         /** Intervalo de atualização do overlay de estatísticas. */
         private const val STATS_INTERVAL_MS = 500L
+
+        /**
+         * Atraso para esconder o "Preparando o emulador…" depois de a thread do
+         * loop nativo ser iniciada. `nativeStart` bloqueia, então não podemos
+         * esperar ele retornar; este atraso dá tempo de o núcleo subir a Surface
+         * sem piscar a tela se ele falhar imediatamente.
+         */
+        private const val LOADING_REVEAL_DELAY_MS = 800L
     }
 
     /** "1.2M", "345k", "123". */
