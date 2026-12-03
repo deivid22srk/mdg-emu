@@ -238,10 +238,12 @@ fn get_system_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_cp_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(1)?;
     if ptr != 0 {
-        for i in 0..6 {
+        // CPINFO tem 20 bytes: UINT MaxCharSize + BYTE DefaultChar[2] +
+        // BYTE LeadByte[12]. Escrever EXATAMENTE 20 bytes (não mais!).
+        for i in 0..5 {
             ctx.memory_write_u32(ptr + i * 4, 0)?;
         }
-        ctx.memory_write_buf(ptr, &[1, 0, 0])?; // MaxCharSize
+        ctx.memory_write_buf(ptr, &[1, 0, 0, 0])?; // MaxCharSize = 1
     }
     Ok(1)
 }

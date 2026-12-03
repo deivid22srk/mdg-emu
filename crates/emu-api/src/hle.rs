@@ -263,11 +263,18 @@ impl HleRegistry {
         self.modules.push(module);
     }
 
-    /// Resolve um import `(dll, nome)`. Casa sem diferenciar maiúsculas.
+    /// Resolve um import `(dll, nome)`. Casa sem diferenciar maiúsculas e
+    /// ignorando o sufixo `.dll`.
     pub fn resolve(&self, dll: &str, name: &str) -> Option<&HleFunction> {
+        let norm = |s: &str| {
+            s.trim_end_matches(".dll")
+                .trim_end_matches(".DLL")
+                .to_ascii_lowercase()
+        };
+        let want = norm(dll);
         self.modules
             .iter()
-            .find(|m| m.dll.eq_ignore_ascii_case(dll))
+            .find(|m| norm(m.dll) == want)
             .and_then(|m| {
                 m.functions
                     .iter()
