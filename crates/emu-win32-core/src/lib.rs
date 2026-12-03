@@ -760,6 +760,133 @@ fn decode_pointer(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+// ---- Registro virtual (advapi32) ----
+//
+// O jogo guarda opções em `HKCU\Software\...`. Mantemos um mapa simples
+// `caminho\valor -> dados`. Handles de chave são sintéticos.
+
+fn registry_dir(win_path: &str) -> String {
+    let p = win_path.replace('/', "\\");
+    p.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegOpenKeyA(HKEY, lpSubKey, phkResult)
+    let sub_ptr = ctx.arg32(1)?;
+    let out = ctx.arg32(2)?;
+    if sub_ptr == 0 {
+        return Ok(2); // ERROR_FILE_NOT_FOUND
+    }
+    let sub = String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned();
+    let handle = ctx.registry_open(&registry_dir(&sub));
+    if handle != 0 {
+        if out != 0 {
+            ctx.memory_write_u32(out, handle)?;
+        }
+        Ok(0)
+    } else {
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(2)
+    }
+}
+
+fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let sub_ptr = ctx.arg32(1)?;
+    let out = ctx.arg32(3)?;
+    let sub = if sub_ptr == 0 {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned()
+    };
+    let handle = ctx.registry_create(&registry_dir(&sub));
+    if out != 0 {
+        ctx.memory_write_u32(out, handle)?;
+    }
+    Ok(0)
+}
+
+fn reg_close_key(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    ctx.registry_close(h);
+    Ok(0)
+}
+
+fn reg_query_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegQueryValueExA(HKEY, lpValueName, reserved, lpType, lpData, lpcbData)
+    let h = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let type_ptr = ctx.arg32(3)?;
+    let data = ctx.arg32(4)?;
+    let cb_ptr = ctx.arg32(5)?;
+    let name = if name_ptr == 0 {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
+    };
+    match ctx.registry_get(h, &name) {
+        Some((ty, bytes)) => {
+            if cb_ptr != 0 {
+                let cb = ctx.memory_read_u32(cb_ptr)?;
+                ctx.memory_write_u32(cb_ptr, bytes.len() as u32)?;
+                if data == 0 || cb < bytes.len() as u32 {
+                    return Ok(234); // ERROR_MORE_DATA
+                }
+            }
+            if type_ptr != 0 {
+                ctx.memory_write_u32(type_ptr, ty)?;
+            }
+            if data != 0 {
+                ctx.memory_write_buf(data, &bytes)?;
+            }
+            Ok(0)
+        }
+        None => Ok(2), // ERROR_FILE_NOT_FOUND
+    }
+}
+
+fn reg_set_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegSetValueExA(HKEY, lpValueName, reserved, dwType, lpData, cbData)
+    let h = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let ty = ctx.arg32(3)?;
+    let data = ctx.arg32(4)?;
+    let cb = ctx.arg32(5)?;
+    let name = if name_ptr == 0 {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
+    };
+    let mut bytes = vec![0u8; cb as usize];
+    ctx.memory_read_buf(data, &mut bytes)?;
+    ctx.registry_set(h, &name, ty, bytes);
+    Ok(0)
+}
+
+/// Módulo HLE de advapi32 (registro virtual).
+pub fn advapi_module() -> HleModule {
+    let g = |name: &'static str, args: u32, handler: emu_api::hle::HleHandler| HleFunction {
+        dll: "advapi32.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args: args,
+        handler,
+    };
+    HleModule {
+        dll: "advapi32.dll",
+        functions: vec![
+            g("RegOpenKeyA", 3, reg_open_key_a),
+            g("RegOpenKeyExA", 5, reg_open_key_a),
+            g("RegCreateKeyA", 3, reg_create_key_a),
+            g("RegCreateKeyExA", 9, reg_create_key_a),
+            g("RegCloseKey", 1, reg_close_key),
+            g("RegQueryValueExA", 6, reg_query_value_ex_a),
+            g("RegSetValueExA", 6, reg_set_value_ex_a),
+        ],
+    }
+}
+
 fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }

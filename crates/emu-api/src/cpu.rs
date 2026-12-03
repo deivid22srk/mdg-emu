@@ -29,6 +29,10 @@ pub struct Registers {
     pub fs_base: u32,
     /// Base do segmento GS.
     pub gs_base: u32,
+    /// Registradores XMM (128 bits cada), em 4 palavras little-endian.
+    pub xmm: [[u32; 4]; 8],
+    /// `MXCSR` (controle/status SSE).
+    pub mxcsr: u32,
 }
 
 bitflags::bitflags! {

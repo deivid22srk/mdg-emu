@@ -201,6 +201,10 @@ pub enum Insn {
     Cld,
     /// `std`.
     Std,
+    /// Instrução SSE/SSE2.
+    Sse(crate::sse::Sse),
+    /// `jecxz rel8`.
+    Jecxz(i32),
 }
 
 /// Erros do decodificador.
@@ -774,6 +778,270 @@ fn decode_x87(
     Ok(Insn::X87(insn))
 }
 
+/// Decodifica uma instrução SSE/SSE2. Devolve `None` se não for SSE.
+fn decode_sse(
+    op2: u8,
+    d: &mut Decoder,
+    regs: &emu_api::cpu::Registers,
+    p66: bool,
+) -> Result<Option<crate::sse::Sse>, DecodeError> {
+    use crate::sse::Sse;
+    // Lê o ModRM sem consumir quando não for SSE.
+    let start = d.pos;
+    let sse = match op2 {
+        0x10 | 0x28 => {
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                Sse::MovReg {
+                    dst: (m >> 3) & 7,
+                    src: m & 7,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Load {
+                    dst: (m >> 3) & 7,
+                    mem,
+                    prefix: 0,
+                }
+            }
+        }
+        0x11 | 0x29 => {
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                Sse::MovReg {
+                    dst: m & 7,
+                    src: (m >> 3) & 7,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Store {
+                    src: (m >> 3) & 7,
+                    mem,
+                    prefix: 0,
+                }
+            }
+        }
+        0x6E if p66 => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                Sse::Movd {
+                    dst,
+                    mem: None,
+                    src_xmm: Some(m & 7),
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Movd {
+                    dst,
+                    mem: Some(mem),
+                    src_xmm: None,
+                }
+            }
+        }
+        0x7E if p66 => {
+            let m = d.u8()?;
+            let reg = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                Sse::Movd {
+                    dst: 0,
+                    mem: None,
+                    src_xmm: Some(reg),
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Store {
+                    src: reg,
+                    mem,
+                    prefix: 0,
+                }
+            }
+        }
+        0x6F | 0x7F => {
+            let m = d.u8()?;
+            let reg = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                Sse::MovReg {
+                    dst: if op2 == 0x6F { reg } else { m & 7 },
+                    src: if op2 == 0x6F { m & 7 } else { reg },
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                if op2 == 0x6F {
+                    Sse::Load {
+                        dst: reg,
+                        mem,
+                        prefix: 1,
+                    }
+                } else {
+                    Sse::Store {
+                        src: reg,
+                        mem,
+                        prefix: 1,
+                    }
+                }
+            }
+        }
+        0xEF | 0x57 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pxor { dst, src, mem })?,
+        0xDB => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pand { dst, src, mem })?,
+        0xEB => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Por { dst, src, mem })?,
+        0x74..=0x76 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pcmpeq {
+            dst,
+            src,
+            mem,
+            size: if op2 == 0x74 {
+                1
+            } else if op2 == 0x75 {
+                2
+            } else {
+                4
+            },
+        })?,
+        0xFC | 0xFD | 0xFE | 0xD4 if p66 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Padd {
+            dst,
+            src,
+            mem,
+            size: if op2 == 0xFC { 1 } else { 4 },
+        })?,
+        0xF8..=0xFA if p66 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
+            dst,
+            src,
+            mem,
+            size: if op2 == 0xF8 { 1 } else { 4 },
+        })?,
+        0xD7 if p66 => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            let src = m & 7;
+            let _ = (dst, src);
+            return Ok(None);
+        }
+        0x2A => {
+            // cvtsi2sd/ss
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                Sse::Cvtsi2s {
+                    dst,
+                    src: m & 7,
+                    mem: None,
+                    width: 4,
+                    single: false,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Cvtsi2s {
+                    dst,
+                    src: 0,
+                    mem: Some(mem),
+                    width: 4,
+                    single: false,
+                }
+            }
+        }
+        0x2C | 0x2D => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            let (trunc, single) = match op2 {
+                0x2C => (true, false),
+                0x2D => (true, true),
+                _ => (false, false),
+            };
+            if m >> 6 == 3 {
+                Sse::Cvt2si {
+                    dst,
+                    src: m & 7,
+                    mem: None,
+                    trunc,
+                    single,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::Cvt2si {
+                    dst,
+                    src: 0,
+                    mem: Some(mem),
+                    trunc,
+                    single,
+                }
+            }
+        }
+        0xAE => {
+            let m = d.u8()?;
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            match (m >> 3) & 7 {
+                2 => Sse::Ldmxcsr(mem),
+                3 => Sse::Stmxcsr(mem),
+                _ => return Ok(None),
+            }
+        }
+        _ => {
+            d.pos = start;
+            return Ok(None);
+        }
+    };
+    Ok(Some(sse))
+}
+
+fn sse_bin<F>(
+    _op2: u8,
+    d: &mut Decoder,
+    regs: &emu_api::cpu::Registers,
+    f: F,
+) -> Result<Option<crate::sse::Sse>, DecodeError>
+where
+    F: FnOnce(u8, u8, Option<MemOperand>) -> crate::sse::Sse,
+{
+    let m = d.u8()?;
+    let dst = (m >> 3) & 7;
+    if m >> 6 == 3 {
+        Ok(Some(f(dst, m & 7, None)))
+    } else {
+        let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+            Operand::Mem(x) => x,
+            _ => return Ok(None),
+        };
+        Ok(Some(f(dst, 0, Some(mem))))
+    }
+}
+
+/// Envolve `sse_bin` num valor `Sse` (nunca é `None` na prática).
+fn sse_bin1<F>(
+    op2: u8,
+    d: &mut Decoder,
+    regs: &emu_api::cpu::Registers,
+    f: F,
+) -> Result<crate::sse::Sse, DecodeError>
+where
+    F: FnOnce(u8, u8, Option<MemOperand>) -> crate::sse::Sse,
+{
+    Ok(sse_bin(op2, d, regs, f)?.unwrap_or(crate::sse::Sse::Other))
+}
+
 fn mem_simple(disp: i32, size: u8, seg: u8) -> MemOperand {
     MemOperand {
         base: None,
@@ -961,6 +1229,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 rel,
             }
         }
+        // jecxz rel8 (E3)
+        0xE3 => Insn::Jecxz(d.i8()? as i32),
         // mov r/m8, r8
         0x88 => {
             let m = d.u8()?;
@@ -1086,6 +1356,13 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let m = d.u8()?;
             let b = Operand::Reg32((m >> 3) & 7);
             let a = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            Insn::Xchg { a, b }
+        }
+        // xchg r/m8, r8
+        0x86 => {
+            let m = d.u8()?;
+            let b = Operand::Reg8((m >> 3) & 7);
+            let a = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
             Insn::Xchg { a, b }
         }
         // test r/m8, r8
@@ -1220,6 +1497,11 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // 0F ...
         0x0F => {
             let op2 = d.u8()?;
+            // SSE/SSE2 (quando o segundo byte indica).
+            let p66 = d.op16;
+            if let Some(sse) = decode_sse(op2, &mut d, regs, p66)? {
+                return Ok((Insn::Sse(sse), d.pos as u8));
+            }
             match op2 {
                 // jcc rel32
                 0x80..=0x8F => Insn::Jcc {

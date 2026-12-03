@@ -64,6 +64,19 @@ fn write_x87(
     Ok(())
 }
 
+/// Lê o XMM fonte (registrador ou memória) de uma operação binária SSE.
+fn xmm_src(
+    regs: &Registers,
+    mem: &mut dyn GuestMemory,
+    src: u8,
+    m: &Option<crate::decode::MemOperand>,
+) -> EmuResult<[u32; 4]> {
+    match m {
+        Some(m) => crate::sse::load128(mem, regs, m),
+        None => Ok(regs.xmm[src as usize]),
+    }
+}
+
 /// Aplica `st(0) op st(i)`, guarda `st(i) = r`, e desempilha.
 fn store_pop_binary(fpu: &mut crate::x87::Fpu, op: crate::x87::BinOp, i: u8) {
     let r = crate::x87::Fpu::apply(op, fpu.st(0), fpu.st(i));
@@ -697,9 +710,213 @@ impl Interpreter {
             Insn::Std => {
                 regs.eflags |= EFlags::DF.bits();
             }
+            Insn::Sse(s) => {
+                self.exec_sse(s, regs, mem)?;
+            }
+            Insn::Jecxz(rel) => {
+                if regs.ecx == 0 {
+                    regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
+                }
+            }
         }
         let _ = STACK_SEGMENT;
         Ok(StepResult::Continue)
+    }
+
+    /// Executa uma instrução SSE.
+    fn exec_sse(
+        &mut self,
+        s: crate::sse::Sse,
+        regs: &mut Registers,
+        mem: &mut dyn GuestMemory,
+    ) -> EmuResult<()> {
+        use crate::sse::Sse;
+        match s {
+            Sse::Load { dst, mem: m, .. } => {
+                regs.xmm[dst as usize] = crate::sse::load128(mem, regs, &m)?;
+            }
+            Sse::Store { src, mem: m, .. } => {
+                crate::sse::store128(mem, regs, &m, regs.xmm[src as usize])?;
+            }
+            Sse::LoadDqa { dst, mem: m } => {
+                regs.xmm[dst as usize] = crate::sse::load128(mem, regs, &m)?;
+            }
+            Sse::StoreDqa { src, mem: m } => {
+                crate::sse::store128(mem, regs, &m, regs.xmm[src as usize])?;
+            }
+            Sse::MovReg { dst, src } => {
+                regs.xmm[dst as usize] = regs.xmm[src as usize];
+            }
+            Sse::Movd {
+                dst,
+                mem: m,
+                src_xmm,
+            } => {
+                if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    regs.xmm[dst as usize] = [mem.read_u32(addr)?, 0, 0, 0];
+                } else if let Some(sx) = src_xmm {
+                    regs.xmm[dst as usize] = [regs.xmm[sx as usize][0], 0, 0, 0];
+                }
+            }
+            Sse::Movq { .. } => {}
+            Sse::Pxor { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                for i in 0..4 {
+                    regs.xmm[dst as usize][i] ^= b[i];
+                }
+            }
+            Sse::Pand { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                for i in 0..4 {
+                    regs.xmm[dst as usize][i] &= b[i];
+                }
+            }
+            Sse::Por { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                for i in 0..4 {
+                    regs.xmm[dst as usize][i] |= b[i];
+                }
+            }
+            Sse::Pcmpeq {
+                dst,
+                src,
+                mem: m,
+                size,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let mut out = [0u32; 4];
+                for i in 0..4 {
+                    out[i] = if a[i] == b[i] { u32::MAX } else { 0 };
+                }
+                let _ = size;
+                regs.xmm[dst as usize] = out;
+            }
+            Sse::Padd {
+                dst,
+                src,
+                mem: m,
+                size,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let mut a = regs.xmm[dst as usize];
+                for i in 0..4 {
+                    a[i] = match size {
+                        1 => (a[i] & 0xFF).wrapping_add(b[i] & 0xFF) | (a[i] & 0xFFFF_FF00),
+                        2 => (a[i] & 0xFFFF).wrapping_add(b[i] & 0xFFFF) | (a[i] & 0xFFFF_0000),
+                        _ => a[i].wrapping_add(b[i]),
+                    };
+                }
+                regs.xmm[dst as usize] = a;
+            }
+            Sse::Psub {
+                dst,
+                src,
+                mem: m,
+                size,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let mut a = regs.xmm[dst as usize];
+                for i in 0..4 {
+                    a[i] = match size {
+                        1 => (a[i] & 0xFF).wrapping_sub(b[i] & 0xFF) | (a[i] & 0xFFFF_FF00),
+                        2 => (a[i] & 0xFFFF).wrapping_sub(b[i] & 0xFFFF) | (a[i] & 0xFFFF_0000),
+                        _ => a[i].wrapping_sub(b[i]),
+                    };
+                }
+                regs.xmm[dst as usize] = a;
+            }
+            Sse::Punpck {
+                dst, src, mem: m, ..
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                regs.xmm[dst as usize] = b;
+            }
+            Sse::Movmsk { dst, src, .. } => {
+                let v = regs.xmm[src as usize];
+                let mask = ((v[0] >> 31) & 1)
+                    | (((v[1] >> 31) & 1) << 1)
+                    | (((v[2] >> 31) & 1) << 2)
+                    | (((v[3] >> 31) & 1) << 3);
+                Self::gpr_set(regs, dst, mask);
+            }
+            Sse::Cvtsi2s {
+                dst,
+                src,
+                mem: m,
+                single,
+                ..
+            } => {
+                let v = if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    mem.read_u32(addr)? as i32 as f64
+                } else {
+                    Self::gpr_get(regs, src) as i32 as f64
+                };
+                regs.xmm[dst as usize][0] = if single {
+                    (v as f32).to_bits()
+                } else {
+                    v.to_bits() as u32
+                };
+                regs.xmm[dst as usize][1] = if single {
+                    0
+                } else {
+                    (v.to_bits() >> 32) as u32
+                };
+            }
+            Sse::Cvt2si {
+                dst,
+                src,
+                mem: m,
+                single,
+                ..
+            } => {
+                let (lo, hi) = if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    (mem.read_u32(addr)?, mem.read_u32(addr.wrapping_add(4))?)
+                } else {
+                    (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
+                };
+                let v = if single {
+                    crate::sse::f32_of(lo) as f64
+                } else {
+                    crate::sse::f64_of(lo, hi)
+                };
+                Self::gpr_set(regs, dst, v as i32 as u32);
+            }
+            Sse::CvtFp {
+                dst,
+                src,
+                mem: m,
+                to_single,
+            } => {
+                let (lo, hi) = if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    (mem.read_u32(addr)?, mem.read_u32(addr.wrapping_add(4))?)
+                } else {
+                    (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
+                };
+                if to_single {
+                    let v = crate::sse::f64_of(lo, hi) as f32;
+                    regs.xmm[dst as usize] = [v.to_bits(), 0, 0, 0];
+                } else {
+                    let v = crate::sse::f32_of(lo) as f64;
+                    let (l, h) = crate::sse::split_f64(v);
+                    regs.xmm[dst as usize] = [l, h, 0, 0];
+                }
+            }
+            Sse::Ldmxcsr(m) => {
+                let addr = effective_address_seg(&m, regs);
+                regs.mxcsr = mem.read_u32(addr)?;
+            }
+            Sse::Stmxcsr(m) => {
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u32(addr, regs.mxcsr)?;
+            }
+            Sse::Fence | Sse::Other => {}
+        }
+        Ok(())
     }
 
     /// Executa uma instrução x87.

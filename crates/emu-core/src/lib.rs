@@ -76,6 +76,12 @@ pub struct Machine {
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
     pub files: FileTable,
+    /// Registro virtual: `caminho\valor -> (tipo, bytes)`.
+    pub registry: std::collections::HashMap<String, (u32, Vec<u8>)>,
+    /// Handles de chave abertos: `(handle, caminho)`.
+    pub registry_handles: Vec<(u32, String)>,
+    /// Próximo handle de registro.
+    next_reg_handle: u32,
 }
 
 impl Machine {
@@ -87,6 +93,7 @@ impl Machine {
             hle: {
                 let mut r = HleRegistry::new();
                 r.add_module(emu_win32_core::module());
+                r.add_module(emu_win32_core::advapi_module());
                 r.add_module(emu_win32_ui::module());
                 r.add_module(emu_win32_ui::gdi_module());
                 r
@@ -119,6 +126,9 @@ impl Machine {
             main_hwnd: 0,
             display: (1024, 768),
             files: FileTable::new(),
+            registry: std::collections::HashMap::new(),
+            registry_handles: Vec::new(),
+            next_reg_handle: 0x8000_0001,
         })
     }
 
@@ -300,7 +310,7 @@ impl Machine {
                     self.regs.esp
                 );
                 self.trace_count += 1;
-                if self.trace_count > 200000 {
+                if self.trace_count > 5000000 {
                     return Err(EmuError::Internal("trace limit atingido".into()));
                 }
             }
@@ -366,6 +376,18 @@ impl Machine {
         }
         self.regs.eip = ret;
         Ok(())
+    }
+
+    /// Abre (ou cria) uma chave de registro.
+    pub fn registry_open_impl(&mut self, path: &str, _create: bool) -> u32 {
+        // Reutiliza handle existente para o mesmo caminho.
+        if let Some((h, _)) = self.registry_handles.iter().find(|(_, p)| p == path) {
+            return *h;
+        }
+        let h = self.next_reg_handle;
+        self.next_reg_handle += 4;
+        self.registry_handles.push((h, path.to_string()));
+        h
     }
 
     /// Escreve bytes no stdout de diagnóstico.
@@ -551,6 +573,36 @@ impl HleContext for Machine {
     }
     fn file_find_close(&mut self, handle: u32) -> bool {
         self.files.find_close(handle)
+    }
+
+    fn registry_open(&mut self, path: &str) -> u32 {
+        self.registry_open_impl(path, false)
+    }
+    fn registry_create(&mut self, path: &str) -> u32 {
+        self.registry_open_impl(path, true)
+    }
+    fn registry_close(&mut self, handle: u32) {
+        self.registry_handles.retain(|(h, _)| *h != handle);
+    }
+    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
+        let path = self
+            .registry_handles
+            .iter()
+            .find(|(h, _)| *h == handle)
+            .map(|(_, p)| p.clone())?;
+        let key = format!("{path}\\{}", name.to_ascii_lowercase());
+        self.registry.get(&key).cloned()
+    }
+    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
+        if let Some(path) = self
+            .registry_handles
+            .iter()
+            .find(|(h, _)| *h == handle)
+            .map(|(_, p)| p.clone())
+        {
+            let key = format!("{path}\\{}", name.to_ascii_lowercase());
+            self.registry.insert(key, (ty, data));
+        }
     }
 
     fn load_library(&mut self, name: &str) -> u32 {

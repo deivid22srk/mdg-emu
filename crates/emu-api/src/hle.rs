@@ -173,6 +173,19 @@ pub trait HleContext {
     /// Fecha uma enumeração.
     fn file_find_close(&mut self, handle: u32) -> bool;
 
+    // ---- Registro virtual (advapi32) ----
+
+    /// Abre (ou cria) uma chave de registro. Devolve handle (0 em falha).
+    fn registry_open(&mut self, path: &str) -> u32;
+    /// Cria abre uma chave, devolvendo handle.
+    fn registry_create(&mut self, path: &str) -> u32;
+    /// Fecha um handle de chave.
+    fn registry_close(&mut self, handle: u32);
+    /// Lê um valor: `(tipo, bytes)`.
+    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)>;
+    /// Escreve um valor.
+    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>);
+
     /// Registra/retorna um handle de módulo carregado.
     fn load_library(&mut self, name: &str) -> u32;
 

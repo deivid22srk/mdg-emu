@@ -11,6 +11,7 @@
 pub mod decode;
 pub mod flags;
 pub mod interp;
+pub mod sse;
 pub mod x87;
 
 pub use decode::{decode, insn_len, Insn, MemOperand, Operand};

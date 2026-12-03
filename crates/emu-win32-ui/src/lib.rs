@@ -94,10 +94,10 @@ fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(0); // fim da enumeração
     }
     let (w, h) = ctx.display_size();
-    // DEVMODEA: dmSize (offset 0x44 não; os campos de resolução são x=0x6c, y=0x70).
-    ctx.memory_write_u32(mode + 0x6c, w)?;
-    ctx.memory_write_u32(mode + 0x70, h)?;
-    ctx.memory_write_u32(mode + 0x68, 32)?; // dmBitsPerPel
+    // DEVMODEA: os campos de resolução são x=0x6c, y=0x70, bits=0x68.
+    ctx.memory_write_u32(mode.wrapping_add(0x68), 32)?;
+    ctx.memory_write_u32(mode.wrapping_add(0x6c), w)?;
+    ctx.memory_write_u32(mode.wrapping_add(0x70), h)?;
     Ok(0) // sem mais modos
 }
 
