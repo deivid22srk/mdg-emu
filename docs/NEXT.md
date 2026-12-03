@@ -20,43 +20,36 @@ por ~3000 instruções:
 - conversão de strings (`WideCharToMultiByte`), `GetVersionExA`, etc.;
 - HLE com ~130 funções de `kernel32` registradas.
 
-## M4/M5 — onde está (ponto de retomada)
+## M4/M5/M6 — estado atual
 
-O `Game.exe` executa **~778.000 instruções** (era 12.347 antes das correções de
-HLE/CPU). O CRT do MSVC inicializa por completo (SEH, heap, TLS, locale, x87,
-SSE/SSE2), o jogo lê arquivos (VFS), usa o registro virtual (ADVAPI32) e chega à
-**inicialização de display/janela** (`EnumDisplaySettingsA`,
-`ChangeDisplaySettingsA`, `CreateWindow`, `DestroyWindow`).
+O `Game.exe` **executa o init completo e entra no loop** (não sai mais com
+código 1). Em ~1 minuto passa de 500k instruções. O loop atual está em
+`0x55d9xx` / `0x5614xx` (inicialização de engine/threads com
+`EnterCriticalSection` em pares e `HeapSize`).
 
-Corrigidos nesta fase (cada um destravou milhares de instruções):
-- `GetCPInfo` escrevia 24 B num buffer de 20 → zerava o cookie `/GS`
-  (era o falso "Buffer overrun detected");
-- `WideCharToMultiByte` com 8 args (deixava lixo na pilha a cada chamada);
-- operand-size 16 (`0x66`); `test r/m8, imm8` (F6); `cld`/`std`; `pusha`/`popa`,
-  `cwde`/`cdq`, `enter`, `jecxz`, `xchg r/m8`;
-- **x87** completo e **SSE/SSE2** (mov*, pxor/pand/por, pcmpeq, padd/psub,
-  cvtsi2s, ldmxcsr, ...);
-- `EnumDisplaySettingsA` (DEVMODE em arg(2)) e `RegCreateKeyA` (resultado em
-  arg(2)) — liam argumentos na posição errada e corrompiam memória;
-- `GetModuleHandleA("mscoree")` → 0; `resolve()` ignora sufixo `.dll`.
+**Já pronto:**
+- CPU: inteiro, x87, SSE/SSE2; `cld`/`std`, `pusha`/`popa`, `cwde`/`cdq`,
+  `enter`, `jecxz`, `xchg r/m8`, operand-size 16.
+- HLE: kernel32 (~150 funções), user32/gdi32 (janela, mensagens, display),
+  advapi32 (registro virtual), msvcrt (`_initterm`/`__getmainargs`/strings),
+  **threads** (`CreateThread` cooperativo inline, `CreateMutexA`,
+  `WaitForSingleObject`, `SetEvent`, `Sleep`).
+- Loader de DLLs do guest (imports/exports/relocação recursiva).
+- **Infra COM** (vtable de thunks) + **dispatcher D3D8** (IDirect3D8,
+  IDirect3DDevice8, texture/surface, ~100 métodos) + `Direct3DCreate8`.
 
-**Bloqueio atual:** um `pop_back` de um vetor de ponteiros
-(`[0x6336a8]`/`[0x6336ac]`, elementos de 4 bytes) chama cada elemento como
-função (`call eax` em `0x55bf27`). Um dos elementos vale `0x73752072` = a string
-`"r us"`, então o `call` salta para ASCII e falha. Algo gravou um **ponteiro de
-string onde se esperava um ponteiro de função** (provável HLE devolvendo
-ponteiro, ou o jogo registrando um nome em vez de um callback). Próximo passo:
-achar quem empurra o elemento `0x73752072` (watchpoint na faixa do vetor
-`0x2010c100..0x2010c650`).
+**Próximos passos (prioridade):**
+1. **Agendador de threads cooperativas** com troca de contexto real (`esp`/`ebp`
+  por thread) — o jogo cria workers; hoje rodamos inline.
+2. **SEH real** (`RaiseException`/`RtlUnwind`) — o engine usa try/catch.
+3. Fazer o loop de mensagens entregar eventos e **fazer o jogo chegar ao
+  `Direct3DCreate8`** (o dispatcher já está pronto).
+4. `WndProc` real via `call_guest`.
 
-## Ferramentas de debug já prontas
+## Ferramentas de debug
 
-- `EMU_TRACE=1` — trace de instruções (eax/ecx/ebp/esp) + chamadas HLE.
-- `EMU_WATCH=ENDERECO` — watchpoint de memória (imprime `eip` a cada escrita).
-- `EMU_DUMP=1` — despeja slots de vtable conhecidos.
-- No erro, imprime `eip`, `esp` e o topo da pilha.
-- `MessageBoxA`/`LoadLibraryA` logam o texto/argumento.
-- `gdb` disponível para backtraces do host.
+- `EMU_TRACE=1`, `EMU_WATCH=ENDERECO`, `EMU_DUMP=1`.
+- No erro: `eip`, `esp`, topo da pilha. `gdb` para backtraces do host.
 
 ## Jogos de teste
 

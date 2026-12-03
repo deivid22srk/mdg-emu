@@ -2,7 +2,7 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** M3 concluído; M4 em andamento (Game.exe carrega e roda o init do CRT).
+**Última atualização:** M4/M5 avançados; M6 (D3D8) iniciado. `Game.exe` roda o init completo e entra no loop.
 
 ## Marcos
 
@@ -12,9 +12,9 @@ Estado atual do emulador. Atualizado a cada marco.
 | M1 — Arquitetura e esqueleto | ✅ | `cargo check`, `cargo clippy -D warnings`, `cargo test --workspace` limpos; `docs/ARCHITECTURE.md`; briefs em `docs/briefs/` |
 | M2 — Radiografia do jogo | ✅ | `tools/pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM) |
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
-| M4 — CPU/runtime completos | ✅ | `Game.exe` executa ~788k instruções: CRT completo + x87 + SSE/SSE2; sai limpo |
-| M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 (RegisterClass/CreateWindow/EnumDisplaySettings/MessageBoxA) |
-| M6 — D3D8 mínimo | ⏳ | — |
+| M4 — CPU/runtime completos | ✅ | `Game.exe` roda o init completo (CRT+x87+SSE) e entra no loop; ~800k+ instruções |
+| M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 + loop de mensagens; falta janela real receber teclas |
+| M6 — D3D8 mínimo | 🚧 | Infra COM + dispatcher IDirect3D8/Device8; o jogo ainda não chega ao `Direct3DCreate8` |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
 | M9 — JIT x86→AArch64 | ⏳ | — |
@@ -58,13 +58,14 @@ Estado atual do emulador. Atualizado a cada marco.
 
 ## O que não funciona (ainda)
 
-- **M4/M5 em andamento:** o `Game.exe` executa ~12.000 instruções (CRT do MSVC
-  completo: SEH via `fs:[0]`, heap, TLS, strings, locale) e chega ao próprio
-  reportador de erro `/GS` ("Buffer overrun detected"). Investigação em
-  `docs/NEXT.md`; provável causa é um HLE que devolve valor/ponteiro que o CRT
-  interpreta como corrupção.
-- **SSE/SSE2, SEH real, threads** ainda não.
-- **Janela real** (backend de plataforma) e **D3D8** ainda não.
+- **M5/M6 em andamento:** o MADAGASCAR roda o init completo e **entra no loop de
+  execução** (não sai mais com código 1), mas ainda **não chega ao
+  `Direct3DCreate8`** — está num caminho de inicialização de engine/threads.
+  Próximo: agendador de threads cooperativas com troca de contexto real e o loop
+  de mensagens com janela viva.
+- **SSE completo, SEH real** ainda parciais.
+- **D3D8**: a infra COM e o dispatcher existem, mas nenhum jogo chegou a usá-los
+  ainda (o Madagascar não chega ao `Direct3DCreate8`).
 
 ## Medições
 
