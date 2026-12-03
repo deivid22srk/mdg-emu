@@ -743,13 +743,14 @@ fn decode_x87(
             _ => X87::Nop,
         },
         0xDE => match reg {
+            0 => X87::BinaryPAdd,
+            1 => X87::BinaryPMul,
             3 => X87::ComparePop2,
-            7 => X87::ComparePop2,
-            _ => X87::BinarySt {
-                op: BinOp::Add,
-                i: rm,
-                pop: true,
-            },
+            4 => X87::BinaryPSubR,
+            5 => X87::BinaryPDivR,
+            6 => X87::BinaryPSub,
+            7 => X87::BinaryPDiv,
+            _ => X87::Nop,
         },
         0xDF => match reg {
             5 => X87::CompareInt {

@@ -64,6 +64,20 @@ fn write_x87(
     Ok(())
 }
 
+/// Aplica `st(0) op st(i)`, guarda `st(i) = r`, e desempilha.
+fn store_pop_binary(fpu: &mut crate::x87::Fpu, op: crate::x87::BinOp, i: u8) {
+    let r = crate::x87::Fpu::apply(op, fpu.st(0), fpu.st(i));
+    fpu.set_st(i, r);
+    fpu.pop();
+}
+
+/// Aplica `st(i) op st(0)`, guarda `st(i) = r`, e desempilha.
+fn store_pop_binary_rev(fpu: &mut crate::x87::Fpu, op: crate::x87::BinOp, i: u8) {
+    let r = crate::x87::Fpu::apply(op, fpu.st(i), fpu.st(0));
+    fpu.set_st(i, r);
+    fpu.pop();
+}
+
 fn set_flag(regs: &mut Registers, bit: EFlags, on: bool) {
     if on {
         regs.eflags |= bit.bits();
@@ -841,6 +855,12 @@ impl Interpreter {
                 fpu.pop();
                 fpu.pop();
             }
+            X87::BinaryPAdd => store_pop_binary(fpu, crate::x87::BinOp::Add, 0),
+            X87::BinaryPMul => store_pop_binary(fpu, crate::x87::BinOp::Mul, 0),
+            X87::BinaryPSubR => store_pop_binary_rev(fpu, crate::x87::BinOp::Sub, 0),
+            X87::BinaryPSub => store_pop_binary(fpu, crate::x87::BinOp::Sub, 0),
+            X87::BinaryPDivR => store_pop_binary_rev(fpu, crate::x87::BinOp::Div, 0),
+            X87::BinaryPDiv => store_pop_binary(fpu, crate::x87::BinOp::Div, 0),
             X87::StoreStatusAx => {
                 let st = fpu.status;
                 regs.eax = (regs.eax & 0xFFFF_00FF) | ((st as u32 & 0xFF) << 8);

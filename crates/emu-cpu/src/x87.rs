@@ -100,6 +100,18 @@ pub enum X87 {
     Examine,
     /// `fcompp`/`fucompp` (dois pops após comparar).
     ComparePop2,
+    /// `faddp` (DE C0+i).
+    BinaryPAdd,
+    /// `fmulp` (DE C8+i).
+    BinaryPMul,
+    /// `fsubrp` (DE E0+i).
+    BinaryPSubR,
+    /// `fsubp` (DE E8+i).
+    BinaryPSub,
+    /// `fdivrp` (DE F0+i).
+    BinaryPDivR,
+    /// `fdivp` (DE F8+i).
+    BinaryPDiv,
     /// `fnstsw ax`.
     StoreStatusAx,
     /// `fnstsw mem16`.
