@@ -7,6 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod file_table;
+
+pub use file_table::{FileTable, FindEntry};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

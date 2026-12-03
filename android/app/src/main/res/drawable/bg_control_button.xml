@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Botão de controle touch com estado pressionado (shape selector). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <solid android:color="@color/mdg_control_pressed" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/mdg_control_stroke" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/mdg_control_fill" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/mdg_control_stroke" />
+        </shape>
+    </item>
+</selector>

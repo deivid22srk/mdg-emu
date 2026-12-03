@@ -19,6 +19,7 @@ use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
 use emu_cpu::Interpreter;
 use emu_mem::GuestArena;
+use emu_vfs::FileTable;
 
 pub mod thunks;
 
@@ -69,6 +70,12 @@ pub struct Machine {
     pub watch_addr: Option<u32>,
     /// Ponteiro para a linha de comando em memória do guest.
     pub cmd_line_ptr: u32,
+    /// HWND da janela principal (0 = ainda não criada).
+    pub main_hwnd: Address,
+    /// Largura x altura da tela virtual.
+    pub display: (u32, u32),
+    /// Tabela de arquivos (VFS).
+    pub files: FileTable,
 }
 
 impl Machine {
@@ -80,6 +87,8 @@ impl Machine {
             hle: {
                 let mut r = HleRegistry::new();
                 r.add_module(emu_win32_core::module());
+                r.add_module(emu_win32_ui::module());
+                r.add_module(emu_win32_ui::gdi_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -107,6 +116,9 @@ impl Machine {
             fault_eip: 0,
             watch_addr: None,
             cmd_line_ptr: 0,
+            main_hwnd: 0,
+            display: (1024, 768),
+            files: FileTable::new(),
         })
     }
 
@@ -474,6 +486,71 @@ impl HleContext for Machine {
 
     fn command_line_ptr(&self) -> Address {
         self.cmd_line_ptr
+    }
+
+    fn main_hwnd(&self) -> Address {
+        self.main_hwnd
+    }
+
+    fn set_main_hwnd(&mut self, hwnd: Address) {
+        self.main_hwnd = hwnd;
+    }
+
+    fn display_size(&self) -> (u32, u32) {
+        self.display
+    }
+
+    fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32 {
+        self.files.open(path, create, create, truncate)
+    }
+    fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
+        self.files.read(handle, max)
+    }
+    fn file_write(&mut self, handle: u32, data: &[u8]) -> usize {
+        self.files.write(handle, data).unwrap_or(0)
+    }
+    fn file_seek(&mut self, handle: u32, dist: i64, method: u32) -> Option<u32> {
+        self.files.seek(handle, dist, method)
+    }
+    fn file_tell(&mut self, handle: u32) -> Option<u32> {
+        self.files.tell(handle)
+    }
+    fn file_size(&mut self, handle: u32) -> Option<u32> {
+        self.files.size(handle)
+    }
+    fn file_set_end(&mut self, handle: u32) -> bool {
+        self.files.set_end(handle)
+    }
+    fn file_flush(&mut self, handle: u32) -> bool {
+        self.files.flush(handle)
+    }
+    fn file_close(&mut self, handle: u32) -> bool {
+        self.files.close(handle)
+    }
+    fn file_attributes(&self, path: &str) -> u32 {
+        self.files.attributes(path)
+    }
+    fn file_metadata(&self, path: &str) -> Option<(u32, u32, u32)> {
+        self.files.metadata_of(path)
+    }
+    fn file_create_dir(&self, path: &str) -> bool {
+        self.files.create_dir(path)
+    }
+    fn file_remove(&self, path: &str) -> bool {
+        self.files.remove(path)
+    }
+    fn file_find_first(&mut self, pattern: &str) -> Option<(u32, String, u32, u32)> {
+        self.files
+            .find_first(pattern)
+            .map(|(h, e)| (h, e.name, e.attributes, e.size))
+    }
+    fn file_find_next(&mut self, handle: u32) -> Option<(String, u32, u32)> {
+        self.files
+            .find_next(handle)
+            .map(|e| (e.name, e.attributes, e.size))
+    }
+    fn file_find_close(&mut self, handle: u32) -> bool {
+        self.files.find_close(handle)
     }
 
     fn load_library(&mut self, name: &str) -> u32 {

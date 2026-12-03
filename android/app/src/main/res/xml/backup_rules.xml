@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Regras de backup automático (Android 11 e anterior via android:fullBackupContent).
+  Inclui apenas as preferências do app (limite de FPS, resolução e a URI da
+  pasta do jogo). Nunca faz backup dos arquivos do jogo nem de dados do guest.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="." />
+    <exclude domain="file" path="saves" />
+    <exclude domain="external" path="." />
+</full-backup-content>

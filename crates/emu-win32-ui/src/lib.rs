@@ -1,5 +1,433 @@
-//! HLE user32/gdi32 minimo e mensagens.
+//! `emu-win32-ui` — HLE de user32/gdi32 mínimo (janela e mensagens).
+//!
+//! M5: `RegisterClass`/`CreateWindowEx`/loop de mensagens. A janela real é do
+//! backend de plataforma; aqui registramos o `WndProc` do guest e sintetizamos
+//! mensagens (não há input real ainda). O GDI mínimo vem junto.
 
-/// Reexport dos contratos compartilhados (mantém a dependência em uso
-/// enquanto o crate é um esqueleto).
-pub use emu_api as api;
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleHandler, HleModule};
+use emu_api::EmuResult;
+
+/// HWND sintético da janela principal.
+const MAIN_HWND: u32 = 0x0001_0000;
+/// HINSTANCE sintético.
+const HINSTANCE: u32 = 0x0040_0000;
+
+fn get_active_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(if ctx.main_hwnd() != 0 {
+        ctx.main_hwnd()
+    } else {
+        MAIN_HWND
+    })
+}
+
+fn get_foreground_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    get_active_window(ctx)
+}
+
+fn register_class_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Atom sintético não-zero = sucesso.
+    Ok(0xC001)
+}
+
+fn register_class_ex_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0xC001)
+}
+
+fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    ctx.set_main_hwnd(MAIN_HWND);
+    Ok(MAIN_HWND)
+}
+
+fn destroy_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    ctx.set_main_hwnd(0);
+    Ok(1)
+}
+
+fn def_window_proc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn get_client_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let rect = ctx.arg32(1)?;
+    let (w, h) = ctx.display_size();
+    if rect != 0 {
+        ctx.memory_write_u32(rect, 0)?;
+        ctx.memory_write_u32(rect + 4, 0)?;
+        ctx.memory_write_u32(rect + 8, w)?;
+        ctx.memory_write_u32(rect + 12, h)?;
+    }
+    Ok(1)
+}
+
+fn get_window_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    get_client_rect(ctx)
+}
+
+fn adjust_window_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn adjust_window_rect_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let index = ctx.arg32(0)?;
+    let (w, h) = ctx.display_size();
+    let v = match index {
+        0 => w,  // SM_CXSCREEN
+        1 => h,  // SM_CYSCREEN
+        4 => 24, // SM_CYCAPTION
+        5 => 3,  // SM_CXBORDER
+        6 => 3,  // SM_CYBORDER
+        16 => 1, // SM_MOUSEPRESENT
+        _ => 0,
+    };
+    Ok(v)
+}
+
+fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let mode = ctx.arg32(1)?;
+    if mode == 0 {
+        return Ok(0); // fim da enumeração
+    }
+    let (w, h) = ctx.display_size();
+    // DEVMODEA: dmSize (offset 0x44 não; os campos de resolução são x=0x6c, y=0x70).
+    ctx.memory_write_u32(mode + 0x6c, w)?;
+    ctx.memory_write_u32(mode + 0x70, h)?;
+    ctx.memory_write_u32(mode + 0x68, 32)?; // dmBitsPerPel
+    Ok(0) // sem mais modos
+}
+
+fn change_display_settings_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0) // DISP_CHANGE_SUCCESSFUL
+}
+
+fn show_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn update_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn invalidate_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn validate_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Devolve 0; o jogo guarda o `this`/WndProc depois de SetWindowLongA.
+    let _index = ctx.arg32(1)?;
+    let (w, h) = ctx.display_size();
+    let _ = (w, h);
+    Ok(0)
+}
+
+fn set_window_long_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let pt = ctx.arg32(0)?;
+    if pt != 0 {
+        let (w, h) = ctx.display_size();
+        ctx.memory_write_u32(pt, w / 2)?;
+        ctx.memory_write_u32(pt + 4, h / 2)?;
+    }
+    Ok(1)
+}
+
+fn set_cursor_pos(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn client_to_screen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _hwnd = ctx.arg32(0)?;
+    let pt = ctx.arg32(1)?;
+    if pt != 0 {
+        // Já está em coordenadas de tela; nada a fazer.
+        let _ = ctx.memory_read_u32(pt)?;
+    }
+    Ok(1)
+}
+
+fn message_box_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Registra o texto para diagnóstico.
+    let text = ctx.arg32(1)?;
+    let caption = ctx.arg32(2)?;
+    let t = ctx
+        .memory_read_cstr(text, 512)
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    let c = ctx
+        .memory_read_cstr(caption, 512)
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    eprintln!("[MessageBoxA] titulo={c:?} texto={t:?}");
+    Ok(1)
+}
+
+fn show_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn set_capture(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn get_menu(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn char_upper_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    if ptr != 0 {
+        let len = ctx.arg32(1)?;
+        // Se lpString é um ponteiro, converte os `len` bytes; se é um char, idem.
+        let mut buf = vec![0u8; len as usize];
+        if ctx.memory_read_buf(ptr, &mut buf).is_ok() {
+            for b in &mut buf {
+                b.make_ascii_uppercase();
+            }
+            let _ = ctx.memory_write_buf(ptr, &buf);
+        }
+        return Ok(ptr);
+    }
+    Ok(0)
+}
+
+fn map_virtual_key_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn system_parameters_info_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn pt_in_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Sempre "dentro"; suficiente para o menu responder.
+    let _ = ctx.arg32(0)?;
+    Ok(1)
+}
+
+fn set_window_pos(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn is_iconic(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn load_icon_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0001_0001)
+}
+
+fn load_cursor_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0001_0002)
+}
+
+fn get_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0002_0000)
+}
+
+fn release_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn fill_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn set_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_stock_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0003_0000)
+}
+
+fn wsprintf_w(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Não formatamos; devolve 0 (o jogo raramente depende disso no menu).
+    Ok(0)
+}
+
+fn get_last_active_popup(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.main_hwnd())
+}
+
+fn get_window_text_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn set_window_text_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_parent(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn is_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_dlg_item(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn set_foreground_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn bring_window_to_top(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_key_state(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn get_async_key_state(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn screen_to_client(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn get_sys_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_0000) // preto
+}
+
+fn set_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn find_window_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn get_desktop_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_0001)
+}
+
+fn end_paint(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn dispatch_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
+    HleFunction {
+        dll: "user32.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args,
+        handler,
+    }
+}
+
+/// Módulo HLE de user32.
+pub fn module() -> HleModule {
+    HleModule {
+        dll: "user32.dll",
+        functions: vec![
+            f("GetActiveWindow", 0, get_active_window),
+            f("GetForegroundWindow", 0, get_foreground_window),
+            f("RegisterClassA", 1, register_class_a),
+            f("RegisterClassExA", 1, register_class_ex_a),
+            f("CreateWindowExA", 12, create_window_ex_a),
+            f("DestroyWindow", 1, destroy_window),
+            f("DefWindowProcA", 4, def_window_proc),
+            f("GetClientRect", 2, get_client_rect),
+            f("GetWindowRect", 2, get_window_rect),
+            f("AdjustWindowRect", 3, adjust_window_rect),
+            f("AdjustWindowRectEx", 4, adjust_window_rect_ex),
+            f("GetSystemMetrics", 1, get_system_metrics),
+            f("EnumDisplaySettingsA", 3, enum_display_settings_a),
+            f("ChangeDisplaySettingsA", 2, change_display_settings_a),
+            f("ShowWindow", 2, show_window),
+            f("UpdateWindow", 1, update_window),
+            f("InvalidateRect", 3, invalidate_rect),
+            f("ValidateRect", 2, validate_rect),
+            f("GetWindowLongA", 2, get_window_long_a),
+            f("SetWindowLongA", 3, set_window_long_a),
+            f("GetCursorPos", 1, get_cursor_pos),
+            f("SetCursorPos", 2, set_cursor_pos),
+            f("ClientToScreen", 2, client_to_screen),
+            f("MessageBoxA", 4, message_box_a),
+            f("ShowCursor", 1, show_cursor),
+            f("SetCapture", 1, set_capture),
+            f("ReleaseCapture", 0, release_dc),
+            f("GetMenu", 1, get_menu),
+            f("CharUpperA", 1, char_upper_a),
+            f("MapVirtualKeyA", 2, map_virtual_key_a),
+            f("SystemParametersInfoA", 4, system_parameters_info_a),
+            f("PtInRect", 2, pt_in_rect),
+            f("SetWindowPos", 7, set_window_pos),
+            f("IsIconic", 1, is_iconic),
+            f("LoadIconA", 2, load_icon_a),
+            f("LoadCursorA", 2, load_cursor_a),
+            // GDI mínimo
+            f("GetDC", 1, get_dc),
+            f("ReleaseDC", 2, release_dc),
+            f("FillRect", 3, fill_rect),
+            f("SetRect", 5, set_rect),
+            f("GetStockObject", 1, get_stock_object),
+            f("wsprintfW", 0, wsprintf_w),
+            f("GetLastActivePopup", 1, get_last_active_popup),
+            f("GetWindowTextA", 3, get_window_text_a),
+            f("SetWindowTextA", 2, set_window_text_a),
+            f("GetParent", 1, get_parent),
+            f("IsWindow", 1, is_window),
+            f("GetDlgItem", 2, get_dlg_item),
+            f("SetForegroundWindow", 1, set_foreground_window),
+            f("BringWindowToTop", 1, bring_window_to_top),
+            f("GetKeyState", 1, get_key_state),
+            f("GetAsyncKeyState", 1, get_async_key_state),
+            f("ScreenToClient", 2, screen_to_client),
+            f("GetSysColor", 1, get_sys_color),
+            f("SetCursor", 1, set_cursor),
+            f("FindWindowA", 2, find_window_a),
+            f("GetDesktopWindow", 0, get_desktop_window),
+            f("EndPaint", 2, end_paint),
+            f("DispatchMessageA", 1, dispatch_message),
+        ],
+    }
+}
+
+/// Módulo HLE de gdi32 (mínimo).
+pub fn gdi_module() -> HleModule {
+    HleModule {
+        dll: "gdi32.dll",
+        functions: vec![
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetStockObject",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: get_stock_object,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetDeviceCaps",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: get_device_caps,
+            },
+        ],
+    }
+}
+
+fn get_device_caps(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(32)
+}
+
+/// Constante pública para o `emu-core` (HINSTANCE sintético).
+pub const MAIN_HINSTANCE: u32 = HINSTANCE;

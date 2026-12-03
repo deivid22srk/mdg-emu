@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Primeiro plano do ícone adaptativo: um controle de videogame estilizado
+     (o emulador roda jogos). A arte fica dentro da "safe zone" central. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.2"
+        android:scaleY="2.2"
+        android:translateX="27"
+        android:translateY="30">
+        <path
+            android:fillColor="#FF6FA8FF"
+            android:pathData="M7.97,6h8.06c2.36,0 4.35,1.68 4.86,3.9l1.13,4.9a3.31,3.31 0 0 1 -5.86,2.87l-1.13,-1.67L13.9,16h-3.8l-1.13,2a3.31,3.31 0 0 1 -5.86,-2.87l1.13,-4.9A4.94,4.94 0 0 1 7.97,6z" />
+        <path
+            android:fillColor="#FFFFC857"
+            android:pathData="M8,10v1.5H6.5V13H8v1.5h1.5V13H11v-1.5H9.5V10z" />
+        <path
+            android:fillColor="#FFF2F4F8"
+            android:pathData="M15.5,10.5a1,1 0 1 0 0,2 1,1 0 0 0 0,-2zM17.5,12.5a1,1 0 1 0 0,2 1,1 0 0 0 0,-2z" />
+    </group>
+</vector>

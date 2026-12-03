@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Paleta clara (padrão). A variante escura (noite) está em
+         res/values-night/colors.xml. Os controles touch continuam escuros e
+         translúcidos nos dois modos, porque ficam sobre a imagem do jogo. -->
+    <color name="mdg_background">#FFF5F7FB</color>
+    <color name="mdg_surface">#FFFFFFFF</color>
+    <color name="mdg_surface_variant">#FFE7EBF3</color>
+    <color name="mdg_on_surface">#FF161A22</color>
+    <color name="mdg_on_surface_muted">#FF5B6472</color>
+
+    <color name="mdg_primary">#FF2C6BD6</color>
+    <color name="mdg_on_primary">#FFFFFFFF</color>
+    <color name="mdg_accent">#FFB8860B</color>
+
+    <color name="mdg_control_fill">#59101820</color>
+    <color name="mdg_control_stroke">#99E8EDF7</color>
+    <color name="mdg_control_pressed">#B36FA8FF</color>
+
+    <color name="mdg_scrim">#B3000000</color>
+</resources>

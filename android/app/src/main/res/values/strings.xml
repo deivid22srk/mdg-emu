@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Textos da interface, em português do Brasil. -->
+<resources>
+    <string name="app_name">MDG Emu</string>
+
+    <!-- Estado inicial: escolha da pasta do jogo -->
+    <string name="select_folder_title">Selecione a pasta do jogo</string>
+    <string name="select_folder_subtitle">Escolha a pasta que contém o Game.exe e os arquivos de dados.</string>
+    <string name="select_folder_button">Escolher pasta</string>
+    <string name="select_folder_hint">Formatos aceitos: pasta com Game.exe (Direct3D 8).</string>
+
+    <!-- Carregamento -->
+    <string name="loading_preparing">Preparando o emulador…</string>
+
+    <!-- Erros -->
+    <string name="error_no_native_title">Biblioteca nativa ausente</string>
+    <string name="error_no_native_message">O núcleo do emulador (libemu.so) não está neste APK. Compile pelo workflow do GitHub Actions, que empacota a biblioteca Rust.</string>
+    <string name="error_folder_title">Não foi possível abrir a pasta</string>
+    <string name="error_folder_message">O acesso à pasta escolhida falhou. Selecione outra pasta e tente novamente.</string>
+    <string name="error_start_title">Falha ao iniciar o jogo</string>
+    <string name="error_start_message">O emulador não conseguiu iniciar. Verifique se a pasta contém o Game.exe.</string>
+    <string name="button_ok">OK</string>
+
+    <!-- Controles touch -->
+    <string name="control_dpad_up">Direcional para cima</string>
+    <string name="control_dpad_down">Direcional para baixo</string>
+    <string name="control_dpad_left">Direcional para a esquerda</string>
+    <string name="control_dpad_right">Direcional para a direita</string>
+    <string name="control_button_a">Botão A</string>
+    <string name="control_button_b">Botão B</string>
+    <string name="control_button_x">Botão X</string>
+    <string name="control_button_y">Botão Y</string>
+    <string name="control_start">Iniciar</string>
+    <string name="control_select">Selecionar</string>
+    <string name="control_shoulder_l">Gatilho L</string>
+    <string name="control_shoulder_r">Gatilho R</string>
+
+    <!-- Configurações -->
+    <string name="settings_title">Configurações</string>
+    <string name="settings_open">Abrir configurações</string>
+    <string name="settings_close">Fechar</string>
+    <string name="settings_fps_limit">Limite de FPS</string>
+    <string name="settings_fps_limit_summary">Trava a taxa de quadros para economizar bateria.</string>
+    <string name="settings_resolution">Resolução</string>
+    <string name="settings_resolution_summary">Resolução interna de renderização.</string>
+    <string name="settings_resolution_native">Nativa</string>
+    <string name="settings_resolution_720p">720p</string>
+    <string name="settings_resolution_540p">540p</string>
+    <string name="settings_resolution_480p">480p</string>
+    <string name="settings_change_folder">Trocar pasta do jogo</string>
+    <string name="settings_about">MDG Emu — emulador de Direct3D 8 para Android.</string>
+
+    <!-- Notificação/estado na tela -->
+    <string name="cd_emulator_surface">Tela do emulador</string>
+</resources>

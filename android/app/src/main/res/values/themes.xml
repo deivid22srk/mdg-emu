@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Tema base (segue dia/noite via Material 3). -->
+    <style name="Theme.MdgEmu" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/mdg_primary</item>
+        <item name="colorOnPrimary">@color/mdg_on_primary</item>
+        <item name="colorSecondary">@color/mdg_accent</item>
+        <item name="android:colorBackground">@color/mdg_background</item>
+        <item name="colorSurface">@color/mdg_surface</item>
+        <item name="colorSurfaceVariant">@color/mdg_surface_variant</item>
+        <item name="colorOnSurface">@color/mdg_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/mdg_on_surface_muted</item>
+        <item name="android:windowBackground">@color/mdg_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <!-- Tema do jogo: tela cheia imersiva, fundo preto atrás do SurfaceView. -->
+    <style name="Theme.MdgEmu.Fullscreen" parent="Theme.MdgEmu">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+
+    <!--
+      Botão de controle touch: redondo, translúcido, pensado para ficar sobre
+      o jogo. O fundo e o estado pressionado vêm do drawable bg_control_button.
+    -->
+    <style name="Widget.MdgEmu.ControlButton" parent="">
+        <item name="android:background">@drawable/bg_control_button</item>
+        <item name="android:textColor">@color/mdg_on_surface</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:gravity">center</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:minWidth">@dimen/control_button_min</item>
+        <item name="android:minHeight">@dimen/control_button_min</item>
+        <item name="android:padding">8dp</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+
+    <style name="Widget.MdgEmu.ControlButton.Large">
+        <item name="android:minWidth">@dimen/control_button_large</item>
+        <item name="android:minHeight">@dimen/control_button_large</item>
+        <item name="android:textSize">18sp</item>
+    </style>
+</resources>

@@ -129,6 +129,50 @@ pub trait HleContext {
     /// Ponteiro para a linha de comando do guest.
     fn command_line_ptr(&self) -> Address;
 
+    /// HWND da janela principal (0 se ainda não criada).
+    fn main_hwnd(&self) -> Address;
+
+    /// Define o HWND da janela principal.
+    fn set_main_hwnd(&mut self, hwnd: Address);
+
+    /// Resolução da tela virtual `(largura, altura)`.
+    fn display_size(&self) -> (u32, u32);
+
+    // ---- Arquivos (delegado à tabela de arquivos do VFS) ----
+
+    /// Abre um arquivo. Devolve handle (0 em falha).
+    fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32;
+    /// Lê até `max` bytes de um handle.
+    fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>>;
+    /// Escreve bytes num handle; devolve quantos foram escritos.
+    fn file_write(&mut self, handle: u32, data: &[u8]) -> usize;
+    /// Move o ponteiro (`SetFilePointer`): method 0=BEGIN,1=CURRENT,2=END.
+    fn file_seek(&mut self, handle: u32, dist: i64, method: u32) -> Option<u32>;
+    /// Posição atual do ponteiro.
+    fn file_tell(&mut self, handle: u32) -> Option<u32>;
+    /// Tamanho do arquivo.
+    fn file_size(&mut self, handle: u32) -> Option<u32>;
+    /// Trunca no ponteiro atual (`SetEndOfFile`).
+    fn file_set_end(&mut self, handle: u32) -> bool;
+    /// Flush.
+    fn file_flush(&mut self, handle: u32) -> bool;
+    /// Fecha um handle de arquivo.
+    fn file_close(&mut self, handle: u32) -> bool;
+    /// Atributos de um caminho.
+    fn file_attributes(&self, path: &str) -> u32;
+    /// Metadados `(attributes, size_lo, size_hi)`.
+    fn file_metadata(&self, path: &str) -> Option<(u32, u32, u32)>;
+    /// Cria um diretório.
+    fn file_create_dir(&self, path: &str) -> bool;
+    /// Remove um arquivo.
+    fn file_remove(&self, path: &str) -> bool;
+    /// Primeira entrada de uma enumeração: `(handle, nome, atributos, tamanho)`.
+    fn file_find_first(&mut self, pattern: &str) -> Option<(u32, String, u32, u32)>;
+    /// Próxima entrada: `(nome, atributos, tamanho)`.
+    fn file_find_next(&mut self, handle: u32) -> Option<(String, u32, u32)>;
+    /// Fecha uma enumeração.
+    fn file_find_close(&mut self, handle: u32) -> bool;
+
     /// Registra/retorna um handle de módulo carregado.
     fn load_library(&mut self, name: &str) -> u32;
 

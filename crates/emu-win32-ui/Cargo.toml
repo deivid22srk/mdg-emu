@@ -5,4 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-emu-api.workspace = true
+emu-api = { path = "../emu-api" }

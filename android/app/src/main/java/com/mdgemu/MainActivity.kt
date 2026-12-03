@@ -1,0 +1,451 @@
+package com.mdgemu
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.mdgemu.databinding.ActivityMainBinding
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Tela principal.
+ *
+ * Responsabilidades:
+ * 1. Pedir acesso à pasta do jogo (SAF) e persistir a URI.
+ * 2. Criar a [android.view.SurfaceView] e entregar o [Surface] ao Rust por JNI.
+ * 3. Mostrar/ocultar os controles touch e o painel de configurações.
+ * 4. Encaminhar entrada de gamepad físico para o núcleo.
+ *
+ * O loop do jogo roda em uma thread dedicada, porque [NativeBridge.nativeStart]
+ * bloqueia. Toda atualização de UI volta para a main thread via [Handler].
+ */
+class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var prefs: GamePreferences
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Thread que roda o loop nativo. */
+    private var emuThread: Thread? = null
+    private val running = AtomicBoolean(false)
+
+    /** Superfície atual, guardada para avisar o Rust em mudanças. */
+    private var currentSurface: Surface? = null
+
+    // --- Seleção de pasta (SAF) --------------------------------------------
+
+    private val openTree =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) return@registerForActivityResult
+
+            // Torna o acesso durável: sobrevive a reinícios.
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                contentResolver.takePersistableUriPermission(uri, flags)
+            } catch (_: SecurityException) {
+                // Alguns provedores não oferecem escrita; o read já basta.
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                } catch (_: SecurityException) {
+                    // Segue mesmo assim; a permissão pode já estar concedida.
+                }
+            }
+
+            prefs.gameFolderUri = uri.toString()
+            startGame(uri)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        prefs = GamePreferences(this)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        binding.surfaceView.holder.addCallback(this)
+
+        setupControls()
+        setupSettings()
+        setupButtons()
+
+        // Se já houver uma pasta salva e o núcleo existir, oferece retomar.
+        val saved = prefs.gameFolder
+        if (saved != null && NativeBridge.isAvailable) {
+            showStartOverlay(pickSavedFolderLabel())
+        } else if (!NativeBridge.isAvailable) {
+            showNativeMissing()
+        } else {
+            showStartOverlay()
+        }
+    }
+
+    // --- Ciclo de vida -------------------------------------------------------
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (running.get()) NativeBridge.nativeResume()
+    }
+
+    override fun onPause() {
+        if (running.get()) NativeBridge.nativePause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopGame()
+        super.onDestroy()
+    }
+
+    // --- Fluxo de início -----------------------------------------------------
+
+    private fun setupButtons() {
+        binding.btnChooseFolder.setOnClickListener { openFolderPicker() }
+        binding.btnSettings.setOnClickListener { showSettings() }
+        binding.scrimSettings.setOnClickListener { hideSettings() }
+        binding.btnCloseSettings.setOnClickListener { hideSettings() }
+        binding.btnChangeFolder.setOnClickListener {
+            hideSettings()
+            openFolderPicker()
+        }
+    }
+
+    private fun openFolderPicker() {
+        openTree.launch(prefs.gameFolder)
+    }
+
+    /** Rótulo amigável para a pasta salva (último segmento do caminho). */
+    private fun pickSavedFolderLabel(): String =
+        prefs.gameFolder?.let(GameFolder::displayName) ?: "pasta do jogo"
+
+    private fun startGame(uri: Uri) {
+        if (!NativeBridge.isAvailable) {
+            showNativeMissing()
+            return
+        }
+        if (running.get()) return
+
+        // Confere se a pasta é realmente acessível (permissão persistida ok).
+        val tree = GameFolder.fromTree(this, uri)
+        if (tree == null || !tree.canRead()) {
+            showError(
+                getString(R.string.error_folder_title),
+                getString(R.string.error_folder_message),
+            )
+            showStartOverlay()
+            return
+        }
+
+        binding.startOverlay.visibility = View.GONE
+        binding.controlsRoot.visibility = View.VISIBLE
+        binding.loadingOverlay.visibility = View.VISIBLE
+        binding.textLoading.text = getString(R.string.loading_preparing)
+
+        val fps = prefs.fpsLimit
+        val res = prefs.resolution
+
+        running.set(true)
+        emuThread = Thread({
+            val surface = currentSurface
+            val ok = if (surface == null) {
+                false
+            } else {
+                try {
+                    NativeBridge.nativeStart(surface, uri.toString(), fps, res.width, res.height)
+                } catch (t: Throwable) {
+                    false
+                }
+            }
+            mainHandler.post {
+                binding.loadingOverlay.visibility = View.GONE
+                if (!ok) {
+                    running.set(false)
+                    showError(
+                        getString(R.string.error_start_title),
+                        getString(R.string.error_start_message),
+                    )
+                    showStartOverlay()
+                }
+            }
+        }, "mdg-emu-loop").also { it.start() }
+    }
+
+    private fun stopGame() {
+        if (!running.getAndSet(false)) return
+        try {
+            NativeBridge.nativeStop()
+        } catch (_: Throwable) {
+        }
+        emuThread?.join(2_000)
+        emuThread = null
+    }
+
+    // --- SurfaceHolder.Callback ---------------------------------------------
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        currentSurface = holder.surface
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        currentSurface = holder.surface
+        if (running.get()) {
+            NativeBridge.nativeSurfaceChanged(holder.surface, width, height)
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        // Solta a swapchain ANTES de a superfície sumir.
+        if (running.get()) {
+            try {
+                NativeBridge.nativeSurfaceDestroyed()
+            } catch (_: Throwable) {
+            }
+        }
+        currentSurface = null
+    }
+
+    // --- Controles touch -----------------------------------------------------
+
+    private fun setupControls() {
+        // D-Pad
+        bindHoldControl(binding.dpadUp, EmuInput.DPAD_UP)
+        bindHoldControl(binding.dpadDown, EmuInput.DPAD_DOWN)
+        bindHoldControl(binding.dpadLeft, EmuInput.DPAD_LEFT)
+        bindHoldControl(binding.dpadRight, EmuInput.DPAD_RIGHT)
+
+        // Botões de face
+        bindHoldControl(binding.btnA, EmuInput.BUTTON_A)
+        bindHoldControl(binding.btnB, EmuInput.BUTTON_B)
+        bindHoldControl(binding.btnX, EmuInput.BUTTON_X)
+        bindHoldControl(binding.btnY, EmuInput.BUTTON_Y)
+
+        // Sistema e gatilhos
+        bindHoldControl(binding.btnStart, EmuInput.START)
+        bindHoldControl(binding.btnSelect, EmuInput.SELECT)
+        bindHoldControl(binding.btnShoulderL, EmuInput.SHOULDER_L)
+        bindHoldControl(binding.btnShoulderR, EmuInput.SHOULDER_R)
+    }
+
+    /**
+     * Envia `pressed=true` ao tocar e `pressed=false` ao soltar. Usa um
+     * OnTouchListener para capturar o "solta" mesmo que o dedo saia do botão.
+     */
+    private fun bindHoldControl(view: View, controlId: Int) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    sendInput(controlId, true)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    sendInput(controlId, false)
+                    v.performClick()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun sendInput(controlId: Int, pressed: Boolean) {
+        if (!running.get()) return
+        try {
+            NativeBridge.nativeInput(controlId, pressed)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // --- Gamepad físico ------------------------------------------------------
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val id = keyToControl(event.keyCode) ?: return super.onKeyDown(keyCode, event)
+        sendInput(id, true)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val id = keyToControl(event.keyCode) ?: return super.onKeyUp(keyCode, event)
+        sendInput(id, false)
+        return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) {
+            return super.onGenericMotionEvent(event)
+        }
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        sendInput(EmuInput.DPAD_LEFT, hatX < -0.5f)
+        sendInput(EmuInput.DPAD_RIGHT, hatX > 0.5f)
+        sendInput(EmuInput.DPAD_UP, hatY < -0.5f)
+        sendInput(EmuInput.DPAD_DOWN, hatY > 0.5f)
+
+        val l = event.getAxisValue(MotionEvent.AXIS_LTRIGGER)
+        val r = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
+        sendInput(EmuInput.SHOULDER_L, l > 0.5f)
+        sendInput(EmuInput.SHOULDER_R, r > 0.5f)
+        return true
+    }
+
+    /** Mapeia um [KeyEvent] de gamepad para um controle do emulador. */
+    private fun keyToControl(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> EmuInput.DPAD_UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> EmuInput.DPAD_DOWN
+        KeyEvent.KEYCODE_DPAD_LEFT -> EmuInput.DPAD_LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> EmuInput.DPAD_RIGHT
+        KeyEvent.KEYCODE_BUTTON_A -> EmuInput.BUTTON_A
+        KeyEvent.KEYCODE_BUTTON_B -> EmuInput.BUTTON_B
+        KeyEvent.KEYCODE_BUTTON_X -> EmuInput.BUTTON_X
+        KeyEvent.KEYCODE_BUTTON_Y -> EmuInput.BUTTON_Y
+        KeyEvent.KEYCODE_BUTTON_START -> EmuInput.START
+        KeyEvent.KEYCODE_BUTTON_SELECT -> EmuInput.SELECT
+        KeyEvent.KEYCODE_BUTTON_L1 -> EmuInput.SHOULDER_L
+        KeyEvent.KEYCODE_BUTTON_R1 -> EmuInput.SHOULDER_R
+        else -> null
+    }
+
+    // --- Configurações (só FPS e resolução) ---------------------------------
+
+    private fun setupSettings() {
+        val fpsValues = listOf(30, 60, 90, 120)
+        binding.spinnerFps.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            fpsValues.map { it.toString() },
+        )
+        binding.spinnerFps.setSelection(
+            fpsValues.indexOf(prefs.fpsLimit).coerceAtLeast(0),
+        )
+        binding.spinnerFps.onItemSelectedListener =
+            SimpleItemSelectedListener { position ->
+                val fps = fpsValues[position]
+                prefs.fpsLimit = fps
+                if (running.get()) {
+                    try {
+                        NativeBridge.nativeSetFpsLimit(fps)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+        val resolutions = Resolution.entries
+        binding.spinnerResolution.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            resolutions.map { resolutionLabel(it) },
+        )
+        binding.spinnerResolution.setSelection(resolutions.indexOf(prefs.resolution).coerceAtLeast(0))
+        binding.spinnerResolution.onItemSelectedListener =
+            SimpleItemSelectedListener { position ->
+                val res = resolutions[position]
+                prefs.resolution = res
+                if (running.get()) {
+                    try {
+                        NativeBridge.nativeResize(res.width, res.height)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+    }
+
+    private fun resolutionLabel(res: Resolution): String = when (res) {
+        Resolution.NATIVE -> getString(R.string.settings_resolution_native)
+        Resolution.P720 -> getString(R.string.settings_resolution_720p)
+        Resolution.P540 -> getString(R.string.settings_resolution_540p)
+        Resolution.P480 -> getString(R.string.settings_resolution_480p)
+    }
+
+    private fun showSettings() {
+        if (!running.get()) return
+        binding.settingsPanel.visibility = View.VISIBLE
+        binding.scrimSettings.visibility = View.VISIBLE
+    }
+
+    private fun hideSettings() {
+        binding.settingsPanel.visibility = View.GONE
+        binding.scrimSettings.visibility = View.GONE
+    }
+
+    // --- Overlays e erros ----------------------------------------------------
+
+    private fun showStartOverlay(label: String? = null) {
+        binding.startOverlay.visibility = View.VISIBLE
+        binding.controlsRoot.visibility = View.GONE
+        binding.loadingOverlay.visibility = View.GONE
+        binding.settingsPanel.visibility = View.GONE
+        binding.scrimSettings.visibility = View.GONE
+        binding.textStartSubtitle.text = if (label != null) {
+            getString(R.string.select_folder_subtitle) + " (" + label + ")"
+        } else {
+            getString(R.string.select_folder_subtitle)
+        }
+    }
+
+    private fun showNativeMissing() {
+        binding.startOverlay.visibility = View.VISIBLE
+        binding.controlsRoot.visibility = View.GONE
+        binding.loadingOverlay.visibility = View.GONE
+        Toast.makeText(this, R.string.error_no_native_title, Toast.LENGTH_LONG).show()
+        // O usuário ainda pode tocar em "escolher pasta"; o start avisa de novo.
+        binding.btnChooseFolder.setOnClickListener {
+            showError(
+                getString(R.string.error_no_native_title),
+                getString(R.string.error_no_native_message),
+            )
+        }
+    }
+
+    private fun showError(title: String, message: String) {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(R.string.button_ok, null)
+            .show()
+    }
+
+    // --- Imersivo ------------------------------------------------------------
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+/** Listener de Spinner com lambda só para o item selecionado. */
+private class SimpleItemSelectedListener(
+    private val onSelected: (Int) -> Unit,
+) : android.widget.AdapterView.OnItemSelectedListener {
+    override fun onItemSelected(
+        parent: android.widget.AdapterView<*>?,
+        view: View?,
+        position: Int,
+        id: Long,
+    ) = onSelected(position)
+
+    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+}

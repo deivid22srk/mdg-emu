@@ -5,7 +5,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use emu_api::hle::{CallingConvention, HandleTag, HleContext, HleFunction, HleHandler, HleModule};
+use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleHandler, HleModule};
 use emu_api::EmuResult;
 
 fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -16,26 +16,6 @@ fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         -12 => 0xF000_0012,
         _ => 0,
     })
-}
-
-fn write_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let handle = ctx.arg32(0)?;
-    let buf = ctx.arg32(1)?;
-    let count = ctx.arg32(2)?;
-    let written_ptr = ctx.arg32(3)?;
-    let mut data = vec![0u8; count as usize];
-    ctx.memory_read_buf(buf, &mut data)?;
-    let is_console = matches!(
-        ctx.handle_tag(handle),
-        Some(HandleTag::StdOut) | Some(HandleTag::StdErr)
-    );
-    if is_console {
-        ctx.write_stdout(&data);
-    }
-    if written_ptr != 0 {
-        ctx.memory_write_u32(written_ptr, count)?;
-    }
-    Ok(1)
 }
 
 fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -85,13 +65,19 @@ fn get_module_handle_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if name_ptr == 0 {
         return Ok(ctx.main_module_base());
     }
-    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).to_ascii_lowercase();
+    // Não estamos hospedados por .NET nem temos essas DLLs; devolver 0 faz o
+    // CRT do MSVC seguir o caminho correto (senão ele chama CorExitProcess).
+    if name.contains("mscoree") {
+        return Ok(0);
+    }
     Ok(ctx.load_library(&name))
 }
 
 fn load_library_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name_ptr = ctx.arg32(0)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    eprintln!("[LoadLibraryA] {name}");
     Ok(ctx.load_library(&name))
 }
 
@@ -530,6 +516,247 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+// ---- Arquivos (reais, via VFS) ----
+
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const CREATE_ALWAYS: u32 = 2;
+const CREATE_NEW: u32 = 1;
+const TRUNCATE_EXISTING: u32 = 5;
+const OPEN_ALWAYS: u32 = 4;
+const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
+
+fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let access = ctx.arg32(1)?;
+    let creation = ctx.arg32(4)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    let want_write = access & GENERIC_WRITE != 0;
+    let create = matches!(creation, CREATE_ALWAYS | CREATE_NEW | OPEN_ALWAYS) || want_write;
+    let truncate = matches!(creation, CREATE_ALWAYS | TRUNCATE_EXISTING);
+    let h = ctx.file_open(&name, create && want_write, truncate);
+    Ok(if h == 0 { INVALID_HANDLE_VALUE } else { h })
+}
+
+fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let want = ctx.arg32(2)? as usize;
+    let read_ptr = ctx.arg32(3)?;
+    match ctx.file_read(handle, want) {
+        Some(data) => {
+            ctx.memory_write_buf(buf, &data)?;
+            if read_ptr != 0 {
+                ctx.memory_write_u32(read_ptr, data.len() as u32)?;
+            }
+            Ok(1)
+        }
+        None => Ok(0),
+    }
+}
+
+fn write_file_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    let written_ptr = ctx.arg32(3)?;
+    let mut data = vec![0u8; count];
+    ctx.memory_read_buf(buf, &mut data)?;
+    // Console (stdout/stderr) escreve no terminal; resto é arquivo real.
+    let is_console = matches!(
+        ctx.handle_tag(handle),
+        Some(emu_api::hle::HandleTag::StdOut) | Some(emu_api::hle::HandleTag::StdErr)
+    );
+    let n = if is_console {
+        ctx.write_stdout(&data);
+        data.len()
+    } else {
+        ctx.file_write(handle, &data)
+    };
+    if written_ptr != 0 {
+        ctx.memory_write_u32(written_ptr, n as u32)?;
+    }
+    Ok(1)
+}
+
+fn set_file_pointer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let dist = ctx.arg32(1)? as i32;
+    let method = ctx.arg32(3)?;
+    Ok(ctx
+        .file_seek(handle, dist as i64, method)
+        .unwrap_or(0xFFFF_FFFF))
+}
+
+fn get_file_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    Ok(ctx.file_size(handle).unwrap_or(0xFFFF_FFFF))
+}
+
+fn close_handle_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let _ = ctx.file_close(handle);
+    Ok(1)
+}
+
+fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FILE_TYPE_DISK = 1 (perde para console, mas o jogo lê arquivos).
+    let _ = ctx.arg32(0)?;
+    Ok(1)
+}
+
+fn flush_file_buffers(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    Ok(ctx.file_flush(handle) as u32)
+}
+
+fn set_end_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    Ok(ctx.file_set_end(handle) as u32)
+}
+
+fn get_file_attributes(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    Ok(ctx.file_attributes(&name))
+}
+
+fn get_file_attributes_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let out = ctx.arg32(2)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    match ctx.file_metadata(&name) {
+        Some((attrs, lo, hi)) if out != 0 => {
+            ctx.memory_write_u32(out, attrs)?;
+            ctx.memory_write_u32(out + 4, 0xD000_0000)?; // ftCreation
+            ctx.memory_write_u32(out + 8, 0x01C0_0000)?;
+            ctx.memory_write_u32(out + 12, 0xD000_0000)?; // ftLastAccess
+            ctx.memory_write_u32(out + 16, 0x01C0_0000)?;
+            ctx.memory_write_u32(out + 20, 0xD000_0000)?; // ftLastWrite
+            ctx.memory_write_u32(out + 24, 0x01C0_0000)?;
+            ctx.memory_write_u32(out + 28, hi)?; // nFileSizeHigh
+            ctx.memory_write_u32(out + 32, lo)?; // nFileSizeLow
+            Ok(1)
+        }
+        _ => Ok(0),
+    }
+}
+
+fn set_file_attributes(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _ = ctx.arg32(0)?;
+    let _ = ctx.arg32(1)?;
+    Ok(1)
+}
+
+fn delete_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    Ok(ctx.file_remove(&name) as u32)
+}
+
+fn create_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    Ok(ctx.file_create_dir(&name) as u32)
+}
+
+fn get_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _len = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    // `C:\` sem barra final (comportamento padrão).
+    let cwd = "C:";
+    ctx.memory_write_buf(buf, cwd.as_bytes())?;
+    ctx.memory_write_buf(buf + cwd.len() as u32, &[0])?;
+    Ok(cwd.len() as u32 + 1)
+}
+
+fn set_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _ = ctx.arg32(0)?;
+    Ok(1)
+}
+
+fn get_full_path_name_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn find_first_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let pattern_ptr = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let pattern = String::from_utf8_lossy(&ctx.memory_read_cstr(pattern_ptr, 260)?).into_owned();
+    match ctx.file_find_first(&pattern) {
+        Some((handle, name, attrs, size)) => {
+            write_find_data(ctx, out, &name, attrs, size)?;
+            Ok(handle)
+        }
+        None => Ok(INVALID_HANDLE_VALUE),
+    }
+}
+
+fn find_next_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    match ctx.file_find_next(handle) {
+        Some((name, attrs, size)) => {
+            write_find_data(ctx, out, &name, attrs, size)?;
+            Ok(1)
+        }
+        None => Ok(0),
+    }
+}
+
+fn find_close(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    Ok(ctx.file_find_close(handle) as u32)
+}
+
+fn write_find_data(
+    ctx: &mut dyn HleContext,
+    out: u32,
+    name: &str,
+    attrs: u32,
+    size: u32,
+) -> EmuResult<()> {
+    if out == 0 {
+        return Ok(());
+    }
+    ctx.memory_write_u32(out, attrs)?;
+    ctx.memory_write_u32(out + 4, 0xD000_0000)?;
+    ctx.memory_write_u32(out + 8, 0x01C0_0000)?;
+    ctx.memory_write_u32(out + 12, 0xD000_0000)?;
+    ctx.memory_write_u32(out + 16, 0x01C0_0000)?;
+    ctx.memory_write_u32(out + 20, 0xD000_0000)?;
+    ctx.memory_write_u32(out + 24, 0x01C0_0000)?;
+    ctx.memory_write_u32(out + 28, 0)?;
+    ctx.memory_write_u32(out + 32, size)?;
+    ctx.memory_write_u32(out + 36, 0)?;
+    ctx.memory_write_u32(out + 40, 0)?;
+    let nb = name.as_bytes();
+    let n = nb.len().min(260);
+    ctx.memory_write_buf(out + 44, &nb[..n])?;
+    ctx.memory_write_buf(out + 44 + n as u32, &[0])?;
+    // cAlternateFileName: 8.3 simplificado.
+    let alt: String = name
+        .chars()
+        .take(12)
+        .map(|c| {
+            if c == '.' {
+                '.'
+            } else {
+                c.to_ascii_uppercase()
+            }
+        })
+        .collect();
+    let ab = alt.as_bytes();
+    let an = ab.len().min(13);
+    ctx.memory_write_buf(out + 304, &ab[..an])?;
+    ctx.memory_write_buf(out + 304 + an as u32, &[0])?;
+    let _ = ensure_find_size();
+    Ok(())
+}
+
+fn ensure_find_size() -> usize {
+    318
+}
+
 fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     for i in 0..6 {
@@ -599,7 +826,7 @@ pub fn module() -> HleModule {
         dll: "kernel32.dll",
         functions: vec![
             f("GetStdHandle", 1, get_std_handle),
-            f("WriteFile", 5, write_file),
+            f("WriteFile", 5, write_file_real),
             f("ExitProcess", 1, exit_process),
             f("ExitThread", 1, exit_thread),
             f("GetLastError", 0, get_last_error),
@@ -641,7 +868,7 @@ pub fn module() -> HleModule {
             f("GetOEMCP", 0, get_oemcp),
             f("GetCPInfo", 2, get_cp_info),
             f("MultiByteToWideChar", 6, multi_byte_to_wide),
-            f("WideCharToMultiByte", 6, wide_char_to_multi),
+            f("WideCharToMultiByte", 8, wide_char_to_multi),
             f("LCMapStringA", 6, unimplemented_stub),
             f("LCMapStringW", 6, unimplemented_stub),
             f("GetStringTypeA", 5, unimplemented_stub),
@@ -712,22 +939,26 @@ pub fn module() -> HleModule {
             f("GetWindowsDirectoryA", 2, unimplemented_stub),
             f("GetCurrentDirectoryA", 2, unimplemented_stub),
             f("GetFullPathNameA", 4, unimplemented_stub),
-            f("GetFileAttributesA", 1, unimplemented_stub),
-            f("GetFileAttributesExA", 3, unimplemented_stub),
-            f("CreateFileA", 7, unimplemented_stub),
-            f("CreateFileW", 7, unimplemented_stub),
-            f("ReadFile", 5, unimplemented_stub),
-            f("SetFilePointer", 4, unimplemented_stub),
-            f("GetFileSize", 2, unimplemented_stub),
-            f("CloseHandle", 1, unimplemented_stub),
-            f("GetFileType", 1, unimplemented_stub),
-            f("FlushFileBuffers", 1, unimplemented_stub),
-            f("SetEndOfFile", 1, unimplemented_stub),
-            f("DeleteFileA", 1, unimplemented_stub),
-            f("CreateDirectoryA", 2, unimplemented_stub),
-            f("FindFirstFileA", 2, unimplemented_stub),
-            f("FindNextFileA", 2, unimplemented_stub),
-            f("FindClose", 1, unimplemented_stub),
+            f("GetFileAttributesA", 1, get_file_attributes),
+            f("GetFileAttributesExA", 3, get_file_attributes_ex),
+            f("SetFileAttributesA", 2, set_file_attributes),
+            f("CreateFileA", 7, create_file_a),
+            f("CreateFileW", 7, create_file_a),
+            f("ReadFile", 5, read_file),
+            f("SetFilePointer", 4, set_file_pointer),
+            f("GetFileSize", 2, get_file_size),
+            f("CloseHandle", 1, close_handle_real),
+            f("GetFileType", 1, get_file_type),
+            f("FlushFileBuffers", 1, flush_file_buffers),
+            f("SetEndOfFile", 1, set_end_of_file),
+            f("DeleteFileA", 1, delete_file_a),
+            f("CreateDirectoryA", 2, create_directory_a),
+            f("GetCurrentDirectoryA", 2, get_current_directory_a),
+            f("SetCurrentDirectoryA", 1, set_current_directory_a),
+            f("GetFullPathNameA", 4, get_full_path_name_a),
+            f("FindFirstFileA", 2, find_first_file_a),
+            f("FindNextFileA", 2, find_next_file_a),
+            f("FindClose", 1, find_close),
             // eventos/mutex/semáforos (stubs)
             f("CreateEventA", 4, unimplemented_stub),
             f("CreateMutexA", 3, unimplemented_stub),

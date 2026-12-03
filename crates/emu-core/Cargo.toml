@@ -9,4 +9,6 @@ emu-api = { path = "../emu-api" }
 emu-mem = { path = "../emu-mem" }
 emu-pe = { path = "../emu-pe" }
 emu-cpu = { path = "../emu-cpu" }
+emu-vfs = { path = "../emu-vfs" }
 emu-win32-core = { path = "../emu-win32-core" }
+emu-win32-ui = { path = "../emu-win32-ui" }

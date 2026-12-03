@@ -140,6 +140,10 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     let bytes = std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?;
 
     let mut machine = emu_core::Machine::new()?;
+    // A pasta do jogo vira `C:\` no guest.
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        machine.files.set_root(dir.to_path_buf());
+    }
     let img = machine.load_pe(&bytes)?;
     println!(
         "carregado em {:#010x}, entry {:#010x}",

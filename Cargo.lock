@@ -47,6 +47,7 @@ dependencies = [
  "emu-mem",
  "emu-pe",
  "emu-platform",
+ "emu-vfs",
 ]
 
 [[package]]
@@ -57,7 +58,9 @@ dependencies = [
  "emu-cpu",
  "emu-mem",
  "emu-pe",
+ "emu-vfs",
  "emu-win32-core",
+ "emu-win32-ui",
 ]
 
 [[package]]

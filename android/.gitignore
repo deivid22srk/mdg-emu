@@ -1,0 +1,19 @@
+# Artefatos de build do Gradle (o APK é produzido fora do Termux).
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Configuração local de máquina.
+local.properties
+
+# Chaves de assinatura (nunca versionar).
+keystore.properties
+*.jks
+*.keystore
+
+# Saída do cargo-ndk: as .so são copiadas para jniLibs no CI, não no repo.
+# Mantém as pastas (com .gitkeep) mas ignora as bibliotecas.
+app/src/main/jniLibs/**/*.so

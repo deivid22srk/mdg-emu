@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Regras de extração de dados (Android 12+ / API 31+).
+  Mesmo escopo do backup_rules: só preferências, nada de dados do jogo.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="saves" />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="saves" />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

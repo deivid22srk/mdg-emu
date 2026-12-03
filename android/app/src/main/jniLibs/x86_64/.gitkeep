@@ -1,0 +1,2 @@
+# A .so do Rust (libemu.so) é copiada para cá pelo workflow.
+# Este arquivo só mantém a pasta no git; a .so é ignorada (.gitignore).

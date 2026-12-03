@@ -653,10 +653,15 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
             match sub {
-                0 => Insn::Test {
-                    dst: rm,
-                    src: Operand::Imm(d.imm()?, size),
-                },
+                0 => {
+                    // test r/m8, imm8 (F6) usa imediato de 1 byte; F7 usa 4.
+                    let imm = if size == 1 {
+                        Operand::Imm(d.i8()? as i32, 1)
+                    } else {
+                        Operand::Imm(d.imm()?, size)
+                    };
+                    Insn::Test { dst: rm, src: imm }
+                }
                 2 => Insn::Not(rm),
                 3 => Insn::Neg(rm),
                 4 => Insn::Mul(rm),
