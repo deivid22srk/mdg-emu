@@ -65,6 +65,8 @@ pub struct Machine {
     pub loaded_libs: std::collections::HashMap<u32, String>,
     /// EIP da última instrução que falhou (diagnóstico).
     pub fault_eip: u32,
+    /// Endereço monitorado (watchpoint): imprime `eip` quando muda.
+    pub watch_addr: Option<u32>,
 }
 
 impl Machine {
@@ -101,6 +103,7 @@ impl Machine {
             module_path: "C:\\game\\game.exe".to_string(),
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
+            watch_addr: None,
         })
     }
 
@@ -246,6 +249,9 @@ impl Machine {
             }
             // Intercepta thunk?
             if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
+                if self.trace {
+                    eprintln!("    -> HLE {dll}!{func} (esp={:#010x})", self.regs.esp);
+                }
                 self.call_hle(&dll, &func)?;
                 executed += 1;
                 continue;
@@ -262,12 +268,25 @@ impl Machine {
                     self.regs.esp
                 );
                 self.trace_count += 1;
-                if self.trace_count > 4000 {
+                if self.trace_count > 200000 {
                     return Err(EmuError::Internal("trace limit atingido".into()));
                 }
             }
+            let watch_before = self.watch_addr.and_then(|a| self.mem.read_u32(a).ok());
             match self.interp.step(&mut self.regs, &mut self.mem) {
-                Ok(StepResult::Continue) => executed += 1,
+                Ok(StepResult::Continue) => {
+                    if let (Some(a), Some(before)) = (self.watch_addr, watch_before) {
+                        if let Ok(after) = self.mem.read_u32(a) {
+                            if after != before {
+                                eprintln!(
+                                    "WATCH {a:#010x}: {before:#010x} -> {after:#010x} (eip={:#010x})",
+                                    self.regs.eip
+                                );
+                            }
+                        }
+                    }
+                    executed += 1;
+                }
                 Ok(StepResult::HleCall) => {
                     // `int3`/`int 0x2D`: sem convenção definida ainda.
                     return Err(EmuError::Internal(

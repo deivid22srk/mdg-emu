@@ -152,6 +152,9 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_TRACE").is_ok() {
         machine.trace = true;
     }
+    if let Ok(v) = std::env::var("EMU_WATCH") {
+        machine.watch_addr = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+    }
 
     match machine.run(50_000_000) {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
@@ -170,6 +173,14 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
         }
         Err(e) => {
             eprintln!("erro: {e} (eip={:#010x})", machine.fault_eip);
+            eprintln!("esp={:#010x}", machine.regs.esp);
+            eprintln!("--- topo da pilha ---");
+            for i in 0..24 {
+                let a = machine.regs.esp.wrapping_add(i * 4);
+                if let Ok(v) = emu_api::memory::GuestMemory::read_u32(&machine.mem, a) {
+                    eprintln!("  [{a:#010x}] = {v:#010x}");
+                }
+            }
             std::process::exit(5);
         }
     }

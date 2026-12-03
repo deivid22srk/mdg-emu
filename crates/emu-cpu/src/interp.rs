@@ -17,7 +17,7 @@ use emu_api::{Address, EmuError, EmuResult};
 /// Interpretador x86-32.
 #[derive(Default)]
 pub struct Interpreter {
-    /// Se `Some`, a próxima leitura/escrita deve acessar este endereço.
+    /// Habilita diagnóstico de instruções.
     pub trace: bool,
 }
 
