@@ -2,7 +2,7 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** M1 concluído; iniciando M2.
+**Última atualização:** M3 concluído; M4 em andamento (Game.exe carrega e roda o init do CRT).
 
 ## Marcos
 
