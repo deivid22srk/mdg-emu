@@ -18,6 +18,7 @@ fn main() {
         "vulkan-smoke" => cmd_vulkan_smoke(&args),
         "headless-frame" => cmd_headless_frame(&args),
         "mem-info" => cmd_mem_info(),
+        "run" => cmd_run(&args),
         _ => {
             usage();
             Ok(())
@@ -34,6 +35,7 @@ fn usage() {
     println!("  emu vulkan-smoke [W H]        janela X11 + limpa a tela");
     println!("  emu headless-frame ARQUIVO    limpa offscreen e salva PNG");
     println!("  emu mem-info                  reserva 4 GB do guest");
+    println!("  emu run ARQUIVO.exe           executa um PE (M3)");
 }
 
 fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
@@ -127,5 +129,45 @@ fn cmd_mem_info() -> Result<(), emu_api::EmuError> {
         "espaço reservado: {} GiB",
         emu_mem::GUEST_ADDRESS_SPACE >> 30
     );
+    Ok(())
+}
+
+/// Executa um PE (M3): loader + interpretador + HLE mínimo.
+fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
+    let path = args
+        .get(2)
+        .ok_or_else(|| emu_api::EmuError::Internal("uso: emu run ARQUIVO.exe".into()))?;
+    let bytes = std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?;
+
+    let mut machine = emu_core::Machine::new()?;
+    let img = machine.load_pe(&bytes)?;
+    println!(
+        "carregado em {:#010x}, entry {:#010x}",
+        img.base, img.entry_point
+    );
+    // Pilha em 0x0020_0000 (fora do módulo, que começa em 0x0040_0000).
+    let stack_top = 0x0020_0000u32;
+    machine.start(img.entry_point, stack_top);
+
+    match machine.run(50_000_000) {
+        Ok(emu_api::cpu::StepResult::Exit(code)) => {
+            println!("\ncódigo de saída: {code}");
+            if code != 0 {
+                std::process::exit(code as i32);
+            }
+        }
+        Ok(emu_api::cpu::StepResult::Unimplemented { len, bytes }) => {
+            eprintln!("instrução não implementada ({len} bytes: {:02x?})", bytes);
+            std::process::exit(3);
+        }
+        Ok(other) => {
+            eprintln!("parou: {other:?}");
+            std::process::exit(4);
+        }
+        Err(e) => {
+            eprintln!("erro: {e}");
+            std::process::exit(5);
+        }
+    }
     Ok(())
 }

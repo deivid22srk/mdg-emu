@@ -9,7 +9,7 @@
 pub mod loader;
 pub mod parse;
 
-pub use loader::{LoadedImage, PeLoader};
+pub use loader::{load_bytes, LoadedImage, PeImage, PeLoader};
 pub use parse::{parse, ImportDll, ImportRef, PeError, PeFile, Section};
 
 /// Formato do PE.

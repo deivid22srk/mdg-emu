@@ -13,3 +13,5 @@ emu-api = { path = "../emu-api" }
 emu-gpu = { path = "../emu-gpu" }
 emu-platform = { path = "../emu-platform" }
 emu-mem = { path = "../emu-mem" }
+emu-core = { path = "../emu-core" }
+emu-pe = { path = "../emu-pe" }

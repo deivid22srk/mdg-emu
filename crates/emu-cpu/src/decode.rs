@@ -1,0 +1,773 @@
+//! Decodificador x86-32 (subconjunto do M3, expandido no M4).
+
+use crate::flags::Cond;
+
+/// Registradores na ordem de codificação x86.
+pub mod reg {
+    pub const EAX: u8 = 0;
+    pub const ECX: u8 = 1;
+    pub const EDX: u8 = 2;
+    pub const EBX: u8 = 3;
+    pub const ESP: u8 = 4;
+    pub const EBP: u8 = 5;
+    pub const ESI: u8 = 6;
+    pub const EDI: u8 = 7;
+}
+
+/// Operando de memória.
+#[derive(Debug, Clone, Copy)]
+pub struct MemOperand {
+    pub base: Option<u8>,
+    pub index: Option<u8>,
+    pub scale: u8,
+    pub disp: i32,
+    /// Tamanho do acesso em bytes (1, 2, 4).
+    pub size: u8,
+}
+
+/// Operando genérico.
+#[derive(Debug, Clone, Copy)]
+pub enum Operand {
+    /// Registrador de 32 bits (`idx` 0..7).
+    Reg32(u8),
+    /// Registrador de 8 bits (`idx` 0..7, mapear depois).
+    Reg8(u8),
+    /// Registrador de 16 bits.
+    Reg16(u8),
+    /// Memória.
+    Mem(MemOperand),
+    /// Imediato (já estendido para 32 bits) e tamanho.
+    Imm(i32, u8),
+}
+
+/// Contagem de deslocamento (`shl`/`shr`/`sar`/...).
+#[derive(Debug, Clone, Copy)]
+pub enum ShiftCount {
+    One,
+    Imm(u8),
+    Cl,
+}
+
+/// Instrução decodificada.
+#[derive(Debug, Clone, Copy)]
+pub enum Insn {
+    Mov {
+        dst: Operand,
+        src: Operand,
+    },
+    Lea {
+        dst: u8,
+        mem: MemOperand,
+    },
+    Push(Operand),
+    Pop(u8),
+    Add {
+        dst: Operand,
+        src: Operand,
+    },
+    Sub {
+        dst: Operand,
+        src: Operand,
+    },
+    Adc {
+        dst: Operand,
+        src: Operand,
+    },
+    Sbb {
+        dst: Operand,
+        src: Operand,
+    },
+    And {
+        dst: Operand,
+        src: Operand,
+    },
+    Or {
+        dst: Operand,
+        src: Operand,
+    },
+    Xor {
+        dst: Operand,
+        src: Operand,
+    },
+    Cmp {
+        dst: Operand,
+        src: Operand,
+    },
+    Test {
+        dst: Operand,
+        src: Operand,
+    },
+    Inc(Operand),
+    Dec(Operand),
+    Neg(Operand),
+    Not(Operand),
+    Imul {
+        dst: Option<Operand>,
+        src: Operand,
+        imm: Option<i32>,
+    },
+    Mul(Operand),
+    Div(Operand),
+    Idiv(Operand),
+    Shl {
+        dst: Operand,
+        count: ShiftCount,
+    },
+    Shr {
+        dst: Operand,
+        count: ShiftCount,
+    },
+    Sar {
+        dst: Operand,
+        count: ShiftCount,
+    },
+    Rol {
+        dst: Operand,
+        count: ShiftCount,
+    },
+    Ror {
+        dst: Operand,
+        count: ShiftCount,
+    },
+    CallRel(i32),
+    CallRm(Operand),
+    JmpRel(i32),
+    JmpRm(Operand),
+    Jcc {
+        cond: Cond,
+        rel: i32,
+    },
+    Ret,
+    RetImm(u16),
+    Leave,
+    Pushf,
+    Popf,
+    Sahf,
+    Lahf,
+    Cpuid,
+    Rdtsc,
+    Xchg {
+        a: Operand,
+        b: Operand,
+    },
+    Setcc {
+        cond: Cond,
+        dst: Operand,
+    },
+    Cmov {
+        cond: Cond,
+        dst: Operand,
+        src: Operand,
+    },
+    Movzx {
+        dst: Operand,
+        src: Operand,
+    },
+    Movsx {
+        dst: Operand,
+        src: Operand,
+    },
+    Nop,
+    /// Instrução `int3`/`int n`: no guest vira ponto de parada/HLE.
+    Int(u8),
+    Hlt,
+    Ud2,
+    /// Exceção de divisão por zero.
+    DivZero,
+}
+
+/// Erros do decodificador.
+#[derive(Debug, Clone, Copy)]
+pub enum DecodeError {
+    /// Faltam bytes.
+    Truncated,
+    /// Opcode não reconhecido.
+    Unknown,
+    /// Prefixo não suportado.
+    UnsupportedPrefix,
+}
+
+struct Decoder<'a> {
+    b: &'a [u8],
+    pos: usize,
+    /// Bit 0: operand-size 16. Bit 1: address-size 16.
+    op16: bool,
+}
+
+impl<'a> Decoder<'a> {
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        let v = *self.b.get(self.pos).ok_or(DecodeError::Truncated)?;
+        self.pos += 1;
+        Ok(v)
+    }
+    fn i8(&mut self) -> Result<i8, DecodeError> {
+        Ok(self.u8()? as i8)
+    }
+    fn u16(&mut self) -> Result<u16, DecodeError> {
+        let lo = self.u8()? as u16;
+        let hi = self.u8()? as u16;
+        Ok(lo | (hi << 8))
+    }
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        let lo = self.u16()? as u32;
+        let hi = self.u16()? as u32;
+        Ok(lo | (hi << 16))
+    }
+    fn i32(&mut self) -> Result<i32, DecodeError> {
+        Ok(self.u32()? as i32)
+    }
+}
+
+fn gpr(regs: &emu_api::cpu::Registers, idx: u8) -> u32 {
+    match idx {
+        0 => regs.eax,
+        1 => regs.ecx,
+        2 => regs.edx,
+        3 => regs.ebx,
+        4 => regs.esp,
+        5 => regs.ebp,
+        6 => regs.esi,
+        _ => regs.edi,
+    }
+}
+
+/// Decodifica um operando `r/m` (o campo `reg` já foi lido pelo chamador).
+fn decode_rm(
+    d: &mut Decoder,
+    reg32: &emu_api::cpu::Registers,
+    modbits: u8,
+    rm: u8,
+    size: u8,
+) -> Result<Operand, DecodeError> {
+    if modbits == 3 {
+        return Ok(match size {
+            1 => Operand::Reg8(rm),
+            2 => Operand::Reg16(rm),
+            _ => Operand::Reg32(rm),
+        });
+    }
+    // Memória.
+    let mut base = None;
+    let mut index = None;
+    let mut scale = 0u8;
+    let mut disp: i32 = 0;
+    let mut need_disp32 = false;
+
+    if rm == 4 {
+        // SIB.
+        let sib = d.u8()?;
+        scale = 1u8 << (sib >> 6);
+        let idx = (sib >> 3) & 7;
+        let bas = sib & 7;
+        if idx != 4 {
+            index = Some(idx);
+        }
+        if bas == 5 && modbits == 0 {
+            need_disp32 = true;
+        } else {
+            base = Some(bas);
+        }
+    } else if rm == 5 && modbits == 0 {
+        need_disp32 = true;
+    } else {
+        base = Some(rm);
+    }
+
+    match modbits {
+        0 => {
+            if need_disp32 {
+                disp = d.i32()?;
+            }
+        }
+        1 => disp = d.i8()? as i32,
+        2 => disp = d.i32()?,
+        _ => {}
+    }
+    let _ = reg32;
+    Ok(Operand::Mem(MemOperand {
+        base,
+        index,
+        scale,
+        disp,
+        size,
+    }))
+}
+
+/// Soma `base + index*scale + disp` (usado pelo interpretador também).
+pub fn effective_address(mem: &MemOperand, regs: &emu_api::cpu::Registers) -> u32 {
+    let mut addr = mem.disp as u32;
+    if let Some(b) = mem.base {
+        addr = addr.wrapping_add(gpr(regs, b));
+    }
+    if let Some(i) = mem.index {
+        addr = addr.wrapping_add(gpr(regs, i).wrapping_mul(mem.scale as u32));
+    }
+    addr
+}
+
+/// Decodifica uma instrução a partir dos bytes fornecidos.
+///
+/// `bytes` deve conter de preferência 15 bytes a partir de `eip` (o máximo de
+/// uma instrução x86); se menos, retorna `Truncated` quando necessário.
+pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8), DecodeError> {
+    let mut d = Decoder {
+        b: bytes,
+        pos: 0,
+        op16: false,
+    };
+    // Prefixos.
+    loop {
+        match bytes.get(d.pos) {
+            Some(0x66) => {
+                d.op16 = true;
+                d.pos += 1;
+            }
+            Some(0x67) => {
+                d.pos += 1;
+            }
+            Some(0xF0) | Some(0xF2) | Some(0xF3) | Some(0x2E) | Some(0x36) | Some(0x3E)
+            | Some(0x26) | Some(0x64) | Some(0x65) => {
+                d.pos += 1;
+            }
+            _ => break,
+        }
+    }
+
+    let op = d.u8()?;
+    let insn = match op {
+        // add/sub/and/or/xor/cmp com imediato (grupo 1: 80/81/83)
+        0x80 | 0x81 | 0x83 => {
+            let size = if op == 0x80 { 1 } else { 4 };
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            let imm = if op == 0x81 {
+                Operand::Imm(d.i32()?, size)
+            } else {
+                Operand::Imm(d.i8()? as i32, size)
+            };
+            match sub {
+                0 => Insn::Add { dst: rm, src: imm },
+                1 => Insn::Or { dst: rm, src: imm },
+                2 => Insn::Adc { dst: rm, src: imm },
+                3 => Insn::Sbb { dst: rm, src: imm },
+                4 => Insn::And { dst: rm, src: imm },
+                5 => Insn::Sub { dst: rm, src: imm },
+                6 => Insn::Xor { dst: rm, src: imm },
+                7 => Insn::Cmp { dst: rm, src: imm },
+                _ => unreachable!(),
+            }
+        }
+        // test r/m32, imm32 (grupo 3 já cobre F7/0). Aqui: arith r/m32, r32
+        // mov r/m32, imm32 (C7) tratado acima.
+        // nop / xchg eax, eax
+        0x90 => Insn::Nop,
+        // push r32
+        0x50..=0x57 => Insn::Push(Operand::Reg32(op - 0x50)),
+        // pop r32
+        0x58..=0x5F => Insn::Pop(op - 0x58),
+        // push imm32
+        0x68 => Insn::Push(Operand::Imm(d.i32()?, 4)),
+        // push imm8
+        0x6A => Insn::Push(Operand::Imm(d.i8()? as i32, 4)),
+        // imul r32, r/m32, imm32
+        0x69 => {
+            let m = d.u8()?;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            let imm = d.i32()?;
+            Insn::Imul {
+                dst: Some(Operand::Reg32((m >> 3) & 7)),
+                src: rm,
+                imm: Some(imm),
+            }
+        }
+        // imul r32, r/m32, imm8
+        0x6B => {
+            let m = d.u8()?;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            let imm = d.i8()? as i32;
+            Insn::Imul {
+                dst: Some(Operand::Reg32((m >> 3) & 7)),
+                src: rm,
+                imm: Some(imm),
+            }
+        }
+        // jcc rel8
+        0x70..=0x7F => {
+            let rel = d.i8()? as i32;
+            Insn::Jcc {
+                cond: Cond::from_code(op - 0x70),
+                rel,
+            }
+        }
+        // mov r/m8, r8
+        0x88 => {
+            let m = d.u8()?;
+            let src = Operand::Reg8((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            Insn::Mov { dst, src }
+        }
+        // mov r/m32, r32
+        0x89 => {
+            let m = d.u8()?;
+            let src = Operand::Reg32((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            Insn::Mov { dst, src }
+        }
+        // mov r8, r/m8
+        0x8A => {
+            let m = d.u8()?;
+            let dst = Operand::Reg8((m >> 3) & 7);
+            let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            Insn::Mov { dst, src }
+        }
+        // mov r32, r/m32
+        0x8B => {
+            let m = d.u8()?;
+            let dst = Operand::Reg32((m >> 3) & 7);
+            let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            Insn::Mov { dst, src }
+        }
+        // lea r32, m
+        0x8D => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                return Err(DecodeError::Unknown);
+            }
+            let mem = match decode_rm(&mut d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Err(DecodeError::Unknown),
+            };
+            Insn::Lea { dst, mem }
+        }
+        // mov r/m32, imm32 (group 11 /0)
+        0xC7 => {
+            let m = d.u8()?;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unknown);
+            }
+            Insn::Mov {
+                dst: rm,
+                src: Operand::Imm(d.i32()?, 4),
+            }
+        }
+        // mov r/m8, imm8
+        0xC6 => {
+            let m = d.u8()?;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unknown);
+            }
+            Insn::Mov {
+                dst: rm,
+                src: Operand::Imm(d.i8()? as i32, 1),
+            }
+        }
+        // mov r8, imm8
+        0xB0..=0xB7 => Insn::Mov {
+            dst: Operand::Reg8(op - 0xB0),
+            src: Operand::Imm(d.i8()? as i32, 1),
+        },
+        // mov r32, imm32
+        0xB8..=0xBF => Insn::Mov {
+            dst: Operand::Reg32(op - 0xB8),
+            src: Operand::Imm(d.i32()?, 4),
+        },
+        // add/sub/and/or/xor/cmp: 8-bit forms
+        0x00 | 0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
+            let m = d.u8()?;
+            let src = Operand::Reg8((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            arith_rm_r(op, dst, src)?
+        }
+        0x02 | 0x0A | 0x12 | 0x1A | 0x22 | 0x2A | 0x32 | 0x3A => {
+            let m = d.u8()?;
+            let dst = Operand::Reg8((m >> 3) & 7);
+            let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            arith_r_rm(op, dst, src)?
+        }
+        // 8-bit al, imm8
+        0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C => {
+            arith_r_imm(op, Operand::Reg8(0), Operand::Imm(d.i8()? as i32, 1))?
+        }
+        // arith r/m32, r32
+        0x01 | 0x09 | 0x11 | 0x19 | 0x21 | 0x29 | 0x31 | 0x39 => {
+            let m = d.u8()?;
+            let src = Operand::Reg32((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            arith_rm_r(op, dst, src)?
+        }
+        // arith r32, r/m32
+        0x03 | 0x0B | 0x13 | 0x1B | 0x23 | 0x2B | 0x33 | 0x3B => {
+            let m = d.u8()?;
+            let dst = Operand::Reg32((m >> 3) & 7);
+            let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            arith_r_rm(op, dst, src)?
+        }
+        // arith eax, imm32
+        0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D => {
+            arith_r_imm(op, Operand::Reg32(0), Operand::Imm(d.i32()?, 4))?
+        }
+        // inc/dec r32
+        0x40..=0x47 => Insn::Inc(Operand::Reg32(op - 0x40)),
+        0x48..=0x4F => Insn::Dec(Operand::Reg32(op - 0x48)),
+        // test r/m32, r32
+        0x85 => {
+            let m = d.u8()?;
+            let src = Operand::Reg32((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            Insn::Test { dst, src }
+        }
+        // xchg r/m32, r32
+        0x87 => {
+            let m = d.u8()?;
+            let b = Operand::Reg32((m >> 3) & 7);
+            let a = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            Insn::Xchg { a, b }
+        }
+        // test r/m8, r8
+        0x84 => {
+            let m = d.u8()?;
+            let src = Operand::Reg8((m >> 3) & 7);
+            let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+            Insn::Test { dst, src }
+        }
+        // test eax, imm32
+        0xA9 => Insn::Test {
+            dst: Operand::Reg32(0),
+            src: Operand::Imm(d.i32()?, 4),
+        },
+        // test al, imm8
+        0xA8 => Insn::Test {
+            dst: Operand::Reg8(0),
+            src: Operand::Imm(d.i8()? as i32, 1),
+        },
+        // grupo 3 (F6/F7)
+        0xF6 | 0xF7 => {
+            let size = if op == 0xF6 { 1 } else { 4 };
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            match sub {
+                0 => Insn::Test {
+                    dst: rm,
+                    src: Operand::Imm(d.i32()?, size),
+                },
+                2 => Insn::Not(rm),
+                3 => Insn::Neg(rm),
+                4 => Insn::Mul(rm),
+                5 => Insn::Imul {
+                    dst: None,
+                    src: rm,
+                    imm: None,
+                },
+                6 => Insn::Div(rm),
+                7 => Insn::Idiv(rm),
+                _ => return Err(DecodeError::Unknown),
+            }
+        }
+        // grupo 5 (FF)
+        0xFF => {
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            match sub {
+                0 => Insn::Inc(rm),
+                1 => Insn::Dec(rm),
+                2 => Insn::CallRm(rm),
+                4 => Insn::JmpRm(rm),
+                6 => Insn::Push(rm),
+                _ => return Err(DecodeError::Unknown),
+            }
+        }
+        // grupo 2 (C0/C1/D0-D3): deslocamentos
+        0xC0 | 0xC1 => {
+            let size = if op == 0xC0 { 1 } else { 4 };
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            let cnt = ShiftCount::Imm(d.u8()?);
+            shift_insn(sub, rm, cnt)?
+        }
+        0xD0 | 0xD1 => {
+            let size = if op == 0xD0 { 1 } else { 4 };
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            shift_insn(sub, rm, ShiftCount::One)?
+        }
+        0xD2 | 0xD3 => {
+            let size = if op == 0xD2 { 1 } else { 4 };
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            shift_insn(sub, rm, ShiftCount::Cl)?
+        }
+        // call rel32 / jmp rel32 / jmp rel8
+        0xE8 => Insn::CallRel(d.i32()?),
+        0xE9 => Insn::JmpRel(d.i32()?),
+        0xEB => Insn::JmpRel(d.i8()? as i32),
+        // ret
+        0xC3 => Insn::Ret,
+        0xC2 => Insn::RetImm(d.u16()?),
+        // leave
+        0xC9 => Insn::Leave,
+        // pushfd/popfd
+        0x9C => Insn::Pushf,
+        0x9D => Insn::Popf,
+        // sahf/lahf
+        0x9E => Insn::Sahf,
+        0x9F => Insn::Lahf,
+        // int3 / int imm8
+        0xCC => Insn::Int(3),
+        0xCD => Insn::Int(d.u8()?),
+        // hlt / ud2 (0F 0B tratado abaixo)
+        0xF4 => Insn::Hlt,
+        // xchg eax, r32 (91..97)
+        0x91..=0x97 => Insn::Xchg {
+            a: Operand::Reg32(0),
+            b: Operand::Reg32(op - 0x90),
+        },
+        // 0F ...
+        0x0F => {
+            let op2 = d.u8()?;
+            match op2 {
+                // jcc rel32
+                0x80..=0x8F => Insn::Jcc {
+                    cond: Cond::from_code(op2 - 0x80),
+                    rel: d.i32()?,
+                },
+                // setcc r/m8
+                0x90..=0x9F => {
+                    let m = d.u8()?;
+                    let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+                    Insn::Setcc {
+                        cond: Cond::from_code(op2 - 0x90),
+                        dst: rm,
+                    }
+                }
+                // cmovcc r32, r/m32
+                0x40..=0x4F => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+                    Insn::Cmov {
+                        cond: Cond::from_code(op2 - 0x40),
+                        dst,
+                        src,
+                    }
+                }
+                // imul r32, r/m32
+                0xAF => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+                    Insn::Imul {
+                        dst: Some(dst),
+                        src,
+                        imm: None,
+                    }
+                }
+                // movzx r32, r/m8
+                0xB6 => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+                    Insn::Movzx { dst, src }
+                }
+                // movzx r32, r/m16
+                0xB7 => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 2)?;
+                    Insn::Movzx { dst, src }
+                }
+                // movsx r32, r/m8
+                0xBE => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+                    Insn::Movsx { dst, src }
+                }
+                // movsx r32, r/m16
+                0xBF => {
+                    let m = d.u8()?;
+                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, 2)?;
+                    Insn::Movsx { dst, src }
+                }
+                // cpuid / rdtsc / ud2
+                0xA2 => Insn::Cpuid,
+                0x31 => Insn::Rdtsc,
+                0x0B => Insn::Ud2,
+                _ => return Err(DecodeError::Unknown),
+            }
+        }
+        _ => return Err(DecodeError::Unknown),
+    };
+    Ok((insn, d.pos as u8))
+}
+
+fn arith_rm_r(op: u8, dst: Operand, src: Operand) -> Result<Insn, DecodeError> {
+    Ok(match op {
+        0x00 => Insn::Add { dst, src },
+        0x08 => Insn::Or { dst, src },
+        0x10 => Insn::Adc { dst, src },
+        0x18 => Insn::Sbb { dst, src },
+        0x20 => Insn::And { dst, src },
+        0x28 => Insn::Sub { dst, src },
+        0x30 => Insn::Xor { dst, src },
+        0x38 => Insn::Cmp { dst, src },
+        _ => return Err(DecodeError::Unknown),
+    })
+}
+
+fn arith_r_rm(op: u8, dst: Operand, src: Operand) -> Result<Insn, DecodeError> {
+    Ok(match op {
+        0x02 => Insn::Add { dst, src },
+        0x0A => Insn::Or { dst, src },
+        0x12 => Insn::Adc { dst, src },
+        0x1A => Insn::Sbb { dst, src },
+        0x22 => Insn::And { dst, src },
+        0x2A => Insn::Sub { dst, src },
+        0x32 => Insn::Xor { dst, src },
+        0x3A => Insn::Cmp { dst, src },
+        _ => return Err(DecodeError::Unknown),
+    })
+}
+
+fn arith_r_imm(op: u8, dst: Operand, imm: Operand) -> Result<Insn, DecodeError> {
+    Ok(match op {
+        0x04 => Insn::Add { dst, src: imm },
+        0x0C => Insn::Or { dst, src: imm },
+        0x14 => Insn::Adc { dst, src: imm },
+        0x1C => Insn::Sbb { dst, src: imm },
+        0x24 => Insn::And { dst, src: imm },
+        0x2C => Insn::Sub { dst, src: imm },
+        0x34 => Insn::Xor { dst, src: imm },
+        0x3C => Insn::Cmp { dst, src: imm },
+        _ => return Err(DecodeError::Unknown),
+    })
+}
+
+fn shift_insn(sub: u8, dst: Operand, count: ShiftCount) -> Result<Insn, DecodeError> {
+    Ok(match sub {
+        4 => Insn::Shl { dst, count },
+        5 => Insn::Shr { dst, count },
+        7 => Insn::Sar { dst, count },
+        0 => Insn::Rol { dst, count },
+        1 => Insn::Ror { dst, count },
+        _ => return Err(DecodeError::Unknown),
+    })
+}
+
+/// Reexport conveniente.
+pub use DecodeError as Error;
+
+/// Decodifica apenas para consulta de tamanho (usado por testes).
+pub fn insn_len(bytes: &[u8]) -> Result<u8, DecodeError> {
+    let regs = emu_api::cpu::Registers::default();
+    decode(bytes, &regs).map(|(_, len)| len)
+}

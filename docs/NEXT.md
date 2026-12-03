@@ -1,50 +1,36 @@
 # NEXT — estado atual e próximos passos
 
-**Atualizado após:** M1 (arquitetura) e M2 (radiografia). Iniciando **M3**.
+**Atualizado após:** M3 (primeiro código x86 rodando). Iniciando **M4**.
 
 ## Concluído
 
-- **M0:** ambiente documentado; smoke X11+Turnip e headless marcando cor correta
-  (`docs/evidence/M0/`).
+- **M0:** ambiente validado (X11+Turnip, headless).
 - **M1:** workspace com 20 crates + `xtask` + `tools/pe-info`; contratos em
-  `emu-api`; `cargo check`/`clippy -D warnings`/`test` limpos.
-- **M2:** `pe-info` funcional; `docs/madagascar-imports.md` com D3D8 confirmado,
-  lista priorizada de imports, sem DRM.
+  `emu-api`.
+- **M2:** `pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM).
+- **M3:** loader PE (mapeamento, relocação, IAT→thunks), interpretador x86
+  (subconjunto inteiro), HLE mínimo de kernel32, `Machine` integrado.
+  PE de teste em C roda e imprime `hello from x86` (saída 0).
 
-## Próximo: M3 — primeiro código x86 rodando
+## Próximo: M4 — CPU e runtime completos o bastante
 
-Objetivo: um PE de teste próprio (C, cross-compilado com `zig cc
--target x86-windows-gnu`) roda (hello via `WriteFile`/`ExitProcess`) com código
-de saída correto.
-
-Ordem sugerida:
-1. `emu-pe`: `PeLoader::load` — mapear seções no guest, aplicar relocações,
-   resolver imports (kernel32 mínimo) para thunks.
-2. `emu-mem`: ajustes de `mprotect` (RWX por seção).
-3. `emu-cpu`: decoder + interpretador de um subconjunto pequeno
-   (`mov`, `push`, `pop`, `call`, `ret`, `add`, `sub`, `jmp`, `jcc`,
-   `int3`/thunk, `xor`, `cmp`, `test`, `lea`, `inc`, `dec`).
-4. `emu-win32-core`: `GetStdHandle`, `WriteFile`, `ExitProcess`, `GetCommandLineA`,
-   `GetModuleHandleA`, `GetStartupInfoA`.
-5. `emu-core`: `Machine` com memória + CPU + registro HLE; ponto de entrada.
-6. PE de teste `tests/hello.c` + `tools/build-tests.sh`; rodar em headless.
-
-Critério de aceite: `emu run tests/hello.exe` imprime o texto e sai com 0.
+1. **`emu-cpu`:** completar inteiro (mais opcodes/prefixos), depois **x87**
+   (obrigatório; FPU em 24 bits após `CreateDevice` do D3D8), MMX, SSE/SSE2.
+2. **SEH:** `RaiseException`/`RtlUnwind`, cadeia em `fs:[0]`, TEB.
+3. **Threads determinísticas** (green threads cooperativas) e TLS.
+4. **Heap do guest** (`HeapAlloc`/`VirtualAlloc` reais).
+5. **msvcrt** — só se algum PE importar (o Madagascar não importa).
+6. PEs de console mais complexos (C e C++ com exceções) rodam.
 
 ## Depois
 
-- M4: x87, SSE/SSE2, SEH, threads, heap, CRT do jogo.
-- M5: janela/mensagens/entrada.
-- M6+: D3D8.
+- M5: janela/mensagens/entrada. M6+: D3D8 mínimo → pipeline fixo.
 
 ## Ações que dependem do usuário
 
-- **M8:** screenshots/vídeo de referência do Madagascar num PC real (logos,
-  menu, primeira fase), para comparação visual. Sem isso, o verificador faz
-  inspeção visual e isso fica registrado.
+- **M8:** screenshots/vídeo de referência do Madagascar num PC real.
 
 ## Notas de ambiente
 
-- `/tmp` somente leitura; socket X do Termux:X11 no `$TMPDIR`
-  (`docs/ENVIRONMENT.md`, ADR-0008).
+- `/tmp` somente leitura; socket X do Termux:X11 no `$TMPDIR` (ADR-0008).
 - Build com `CARGO_BUILD_JOBS=2`.

@@ -22,6 +22,19 @@ pub enum CallingConvention {
     Fastcall,
 }
 
+/// Categoria de um handle do guest (para os serviços de SO do `HleContext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleTag {
+    StdIn,
+    StdOut,
+    StdErr,
+    File,
+    Event,
+    Mutex,
+    Semaphore,
+    Other,
+}
+
 /// Descritor de uma função HLE.
 pub struct HleFunction {
     pub dll: &'static str,
@@ -34,16 +47,15 @@ pub struct HleFunction {
 
 /// Assinatura de uma função HLE.
 ///
-/// Recebe o contexto HLE e o estado da CPU. O valor de retorno vai para `eax`
-/// (ou `edx:eax` para 64 bits).
-pub type HleHandler = fn(&mut dyn HleContext, &mut Registers) -> EmuResult<u32>;
+/// Recebe o contexto HLE (que já dá acesso aos registradores). O valor de
+/// retorno vai para `eax`.
+pub type HleHandler = fn(&mut dyn HleContext) -> EmuResult<u32>;
 
-/// Contexto que as funções HLE usam para ler/escrever a memória do guest e
-/// acessar suas próprias tabelas de handles.
+/// Serviços que o HLE expõe a todas as DLLs do sistema.
 ///
-/// Mantido como trait para `emu-api` não depender de `Machine`.
+/// É implementado pelo `Machine` (em `emu-core`); este crate não depende dele.
 pub trait HleContext {
-    /// Lê um argumento de 32 bits da pilha do guest (convenção `stdcall`).
+    /// Lê um argumento de 32 bits da pilha do guest (`stdcall`).
     fn arg32(&self, index: u32) -> EmuResult<u32>;
 
     /// Registradores atuais.
@@ -57,6 +69,59 @@ pub trait HleContext {
 
     /// Escrita tipada auxiliar.
     fn memory_write_u32(&mut self, addr: Address, v: u32) -> EmuResult<()>;
+
+    /// Lê bytes do guest.
+    fn memory_read_buf(&mut self, addr: Address, dst: &mut [u8]) -> EmuResult<()>;
+
+    /// Escreve bytes no guest.
+    fn memory_write_buf(&mut self, addr: Address, src: &[u8]) -> EmuResult<()>;
+
+    /// Lê um `u8` do guest.
+    fn memory_read_u8(&mut self, addr: Address) -> EmuResult<u8>;
+
+    /// Lê uma string C do guest.
+    fn memory_read_cstr(&mut self, addr: Address, max: usize) -> EmuResult<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut cur = addr;
+        while out.len() < max {
+            let b = self.memory_read_u8(cur)?;
+            if b == 0 {
+                break;
+            }
+            out.push(b);
+            cur = cur.wrapping_add(1);
+        }
+        Ok(out)
+    }
+
+    /// Informa se a região está mapeada.
+    fn is_mapped(&mut self, addr: Address, len: usize) -> bool;
+
+    // ---- Serviços de SO usados pelos handlers de kernel32 ----
+
+    /// Aloca um handle para um recurso.
+    fn alloc_handle(&mut self, tag: HandleTag) -> u32;
+
+    /// Devolve a categoria de um handle.
+    fn handle_tag(&self, handle: u32) -> Option<HandleTag>;
+
+    /// Fecha um handle.
+    fn close_handle(&mut self, handle: u32) -> bool;
+
+    /// Último erro (`GetLastError`).
+    fn last_error(&self) -> u32;
+
+    /// Define o último erro (`SetLastError`).
+    fn set_last_error(&mut self, value: u32);
+
+    /// Escreve bytes na saída padrão de diagnóstico.
+    fn write_stdout(&mut self, bytes: &[u8]);
+
+    /// Registra o código de saída do guest.
+    fn request_exit(&mut self, code: u32);
+
+    /// Endereço-base do módulo principal.
+    fn main_module_base(&self) -> Address;
 }
 
 /// Registro central de funções HLE, resolvidas na hora do import.

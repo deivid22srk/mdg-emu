@@ -5,4 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-emu-api.workspace = true
+emu-api = { path = "../emu-api" }
+emu-mem = { path = "../emu-mem" }
+emu-pe = { path = "../emu-pe" }
+emu-cpu = { path = "../emu-cpu" }
+emu-win32-core = { path = "../emu-win32-core" }

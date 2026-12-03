@@ -42,8 +42,10 @@ name = "emu-cli"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-core",
  "emu-gpu",
  "emu-mem",
+ "emu-pe",
  "emu-platform",
 ]
 
@@ -52,6 +54,10 @@ name = "emu-core"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-cpu",
+ "emu-mem",
+ "emu-pe",
+ "emu-win32-core",
 ]
 
 [[package]]

@@ -1,0 +1,631 @@
+//! Interpretador x86-32 (referência de corretude).
+
+use crate::decode::{decode, effective_address, Insn, Operand, ShiftCount};
+use crate::flags::{set_add_sub_flags, set_logic_flags};
+use emu_api::cpu::{CpuBackend, EFlags, Registers, StepResult};
+use emu_api::memory::GuestMemory;
+use emu_api::{Address, EmuError, EmuResult};
+
+/// Interpretador x86-32.
+#[derive(Default)]
+pub struct Interpreter {
+    /// Se `Some`, a próxima leitura/escrita deve acessar este endereço.
+    pub trace: bool,
+}
+
+const STACK_SEGMENT: u16 = 0x23;
+
+impl Interpreter {
+    /// Cria o interpretador.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lista de registradores de 8 bits (ordem de codificação com mod/rm).
+    fn reg8_get(regs: &Registers, idx: u8) -> u32 {
+        match idx {
+            0 => regs.eax & 0xFF,
+            1 => regs.ecx & 0xFF,
+            2 => regs.edx & 0xFF,
+            3 => regs.ebx & 0xFF,
+            4 => (regs.eax >> 8) & 0xFF,
+            5 => (regs.ecx >> 8) & 0xFF,
+            6 => (regs.edx >> 8) & 0xFF,
+            _ => (regs.ebx >> 8) & 0xFF,
+        }
+    }
+
+    fn reg8_set(regs: &mut Registers, idx: u8, v: u32) {
+        let v = v & 0xFF;
+        match idx {
+            0 => regs.eax = (regs.eax & !0xFF) | v,
+            1 => regs.ecx = (regs.ecx & !0xFF) | v,
+            2 => regs.edx = (regs.edx & !0xFF) | v,
+            3 => regs.ebx = (regs.ebx & !0xFF) | v,
+            4 => regs.eax = (regs.eax & !0xFF00) | (v << 8),
+            5 => regs.ecx = (regs.ecx & !0xFF00) | (v << 8),
+            6 => regs.edx = (regs.edx & !0xFF00) | (v << 8),
+            _ => regs.ebx = (regs.ebx & !0xFF00) | (v << 8),
+        }
+    }
+
+    fn gpr_get(regs: &Registers, idx: u8) -> u32 {
+        match idx {
+            0 => regs.eax,
+            1 => regs.ecx,
+            2 => regs.edx,
+            3 => regs.ebx,
+            4 => regs.esp,
+            5 => regs.ebp,
+            6 => regs.esi,
+            _ => regs.edi,
+        }
+    }
+
+    fn gpr_set(regs: &mut Registers, idx: u8, v: u32) {
+        match idx {
+            0 => regs.eax = v,
+            1 => regs.ecx = v,
+            2 => regs.edx = v,
+            3 => regs.ebx = v,
+            4 => regs.esp = v,
+            5 => regs.ebp = v,
+            6 => regs.esi = v,
+            _ => regs.edi = v,
+        }
+    }
+
+    fn push32(mem: &mut dyn GuestMemory, regs: &mut Registers, v: u32) -> EmuResult<()> {
+        regs.esp = regs.esp.wrapping_sub(4);
+        mem.write_u32(regs.esp, v)
+    }
+
+    fn pop32(mem: &mut dyn GuestMemory, regs: &mut Registers) -> EmuResult<u32> {
+        let v = mem.read_u32(regs.esp)?;
+        regs.esp = regs.esp.wrapping_add(4);
+        Ok(v)
+    }
+
+    fn read_op(
+        op: &Operand,
+        size: u8,
+        mem: &mut dyn GuestMemory,
+        regs: &Registers,
+    ) -> EmuResult<u32> {
+        match op {
+            Operand::Reg32(i) => Ok(Self::gpr_get(regs, *i)),
+            Operand::Reg16(i) => Ok(Self::gpr_get(regs, *i) & 0xFFFF),
+            Operand::Reg8(i) => Ok(Self::reg8_get(regs, *i)),
+            Operand::Imm(v, _) => Ok(*v as u32),
+            Operand::Mem(m) => {
+                let addr = effective_address(m, regs);
+                match size {
+                    1 => mem.read_u8(addr).map(u32::from),
+                    2 => mem.read_u16(addr).map(u32::from),
+                    _ => mem.read_u32(addr),
+                }
+            }
+        }
+    }
+
+    fn write_op(
+        op: &Operand,
+        size: u8,
+        v: u32,
+        mem: &mut dyn GuestMemory,
+        regs: &mut Registers,
+    ) -> EmuResult<()> {
+        match op {
+            Operand::Reg32(i) => {
+                Self::gpr_set(regs, *i, v);
+                Ok(())
+            }
+            Operand::Reg16(i) => {
+                let cur = Self::gpr_get(regs, *i);
+                Self::gpr_set(regs, *i, (cur & 0xFFFF_0000) | (v & 0xFFFF));
+                Ok(())
+            }
+            Operand::Reg8(i) => {
+                Self::reg8_set(regs, *i, v);
+                Ok(())
+            }
+            Operand::Imm(..) => Err(EmuError::Internal("escrita em imediato".into())),
+            Operand::Mem(m) => {
+                let addr = effective_address(m, regs);
+                match size {
+                    1 => mem.write_u8(addr, v as u8),
+                    2 => mem.write_u16(addr, v as u16),
+                    _ => mem.write_u32(addr, v),
+                }
+            }
+        }
+    }
+
+    /// Executa uma instrução já decodificada.
+    fn exec(
+        &mut self,
+        insn: Insn,
+        regs: &mut Registers,
+        mem: &mut dyn GuestMemory,
+    ) -> EmuResult<StepResult> {
+        let next_eip_after = regs.eip; // já foi avançado pelo chamador
+        match insn {
+            Insn::Nop => {}
+            Insn::Mov { dst, src } => {
+                let size = operand_size(&dst).min(operand_size(&src));
+                let v = Self::read_op(&src, size, mem, regs)?;
+                Self::write_op(&dst, size, v, mem, regs)?;
+            }
+            Insn::Lea { dst, mem } => {
+                let addr = effective_address(&mem, regs);
+                Self::gpr_set(regs, dst, addr);
+            }
+            Insn::Push(op) => {
+                let v = Self::read_op(&op, operand_size(&op), mem, regs)?;
+                Self::push32(mem, regs, v)?;
+            }
+            Insn::Pop(i) => {
+                let v = Self::pop32(mem, regs)?;
+                Self::gpr_set(regs, i, v);
+            }
+            Insn::Add { dst, src } | Insn::Sub { dst, src } | Insn::Cmp { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let a = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                let sub = matches!(insn, Insn::Sub { .. } | Insn::Cmp { .. });
+                let raw = if sub {
+                    a.wrapping_sub(b)
+                } else {
+                    a.wrapping_add(b)
+                };
+                let r = set_add_sub_flags(&mut regs.eflags, a, b, raw, size, sub);
+                if !matches!(insn, Insn::Cmp { .. }) {
+                    Self::write_op(&dst, size, r, mem, regs)?;
+                }
+            }
+            Insn::Adc { dst, src } | Insn::Sbb { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let a = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                let carry = u32::from(regs.eflags & EFlags::CF.bits() != 0);
+                let sub = matches!(insn, Insn::Sbb { .. });
+                let (raw, b_eff) = if sub {
+                    (a.wrapping_sub(b).wrapping_sub(carry), b.wrapping_add(carry))
+                } else {
+                    (a.wrapping_add(b).wrapping_add(carry), b.wrapping_add(carry))
+                };
+                let r = set_add_sub_flags(&mut regs.eflags, a, b_eff, raw, size, sub);
+                Self::write_op(&dst, size, r, mem, regs)?;
+            }
+            Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let a = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                let raw = match insn {
+                    Insn::And { .. } => a & b,
+                    Insn::Or { .. } => a | b,
+                    _ => a ^ b,
+                };
+                let r = set_logic_flags(&mut regs.eflags, raw, size);
+                Self::write_op(&dst, size, r, mem, regs)?;
+            }
+            Insn::Test { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let a = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                set_logic_flags(&mut regs.eflags, a & b, size);
+            }
+            Insn::Inc(op) | Insn::Dec(op) => {
+                let size = operand_size(&op);
+                let a = Self::read_op(&op, size, mem, regs)?;
+                let inc = matches!(insn, Insn::Inc(_));
+                // inc/dec não alteram CF.
+                let cf = regs.eflags & EFlags::CF.bits();
+                let raw = if inc {
+                    a.wrapping_add(1)
+                } else {
+                    a.wrapping_sub(1)
+                };
+                let r = set_add_sub_flags(&mut regs.eflags, a, 1, raw, size, !inc);
+                regs.eflags = (regs.eflags & !EFlags::CF.bits()) | cf;
+                Self::write_op(&op, size, r, mem, regs)?;
+            }
+            Insn::Neg(op) => {
+                let size = operand_size(&op);
+                let a = Self::read_op(&op, size, mem, regs)?;
+                let r = set_add_sub_flags(&mut regs.eflags, 0, a, 0u32.wrapping_sub(a), size, true);
+                Self::write_op(&op, size, r, mem, regs)?;
+            }
+            Insn::Not(op) => {
+                let size = operand_size(&op);
+                let a = Self::read_op(&op, size, mem, regs)?;
+                Self::write_op(&op, size, !a, mem, regs)?;
+            }
+            Insn::Xchg { a, b } => {
+                let size = operand_size(&a).max(operand_size(&b));
+                let va = Self::read_op(&a, size, mem, regs)?;
+                let vb = Self::read_op(&b, size, mem, regs)?;
+                Self::write_op(&a, size, vb, mem, regs)?;
+                Self::write_op(&b, size, va, mem, regs)?;
+            }
+            Insn::Imul { dst, src, imm } => {
+                let size = 4u8;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                if let Some(imm) = imm {
+                    let a = if let Some(d) = dst {
+                        // forma r, r/m, imm: lê o r/m como primeiro operando
+                        let _ = d;
+                        b
+                    } else {
+                        regs.eax
+                    };
+                    let (prod, ovf) = mul_overflow(a as i32 as i64, imm as i64);
+                    if let Some(d) = dst {
+                        Self::write_op(&d, size, prod as u32, mem, regs)?;
+                        Self::set_of_cf(regs, ovf);
+                    }
+                } else if let Some(d) = dst {
+                    let a = Self::read_op(&d, size, mem, regs)?;
+                    let prod = (a as i32 as i64) * (b as i32 as i64);
+                    Self::write_op(&d, size, prod as u32, mem, regs)?;
+                    Self::set_of_cf(regs, prod != (prod as i32 as i64));
+                } else {
+                    let a = regs.eax;
+                    let prod = (a as i32 as i64) * (b as i32 as i64);
+                    regs.eax = prod as u32;
+                    regs.edx = (prod >> 32) as u32;
+                    Self::set_of_cf(regs, prod != (prod as i32 as i64));
+                }
+            }
+            Insn::Mul(op) => {
+                let size = operand_size(&op);
+                let b = Self::read_op(&op, size, mem, regs)?;
+                if size == 1 {
+                    let prod = (regs.eax & 0xFF) * (b & 0xFF);
+                    regs.eax = (regs.eax & 0xFFFF_FF00) | (prod & 0xFF);
+                    Self::set_of_cf(regs, prod > 0xFF);
+                } else {
+                    let prod = (regs.eax as u64) * (b as u64);
+                    regs.eax = prod as u32;
+                    regs.edx = (prod >> 32) as u32;
+                    Self::set_of_cf(regs, prod > 0xFFFF_FFFF);
+                }
+            }
+            Insn::Div(op) => {
+                let size = operand_size(&op);
+                let b = Self::read_op(&op, size, mem, regs)?;
+                if b == 0 {
+                    return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                        code: 0xC000_0094,
+                        address: 0,
+                        faulting_eip: regs.eip,
+                    }));
+                }
+                if size == 1 {
+                    let dividend = regs.eax;
+                    let q = dividend / b;
+                    let r = dividend % b;
+                    if q > 0xFF {
+                        return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                            code: 0xC000_0094,
+                            address: 0,
+                            faulting_eip: regs.eip,
+                        }));
+                    }
+                    regs.eax = (regs.eax & 0xFFFF_FF00) | (q & 0xFF);
+                    regs.edx = (regs.edx & 0xFFFF_FF00) | (r & 0xFF);
+                } else {
+                    let dividend = ((regs.edx as u64) << 32) | regs.eax as u64;
+                    let q = dividend / b as u64;
+                    let r = dividend % b as u64;
+                    regs.eax = q as u32;
+                    regs.edx = r as u32;
+                }
+            }
+            Insn::Idiv(op) => {
+                let size = operand_size(&op);
+                let b = Self::read_op(&op, size, mem, regs)? as i32;
+                if b == 0 {
+                    return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                        code: 0xC000_0094,
+                        address: 0,
+                        faulting_eip: regs.eip,
+                    }));
+                }
+                if size == 1 {
+                    let dividend = regs.eax as i16 as i32;
+                    let q = dividend / b;
+                    let r = dividend % b;
+                    regs.eax = (regs.eax & 0xFFFF_FF00) | ((q as u32) & 0xFF);
+                    regs.edx = (regs.edx & 0xFFFF_FF00) | ((r as u32) & 0xFF);
+                } else {
+                    let dividend = (((regs.edx as u64) << 32) | regs.eax as u64) as i64;
+                    let divisor = b as i64;
+                    let q = dividend / divisor;
+                    let r = dividend % divisor;
+                    regs.eax = q as u32;
+                    regs.edx = r as u32;
+                }
+            }
+            Insn::Shl { dst, count }
+            | Insn::Shr { dst, count }
+            | Insn::Sar { dst, count }
+            | Insn::Rol { dst, count }
+            | Insn::Ror { dst, count } => {
+                let size = operand_size(&dst);
+                let bits = size as u32 * 8;
+                let c = match count {
+                    ShiftCount::One => 1,
+                    ShiftCount::Imm(n) => n as u32,
+                    ShiftCount::Cl => regs.ecx & 0xFF,
+                };
+                let mask = if size == 4 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits) - 1
+                };
+                let a = Self::read_op(&dst, size, mem, regs)? & mask;
+                let (r, cf, of) = match insn {
+                    Insn::Shl { .. } => {
+                        let cnt = c % 32;
+                        let r = if c == 0 { a } else { (a << cnt) & mask };
+                        let cf = if c == 0 {
+                            false
+                        } else {
+                            (a >> (bits - c % 32)) & 1 != 0
+                        };
+                        (r, cf, ((r >> (bits - 1)) & 1) != (cf as u32))
+                    }
+                    Insn::Shr { .. } => {
+                        let cnt = c % 32;
+                        let r = if c == 0 { a } else { a >> cnt };
+                        let cf = if c == 0 {
+                            false
+                        } else {
+                            (a >> (c - 1)) & 1 != 0
+                        };
+                        (r, cf, (a >> (bits - 1)) & 1 != 0)
+                    }
+                    Insn::Sar { .. } => {
+                        let cnt = c.min(bits - 1);
+                        let sv = sign_extend(a, size);
+                        let r = if c == 0 { sv } else { sv >> cnt };
+                        let cf = if c == 0 {
+                            false
+                        } else {
+                            ((sv >> (c - 1)) & 1) != 0
+                        };
+                        (r as u32 & mask, cf, false)
+                    }
+                    Insn::Rol { .. } => {
+                        let cnt = c % bits;
+                        let r = if c == 0 {
+                            a
+                        } else {
+                            ((a << cnt) | (a >> (bits - cnt))) & mask
+                        };
+                        (r, (r & 1) != 0, false)
+                    }
+                    _ => {
+                        let cnt = c % bits;
+                        let r = if c == 0 {
+                            a
+                        } else {
+                            ((a >> cnt) | (a << (bits - cnt))) & mask
+                        };
+                        (r, (r >> (bits - 1)) & 1 != 0, false)
+                    }
+                };
+                set_logic_flags(&mut regs.eflags, r, size);
+                set_cf(&mut regs.eflags, cf);
+                if !matches!(insn, Insn::Rol { .. } | Insn::Ror { .. }) {
+                    set_of(&mut regs.eflags, of);
+                }
+                Self::write_op(&dst, size, r, mem, regs)?;
+            }
+            Insn::CallRel(rel) => {
+                Self::push32(mem, regs, next_eip_after)?;
+                regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
+            }
+            Insn::CallRm(op) => {
+                let target = Self::read_op(&op, 4, mem, regs)?;
+                Self::push32(mem, regs, next_eip_after)?;
+                regs.eip = target;
+            }
+            Insn::JmpRel(rel) => {
+                regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
+            }
+            Insn::JmpRm(op) => {
+                regs.eip = Self::read_op(&op, 4, mem, regs)?;
+            }
+            Insn::Jcc { cond, rel } => {
+                if cond.eval(regs.eflags) {
+                    regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
+                }
+            }
+            Insn::Ret => {
+                regs.eip = Self::pop32(mem, regs)?;
+            }
+            Insn::RetImm(n) => {
+                regs.eip = Self::pop32(mem, regs)?;
+                regs.esp = regs.esp.wrapping_add(n as u32);
+            }
+            Insn::Leave => {
+                regs.esp = regs.ebp;
+                regs.ebp = Self::pop32(mem, regs)?;
+            }
+            Insn::Pushf => {
+                Self::push32(mem, regs, regs.eflags)?;
+            }
+            Insn::Popf => {
+                regs.eflags = Self::pop32(mem, regs)?;
+            }
+            Insn::Sahf => {
+                let ah = (regs.eax >> 8) & 0xFF;
+                // Só SF:ZF:0:AF:0:PF:1:CF (bits 0..7) são afetados.
+                regs.eflags = (regs.eflags & !0xFF) | (ah & 0xD5);
+            }
+            Insn::Lahf => {
+                let ah = ((regs.eflags & 0xD5) | 0x02) & 0xFF;
+                regs.eax = (regs.eax & 0xFFFF_00FF) | (ah << 8);
+            }
+            Insn::Cpuid => {
+                // Conservador: família 6, SSE2, sem AVX (seção 6.2).
+                match regs.eax {
+                    0 => {
+                        regs.eax = 1;
+                        regs.ebx = u32::from_le_bytes(*b"Genu");
+                        regs.ecx = u32::from_le_bytes(*b"ineI");
+                        regs.edx = u32::from_le_bytes(*b"ntel");
+                    }
+                    1 => {
+                        regs.eax = 0x0000_06F2;
+                        regs.ebx = 0;
+                        regs.ecx = 0;
+                        regs.edx = (1 << 4) | (1 << 25) | (1 << 26) | (1 << 15);
+                    }
+                    _ => {
+                        regs.eax = 0;
+                        regs.ebx = 0;
+                        regs.ecx = 0;
+                        regs.edx = 0;
+                    }
+                }
+            }
+            Insn::Rdtsc => {
+                regs.eax = 0x1000_0000;
+                regs.edx = 0;
+            }
+            Insn::Setcc { cond, dst } => {
+                let v = cond.eval(regs.eflags) as u32;
+                Self::write_op(&dst, 1, v, mem, regs)?;
+            }
+            Insn::Cmov { cond, dst, src } => {
+                if cond.eval(regs.eflags) {
+                    let v = Self::read_op(&src, operand_size(&src).max(4), mem, regs)?;
+                    Self::write_op(&dst, 4, v, mem, regs)?;
+                }
+            }
+            Insn::Movzx { dst, src } => {
+                let v = Self::read_op(&src, operand_size(&src), mem, regs)?;
+                Self::write_op(&dst, 4, v, mem, regs)?;
+            }
+            Insn::Movsx { dst, src } => {
+                let size = operand_size(&src);
+                let v = Self::read_op(&src, size, mem, regs)?;
+                let sv = sign_extend(v, size) as u32;
+                Self::write_op(&dst, 4, sv, mem, regs)?;
+            }
+            Insn::Int(3) | Insn::Int(0x2D) => {
+                // Breakpoint / convenção de syscall: para a execução.
+                return Ok(StepResult::HleCall);
+            }
+            Insn::Int(_) => {
+                return Ok(StepResult::Unimplemented {
+                    len: 2,
+                    bytes: [0; 15],
+                });
+            }
+            Insn::Hlt => {
+                return Ok(StepResult::Exit(0));
+            }
+            Insn::Ud2 => {
+                return Ok(StepResult::Unimplemented {
+                    len: 2,
+                    bytes: [0; 15],
+                });
+            }
+            Insn::DivZero => {
+                return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                    code: 0xC000_0094,
+                    address: 0,
+                    faulting_eip: regs.eip,
+                }));
+            }
+        }
+        let _ = STACK_SEGMENT;
+        Ok(StepResult::Continue)
+    }
+
+    fn set_of_cf(regs: &mut Registers, ovf: bool) {
+        set_cf(&mut regs.eflags, ovf);
+        set_of(&mut regs.eflags, ovf);
+    }
+}
+
+fn mul_overflow(a: i64, b: i64) -> (i64, bool) {
+    let p = a.wrapping_mul(b);
+    (p, p != (p as i32 as i64))
+}
+
+fn sign_extend(v: u32, size: u8) -> i32 {
+    match size {
+        1 => v as u8 as i8 as i32,
+        2 => v as u16 as i16 as i32,
+        _ => v as i32,
+    }
+}
+
+fn operand_size(op: &Operand) -> u8 {
+    match op {
+        Operand::Reg32(_) => 4,
+        Operand::Reg16(_) => 2,
+        Operand::Reg8(_) => 1,
+        Operand::Mem(m) => m.size,
+        Operand::Imm(_, sz) => *sz,
+    }
+}
+
+fn set_cf(flags: &mut u32, on: bool) {
+    if on {
+        *flags |= EFlags::CF.bits();
+    } else {
+        *flags &= !EFlags::CF.bits();
+    }
+}
+
+fn set_of(flags: &mut u32, on: bool) {
+    if on {
+        *flags |= EFlags::OF.bits();
+    } else {
+        *flags &= !EFlags::OF.bits();
+    }
+}
+
+impl CpuBackend for Interpreter {
+    fn step(&mut self, regs: &mut Registers, mem: &mut dyn GuestMemory) -> EmuResult<StepResult> {
+        let mut bytes = [0u8; 15];
+        mem.read(regs.eip, &mut bytes)?;
+        let (insn, len) = match decode(&bytes, regs) {
+            Ok(v) => v,
+            Err(_) => return Ok(StepResult::Unimplemented { len: 1, bytes }),
+        };
+        regs.eip = regs.eip.wrapping_add(len as u32);
+        self.exec(insn, regs, &mut *mem)
+    }
+
+    fn run(
+        &mut self,
+        regs: &mut Registers,
+        mem: &mut dyn GuestMemory,
+        budget: u64,
+    ) -> EmuResult<(u64, StepResult)> {
+        let mut n = 0u64;
+        while n < budget {
+            match self.step(regs, mem)? {
+                StepResult::Continue => n += 1,
+                other => return Ok((n + 1, other)),
+            }
+        }
+        Ok((n, StepResult::Continue))
+    }
+
+    fn name(&self) -> &'static str {
+        "interp"
+    }
+}
+
+/// Endereço de `eip` após a instrução atual (auxiliar para o `Machine`).
+pub fn current_eip(regs: &Registers) -> Address {
+    regs.eip
+}
