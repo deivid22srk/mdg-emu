@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/emu-api",
+  "crates/emu-core",
+  "crates/emu-mem",
+  "crates/emu-pe",
+  "crates/emu-vfs",
+  "crates/emu-cpu",
+  "crates/emu-cpu-jit",
+  "crates/emu-win32-core",
+  "crates/emu-win32-ui",
+  "crates/emu-d3d8",
+  "crates/emu-d3d8-shaders",
+  "crates/emu-gpu",
+  "crates/emu-spirv",
+  "crates/emu-audio",
+  "crates/emu-input",
+  "crates/emu-state",
+  "crates/emu-platform",
+  "crates/emu-platform-android",
+  "crates/emu-cli",
+  "xtask",
+  "tools/pe-info",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+emu-api = { path = "crates/emu-api" }
+
+libc = "0.2"
+bitflags = "2"
+
+# Vulkan bindings. Justificativa em DECISIONS.md (ADR-0004): bindings finos,
+# sem runtime embutido, licenca permissiva, sem dependencia de C.
+ash = "0.38"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.fastdev]
+inherits = "release"
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

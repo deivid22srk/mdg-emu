@@ -1,0 +1,5 @@
+/target
+_emu/
+**/*.png
+!tests/golden/**/*.png
+!docs/evidence/**/*.png

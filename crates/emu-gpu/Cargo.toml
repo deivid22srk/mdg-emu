@@ -1,0 +1,11 @@
+[package]
+name = "emu-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+emu-api.workspace = true
+# ash com o recurso `loaded` (usa libloading, ~pequeno) para carregar
+# libvulkan.so em runtime. Justificativa: ADR-0004 em DECISIONS.md.
+ash = { workspace = true, features = ["loaded"] }

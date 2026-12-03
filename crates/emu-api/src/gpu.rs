@@ -1,0 +1,224 @@
+//! Contrato da camada de GPU.
+//!
+//! A camada D3D8 **só fala com este trait**: um fluxo de comandos
+//! independente de API. Isso permite um backend Vulkan real e um backend
+//! "nulo" para testes de CPU/HLE, e garante que só existe um lugar onde a
+//! tradução para Vulkan acontece.
+
+use crate::EmuResult;
+
+/// Dimensões 2D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Extent2D {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Handle de recurso de GPU (opaco para quem não é o backend).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GpuResource(pub u32);
+
+/// Handle de pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GpuPipeline(pub u32);
+
+/// Formato de textura/superfície no vocabulário do emulador.
+///
+/// A camada D3D8 mapeia os formatos de D3D8 para cá; o backend GPU decide como
+/// representar cada um (nativo ou convertido na CPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureFormat {
+    A8R8G8B8,
+    X8R8G8B8,
+    R5G6B5,
+    X1R5G5B5,
+    A1R5G5B5,
+    A4R4G4B4,
+    A8,
+    L8,
+    A8L8,
+    P8,
+    Dxt1,
+    Dxt3,
+    Dxt5,
+    V8U8,
+    D16,
+    D24S8,
+}
+
+/// Uso de um buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferUsage {
+    Vertex,
+    Index,
+    Constant,
+}
+
+/// Uso de uma textura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureUsage {
+    Sampled,
+    RenderTarget,
+    DepthStencil,
+}
+
+/// Descrição de textura.
+#[derive(Debug, Clone, Copy)]
+pub struct TextureDesc {
+    pub format: TextureFormat,
+    pub extent: Extent2D,
+    pub levels: u32,
+    pub usage: TextureUsage,
+    /// Número de faces (1 ou 6 para cubemap).
+    pub faces: u32,
+}
+
+/// Descrição de buffer.
+#[derive(Debug, Clone, Copy)]
+pub struct BufferDesc {
+    pub size: u64,
+    pub usage: BufferUsage,
+    pub dynamic: bool,
+}
+
+/// Grau de precisão de blending/alpha (espelha o que o D3D8 pede).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blend {
+    Zero,
+    One,
+    SrcAlpha,
+    InvSrcAlpha,
+    SrcColor,
+    InvSrcColor,
+    DstAlpha,
+    InvDstAlpha,
+    DstColor,
+    InvDstColor,
+}
+
+/// Cor de limpeza.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClearColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// Retângulo de viewport.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_depth: f32,
+    pub max_depth: f32,
+}
+
+/// Um comando de desenho/estado no fluxo independente de API.
+#[derive(Debug, Clone)]
+pub enum GpuCommand {
+    /// Limpa a superfície de renderização atual.
+    Clear {
+        color: ClearColor,
+        depth: Option<f32>,
+        stencil: Option<u32>,
+    },
+    /// Define o alvo de renderização.
+    SetRenderTarget(GpuResource),
+    /// Define o viewport.
+    SetViewport(Viewport),
+    /// Define o pipeline (estado fixo compilado / shader).
+    SetPipeline(GpuPipeline),
+    /// Faz upload de dados para uma textura.
+    UpdateTexture {
+        texture: GpuResource,
+        mip: u32,
+        offset: (u32, u32),
+        extent: Extent2D,
+        data: Vec<u8>,
+        row_pitch: u32,
+    },
+    /// Faz upload de dados para um buffer.
+    UpdateBuffer {
+        buffer: GpuResource,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    /// Habilita/desabilita estados simples de blending.
+    SetBlend {
+        enable: bool,
+        src: Blend,
+        dst: Blend,
+    },
+    /// Faz um desenho.
+    Draw {
+        vertex_buffer: GpuResource,
+        index_buffer: Option<GpuResource>,
+        vertex_count: u32,
+        start_vertex: u32,
+        primitive: Primitive,
+    },
+    /// Apresenta o resultado no swapchain.
+    Present,
+    /// Insere uma barreira/fence de sincronização.
+    Sync,
+}
+
+/// Topologia primitiva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Primitive {
+    PointList,
+    LineList,
+    LineStrip,
+    TriangleList,
+    TriangleStrip,
+    TriangleFan,
+}
+
+/// Backend de GPU. `emu-gpu` (Vulkan) e um backend nulo implementam isto.
+pub trait GpuBackend {
+    /// Inicializa o backend; devolve o nome do dispositivo.
+    fn init(&mut self) -> EmuResult<String>;
+
+    /// Cria uma textura.
+    fn create_texture(&mut self, desc: TextureDesc) -> EmuResult<GpuResource>;
+
+    /// Cria um buffer.
+    fn create_buffer(&mut self, desc: BufferDesc) -> EmuResult<GpuResource>;
+
+    /// Cria um pipeline a partir de um estado (FFP compilado ou shader).
+    fn create_pipeline(&mut self, key: &PipelineKey) -> EmuResult<GpuPipeline>;
+
+    /// Enfileira um comando.
+    fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()>;
+
+    /// Drena a fila de comandos (usado antes de savestate/screenshot).
+    fn flush(&mut self) -> EmuResult<()>;
+
+    /// Redimensiona o swapchain.
+    fn resize(&mut self, extent: Extent2D) -> EmuResult<()>;
+
+    /// Lê o frame atual de volta para a CPU (headless / screenshots).
+    fn readback(&mut self) -> EmuResult<Vec<u8>>;
+
+    /// Destrói um recurso.
+    fn destroy(&mut self, res: GpuResource) -> EmuResult<()>;
+
+    /// Nome do backend ("vulkan", "null").
+    fn name(&self) -> &'static str;
+}
+
+/// Chave de cache de pipeline: hash do estado de FFP/shaders.
+///
+/// O backend usa isto para cachear pipelines compilados.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PipelineKey(pub u64);
+
+impl PipelineKey {
+    /// Cria uma chave a partir de um hash de estado.
+    pub fn from_hash(h: u64) -> Self {
+        PipelineKey(h)
+    }
+}

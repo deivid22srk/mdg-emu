@@ -1,0 +1,8 @@
+[package]
+name = "emu-d3d8"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+emu-api.workspace = true

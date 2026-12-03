@@ -1,0 +1,12 @@
+### vkcube (Termux:X11 :0)
+Selected WSI platform: xcb
+Selected GPU 0: Turnip Adreno (TM) 660, type: IntegratedGpu, apiVersion: 4206955 (1.3.363), driverVersion: 109064193 (26.3.1) 
+
+### emu headless-frame (cor 0.1,0.7,0.2)
+dispositivo: Turnip Adreno (TM) 660
+imagem salva em /data/data/com.termux/files/home/.cache/opencode/tmp/opencode/frame.png (320x200)
+
+### bytes do PNG gerado
+-rw-------. 1 u0_a440 u0_a440 256283 Dec  3 10:44 /data/data/com.termux/files/home/.cache/opencode/tmp/opencode/frame.png
+IHDR 320 200 bit 8 type 6
+canto(0,0)= (26, 179, 51, 255)  centro= (26, 179, 51, 255)  canto(br)= (26, 179, 51, 255)
