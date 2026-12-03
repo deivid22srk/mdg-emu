@@ -1063,6 +1063,76 @@ fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+/// `ReadFileEx`: leitura assíncrona. Comprimimos para síncrono: lê agora, marca
+/// o `OVERLAPPED` e invoca a rotina de conclusão (APC) imediatamente.
+fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    let ov = ctx.arg32(3)?;
+    let routine = ctx.arg32(4)?;
+    let n = match ctx.file_read(handle, count) {
+        Some(data) => {
+            ctx.memory_write_buf(buf, &data)?;
+            let n = data.len() as u32;
+            if ov != 0 {
+                // OVERLAPPED: Internal (0 = STATUS_SUCCESS), InternalHigh = bytes.
+                ctx.memory_write_u32(ov + 4, 0)?;
+                ctx.memory_write_u32(ov + 8, n)?;
+            }
+            n
+        }
+        None => {
+            if ov != 0 {
+                ctx.memory_write_u32(ov + 4, 0xC000_0000)?; // erro genérico
+                ctx.memory_write_u32(ov + 8, 0)?;
+            }
+            0
+        }
+    };
+    // Chama a rotina de conclusão (APC) se houver.
+    if routine != 0 {
+        let _ = ctx.call_guest(routine, &[0, n, ov]);
+    }
+    Ok(1)
+}
+
+/// `GetOverlappedResult`: como o IO completa na hora, devolve os bytes lidos.
+fn get_overlapped_result(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ov = ctx.arg32(1)?;
+    let out = ctx.arg32(2)?;
+    if ov != 0 && out != 0 {
+        let n = ctx.memory_read_u32(ov + 8)?;
+        ctx.memory_write_u32(out, n)?;
+    }
+    Ok(1)
+}
+
+/// `CancelIo`: no-op (nada está realmente pendente).
+fn cancel_io(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `WriteFileEx`: análogo ao `ReadFileEx`.
+fn write_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    let ov = ctx.arg32(3)?;
+    let routine = ctx.arg32(4)?;
+    let mut data = vec![0u8; count];
+    ctx.memory_read_buf(buf, &mut data)?;
+    let n = ctx.file_write(handle, &data) as u32;
+    if ov != 0 {
+        ctx.memory_write_u32(ov + 4, 0)?;
+        ctx.memory_write_u32(ov + 8, n)?;
+    }
+    if routine != 0 {
+        let _ = ctx.call_guest(routine, &[0, n, ov]);
+    }
+    Ok(1)
+}
+
 fn flush_file_buffers(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     Ok(ctx.file_flush(handle) as u32)
@@ -1290,6 +1360,7 @@ pub fn module() -> HleModule {
         functions: vec![
             f("GetStdHandle", 1, get_std_handle),
             f("WriteFile", 5, write_file_real),
+            f("WriteFileEx", 5, write_file_ex),
             f("ExitProcess", 1, exit_process),
             f("ExitThread", 1, exit_thread),
             f("GetLastError", 0, get_last_error),
@@ -1407,6 +1478,9 @@ pub fn module() -> HleModule {
             f("CreateFileA", 7, create_file_a),
             f("CreateFileW", 7, create_file_a),
             f("ReadFile", 5, read_file),
+            f("ReadFileEx", 5, read_file_ex),
+            f("GetOverlappedResult", 4, get_overlapped_result),
+            f("CancelIo", 1, cancel_io),
             f("SetFilePointer", 4, set_file_pointer),
             f("GetFileSize", 2, get_file_size),
             f("CloseHandle", 1, close_handle_real),
