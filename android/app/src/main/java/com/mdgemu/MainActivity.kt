@@ -1,7 +1,10 @@
 package com.mdgemu
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,7 +18,9 @@ import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -88,6 +93,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setupControls()
         setupSettings()
         setupButtons()
+        requestLegacyStorageIfNeeded()
 
         // Se já houver uma pasta salva e o núcleo existir, oferece retomar.
         val saved = prefs.gameFolder
@@ -418,14 +424,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun showError(title: String, message: String) {
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(R.string.button_ok, null)
-            .show()
-    }
-
     // --- Imersivo ------------------------------------------------------------
 
     private fun hideSystemBars() {
@@ -433,6 +431,35 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    // --- Permissão de armazenamento (opcional, legado) -----------------------
+
+    /** Pedido de READ_EXTERNAL_STORAGE: opcional e só até a API 28. */
+    private val requestStorage =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* opcional */ }
+
+    /**
+     * O fluxo normal usa o SAF (sem permissão). Esta permissão só serve para um
+     * modo de caminho bruto em Android antigo; negá-la não impede o app.
+     */
+    private fun requestLegacyStorageIfNeeded() {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            requestStorage.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun showError(title: String, message: String) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(R.string.button_ok, null)
+            .show()
     }
 }
 
