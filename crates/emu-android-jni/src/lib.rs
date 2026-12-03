@@ -41,7 +41,10 @@ static STATE: EmuState = EmuState {
 fn window_from_surface(env: &mut JNIEnv, surface: &JObject) -> usize {
     // `ANativeWindow_fromSurface` vive em libandroid.so.
     unsafe extern "C" {
-        fn ANativeWindow_fromSurface(env: *mut jni::sys::JNIEnv, surface: jni::sys::jobject) -> *mut core::ffi::c_void;
+        fn ANativeWindow_fromSurface(
+            env: *mut jni::sys::JNIEnv,
+            surface: jni::sys::jobject,
+        ) -> *mut core::ffi::c_void;
     }
     let raw_env = env.get_raw();
     let raw_surface = surface.as_raw();
@@ -97,7 +100,11 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
 /// Se `path` é um diretório, escolhe o primeiro `.exe`; se é arquivo, usa ele.
 fn resolve_exe(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
-    if p.is_file() && p.extension().map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false) {
+    if p.is_file()
+        && p.extension()
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false)
+    {
         return Some(path.to_string());
     }
     if p.is_dir() {

@@ -905,16 +905,14 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if tid_ptr != 0 {
         ctx.memory_write_u32(tid_ptr, 0x1238)?;
     }
-    // Execução cooperativa: roda a thread inline (a maioria dos jogos cria um
-    // worker que contém o loop principal). O agendamento com troca de contexto
-    // é o próximo passo; por ora executar inline mantém o jogo vivo.
-    let _ = ctx.call_guest(start, &[param]);
-    Ok(0x0000_E000)
+    // Registra uma thread cooperativa; o escalonador alterna entre elas.
+    Ok(ctx.spawn_thread(start, param))
 }
 
-fn wait_for_single_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // WAIT_OBJECT_0: o objeto está sinalizado (threads rodam síncronas).
-    Ok(0)
+fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Cede a vez para as outras threads (podem satisfazer a espera).
+    ctx.request_yield();
+    Ok(0) // WAIT_OBJECT_0
 }
 
 fn set_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -925,7 +923,9 @@ fn reset_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn sleep_ms(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn sleep_ms(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Cede a vez (Sleep cooperativo).
+    ctx.request_yield();
     Ok(0)
 }
 

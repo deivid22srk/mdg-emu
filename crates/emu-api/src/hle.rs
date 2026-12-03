@@ -144,6 +144,14 @@ pub trait HleContext {
     /// `args` são os argumentos na ordem de chamada (arg0 primeiro).
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32>;
 
+    /// Cria uma thread cooperativa (não executa imediatamente).
+    ///
+    /// Devolve um handle. O escalonador do `Machine` alterna entre as threads.
+    fn spawn_thread(&mut self, entry: Address, arg: Address) -> Address;
+
+    /// Pede ao escalonador para ceder a vez a outra thread na próxima parada.
+    fn request_yield(&mut self);
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.

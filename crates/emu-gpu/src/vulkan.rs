@@ -184,8 +184,8 @@ impl VulkanGpu {
                     #[cfg(target_os = "android")]
                     {
                         let android = ash::khr::android_surface::Instance::new(&entry, &instance);
-                        let ci = vk::AndroidSurfaceCreateInfoKHR::default()
-                            .window(window as *mut _);
+                        let ci =
+                            vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut _);
                         // SAFETY: `ANativeWindow*` válido.
                         surface = unsafe { android.create_android_surface(&ci, None) }
                             .map_err(|e| EmuError::Gpu(format!("create_android_surface: {e}")))?;

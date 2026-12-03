@@ -142,6 +142,27 @@ pub struct Machine {
     load_depth: u32,
     /// Objetos COM vivos (D3D8 etc.).
     pub com: crate::com::ComRegistry,
+    /// Threads cooperativas (a 0 é a principal).
+    pub threads: Vec<ThreadCtx>,
+    /// Índice da thread em execução.
+    cur_thread: usize,
+    /// Se a HLE pediu para ceder a vez (`Sleep`/`Wait`/`GetMessage`).
+    pub thread_yield: bool,
+    /// Próximo handle de thread.
+    next_thread_handle: u32,
+}
+
+/// Contexto de uma thread cooperativa.
+pub struct ThreadCtx {
+    pub handle: u32,
+    /// Registradores salvos da thread.
+    pub regs: emu_api::cpu::Registers,
+    /// Estado: 0 = pronta, 1 = bloqueada, 2 = terminada.
+    pub state: u8,
+    /// Base da pilha alocada (0 para a principal).
+    pub stack_base: u32,
+    /// Endereço sentinela de retorno (fim da thread).
+    pub sentinel: u32,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -209,6 +230,10 @@ impl Machine {
             loading_modules: std::collections::HashSet::new(),
             load_depth: 0,
             com: crate::com::ComRegistry::new(),
+            threads: Vec::new(),
+            cur_thread: 0,
+            thread_yield: false,
+            next_thread_handle: 0x1000,
         })
     }
 
@@ -584,6 +609,51 @@ impl Machine {
         {
             let _ = self.mem.write_u32(slot, cmd_addr);
         }
+        // Registra a thread principal no escalonador.
+        self.threads.clear();
+        self.threads.push(ThreadCtx {
+            handle: 0,
+            regs: self.regs,
+            state: 0,
+            stack_base: 0,
+            sentinel: 0xDEAD_0000,
+        });
+        self.cur_thread = 0;
+        self.thread_yield = false;
+    }
+
+    /// Alterna entre threads quando uma delas pede a vez (ou terminou).
+    fn schedule_threads(&mut self) {
+        // Salva o contexto da thread atual.
+        if self.cur_thread < self.threads.len() {
+            self.threads[self.cur_thread].regs = self.regs;
+            // Se a thread atual retornou ao sentinela, marque como terminada.
+            let sent = self.threads[self.cur_thread].sentinel;
+            if sent != 0 && self.regs.eip == sent {
+                self.threads[self.cur_thread].state = 2;
+            }
+        }
+        if !self.thread_yield {
+            return;
+        }
+        self.thread_yield = false;
+        // Procura a próxima thread pronta; se não houver, retoma a atual.
+        let n = self.threads.len();
+        if n <= 1 {
+            return;
+        }
+        for step in 1..=n {
+            let idx = (self.cur_thread + step) % n;
+            if self.threads[idx].state == 0 {
+                self.cur_thread = idx;
+                self.regs = self.threads[idx].regs;
+                return;
+            }
+        }
+        // Ninguém pronta: se a atual terminou, encerra o processo.
+        if self.threads.get(self.cur_thread).map(|t| t.state) == Some(2) {
+            self.exit_code = Some(0);
+        }
     }
 
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
@@ -593,6 +663,7 @@ impl Machine {
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
             }
+            self.schedule_threads();
             // Intercepta thunk?
             if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
                 if self.trace {
@@ -878,6 +949,37 @@ impl HleContext for Machine {
 
     fn com_set_data(&mut self, this: Address, index: usize, value: u32) {
         self.com.set_data(this, index, value);
+    }
+
+    fn spawn_thread(&mut self, entry: Address, arg: Address) -> Address {
+        let handle = self.next_thread_handle;
+        self.next_thread_handle += 4;
+        // Aloca uma pilha para a thread.
+        let stack = self.guest_alloc(256 * 1024, 0x1000);
+        let stack_top = stack.wrapping_add(256 * 1024);
+        let sentinel = stack_top;
+        // Monta a pilha: sentinela (retorno) + argumento.
+        let _ = self.mem.write_u32(stack_top, 0xDEAD_0000);
+        let mut regs = emu_api::cpu::Registers::default();
+        regs.esp = stack_top.wrapping_sub(4);
+        regs.ebp = regs.esp;
+        regs.eip = entry;
+        regs.fs_base = self.teb_base;
+        regs.fs = 0x3B;
+        regs.cs = 0x1B;
+        let _ = self.mem.write_u32(regs.esp, arg);
+        self.threads.push(ThreadCtx {
+            handle,
+            regs,
+            state: 0,
+            stack_base: stack,
+            sentinel,
+        });
+        handle
+    }
+
+    fn request_yield(&mut self) {
+        self.thread_yield = true;
     }
 
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {
