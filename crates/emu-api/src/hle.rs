@@ -152,6 +152,12 @@ pub trait HleContext {
     /// Pede ao escalonador para ceder a vez a outra thread na próxima parada.
     fn request_yield(&mut self);
 
+    /// Informa se um objeto nomeado (mutex/evento) já existe.
+    fn named_object_exists(&self, name: &str) -> bool;
+
+    /// Registra um objeto nomeado.
+    fn register_named_object(&mut self, name: &str);
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.

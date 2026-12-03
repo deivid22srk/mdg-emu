@@ -48,6 +48,28 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
     }
 }
 
+/// Valores padrão do registro virtual, como uma instalação real teria.
+///
+/// O jogo lê `HKCU\Software\Activision\Madagascar\Settings\...` no boot; se as
+/// chaves não existirem, ele pode desistir. Semeamos os padrões usuais.
+pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
+    use std::collections::HashMap;
+    let mut r: HashMap<String, (u32, Vec<u8>)> = HashMap::new();
+    let base = "software\\activision\\madagascar\\settings";
+    let set = |r: &mut HashMap<String, (u32, Vec<u8>)>, path: String, v: u32| {
+        r.insert(path.to_ascii_lowercase(), (4u32, v.to_le_bytes().to_vec()));
+    };
+    set(&mut r, format!("{base}\\options\\unlocklevels"), 0);
+    set(&mut r, format!("{base}\\options\\rumbleoff"), 0);
+    set(&mut r, format!("{base}\\options\\music"), 8);
+    set(&mut r, format!("{base}\\options\\effect"), 8);
+    set(&mut r, format!("{base}\\display\\resolution"), 3);
+    set(&mut r, format!("{base}\\display\\distanceclipping"), 1);
+    set(&mut r, format!("{base}\\display\\distance"), 100);
+    set(&mut r, format!("{base}\\display\\detailedshadows"), 1);
+    r
+}
+
 /// Import de **dados** de uma DLL do sistema: devolve o valor inicial da
 /// variável (a IAT apontará para uma célula no guest com esse valor).
 ///
@@ -138,6 +160,8 @@ pub struct Machine {
     pub guest_modules: Vec<GuestModule>,
     /// Módulos em processo de carga (proteção contra ciclo de imports).
     loading_modules: std::collections::HashSet<String>,
+    /// Nomes de objetos de sincronização criados (mutex/evento).
+    pub named_objects: Vec<String>,
     /// Profundidade de carga (limite de segurança).
     load_depth: u32,
     /// Objetos COM vivos (D3D8 etc.).
@@ -226,7 +250,7 @@ impl Machine {
             main_hwnd: 0,
             display: (1024, 768),
             files: FileTable::new(),
-            registry: std::collections::HashMap::new(),
+            registry: seed_registry(),
             registry_handles: Vec::new(),
             next_reg_handle: 0x8000_0001,
             alloc_sizes: std::collections::HashMap::new(),
@@ -234,6 +258,7 @@ impl Machine {
             data_imports: std::collections::HashMap::new(),
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
+            named_objects: Vec::new(),
             load_depth: 0,
             com: crate::com::ComRegistry::new(),
             threads: Vec::new(),
@@ -1027,6 +1052,16 @@ impl HleContext for Machine {
 
     fn request_yield(&mut self) {
         self.thread_yield = true;
+    }
+
+    fn named_object_exists(&self, name: &str) -> bool {
+        self.named_objects.iter().any(|n| n == name)
+    }
+
+    fn register_named_object(&mut self, name: &str) {
+        if !self.named_objects.iter().any(|n| n == name) {
+            self.named_objects.push(name.to_string());
+        }
     }
 
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {

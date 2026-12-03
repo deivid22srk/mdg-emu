@@ -805,6 +805,9 @@ fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(2); // ERROR_FILE_NOT_FOUND
     }
     let sub = String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned();
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[RegOpenKeyA] {sub}");
+    }
     let handle = ctx.registry_open(&registry_dir(&sub));
     if handle != 0 {
         if out != 0 {
@@ -853,6 +856,9 @@ fn reg_query_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
     };
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[RegQueryValueExA] {name}");
+    }
     match ctx.registry_get(h, &name) {
         Some((ty, bytes)) => {
             if cb_ptr != 0 {
@@ -926,6 +932,9 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let start = ctx.arg32(2)?;
     let param = ctx.arg32(3)?;
     let tid_ptr = ctx.arg32(5)?;
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[CreateThread] start={start:#010x} param={param:#010x}");
+    }
     if tid_ptr != 0 {
         ctx.memory_write_u32(tid_ptr, 0x1238)?;
     }
@@ -1618,7 +1627,24 @@ fn create_semaphore(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0000_D000)
 }
 
-fn create_mutex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateMutexA(attrs, initialOwner, lpName): se o nome já existe, devolve o
+    // handle e define ERROR_ALREADY_EXISTS (0xB7). O jogo usa isso para detectar
+    // outra instância; a primeira vez precisa ter sucesso.
+    let name_ptr = ctx.arg32(2)?;
+    let name = if name_ptr != 0 {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    if name.is_empty() {
+        return Ok(0x0000_D100);
+    }
+    let already = ctx.named_object_exists(&name);
+    ctx.register_named_object(&name);
+    if already {
+        ctx.set_last_error(0xB7); // ERROR_ALREADY_EXISTS
+    }
     Ok(0x0000_D100)
 }
 
