@@ -2,9 +2,9 @@
 <!--
   Locales suportados: apenas pt-BR. Sem isto, alguns aparelhos forçam a
   resolução de recursos para o locale do sistema e o app pareceria não traduzido.
+
+  O elemento raiz é <locale-config> (não <resources>): o AAPT exige esse nome.
 -->
-<resources>
-    <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
-        <locale android:name="pt-BR" />
-    </locale-config>
-</resources>
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="pt-BR" />
+</locale-config>
