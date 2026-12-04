@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T10:57:59.442227-03:00",
-  "generatedEpoch": 1796392679,
+  "generatedAt": "2026-12-04T11:30:36.340867-03:00",
+  "generatedEpoch": 1796394636,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -10,8 +10,8 @@
     "approach": "Emulação HLE — sem Wine, DXVK, Box64 ou FEX",
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
-    "updateBasis": "M6 avançado; o `Game.exe` passa do boot, cria o device D3D8 (e texturas), inicializa o DirectSound e roda estável num loop de engine — ainda não chega ao loop de render (`Clear`/`Present`).",
-    "commitCount": 89,
+    "updateBasis": "bug de raiz do decodificador (prefixo `0x66`) corrigido — o",
+    "commitCount": 92,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T10:57:59.442227-03:00"
+    "lastRun": "2026-12-04T11:30:36.340867-03:00"
   },
   "milestones": [
     {
@@ -435,6 +435,24 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "0943a1e",
+      "date": "2026-12-04T11:27:38-03:00",
+      "message": "docs: STATUS.md atualizado (bug do 0x66 corrigido; jogo chama D3D8 ativamente; JIT verificado)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "f755d0e",
+      "date": "2026-12-04T11:22:14-03:00",
+      "message": "decoder/interp: pushfw/popfw (0x66) operam em 2 bytes (antes tratados como 4, desalinhando a pilha). Corrige Pushf/Popf para carregar o operand-size",
+      "tag": "Core"
+    },
+    {
+      "hash": "399d465",
+      "date": "2026-12-04T10:58:17-03:00",
+      "message": "site: progress.json atualizado (89 commits)",
+      "tag": "Core"
+    },
     {
       "hash": "3ff18db",
       "date": "2026-12-04T10:50:32-03:00",
@@ -971,7 +989,7 @@
     }
   ],
   "history": {
-    "total": 89,
+    "total": 92,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -979,10 +997,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "3ff18db",
-      "date": "2026-12-04T10:50:32-03:00",
-      "message": "docs: NEXT.md documenta a causa raiz do crash do RenderWare (bug do prefixo 0x66 no campo reg/imediato) e o novo estado (jogo chama D3D8 ativamente: 444 SetRenderState, 72 SetTexture, 189 draws; novo bloqueio 0x56d2fe)",
-      "tag": "D3D8"
+      "hash": "0943a1e",
+      "date": "2026-12-04T11:27:38-03:00",
+      "message": "docs: STATUS.md atualizado (bug do 0x66 corrigido; jogo chama D3D8 ativamente; JIT verificado)",
+      "tag": "JIT"
     }
   }
 }
