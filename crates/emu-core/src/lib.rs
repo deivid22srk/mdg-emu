@@ -1125,15 +1125,9 @@ impl Machine {
                                 self.regs.edi,
                                 self.regs.ebp,
                             );
-                            eprintln!(
-                                "   mem: [esp+0x20]={:#x} [esp+0x28]={:#x} [esp+0x2c]={:#x} [esp+0x10]={:#x} [esp+0x14]={:#x} [esp+0x24]={:#x}",
-                                self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(0x2c)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(0x14)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(0x24)).unwrap_or(0),
-                            );
+                            let a0 = self.mem.read_u32(sp).unwrap_or(0);
+                            let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
+                            eprintln!("   memcmp-args: p1(A)={a0:#x} p2(B)={a1:#x}");
                         }
                     }
                     // Registra o EIP no anel (diagnóstico de falhas).
