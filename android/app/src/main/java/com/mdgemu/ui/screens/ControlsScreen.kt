@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
@@ -49,6 +50,11 @@ import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.data.CpuMode
+import com.mdgemu.data.EffectiveSettings
+import com.mdgemu.data.Resolution
+import com.mdgemu.data.ThemeMode
+import com.mdgemu.ui.theme.MdgTheme
 
 @Composable
 fun ControlsScreen(
@@ -253,4 +259,25 @@ private fun connectedGamepads(): List<String> {
             if (hasGamepad) device.name else null
         }.distinct()
     }.getOrDefault(emptyList())
+}
+
+@Preview(name = "Controles — prévia", widthDp = 390, heightDp = 300)
+@Composable
+private fun ControlsPreviewOnly() {
+    MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
+        Surface {
+            ControlsPreview(
+                EffectiveSettings(
+                    cpuMode = CpuMode.JIT,
+                    fpsLimit = 60,
+                    resolution = Resolution.NATIVE,
+                    touchScale = 1f,
+                    touchOpacity = 0.6f,
+                    leftHanded = false,
+                    haptics = false,
+                    showFps = true,
+                ),
+            )
+        }
+    }
 }

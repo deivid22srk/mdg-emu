@@ -73,6 +73,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
@@ -89,6 +90,9 @@ import com.mdgemu.ui.components.LoadingState
 import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.ScanProgress
 import com.mdgemu.ui.rememberFolderPicker
+import com.mdgemu.ui.theme.MdgTheme
+import com.mdgemu.data.AppSettings
+import com.mdgemu.data.ThemeMode
 
 private enum class SortMode { NAME, RECENT }
 
@@ -555,5 +559,21 @@ private fun LibraryErrorState(state: LibraryState.Error, onChooseFolder: () -> U
             body = state.detail ?: stringResource(R.string.library_error_body),
             onRetry = onChooseFolder,
         )
+    }
+}
+
+@Preview(name = "Biblioteca — card", widthDp = 390, heightDp = 844)
+@Composable
+private fun GameCardPreview() {
+    MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
+        Surface {
+            androidx.compose.foundation.layout.Box(Modifier.padding(20.dp)) {
+                GameCard(
+                    game = GameEntry(name = "Madagascar", relativeExe = "Game Files/Game/Game.exe"),
+                    favorite = true,
+                    onClick = {},
+                )
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.mdgemu
 
+import android.annotation.SuppressLint
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AppViewModel by viewModels()
 
+    @SuppressLint("SourceLockedOrientationActivity")
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -110,6 +112,7 @@ class MainActivity : ComponentActivity() {
      * Alterna entre modo app (retrato, barras visíveis) e modo jogo
      * (paisagem, imersivo, tela ligada, recorte shortEdges).
      */
+    @SuppressLint("SourceLockedOrientationActivity")
     private fun setGameMode(active: Boolean) {
         requestedOrientation = if (active) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

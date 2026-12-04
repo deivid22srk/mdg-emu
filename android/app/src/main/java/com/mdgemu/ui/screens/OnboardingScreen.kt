@@ -24,15 +24,16 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
@@ -43,6 +44,7 @@ import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
 import com.mdgemu.ui.components.AppLogo
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.rememberFolderPicker
 import kotlinx.coroutines.launch
 
@@ -58,7 +60,6 @@ fun OnboardingScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val pickFolder = rememberFolderPicker { uri ->
         viewModel.onFolderChosen(uri)
     }
@@ -85,12 +86,7 @@ fun OnboardingScreen(
             ) { page ->
                 when (page) {
                     PAGE_WELCOME -> WelcomePage()
-                    PAGE_FOLDER -> FolderPage(
-                        folderUri = settings.gameFolderUri,
-                        onChoose = {
-                            pickFolder(settings.gameFolderUri?.let(Uri::parse))
-                        },
-                    )
+                    PAGE_FOLDER -> FolderPage(folderUri = settings.gameFolderUri)
                     PAGE_THEME -> ThemePage(
                         settings = settings,
                         onTheme = viewModel::setThemeMode,
@@ -171,13 +167,6 @@ fun OnboardingScreen(
                     )
                 }
             }
-            Text(
-                text = context.packageName,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }
@@ -239,7 +228,7 @@ private fun OnboardingFeature(title: String, body: String) {
 }
 
 @Composable
-private fun FolderPage(folderUri: String?, onChoose: () -> Unit) {
+private fun FolderPage(folderUri: String?) {
     val label = folderUri?.let { GameFolder.displayName(Uri.parse(it)) }
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -275,10 +264,6 @@ private fun FolderPage(folderUri: String?, onChoose: () -> Unit) {
                     text = label ?: stringResource(R.string.onboarding_no_folder),
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Spacer(Modifier.height(16.dp))
-                FilledTonalButton(onClick = onChoose, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.action_choose_folder))
-                }
             }
         }
         Spacer(Modifier.height(20.dp))
@@ -388,4 +373,16 @@ fun themeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.LIGHT -> stringResource(R.string.settings_theme_light)
     ThemeMode.DARK -> stringResource(R.string.settings_theme_dark)
     ThemeMode.AMOLED -> stringResource(R.string.settings_theme_amoled)
+}
+
+@Preview(name = "Onboarding — boas-vindas", widthDp = 390, heightDp = 844)
+@Composable
+private fun WelcomePagePreview() {
+    MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
+        Surface {
+            androidx.compose.foundation.layout.Column(Modifier.padding(24.dp)) {
+                WelcomePage()
+            }
+        }
+    }
 }

@@ -207,6 +207,5 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         gameSession.stop()
-        super.onCleared()
     }
 }

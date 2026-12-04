@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -53,12 +54,16 @@ fun GamepadOverlay(
     modifier: Modifier = Modifier,
 ) {
     val alpha = settings.touchOpacity
-    val size = (54.dp * settings.touchScale)
-    val padSize = size * 3f
     val pad = Color.Black.copy(alpha = 0.30f)
     val stroke = Color.White.copy(alpha = 0.65f)
 
-    Box(modifier = modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        // Em paisagem sobra espaço; na prévia em retrato, 3 botões de 54dp de
+        // cada lado se sobrepõem. Limita pelo menor eixo disponível.
+        val size = minOf(54.dp * settings.touchScale, maxWidth / 9f)
+        val padSize = size * 3f
         // Botões de ombro no topo (não interpolam com a câmera).
         Row(
             modifier = Modifier.fillMaxSize(),

@@ -26,6 +26,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
+import com.mdgemu.data.AppSettings
+import com.mdgemu.data.ThemeMode
+import com.mdgemu.ui.theme.MdgTheme
+import androidx.compose.material3.Surface
 import com.mdgemu.R
 import com.mdgemu.ui.components.EmptyState
 
@@ -79,5 +84,13 @@ fun SavesScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(80.dp))
         }
+    }
+}
+
+@Preview(name = "Estados salvos — indisponível", widthDp = 390, heightDp = 844)
+@Composable
+private fun SavesPreview() {
+    MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
+        Surface { SavesScreen(onBack = {}) }
     }
 }

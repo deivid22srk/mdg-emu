@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -99,8 +100,12 @@ fun SettingsScreen(
             )
         },
     ) { inner ->
-        LazyColumn(
+        Box(
             modifier = Modifier.fillMaxSize().padding(inner),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        LazyColumn(
+            modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -133,6 +138,7 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
         }
     }
 
@@ -217,7 +223,7 @@ private fun PerformanceSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.settings_cpu_mode),
                         style = MaterialTheme.typography.bodyLarge,
@@ -309,7 +315,7 @@ private fun VideoSection(settings: AppSettings, viewModel: AppViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.settings_resolution),
                         style = MaterialTheme.typography.bodyLarge,
