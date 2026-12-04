@@ -2,7 +2,7 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** M4/M5 avançados; M6 (D3D8) iniciado. `Game.exe` roda o init completo e entra no loop.
+**Última atualização:** M6 avançado; o `Game.exe` passa do boot, cria o device D3D8 (e texturas), inicializa o DirectSound e roda estável num loop de engine — ainda não chega ao loop de render (`Clear`/`Present`).
 
 ## Marcos
 
@@ -12,14 +12,13 @@ Estado atual do emulador. Atualizado a cada marco.
 | M1 — Arquitetura e esqueleto | ✅ | `cargo check`, `cargo clippy -D warnings`, `cargo test --workspace` limpos; `docs/ARCHITECTURE.md`; briefs em `docs/briefs/` |
 | M2 — Radiografia do jogo | ✅ | `tools/pe-info`; `docs/madagascar-imports.md` (D3D8 confirmado, sem DRM) |
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
-| M4 — CPU/runtime completos | ✅ | `Game.exe` roda o init completo (CRT+x87+SSE) e entra no loop; ~800k+ instruções |
+| M4 — CPU/runtime completos | ✅ | `Game.exe` passa do boot e roda estável (≥50M instruções); CRT+x87+SSE |
 | M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 + loop de mensagens; falta janela real receber teclas |
-| M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida `Direct3DCreate8`→`CreateDevice`→`BeginScene`→`Clear`→`EndScene`→`Present` (saída 0); falta o jogo real chegar ao D3D |
-| M14 (adiantado) — App Android | 🚧 | **APK compila no CI** (~2,4 MB, com `libemu.so`); biblioteca de jogos com capas; falta o backend Android em si |
+| M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida o pipeline; **o jogo real chega ao `Direct3DCreate8`→`CreateDevice`→cria texturas→`BeginScene`**; falta `Clear`/`Present` |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
 | M9 — JIT x86→AArch64 | ⏳ | — |
-| M10 — Áudio e entrada | ⏳ | — |
+| M10 — Áudio e entrada | 🚧 | DirectSound inicializa (buffers mudos); falta mixagem real |
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |
 
