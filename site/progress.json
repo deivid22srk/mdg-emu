@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T19:21:39.847201-03:00",
-  "generatedEpoch": 1796422899,
+  "generatedAt": "2026-12-04T19:32:14.148528-03:00",
+  "generatedEpoch": 1796423534,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "o jogo inicializa D3D8, DirectSound e DirectInput e abre",
-    "commitCount": 115,
+    "commitCount": 117,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: acesso virtual por ponteiro nulo em 0x4f1eec ([0x20123004]=0)",
-    "lastRun": "2026-12-04T19:21:39.847201-03:00"
+    "lastRun": "2026-12-04T19:32:14.148528-03:00"
   },
   "milestones": [
     {
@@ -436,6 +436,18 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "5c99d5a",
+      "date": "2026-12-04T19:32:13-03:00",
+      "message": "docs: registra retorno de sucesso do callback RenderWare",
+      "tag": "Docs"
+    },
+    {
+      "hash": "d445624",
+      "date": "2026-12-04T19:21:39-03:00",
+      "message": "site: publica bloqueio RenderWare atualizado",
+      "tag": "Core"
+    },
     {
       "hash": "84e76af",
       "date": "2026-12-04T19:21:39-03:00",
@@ -1128,7 +1140,7 @@
     }
   ],
   "history": {
-    "total": 115,
+    "total": 117,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1136,9 +1148,9 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "84e76af",
-      "date": "2026-12-04T19:21:39-03:00",
-      "message": "docs: corrige diagnostico RenderWare e registra instrumentacao de traps",
+      "hash": "5c99d5a",
+      "date": "2026-12-04T19:32:13-03:00",
+      "message": "docs: registra retorno de sucesso do callback RenderWare",
       "tag": "Docs"
     }
   }
