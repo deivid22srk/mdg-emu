@@ -1,7 +1,5 @@
 package com.mdgemu.ui.screens
 
-import android.content.Context
-import android.hardware.input.InputManager
 import android.view.InputDevice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -144,8 +141,7 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
 
 @Composable
 private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
-    val context = LocalContext.current
-    val gamepads = remember { connectedGamepads(context) }
+    val gamepads = remember { connectedGamepads() }
 
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         SectionCard(title = stringResource(R.string.controls_layout)) {
@@ -253,10 +249,9 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
     }
 }
 
-private fun connectedGamepads(context: Context): List<String> {
+private fun connectedGamepads(): List<String> {
     return runCatching {
-        val manager = context.getSystemService(Context.INPUT_SERVICE) as InputManager
-        manager.getInputDeviceIds().mapNotNull { id ->
+        InputDevice.getDeviceIds().mapNotNull { id ->
             val device = InputDevice.getDevice(id) ?: return@mapNotNull null
             val sources = device.sources
             val hasGamepad =
