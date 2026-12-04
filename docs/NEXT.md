@@ -48,28 +48,42 @@ seja, o jogo ainda não entrou na reprodução do vídeo.
 - **`HeapReAlloc`** copia o conteúdo antigo; **memória do guest respeita
   permissão de escrita** (antes um `memcpy` em página read-only crashava o host).
 - **Relógio virtual** avança com as instruções (destrava waits por timeout).
+- **`WaitForSingleObject(0)`** (handle NULL) retorna `WAIT_FAILED` imediatamente —
+  antes a thread principal (registrada com handle 0) esperava por si mesma para
+  sempre.
+- **TEB por thread**: cada thread tem seu próprio `fs_base`; compartilhar o mesmo
+  TEB corrompia a cadeia SEH (`fs:[0]`) entre threads.
+- **`WaitForSingleObject` em semáforo/mutex consome uma unidade** (`try_acquire`)
+  — antes ficava sinalizado para sempre (busy-wait).
 - Módulos HLE novos: **`winmm`**, **`ole32`**, **`dsound`**.
-- Ferramentas: `EMU_HLE_TRACE`, `EMU_TRAP=ENDERECO`, anel de EIPs+esp na falha e
-  dump de registradores/objetos COM.
+- Ferramentas: `EMU_HLE_TRACE`, `EMU_TRAP=ENDERECO` (com até 6 args), anel de
+  EIPs+esp na falha, dump de threads (eip/esp/state/teb) e da cadeia SEH,
+  `EMU_BUDGET` (orçamento de instruções).
 
-**Próximo:** o jogo está num loop estável, mas **preso antes do render de
-verdade**:
-- a thread de **I/O assíncrono** do engine (`0x51cb70`) fica num *pump* de
-  `WaitForSingleObject`/`ReadFile`/`WriteFile`/`Sleep`; o flag `0x60d80c` a
-  mantém girando.
-- a thread principal gira entre o **alocador do runtime C++** (`0x5612a6`,
-  chamado de `0x55ace7`/`0x55ae54`) e a busca/bit-scan do RenderWare
-  (`0x432f50`), processando texto/script.
-- aparecem `BeginScene` (2x) e muitas chamadas de estado
-  (`SetTextureStageState`=63, `SetLightEnable`=50, `SetClipStatus`=61), mas
-  **nenhum `Clear`/`DrawPrimitive`/`Present`** ainda.
+**Próximo:** o jogo **não trava mais** num `Wait` (isso era um bug corrigido: a
+thread principal chamava `WaitForSingleObject(0)` — handle NULL — e se
+auto-bloqueava por esperar por si mesma). Agora ela executa código de verdade e o
+bloqueio mudou de natureza:
+
+- **Diagnóstico definitivo** (`EMU_BUDGET` + dump de threads): a thread principal
+  chega ao init do subsistema de UI/som (`0x44ad50` → `0x5690d0` →
+  `0x50b2a0`, o `ResourceManager` do RenderWare) e crasha em `0x56a23b` ao
+  receber **null** de `0x5690d0`. `0x50b2a0` retorna 0 no caminho `0x50b2f6`
+  (recurso não encontrado na lista `[0x62da90+0x10]`).
+- Sequência já vencida antes disso: `Direct3DCreate8` → `CreateDevice` →
+  texturas → `BeginScene` (2x) + 74x `SetTextureStageState` + 31x
+  `SetLightEnable` + 8x `SetClipStatus` → DirectSound (buffers 3D/notify).
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
-  ~1016x (SEH de ponto flutuante); sem unwinding real, o handler não roda.
+  ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
+  (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
+- O jogo carrega `binkw32.dll` (base `0x10000000`, 86 exports) mas ainda não
+  chama funções Bink; e só abre 1 arquivo de dados (`data\mdgdict.bnx`), embora
+  existam `.stream` de níveis (17-19 MB cada) em `Levels/`.
 
-Falta descobrir o que destrava a transição para o nível. Pistas: o jogo carrega
-`binkw32.dll` (base `0x10000000`, 86 exports) mas ainda não chama funções Bink; e
-só abre 1 arquivo de dados (`data\mdgdict.bnx`), embora existam `.stream` de
-níveis (17-19 MB cada) em `Levels/`.
+**Caminhos para destravar:** (a) implementar despacho SEH real
+(`_except_handler3`) para o jogo tratar a falha de recurso e seguir; ou
+(b) descobrir por que o `ResourceManager` não tem o recurso esperado — provável
+carregamento de dados que ainda não emulamos.
 
 
 
