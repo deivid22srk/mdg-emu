@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T10:20:41.947318-03:00",
-  "generatedEpoch": 1796390441,
+  "generatedAt": "2026-12-04T10:57:59.442227-03:00",
+  "generatedEpoch": 1796392679,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "M6 avançado; o `Game.exe` passa do boot, cria o device D3D8 (e texturas), inicializa o DirectSound e roda estável num loop de engine — ainda não chega ao loop de render (`Clear`/`Present`).",
-    "commitCount": 85,
+    "commitCount": 89,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T10:20:41.947318-03:00"
+    "lastRun": "2026-12-04T10:57:59.442227-03:00"
   },
   "milestones": [
     {
@@ -356,7 +356,7 @@
       "title": "RenderWare não carrega o plugin de stream",
       "address": "0x50f33c",
       "via": "0x50e610 (tabela de plugins) -> RwFindPlugin 0x50eab0 -> RwStreamOpen 0x50aba0",
-      "detail": "o registro dos handlers de stream (file/formato) depende de código/dados que ainda não fornecemos — revisar como o jogo popula `0x62e580` e se `CreateFileA`/`ReadFile` retornam o esperado nesse ponto."
+      "detail": "** a thread principal crasha num `memcmp` de 16 bytes (`0x50f33c`, via `0x50e610`, o registro de plugins do RenderWare) com um operando **null**. O `memcmp` compara os IDs (GUIDs) do `RmResource` base (`0x6305b8`) com uma tabela de atributos; a 15ª entrada é null."
     }
   },
   "evidence": {
@@ -435,6 +435,30 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "3ff18db",
+      "date": "2026-12-04T10:50:32-03:00",
+      "message": "docs: NEXT.md documenta a causa raiz do crash do RenderWare (bug do prefixo 0x66 no campo reg/imediato) e o novo estado (jogo chama D3D8 ativamente: 444 SetRenderState, 72 SetTexture, 189 draws; novo bloqueio 0x56d2fe)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "3e7af16",
+      "date": "2026-12-04T10:47:20-03:00",
+      "message": "decoder: prefixo 0x66 tambem nos shifts (C0/C1, D0/D1, D2/D3): operand-size 16 no r/m",
+      "tag": "Core"
+    },
+    {
+      "hash": "5b118d8",
+      "date": "2026-12-04T10:35:58-03:00",
+      "message": "decoder: mesma classe de bug do 0x66 nas formas IMEDIATAS (grupo 1 80/81/83, grupo 3 F6/F7 test, C7 mov imm). O imediato carregava size=4 e operand_size usava max(2,4)=4 -> cmpw com memoria comparava 32 bits. Agora respeita o prefixo. Jogo avanca de 0x550488 para 0x56d2fe",
+      "tag": "SSE"
+    },
+    {
+      "hash": "bfb20fd",
+      "date": "2026-12-04T10:31:44-03:00",
+      "message": "decoder: prefixo 0x66 (operand-size 16) agora se aplica ao campo reg e regs implicitos, nao so ao r/m. Isso era um bug de raiz: cmp bx,[mem] virava cmp ebx,mem (comparacao de 32 bits) -> contador de registros do RenderWare lia o high word e o loop de atributos nao parava, indo ate o terminador NULL e crashando em 0x50f33c. Corrigido via Decoder::reg(); cobre mov/arith/inc/dec/test/xchg/imul/push/reg-imm/moffs",
+      "tag": "CI"
+    },
     {
       "hash": "e810056",
       "date": "2026-12-04T09:37:56-03:00",
@@ -947,7 +971,7 @@
     }
   ],
   "history": {
-    "total": 85,
+    "total": 89,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -955,9 +979,9 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "e810056",
-      "date": "2026-12-04T09:37:56-03:00",
-      "message": "ci: d3d8_frame e binario de diagnostico (nao roda no cargo test; o Vulkan headless/Turnip e instavel e derrubava a suite de forma flaky)",
+      "hash": "3ff18db",
+      "date": "2026-12-04T10:50:32-03:00",
+      "message": "docs: NEXT.md documenta a causa raiz do crash do RenderWare (bug do prefixo 0x66 no campo reg/imediato) e o novo estado (jogo chama D3D8 ativamente: 444 SetRenderState, 72 SetTexture, 189 draws; novo bloqueio 0x56d2fe)",
       "tag": "D3D8"
     }
   }
