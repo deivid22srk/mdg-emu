@@ -184,6 +184,39 @@ pub const IDIRECTSOUNDBUFFER8: &[&str] = &[
     "Restore",
 ];
 
+/// Nomes dos metodos de `IDirectSoundNotify8`.
+pub const IDIRECTSOUNDNOTIFY8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "SetNotificationPositions",
+];
+
+/// Nomes dos metodos de `IDirectSound3DBuffer8`.
+pub const IDIRECTSOUND3DBUFFER8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetAllParameters",
+    "GetConeOutsideVolume",
+    "GetConeOrientation",
+    "GetConeAngles",
+    "GetMaxDistance",
+    "GetMinDistance",
+    "GetMode",
+    "GetPosition",
+    "GetVelocity",
+    "SetAllParameters",
+    "SetConeOutsideVolume",
+    "SetConeOrientation",
+    "SetConeAngles",
+    "SetMaxDistance",
+    "SetMinDistance",
+    "SetMode",
+    "SetPosition",
+    "SetVelocity",
+];
+
 /// Módulo HLE mínimo de `dsound.dll` (DirectSound 8).
 pub fn dsound_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
@@ -965,12 +998,10 @@ impl Machine {
                     eprintln!("    -> HLE {dll}!{func} (esp={:#010x})", self.regs.esp);
                 }
                 if self.hle_trace {
-                    let before = self.instructions;
                     eprintln!(
-                        "#{:<8} HLE {dll}!{func} eax={:#010x} ecx={:#010x} esp={:#010x}",
-                        self.trace_count, self.regs.eax, self.regs.ecx, self.regs.esp
+                        "#{:<8} HLE {dll}!{func} eip_thunk={:#010x} eax={:#010x} esp={:#010x}",
+                        self.trace_count, self.regs.eip, self.regs.eax, self.regs.esp
                     );
-                    let _ = before;
                 }
                 self.call_hle(&dll, &func)?;
                 if self.hle_trace {
@@ -1131,6 +1162,7 @@ impl Machine {
     /// Detectamos a variante observando se `[esp+4]` é um objeto COM conhecido:
     /// nesse caso é `stdcall` (o `this` foi empilhado); senão, `thiscall`.
     fn call_com(&mut self, func: &str) -> EmuResult<()> {
+        let esp_in = self.regs.esp;
         let (kind, index) = func
             .rsplit_once(':')
             .ok_or_else(|| EmuError::Internal(format!("método COM inválido: {func}")))?;
@@ -1159,8 +1191,9 @@ impl Machine {
         let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
         if self.trace || self.hle_trace {
             eprintln!(
-                "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} args={:08x?} -> eax={result:#010x} clean={n}",
-                args
+                "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} esp_in={esp_in:#x} args={:08x?} -> eax={result:#010x} clean={n} esp_out={:#x}",
+                args,
+                esp_in.wrapping_add(4 + 4 * (if this_on_stack { 1 + n } else { n }))
             );
         }
         if self.trace {

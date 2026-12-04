@@ -9,6 +9,7 @@
 //! um dispositivo HAL, criar o device, `Clear`/`BeginScene`/`EndScene`/`Present`
 //! e os estados mais comuns. O pipeline fixo de verdade é o M7.
 
+use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuResult};
 
 use crate::{HleContext, Machine};
@@ -32,19 +33,168 @@ pub fn dispatch(
         "IDirect3DTexture8" => texture8(m, index, this, args),
         "IDirectSound8" => idirect_sound8(m, index, this, args),
         "IDirectSoundBuffer8" => idirect_sound_buffer8(m, index, this, args),
+        "IDirectSoundNotify8" => idirect_sound_notify8(m, index, this, args),
+        "IDirectSound3DBuffer8" => idirect_sound_3d_buffer8(m, index, this, args),
         _ => Ok((0, 0)),
     }
 }
 
-/// `IUnknown::QueryInterface(riid, ppvObject)`: escreve o `this` em
-/// `*ppvObject` e devolve `S_OK`. (A implementação antiga devolvia o ponteiro em
-/// `eax`, o que fazia o jogo usar lixo como interface.)
-fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
-    let out = args[1];
-    if out != 0 {
-        m.memory_write_u32(out, this)?;
+/// `IDirectSoundNotify8`: só `IUnknown` e `SetNotificationPositions` (no-op).
+fn idirect_sound_notify8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // SetNotificationPositions(dwPositionNotifies, pcPositionNotifies)
+        3 => Ok((0, 2)),
+        _ => Ok((0, 0)),
     }
-    Ok((0, 2)) // S_OK
+}
+
+/// `IDirectSound3DBuffer8`: setters/getters 3D (no-op; áudio mudo).
+fn idirect_sound_3d_buffer8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // GetAllParameters(pParams)
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 64];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // Get* (pValue): ConeOutsideVolume/Position(3 floats)/Velocity(3) etc.
+        4 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 1))
+        }
+        // GetConeOrientation/GetPosition/GetVelocity(pVector): 3 floats
+        5..=11 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 12];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // SetAllParameters(pParams)
+        12 => Ok((0, 1)),
+        // SetConeOutsideVolume(lValue)
+        13 => Ok((0, 1)),
+        // SetConeOrientation(pVector)
+        14 => Ok((0, 1)),
+        // SetConeAngles(dwInside, dwOutside)
+        15 => Ok((0, 2)),
+        // SetMaxDistance / SetMinDistance(fValue)
+        16 | 17 => Ok((0, 1)),
+        // SetMode(dwMode)
+        18 => Ok((0, 1)),
+        // SetPosition / SetVelocity(pVector)
+        19 | 20 => Ok((0, 1)),
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IUnknown::QueryInterface(riid, ppvObject)`.
+///
+/// O engine pede várias interfaces (3D buffer, `IKsPropertySet`, etc.). Se
+/// devolvêssemos sempre o mesmo objeto, o engine chamaria métodos com contagem
+/// de argumentos diferente e **desbalancearia a pilha**. Então só aceitamos
+/// `IID_IUnknown` e a interface "primária" do objeto; o resto vira
+/// `E_NOINTERFACE`.
+fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
+    let riid = args[0];
+    let out = args[1];
+    // Lê o GUID (16 bytes) pedido.
+    let mut guid = [0u8; 16];
+    if riid != 0 {
+        let _ = m.mem.read(riid, &mut guid);
+    }
+    // IID_IUnknown = {00000000-0000-0000-C000-000000000046}.
+    const IID_IUNKNOWN: [u8; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x46,
+    ];
+    let kind = m.com_kind(this).unwrap_or_default();
+    // IIDs que o engine pede no buffer de som, com o tipo de objeto correto.
+    const IID_DS3DBUFFER: [u8; 16] = [
+        0x86, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
+        0x60,
+    ];
+    const IID_DSNOTIFY: [u8; 16] = [
+        0x30, 0xAC, 0xEF, 0x31, 0x5C, 0x51, 0xD0, 0x11, 0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE,
+        0x93,
+    ];
+    // Interfaces extras do buffer: devolvemos um objeto próprio (vtable correta)
+    // para que as chamadas seguintes usem a contagem de argumentos certa.
+    if kind == "IDirectSoundBuffer8" && guid == IID_DS3DBUFFER {
+        let obj = m.create_com_object(
+            "IDirectSound3DBuffer8",
+            crate::IDIRECTSOUND3DBUFFER8,
+            vec![0; 4],
+        )?;
+        if out != 0 {
+            m.memory_write_u32(out, obj)?;
+        }
+        return Ok((0, 2));
+    }
+    if kind == "IDirectSoundBuffer8" && guid == IID_DSNOTIFY {
+        let obj = m.create_com_object(
+            "IDirectSoundNotify8",
+            crate::IDIRECTSOUNDNOTIFY8,
+            vec![0; 4],
+        )?;
+        if out != 0 {
+            m.memory_write_u32(out, obj)?;
+        }
+        return Ok((0, 2));
+    }
+    if m.hle_trace || m.trace {
+        eprintln!(
+            "         QI kind={kind} riid={guid:02x?} accepted={}",
+            guid == IID_IUNKNOWN
+        );
+    }
+    // IIDs primárias que implementamos (bytes little-endian).
+    let primary: Option<[u8; 16]> = match kind.as_str() {
+        "IDirectSound8" => Some([
+            0x93, 0x7E, 0x0A, 0xC5, 0x95, 0xF3, 0x34, 0x48, 0x9E, 0xF6, 0x7F, 0xA9, 0x9D, 0xE5,
+            0x09, 0x66,
+        ]),
+        "IDirectSoundBuffer8" => Some([
+            0x49, 0xA4, 0x25, 0x68, 0x24, 0x75, 0x82, 0x4D, 0x92, 0x00, 0x50, 0xDC, 0x1E, 0x6A,
+            0xA8, 0xB1,
+        ]),
+        _ => None,
+    };
+    let accept = guid == IID_IUNKNOWN || primary.is_some_and(|p| p == guid) || riid == 0;
+    if accept {
+        if out != 0 {
+            m.memory_write_u32(out, this)?;
+        }
+        Ok((0, 2)) // S_OK
+    } else {
+        if out != 0 {
+            m.memory_write_u32(out, 0)?;
+        }
+        Ok((0x8000_4002, 2)) // E_NOINTERFACE
+    }
 }
 
 /// `IDirectSound8`: só o suficiente para o engine (o áudio ainda é mudo).
