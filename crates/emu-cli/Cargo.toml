@@ -8,6 +8,12 @@ license.workspace = true
 name = "emu"
 path = "src/main.rs"
 
+[[bin]]
+name = "d3d8_frame"
+path = "src/bin/d3d8_frame.rs"
+test = false
+bench = false
+
 [dependencies]
 emu-api = { path = "../emu-api" }
 emu-gpu = { path = "../emu-gpu" }
