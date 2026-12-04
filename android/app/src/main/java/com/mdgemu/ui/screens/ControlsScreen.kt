@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -260,7 +261,7 @@ private fun connectedGamepads(context: Context): List<String> {
             val sources = device?.sources ?: 0
             val hasGamepad = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
                 sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-            if (hasGamepad) device.name else null
+            if (hasGamepad) device?.name else null
         }.distinct()
     }.getOrDefault(emptyList())
 }

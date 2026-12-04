@@ -35,14 +35,14 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
  */
 class SettingsRepository(private val context: Context) {
 
-    val settings: Flow<AppSettings> = settingsDataStore.data
+    val settings: Flow<AppSettings> = context.settingsDataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .map(::toSettings)
 
     suspend fun migrateLegacyIfNeeded() = withContext(Dispatchers.IO) {
-        val snapshot = settingsDataStore.data.first()
+        val snapshot = context.settingsDataStore.data.first()
         if (snapshot[KEY_MIGRATED] == true) return@withContext
 
         val legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
@@ -51,7 +51,7 @@ class SettingsRepository(private val context: Context) {
         val legacyFps = legacy.getInt(LEGACY_FPS, -1)
         val legacyResolution = legacy.getString(LEGACY_RESOLUTION, null)
 
-        settingsDataStore.edit { prefs ->
+        context.settingsDataStore.edit { prefs ->
             if (prefs[KEY_GAME_FOLDER] == null && !legacyFolder.isNullOrBlank()) {
                 prefs[KEY_GAME_FOLDER] = legacyFolder
                 prefs[KEY_ONBOARDING_DONE] = true
@@ -152,7 +152,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     private suspend fun edit(block: (MutablePreferences) -> Unit) {
-        settingsDataStore.edit(block)
+        context.settingsDataStore.edit(block)
     }
 
     private fun toSettings(prefs: Preferences): AppSettings = AppSettings(
