@@ -22,35 +22,37 @@ por ~3000 instruções:
 
 ## M4/M5/M6 — estado atual
 
-O `Game.exe` **passa do boot, cria o dispositivo D3D8 e toca o vídeo de abertura
-(Bink)** — roda ~1,8 milhão de instruções antes de um desvio de pilha na
-inicialização gráfica do RenderWare.
+O `Game.exe` **passa do boot, cria o dispositivo D3D8, toca o vídeo de abertura
+(Bink), inicializa o áudio (DirectSound) e entra num estado estável de execução**
+— não há mais falha: ele roda até estourar o orçamento de instruções (loop de
+engine/jogo).
 
 Cadeia vencida nesta fase: `Direct3DCreate8` → `GetAdapterDisplayMode` →
 `GetDeviceCaps` → `CreateDevice` → `CreateTexture`/`SetTexture`/`SetClipPlane` →
-cria direto de som (`DirectSoundCreate8`) e **toca o vídeo Bink** (via
-`binkw32.dll`, carregada da pasta do jogo).
+`DirectSoundCreate8` + buffers (com `QueryInterface` para `IKsPropertySet`,
+3D buffer/listener) → **toca o vídeo Bink** (`binkw32.dll`, da pasta do jogo) →
+`BeginScene`.
 
 **Avanços desta fase:**
 - **ABI real do D3D8**: o jogo empilha o `this` como **primeiro argumento**
-  (`__stdcall`), e não em `ecx`. O `call_com` detecta as duas variantes (stdcall
-  e thiscall) e cada método tem a contagem correta de argumentos — esse era o
-  bug que travava tudo (`GetDeviceCaps` lia `pCaps=1` e escrevia no endereço 1).
-- **`GetCurrentDirectoryA` estava duplicada** na tabela de kernel32 (a primeira
-  entrada, stub, vencia o `.find()`), devolvendo 0 e falhando o init do engine.
-- **`QueryInterface`** agora escreve em `*ppvObject` (antes devolvia o ponteiro em
-  `eax`, e o jogo usava lixo como interface).
-- **`HeapReAlloc`** copia o conteúdo antigo (o jogo dependia disso).
-- **Memória do guest respeita permissão de escrita** (antes um `memcpy` para uma
-  página read-only crashava o *host*).
-- Módulos HLE novos: **`winmm`** (timers), **`ole32`** (`CoInitialize` etc.) e
-  **`dsound`** (`DirectSoundCreate8` + buffers de áudio mudos).
-- Ferramentas de debug: `EMU_HLE_TRACE` (só chamadas HLE), `EMU_TRAP=ENDERECO`
-  (log na entrada de uma função) e um anel de EIPs despejado na falha.
+  (`__stdcall`), não em `ecx`. `call_com` detecta as duas variantes e cada método
+  tem a contagem correta de argumentos — era o bug que travava tudo.
+- **`GetCurrentDirectoryA` duplicada** na tabela de kernel32 (stub vencia).
+- **`QueryInterface` com IIDs corretos**: o engine pede `IKsPropertySet`,
+  `IDirectSound3DBuffer` etc.; devolver o mesmo objeto desbalanceava a pilha
+  (chamada a índice de método inexistente). Agora devolvemos o objeto com a
+  vtable certa.
+- **`HeapReAlloc`** copia o conteúdo antigo; **memória do guest respeita
+  permissão de escrita** (antes um `memcpy` em página read-only crashava o host).
+- Módulos HLE novos: **`winmm`**, **`ole32`**, **`dsound`**; **`binkw32.dll`**
+  carregada do guest (o loader de DLLs do guest resolve as exportações).
+- Ferramentas: `EMU_HLE_TRACE`, `EMU_TRAP=ENDERECO`, anel de EIPs+esp na falha e
+  dump de registradores/objetos COM.
 
-**Próximo:** o desvio de pilha (~0x20) em `0x569470` (setup gráfico do
-RenderWare) — provável contagem de argumentos errada numa chamada COM ou
-convenção de uma função do guest.
+**Próximo:** o jogo está num loop estável; falta ele chegar ao **loop de render
+de verdade** (`Clear`/`DrawPrimitive`/`Present`). Observação: aparece
+`BeginScene` mas nenhum `Clear`/`Present` ainda — provavelmente o jogo espera o
+fim do vídeo/intro para entrar no nível.
 
 
 

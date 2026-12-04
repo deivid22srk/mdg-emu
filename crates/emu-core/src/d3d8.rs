@@ -35,6 +35,74 @@ pub fn dispatch(
         "IDirectSoundBuffer8" => idirect_sound_buffer8(m, index, this, args),
         "IDirectSoundNotify8" => idirect_sound_notify8(m, index, this, args),
         "IDirectSound3DBuffer8" => idirect_sound_3d_buffer8(m, index, this, args),
+        "IDirectSound3DListener8" => idirect_sound_3d_listener8(m, index, this, args),
+        "IKsPropertySet" => iks_property_set(m, index, this, args),
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IKsPropertySet`: `Set`/`Get` devolvem `E_NOTIMPL`; `QuerySupport` = 0.
+fn iks_property_set(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    _args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, _args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // Set(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData)
+        3 => Ok((0x8000_4004, 6)), // E_NOTIMPL
+        // Get(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData, pcbReturned)
+        4 => Ok((0x8000_4004, 7)), // E_NOTIMPL
+        // QuerySupport(guidPropSet, dwPropID, pSupport) -> 0 (nada suportado)
+        5 => {
+            let out = _args[2];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 3))
+        }
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirectSound3DListener8`: setters/getters 3D (no-op).
+fn idirect_sound_3d_listener8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // GetAllParameters(pParams)
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 64];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // Get* (pValue / pVector)
+        4..=9 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 12];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // SetAllParameters(pParams)
+        10 => Ok((0, 1)),
+        // Set* (fValue / pVector)
+        11..=16 => Ok((0, 1)),
+        // CommitDeferredSettings
+        17 => Ok((0, 0)),
         _ => Ok((0, 0)),
     }
 }
@@ -132,34 +200,39 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         0x46,
     ];
     let kind = m.com_kind(this).unwrap_or_default();
-    // IIDs que o engine pede no buffer de som, com o tipo de objeto correto.
+    // IIDs extras (nomes corretos conforme d3d8/dsound headers).
+    // IDirectSound3DBuffer = {279AFA86-4981-11CE-A521-0020AF0BE560}
     const IID_DS3DBUFFER: [u8; 16] = [
         0x86, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
         0x60,
     ];
-    const IID_DSNOTIFY: [u8; 16] = [
+    // IKsPropertySet = {31EFAC30-515C-11D0-A9AA-00AA0061BE93}
+    const IID_IKSPROPERTYSET: [u8; 16] = [
         0x30, 0xAC, 0xEF, 0x31, 0x5C, 0x51, 0xD0, 0x11, 0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE,
         0x93,
     ];
-    // Interfaces extras do buffer: devolvemos um objeto próprio (vtable correta)
-    // para que as chamadas seguintes usem a contagem de argumentos certa.
-    if kind == "IDirectSoundBuffer8" && guid == IID_DS3DBUFFER {
-        let obj = m.create_com_object(
-            "IDirectSound3DBuffer8",
-            crate::IDIRECTSOUND3DBUFFER8,
-            vec![0; 4],
-        )?;
-        if out != 0 {
-            m.memory_write_u32(out, obj)?;
+    // IDirectSound3DListener = {279AFA84-4981-11CE-A521-0020AF0BE560}
+    const IID_DS3DLISTENER: [u8; 16] = [
+        0x84, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
+        0x60,
+    ];
+    // Interfaces extras: devolvemos um objeto próprio com a vtable certa (a
+    // contagem de métodos importa: o engine chama índices específicos).
+    let extra: Option<(&'static str, &'static [&'static str])> = if kind == "IDirectSoundBuffer8" {
+        if guid == IID_DS3DBUFFER {
+            Some(("IDirectSound3DBuffer8", crate::IDIRECTSOUND3DBUFFER8))
+        } else if guid == IID_IKSPROPERTYSET {
+            Some(("IKsPropertySet", crate::IKSPROPERTYSET))
+        } else {
+            None
         }
-        return Ok((0, 2));
-    }
-    if kind == "IDirectSoundBuffer8" && guid == IID_DSNOTIFY {
-        let obj = m.create_com_object(
-            "IDirectSoundNotify8",
-            crate::IDIRECTSOUNDNOTIFY8,
-            vec![0; 4],
-        )?;
+    } else if kind == "IDirectSound8" && guid == IID_DS3DLISTENER {
+        Some(("IDirectSound3DListener8", crate::IDIRECTSOUND3DLISTENER8))
+    } else {
+        None
+    };
+    if let Some((k, methods)) = extra {
+        let obj = m.create_com_object(k, methods, vec![0; 4])?;
         if out != 0 {
             m.memory_write_u32(out, obj)?;
         }

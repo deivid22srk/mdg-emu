@@ -192,6 +192,16 @@ pub const IDIRECTSOUNDNOTIFY8: &[&str] = &[
     "SetNotificationPositions",
 ];
 
+/// Nomes dos metodos de `IKsPropertySet`.
+pub const IKSPROPERTYSET: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "Set",
+    "Get",
+    "QuerySupport",
+];
+
 /// Nomes dos metodos de `IDirectSound3DBuffer8`.
 pub const IDIRECTSOUND3DBUFFER8: &[&str] = &[
     "QueryInterface",
@@ -215,6 +225,28 @@ pub const IDIRECTSOUND3DBUFFER8: &[&str] = &[
     "SetMode",
     "SetPosition",
     "SetVelocity",
+];
+
+/// Nomes dos metodos de `IDirectSound3DListener8`.
+pub const IDIRECTSOUND3DLISTENER8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetAllParameters",
+    "GetDistanceFactor",
+    "GetDopplerFactor",
+    "GetOrientation",
+    "GetPosition",
+    "GetRolloffFactor",
+    "GetVelocity",
+    "SetAllParameters",
+    "SetDistanceFactor",
+    "SetDopplerFactor",
+    "SetOrientation",
+    "SetPosition",
+    "SetRolloffFactor",
+    "SetVelocity",
+    "CommitDeferredSettings",
 ];
 
 /// Módulo HLE mínimo de `dsound.dll` (DirectSound 8).
@@ -1105,6 +1137,20 @@ impl Machine {
                             out.push_str(&format!("{v:#010x}:{sp:x} "));
                         }
                         eprintln!("{out}");
+                        eprintln!(
+                            "regs no fault: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x} ebp={:#x} esp={:#x}",
+                            self.regs.eax, self.regs.ebx, self.regs.ecx, self.regs.edx,
+                            self.regs.esi, self.regs.edi, self.regs.ebp, self.regs.esp
+                        );
+                        eprintln!("--- objetos COM vivos ---");
+                        for o in &self.com.objects {
+                            eprintln!(
+                                "  {} this={:#010x} vtable={:#010x}",
+                                o.kind,
+                                o.this,
+                                self.mem.read_u32(o.this).unwrap_or(0)
+                            );
+                        }
                     }
                     return Err(e);
                 }
