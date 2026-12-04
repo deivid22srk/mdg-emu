@@ -67,12 +67,22 @@ bloqueio mudou de natureza:
 
 - **Diagnóstico definitivo** (`EMU_BUDGET` + dump de threads): a thread principal
   chega ao init do subsistema de UI/som (`0x44ad50` → `0x5690d0` →
-  `0x50b2a0`, o `ResourceManager` do RenderWare) e crasha em `0x56a23b` ao
-  receber **null** de `0x5690d0`. `0x50b2a0` retorna 0 no caminho `0x50b2f6`
-  (recurso não encontrado na lista `[0x62da90+0x10]`).
+  `0x50b2a0`, o `ResourceManager` do RenderWare).
+- **CAUSA RAIZ (corrigida):** em `0x56cf90`, o engine faz `QueryInterface` no
+  sound buffer para **`IDirectSound3DListener`** (`279AFA84`) e, no resultado,
+  para **`IKsPropertySet`** (`31EFAC30`). Se **qualquer** QI falha, a criação do
+  recurso retorna 0 e o jogo crashava em `0x56a23b` (null deref). Eu rejeitava
+  essas interfaces — agora o QI as aceita em todos os objetos de áudio.
+  **Evidência:** `0x56a230` e `0x569893` (caminho de falha) **não ocorrem mais**.
 - Sequência já vencida antes disso: `Direct3DCreate8` → `CreateDevice` →
   texturas → `BeginScene` (2x) + 74x `SetTextureStageState` + 31x
-  `SetLightEnable` + 8x `SetClipStatus` → DirectSound (buffers 3D/notify).
+  `SetLightEnable` + 8x `SetClipStatus` → DirectSound (buffers 3D/notify/
+  listener/IKsPropertySet).
+- **Novo bloqueio:** após a correção, a thread principal avança e agora fica
+  presa num **retorno para 0** (`eip=0`) com a pilha ~0x24 bytes abaixo do
+  esperado (`ret` em `0x50b40f` lê 0) — indício de desbalanceamento de pilha numa
+  chamada COM nessa vizinhança (revisar contagens de args de `IDirectSound3DListener8`
+  / `IDirectSoundBuffer8`).
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
@@ -80,10 +90,9 @@ bloqueio mudou de natureza:
   chama funções Bink; e só abre 1 arquivo de dados (`data\mdgdict.bnx`), embora
   existam `.stream` de níveis (17-19 MB cada) em `Levels/`.
 
-**Caminhos para destravar:** (a) implementar despacho SEH real
-(`_except_handler3`) para o jogo tratar a falha de recurso e seguir; ou
-(b) descobrir por que o `ResourceManager` não tem o recurso esperado — provável
-carregamento de dados que ainda não emulamos.
+**Caminhos para destravar:** (a) corrigir o desbalanceamento de pilha na chamada
+COM (dump de esp antes/depois de cada método); ou (b) implementar despacho SEH
+real (`_except_handler3`) para o jogo tratar a falha de recurso.
 
 
 
