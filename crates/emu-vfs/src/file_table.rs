@@ -219,6 +219,18 @@ impl FileTable {
         f.file.metadata().ok().map(|m| m.len() as u32)
     }
 
+    /// Lê o conteúdo **completo** do arquivo de um handle (sem alterar a
+    /// posição lógica para o chamador): usado pelo `CreateFileMappingA`.
+    pub fn read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
+        let f = self.files.iter_mut().find(|f| f.handle == handle)?;
+        let mut buf = Vec::new();
+        let saved = f.file.stream_position().ok()?;
+        f.file.seek(SeekFrom::Start(0)).ok()?;
+        f.file.read_to_end(&mut buf).ok()?;
+        let _ = f.file.seek(SeekFrom::Start(saved));
+        Some(buf)
+    }
+
     /// Trunca o arquivo no tamanho dado (`SetEndOfFile`).
     pub fn set_end(&mut self, handle: u32) -> bool {
         let f = match self.files.iter_mut().find(|f| f.handle == handle) {

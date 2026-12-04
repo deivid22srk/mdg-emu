@@ -551,6 +551,12 @@ pub struct Machine {
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
     pub files: FileTable,
+    /// *File mappings* (`CreateFileMappingA`): mapping handle -> bytes do arquivo.
+    pub file_mappings: std::collections::HashMap<u32, Vec<u8>>,
+    /// Views mapeadas: endereço no guest -> (mapping, tamanho).
+    pub file_views: Vec<(u32, u32, u32)>,
+    /// Próximo handle de mapping.
+    pub next_mapping: u32,
     /// Registro virtual: `caminho\valor -> (tipo, bytes)`.
     pub registry: std::collections::HashMap<String, (u32, Vec<u8>)>,
     /// Handles de chave abertos: `(handle, caminho)`.
@@ -700,6 +706,9 @@ impl Machine {
             msg_queue: std::collections::VecDeque::new(),
             display: (1024, 768),
             files: FileTable::new(),
+            file_mappings: std::collections::HashMap::new(),
+            file_views: Vec::new(),
+            next_mapping: 0x4000,
             registry: seed_registry(),
             registry_handles: Vec::new(),
             next_reg_handle: 0x8000_0001,
@@ -1861,7 +1870,9 @@ impl HleContext for Machine {
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
         let proc = self.wndproc;
         if self.hle_trace {
-            eprintln!("[wndproc] proc={proc:#x} hwnd={hwnd:#x} msg={msg:#x} w={wparam:#x} l={lparam:#x}");
+            eprintln!(
+                "[wndproc] proc={proc:#x} hwnd={hwnd:#x} msg={msg:#x} w={wparam:#x} l={lparam:#x}"
+            );
         }
         if proc == 0 {
             return Ok(0);
@@ -2097,6 +2108,47 @@ impl HleContext for Machine {
     }
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
         self.files.read(handle, max)
+    }
+    fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
+        self.files.read_all(handle)
+    }
+    fn file_mapping_create(&mut self, handle: u32) -> u32 {
+        let Some(data) = self.files.read_all(handle) else {
+            return 0;
+        };
+        let h = self.next_mapping;
+        self.next_mapping += 1;
+        self.file_mappings.insert(h, data);
+        h
+    }
+    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
+        let Some(data) = self.file_mappings.get(&mapping) else {
+            return 0;
+        };
+        let off = offset as usize;
+        if off > data.len() {
+            return 0;
+        }
+        let end = if len == 0 {
+            data.len()
+        } else {
+            (off + len as usize).min(data.len())
+        };
+        let slice = data[off..end].to_vec();
+        let addr = self.guest_alloc(slice.len().max(1) as u32, 16);
+        if addr == 0 {
+            return 0;
+        }
+        if self.mem.write(addr, &slice).is_ok() {
+            self.file_views.push((addr, mapping, slice.len() as u32));
+            addr
+        } else {
+            0
+        }
+    }
+    fn file_mapping_unview(&mut self, addr: u32) -> bool {
+        self.file_views.retain(|v| v.0 != addr);
+        true
     }
     fn file_write(&mut self, handle: u32, data: &[u8]) -> usize {
         self.files.write(handle, data).unwrap_or(0)

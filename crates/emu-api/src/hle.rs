@@ -226,6 +226,19 @@ pub trait HleContext {
     fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32;
     /// Lê até `max` bytes de um handle.
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>>;
+    /// Lê o arquivo inteiro do handle (para `CreateFileMappingA`).
+    fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>>;
+
+    /// Registra um *file mapping* (`CreateFileMappingA`) com os bytes mapeados,
+    /// devolvendo um handle de mapping (0 em falha).
+    fn file_mapping_create(&mut self, handle: u32) -> u32;
+
+    /// Mapeia um view do mapping na memória do guest (`MapViewOfFile`): devolve
+    /// o endereço do guest com o conteúdo copiado.
+    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32;
+
+    /// Libera um view de mapping (`UnmapViewOfFile`).
+    fn file_mapping_unview(&mut self, addr: u32) -> bool;
     /// Escreve bytes num handle; devolve quantos foram escritos.
     fn file_write(&mut self, handle: u32, data: &[u8]) -> usize;
     /// Move o ponteiro (`SetFilePointer`): method 0=BEGIN,1=CURRENT,2=END.
