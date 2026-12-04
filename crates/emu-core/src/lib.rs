@@ -1860,6 +1860,9 @@ impl HleContext for Machine {
 
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
         let proc = self.wndproc;
+        if self.hle_trace {
+            eprintln!("[wndproc] proc={proc:#x} hwnd={hwnd:#x} msg={msg:#x} w={wparam:#x} l={lparam:#x}");
+        }
         if proc == 0 {
             return Ok(0);
         }
