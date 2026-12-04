@@ -1154,11 +1154,20 @@ impl Machine {
                     self.fault_eip = self.regs.eip;
                     // Diagnóstico: há um handler SEH instalado? (cadeia em fs:[0])
                     if self.hle_trace {
-                        if let Ok(seh) = self.mem.read_u32(self.teb_base) {
+                        let fsb = self.regs.fs_base;
+                        let mut seh = self.mem.read_u32(fsb).unwrap_or(0xFFFF_FFFF);
+                        eprintln!("[fault] cadeia SEH (fs:[0]) teb={fsb:#010x}:");
+                        for _ in 0..6 {
+                            if seh == 0xFFFF_FFFF || seh == 0 {
+                                eprintln!("  fim (prev={seh:#010x})");
+                                break;
+                            }
+                            let prev = self.mem.read_u32(seh).unwrap_or(0);
+                            let handler = self.mem.read_u32(seh.wrapping_add(4)).unwrap_or(0);
                             eprintln!(
-                                "[fault] fs:[0] (SEH) = {seh:#010x} teb={:#010x}",
-                                self.teb_base
+                                "  reg={seh:#010x} handler={handler:#010x} prev={prev:#010x}"
                             );
+                            seh = prev;
                         }
                     }
                     if self.hle_trace {
