@@ -135,6 +135,22 @@ pub trait HleContext {
     /// Define o HWND da janela principal.
     fn set_main_hwnd(&mut self, hwnd: Address);
 
+    /// `WndProc` do guest (capturado em `RegisterClassExA`/`CreateWindowExA`).
+    fn wndproc(&self) -> Address;
+
+    /// Define o `WndProc` do guest.
+    fn set_wndproc(&mut self, proc: Address);
+
+    /// Enfileira uma mensagem sintética `(hwnd, msg, wparam, lparam)`.
+    fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32);
+
+    /// Retira a próxima mensagem da fila.
+    fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)>;
+
+    /// Chama o `WndProc` do guest com `(hwnd, msg, wparam, lparam)` e devolve o
+    /// resultado. Usado pelo `DispatchMessageA`.
+    fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32>;
+
     /// Resolução da tela virtual `(largura, altura)`.
     fn display_size(&self) -> (u32, u32);
 

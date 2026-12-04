@@ -543,6 +543,10 @@ pub struct Machine {
     pub cmd_line_ptr: u32,
     /// HWND da janela principal (0 = ainda não criada).
     pub main_hwnd: Address,
+    /// `WndProc` do guest (capturado em `RegisterClassExA`), se registrado.
+    pub wndproc: Address,
+    /// Fila de mensagens sintéticas pendentes: `(hwnd, message, wparam, lparam)`.
+    pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
     /// Largura x altura da tela virtual.
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
@@ -692,6 +696,8 @@ impl Machine {
             verify_jit: false,
             cmd_line_ptr: 0,
             main_hwnd: 0,
+            wndproc: 0,
+            msg_queue: std::collections::VecDeque::new(),
             display: (1024, 768),
             files: FileTable::new(),
             registry: seed_registry(),
@@ -1836,6 +1842,30 @@ impl HleContext for Machine {
         self.main_hwnd = hwnd;
     }
 
+    fn wndproc(&self) -> Address {
+        self.wndproc
+    }
+
+    fn set_wndproc(&mut self, proc: Address) {
+        self.wndproc = proc;
+    }
+
+    fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
+        self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+    }
+
+    fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
+        self.msg_queue.pop_front()
+    }
+
+    fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
+        let proc = self.wndproc;
+        if proc == 0 {
+            return Ok(0);
+        }
+        self.call_guest(proc, &[hwnd, msg, wparam, lparam])
+    }
+
     fn display_size(&self) -> (u32, u32) {
         self.display
     }
@@ -2017,6 +2047,7 @@ impl HleContext for Machine {
         }
         self.guest_call_depth += 1;
         let result = (|| -> EmuResult<u32> {
+            let saved_esp = self.regs.esp;
             // Empilha os argumentos em ordem reversa (stdcall).
             for &a in args.iter().rev() {
                 self.regs.esp = self.regs.esp.wrapping_sub(4);
@@ -2039,6 +2070,7 @@ impl HleContext for Machine {
                     StepResult::Continue => {}
                     other => {
                         self.regs.eip = saved_eip;
+                        self.regs.esp = saved_esp;
                         return Err(EmuError::Internal(format!(
                             "call_guest parou inesperadamente: {other:?}"
                         )));
@@ -2046,8 +2078,10 @@ impl HleContext for Machine {
                 }
             }
             let r = self.regs.eax;
-            // Limpa argumentos + sentinela (stdcall).
-            self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * args.len() as u32);
+            // A rotina pode limpar os argumentos (stdcall `ret imm`) ou não;
+            // como a chamada foi iniciada pelo host, restauramos o `esp`
+            // original incondicionalmente.
+            self.regs.esp = saved_esp;
             self.regs.eip = saved_eip;
             Ok(r)
         })();

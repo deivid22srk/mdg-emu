@@ -31,12 +31,27 @@ fn register_class_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0xC001)
 }
 
-fn register_class_ex_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WNDCLASSEX: cbSize(0), style(4), lpfnWndProc(8), ...
+    let wc = ctx.arg32(0)?;
+    if wc != 0 {
+        if let Ok(proc) = ctx.memory_read_u32(wc + 8) {
+            if std::env::var("EMU_TRACE").is_ok() {
+                eprintln!("[RegisterClassExA] wc={wc:#x} wndproc={proc:#x}");
+            }
+            ctx.set_wndproc(proc);
+        }
+    }
     Ok(0xC001)
 }
 
 fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(MAIN_HWND);
+    // Sintetiza a ativação da janela (o engine só inicia o render após
+    // receber WM_ACTIVATE/WM_PAINT pelo WndProc).
+    ctx.post_msg(MAIN_HWND, 0x0006, 1, 0); // WM_ACTIVATE (WA_ACTIVE)
+    ctx.post_msg(MAIN_HWND, 0x0007, 0, 0); // WM_SETFOCUS
+    ctx.post_msg(MAIN_HWND, 0x000F, 0, 0); // WM_PAINT
     Ok(MAIN_HWND)
 }
 
@@ -346,13 +361,38 @@ fn end_paint(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn dispatch_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn dispatch_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MSG* é o arg0 de DispatchMessageA.
+    let msg = ctx.arg32(0)?;
+    if msg == 0 {
+        return Ok(0);
+    }
+    let hwnd = ctx.memory_read_u32(msg)?;
+    let message = ctx.memory_read_u32(msg + 4)?;
+    let wparam = ctx.memory_read_u32(msg + 8)?;
+    let lparam = ctx.memory_read_u32(msg + 12)?;
+    let r = ctx.call_wndproc(hwnd, message, wparam, lparam)?;
+    Ok(r)
 }
 
-fn peek_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Sem mensagens reais ainda: "nada na fila".
-    Ok(0)
+fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg)
+    let msg = ctx.arg32(0)?;
+    let remove = ctx.arg32(4)?;
+    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
+        return Ok(0); // nada na fila
+    };
+    if msg != 0 {
+        ctx.memory_write_u32(msg, hwnd)?;
+        ctx.memory_write_u32(msg + 4, message)?;
+        ctx.memory_write_u32(msg + 8, wparam)?;
+        ctx.memory_write_u32(msg + 12, lparam)?;
+        ctx.memory_write_u32(msg + 16, 0)?; // time
+        ctx.memory_write_u32(msg + 20, 0)?; // pt.x
+        ctx.memory_write_u32(msg + 24, 0)?; // pt.y
+    }
+    let _ = remove;
+    Ok(1) // PM_REMOVE
 }
 
 fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
