@@ -73,10 +73,52 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
     fn co_task_mem_free(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0)
     }
-    // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv): devolve
-    // E_NOINTERFACE; o engine trata a ausência e segue com o stub.
+    // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv).
+    //
+    // O engine pede o objeto de efeitos 3D do DirectSound (EAX DirectSound,
+    // CLSID {EF985E71-D5C7-42D4-BA4D-2D073E2E96F4}) via `IKsPropertySet`. Sem
+    // isso o ponteiro fica null e o engine crasha ao usá-lo. Devolvemos um
+    // objeto de propriedades válido (os setters de efeito são no-op).
     fn co_create_instance(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(4)?;
+        let mut rclsid = [0u8; 16];
+        let clsid_ptr = ctx.arg32(0)?;
+        if clsid_ptr != 0 {
+            let _ = ctx.memory_read_buf(clsid_ptr, &mut rclsid);
+        }
+        // CLSID_EAXDirectSound = {EF985E71-D5C7-42D4-BA4D-2D073E2E96F4}
+        const CLSID_EAX: [u8; 16] = [
+            0x71, 0x5E, 0x98, 0xEF, 0xC7, 0xD5, 0xD4, 0x42, 0xBA, 0x4D, 0x2D, 0x07, 0x3E, 0x2E,
+            0x96, 0xF4,
+        ];
+        if rclsid == CLSID_EAX {
+            // Vtable de IKsPropertySet (IUnknown + Set/Get/QuerySupport) mais
+            // slots extras (o engine de efeitos chama índices além dos 6
+            // básicos). Preenchemos com no-ops.
+            const EAX_METHODS: &[&str] = &[
+                "QueryInterface",
+                "AddRef",
+                "Release",
+                "Set",
+                "Get",
+                "QuerySupport",
+                "op6",
+                "op7",
+                "op8",
+                "op9",
+                "op10",
+                "op11",
+                "op12",
+                "op13",
+                "op14",
+                "op15",
+            ];
+            let obj = ctx.create_com("EAXPropertySet", EAX_METHODS, &[0; 4]);
+            if out != 0 {
+                ctx.memory_write_u32(out, obj)?;
+            }
+            return Ok(0); // S_OK
+        }
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
         }
@@ -1244,7 +1286,22 @@ impl Machine {
                         "int3 encontrado sem handler (M3 não usa)".into(),
                     ));
                 }
-                Ok(other) => return Ok(other),
+                Ok(other) => {
+                    if self.trace || self.hle_trace {
+                        eprintln!("[stop] {other:?} eip={:#x}", self.regs.eip);
+                        let n = self.recent_eips.len();
+                        let mut out = String::new();
+                        for i in 0..n {
+                            let (v, sp) = self.recent_eips[(self.recent_pos + i) % n];
+                            if v == 0 {
+                                continue;
+                            }
+                            out.push_str(&format!("{v:#010x}:{sp:x} "));
+                        }
+                        eprintln!("--- recentes: {out}");
+                    }
+                    return Ok(other);
+                }
                 Err(e) => {
                     self.fault_eip = self.regs.eip;
                     if self.hle_trace {

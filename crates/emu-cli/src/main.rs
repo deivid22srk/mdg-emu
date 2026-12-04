@@ -227,7 +227,10 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
         Ok(emu_api::cpu::StepResult::Unimplemented { len, bytes }) => {
-            eprintln!("instrução não implementada ({len} bytes: {:02x?})", bytes);
+            eprintln!(
+                "instrução não implementada ({len} bytes: {:02x?}) eip={:#x}",
+                bytes, machine.fault_eip
+            );
             std::process::exit(3);
         }
         Ok(other) => {

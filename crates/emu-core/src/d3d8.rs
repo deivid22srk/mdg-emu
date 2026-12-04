@@ -37,6 +37,51 @@ pub fn dispatch(
         "IDirectSound3DBuffer8" => idirect_sound_3d_buffer8(m, index, this, args),
         "IDirectSound3DListener8" => idirect_sound_3d_listener8(m, index, this, args),
         "IKsPropertySet" => iks_property_set(m, index, this, args),
+        "EAXPropertySet" => eax_property_set(m, index, this, args),
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `EAXPropertySet`: objeto de efeitos 3D do DirectSound (no-op; áudio mudo).
+///
+/// As contagens de argumentos importam: o engine chama índices além dos 6 do
+/// `IKsPropertySet`; se a limpeza da pilha estiver errada, o fluxo salta para
+/// lixo. Índice 8 recebe 2 args, índice 9 recebe 3 (conforme os `push` antes de
+/// `0x56d186` e `0x56d1ac`).
+fn eax_property_set(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        3 => {
+            // Set(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData)
+            Ok((0, 6))
+        }
+        4 => {
+            // Get(...) com pcbReturned
+            let out = args[6];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0x8000_4004, 7)) // E_NOTIMPL
+        }
+        5 => {
+            let out = args[2];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 3))
+        }
+        // Índice 8: 2 argumentos.
+        8 => Ok((0, 2)),
+        // Índice 9: 3 argumentos.
+        9 => Ok((0, 3)),
+        // Demais: sem argumentos conhecidos.
         _ => Ok((0, 0)),
     }
 }
@@ -226,6 +271,11 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         0x84, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
         0x60,
     ];
+    // IID do objeto EAX DirectSound = {651B9AD0-0FC7-4AA9-9538-D89931010741}
+    const IID_EAX: [u8; 16] = [
+        0xD0, 0x9A, 0x1B, 0x65, 0xC7, 0x0F, 0xA9, 0x4A, 0x95, 0x38, 0xD8, 0x99, 0x31, 0x01, 0x07,
+        0x41,
+    ];
     // Interfaces extras: devolvemos um objeto próprio com a vtable certa (a
     // contagem de métodos importa: o engine chama índices específicos).
     //
@@ -276,6 +326,15 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
             0x49, 0xA4, 0x25, 0x68, 0x24, 0x75, 0x82, 0x4D, 0x92, 0x00, 0x50, 0xDC, 0x1E, 0x6A,
             0xA8, 0xB1,
         ]),
+        // O objeto de efeitos EAX responde ao próprio IID dele e ao
+        // `IKsPropertySet` (que é a vtable que usamos).
+        "EAXPropertySet" => {
+            if guid == IID_EAX || guid == IID_IKSPROPERTYSET {
+                Some(guid)
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     let accept = guid == IID_IUNKNOWN || primary.is_some_and(|p| p == guid) || riid == 0;
