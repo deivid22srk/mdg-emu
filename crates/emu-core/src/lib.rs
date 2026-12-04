@@ -1572,7 +1572,7 @@ impl Machine {
                             1
                         };
                         self.fault_count += 1;
-                        if self.fault_count <= 16 || self.fault_count % 1000 == 0 {
+                        if self.fault_count <= 16 || self.fault_count.is_multiple_of(1000) {
                             eprintln!(
                                 "[tolerate] fault #{} em eip={:#x} (pula {len} byte(s))",
                                 self.fault_count, self.fault_eip
