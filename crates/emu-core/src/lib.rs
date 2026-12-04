@@ -1156,9 +1156,27 @@ impl Machine {
                 }
             }
         }
-        Err(EmuError::Internal(
+        let result = Err(EmuError::Internal(
             "orçamento de instruções esgotado".into(),
-        ))
+        ));
+        if self.hle_trace {
+            if let Err(EmuError::Internal(ref msg)) = result {
+                if msg.contains("orçamento") {
+                    let n = self.recent_eips.len();
+                    eprintln!("--- ultimos EIPs (orçamento esgotado) ---");
+                    let mut out = String::new();
+                    for i in 0..n {
+                        let (v, sp) = self.recent_eips[(self.recent_pos + i) % n];
+                        if v == 0 {
+                            continue;
+                        }
+                        out.push_str(&format!("{v:#010x}:{sp:x} "));
+                    }
+                    eprintln!("{out}");
+                }
+            }
+        }
+        result
     }
 
     /// Chama um handler HLE: lê argumentos, executa e retorna (`stdcall`).
@@ -1755,11 +1773,14 @@ impl HleContext for Machine {
     }
 
     fn now_micros(&self) -> u64 {
-        self.clock_micros
+        // O relógio virtual avança com as instruções executadas: ~3000
+        // instruções por microssegundo (ordem de grandeza de um x86 rápido).
+        // Isso destrava waits por timeout (`Sleep`, `timeGetTime`).
+        self.clock_micros.max(self.instructions / 3)
     }
 
     fn tick_count(&self) -> u32 {
-        (self.clock_micros / 1000) as u32
+        (self.now_micros() / 1000) as u32
     }
 
     fn module_path(&self) -> String {
