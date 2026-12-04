@@ -175,6 +175,22 @@ bytes; `MapViewOfFile` aloca memória no guest e **copia** o trecho pedido;
 (`call *0x3c(%edx)` com a `RwCamera` `[0x62d36c]` zerada) persiste — o mundo
 RenderWare do nível não é montado antes do primeiro frame de render.
 
+### Chunks de nível não processados (causa provável)
+
+Rastreado: o engine abre e lê `LEVELS\Title.stream` (o nível do menu, 5.8 MB)
+via `ReadFile` sequencial (~48 KB processados antes do crash). O parser de
+chunks do RenderWare é o `+0x84` do engine object (`0x62ac18` → `0x4f1dd0`).
+
+- O plugin `CTFBModel` é **registrado** (`0x5c6210`, rótulo `0x5d4dd4`), mas o
+  seu **handler (`0x445620`) nunca é chamado** — ou seja, o parser não encontra
+  o chunk ao carregar o nível.
+- Resultado: o objeto de cena (`0x20123004`, um `RwFrame`/`CTFBModel`) fica com
+  vtable null, e o primeiro frame de render (`0x4f1eec`) dereferencia o null.
+
+Próximos passos: (a) verificar a tabela de tipos de chunk do RenderWare
+(`0x622474`) e por que o handler não é invocado (ID do chunk lido errado?);
+(b) confirmar o conteúdo do `ReadFile` (bytes batem com o arquivo?).
+
 **Novo bloqueio:** em `0x4f1eec` (`call *0x3c(%edx)`) o objeto global
 `[0x62d36c]` aponta para memória zerada — um recurso RenderWare (provavelmente
 o `RwWorld`/câmera do nível) que só é preenchido ao carregar `Levels\*.stream`.
