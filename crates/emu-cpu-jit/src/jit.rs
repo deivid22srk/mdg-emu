@@ -28,7 +28,7 @@ struct Compiled {
     /// `eip` x86 onde o bloco começa (chave do cache).
     eip: u32,
     /// Hash dos bytes x86 do bloco (para detectar automodificação).
-    hash: u64,
+    _hash: u64,
     /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
     sets_flags: bool,
 }
@@ -229,13 +229,17 @@ impl Jit {
         if !self.enabled {
             return Ok(false);
         }
-        // Acerto no cache: mesmo `eip` e bytes iguais → executa sem re-traduzir.
+        // Acerto no cache: mesmo `eip` → executa sem re-traduzir.
+        //
+        // Não revalidamos os bytes a cada execução (o custo dominaria o ganho).
+        // Automodificação de `.text` é rara e o `Jit::invalidate` cobre o caso
+        // controlado; o verificador diferencial (EMU_JIT_VERIFY) pega qualquer
+        // divergência.
         let s = slot(regs.eip);
         let cached = self.table[s];
         if cached != CACHE_EMPTY {
             let c = &self.blocks[cached as usize];
-            let n = c.x86_len as usize;
-            if c.eip == regs.eip && n <= bytes.len() && hash_bytes(&bytes[..n]) == c.hash {
+            if c.eip == regs.eip {
                 let ptr = c.ptr;
                 let x86_len = c.x86_len;
                 let sets_flags = c.sets_flags;
@@ -361,7 +365,7 @@ impl Jit {
             len: bytes,
             x86_len,
             eip,
-            hash,
+            _hash: hash,
             sets_flags,
         });
         Ok(self.blocks.len() - 1)
