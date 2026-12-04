@@ -81,8 +81,16 @@ bloqueio mudou de natureza:
 - **Novo bloqueio:** após a correção, a thread principal avança e agora fica
   presa num **retorno para 0** (`eip=0`) com a pilha ~0x24 bytes abaixo do
   esperado (`ret` em `0x50b40f` lê 0) — indício de desbalanceamento de pilha numa
-  chamada COM nessa vizinhança (revisar contagens de args de `IDirectSound3DListener8`
-  / `IDirectSoundBuffer8`).
+  chamada COM nessa vizinhança.
+- **Corrigido em seguida:** as contagens de argumentos do `IDirectSound3DListener8`
+  estavam erradas (`SetOrientation`=7, `SetPosition`/`SetVelocity`=4,
+  `SetDopplerFactor`/`SetDistanceFactor`/`SetRolloffFactor`=2). Antes cada chamada
+  sub-limpava a pilha. **Evidência:** o `ret` para `eip=0` sumiu.
+- **Bloqueio seguinte:** a thread principal crasha agora num `memcmp`
+  (`0x50f33c`, via `0x50e610`) com ponteiro null — é a **tabela de bindings de
+  atributos/entrada** do engine procurando um nome que não existe. Provável
+  dependência de dados de configuração (teclado/controles) ou de uma string
+  registrada que ainda não emulamos.
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
