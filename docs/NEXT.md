@@ -144,21 +144,70 @@ Cadeia de correções de raiz que destravaram a inicialização completa:
 **Resultado:** o `Game.exe` roda **15M de instruções sem nenhum crash**, com 3
 threads estáveis (principal no loop de mensagens em `0x464a56`, worker de
 áudio/streaming em `0x51ccb3` e um terceiro em `0x5103ce`). D3D8 monta estado
-(444 `SetRenderState`, 72 `SetTexture`, 189 draws). Ainda **não há**
-`BeginScene`/`Clear`/`Present` — o jogo está ocioso no loop de mensagens
-(`PeekMessageA` retorna 0). Próximo foco: entrar no loop de render de um nível.
+(444 `SetRenderState`, 72 `SetTexture`, 189 draws).
 
+## Despacho real de mensagens (WndProc) — destrava o loop de render
+
+O jogo ficava ocioso no `PeekMessageA` porque nunca recebia ativação/foco.
+Implementado:
+
+- `RegisterClassExA` captura o `lpfnWndProc` do `WNDCLASSEX` (`0x464370`);
+- `CreateWindowExA` enfileira `WM_ACTIVATE`/`WM_SETFOCUS`/`WM_PAINT`;
+- `PeekMessageA` desenfileira; `DispatchMessageA` chama o `WndProc` via
+  `call_guest`;
+- `call_guest` agora **salva/restaura `esp`** (rotinas `stdcall ret imm` limpam
+  a pilha sozinhas; limpar de novo corrompia o retorno).
+
+**Resultado:** o engine recebe a ativação e sai do estado ocioso, avançando para
+o **caminho de render do nível** (`0x4f1dd0`, 18 `BeginScene`).
+
+## I/O com memory-mapped files — `CreateFileMappingA`/`MapViewOfFile`
+
+O engine carrega os `.stream` de nível via **memory-mapped file**
+(`CreateFileMappingA` em `0x52759d` → `MapViewOfFile` em `0x5275b1`), não via
+`CreateFileA`. Sem esses HLE o nível não carregava.
+
+Implementado: `CreateFileMappingA` lê o arquivo inteiro do handle e guarda os
+bytes; `MapViewOfFile` aloca memória no guest e **copia** o trecho pedido;
+`UnmapViewOfFile` libera a view. `FileTable::read_all` foi adicionado.
+
+**Ainda em investigação:** mesmo com o mapping, o crash em `0x4f1eec`
+(`call *0x3c(%edx)` com a `RwCamera` `[0x62d36c]` zerada) persiste — o mundo
+RenderWare do nível não é montado antes do primeiro frame de render.
+
+### Chunks de nível não processados (causa provável)
+
+Rastreado: o engine abre e lê `LEVELS\Title.stream` (o nível do menu, 5.8 MB)
+via `ReadFile` sequencial (~48 KB processados antes do crash). O parser de
+chunks do RenderWare é o `+0x84` do engine object (`0x62ac18` → `0x4f1dd0`).
+
+- O plugin `CTFBModel` é **registrado** (`0x5c6210`, rótulo `0x5d4dd4`), mas o
+  seu **handler (`0x445620`) nunca é chamado** — ou seja, o parser não encontra
+  o chunk ao carregar o nível.
+- Resultado: o objeto de cena (`0x20123004`, um `RwFrame`/`CTFBModel`) fica com
+  vtable null, e o primeiro frame de render (`0x4f1eec`) dereferencia o null.
+
+Próximos passos: (a) verificar a tabela de tipos de chunk do RenderWare
+(`0x622474`) e por que o handler não é invocado (ID do chunk lido errado?);
+(b) confirmar o conteúdo do `ReadFile` (bytes batem com o arquivo?).
+
+**Novo bloqueio:** em `0x4f1eec` (`call *0x3c(%edx)`) o objeto global
+`[0x62d36c]` aponta para memória zerada — um recurso RenderWare (provavelmente
+o `RwWorld`/câmera do nível) que só é preenchido ao carregar `Levels\*.stream`.
+O jogo ainda **não abre** nenhum `.stream` de nível (`global.stream`/`jungle.stream`).
+Próximo foco: fazer o engine carregar o `.stream` do nível (provavelmente via
+o fluxo de RenderWare `RwStreamOpen`/`RmResource`) e só então o render produz
+`Clear`/`Present`.
 
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
 - O jogo carrega `binkw32.dll` (base `0x10000000`, 86 exports) mas ainda não
-  chama funções Bink; e só abre 1 arquivo de dados (`data\mdgdict.bnx`), embora
-  existam `.stream` de níveis (17-19 MB cada) em `Levels/`.
+  chama funções Bink.
 
-**Caminhos para destravar:** (a) corrigir o desbalanceamento de pilha na chamada
-COM (dump de esp antes/depois de cada método); ou (b) implementar despacho SEH
-real (`_except_handler3`) para o jogo tratar a falha de recurso.
+**Caminhos para destravar:** (a) carregar o `.stream` do nível (investigar por
+que `CreateFileA` do `.stream` não ocorre); ou (b) implementar despacho SEH real
+(`_except_handler3`) para o jogo tratar a falha de recurso.
 
 
 

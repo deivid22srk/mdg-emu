@@ -1046,6 +1046,14 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let read_ptr = ctx.arg32(3)?;
     match ctx.file_read(handle, want) {
         Some(data) => {
+            if std::env::var("EMU_FILE_TRACE").is_ok() {
+                if data.len() == 12 {
+                    eprintln!("[ReadFile] h={handle:#x} 12B: {}", data
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>());
+                }
+            }
             ctx.memory_write_buf(buf, &data)?;
             if read_ptr != 0 {
                 ctx.memory_write_u32(read_ptr, data.len() as u32)?;
@@ -1103,6 +1111,38 @@ fn close_handle_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // FILE_TYPE_DISK = 1 (perde para console, mas o jogo lê arquivos).
     let _ = ctx.arg32(0)?;
+    Ok(1)
+}
+
+/// `CreateFileMappingA(hFile, pAttributes, flProtect, dwMaxHigh, dwMaxLow, name)`.
+///
+/// O engine mapeia os `.stream` de nível em memória e lê deles; sem isso o
+/// nível nunca é carregado.
+fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let file = ctx.arg32(0)?;
+    let h = ctx.file_mapping_create(file);
+    if std::env::var("EMU_HLE_TRACE").is_ok() {
+        eprintln!("[CreateFileMappingA] file={file:#x} -> mapping={h:#x}");
+    }
+    Ok(h) // 0 = falha
+}
+
+/// `MapViewOfFile(hMap, dwDesiredAccess, offHigh, offLow, dwBytes)`.
+fn map_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let mapping = ctx.arg32(0)?;
+    let off = ctx.arg32(3)?;
+    let bytes = ctx.arg32(4)?;
+    let addr = ctx.file_mapping_view(mapping, off, bytes);
+    if std::env::var("EMU_HLE_TRACE").is_ok() {
+        eprintln!("[MapViewOfFile] map={mapping:#x} off={off:#x} bytes={bytes:#x} -> {addr:#x}");
+    }
+    Ok(addr)
+}
+
+/// `UnmapViewOfFile(lpBaseAddress)`.
+fn unmap_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let addr = ctx.arg32(0)?;
+    let _ = ctx.file_mapping_unview(addr);
     Ok(1)
 }
 
@@ -1549,6 +1589,9 @@ pub fn module() -> HleModule {
             f("GetFileSize", 2, get_file_size),
             f("CloseHandle", 1, close_handle_real),
             f("GetFileType", 1, get_file_type),
+            f("CreateFileMappingA", 6, create_file_mapping_a),
+            f("MapViewOfFile", 5, map_view_of_file),
+            f("UnmapViewOfFile", 1, unmap_view_of_file),
             f("FlushFileBuffers", 1, flush_file_buffers),
             f("SetEndOfFile", 1, set_end_of_file),
             f("DeleteFileA", 1, delete_file_a),
