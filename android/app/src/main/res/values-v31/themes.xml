@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Splash do Android 12+ usando atributos de plataforma (sem dependência
+         extra de core-splashscreen). O tema pós-splash é o tema normal. -->
+    <style name="Theme.MdgEmu" parent="Theme.MdgEmu.Base">
+        <item name="android:windowSplashScreenBackground">@color/mdg_window_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenAnimationDuration">200</item>
+    </style>
+</resources>

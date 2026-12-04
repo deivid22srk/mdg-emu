@@ -1,0 +1,77 @@
+package com.mdgemu.data
+
+import android.content.Context
+import android.net.Uri
+import com.mdgemu.GameEntry
+import com.mdgemu.GameFolder
+import com.mdgemu.GameScanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+/** Estado da biblioteca observável pela UI. */
+sealed interface LibraryState {
+    data object Idle : LibraryState
+    data object Loading : LibraryState
+    data class Ready(val games: List<GameEntry>) : LibraryState
+    data class Empty(val folderLabel: String?) : LibraryState
+    data class Error(val reason: LibraryError, val detail: String? = null) : LibraryState
+}
+
+enum class LibraryError {
+    NO_FOLDER,
+    PERMISSION_LOST,
+    READ_FAILED,
+    NATIVE_MISSING,
+}
+
+/**
+ * Varre a pasta SAF fora da main thread. Não guarda os jogos no DataStore:
+ * a pasta é a fonte da verdade; favoritos/recentes são chaves estáveis
+ * (`relativeExe`).
+ */
+class GameLibraryRepository(private val context: Context) {
+
+    private val _state = MutableStateFlow<LibraryState>(LibraryState.Idle)
+    val state: StateFlow<LibraryState> = _state.asStateFlow()
+
+    private var lastFolder: Uri? = null
+
+    suspend fun refresh(folder: Uri?) {
+        val target = folder ?: lastFolder
+        if (target == null) {
+            _state.value = LibraryState.Error(LibraryError.NO_FOLDER)
+            return
+        }
+        lastFolder = target
+        _state.value = LibraryState.Loading
+        _state.value = withContext(Dispatchers.IO) {
+            try {
+                val tree = GameFolder.fromTree(context, target)
+                if (tree == null || !tree.canRead()) {
+                    LibraryState.Error(LibraryError.PERMISSION_LOST)
+                } else {
+                    val games = GameScanner.scan(context, target)
+                    if (games.isEmpty()) {
+                        LibraryState.Empty(GameFolder.displayName(target))
+                    } else {
+                        LibraryState.Ready(games)
+                    }
+                }
+            } catch (error: SecurityException) {
+                LibraryState.Error(LibraryError.PERMISSION_LOST, error.message)
+            } catch (error: IOException) {
+                LibraryState.Error(LibraryError.READ_FAILED, error.message)
+            } catch (error: Throwable) {
+                LibraryState.Error(LibraryError.READ_FAILED, error.message)
+            }
+        }
+    }
+
+    fun reset() {
+        _state.value = LibraryState.Idle
+    }
+}

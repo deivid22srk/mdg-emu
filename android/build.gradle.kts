@@ -1,12 +1,12 @@
 // Build script raiz. Declara os plugins usados pelos módulos, sem aplicá-los
 // aqui (cada módulo aplica o que precisa).
 //
-// Versões fixadas para compatibilidade (ver docs/ANDROID.md):
-//   - AGP 8.7.3  -> requer Gradle 8.9+, JDK 17, build-tools 34.0.0,
-//                   NDK padrão 27.0.12077973.
-//   - Kotlin 2.0.21 -> compatível com AGP 8.7.x e Gradle 8.9.
-//   - compileSdk/targetSdk 34 (exigência do projeto), minSdk 24.
+// Matriz (ver docs/redesign/referencias.md):
+//   - AGP 9.5.3  -> Gradle 9.6+, JDK 17, API máxima 37, Kotlin embutido.
+//   - Kotlin 2.2.21 + plugin do Compose (o AGP 9 alinha o KGP).
+//   - compileSdk 37 (exigência do Compose 1.12.1 / material3 1.5.0),
+//     targetSdk 36, minSdk 24 (mantido).
 plugins {
-    id("com.android.application") version "8.7.3" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("com.android.application") version "9.5.3" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.21" apply false
 }

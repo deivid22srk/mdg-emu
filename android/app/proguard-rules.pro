@@ -1,10 +1,11 @@
 # Regras do R8/ProGuard para o MDG Emu.
 #
-# O app é pequeno e fala com o Rust por JNI. O R8 não enxerga as chamadas
-# nativas (feitas em runtime), então preservamos os pontos de entrada JNI.
+# O app fala com o Rust por JNI. O R8 não enxerga as chamadas nativas (feitas
+# em runtime), então preservamos os pontos de entrada JNI.
 
-# Mantém o MainActivity (ponto de entrada da UI e ponte JNI).
+# Mantém a Activity e a ponte JNI (nomes de classe/método usados pelo Rust).
 -keep class com.mdgemu.MainActivity { *; }
+-keep class com.mdgemu.NativeBridge { *; }
 
 # Qualquer classe anotada com @Keep do AndroidX.
 -keep @androidx.annotation.Keep class * { *; }

@@ -1,0 +1,311 @@
+package com.mdgemu.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mdgemu.NativeBridge
+import com.mdgemu.R
+import com.mdgemu.data.LogStore
+import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.components.SettingsDivider
+import com.mdgemu.ui.components.ValueRow
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val lines by LogStore.lines.collectAsStateWithLifecycle()
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "?"
+    }
+    val nativeVersion = remember {
+        if (NativeBridge.isAvailable) {
+            runCatching { NativeBridge.nativeVersion() }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val exported = stringResource(R.string.about_export_success)
+    val exportFailed = stringResource(R.string.about_export_error)
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ok = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(logSnapshot(context, versionName, nativeVersion).toByteArray())
+            } ?: error("sem stream")
+        }.isSuccess
+        scope.launch {
+            snackbar.showSnackbar(if (ok) exported else exportFailed)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.about_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { inner ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Column(Modifier.padding(22.dp)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    Text(
+                        text = stringResource(R.string.app_tagline),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.about_version, versionName),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.about_build)) {
+                ValueRow(
+                    title = stringResource(R.string.about_version),
+                    value = versionName,
+                )
+                SettingsDivider()
+                ValueRow(
+                    title = stringResource(R.string.about_native),
+                    value = nativeVersion ?: stringResource(R.string.about_native_missing),
+                    summary = stringResource(R.string.about_native_summary),
+                )
+                SettingsDivider()
+                ValueRow(
+                    title = stringResource(R.string.about_abis),
+                    value = Build.SUPPORTED_ABIS.joinToString(),
+                    summary = stringResource(R.string.about_device, Build.MANUFACTURER, Build.MODEL),
+                )
+                SettingsDivider()
+                ValueRow(
+                    title = stringResource(R.string.about_android),
+                    value = "API ${Build.VERSION.SDK_INT}",
+                    summary = Build.VERSION.RELEASE,
+                )
+            }
+
+            SectionCard(title = stringResource(R.string.about_core_caps)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.about_core_caps_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.about_limitations_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.about_licenses)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.about_licenses_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.about_logs)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                                .format(Date())
+                            exportLauncher.launch("mdg-emu-log-$stamp.txt")
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(stringResource(R.string.about_export_logs))
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as? ClipboardManager
+                            clipboard?.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "MDG Emu logs",
+                                    logSnapshot(context, versionName, nativeVersion),
+                                ),
+                            )
+                            scope.launch { snackbar.showSnackbar(exported) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(stringResource(R.string.about_copy_logs))
+                    }
+                }
+                SettingsDivider()
+                if (lines.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.about_logs_empty),
+                        modifier = Modifier.padding(20.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    SelectionContainer {
+                        Text(
+                            text = lines.takeLast(24).joinToString("\n"),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.about_source)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.about_source_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://github.com/deivid22srk/mdg-emu"),
+                                    ),
+                                )
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Filled.Description, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(stringResource(R.string.about_open_source))
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Row(Modifier.padding(16.dp)) {
+                    Icon(Icons.Filled.Info, contentDescription = null)
+                    Spacer(Modifier.padding(horizontal = 8.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.about_privacy_title),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = stringResource(R.string.about_privacy_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(80.dp))
+        }
+    }
+}
+
+private fun logSnapshot(
+    context: Context,
+    versionName: String,
+    nativeVersion: String?,
+): String = buildString {
+    appendLine("MDG Emu $versionName")
+    appendLine("Pacote: ${context.packageName}")
+    appendLine("Android: API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+    appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
+    appendLine("Núcleo: ${nativeVersion ?: "ausente"}")
+    appendLine("Nativo carregado: ${NativeBridge.isAvailable}")
+    appendLine("--- logs ---")
+    appendLine(LogStore.snapshot())
+}

@@ -12,9 +12,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 /// Estado global do emulador no app.
@@ -22,6 +23,13 @@ struct EmuState {
     running: AtomicBool,
     paused: AtomicBool,
     fps_limit: AtomicI32,
+    /// Resolução interna pedida (0 = nativa, decidida pela Surface).
+    width: AtomicI32,
+    height: AtomicI32,
+    /// Modo de CPU pedido: 0 = interpretador, 1 = JIT.
+    cpu_mode: AtomicI32,
+    /// Modo de CPU efetivamente aceito pelo `Machine` (fallback do JIT).
+    effective_cpu: AtomicI32,
     /// `ANativeWindow*` atual (opaco).
     window: Mutex<usize>,
     /// Caminho do `.exe` selecionado.
@@ -30,19 +38,20 @@ struct EmuState {
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
     frames: std::sync::atomic::AtomicU64,
-    /// Modo de execução: 0 = interpretador, 1 = recompilador JIT.
-    exec_mode: AtomicI32,
 }
 
 static STATE: EmuState = EmuState {
     running: AtomicBool::new(false),
     paused: AtomicBool::new(false),
     fps_limit: AtomicI32::new(0),
+    width: AtomicI32::new(0),
+    height: AtomicI32::new(0),
+    cpu_mode: AtomicI32::new(1),
+    effective_cpu: AtomicI32::new(0),
     window: Mutex::new(0),
     game_exe: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
-    exec_mode: AtomicI32::new(0),
 };
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
@@ -86,6 +95,8 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
     let window = window_from_surface(&mut env, &surface);
     *STATE.window.lock().unwrap() = window;
     STATE.fps_limit.store(fps, Ordering::SeqCst);
+    STATE.width.store(width.max(0), Ordering::SeqCst);
+    STATE.height.store(height.max(0), Ordering::SeqCst);
     *STATE.game_exe.lock().unwrap() = Some(path.clone());
     STATE.running.store(true, Ordering::SeqCst);
 
@@ -135,7 +146,7 @@ fn resolve_exe(path: &str) -> Option<String> {
 
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
-    let _ = (width, height, window); // a swapchain Android conecta em M14.
+    let _ = window; // a swapchain Android conecta em M14.
     let bytes = match std::fs::read(exe) {
         Ok(b) => b,
         Err(_) => return false,
@@ -144,13 +155,29 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         Ok(m) => m,
         Err(_) => return false,
     };
-    // Liga o recompilador JIT (faz a sondagem; se o dispositivo não permitir,
-    // cai no interpretador automaticamente). O modo fica visível no overlay.
-    machine.enable_jit(true);
-    let jit_active = machine.jit.is_some();
-    STATE
-        .exec_mode
-        .store(if jit_active { 1 } else { 0 }, Ordering::SeqCst);
+
+    // Resolução interna: `Machine::display` é lido por CreateDevice/backbuffer
+    // do D3D8. 0x0 significa "nativa" (o Kotlin já manda o tamanho da Surface).
+    let display_w = if width > 0 { width } else { 1024 };
+    let display_h = if height > 0 { height } else { 768 };
+    machine.display = (display_w, display_h);
+
+    // CPU: o modo pedido pelo usuário. O JIT faz a sondagem; se o dispositivo
+    // não permitir executar memória gerada, `jit` fica None e caímos no
+    // interpretador (fallback seguro). O modo efetivo é exposto para a UI.
+    let requested = STATE.cpu_mode.load(Ordering::SeqCst) == 1;
+    machine.enable_jit(requested);
+    let effective = if machine.jit.is_some() { 1 } else { 0 };
+    STATE.effective_cpu.store(effective, Ordering::SeqCst);
+    eprintln!(
+        "[mdg-emu] cpu requested={} effective={} display={}x{} fps_limit={}",
+        if requested { "jit" } else { "interpreter" },
+        if effective == 1 { "jit" } else { "interpreter" },
+        display_w,
+        display_h,
+        STATE.fps_limit.load(Ordering::SeqCst)
+    );
+
     if let Some(dir) = std::path::Path::new(exe).parent() {
         machine.files.set_root(dir.to_path_buf());
     }
@@ -160,14 +187,19 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     };
     machine.start(img.entry_point, 0x0020_0000);
     // Loop principal: roda por fatias, respeitando pause/stop.
+    //
+    // O limitador abaixo controla a taxa do LAÇO de emulação (uma fatia =
+    // um orçamento de 5M instruções), não a apresentação de vídeo — o backend
+    // Android de GPU ainda não apresenta quadros. O rótulo da UI é explícito.
     loop {
         if !STATE.running.load(Ordering::SeqCst) {
             return true;
         }
         if STATE.paused.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
             continue;
         }
+        let slice_started = Instant::now();
         match machine.run(5_000_000) {
             Ok(emu_api::cpu::StepResult::Exit(_)) => return true,
             Ok(_) => {}
@@ -177,8 +209,16 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             .instructions
             .store(machine.instructions, Ordering::Relaxed);
         if machine.frames > 0 {
-            // Se o D3D8 está apresentando, usa o contador real de quadros.
+            // Se o D3D8 apresentar, usa o contador real de quadros.
             STATE.frames.store(machine.frames, Ordering::Relaxed);
+        }
+        let fps = STATE.fps_limit.load(Ordering::SeqCst);
+        if fps > 0 {
+            let target = Duration::from_micros(1_000_000 / fps as u64);
+            let elapsed = slice_started.elapsed();
+            if elapsed < target {
+                std::thread::sleep(target - elapsed);
+            }
         }
     }
 }
@@ -246,15 +286,56 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetFpsLimit(
     STATE.fps_limit.store(fps, Ordering::SeqCst);
 }
 
-/// `nativeResize(w, h)`.
+/// `nativeResize(w, h)` — resolução interna aplicada no próximo início.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResize(
     _env: JNIEnv,
     _this: JClass,
-    _width: jint,
-    _height: jint,
+    width: jint,
+    height: jint,
 ) {
-    // A resolução interna será aplicada na swapchain em M14.
+    STATE.width.store(width.max(0), Ordering::SeqCst);
+    STATE.height.store(height.max(0), Ordering::SeqCst);
+}
+
+/// `nativeSetCpuMode(mode)` — 0 = interpretador, 1 = JIT. Aplica no próximo
+/// início (o `Machine` é criado dentro de `nativeStart`).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCpuMode(
+    _env: JNIEnv,
+    _this: JClass,
+    mode: jint,
+) {
+    STATE
+        .cpu_mode
+        .store(if mode == 1 { 1 } else { 0 }, Ordering::SeqCst);
+}
+
+/// `nativeGetConfig() -> int[6]`:
+/// `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`.
+///
+/// É a leitura de volta que a UI usa para provar que o núcleo aceitou a
+/// configuração (e para mostrar o fallback quando o JIT não roda).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGetConfig(
+    env: JNIEnv,
+    _this: JClass,
+) -> jintArray {
+    let jit_supported = if cfg!(target_arch = "aarch64") { 1 } else { 0 };
+    let values = [
+        STATE.cpu_mode.load(Ordering::SeqCst),
+        STATE.effective_cpu.load(Ordering::SeqCst),
+        STATE.width.load(Ordering::SeqCst),
+        STATE.height.load(Ordering::SeqCst),
+        STATE.fps_limit.load(Ordering::SeqCst),
+        jit_supported,
+    ];
+    let array = match env.new_int_array(6) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let _ = env.set_int_array_region(&array, 0, &values);
+    array.into_raw()
 }
 
 /// `nativeInput(control, pressed)`.
@@ -295,7 +376,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
     };
     let ins = STATE.instructions.load(Ordering::Relaxed) as i64;
     let frames = STATE.frames.load(Ordering::Relaxed) as i64;
-    let mode = STATE.exec_mode.load(Ordering::Relaxed) as i64;
+    let mode = STATE.effective_cpu.load(Ordering::Relaxed) as i64;
     let _ = env.set_long_array_region(&arr, 0, &[ins, frames, mode]);
     arr.into_raw()
 }
