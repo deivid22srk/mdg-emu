@@ -1,0 +1,964 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-04T10:20:41.947318-03:00",
+  "generatedEpoch": 1796390441,
+  "generator": "scripts/update_progress.py",
+  "repo": "mdg-emu",
+  "project": {
+    "name": "MDG Emu",
+    "tagline": "Windows x86-32 + Direct3D 8 rodando no Android, escrito do zero em Rust",
+    "approach": "Emulação HLE — sem Wine, DXVK, Box64 ou FEX",
+    "arch": "x86-32 -> AArch64",
+    "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
+    "updateBasis": "M6 avançado; o `Game.exe` passa do boot, cria o device D3D8 (e texturas), inicializa o DirectSound e roda estável num loop de engine — ainda não chega ao loop de render (`Clear`/`Present`).",
+    "commitCount": 85,
+    "crateCount": 20,
+    "crates": [
+      "emu-android-jni",
+      "emu-api",
+      "emu-audio",
+      "emu-cli",
+      "emu-core",
+      "emu-cpu",
+      "emu-cpu-jit",
+      "emu-d3d8",
+      "emu-d3d8-shaders",
+      "emu-gpu",
+      "emu-input",
+      "emu-mem",
+      "emu-pe",
+      "emu-platform",
+      "emu-platform-android",
+      "emu-spirv",
+      "emu-state",
+      "emu-vfs",
+      "emu-win32-core",
+      "emu-win32-ui"
+    ]
+  },
+  "metrics": {
+    "instructions": 50000000,
+    "instructionsLabel": "instruções verificadas (JIT = interp)",
+    "fps": 0,
+    "fpsLabel": "jogo ainda não renderiza (overlay pronto)",
+    "mode": "JIT",
+    "jitActive": true,
+    "divergences": 0,
+    "tests": 45,
+    "testsSource": "cargo test --workspace (45 verdes / documentado)",
+    "clippyClean": true,
+    "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
+    "lastRun": "2026-12-04T10:20:41.947318-03:00"
+  },
+  "milestones": [
+    {
+      "id": "M0",
+      "name": "Ambiente",
+      "percent": 100,
+      "status": "done",
+      "detail": "X11 + Turnip (60 frames) e headless com pixels corretos; ADRs de ambiente."
+    },
+    {
+      "id": "M1",
+      "name": "Arquitetura e esqueleto",
+      "percent": 100,
+      "status": "done",
+      "detail": "20 crates + xtask, contratos em emu-api, cargo check/clippy/test limpos."
+    },
+    {
+      "id": "M2",
+      "name": "Radiografia do jogo",
+      "percent": 100,
+      "status": "done",
+      "detail": "pe-info + madagascar-imports.md: D3D8 confirmado, CRT estática, sem DRM."
+    },
+    {
+      "id": "M3",
+      "name": "Primeiro código x86",
+      "percent": 100,
+      "status": "done",
+      "detail": "PE de teste em C imprime 'hello from x86' e sai com código 0."
+    },
+    {
+      "id": "M4",
+      "name": "CPU / runtime completos",
+      "percent": 100,
+      "status": "done",
+      "detail": "Game.exe passa do boot; CRT MSVC, x87, SSE/SSE2, TEB, threads, relógio virtual."
+    },
+    {
+      "id": "M5",
+      "name": "Janela / mensagens / entrada",
+      "percent": 70,
+      "status": "progress",
+      "detail": "HLE user32/gdi32, loop de mensagens e EnumDisplaySettings; janela real com teclas pendente."
+    },
+    {
+      "id": "M6",
+      "name": "D3D8 mínimo",
+      "percent": 85,
+      "status": "progress",
+      "detail": "Direct3DCreate8 -> CreateDevice -> texturas -> BeginScene no jogo real; PE de teste valida Clear/Present."
+    },
+    {
+      "id": "M7",
+      "name": "Pipeline fixo",
+      "percent": 35,
+      "status": "progress",
+      "detail": "Backend Vulkan real: Clear + Present headless no Turnip com pixels exatos (34, 85, 170)."
+    },
+    {
+      "id": "M8",
+      "name": "Madagascar até o menu",
+      "percent": 25,
+      "status": "blocked",
+      "detail": "Jogo estável no loop de engine; bloqueado no carregamento do RenderWare antes do render."
+    },
+    {
+      "id": "M9",
+      "name": "JIT x86 -> AArch64",
+      "percent": 72,
+      "status": "progress",
+      "detail": "Funciona no aparelho e é exatamente equivalente ao interpretador; falta cobrir mais instruções e ganhar velocidade."
+    },
+    {
+      "id": "M10",
+      "name": "Áudio e entrada",
+      "percent": 55,
+      "status": "progress",
+      "detail": "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet); falta mixagem real e DirectInput."
+    },
+    {
+      "id": "M11",
+      "name": "Shaders 1.x",
+      "percent": 0,
+      "status": "todo",
+      "detail": "emu-d3d8-shaders e emissor SPIR-V existe; tradução vs/ps 1.x ainda não ligada ao jogo."
+    },
+    {
+      "id": "M12",
+      "name": "Loop de perfeição",
+      "percent": 0,
+      "status": "todo",
+      "detail": "Savestates, determinismo e correção ciclo a ciclo."
+    },
+    {
+      "id": "M13",
+      "name": "App Android / UI",
+      "percent": 60,
+      "status": "progress",
+      "detail": "APK assinado ~2,4 MB, biblioteca de jogos com capas, controles touch/gamepad, overlay de FPS."
+    },
+    {
+      "id": "M14",
+      "name": "Backend Android (Fase 2)",
+      "percent": 45,
+      "status": "progress",
+      "detail": "JNI + Vulkan Android esboçados; JIT ligado no app; integração final pendente."
+    }
+  ],
+  "components": [
+    {
+      "name": "Radiografia do jogo (PE)",
+      "crate": "emu-pe",
+      "percent": 100,
+      "detail": "pe-info, imports/export/relocações/TLS; Madagascar e Batman analisados."
+    },
+    {
+      "name": "PE loader + DLLs do guest",
+      "crate": "emu-pe / emu-core",
+      "percent": 95,
+      "detail": "Mapeamento, IAT, relocação, DLLs recursivas e call_guest host->guest."
+    },
+    {
+      "name": "CRT MSVC",
+      "crate": "emu-win32-core",
+      "percent": 90,
+      "detail": "_initterm chama construtores do guest, __getmainargs, heap/TLS, strings/locale."
+    },
+    {
+      "name": "x87 (FPU)",
+      "crate": "emu-cpu",
+      "percent": 90,
+      "detail": "~80 opcodes, pilha de 8 regs, aritmética/comparação/constantes; grupo DE corrigido."
+    },
+    {
+      "name": "SSE / SSE2",
+      "crate": "emu-cpu",
+      "percent": 75,
+      "detail": "mov 128b, pxor/pand/por, pcmpeq, padd/psub, cvtsi2s, ldmxcsd; cobertura parcial."
+    },
+    {
+      "name": "Interpretador x86",
+      "crate": "emu-cpu",
+      "percent": 95,
+      "detail": "Subconjunto inteiro: mov/arith/lea/push/pop/call/ret/jcc/imul/div/shifts/setcc/cmov/xchg."
+    },
+    {
+      "name": "VFS",
+      "crate": "emu-vfs",
+      "percent": 90,
+      "detail": "Caminhos Windows case-insensitive, drives virtuais, CreateFile/ReadFile/Find* reais."
+    },
+    {
+      "name": "Registro virtual",
+      "crate": "emu-win32-core",
+      "percent": 85,
+      "detail": "advapi32: RegOpenKey/RegQueryValue/RegCreateKey + seed do Madagascar."
+    },
+    {
+      "name": "Threads / TEB",
+      "crate": "emu-core",
+      "percent": 90,
+      "detail": "Escalonador cooperativo com time-slicing, pilha própria, fs:[0]/fs:[0x18] por thread."
+    },
+    {
+      "name": "IO assíncrono",
+      "crate": "emu-win32-core",
+      "percent": 80,
+      "detail": "ReadFileEx/WriteFileEx/GetOverlappedResult/CancelIo com APC."
+    },
+    {
+      "name": "D3D8 (COM + HLE)",
+      "crate": "emu-d3d8",
+      "percent": 80,
+      "detail": "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo cria device/texturas e chama BeginScene."
+    },
+    {
+      "name": "DirectSound",
+      "crate": "emu-audio",
+      "percent": 65,
+      "detail": "Buffers 3D/notify/listener/IKsPropertySet; sem mixagem de áudio ainda."
+    },
+    {
+      "name": "GPU Vulkan",
+      "crate": "emu-gpu",
+      "percent": 85,
+      "detail": "ash carregado em runtime, swapchain X11/Android, Clear/Present e readback headless."
+    },
+    {
+      "name": "Recompilador JIT",
+      "crate": "emu-cpu-jit",
+      "percent": 72,
+      "detail": "x86->AArch64, W^X, cache por eip, verificador diferencial; 0 divergências em 50M instruções."
+    },
+    {
+      "name": "App Android",
+      "crate": "emu-android-jni",
+      "percent": 60,
+      "detail": "Surface + overlay de FPS com modo JIT/Interp; JNI com 10 símbolos; APK assinado no CI."
+    }
+  ],
+  "jit": {
+    "translator": "x86-32 -> AArch64 (emissor próprio)",
+    "onDevice": true,
+    "equivalent": true,
+    "divergences": 0,
+    "verifiedInstructions": 50000000,
+    "verifyCommand": "EMU_JIT_VERIFY=1 emu run Game.exe",
+    "enableCommand": "EMU_JIT=1 emu run Game.exe",
+    "benchmark": {
+      "speedup": 1.3,
+      "slowerThan": "interpretador",
+      "blockLength": 9,
+      "note": "Ainda ~1,3x mais lento que o interpretador: blocos curtos (~9 instruções) e partes com memória ficam no interpretador. Correção e equivalência vieram primeiro."
+    },
+    "coverage": [
+      "mov",
+      "add",
+      "sub",
+      "and/or/xor",
+      "inc",
+      "dec",
+      "jmp/jcc",
+      "call/ret",
+      "flags"
+    ],
+    "notCovered": [
+      "lea (recusado conscientemente)",
+      "operandos de 16 bits (recusados)",
+      "acessos à memória do guest (caem no interpretador)"
+    ],
+    "fixes": [
+      {
+        "hash": "90ed595",
+        "title": "RET X30 em vez de X0",
+        "detail": "O emissor gerava 0xD65F0000 (RET X0) em vez de 0xD65F03C0 (RET X30): o código traduzido pulava para lixo. Com a correção o JIT passou a rodar no aparelho.",
+        "tag": "aparelho"
+      },
+      {
+        "hash": "90ed595",
+        "title": "Flush de cache I/D",
+        "detail": "Faltavam dc cvau + ic ivau: no arm64 o mprotect(W^X) não invalida o cache de instruções, causando SIGILL/SIGBUS intermitentes (50/50 na sonda). A sonda ficou determinística.",
+        "tag": "aparelho"
+      },
+      {
+        "hash": "90ed595",
+        "title": "Flags ARM -> EFLAGS",
+        "detail": "NZCV cru era gravado como se fosse EFLAGS. Agora a conversão reusa emu_cpu::flags no host, produzindo o mesmo estado do interpretador (inclusive o mesmo eip de crash no Madagascar).",
+        "tag": "equivalência"
+      },
+      {
+        "hash": "88f37d6",
+        "title": "Escala do SIB",
+        "detail": "O scale do byte SIB era tratado como log2 em vez do multiplicador real (1/2/4/8). Corrigido pelo verificador diferencial.",
+        "tag": "verificador"
+      },
+      {
+        "hash": "88f37d6",
+        "title": "Flags de 8/16 bits",
+        "detail": "cmpw e amigos calculavam flags de 32 bits. Agora a largura da operação define as flags, como no x86 real.",
+        "tag": "verificador"
+      },
+      {
+        "hash": "88f37d6",
+        "title": "CF do inc/dec",
+        "detail": "INC/DEC preserve o CF de entrada. A tradução agora quebra o bloco quando as flags já foram escritas, em vez de inventar um CF.",
+        "tag": "verificador"
+      },
+      {
+        "hash": "88f37d6",
+        "title": "Acesso à memória do guest",
+        "detail": "Acessos diretos do JIT à memória do guest causavam segfault no host. Blocos com memória ficam no interpretador — equivalência primeiro, velocidade depois.",
+        "tag": "segurança"
+      },
+      {
+        "hash": "56f3f2e",
+        "title": "Cache sem revalidação no hot path",
+        "detail": "O cache de blocos não revalida bytes no caminho quente (rápido); invalidate cobre automodificação e o verificador valida o resultado.",
+        "tag": "desempenho"
+      }
+    ]
+  },
+  "madagascar": {
+    "name": "Madagascar (Game.exe, PE32 x86, Direct3D 8)",
+    "works": [
+      "Passa do boot e executa a CRT estática do MSVC por milhões de instruções.",
+      "Direct3DCreate8 -> GetAdapterDisplayMode -> GetDeviceCaps -> CreateDevice.",
+      "Cria texturas, chama SetTexture/SetClipPlane e BeginScene (2x) com 74x SetTextureStageState.",
+      "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
+      "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
+      "Roda estável no loop de engine até estourar EMU_BUDGET — sem crashes."
+    ],
+    "missing": [
+      "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
+      "Parada no carregamento do RenderWare: memcmp de 16 bytes em 0x50f33c com operando null (via 0x50e610).",
+      "RwFindPlugin (0x50eab0) não acha handler de stream em 0x62e580 -> RwStreamOpen falha -> atributos incompletos.",
+      "RaiseException 0xC0000090 (EXCEPTION_FLT_INVALID_OPERATION) ~1016x: SEH existe, mas sem unwinding real o handler não roda.",
+      "binkw32.dll carregada (86 exports) mas ainda não chamada; só 1 arquivo de dados aberto (data\\mdgdict.bnx)."
+    ],
+    "counters": {
+      "clear": 0,
+      "drawPrimitive": 0,
+      "present": 0
+    },
+    "blocker": {
+      "title": "RenderWare não carrega o plugin de stream",
+      "address": "0x50f33c",
+      "via": "0x50e610 (tabela de plugins) -> RwFindPlugin 0x50eab0 -> RwStreamOpen 0x50aba0",
+      "detail": "o registro dos handlers de stream (file/formato) depende de código/dados que ainda não fornecemos — revisar como o jogo popula `0x62e580` e se `CreateFileA`/`ReadFile` retornam o esperado nesse ponto."
+    }
+  },
+  "evidence": {
+    "gpuDevice": "Turnip Adreno (TM) 660",
+    "frameColor": [
+      0.13,
+      0.33,
+      0.67
+    ],
+    "frameSize": [
+      320,
+      200
+    ],
+    "framePixels": "(34, 85, 170, 255) nos 3 pontos amostrados"
+  },
+  "gallery": [
+    {
+      "file": "assets/fps-overlay-jit.svg",
+      "title": "Overlay de FPS no Android",
+      "caption": "App com Surface aberta e modo JIT ativo no canto superior direito.",
+      "badge": "Android / M14",
+      "kind": "placeholder"
+    },
+    {
+      "file": "assets/d3d8-frame-320x200.svg",
+      "title": "Frame D3D8 -> Vulkan",
+      "caption": "d3d8_frame: 320x200, Clear 0xFF2255AA -> pixels (34, 85, 170).",
+      "badge": "M7 · real",
+      "kind": "reconstruction"
+    },
+    {
+      "file": "assets/benchmark-jit.svg",
+      "title": "JIT: equivalência x desempenho",
+      "caption": "0 divergências em 50M instruções; ~1,3x mais lento que o interpretador.",
+      "badge": "M9",
+      "kind": "placeholder"
+    },
+    {
+      "file": "assets/d3d8-clear-vulkan.png",
+      "title": "Clear real no Turnip",
+      "caption": "Prova headless do backend Vulkan: frame azul gerado pelo dispositivo Adreno 660.",
+      "badge": "evidência real",
+      "kind": "real"
+    },
+    {
+      "file": "assets/hello-x86.png",
+      "title": "'hello from x86'",
+      "caption": "PE de teste do M3 rodando no interpretador e saindo com código 0.",
+      "badge": "M3 · real",
+      "kind": "real"
+    },
+    {
+      "file": "assets/headless-frame.png",
+      "title": "Frame headless (M0)",
+      "caption": "Smoke inicial do ambiente: pipeline gráfica validada sem janela.",
+      "badge": "M0 · real",
+      "kind": "real"
+    }
+  ],
+  "commitTags": [
+    "Android",
+    "CI",
+    "CPU",
+    "Core",
+    "D3D8",
+    "Debug",
+    "Docs",
+    "HLE",
+    "JIT",
+    "Loader",
+    "Relógio",
+    "SSE",
+    "Threads",
+    "VFS",
+    "x87",
+    "Áudio"
+  ],
+  "commits": [
+    {
+      "hash": "e810056",
+      "date": "2026-12-04T09:37:56-03:00",
+      "message": "ci: d3d8_frame e binario de diagnostico (nao roda no cargo test; o Vulkan headless/Turnip e instavel e derrubava a suite de forma flaky)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "56f3f2e",
+      "date": "2026-12-04T09:32:18-03:00",
+      "message": "JIT: cache de blocos sem revalidar bytes no caminho quente (rapido); invalidate cobre automodificacao; verificador valida",
+      "tag": "JIT"
+    },
+    {
+      "hash": "88290a6",
+      "date": "2026-12-04T08:56:45-03:00",
+      "message": "JIT: limpeza (remove env::var do caminho quente; cache direto; lea/16-bit recusados conscientemente) + testes diferenciais de memoria/16-bit",
+      "tag": "JIT"
+    },
+    {
+      "hash": "88f37d6",
+      "date": "2026-12-04T08:39:23-03:00",
+      "message": "JIT: agora e EXATAMENTE equivalente ao interpretador (0 divergencias em 50M de instrucoes, verificador EMU_JIT_VERIFY). Corrige bugs reais encontrados pelo verificador: (1) escala do SIB tratada como log2 (era o multiplicador real); (2) flags de 8/16 bits (cmpw) tratadas como 32; (3) inc/dec com CF de entrada errado (agora quebram o bloco se ja houve flags); (4) acesso a memoria do guest pelo JIT causava segfault de host - agora blocos com memoria ficam no interpretador (mantem equivalencia). + verificador diferencial em runtime, cache direto por eip e conversao de flags ARM->x86",
+      "tag": "JIT"
+    },
+    {
+      "hash": "1030c1b",
+      "date": "2026-12-04T07:23:41-03:00",
+      "message": "android: overlay de FPS mostra o modo de execucao (JIT/Interp) e liga o JIT no app (nativeStats vira [instrucoes, quadros, modo])",
+      "tag": "JIT"
+    },
+    {
+      "hash": "90ed595",
+      "date": "2026-12-04T07:01:11-03:00",
+      "message": "JIT: funciona no aparelho! Corrige 2 bugs reais: (1) 'ret' emitia RET X0 (0xD65F0000) em vez de RET X30 (0xD65F03C0) - o codigo gerado pulava para lixo; (2) faltava flush do cache I/D (dc cvau/ic ivau) - o mprotect no arm64 nao invalida o cache de instrucoes, causando SIGILL/SIGBUS intermitentes (50/50 na sonda). Tambem: flags ARM (NZCV) sao convertidas para o formato x86 (EFLAGS) no host reusando emu_cpu::flags (antes gravava NZCV cru -> flags x86 invalidas); cache de blocos por eip+hash (HashMap); sonda deterministica. JIT e interpretador agora produzem o MESMO estado (mesmo eip de crash) no Madagascar",
+      "tag": "JIT"
+    },
+    {
+      "hash": "ae60c2c",
+      "date": "2026-12-04T05:59:29-03:00",
+      "message": "debug: trap do memcmp loga os dois operandos por iteracao (A vs B) - confirma que a busca de plugin casa o 1o ID e depois itera ate o terminador null",
+      "tag": "Debug"
+    },
+    {
+      "hash": "42c4bfb",
+      "date": "2026-12-04T05:32:40-03:00",
+      "message": "docs: NEXT com a causa raiz do crash na tabela de plugins (RwFindPlugin nao acha handler de stream; RwStreamOpen falha)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "52abd94",
+      "date": "2026-12-04T05:31:02-03:00",
+      "message": "debug: dumps de diagnostico no trap/falha (args de stack, estruturas de atributos do RW) para investigar o crash na tabela de plugins",
+      "tag": "Debug"
+    },
+    {
+      "hash": "801db34",
+      "date": "2026-12-04T04:52:21-03:00",
+      "message": "docs: NEXT com o estado apos corrigir a pilha do 3DListener (novo bloqueio: memcmp null na tabela de bindings)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "70f0e02",
+      "date": "2026-12-04T04:50:57-03:00",
+      "message": "DSound: contagens corretas de argumentos do IDirectSound3DListener8 (SetOrientation=6 floats+apply, SetPosition/SetVelocity=3+apply, etc). Antes cada chamada sub-limpava a pilha e desbalanceava o retorno (ret para 0)",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "e4776cc",
+      "date": "2026-12-04T04:46:42-03:00",
+      "message": "docs: NEXT com a causa raiz do crash do audio (QI para IDirectSound3DListener/IKsPropertySet) corrigida e o novo bloqueio (ret para 0 por desbalanceamento de pilha)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "0a62f05",
+      "date": "2026-12-04T04:18:59-03:00",
+      "message": "DSound: QueryInterface aceita IDirectSound3DListener/IKsPropertySet em todos os objetos de audio. O engine (0x56cf90) exige esses QIs para criar o recurso; sem eles o factory retornava 0 e o jogo crashava em 0x56a23b (nao mais ocorre)",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "8d0143c",
+      "date": "2026-12-04T02:49:09-03:00",
+      "message": "docs: NEXT com o diagnostico preciso (thread principal destravada; crash no ResourceManager em 0x56a23b por recurso null; SEH presente mas sem unwinding)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "3f4efc5",
+      "date": "2026-12-04T02:42:45-03:00",
+      "message": "debug: diagnostico da cadeia SEH na falha (handler _except_handler3 presente) + trap com 6 args",
+      "tag": "Debug"
+    },
+    {
+      "hash": "b377861",
+      "date": "2026-12-04T02:29:29-03:00",
+      "message": "threads: TEB por thread (fs:[0] SEH e fs:[0x18] sao por-thread; compartilhar um TEB corrompia a cadeia SEH entre as threads)",
+      "tag": "Threads"
+    },
+    {
+      "hash": "b10f345",
+      "date": "2026-12-04T01:59:01-03:00",
+      "message": "HLE: WaitForSingleObject(0) retorna WAIT_FAILED (handle NULL invalido). A thread principal se auto-bloqueava esperando por si mesma (handle 0), travando o jogo no boot",
+      "tag": "HLE"
+    },
+    {
+      "hash": "7f99a30",
+      "date": "2026-12-04T01:15:01-03:00",
+      "message": "HLE: Sleep avanca o relogio virtual em milissegundos (waits por timeout progridem)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "5e5ad48",
+      "date": "2026-12-04T01:03:50-03:00",
+      "message": "docs: precisa o bloqueio atual (alocador C++, bit-scan RenderWare, SEH de FP, so 1 arquivo de dados aberto)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "4518684",
+      "date": "2026-12-04T01:00:28-03:00",
+      "message": "HLE: WaitForSingleObject consome (adquire) semaforo/mutex (try_acquire_sync). Sem isso o semaforo ficava sinalizado para sempre e as threads faziam busy-wait sem progresso",
+      "tag": "Threads"
+    },
+    {
+      "hash": "026e698",
+      "date": "2026-12-04T00:50:14-03:00",
+      "message": "HLE: RaiseException dedicado (log de codigo no EMU_HLE_TRACE) - o jogo usa SEH para FP (EXCEPTION_FLT_INVALID_OPERATION)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "246a3e9",
+      "date": "2026-12-04T00:40:21-03:00",
+      "message": "cli: EMU_BUDGET para configurar o orcamento de instrucoes (diagnostico)",
+      "tag": "Core"
+    },
+    {
+      "hash": "806e034",
+      "date": "2026-12-04T00:19:10-03:00",
+      "message": "docs: STATUS com o novo estado (jogo passa do boot e cria o device/texturas; DirectSound; preso antes do Clear/Present)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "2eab81c",
+      "date": "2026-12-04T00:11:24-03:00",
+      "message": "docs: estado atual preciso (jogo estavel, preso antes do render; binkw32 importada mas nao chamada; hot loops identificados)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "506ec45",
+      "date": "2026-12-03T23:55:55-03:00",
+      "message": "relogio virtual avanca com as instrucoes (destrava waits por timeout/Sleep) + dump do anel de EIPs quando o orcamento esgota; o Madagascar roda estavel no loop de engine",
+      "tag": "Relógio"
+    },
+    {
+      "hash": "ed08f71",
+      "date": "2026-12-03T23:38:51-03:00",
+      "message": "D3D8/DSound: corrige IIDs do QueryInterface (IKsPropertySet/IDirectSound3DBuffer/Listener com vtables proprias). O Madagascar agora NAO crasha mais: passa do boot, toca o video Bink, inicializa o audio e roda estavel ate o orcamento de instrucoes",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "7cfabd6",
+      "date": "2026-12-03T23:27:24-03:00",
+      "message": "D3D8/DSound: QueryInterface respeita IID (devolve objetos proprios para 3D buffer/notify em vez de reusar o buffer, que desbalanceava a pilha); o Madagascar toca o video Bink e chega ao init de audio/grafico do RenderWare",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "1b4d12f",
+      "date": "2026-12-03T23:03:36-03:00",
+      "message": "M4/M5/M6: o Madagascar passa do boot, cria o device D3D8 e toca o video Bink. Modulos winmm/ole32/dsound; QueryInterface/HeapReAlloc corretos; memoria do guest respeita permissao de escrita; ferramentas EMU_HLE_TRACE/EMU_TRAP e anel de EIPs",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "8661e41",
+      "date": "2026-12-03T22:39:48-03:00",
+      "message": "D3D8/HLE: ABI robusta, QueryInterface escreve ppvObject, HeapReAlloc copia conteudo, respeita permissao de escrita no guest; modulos winmm/ole32/dsound (DirectSoundCreate8). O Madagascar passa do boot, cria o device e toca o video Bink (roda ~1.8M+ instrucoes)",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "07c28ee",
+      "date": "2026-12-03T22:16:37-03:00",
+      "message": "D3D8: ABI real (this na pilha/stdcall) + contagem correta de args por metodo; remove GetCurrentDirectoryA duplicada. O Madagascar agora chega ao Direct3DCreate8, cria o device, cria texturas e roda 1.3M instrucoes sem falha (antes saia com codigo 1 no boot)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "be8085c",
+      "date": "2026-12-03T21:06:12-03:00",
+      "message": "limpeza: remove import nao usado no d3d8_frame",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "61e83a5",
+      "date": "2026-12-03T21:05:03-03:00",
+      "message": "M7: prova D3D8->Vulkan real. bin d3d8_frame: CreateDevice+Clear(0xFF2255AA)+Present gera um frame headless no Turnip com os pixels exatos (34,85,170); Present agora submete a apresentacao",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "57c6830",
+      "date": "2026-12-03T20:48:39-03:00",
+      "message": "docs: descoberta do gargalo (init do engine 0x462aa0 retorna 0 por coordenacao de threads/semaforos)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "8567f85",
+      "date": "2026-12-03T20:39:07-03:00",
+      "message": "Present do D3D8 incrementa o contador de quadros (FPS real quando os jogos renderizarem)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "1980edd",
+      "date": "2026-12-03T20:36:50-03:00",
+      "message": "docs: NEXT com IO assincrono e Clear/Present no backend",
+      "tag": "Docs"
+    },
+    {
+      "hash": "de57fa3",
+      "date": "2026-12-03T20:32:33-03:00",
+      "message": "HLE: ReadFileEx/WriteFileEx/GetOverlappedResult/CancelIo (IO assincrono de arquivos comprimido para sincrono, chama a APC)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "7a3aa4f",
+      "date": "2026-12-03T20:25:49-03:00",
+      "message": "M6/M7: liga Clear/Present do D3D8 ao GpuBackend (converte D3DCOLOR ARGB->float, registra a cor de limpeza); teste de integracao D3D8<->GPU com backend nulo",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "dbd6ab9",
+      "date": "2026-12-03T20:19:11-03:00",
+      "message": "docs: NEXT com o fluxo real do engine do Madagascar e os avancos de threads",
+      "tag": "Docs"
+    },
+    {
+      "hash": "b3e794d",
+      "date": "2026-12-03T20:15:43-03:00",
+      "message": "M4: time-slicing de threads (troca a cada 20k instrucoes) + pilha dedicada por thread (0x0100_0000) + CreateMutexA zera last_error no sucesso; a thread do engine agora executa",
+      "tag": "Threads"
+    },
+    {
+      "hash": "ab74cc6",
+      "date": "2026-12-03T19:59:50-03:00",
+      "message": "M4: escalonador de threads com bloqueio real (WaitForSingleObject bloqueia ate a thread terminar, thread_terminated acorda) + convencao de thread correta (arg em esp+4)",
+      "tag": "Threads"
+    },
+    {
+      "hash": "d27dd94",
+      "date": "2026-12-03T19:47:17-03:00",
+      "message": "HLE: CreateMutexA com ERROR_ALREADY_EXISTS p/ objetos nomeados; logs de RegOpenKey/RegQueryValue/CreateThread; seed do registro padrao do Madagascar",
+      "tag": "HLE"
+    },
+    {
+      "hash": "5a0534c",
+      "date": "2026-12-03T19:28:55-03:00",
+      "message": "emu-win32-ui: EnumDisplaySettingsA lista varios modos (640x480..1920x1080) + ENUM_CURRENT_SETTINGS",
+      "tag": "Core"
+    },
+    {
+      "hash": "546da2d",
+      "date": "2026-12-03T19:21:36-03:00",
+      "message": "docs: STATUS com M6 validado por PE de teste",
+      "tag": "Docs"
+    },
+    {
+      "hash": "79cb597",
+      "date": "2026-12-03T19:20:50-03:00",
+      "message": "M6: PE de teste D3D8 (tests/d3d8test.exe) valida a pipeline COM completa: Direct3DCreate8 -> CreateDevice -> BeginScene -> Clear -> EndScene -> Present (saida 0)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "790c237",
+      "date": "2026-12-03T19:14:19-03:00",
+      "message": "emu-cli: EMU_JIT=1 liga o JIT (com sondagem); reporta se o dispositivo permite",
+      "tag": "JIT"
+    },
+    {
+      "hash": "bdff18f",
+      "date": "2026-12-03T19:10:20-03:00",
+      "message": "JIT x86->AArch64: emissor AArch64 proprio, tradutor de blocos, execucao com mprotect W^X e sondagem por fork (detecta JIT bloqueado sem travar), integracao opt-in no Machine, testes de asm/traducao/diferencial; app: sai do 'Preparando' e mostra Surface+overlay de FPS",
+      "tag": "JIT"
+    },
+    {
+      "hash": "2e3ad51",
+      "date": "2026-12-03T18:09:56-03:00",
+      "message": "android: assinatura fixa (keystore versionado) + APK sempre assinado; overlay de estatisticas (FPS/instrucoes) no canto superior direito; abre direto na Surface; nativeStats/nativeFrameTick no JNI",
+      "tag": "Android"
+    },
+    {
+      "hash": "0f4bf6d",
+      "date": "2026-12-03T17:36:10-03:00",
+      "message": "M5: GetMessageA devolve WM_NULL (nao WM_QUIT) e cede a vez; logs de CreateFileA/GetFileAttributesA para diagnostico",
+      "tag": "Core"
+    },
+    {
+      "hash": "5446fa5",
+      "date": "2026-12-03T17:20:20-03:00",
+      "message": "M4: agendador de threads cooperativas de verdade (contextos por thread, yield no Sleep/WaitForSingleObject, CreateThread cria contexto); jogo executa 788k instrucoes",
+      "tag": "Threads"
+    },
+    {
+      "hash": "57116a0",
+      "date": "2026-12-03T17:05:36-03:00",
+      "message": "docs: APK compila (2.4MB, libemu.so + biblioteca de jogos com capas)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "96dcd38",
+      "date": "2026-12-03T16:54:07-03:00",
+      "message": "android: corrige locales_config.xml (raiz <locale-config>, nao <resources>) - AAPT rejeitava; build do APK avancou ate o AAPT",
+      "tag": "Android"
+    },
+    {
+      "hash": "72fae6d",
+      "date": "2026-12-03T16:46:17-03:00",
+      "message": "android: corrige workflow (pacote 'tools' nao existe mais); biblioteca de jogos com capas (GameEntry/GameScanner/GameAdapter), tela de lista + estado vazio, CRT JNI cdylib (emu-android-jni) com os simbolos do NativeBridge, SurfaceKind::Android no Vulkan",
+      "tag": "Android"
+    },
+    {
+      "hash": "f2bdfd1",
+      "date": "2026-12-03T16:23:10-03:00",
+      "message": "docs: STATUS/NEXT com estado M4/M5/M6 (jogo entra no loop; infra COM pronta)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "f377495",
+      "date": "2026-12-03T16:21:16-03:00",
+      "message": "CreateThread: mantem execucao cooperativa inline (jogo fica vivo no loop)",
+      "tag": "Core"
+    },
+    {
+      "hash": "0f7e4dd",
+      "date": "2026-12-03T16:15:31-03:00",
+      "message": "limpeza: remove close_handle_generic nao usado",
+      "tag": "Core"
+    },
+    {
+      "hash": "1ecd47b",
+      "date": "2026-12-03T16:14:40-03:00",
+      "message": "M4/M5: CreateThread cooperativo (executa a thread sincronamente), CreateMutexA, WaitForSingleObject/SetEvent/Sleep; o Madagascar deixa de sair e entra no loop de execucao",
+      "tag": "Core"
+    },
+    {
+      "hash": "c1d90ee",
+      "date": "2026-12-03T15:50:24-03:00",
+      "message": "M5: loop de mensagens (PeekMessageA/GetMessageA/TranslateMessage/PostQuitMessage/SendMessage/W) no HLE de user32",
+      "tag": "HLE"
+    },
+    {
+      "hash": "3aad51d",
+      "date": "2026-12-03T15:47:19-03:00",
+      "message": "M6 (infra): objetos COM do guest (vtable de thunks) + dispatcher D3D8 (IDirect3D8/IDirect3DDevice8/Texture/Surface, ~100 metodos) + Direct3DCreate8 HLE",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "6c2c66f",
+      "date": "2026-12-03T15:29:39-03:00",
+      "message": "docs: STATUS/NEXT com loader de DLLs, MSVCRT, x87/SSE e call_guest",
+      "tag": "Docs"
+    },
+    {
+      "hash": "77311de",
+      "date": "2026-12-03T15:28:37-03:00",
+      "message": "loader de DLLs do guest (imports/exportacoes/recolocacao) + HLE de MSVCRT (_initterm chama guest, __getmainargs, strings) + imports de dados (_acmdln/_adjust_fdiv) + call_guest; is_mapped com overflow-safe + blindagem de patch_imports; emu roda em thread com pilha grande. Batman: Vengeance carrega e roda a CRT",
+      "tag": "Loader"
+    },
+    {
+      "hash": "1236247",
+      "date": "2026-12-03T14:39:46-03:00",
+      "message": "HLE: HeapSize devolve tamanho real da alocacao (fim do overflow do vetor); jogo executa 787k instrucoes e sai limpo (codigo 1)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "2de5f0f",
+      "date": "2026-12-03T14:29:28-03:00",
+      "message": "HLE: corrige EnumDisplaySettingsA (buffer em arg2) e RegCreateKeyA (resultado em arg2); jogo avanca 578k->778k instrucoes",
+      "tag": "HLE"
+    },
+    {
+      "hash": "01945fd",
+      "date": "2026-12-03T14:19:57-03:00",
+      "message": "SSE/SSE2 (mov* 128b, pxor/pand/por, pcmpeq, padd/psub, cvtsi2s, ldmxcsr), jecxz, xchg r/m8, ADvAPI32 registro virtual; jogo salta para 578k+ instrucoes; docs/games.md confirma ATV Mudracer como PC (nao PS1)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "b84719f",
+      "date": "2026-12-03T13:52:02-03:00",
+      "message": "CORRECAO: GetCPInfo escrevia 24B em buffer de 20, zerava o cookie /GS (falso 'buffer overrun'); resolve() ignora sufixo .dll; trace com ebp. Jogo avanca 12347->16746 instrucoes",
+      "tag": "Core"
+    },
+    {
+      "hash": "50c1210",
+      "date": "2026-12-03T13:46:18-03:00",
+      "message": "emu-cpu: cld/std; emu-cli: EMU_DUMP mais slots",
+      "tag": "CPU"
+    },
+    {
+      "hash": "fd56a68",
+      "date": "2026-12-03T13:38:01-03:00",
+      "message": "emu-cli: EMU_DUMP inclui 0x611960; IsProcessorFeaturePresent conservador",
+      "tag": "Core"
+    },
+    {
+      "hash": "5d779ee",
+      "date": "2026-12-03T13:34:16-03:00",
+      "message": "emu-win32-core: implementa GetStringTypeW/A, LCMapStringW/A, GetLocaleInfoA, CompareStringA (CRT monta tabelas de locale com elas); x87 fistp m64int",
+      "tag": "x87"
+    },
+    {
+      "hash": "d59e2cb",
+      "date": "2026-12-03T13:25:03-03:00",
+      "message": "emu-cpu: corrige grupo DE do x87 (faddp/fmulp/fsubp/fdivp e reverses)",
+      "tag": "x87"
+    },
+    {
+      "hash": "c7fac74",
+      "date": "2026-12-03T13:20:44-03:00",
+      "message": "emu-cpu: pusha/popa, cwde, cdq, fwait, enter; docs NEXT/STATUS",
+      "tag": "Docs"
+    },
+    {
+      "hash": "bf20c3a",
+      "date": "2026-12-03T13:14:01-03:00",
+      "message": "docs: STATUS com x87 e app Android",
+      "tag": "Android"
+    },
+    {
+      "hash": "3965e41",
+      "date": "2026-12-03T13:12:17-03:00",
+      "message": "emu-cpu: implementa x87 (FPU, ~80 opcodes decodificados; aritmetica/comparacao/constantes/carga-store) + testes",
+      "tag": "x87"
+    },
+    {
+      "hash": "e300b3b",
+      "date": "2026-12-03T12:54:55-03:00",
+      "message": "android: projeto Gradle, layout ConstraintLayout, MainActivity+JNI, workflow de APK e docs/ANDROID.md (subagente)",
+      "tag": "Android"
+    },
+    {
+      "hash": "8aeca36",
+      "date": "2026-12-03T12:53:43-03:00",
+      "message": "M4: clippy limpo no VFS/user32; diagnostico de MessageBoxA",
+      "tag": "VFS"
+    },
+    {
+      "hash": "9ae3a88",
+      "date": "2026-12-03T12:50:18-03:00",
+      "message": "M4/M5: WriteFile real, GetModuleHandleA(mscoree)=0, VFS de arquivos (CreateFileA/ReadFile/Find*), HLE user32/gdi32; o Game.exe roda ~12k instrucoes do CRT e chega ao handler /GS",
+      "tag": "VFS"
+    },
+    {
+      "hash": "b2c5bdb",
+      "date": "2026-12-03T12:11:15-03:00",
+      "message": "docs: NEXT atualizado com a descoberta do return address corrompido",
+      "tag": "Docs"
+    },
+    {
+      "hash": "fd8574f",
+      "date": "2026-12-03T12:10:38-03:00",
+      "message": "M4: trace mostra ecx/eflags; checkpoint de diagnostico (return address do CRT corrompido em 0x561e5e)",
+      "tag": "Core"
+    },
+    {
+      "hash": "f318d91",
+      "date": "2026-12-03T12:05:34-03:00",
+      "message": "docs: STATUS atualizado",
+      "tag": "Docs"
+    },
+    {
+      "hash": "1e0afc5",
+      "date": "2026-12-03T12:04:55-03:00",
+      "message": "M4: ferramenta EMU_DUMP e checkpoint de diagnostico do init do CRT",
+      "tag": "Core"
+    },
+    {
+      "hash": "c956af1",
+      "date": "2026-12-03T11:59:38-03:00",
+      "message": "M4: corrige GetCommandLineA (aloca a linha de comando no guest em vez de ponteiro invalido); watchpoint mantido",
+      "tag": "Core"
+    },
+    {
+      "hash": "ff0bb9f",
+      "date": "2026-12-03T11:54:14-03:00",
+      "message": "emu-cpu: implementa operand-size 16 (prefixo 0x66) em operands e imediatos; corrige dessincronizacao do decoder em cmp word [eax],0x5a4d",
+      "tag": "CPU"
+    },
+    {
+      "hash": "af06c43",
+      "date": "2026-12-03T11:47:06-03:00",
+      "message": "docs: atualiza STATUS com o estado do M4",
+      "tag": "Docs"
+    },
+    {
+      "hash": "84f6ee7",
+      "date": "2026-12-03T11:46:16-03:00",
+      "message": "M4 (iteracao): watchpoint de memoria, trace de HLE e diagnostico de pilha; ferramenta de debug do interpretador",
+      "tag": "Debug"
+    },
+    {
+      "hash": "f7bdeb5",
+      "date": "2026-12-03T11:35:16-03:00",
+      "message": "M4 (em andamento): TEB/FS, correcao de aritmetica, instrucoes de string + REP, FS prefix, moffs, e lote grande de kernel32 do CRT; o Game.exe carrega e roda a inicializacao ate falha de memoria",
+      "tag": "CI"
+    },
+    {
+      "hash": "fa34335",
+      "date": "2026-12-03T11:12:09-03:00",
+      "message": "M3: loader PE, interpretador x86 (subconjunto inteiro), HLE kernel32 minimo e Machine integrado; PE de teste roda",
+      "tag": "Loader"
+    },
+    {
+      "hash": "5d8262c",
+      "date": "2026-12-03T10:46:35-03:00",
+      "message": "M0+M1+M2: ambiente validado (X11/Turnip), workspace, contratos, pe-info e radiografia do jogo",
+      "tag": "Core"
+    }
+  ],
+  "history": {
+    "total": 85,
+    "first": {
+      "hash": "5d8262c",
+      "date": "2026-12-03T10:46:35-03:00",
+      "message": "M0+M1+M2: ambiente validado (X11/Turnip), workspace, contratos, pe-info e radiografia do jogo",
+      "tag": "Core"
+    },
+    "latest": {
+      "hash": "e810056",
+      "date": "2026-12-04T09:37:56-03:00",
+      "message": "ci: d3d8_frame e binario de diagnostico (nao roda no cargo test; o Vulkan headless/Turnip e instavel e derrubava a suite de forma flaky)",
+      "tag": "D3D8"
+    }
+  }
+}

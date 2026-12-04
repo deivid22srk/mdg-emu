@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#080d17">
+<meta name="description" content="Painel de progresso em tempo real do MDG Emu: emulador Windows x86-32 / Direct3D 8 escrito do zero em Rust, rodando no Android. JIT x86→AArch64 equivalente ao interpretador.">
+<title>MDG Emu — Progresso em tempo real</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<!-- ── Sprite de ícones ─────────────────────────────────────────────── -->
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h8l-1 8 11-13h-8l1-7Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m6 9 3 3-3 3M12 15h5"/></symbol>
+  <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M6 9h12a5 5 0 0 1 5 5v1a4 4 0 0 1-7 2l-2-2h-4l-2 2a4 4 0 0 1-7-2v-1a5 5 0 0 1 5-5Z"/><path d="M7 13v4M5 15h4M16 14h.01M19 16h.01"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 16l4-5 3 3 5-7"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11a6 6 0 0 1-6 6H9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-android" viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="12" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2M2 12h2M20 12h2M9 19v3M15 19v3M9 12h.01M15 12h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5l-8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 21V4M4 5h12l-2 4 2 4H4"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h4l3-8 5 16 3-8h5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-5 4 4 3-3 6 6"/></symbol>
+</svg>
+
+<div class="page-glow" aria-hidden="true"></div>
+
+<!-- ── Cabeçalho ────────────────────────────────────────────────────── -->
+<header class="topbar" id="topo">
+  <a class="brand" href="#topo" aria-label="MDG Emu — início">
+    <span class="brand-mark"><svg class="ico"><use href="#i-cpu"/></svg></span>
+    <span class="brand-text"><strong>MDG<span>Emu</span></strong><small>progress tracker</small></span>
+  </a>
+  <nav class="nav" aria-label="Navegação principal">
+    <a href="#visao">Visão geral</a>
+    <a href="#progresso">Progresso</a>
+    <a href="#jit">JIT</a>
+    <a href="#madagascar">Madagascar</a>
+    <a href="#galeria">Galeria</a>
+    <a href="#feed">Commits</a>
+  </nav>
+  <div class="top-live"><span class="pulse"></span><span>ao vivo</span></div>
+</header>
+
+<main>
+  <!-- ── Hero ────────────────────────────────────────────────────────── -->
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <div class="eyebrow"><span class="pulse"></span> Status do projeto · atualizado automaticamente</div>
+      <h1 id="hero-title">Windows x86-32 no Android.<br><em>Sem Wine. Sem DXVK. Sem Box64.</em></h1>
+      <p class="lead">Um emulador <strong>HLE</strong> escrito do zero em <strong>Rust</strong>: CPU x86-32 traduzida para <strong>AArch64</strong>, Direct3D 8 executado sobre <strong>Vulkan</strong> e um app Android com overlay de FPS. Cada marco, cada bug e cada commit — aqui, em tempo real.</p>
+      <div class="hero-badges">
+        <span class="badge"><svg class="ico"><use href="#i-shield"/></svg> HLE puro</span>
+        <span class="badge"><svg class="ico"><use href="#i-cpu"/></svg> Rust · 20 crates</span>
+        <span class="badge"><svg class="ico"><use href="#i-bolt"/></svg> JIT x86→AArch64</span>
+        <span class="badge"><svg class="ico"><use href="#i-gamepad"/></svg> D3D8 → Vulkan</span>
+      </div>
+      <div class="hero-actions">
+        <a class="btn primary" href="#jit">Ver o recompilador JIT <svg class="ico"><use href="#i-arrow"/></svg></a>
+        <a class="btn ghost" href="#feed">Linha do tempo <svg class="ico"><use href="#i-git"/></svg></a>
+      </div>
+    </div>
+
+    <div class="hero-visual">
+      <div class="device-card">
+        <div class="device-head">
+          <span class="device-icon"><svg class="ico"><use href="#i-terminal"/></svg></span>
+          <div><strong>Sessão de execução</strong><span>mdg-emu · progresso ao vivo</span></div>
+          <span class="device-state"><span class="pulse"></span> ativo</span>
+        </div>
+        <div class="terminal">
+          <div class="terminal-body">
+            <p><span class="prompt">$</span> EMU_JIT=1 emu run Game.exe</p>
+            <p class="dim">[jit] emissor AArch64 · cache por eip · W^X</p>
+            <p><span class="ok">✓</span> sonda no aparelho: <b>12/12 OK</b></p>
+            <p><span class="ok">✓</span> modo de execução: <b>JIT</b> no overlay</p>
+            <p><span class="ok">✓</span> verificador diferencial (50M): <b>0 divergências</b></p>
+            <p class="dim">[d3d8] CreateDevice ✓  texturas ✓  BeginScene ✓</p>
+            <p class="warn-text">! render: Clear 0 · DrawPrimitive 0 · Present 0</p>
+            <p class="dim">[rw] memcmp(16) em 0x50f33c com operando null</p>
+            <p class="cursor-line"><span class="prompt">$</span> <span class="caret"></span></p>
+          </div>
+        </div>
+        <div class="device-foot">
+          <span class="meta-chip"><svg class="ico"><use href="#i-git"/></svg><strong id="stamp-commits">85</strong> commits</span>
+          <span class="meta-chip"><svg class="ico"><use href="#i-layers"/></svg> 20 crates</span>
+          <span class="meta-chip"><svg class="ico"><use href="#i-shield"/></svg> HLE puro</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Métricas ao vivo ────────────────────────────────────────────── -->
+  <section class="metrics-wrap" id="painel" aria-label="Painel de métricas em tempo real">
+    <div class="metrics-head">
+      <div><h2><svg class="ico"><use href="#i-activity"/></svg> Painel em tempo real</h2><p>Dados lidos de <code>progress.json</code> a cada 5 segundos.</p></div>
+      <div class="sync"><span class="pulse"></span><span id="sync-label">sincronizado</span> · <span id="last-update">—</span></div>
+    </div>
+    <div class="metrics" id="metrics"><!-- preenchido por app.js --></div>
+    <div class="blocker-strip">
+      <svg class="ico"><use href="#i-flag"/></svg>
+      <strong>Bloqueio atual</strong>
+      <span id="blocker-text">RenderWare: memcmp(16) em 0x50f33c com operando null</span>
+    </div>
+  </section>
+
+  <!-- ── Visão geral ─────────────────────────────────────────────────── -->
+  <section class="section reveal" id="visao" aria-labelledby="visao-title">
+    <header class="section-head">
+      <span class="section-num">01 / Visão geral</span>
+      <h2 id="visao-title">Como o MDG Emu funciona</h2>
+      <p>O jogo é um PE32 de 32 bits. Em vez de emular um Windows completo, o emulador executa o código x86 do jogo e intercepta as chamadas às DLLs do sistema, implementando-as nativamente — a mesma linha de Yuzu e PPSSPP.</p>
+    </header>
+
+    <div class="feature-grid">
+      <article class="feature-card">
+        <div class="feature-icon blue"><svg class="ico"><use href="#i-shield"/></svg></div>
+        <h3>Emulação HLE</h3>
+        <p>Cerca de 130 funções de <code>kernel32</code>, user32/gdi32, advapi32, winmm, ole32 e dsound. Nenhuma camada de compatibilidade de terceiros.</p>
+        <span class="tag">ADR-0002</span>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon cyan"><svg class="ico"><use href="#i-cpu"/></svg></div>
+        <h3>x86-32 → AArch64</h3>
+        <p>Interpretador completo no subconjunto inteiro + recompilador JIT com emissor AArch64 próprio, W^X e verificação diferencial em tempo de execução.</p>
+        <span class="tag">M9</span>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon violet"><svg class="ico"><use href="#i-gamepad"/></svg></div>
+        <h3>D3D8 sobre Vulkan</h3>
+        <p>Objetos COM do guest (~100 métodos) falam apenas com o trait <code>GpuBackend</code>, que traduz Clear/Draw/Present para Vulkan via <code>ash</code>.</p>
+        <span class="tag">ADR-0004</span>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon green"><svg class="ico"><use href="#i-android"/></svg></div>
+        <h3>App Android</h3>
+        <p>Surface Vulkan, biblioteca de jogos com capas, controles touch/gamepad e overlay com FPS, instruções e o modo <b>JIT</b> ou <b>Interp</b>.</p>
+        <span class="tag">M13 / M14</span>
+      </article>
+    </div>
+
+    <div class="flow">
+      <div class="flow-node"><span class="flow-kicker">guest</span><strong>Game.exe</strong><small>PE32 · Direct3D 8</small></div>
+      <svg class="ico flow-arrow"><use href="#i-arrow"/></svg>
+      <div class="flow-node"><strong>Loader + HLE</strong><small>IAT · CRT · VFS · registry</small></div>
+      <svg class="ico flow-arrow"><use href="#i-arrow"/></svg>
+      <div class="flow-node"><strong>CPU</strong><small>interp / JIT AArch64</small></div>
+      <svg class="ico flow-arrow"><use href="#i-arrow"/></svg>
+      <div class="flow-node"><strong>GpuBackend</strong><small>COM → Vulkan</small></div>
+      <svg class="ico flow-arrow"><use href="#i-arrow"/></svg>
+      <div class="flow-node accent"><strong>Surface Android</strong><small>+ overlay de FPS</small></div>
+    </div>
+
+    <div class="note-grid">
+      <div class="note"><svg class="ico"><use href="#i-check"/></svg><div><strong>Deliberadamente não usamos</strong><p>Wine, DXVK, Box64, FEX ou contêiner. O binário release tem ~385 KB — meta de 15 MB folga.</p></div></div>
+      <div class="note"><svg class="ico"><use href="#i-layers"/></svg><div><strong>Fronteiras rígidas</strong><p><code>emu-api</code> é a única fonte de contratos; nenhum crate de implementação depende de outro diretamente.</p></div></div>
+    </div>
+  </section>
+
+  <!-- ── Progresso ───────────────────────────────────────────────────── -->
+  <section class="section reveal" id="progresso" aria-labelledby="progresso-title">
+    <header class="section-head">
+      <span class="section-num">02 / Marcos e componentes</span>
+      <h2 id="progresso-title">Radiografia do progresso</h2>
+      <p>Quinze frentes, do ambiente ao aparelho. Marcos concluídos em verde, em andamento em azul, bloqueados em âmbar.</p>
+    </header>
+    <div class="progress-toolbar">
+      <div class="legend"><span><i class="sw done"></i> concluído</span><span><i class="sw progress"></i> em andamento</span><span><i class="sw blocked"></i> bloqueado</span><span><i class="sw todo"></i> não iniciado</span></div>
+      <div class="overall"><span>conclusão média</span><strong id="overall-percent">—</strong></div>
+    </div>
+    <div class="milestone-grid" id="milestones"><!-- preenchido por app.js --></div>
+    <h3 class="subhead"><svg class="ico"><use href="#i-layers"/></svg> Componentes / crates</h3>
+    <div class="component-grid" id="components"><!-- preenchido por app.js --></div>
+  </section>
+
+  <!-- ── JIT em destaque ─────────────────────────────────────────────── -->
+  <section class="section reveal" id="jit" aria-labelledby="jit-title">
+    <div class="jit-hero">
+      <div class="jit-glow" aria-hidden="true"></div>
+      <header class="section-head light">
+        <span class="section-num">03 / Destaque · M9</span>
+        <h2 id="jit-title">O recompilador JIT</h2>
+        <p>Tradução x86→AArch64 escrita do zero, executando no aparelho — e <b>exatamente equivalente</b> ao interpretador sob o verificador diferencial.</p>
+      </header>
+      <div class="jit-stats">
+        <div><strong>0</strong><span>divergências em 50 milhões de instruções</span></div>
+        <div><strong>12/12</strong><span>sondas determinísticas no aparelho</span></div>
+        <div><strong>~1,3×</strong><span>mais lento que o interpretador (honesto)</span></div>
+      </div>
+      <div class="equivalence">
+        <svg class="ico"><use href="#i-check"/></svg>
+        <div><strong>EMU_JIT_VERIFY=1</strong><p>JIT e interpretador produzem o mesmo estado — inclusive o mesmo EIP de crash no Madagascar.</p></div>
+        <code>JIT ≡ interpretador</code>
+      </div>
+    </div>
+
+    <div class="jit-columns">
+      <article class="panel">
+        <h3><svg class="ico"><use href="#i-bolt"/></svg> Bugs reais corrigidos pelo verificador</h3>
+        <p class="panel-sub">Cada item abaixo veio de uma divergência observada, não de suposição. Clique para ver o detalhe.</p>
+        <div class="fix-list" id="jit-fixes"><!-- preenchido por app.js --></div>
+      </article>
+      <div class="jit-side">
+        <article class="panel chart-panel">
+          <h3><svg class="ico"><use href="#i-chart"/></svg> Equivalência × desempenho</h3>
+          <div class="chart-box"><canvas id="jitChart" height="220" aria-label="Comparação de desempenho entre interpretador e JIT"></canvas></div>
+          <p class="chart-note">Blocos curtos (~9 instruções por bloco) e blocos com acesso à memória executados no interpretador explicam o resultado. A meta atual é equivalência; velocidade vem depois.</p>
+        </article>
+        <article class="panel">
+          <h3><svg class="ico"><use href="#i-terminal"/></svg> Como reproduzir</h3>
+          <pre class="code-block"><span class="comment"># ligar o JIT</span>
+EMU_JIT=1 emu run Game.exe
+
+<span class="comment"># verificação diferencial</span>
+EMU_JIT_VERIFY=1 emu run Game.exe</pre>
+          <div class="chips" id="jit-coverage"><!-- preenchido por app.js --></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Madagascar ──────────────────────────────────────────────────── -->
+  <section class="section reveal" id="madagascar" aria-labelledby="madagascar-title">
+    <header class="section-head">
+      <span class="section-num">04 / Jogo foco</span>
+      <h2 id="madagascar-title">Madagascar: o que funciona e o que falta</h2>
+      <p>PE32 x86, D3D8, DirectSound, CRT linkada estaticamente e nenhum DRM. O jogo já roda de forma estável — o que falta é atravessar o carregamento do RenderWare.</p>
+    </header>
+    <div class="mad-columns">
+      <article class="mad-card works">
+        <header><span class="mad-icon"><svg class="ico"><use href="#i-check"/></svg></span><h3>Já funciona</h3></header>
+        <ul id="mad-works"><!-- preenchido por app.js --></ul>
+      </article>
+      <article class="mad-card missing">
+        <header><span class="mad-icon"><svg class="ico"><use href="#i-x"/></svg></span><h3>Ainda falta</h3></header>
+        <ul id="mad-missing"><!-- preenchido por app.js --></ul>
+      </article>
+    </div>
+    <div class="mad-bottom">
+      <div class="counters" id="mad-counters"><!-- preenchido por app.js --></div>
+      <div class="blocker-detail">
+        <span class="blocker-label"><svg class="ico"><use href="#i-flag"/></svg> Bloqueio atual</span>
+        <h3 id="blocker-title">RenderWare não carrega o plugin de stream</h3>
+        <p id="blocker-desc">—</p>
+        <code id="blocker-path">—</code>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Galeria ─────────────────────────────────────────────────────── -->
+  <section class="section reveal" id="galeria" aria-labelledby="galeria-title">
+    <header class="section-head">
+      <span class="section-num">05 / Evidências</span>
+      <h2 id="galeria-title">Galeria de screenshots</h2>
+      <p>Provas reais do repositório e reconstruções elegantes onde ainda não há captura de tela do jogo rodando. A galeria lê <code>progress.json</code>: basta adicionar arquivos e um item em <code>gallery</code>.</p>
+    </header>
+    <div class="gallery" id="gallery"><!-- preenchido por app.js --></div>
+  </section>
+
+  <!-- ── Feed de commits ─────────────────────────────────────────────── -->
+  <section class="section reveal" id="feed" aria-labelledby="feed-title">
+    <header class="section-head">
+      <span class="section-num">06 / Linha do tempo</span>
+      <h2 id="feed-title">Cada commit, uma conquista</h2>
+      <p>O feed é gerado diretamente do <code>git log</code>. Filtre por frente e acompanhe a evolução do primeiro commit até o mais recente.</p>
+    </header>
+    <div class="feed-tools">
+      <div class="filters" id="filters" aria-label="Filtrar commits"></div>
+      <span class="feed-count" id="feed-count">—</span>
+    </div>
+    <ol class="timeline" id="timeline"><!-- preenchido por app.js --></ol>
+    <div class="feed-more"><button class="btn ghost" id="load-more" type="button">Mostrar mais commits</button></div>
+  </section>
+
+  <!-- ── Rodapé ──────────────────────────────────────────────────────── -->
+  <footer class="footer">
+    <div class="footer-brand"><span class="brand-mark"><svg class="ico"><use href="#i-cpu"/></svg></span><div><strong>MDG Emu</strong><span>Windows x86-32 / Direct3D 8 no Android, em Rust puro.</span></div></div>
+    <div class="footer-meta">
+      <span id="footer-generated">—</span>
+      <span id="footer-commits">—</span>
+      <span>Interface Material You · progresso gerado por <code>scripts/update_progress.py</code></span>
+    </div>
+  </footer>
+</main>
+
+<!-- ── Navegação inferior (mobile, estilo Material 3) ───────────────── -->
+<nav class="bottom-nav" aria-label="Navegação rápida">
+  <a href="#visao"><svg class="ico"><use href="#i-layers"/></svg><span>Visão</span></a>
+  <a href="#progresso"><svg class="ico"><use href="#i-chart"/></svg><span>Progresso</span></a>
+  <a href="#jit"><svg class="ico"><use href="#i-bolt"/></svg><span>JIT</span></a>
+  <a href="#madagascar"><svg class="ico"><use href="#i-gamepad"/></svg><span>Jogo</span></a>
+  <a href="#feed"><svg class="ico"><use href="#i-git"/></svg><span>Commits</span></a>
+</nav>
+
+<!-- ── Lightbox ──────────────────────────────────────────────────────── -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Visualizador de imagem" hidden>
+  <button class="lightbox-close" id="lightbox-close" aria-label="Fechar">×</button>
+  <figure><img id="lightbox-img" alt=""><figcaption id="lightbox-caption"></figcaption></figure>
+</div>
+
+<a class="live-pill" href="#painel" aria-label="Ir para o painel em tempo real"><span class="pulse"></span><span id="live-pill-text">ao vivo</span></a>
+
+</body>
+</html>

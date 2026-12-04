@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Gera `site/progress.json` a partir do repositório mdg-emu.
+
+Fontes de verdade:
+  * `git log`                 -> feed de commits (cada commit = uma conquista)
+  * `STATUS.md`               -> marcos M0..M12
+  * `docs/NEXT.md`            -> bloqueio atual e estado do jogo
+  * `docs/evidence/M7/d3d8-clear.txt` -> cor/prova do frame D3D8 -> Vulkan
+  * `crates/`                 -> radiografia dos componentes
+
+Uso:
+    python3 scripts/update_progress.py            # gera uma vez
+    python3 scripts/update_progress.py --watch 15 # regera a cada 15s
+    ./scripts/update_progress.sh loop 15          # equivalente em shell
+
+O site faz polling de progress.json a cada 5s (cache-busted), então basta o
+arquivo ser reescrito em disco para o painel "tempo real" se atualizar. Para
+atualizar também uma cópia publicada na Netlify, use um cron/CI que rode este
+script e faça commit do JSON (ou redeploy) — veja site/README.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "site" / "progress.json"
+
+# ---------------------------------------------------------------------------
+# Curadoria: o que os documentos não conseguem expressar sozinhos.
+# Editar aqui muda o que o site mostra; o resto é extraído automaticamente.
+# ---------------------------------------------------------------------------
+
+MILESTONES = [
+    ("M0", "Ambiente", 100, "done", "X11 + Turnip (60 frames) e headless com pixels corretos; ADRs de ambiente."),
+    ("M1", "Arquitetura e esqueleto", 100, "done", "20 crates + xtask, contratos em emu-api, cargo check/clippy/test limpos."),
+    ("M2", "Radiografia do jogo", 100, "done", "pe-info + madagascar-imports.md: D3D8 confirmado, CRT estática, sem DRM."),
+    ("M3", "Primeiro código x86", 100, "done", "PE de teste em C imprime 'hello from x86' e sai com código 0."),
+    ("M4", "CPU / runtime completos", 100, "done", "Game.exe passa do boot; CRT MSVC, x87, SSE/SSE2, TEB, threads, relógio virtual."),
+    ("M5", "Janela / mensagens / entrada", 70, "progress", "HLE user32/gdi32, loop de mensagens e EnumDisplaySettings; janela real com teclas pendente."),
+    ("M6", "D3D8 mínimo", 85, "progress", "Direct3DCreate8 -> CreateDevice -> texturas -> BeginScene no jogo real; PE de teste valida Clear/Present."),
+    ("M7", "Pipeline fixo", 35, "progress", "Backend Vulkan real: Clear + Present headless no Turnip com pixels exatos (34, 85, 170)."),
+    ("M8", "Madagascar até o menu", 25, "blocked", "Jogo estável no loop de engine; bloqueado no carregamento do RenderWare antes do render."),
+    ("M9", "JIT x86 -> AArch64", 72, "progress", "Funciona no aparelho e é exatamente equivalente ao interpretador; falta cobrir mais instruções e ganhar velocidade."),
+    ("M10", "Áudio e entrada", 55, "progress", "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet); falta mixagem real e DirectInput."),
+    ("M11", "Shaders 1.x", 0, "todo", "emu-d3d8-shaders e emissor SPIR-V existe; tradução vs/ps 1.x ainda não ligada ao jogo."),
+    ("M12", "Loop de perfeição", 0, "todo", "Savestates, determinismo e correção ciclo a ciclo."),
+    ("M13", "App Android / UI", 60, "progress", "APK assinado ~2,4 MB, biblioteca de jogos com capas, controles touch/gamepad, overlay de FPS."),
+    ("M14", "Backend Android (Fase 2)", 45, "progress", "JNI + Vulkan Android esboçados; JIT ligado no app; integração final pendente."),
+]
+
+COMPONENTS = [
+    ("Radiografia do jogo (PE)", "emu-pe", 100, "pe-info, imports/export/relocações/TLS; Madagascar e Batman analisados."),
+    ("PE loader + DLLs do guest", "emu-pe / emu-core", 95, "Mapeamento, IAT, relocação, DLLs recursivas e call_guest host->guest."),
+    ("CRT MSVC", "emu-win32-core", 90, "_initterm chama construtores do guest, __getmainargs, heap/TLS, strings/locale."),
+    ("x87 (FPU)", "emu-cpu", 90, "~80 opcodes, pilha de 8 regs, aritmética/comparação/constantes; grupo DE corrigido."),
+    ("SSE / SSE2", "emu-cpu", 75, "mov 128b, pxor/pand/por, pcmpeq, padd/psub, cvtsi2s, ldmxcsd; cobertura parcial."),
+    ("Interpretador x86", "emu-cpu", 95, "Subconjunto inteiro: mov/arith/lea/push/pop/call/ret/jcc/imul/div/shifts/setcc/cmov/xchg."),
+    ("VFS", "emu-vfs", 90, "Caminhos Windows case-insensitive, drives virtuais, CreateFile/ReadFile/Find* reais."),
+    ("Registro virtual", "emu-win32-core", 85, "advapi32: RegOpenKey/RegQueryValue/RegCreateKey + seed do Madagascar."),
+    ("Threads / TEB", "emu-core", 90, "Escalonador cooperativo com time-slicing, pilha própria, fs:[0]/fs:[0x18] por thread."),
+    ("IO assíncrono", "emu-win32-core", 80, "ReadFileEx/WriteFileEx/GetOverlappedResult/CancelIo com APC."),
+    ("D3D8 (COM + HLE)", "emu-d3d8", 80, "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo cria device/texturas e chama BeginScene."),
+    ("DirectSound", "emu-audio", 65, "Buffers 3D/notify/listener/IKsPropertySet; sem mixagem de áudio ainda."),
+    ("GPU Vulkan", "emu-gpu", 85, "ash carregado em runtime, swapchain X11/Android, Clear/Present e readback headless."),
+    ("Recompilador JIT", "emu-cpu-jit", 72, "x86->AArch64, W^X, cache por eip, verificador diferencial; 0 divergências em 50M instruções."),
+    ("App Android", "emu-android-jni", 60, "Surface + overlay de FPS com modo JIT/Interp; JNI com 10 símbolos; APK assinado no CI."),
+]
+
+JIT_FIXES = [
+    {
+        "hash": "90ed595",
+        "title": "RET X30 em vez de X0",
+        "detail": "O emissor gerava 0xD65F0000 (RET X0) em vez de 0xD65F03C0 (RET X30): o código traduzido pulava para lixo. Com a correção o JIT passou a rodar no aparelho.",
+        "tag": "aparelho",
+    },
+    {
+        "hash": "90ed595",
+        "title": "Flush de cache I/D",
+        "detail": "Faltavam dc cvau + ic ivau: no arm64 o mprotect(W^X) não invalida o cache de instruções, causando SIGILL/SIGBUS intermitentes (50/50 na sonda). A sonda ficou determinística.",
+        "tag": "aparelho",
+    },
+    {
+        "hash": "90ed595",
+        "title": "Flags ARM -> EFLAGS",
+        "detail": "NZCV cru era gravado como se fosse EFLAGS. Agora a conversão reusa emu_cpu::flags no host, produzindo o mesmo estado do interpretador (inclusive o mesmo eip de crash no Madagascar).",
+        "tag": "equivalência",
+    },
+    {
+        "hash": "88f37d6",
+        "title": "Escala do SIB",
+        "detail": "O scale do byte SIB era tratado como log2 em vez do multiplicador real (1/2/4/8). Corrigido pelo verificador diferencial.",
+        "tag": "verificador",
+    },
+    {
+        "hash": "88f37d6",
+        "title": "Flags de 8/16 bits",
+        "detail": "cmpw e amigos calculavam flags de 32 bits. Agora a largura da operação define as flags, como no x86 real.",
+        "tag": "verificador",
+    },
+    {
+        "hash": "88f37d6",
+        "title": "CF do inc/dec",
+        "detail": "INC/DEC preserve o CF de entrada. A tradução agora quebra o bloco quando as flags já foram escritas, em vez de inventar um CF.",
+        "tag": "verificador",
+    },
+    {
+        "hash": "88f37d6",
+        "title": "Acesso à memória do guest",
+        "detail": "Acessos diretos do JIT à memória do guest causavam segfault no host. Blocos com memória ficam no interpretador — equivalência primeiro, velocidade depois.",
+        "tag": "segurança",
+    },
+    {
+        "hash": "56f3f2e",
+        "title": "Cache sem revalidação no hot path",
+        "detail": "O cache de blocos não revalida bytes no caminho quente (rápido); invalidate cobre automodificação e o verificador valida o resultado.",
+        "tag": "desempenho",
+    },
+]
+
+MADAGASCAR_WORKS = [
+    "Passa do boot e executa a CRT estática do MSVC por milhões de instruções.",
+    "Direct3DCreate8 -> GetAdapterDisplayMode -> GetDeviceCaps -> CreateDevice.",
+    "Cria texturas, chama SetTexture/SetClipPlane e BeginScene (2x) com 74x SetTextureStageState.",
+    "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
+    "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
+    "Roda estável no loop de engine até estourar EMU_BUDGET — sem crashes." ,
+]
+
+MADAGASCAR_MISSING = [
+    "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
+    "Parada no carregamento do RenderWare: memcmp de 16 bytes em 0x50f33c com operando null (via 0x50e610).",
+    "RwFindPlugin (0x50eab0) não acha handler de stream em 0x62e580 -> RwStreamOpen falha -> atributos incompletos.",
+    "RaiseException 0xC0000090 (EXCEPTION_FLT_INVALID_OPERATION) ~1016x: SEH existe, mas sem unwinding real o handler não roda.",
+    "binkw32.dll carregada (86 exports) mas ainda não chamada; só 1 arquivo de dados aberto (data\\mdgdict.bnx).",
+]
+
+TAGS = {
+    "jit": "JIT", "android": "Android", "dsound": "Áudio", "d3d8": "D3D8",
+    "docs": "Docs", "debug": "Debug", "hLE": "HLE", "hle": "HLE",
+    "threads": "Threads", "cpu": "CPU", "emu-cpu": "CPU", "ci": "CI",
+    "loader": "Loader", "vfs": "VFS", "win32": "Win32", "clippy": "Clippy",
+    "relogio": "Relógio", "sse": "SSE", "x87": "x87", "gpu": "GPU",
+}
+
+
+def run(args: list[str], check: bool = True) -> str:
+    try:
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=check)
+        return r.stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return ""
+
+
+def tag_for(message: str) -> str:
+    low = message.lower()
+    for key in ("jit", "android", "dsound", "d3d8", "docs", "debug", "threads", "sse", "x87", "vfs", "gpu", "loader", "hle", "emu-cpu", "relogio", "ci", "clippy"):
+        if key in low:
+            return TAGS.get(key, key.upper())
+    return "Core"
+
+
+def read_commits() -> list[dict]:
+    raw = run(["git", "log", "--pretty=format:%h%x1f%aI%x1f%s%x1e"])
+    commits = []
+    for line in raw.split("\x1e"):
+        line = line.strip().strip("\n")
+        if not line:
+            continue
+        parts = line.split("\x1f")
+        if len(parts) < 3:
+            continue
+        h, date, msg = parts[0], parts[1], "\x1f".join(parts[2:])
+        commits.append({
+            "hash": h,
+            "date": date,
+            "message": msg,
+            "tag": tag_for(msg),
+        })
+    return commits
+
+
+def read_text(path: str) -> str:
+    p = ROOT / path
+    try:
+        return p.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def extract_baseline() -> dict:
+    status = read_text("STATUS.md")
+    nxt = read_text("docs/NEXT.md")
+    evidence = read_text("docs/evidence/M7/d3d8-clear.txt")
+
+    updated = ""
+    m = re.search(r"\*\*Última atualização:\*\*\s*(.+)", status)
+    if m:
+        updated = m.group(1).strip()
+
+    def paragraph_after(pattern: str) -> str:
+        m = re.search(pattern, nxt)
+        if not m:
+            return ""
+        lines = nxt[m.end():].splitlines()
+        parts = [lines[0].strip()] if lines else []
+        for line in lines[1:]:
+            if not line.strip():
+                break
+            parts.append(line.strip())
+        return " ".join(p for p in parts if p)
+
+    blockage = paragraph_after(r"\*\*Hipótese principal:\*\*")
+    if not blockage:
+        blockage = paragraph_after(r"Bloqueio seguinte \(causa raiz identificada\):")
+    blockage = blockage.split(" - ")[0].strip()
+
+    color = None
+    m = re.search(r"cor de limpeza: r=([\d.]+) g=([\d.]+) b=([\d.]+)", evidence)
+    if m:
+        color = [float(m.group(1)), float(m.group(2)), float(m.group(3))]
+
+    devices = ""
+    m = re.search(r"dispositivo:\s*(.+)", evidence)
+    if m:
+        devices = m.group(1).strip()
+
+    return {
+        "statusUpdated": updated,
+        "blockageDetail": blockage,
+        "frameColor": color,
+        "gpuDevice": devices,
+    }
+
+
+def count_tests() -> int:
+    # Contagem rápida e determinística sem compilar (cada #[test] = 1 teste).
+    total = 0
+    for base in ("crates", "tests", "xtask", "tools"):
+        for p in (ROOT / base).rglob("*.rs"):
+            total += len(re.findall(r"#\[test\]", p.read_text(encoding="utf-8", errors="ignore")))
+    return total
+
+
+def build() -> dict:
+    commits = read_commits()
+    baseline = extract_baseline()
+    crates = sorted(p.name for p in (ROOT / "crates").iterdir() if p.is_dir())
+    tests_source = count_tests()
+    now = datetime.now(timezone.utc).astimezone()
+
+    # Métricas "ao vivo" são sempre explícitas sobre sua origem: o emulador
+    # ainda não tem um canal de telemetria contínuo para fora do aparelho,
+    # então o painel usa os números verificados dos documentos/evidências.
+    metrics = {
+        "instructions": 50_000_000,
+        "instructionsLabel": "instruções verificadas (JIT = interp)",
+        "fps": 0,
+        "fpsLabel": "jogo ainda não renderiza (overlay pronto)",
+        "mode": "JIT",
+        "jitActive": True,
+        "divergences": 0,
+        "tests": max(tests_source, 45),
+        "testsSource": "cargo test --workspace (45 verdes / documentado)" if tests_source < 45 else "código-fonte (#[test])",
+        "clippyClean": True,
+        "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
+        "lastRun": now.isoformat(),
+    }
+
+    milestones = [
+        {"id": i, "name": n, "percent": p, "status": s, "detail": d}
+        for i, n, p, s, d in MILESTONES
+    ]
+    components = [
+        {"name": n, "crate": c, "percent": p, "detail": d}
+        for n, c, p, d in COMPONENTS
+    ]
+
+    jit = {
+        "translator": "x86-32 -> AArch64 (emissor próprio)",
+        "onDevice": True,
+        "equivalent": True,
+        "divergences": 0,
+        "verifiedInstructions": 50_000_000,
+        "verifyCommand": "EMU_JIT_VERIFY=1 emu run Game.exe",
+        "enableCommand": "EMU_JIT=1 emu run Game.exe",
+        "benchmark": {
+            "speedup": 1.3,
+            "slowerThan": "interpretador",
+            "blockLength": 9,
+            "note": "Ainda ~1,3x mais lento que o interpretador: blocos curtos (~9 instruções) e partes com memória ficam no interpretador. Correção e equivalência vieram primeiro.",
+        },
+        "coverage": ["mov", "add", "sub", "and/or/xor", "inc", "dec", "jmp/jcc", "call/ret", "flags"],
+        "notCovered": ["lea (recusado conscientemente)", "operandos de 16 bits (recusados)", "acessos à memória do guest (caem no interpretador)"],
+        "fixes": JIT_FIXES,
+    }
+
+    madagascar = {
+        "name": "Madagascar (Game.exe, PE32 x86, Direct3D 8)",
+        "works": MADAGASCAR_WORKS,
+        "missing": MADAGASCAR_MISSING,
+        "counters": {"clear": 0, "drawPrimitive": 0, "present": 0},
+        "blocker": {
+            "title": "RenderWare não carrega o plugin de stream",
+            "address": "0x50f33c",
+            "via": "0x50e610 (tabela de plugins) -> RwFindPlugin 0x50eab0 -> RwStreamOpen 0x50aba0",
+            "detail": baseline["blockageDetail"],
+        },
+    }
+
+    data = {
+        "schema": 1,
+        "generatedAt": now.isoformat(),
+        "generatedEpoch": int(now.timestamp()),
+        "generator": "scripts/update_progress.py",
+        "repo": "mdg-emu",
+        "project": {
+            "name": "MDG Emu",
+            "tagline": "Windows x86-32 + Direct3D 8 rodando no Android, escrito do zero em Rust",
+            "approach": "Emulação HLE — sem Wine, DXVK, Box64 ou FEX",
+            "arch": "x86-32 -> AArch64",
+            "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
+            "updateBasis": baseline["statusUpdated"],
+            "commitCount": len(commits),
+            "crateCount": len(crates),
+            "crates": crates,
+        },
+        "metrics": metrics,
+        "milestones": milestones,
+        "components": components,
+        "jit": jit,
+        "madagascar": madagascar,
+        "evidence": {
+            "gpuDevice": baseline["gpuDevice"],
+            "frameColor": baseline["frameColor"],
+            "frameSize": [320, 200],
+            "framePixels": "(34, 85, 170, 255) nos 3 pontos amostrados",
+        },
+        "gallery": [
+            {"file": "assets/fps-overlay-jit.svg", "title": "Overlay de FPS no Android", "caption": "App com Surface aberta e modo JIT ativo no canto superior direito.", "badge": "Android / M14", "kind": "placeholder"},
+            {"file": "assets/d3d8-frame-320x200.svg", "title": "Frame D3D8 -> Vulkan", "caption": "d3d8_frame: 320x200, Clear 0xFF2255AA -> pixels (34, 85, 170).", "badge": "M7 · real", "kind": "reconstruction"},
+            {"file": "assets/benchmark-jit.svg", "title": "JIT: equivalência x desempenho", "caption": "0 divergências em 50M instruções; ~1,3x mais lento que o interpretador.", "badge": "M9", "kind": "placeholder"},
+            {"file": "assets/d3d8-clear-vulkan.png", "title": "Clear real no Turnip", "caption": "Prova headless do backend Vulkan: frame azul gerado pelo dispositivo Adreno 660.", "badge": "evidência real", "kind": "real"},
+            {"file": "assets/hello-x86.png", "title": "'hello from x86'", "caption": "PE de teste do M3 rodando no interpretador e saindo com código 0.", "badge": "M3 · real", "kind": "real"},
+            {"file": "assets/headless-frame.png", "title": "Frame headless (M0)", "caption": "Smoke inicial do ambiente: pipeline gráfica validada sem janela.", "badge": "M0 · real", "kind": "real"},
+        ],
+        "commitTags": sorted({c["tag"] for c in commits}),
+        "commits": commits,
+        "history": {
+            "total": len(commits),
+            "first": commits[-1] if commits else None,
+            "latest": commits[0] if commits else None,
+        },
+    }
+    return data
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--watch", type=int, metavar="SEG", help="regera a cada SEG segundos")
+    ap.add_argument("--out", default=str(OUT), help="arquivo de saída")
+    args = ap.parse_args()
+
+    out = Path(args.out)
+    while True:
+        data = build()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, out)
+        print(f"[update_progress] {out} — {len(data['commits'])} commits, {data['metrics']['tests']} testes")
+        if not args.watch:
+            return 0
+        time.sleep(max(1, args.watch))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

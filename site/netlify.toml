@@ -1,0 +1,15 @@
+# Site estático puro — sem build.
+[build]
+  publish = "."
+  command = ""
+
+[[headers]]
+  for = "progress.json"
+  [headers.values]
+    Cache-Control = "no-store, max-age=0"
+    Content-Type = "application/json; charset=utf-8"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=3600"

@@ -262,6 +262,21 @@ impl<'a> Decoder<'a> {
             self.i32()
         }
     }
+
+    /// Operando de registrador de uso geral para um campo `reg`/`r/m` de 8/16/32
+    /// bits, respeitando o prefixo `0x66` (operand-size 16). Sem isso o campo
+    /// `reg` ficava sempre em 32 bits (ex.: `cmp bx, [mem]` virava `cmp ebx, mem`).
+    ///
+    /// `size` é o tamanho base da instrução (1 para formas de byte, 4 para as
+    /// demais). Retorna `Reg16` quando o prefixo `0x66` está ativo e a forma é
+    /// de 16/32 bits.
+    fn reg(&self, idx: u8, size: u8) -> Operand {
+        match size {
+            1 => Operand::Reg8(idx),
+            _ if self.op16 => Operand::Reg16(idx),
+            _ => Operand::Reg32(idx),
+        }
+    }
 }
 
 fn gpr(regs: &emu_api::cpu::Registers, idx: u8) -> u32 {
@@ -1152,7 +1167,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let off = d.i32()?;
             let m = mem_simple(off, if d.op16 { 2 } else { 4 }, d.seg);
             Insn::Mov {
-                dst: Operand::Reg32(0),
+                dst: d.reg(0, 4),
                 src: Operand::Mem(m),
             }
         }
@@ -1169,7 +1184,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let m = mem_simple(off, if d.op16 { 2 } else { 4 }, d.seg);
             Insn::Mov {
                 dst: Operand::Mem(m),
-                src: Operand::Reg32(0),
+                src: d.reg(0, 4),
             }
         }
         // push/pop 16-bit (com prefixo 0x66)
@@ -1205,7 +1220,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             let imm = d.imm()?;
             Insn::Imul {
-                dst: Some(Operand::Reg32((m >> 3) & 7)),
+                dst: Some(d.reg((m >> 3) & 7, 4)),
                 src: rm,
                 imm: Some(imm),
             }
@@ -1216,7 +1231,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             let imm = d.i8()? as i32;
             Insn::Imul {
-                dst: Some(Operand::Reg32((m >> 3) & 7)),
+                dst: Some(d.reg((m >> 3) & 7, 4)),
                 src: rm,
                 imm: Some(imm),
             }
@@ -1241,7 +1256,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // mov r/m32, r32
         0x89 => {
             let m = d.u8()?;
-            let src = Operand::Reg32((m >> 3) & 7);
+            let src = d.reg((m >> 3) & 7, 4);
             let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             Insn::Mov { dst, src }
         }
@@ -1255,7 +1270,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // mov r32, r/m32
         0x8B => {
             let m = d.u8()?;
-            let dst = Operand::Reg32((m >> 3) & 7);
+            let dst = d.reg((m >> 3) & 7, 4);
             let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             Insn::Mov { dst, src }
         }
@@ -1303,8 +1318,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         },
         // mov r32, imm32
         0xB8..=0xBF => Insn::Mov {
-            dst: Operand::Reg32(op - 0xB8),
-            src: Operand::Imm(d.imm()?, 4),
+            dst: d.reg(op - 0xB8, 4),
+            src: Operand::Imm(d.imm()?, if d.op16 { 2 } else { 4 }),
         },
         // add/sub/and/or/xor/cmp: 8-bit forms
         0x00 | 0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
@@ -1326,35 +1341,36 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // arith r/m32, r32
         0x01 | 0x09 | 0x11 | 0x19 | 0x21 | 0x29 | 0x31 | 0x39 => {
             let m = d.u8()?;
-            let src = Operand::Reg32((m >> 3) & 7);
+            let src = d.reg((m >> 3) & 7, 4);
             let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             arith_rm_r(op, dst, src)?
         }
         // arith r32, r/m32
         0x03 | 0x0B | 0x13 | 0x1B | 0x23 | 0x2B | 0x33 | 0x3B => {
             let m = d.u8()?;
-            let dst = Operand::Reg32((m >> 3) & 7);
+            let dst = d.reg((m >> 3) & 7, 4);
             let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             arith_r_rm(op, dst, src)?
         }
         // arith eax, imm32
         0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D => {
-            arith_r_imm(op, Operand::Reg32(0), Operand::Imm(d.imm()?, 4))?
+            let size = if d.op16 { 2 } else { 4 };
+            arith_r_imm(op, d.reg(0, 4), Operand::Imm(d.imm()?, size))?
         }
         // inc/dec r32
-        0x40..=0x47 => Insn::Inc(Operand::Reg32(op - 0x40)),
-        0x48..=0x4F => Insn::Dec(Operand::Reg32(op - 0x48)),
+        0x40..=0x47 => Insn::Inc(d.reg(op - 0x40, 4)),
+        0x48..=0x4F => Insn::Dec(d.reg(op - 0x48, 4)),
         // test r/m32, r32
         0x85 => {
             let m = d.u8()?;
-            let src = Operand::Reg32((m >> 3) & 7);
+            let src = d.reg((m >> 3) & 7, 4);
             let dst = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             Insn::Test { dst, src }
         }
         // xchg r/m32, r32
         0x87 => {
             let m = d.u8()?;
-            let b = Operand::Reg32((m >> 3) & 7);
+            let b = d.reg((m >> 3) & 7, 4);
             let a = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
             Insn::Xchg { a, b }
         }
@@ -1374,8 +1390,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         }
         // test eax, imm32
         0xA9 => Insn::Test {
-            dst: Operand::Reg32(0),
-            src: Operand::Imm(d.imm()?, 4),
+            dst: d.reg(0, 4),
+            src: Operand::Imm(d.imm()?, if d.op16 { 2 } else { 4 }),
         },
         // test al, imm8
         0xA8 => Insn::Test {
@@ -1491,8 +1507,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         0xF4 => Insn::Hlt,
         // xchg eax, r32 (91..97)
         0x91..=0x97 => Insn::Xchg {
-            a: Operand::Reg32(0),
-            b: Operand::Reg32(op - 0x90),
+            a: d.reg(0, 4),
+            b: d.reg(op - 0x90, 4),
         },
         // 0F ...
         0x0F => {
@@ -1520,7 +1536,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 // cmovcc r32, r/m32
                 0x40..=0x4F => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
                     Insn::Cmov {
                         cond: Cond::from_code(op2 - 0x40),
@@ -1531,7 +1547,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 // imul r32, r/m32
                 0xAF => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
                     Insn::Imul {
                         dst: Some(dst),
@@ -1542,28 +1558,28 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 // movzx r32, r/m8
                 0xB6 => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
                     Insn::Movzx { dst, src }
                 }
                 // movzx r32, r/m16
                 0xB7 => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 2)?;
                     Insn::Movzx { dst, src }
                 }
                 // movsx r32, r/m8
                 0xBE => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
                     Insn::Movsx { dst, src }
                 }
                 // movsx r32, r/m16
                 0xBF => {
                     let m = d.u8()?;
-                    let dst = Operand::Reg32((m >> 3) & 7);
+                    let dst = d.reg((m >> 3) & 7, 4);
                     let src = decode_rm(&mut d, regs, m >> 6, m & 7, 2)?;
                     Insn::Movsx { dst, src }
                 }

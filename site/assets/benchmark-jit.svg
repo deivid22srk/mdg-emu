@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 460" role="img" aria-label="Gráfico de equivalência e desempenho do JIT">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1424"/><stop offset="1" stop-color="#14233d"/>
+    </linearGradient>
+    <linearGradient id="barA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2ea8ff"/><stop offset="1" stop-color="#1b5fa8" stop-opacity=".45"/>
+    </linearGradient>
+    <linearGradient id="barB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#18e0a0"/><stop offset="1" stop-color="#0e7d63" stop-opacity=".45"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="460" fill="url(#bg)"/>
+  <g font-family="sans-serif">
+    <text x="40" y="52" fill="#eaf4ff" font-size="26" font-weight="700">JIT: correção primeiro, velocidade depois</text>
+    <text x="40" y="78" fill="#8fa8c6" font-size="15">AMS2 · verificador diferencial EMU_JIT_VERIFY=1</text>
+  </g>
+  <g stroke="#2c4261" stroke-width="1">
+    <path d="M60 130H760 M60 190H760 M60 250H760 M60 310H760"/>
+  </g>
+  <g font-family="monospace" font-size="12" fill="#6f88a8">
+    <text x="40" y="134">1.0x</text><text x="40" y="194">0.75x</text><text x="40" y="254">0.5x</text><text x="40" y="314">0.25x</text>
+  </g>
+  <rect x="160" y="130" width="110" height="180" rx="6" fill="url(#barA)"/>
+  <rect x="360" y="160" width="110" height="150" rx="6" fill="url(#barB)"/>
+  <g font-family="sans-serif" font-size="14" fill="#d7ecff">
+    <text x="173" y="120">Interpretador</text>
+    <text x="392" y="150">JIT (atual)</text>
+    <text x="173" y="340" fill="#8fa8c6" font-size="13">baseline</text>
+    <text x="392" y="340" fill="#ffcc66" font-size="13">~0,77x (1,3x mais lento)</text>
+  </g>
+  <g>
+    <rect x="540" y="130" width="216" height="122" rx="12" fill="#0b1220" stroke="#18e0a0" stroke-opacity=".55"/>
+    <text x="558" y="162" font-family="monospace" font-size="14" fill="#18e0a0">0 divergências</text>
+    <text x="558" y="190" font-family="monospace" font-size="14" fill="#d7ecff">50.000.000 instruções</text>
+    <text x="558" y="218" font-family="monospace" font-size="13" fill="#8fa8c6">JIT ≡ interpretador</text>
+    <text x="558" y="240" font-family="monospace" font-size="12" fill="#8fa8c6">mesmo eip de crash</text>
+  </g>
+  <g font-family="sans-serif" font-size="14" fill="#8fa8c6">
+    <text x="40" y="396">Blocos curtos (~9 instruções) e acessos à memória no interpretador limitam o ganho.</text>
+    <text x="40" y="422">Intervalo de referência: comparação relativa, não benchmark científico.</text>
+  </g>
+</svg>

@@ -1164,6 +1164,41 @@ impl Machine {
                             let a0 = self.mem.read_u32(sp).unwrap_or(0);
                             let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
                             eprintln!("   args: p1={a0:#x} p2={a1:#x}");
+                            // Despeja palavras da pilha do frame (diagnóstico do
+                            // loop de atributos do RenderWare em 0x50e5f1).
+                            let mut sd = String::new();
+                            for k in 0..12u32 {
+                                let v = self.mem.read_u32(sp.wrapping_add(k * 4)).unwrap_or(0);
+                                sd.push_str(&format!(" [+{:#x}]={:#x}", k * 4, v));
+                            }
+                            eprintln!("   stack:{sd}");
+                            if t == 0x0050_e5f1 {
+                                let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
+                                let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);
+                                let aa = self.mem.read_u32(a.wrapping_add(0x10)).unwrap_or(0);
+                                let ba = self.mem.read_u32(b.wrapping_add(0x10)).unwrap_or(0);
+                                let run = self.mem.read_u32(sp.wrapping_add(0x2c)).unwrap_or(0);
+                                let cnt =
+                                    self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0) & 0xFFFF;
+                                let p1 = self.mem.read_u32(aa.wrapping_add(run)).unwrap_or(0xDEAD);
+                                let p2 = self
+                                    .mem
+                                    .read_u32(ba.wrapping_add(self.regs.edi))
+                                    .unwrap_or(0xDEAD);
+                                eprintln!(
+                                    "   LOOP A={a:#x} Aarr={aa:#x} run={run:#x} -> p1={p1:#x} | B={b:#x} Barr={ba:#x} edi={:#x} -> p2={p2:#x} cnt={cnt}",
+                                    self.regs.edi
+                                );
+                            }
+                            if t == 0x0050_e5e8 || t == 0x0050_e634 {
+                                let raw = self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0);
+                                eprintln!(
+                                    "   BOUND raw[esp+0x28]={raw:#010x} word={:#x} bx={:#x} eflags={:#x}",
+                                    raw & 0xFFFF,
+                                    self.regs.ebx & 0xFFFF,
+                                    self.regs.eflags
+                                );
+                            }
                             // Registro de plugins: [ebp+0x4c] e a contagem [+0xc].
                             let ebp = self.regs.ebp;
                             if ebp > 0x1000 {
