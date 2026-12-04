@@ -1047,7 +1047,12 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     match ctx.file_read(handle, want) {
         Some(data) => {
             if std::env::var("EMU_FILE_TRACE").is_ok() {
-                eprintln!("[ReadFile] h={handle:#x} want={want} got={}", data.len());
+                if data.len() == 12 {
+                    eprintln!("[ReadFile] h={handle:#x} 12B: {}", data
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>());
+                }
             }
             ctx.memory_write_buf(buf, &data)?;
             if read_ptr != 0 {
