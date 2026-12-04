@@ -256,12 +256,13 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
 private fun connectedGamepads(context: Context): List<String> {
     return runCatching {
         val manager = context.getSystemService(Context.INPUT_SERVICE) as InputManager
-        manager.inputDeviceIds.mapNotNull { id ->
-            val device = InputDevice.getDevice(id)
-            val sources = device?.sources ?: 0
-            val hasGamepad = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-            if (hasGamepad) device?.name else null
+        manager.getInputDeviceIds().mapNotNull { id ->
+            val device = InputDevice.getDevice(id) ?: return@mapNotNull null
+            val sources = device.sources
+            val hasGamepad =
+                (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            if (hasGamepad) device.name else null
         }.distinct()
     }.getOrDefault(emptyList())
 }
