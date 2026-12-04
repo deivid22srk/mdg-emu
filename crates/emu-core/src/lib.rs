@@ -406,6 +406,8 @@ pub struct Machine {
     pub sync_objects: Vec<SyncObject>,
     /// Próxima base de pilha de thread (região 0x0100_0000).
     thread_stack_cursor: u32,
+    /// Próxima base de TEB de thread (região 0x7F00_0000).
+    thread_teb_cursor: u32,
     /// Próximo handle de objeto de sincronização.
     next_sync_handle: u32,
     /// Profundidade de carga (limite de segurança).
@@ -437,6 +439,8 @@ pub struct Machine {
 }
 
 /// Contexto de uma thread cooperativa.
+/// Contexto de uma thread cooperativa do guest.
+#[derive(Clone)]
 pub struct ThreadCtx {
     pub handle: u32,
     /// Registradores salvos da thread.
@@ -449,6 +453,8 @@ pub struct ThreadCtx {
     pub sentinel: u32,
     /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
     pub wait_handle: u32,
+    /// TEB (Thread Environment Block) desta thread (`fs_base`).
+    pub teb: Address,
 }
 
 /// Um objeto de sincronização com estado (semáforo/evento/mutex).
@@ -533,6 +539,7 @@ impl Machine {
             named_objects: Vec::new(),
             sync_objects: Vec::new(),
             thread_stack_cursor: 0x0100_0000,
+            thread_teb_cursor: 0x7F00_0000,
             next_sync_handle: 0x0001_0000,
             load_depth: 0,
             com: crate::com::ComRegistry::new(),
@@ -880,6 +887,22 @@ impl Machine {
         stack
     }
 
+    /// Reserva um TEB (Thread Environment Block) próprio para uma thread.
+    fn alloc_thread_teb(&mut self) -> Address {
+        let teb = self.thread_teb_cursor;
+        self.thread_teb_cursor = self.thread_teb_cursor.wrapping_add(0x2000);
+        let _ = self.mem.map_region(
+            teb,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        );
+        // Cadeia SEH vazia (-1) e campos básicos.
+        let _ = self.mem.write_u32(teb, 0xFFFF_FFFF);
+        let _ = self.mem.write_u32(teb + 0x18, teb);
+        let _ = self.mem.write_u32(teb + 0x24, 0x1238);
+        teb
+    }
+
     /// Prepara a pilha e posiciona `eip` no ponto de entrada.
     pub fn start(&mut self, entry: Address, stack_top: Address) {
         self.regs = Registers::default();
@@ -945,6 +968,7 @@ impl Machine {
             stack_base: 0,
             sentinel: 0xDEAD_0000,
             wait_handle: 0,
+            teb: self.teb_base,
         });
         self.cur_thread = 0;
         self.thread_yield = false;
@@ -1090,12 +1114,16 @@ impl Machine {
                     // Trap de entrada (diagnóstico).
                     if let Some(t) = self.trap_entry {
                         if self.regs.eip == t {
+                            let sp = self.regs.esp;
                             eprintln!(
-                                "TRAP entry {t:#010x}: esp={:#010x} ret={:#010x} args={:08x?} {:08x?}",
-                                self.regs.esp,
-                                self.mem.read_u32(self.regs.esp).unwrap_or(0),
-                                self.mem.read_u32(self.regs.esp.wrapping_add(4)).unwrap_or(0),
-                                self.mem.read_u32(self.regs.esp.wrapping_add(8)).unwrap_or(0),
+                                "TRAP entry {t:#010x}: esp={sp:#010x} ret={:#010x} args={:08x?} {:08x?} {:08x?} {:08x?} {:08x?} {:08x?}",
+                                self.mem.read_u32(sp).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(8)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(12)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(16)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(20)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(24)).unwrap_or(0),
                             );
                         }
                     }
@@ -1124,6 +1152,15 @@ impl Machine {
                 Ok(other) => return Ok(other),
                 Err(e) => {
                     self.fault_eip = self.regs.eip;
+                    // Diagnóstico: há um handler SEH instalado? (cadeia em fs:[0])
+                    if self.hle_trace {
+                        if let Ok(seh) = self.mem.read_u32(self.teb_base) {
+                            eprintln!(
+                                "[fault] fs:[0] (SEH) = {seh:#010x} teb={:#010x}",
+                                self.teb_base
+                            );
+                        }
+                    }
                     if self.hle_trace {
                         // Despeja o anel de EIPs em ordem cronológica.
                         let n = self.recent_eips.len();
@@ -1504,11 +1541,14 @@ impl HleContext for Machine {
         //   [esp+4] = argumento
         let _ = self.mem.write_u32(stack_top, arg);
         let _ = self.mem.write_u32(stack_top.wrapping_sub(4), sentinel);
+        // TEB próprio da thread: a cadeia SEH (`fs:[0]`) e `fs:[0x18]` são
+        // por-thread; compartilhar um único TEB corrompe a SEH entre threads.
+        let teb = self.alloc_thread_teb();
         let mut regs = emu_api::cpu::Registers::default();
         regs.esp = stack_top.wrapping_sub(4);
         regs.ebp = regs.esp;
         regs.eip = entry;
-        regs.fs_base = self.teb_base;
+        regs.fs_base = teb;
         regs.fs = 0x3B;
         regs.cs = 0x1B;
         self.threads.push(ThreadCtx {
@@ -1518,6 +1558,7 @@ impl HleContext for Machine {
             stack_base: stack,
             sentinel,
             wait_handle: 0,
+            teb,
         });
         handle
     }
