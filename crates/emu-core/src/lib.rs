@@ -2076,6 +2076,20 @@ impl HleContext for Machine {
                 if self.regs.eip == GUEST_CALL_SENTINEL {
                     break;
                 }
+                if let Some(t) = self.trap_entry {
+                    if self.regs.eip == t {
+                        eprintln!(
+                            "TRAP(guest) {t:#010x}: esp={:#x} eax={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x} ebp={:#x}",
+                            self.regs.esp,
+                            self.regs.eax,
+                            self.regs.ecx,
+                            self.regs.edx,
+                            self.regs.esi,
+                            self.regs.edi,
+                            self.regs.ebp,
+                        );
+                    }
+                }
                 if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
                     self.call_hle(&dll, &func)?;
                     continue;
