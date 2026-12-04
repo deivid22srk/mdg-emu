@@ -1552,7 +1552,7 @@ impl Machine {
                     // manteria o jogo vivo capturando o fault no `__try`).
                     if std::env::var("EMU_SEH").is_ok()
                         && matches!(e, EmuError::MemoryFault { .. })
-                        && self.try_seh_dispatch()
+                        && self.dispatch_exception(0xC000_0005)
                     {
                         executed += 1;
                         continue;
@@ -1780,9 +1780,9 @@ impl Machine {
         &mut self.mem
     }
 
-    /// Tenta despachar uma exceção de memória pelos handlers SEH instalados
+    /// Tenta despachar uma exceção com `code` pelos handlers SEH instalados
     /// (cadeia `fs:[0]`). Devolve `true` se um handler capturou.
-    fn try_seh_dispatch(&mut self) -> bool {
+    fn dispatch_exception(&mut self, code: u32) -> bool {
         let fsb = self.regs.fs_base;
         let mut seh = match self.mem.read_u32(fsb) {
             Ok(v) if v != 0xFFFF_FFFF && v != 0 => v,
@@ -1795,7 +1795,7 @@ impl Machine {
                 let base = self.regs.esp.wrapping_sub(0x800) & !0xF;
                 let exc = base;
                 let ctx = exc + 0x40;
-                let _ = self.mem.write_u32(exc, 0xC000_0005);
+                let _ = self.mem.write_u32(exc, code);
                 let _ = self.mem.write_u32(exc + 4, 0);
                 let _ = self.mem.write_u32(exc + 8, 0);
                 let _ = self.mem.write_u32(exc + 12, self.fault_eip);
@@ -1833,7 +1833,7 @@ impl Machine {
                 let disp = ctx + 0x2cc;
                 let _ = self.mem.write_u32(disp, 0);
                 if std::env::var("EMU_SEH_TRACE").is_ok() {
-                    eprintln!("[seh] chamando handler={handler:#x} frame={seh:#x}");
+                    eprintln!("[seh] code={code:#x} handler={handler:#x} frame={seh:#x}");
                 }
                 let ret = self
                     .call_guest(handler, &[exc, seh, ctx, disp])
@@ -1841,9 +1841,9 @@ impl Machine {
                 // O handler pode ter ajustado o `eip` no ContextRecord.
                 let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
                 if std::env::var("EMU_SEH_TRACE").is_ok() {
-                    eprintln!("[seh] handler retornou {ret:#x} new_eip={new_eip:#x}");
+                    eprintln!("[seh] code={code:#x} ret={ret:#x} new_eip={new_eip:#x}");
                 }
-                if ret == 1 && new_eip != 0 && new_eip != self.fault_eip {
+                if ret == 1 && new_eip != 0 && new_eip != self.regs.eip {
                     // Handler tratou e forneceu um ponto de retomada.
                     self.regs.eip = new_eip;
                     return true;
@@ -1970,6 +1970,10 @@ impl HleContext for Machine {
 
     fn set_main_hwnd(&mut self, hwnd: Address) {
         self.main_hwnd = hwnd;
+    }
+
+    fn dispatch_exception(&mut self, code: u32) -> bool {
+        Machine::dispatch_exception(self, code)
     }
 
     fn wndproc(&self) -> Address {

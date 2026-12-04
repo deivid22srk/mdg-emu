@@ -100,6 +100,10 @@ pub trait HleContext {
     /// Mapeia/altera permissões de uma região do guest.
     fn map_region(&mut self, addr: Address, len: usize, perms: u32) -> EmuResult<()>;
 
+    /// Despacha uma exceção SEH com o código dado. Retorna `true` se algum
+    /// handler capturou. Usa a cadeia `fs:[0]`.
+    fn dispatch_exception(&mut self, code: u32) -> bool;
+
     // ---- Serviços de SO usados pelos handlers de kernel32 ----
 
     /// Aloca um handle para um recurso.

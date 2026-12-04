@@ -954,8 +954,14 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// SEH real, **não faz unwinding** — devolve 0. Um jogo que usa `try/catch` do
 /// C++ depende disto; deixamos o caminho visível no trace.
 fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Sem despachante de SEH real, apenas consumimos o argumento e seguimos.
-    let _code = ctx.arg32(0)?;
+    // RaiseException(dwExceptionCode, dwExceptionFlags, nArgs, pArgs).
+    let code = ctx.arg32(0)?;
+    // Dispara o SEH real: o jogo usa `__try/__except` (e `_except_handler3`).
+    if ctx.dispatch_exception(code) {
+        return Ok(0);
+    }
+    // Se não houver handler, mantém o comportamento anterior (não faz unwind),
+    // para o jogo poder seguir com o `SetUnhandledExceptionFilter`.
     Ok(0)
 }
 
