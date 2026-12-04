@@ -218,18 +218,30 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
     ];
     // Interfaces extras: devolvemos um objeto próprio com a vtable certa (a
     // contagem de métodos importa: o engine chama índices específicos).
-    let extra: Option<(&'static str, &'static [&'static str])> = if kind == "IDirectSoundBuffer8" {
-        if guid == IID_DS3DBUFFER {
-            Some(("IDirectSound3DBuffer8", crate::IDIRECTSOUND3DBUFFER8))
-        } else if guid == IID_IKSPROPERTYSET {
+    //
+    // O engine (em `0x56cf90`) faz `QueryInterface` no buffer para
+    // `IDirectSound3DListener` (279AFA84) e, em seguida, nesse objeto para
+    // `IKsPropertySet` (31EFAC30). Se **qualquer** QI falhar, a criação do
+    // recurso falha e o jogo crasha. Então aceitamos essas interfaces.
+    let extra: Option<(&'static str, &'static [&'static str])> = {
+        let ds_object = matches!(
+            kind.as_str(),
+            "IDirectSound8"
+                | "IDirectSoundBuffer8"
+                | "IDirectSound3DBuffer8"
+                | "IDirectSound3DListener8"
+        );
+        if ds_object && guid == IID_IKSPROPERTYSET {
             Some(("IKsPropertySet", crate::IKSPROPERTYSET))
+        } else if kind == "IDirectSoundBuffer8" && guid == IID_DS3DBUFFER {
+            Some(("IDirectSound3DBuffer8", crate::IDIRECTSOUND3DBUFFER8))
+        } else if (kind == "IDirectSoundBuffer8" || kind == "IDirectSound8")
+            && guid == IID_DS3DLISTENER
+        {
+            Some(("IDirectSound3DListener8", crate::IDIRECTSOUND3DLISTENER8))
         } else {
             None
         }
-    } else if kind == "IDirectSound8" && guid == IID_DS3DLISTENER {
-        Some(("IDirectSound3DListener8", crate::IDIRECTSOUND3DLISTENER8))
-    } else {
-        None
     };
     if let Some((k, methods)) = extra {
         let obj = m.create_com_object(k, methods, vec![0; 4])?;

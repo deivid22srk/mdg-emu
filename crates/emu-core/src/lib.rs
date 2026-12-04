@@ -1116,14 +1116,14 @@ impl Machine {
                         if self.regs.eip == t {
                             let sp = self.regs.esp;
                             eprintln!(
-                                "TRAP entry {t:#010x}: esp={sp:#010x} ret={:#010x} args={:08x?} {:08x?} {:08x?} {:08x?} {:08x?} {:08x?}",
+                                "TRAP entry {t:#010x}: esp={sp:#010x} ret={:#010x} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x}",
                                 self.mem.read_u32(sp).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(8)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(12)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(16)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(20)).unwrap_or(0),
-                                self.mem.read_u32(sp.wrapping_add(24)).unwrap_or(0),
+                                self.regs.eax,
+                                self.regs.ecx,
+                                self.regs.edx,
+                                self.regs.esi,
+                                self.regs.edi,
+                                self.regs.ebp,
                             );
                         }
                     }
@@ -1152,6 +1152,16 @@ impl Machine {
                 Ok(other) => return Ok(other),
                 Err(e) => {
                     self.fault_eip = self.regs.eip;
+                    if self.hle_trace {
+                        // Alocador do engine: [0x62ac18] -> +0x108
+                        let ac18 = self.mem.read_u32(0x62ac18).unwrap_or(0);
+                        let alloc = self.mem.read_u32(ac18.wrapping_add(0x108)).unwrap_or(0);
+                        eprintln!(
+                            "[fault] engine=[0x62ac18]={ac18:#010x} [+0x108]={alloc:#010x} \
+                             rm=[0x62da80]={:#010x}",
+                            self.mem.read_u32(0x62da80).unwrap_or(0)
+                        );
+                    }
                     // Diagnóstico: há um handler SEH instalado? (cadeia em fs:[0])
                     if self.hle_trace {
                         let fsb = self.regs.fs_base;
