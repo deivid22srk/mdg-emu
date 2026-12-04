@@ -216,6 +216,10 @@ Experimentos reproduzíveis:
   `0x4e2cc2`.
 - `EMU_TRAP=0x4f4b00`: três chamadas; a terceira recebe
   `this=0x20122fd0`, tipo `0x9504`.
+- `EMU_TRAP=0x4f4b97`: as três construções retornam `EAX=1` (sucesso). Na
+  terceira, o objeto `0x20122fd0` já tem o tipo `0x95000004` em `+0x20`, mas
+  `[0x20123004]` continua zero; portanto, o retorno de sucesso não significa que
+  o ponteiro de plugin observado pelo parser tenha sido inicializado.
 - `EMU_WATCH=0x20123004`: nenhuma escrita antes do crash.
 - `EMU_SEH=1 EMU_SEH_TRACE=1`: access violation `0xC0000005` chega a dois
   handlers, ambos retornam `1` (`ExceptionContinueSearch`) e deixam o EIP em
