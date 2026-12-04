@@ -2,7 +2,11 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** M6 avançado; o `Game.exe` passa do boot, cria o device D3D8 (e texturas), inicializa o DirectSound e roda estável num loop de engine — ainda não chega ao loop de render (`Clear`/`Present`).
+**Última atualização:** bug de raiz do decodificador (prefixo `0x66`) corrigido — o
+RenderWare não crasha mais e o `Game.exe` **entra em comunicação ativa com a GPU**
+(444 `SetRenderState`, 72 `SetTexture`, 189 rotinas de desenho, init de
+DirectSound). Ainda não fecha um quadro (`Clear`/`Present`) e para em `0x56d2fe`
+(chamada COM com objeto null no init de áudio/streaming).
 
 ## Marcos
 
@@ -14,10 +18,10 @@ Estado atual do emulador. Atualizado a cada marco.
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
 | M4 — CPU/runtime completos | ✅ | `Game.exe` passa do boot e roda estável (≥50M instruções); CRT+x87+SSE |
 | M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 + loop de mensagens; falta janela real receber teclas |
-| M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida o pipeline; **o jogo real chega ao `Direct3DCreate8`→`CreateDevice`→cria texturas→`BeginScene`**; falta `Clear`/`Present` |
+| M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida o pipeline; **o jogo real chega ao `Direct3DCreate8`→`CreateDevice`→cria texturas→`BeginScene`→**e agora monta estado de render de verdade (**444 `SetRenderState`, 72 `SetTexture`, 189 draws**); falta `Clear`/`Present` |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
-| M9 — JIT x86→AArch64 | 🚧 | **Funciona no aparelho** (corrigidos o `ret` e o flush de cache I/D). Sonda 12/12 OK; `EMU_JIT=1` → `JIT: ativo`; produz o mesmo estado do interpretador. Cobre subconjunto de instruções (mov/add/sub/logic/inc/dec); falta alargar a cobertura e ganhar do interpretador em velocidade |
+| M9 — JIT x86→AArch64 | 🚧 | **Funciona no aparelho e é EXATAMENTE equivalente ao interpretador** (0 divergências em 50M de instruções, verificador `EMU_JIT_VERIFY`); corrigidos `ret`, flush I/D, escala do SIB, flags 8/16 bits, CF do inc/dec e acesso a memória. Ainda ~1.3x mais lento que o interpretador (blocos curtos) |
 | M10 — Áudio e entrada | 🚧 | DirectSound inicializa (buffers mudos); falta mixagem real |
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |
