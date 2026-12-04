@@ -5,9 +5,19 @@
 //! x86 da próxima instrução no array de registradores (índice 8). Assim o
 //! `Machine` retoma exatamente onde o bloco nativo parou — em particular
 //! quando encontra uma instrução que o JIT ainda não suporta.
+//!
+//! Convenção do código gerado (AArch64 `extern "C"`):
+//!   * `X0` = ponteiro para o array de registradores x86 (`u32`):
+//!     `eax[0] ecx[1] edx[2] ebx[3] esp[4] ebp[5] esi[6] edi[7] eip[8]
+//!      eflags[9]` — slots `10..=15` são área de trabalho.
+//!   * `X1` = base da memória do guest (endereço do byte `0x0000_0000`).
+//!   * `X2` = base do segmento FS (TEB).
+//!   * `X3..X7` = rascunho do tradutor.
 
 use emu_api::cpu::Registers;
-use emu_cpu::decode::{decode, Insn, Operand};
+use emu_cpu::decode::{decode, Insn, MemOperand, Operand};
+
+use crate::aarch64::*;
 
 /// Resultado da tradução de um bloco.
 pub struct Block {
@@ -15,8 +25,7 @@ pub struct Block {
     pub code: Vec<u32>,
     /// Número de bytes x86 cobertos pelo bloco.
     pub x86_len: u32,
-    /// `true` se o bloco produz flags (NZCV em `X12` e resultado em `X11`) que o
-    /// host precisa converter para o formato x86.
+    /// `true` se o bloco produziu flags que o host precisa converter para x86.
     pub sets_flags: bool,
 }
 
@@ -27,56 +36,47 @@ pub enum BlockError {
     Empty,
 }
 
-/// Convenção do código gerado:
-///   `x0` = ponteiro para o array de registradores (`u32`):
-///   `eax[0], ecx[1], edx[2], ebx[3], esp[4], ebp[5], esi[6], edi[7], eip[8],
-///   eflags[9]`.
-///
-/// A função nativa retorna ao host sempre que o bloco básico termina (via o
-/// `ret` final que emitimos). O host lê o `eip` atualizado e continua.
+// Slots de trabalho no array de registradores.
+const W_OPA: u32 = 11;
+const W_OPB: u32 = 12;
+const W_KIND: u32 = 10;
+const W_RES: u32 = 15;
+
+const KIND_ADD: u32 = 1;
+const KIND_SUB: u32 = 2;
+const KIND_LOGIC: u32 = 3;
+const KIND_INC: u32 = 4;
+const KIND_DEC: u32 = 5;
+
+/// Registrador temporário que guarda o endereço efetivo calculado.
+const X_EA: u32 = X5;
+/// Registrador temporário do valor do operando.
+const X_VAL: u32 = X6;
+/// Segundo temporário do valor (ex.: operando `b`).
+const X_VAL2: u32 = X7;
+
+/// Traduz um bloco x86 a partir de `start_eip`.
 pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block, BlockError> {
-    use crate::aarch64::*;
     let mut asm = Asm::new();
     let mut pos = 0usize;
     let mut count = 0u32;
     let mut sets_flags = false;
 
     while pos < code.len() && count < 64 {
-        // Instruções de controle de fluxo e não suportadas terminam o bloco
-        // (o interpretador as executa a seguir).
         let (insn, n) = match decode(&code[pos..], regs) {
             Ok(v) => v,
             Err(_) => break,
         };
-        let ok = match &insn {
-            Insn::Nop => true,
-            Insn::Mov { dst, src } => {
-                reg_out(dst).is_some() && (imm(src).is_some() || reg_out(src).is_some())
-            }
-            Insn::Add { dst, src }
-            | Insn::Sub { dst, src }
-            | Insn::And { dst, src }
-            | Insn::Or { dst, src }
-            | Insn::Xor { dst, src } => {
-                reg_out(dst).is_some() && (imm(src).is_some() || reg_out(src).is_some())
-            }
-            Insn::Inc(op) | Insn::Dec(op) => reg_out(op).is_some(),
-            _ => false,
-        };
-        if !ok {
+        if !supported(&insn) {
             break;
         }
-        emit_insn(&mut asm, &insn, X0);
-        if matches!(
-            insn,
-            Insn::Add { .. }
-                | Insn::Sub { .. }
-                | Insn::And { .. }
-                | Insn::Or { .. }
-                | Insn::Xor { .. }
-                | Insn::Inc(_)
-                | Insn::Dec(_)
-        ) {
+        // `inc`/`dec` preservam o CF: se já houve flags no bloco, termina aqui
+        // para o CF de entrada do próximo bloco ser o correto.
+        if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
+            break;
+        }
+        emit_insn(&mut asm, &insn);
+        if sets_flags_insn(&insn) {
             sets_flags = true;
         }
         pos += n as usize;
@@ -87,7 +87,6 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         return Err(BlockError::Empty);
     }
 
-    // Grava o eip final no array (índice 8) e retorna ao host.
     let end_eip = start_eip.wrapping_add(pos as u32);
     asm.mov_imm_w(X10, end_eip);
     asm.str_w(X10, X0, 8 * 4);
@@ -100,86 +99,189 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     })
 }
 
-fn emit_insn(asm: &mut crate::aarch64::Asm, insn: &Insn, rbase: u32) {
-    use crate::aarch64::*;
+/// Esta instrução é traduzível?
+///
+/// Só traduzimos operandos de **registrador/imediato de 32 bits** por ora.
+/// Acessos de memória ficam no interpretador: assim o JIT nunca acessa a
+/// memória do guest diretamente e não pode gerar um *fault* de host onde o
+/// interpretador geraria `MemoryFault` (mantém a equivalência exata).
+/// Operações de 8/16 bits também ficam no interpretador (evita flags erradas).
+fn supported(insn: &Insn) -> bool {
+    let reg_or_imm = |o: &Operand| is_reg32(o) || imm(o).is_some();
+    match insn {
+        Insn::Nop => true,
+        Insn::Mov { dst, src } => reg_or_imm(dst) && reg_or_imm(src),
+        Insn::Add { dst, src }
+        | Insn::Sub { dst, src }
+        | Insn::And { dst, src }
+        | Insn::Or { dst, src }
+        | Insn::Xor { dst, src }
+        | Insn::Cmp { dst, src }
+        | Insn::Test { dst, src } => reg_or_imm(dst) && reg_or_imm(src),
+        Insn::Inc(op) | Insn::Dec(op) => reg_or_imm(op),
+        _ => false,
+    }
+}
+
+/// A instrução escreve flags?
+fn sets_flags_insn(insn: &Insn) -> bool {
+    matches!(
+        insn,
+        Insn::Add { .. }
+            | Insn::Sub { .. }
+            | Insn::And { .. }
+            | Insn::Or { .. }
+            | Insn::Xor { .. }
+            | Insn::Cmp { .. }
+            | Insn::Test { .. }
+            | Insn::Inc(_)
+            | Insn::Dec(_)
+    )
+}
+
+fn emit_insn(asm: &mut Asm, insn: &Insn) {
     match insn {
         Insn::Nop => {}
         Insn::Mov { dst, src } => {
-            let dr = reg_out(dst).unwrap();
-            load_operand(asm, src, rbase, X11);
-            asm.str_w(X11, rbase, dr * 4);
+            load_op(asm, src, X_VAL);
+            store_op(asm, dst, X_VAL);
         }
         Insn::Add { dst, src } | Insn::Sub { dst, src } => {
-            let dr = reg_out(dst).unwrap();
-            load_operand(asm, src, rbase, X11); // X11 = b
-            asm.ldr_w(X10, rbase, dr * 4); // X10 = a
-            asm.str_w(X11, rbase, 12 * 4); // b
-            asm.str_w(X10, rbase, 11 * 4); // a
+            load_op(asm, dst, X_VAL);
+            load_op(asm, src, X_VAL2);
+            asm.str_w(X_VAL, X0, W_OPA * 4);
+            asm.str_w(X_VAL2, X0, W_OPB * 4);
             if matches!(insn, Insn::Add { .. }) {
-                asm.adds_reg_w(X10, X10, X11);
+                asm.adds_reg_w(X_VAL, X_VAL, X_VAL2);
             } else {
-                asm.subs_reg_w(X10, X10, X11);
+                asm.subs_reg_w(X_VAL, X_VAL, X_VAL2);
             }
-            asm.str_w(X10, rbase, dr * 4); // resultado no registrador
-            asm.str_w(X10, rbase, 15 * 4); // resultado p/ o host
+            store_op(asm, dst, X_VAL);
+            asm.str_w(X_VAL, X0, W_RES * 4);
             let kind = if matches!(insn, Insn::Add { .. }) {
-                1
+                KIND_ADD
             } else {
-                2
+                KIND_SUB
             };
             asm.mov_imm_w(X10, kind);
-            asm.str_w(X10, rbase, 10 * 4);
+            asm.str_w(X10, X0, W_KIND * 4);
         }
         Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
-            let dr = reg_out(dst).unwrap();
-            load_operand(asm, src, rbase, X11);
-            asm.ldr_w(X10, rbase, dr * 4);
+            load_op(asm, dst, X_VAL);
+            load_op(asm, src, X_VAL2);
             match insn {
-                Insn::And { .. } => asm.ands_reg_w(X10, X10, X11),
-                Insn::Or { .. } => asm.orrs_reg_w(X10, X10, X11),
-                _ => asm.eor_reg_w(X10, X10, X11),
+                Insn::And { .. } => asm.ands_reg_w(X_VAL, X_VAL, X_VAL2),
+                Insn::Or { .. } => asm.orrs_reg_w(X_VAL, X_VAL, X_VAL2),
+                _ => asm.eor_reg_w(X_VAL, X_VAL, X_VAL2),
             }
-            asm.str_w(X10, rbase, dr * 4);
-            asm.str_w(X10, rbase, 15 * 4);
-            asm.mov_imm_w(X10, 3); // lógica
-            asm.str_w(X10, rbase, 10 * 4);
+            store_op(asm, dst, X_VAL);
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_LOGIC);
+            asm.str_w(X10, X0, W_KIND * 4);
+        }
+        Insn::Cmp { dst, src } => {
+            load_op(asm, dst, X_VAL);
+            load_op(asm, src, X_VAL2);
+            asm.str_w(X_VAL, X0, W_OPA * 4);
+            asm.str_w(X_VAL2, X0, W_OPB * 4);
+            asm.subs_reg_w(X_VAL, X_VAL, X_VAL2);
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_SUB);
+            asm.str_w(X10, X0, W_KIND * 4);
+        }
+        Insn::Test { dst, src } => {
+            load_op(asm, dst, X_VAL);
+            load_op(asm, src, X_VAL2);
+            asm.ands_reg_w(X_VAL, X_VAL, X_VAL2);
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_LOGIC);
+            asm.str_w(X10, X0, W_KIND * 4);
         }
         Insn::Inc(op) | Insn::Dec(op) => {
-            let dr = reg_out(op).unwrap();
-            asm.ldr_w(X10, rbase, dr * 4); // a = valor antigo
+            load_op(asm, op, X_VAL);
             let inc = matches!(insn, Insn::Inc(_));
-            asm.str_w(X10, rbase, 11 * 4); // a
-            asm.mov_imm_w(X11, 1);
-            asm.str_w(X11, rbase, 12 * 4); // b = 1
+            asm.str_w(X_VAL, X0, W_OPA * 4);
+            asm.mov_imm_w(X10, 1);
+            asm.str_w(X10, X0, W_OPB * 4);
             if inc {
-                asm.adds_imm_w(X10, X10, 1);
+                asm.adds_imm_w(X_VAL, X_VAL, 1);
             } else {
-                asm.subs_imm_w(X10, X10, 1);
+                asm.subs_imm_w(X_VAL, X_VAL, 1);
             }
-            asm.str_w(X10, rbase, dr * 4);
-            asm.str_w(X10, rbase, 15 * 4);
-            asm.mov_imm_w(X10, if inc { 4 } else { 5 });
-            asm.str_w(X10, rbase, 10 * 4);
+            store_op(asm, op, X_VAL);
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
+            asm.str_w(X10, X0, W_KIND * 4);
         }
         _ => {}
     }
 }
 
-/// Carrega um operando (registrador ou imediato) no registrador `xt`.
-fn load_operand(asm: &mut crate::aarch64::Asm, op: &Operand, rbase: u32, xt: u32) {
-    if let Some(v) = imm(op) {
-        asm.mov_imm_w(xt, v);
-    } else if let Some(r) = reg_out(op) {
-        asm.ldr_w(xt, rbase, r * 4);
+/// Carrega `op` (registrador, imediato ou memória) para `W dst`.
+fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
+    match op {
+        Operand::Reg32(i) => asm.ldr_w(dst, X0, *i as u32 * 4),
+        Operand::Imm(v, _) => asm.mov_imm_w(dst, *v as u32),
+        Operand::Mem(m) => {
+            let size = m.size;
+            emit_ea(asm, m);
+            match size {
+                1 => asm.ldrb_w(dst, X_EA, 0),
+                2 => asm.ldrh_w(dst, X_EA, 0),
+                _ => asm.ldr_w(dst, X_EA, 0),
+            }
+        }
+        _ => asm.mov_imm_w(dst, 0),
     }
 }
 
-/// Índice do registrador de destino (só suporta 32 bits por ora).
-fn reg_out(op: &Operand) -> Option<u32> {
+/// Guarda `W src` em `op` (registrador ou memória).
+fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
     match op {
-        Operand::Reg32(i) => Some(*i as u32),
-        _ => None,
+        Operand::Reg32(i) => asm.str_w(src, X0, *i as u32 * 4),
+        Operand::Mem(m) => {
+            let size = m.size;
+            emit_ea(asm, m);
+            match size {
+                1 => asm.strb_w(src, X_EA, 0),
+                2 => asm.strh_w(src, X_EA, 0),
+                _ => asm.str_w(src, X_EA, 0),
+            }
+        }
+        _ => {}
     }
+}
+
+/// Calcula o endereço efetivo de `m` em `X_EA` (ponteiro absoluto no host,
+/// já somado à base correta: `X1` para DS/SS ou `X2` para FS).
+///
+/// Destrói `W3`/`W4`.
+fn emit_ea(asm: &mut Asm, m: &MemOperand) {
+    match m.base {
+        Some(b) => asm.ldr_w(X3, X0, b as u32 * 4),
+        None => asm.mov_imm_w(X3, 0),
+    }
+    if let Some(idx) = m.index {
+        asm.ldr_w(X4, X0, idx as u32 * 4);
+        // `m.scale` é o multiplicador real (1, 2, 4, 8) → desloca por log2.
+        match m.scale {
+            2 => asm.lsl_imm_w(X4, X4, 1),
+            4 => asm.lsl_imm_w(X4, X4, 2),
+            8 => asm.lsl_imm_w(X4, X4, 3),
+            _ => {}
+        }
+        asm.add_reg_w(X3, X3, X4);
+    }
+    if m.disp != 0 {
+        asm.mov_imm_w(X4, m.disp as u32);
+        asm.add_reg_w(X3, X3, X4);
+    }
+    let segbase = if m.seg == 0x64 { X2 } else { X1 };
+    asm.add_x_xtw(X_EA, segbase, X3);
+}
+
+fn is_reg32(op: &Operand) -> bool {
+    matches!(op, Operand::Reg32(_))
 }
 
 /// Valor imediato, se houver.

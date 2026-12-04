@@ -25,6 +25,8 @@ struct Compiled {
     len: usize,
     /// Quantos bytes x86 o bloco cobre.
     x86_len: u32,
+    /// `eip` x86 onde o bloco começa (chave do cache).
+    eip: u32,
     /// Hash dos bytes x86 do bloco (para detectar automodificação).
     hash: u64,
     /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
@@ -42,12 +44,29 @@ fn hash_bytes(b: &[u8]) -> u64 {
 }
 
 /// Cache de blocos + execução.
-#[derive(Default)]
 pub struct Jit {
     blocks: Vec<Compiled>,
-    /// Índice `eip x86 -> posição em `blocks``.
-    by_eip: std::collections::HashMap<u32, usize>,
+    /// Cache direto `eip -> índice em `blocks`` (tabela de tamanho fixo,
+    /// indexada por um hash do `eip`). Evita o custo de um `HashMap`.
+    table: Vec<u32>,
     enabled: bool,
+}
+
+/// Tamanho da tabela de cache direto (potência de 2).
+const CACHE_SLOTS: usize = 16384;
+/// Valor sentinela "vazio" na tabela.
+const CACHE_EMPTY: u32 = u32::MAX;
+
+impl Default for Jit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Índice na tabela de cache para um `eip`.
+fn slot(eip: u32) -> usize {
+    // Mistura o `eip` para espalhar melhor (endereços alinhados).
+    ((eip >> 1) ^ (eip >> 13)) as usize & (CACHE_SLOTS - 1)
 }
 
 /// `true` se este dispositivo/host permite executar memória gerada.
@@ -149,7 +168,7 @@ impl Jit {
     pub fn new() -> Self {
         Self {
             blocks: Vec::new(),
-            by_eip: std::collections::HashMap::new(),
+            table: vec![CACHE_EMPTY; CACHE_SLOTS],
             enabled: false,
         }
     }
@@ -180,7 +199,9 @@ impl Jit {
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
-        self.by_eip.clear();
+        for v in self.table.iter_mut() {
+            *v = CACHE_EMPTY;
+        }
         #[cfg(target_arch = "aarch64")]
         for b in self.blocks.drain(..) {
             // SAFETY: cada bloco foi alocado por nós com este tamanho.
@@ -209,11 +230,12 @@ impl Jit {
             return Ok(false);
         }
         // Acerto no cache: mesmo `eip` e bytes iguais → executa sem re-traduzir.
-        let cached = self.by_eip.get(&regs.eip).copied();
-        if let Some(i) = cached {
-            let c = &self.blocks[i];
+        let s = slot(regs.eip);
+        let cached = self.table[s];
+        if cached != CACHE_EMPTY {
+            let c = &self.blocks[cached as usize];
             let n = c.x86_len as usize;
-            if n <= bytes.len() && hash_bytes(&bytes[..n]) == c.hash {
+            if c.eip == regs.eip && n <= bytes.len() && hash_bytes(&bytes[..n]) == c.hash {
                 let ptr = c.ptr;
                 let x86_len = c.x86_len;
                 let sets_flags = c.sets_flags;
@@ -232,7 +254,7 @@ impl Jit {
         }
         let hash = hash_bytes(&bytes[..blk.x86_len as usize]);
         let idx = self.compile(&blk.code, regs.eip, blk.x86_len, hash, blk.sets_flags)?;
-        self.by_eip.insert(regs.eip, idx);
+        self.table[s] = idx as u32;
         let (ptr, x86_len, sets_flags) = {
             let c = &self.blocks[idx];
             (c.ptr, c.x86_len, c.sets_flags)
@@ -253,13 +275,18 @@ impl Jit {
         covered: &mut u32,
     ) -> Result<bool, JitError> {
         let mut regarray = regs_to_array(regs);
-        // SAFETY: `ptr` é código AArch64 válido já compilado.
-        let f: unsafe extern "C" fn(*mut u32, *mut u8) = unsafe { std::mem::transmute(ptr) };
+        // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
+        // (endereço da base de memória + `fs_base` do guest).
+        let fs_ptr = unsafe { mem_base.add(regs.fs_base as usize) };
+        // SAFETY: `ptr` é código AArch64 válido já compilado; os ponteiros
+        // apontam para memória viva do processo.
+        let f: unsafe extern "C" fn(*mut u32, *mut u8, *mut u8) =
+            unsafe { std::mem::transmute(ptr) };
         if std::env::var("JIT_DEBUG").is_ok() {
-            eprintln!("[jit] calling {f:p}");
+            eprintln!("[jit] calling {f:p} eip={:#x} x86len={x86_len}", regs.eip);
         }
         unsafe {
-            f(regarray.as_mut_ptr(), mem_base);
+            f(regarray.as_mut_ptr(), mem_base, fs_ptr);
         }
         array_to_regs(&regarray, regs);
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
@@ -286,7 +313,7 @@ impl Jit {
     fn compile(
         &mut self,
         code: &[u32],
-        _eip: u32,
+        eip: u32,
         x86_len: u32,
         hash: u64,
         sets_flags: bool,
@@ -336,6 +363,7 @@ impl Jit {
             ptr: ptr as *mut u8,
             len: bytes,
             x86_len,
+            eip,
             hash,
             sets_flags,
         });
@@ -385,7 +413,8 @@ fn array_to_regs(a: &[u32; 16], regs: &mut Registers) {
 /// Calcula as flags x86 a partir do que o bloco devolveu, usando **as mesmas
 /// funções do interpretador** (garante igualdade exata).
 ///
-/// * `a[10]` = tipo: 1 add, 2 sub, 3 lógica, 4 inc, 5 dec.
+/// * `a[10]` = tipo: 1 add, 2 sub (inclui `cmp`), 3 lógica (inclui `test`),
+///   4 inc, 5 dec.
 /// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
 #[cfg(target_arch = "aarch64")]
 fn flags_to_x86(a: &[u32; 16], old_flags: u32) -> u32 {

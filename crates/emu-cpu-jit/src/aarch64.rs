@@ -4,8 +4,21 @@
 //! de 32 bits manualmente (sem dependências), seguindo a especificação ARM.
 
 /// Registradores X/W usados pelo JIT.
+///
+/// Papéis fixos no código gerado:
+///   * `X0` = array de registradores x86;  `X1` = base da memória do guest;
+///     `X2` = base do segmento FS (TEB).
+///   * `X3`/`X4`/`X5` = rascunho do cálculo de endereço efetivo.
+///   * `X6`/`X7` = transportam os valores dos operandos.
+///   * `X10` = constante/eip;  `X11`.. = rascunho.
 pub const X0: u32 = 0;
 pub const X1: u32 = 1;
+pub const X2: u32 = 2;
+pub const X3: u32 = 3;
+pub const X4: u32 = 4;
+pub const X5: u32 = 5;
+pub const X6: u32 = 6;
+pub const X7: u32 = 7;
 pub const X9: u32 = 9;
 pub const X10: u32 = 10;
 pub const X11: u32 = 11;
@@ -176,6 +189,46 @@ impl Asm {
         self.emit(0xB900_0000 | (((imm / 4) & 0xFFF) << 10) | (rn << 5) | rt);
     }
 
+    /// `LDRB Wt, [Xn, #imm]`.
+    pub fn ldrb_w(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0x3940_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STRB Wt, [Xn, #imm]`.
+    pub fn strb_w(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0x3900_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDRH Wt, [Xn, #imm]`.
+    pub fn ldrh_w(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0x7940_0000 | (((imm / 2) & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STRH Wt, [Xn, #imm]`.
+    pub fn strh_w(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0x7900_0000 | (((imm / 2) & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
+    /// `ADD Wd, Wn, Wm`.
+    pub fn add_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x0B00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `ADD Xd, Xn, Xm`.
+    pub fn add_reg_x64(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x8B00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `AND Wd, Wn, #imm12`.
+    pub fn and_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
+        self.emit(0x1200_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
+    /// `MOV Wd, Wn` (alias `ORR Wd, WZR, Wn`).
+    pub fn mov_reg_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x2A00_03E0 | (rn << 16) | rd);
+    }
+
     /// `LDR Wt, [Xn, Xm]`.
     pub fn ldr_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
         self.emit(0xB860_6800 | (rm << 16) | (rn << 5) | rt);
@@ -184,6 +237,44 @@ impl Asm {
     /// `STR Wt, [Xn, Xm]`.
     pub fn str_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
         self.emit(0xB820_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `LDRB Wt, [Xn, Xm]`.
+    pub fn ldrb_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x3860_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STRB Wt, [Xn, Xm]`.
+    pub fn strb_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x3820_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `LDRH Wt, [Xn, Xm]`.
+    pub fn ldrh_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x7860_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STRH Wt, [Xn, Xm]`.
+    pub fn strh_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x7820_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `ADD Xd, Xn, Wm, UXTW #0` (estende o `Wm` de 32→64 bits sem sinal).
+    pub fn add_x_xtw(&mut self, rd: u32, rn: u32, rm: u32) {
+        // option=010 (UXTW) em bits [15:13]; imm3=0.
+        self.emit(0x8B20_4000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `ADD Wd, Wn, Wm, LSL #scale` (`scale` 0..=3).
+    pub fn add_w_lsl(&mut self, rd: u32, rn: u32, rm: u32, scale: u32) {
+        self.emit(0x0B00_0000 | (rm << 16) | (scale << 10) | (rn << 5) | rd);
+    }
+
+    /// `LSL Wd, Wn, #shift`.
+    pub fn lsl_imm_w(&mut self, rd: u32, rn: u32, shift: u32) {
+        // UBFM Wd, Wn, #(-shift mod 32), #31
+        let immr = (32 - shift) & 31;
+        self.emit(0x5300_0000 | (immr << 16) | (31 << 10) | (rn << 5) | rd);
     }
 
     /// `CSEL Xd, Xn, Xm, cond`.

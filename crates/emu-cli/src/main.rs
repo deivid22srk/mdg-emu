@@ -211,6 +211,9 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_TRAP") {
         machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
+    if std::env::var("EMU_JIT_VERIFY").is_ok() {
+        machine.verify_jit = true;
+    }
 
     let budget: u64 = std::env::var("EMU_BUDGET")
         .ok()
@@ -234,6 +237,27 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         Err(e) => {
             eprintln!("erro: {e} (eip={:#010x})", machine.fault_eip);
             eprintln!("esp={:#010x}", machine.regs.esp);
+            // Dump de memória pós-falha: `EMU_FAULT_DUMP=endereço[,len]` despeja
+            // palavras do guest no ponto do crash (diagnóstico de estruturas).
+            if let Ok(v) = std::env::var("EMU_FAULT_DUMP") {
+                use emu_api::memory::GuestMemory;
+                let mut parts = v.split(',');
+                let base = parts
+                    .next()
+                    .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+                    .unwrap_or(0);
+                let n: u32 = parts
+                    .next()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(16);
+                eprintln!("--- dump {base:#010x}..+{n} ---");
+                for i in 0..n {
+                    let a = base.wrapping_add(i * 4);
+                    if let Ok(w) = machine.mem.read_u32(a) {
+                        eprintln!("  [{a:#010x}] = {w:#010x}");
+                    }
+                }
+            }
             eprintln!("--- topo da pilha ---");
             for i in 0..24 {
                 let a = machine.regs.esp.wrapping_add(i * 4);

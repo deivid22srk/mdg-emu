@@ -376,6 +376,8 @@ pub struct Machine {
     pub watch_addr: Option<u32>,
     /// Endereço de função do guest cuja entrada deve ser logada (diagnóstico).
     pub trap_entry: Option<u32>,
+    /// Modo de verificação: compara o JIT com o interpretador bloco a bloco.
+    pub verify_jit: bool,
     /// Ponteiro para a linha de comando em memória do guest.
     pub cmd_line_ptr: u32,
     /// HWND da janela principal (0 = ainda não criada).
@@ -524,6 +526,7 @@ impl Machine {
             recent_pos: 0,
             watch_addr: None,
             trap_entry: None,
+            verify_jit: false,
             cmd_line_ptr: 0,
             main_hwnd: 0,
             display: (1024, 768),
@@ -1096,16 +1099,49 @@ impl Machine {
                 if self.mem.read(self.regs.eip, &mut code).is_ok() {
                     let base = self.mem.base() as *mut u8;
                     let mut covered = 0u32;
-                    let mut jit = self.jit.take().unwrap();
-                    // SAFETY: `base` é a base da memória do guest e o JIT só
-                    // fica armado após `probe_exec_support` dar certo.
-                    let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
-                        .unwrap_or(false);
-                    self.jit = Some(jit);
-                    if ran {
-                        executed += covered as u64;
-                        self.instructions += covered as u64;
-                        continue;
+                    // Modo de verificação: roda o bloco no JIT e no interpretador
+                    // sobre cópias do estado e compara — para achar divergências.
+                    if self.verify_jit {
+                        let jit_before = self.regs;
+                        let mut jit = self.jit.take().unwrap();
+                        let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
+                            .unwrap_or(false);
+                        self.jit = Some(jit);
+                        if ran {
+                            let jit_after = self.regs;
+                            self.regs = jit_before;
+                            let mut guard = 0;
+                            while self.regs.eip != jit_after.eip && guard < covered + 64 {
+                                if self.interp.step(&mut self.regs, &mut self.mem).is_err() {
+                                    break;
+                                }
+                                guard += 1;
+                            }
+                            let interp_after = self.regs;
+                            if jit_after != interp_after {
+                                eprintln!(
+                                    "[verify] DIVERGE em eip={:#x}\n  jit:    {jit_after:?}\n  interp: {interp_after:?}",
+                                    jit_before.eip
+                                );
+                                return Err(EmuError::Internal("divergência JIT".into()));
+                            }
+                            self.regs = jit_after;
+                            executed += covered as u64;
+                            self.instructions += covered as u64;
+                            continue;
+                        }
+                    } else {
+                        let mut jit = self.jit.take().unwrap();
+                        // SAFETY: `base` é a base da memória do guest e o JIT só
+                        // fica armado após `probe_exec_support` dar certo.
+                        let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
+                            .unwrap_or(false);
+                        self.jit = Some(jit);
+                        if ran {
+                            executed += covered as u64;
+                            self.instructions += covered as u64;
+                            continue;
+                        }
                     }
                 }
             }
