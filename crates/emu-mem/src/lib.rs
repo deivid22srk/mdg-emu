@@ -68,6 +68,25 @@ impl GuestArena {
         self.base.wrapping_add(addr as usize)
     }
 
+    /// Como `is_mapped`, mas exige permissão de escrita (bit 1) em toda a faixa.
+    pub fn is_writable(&self, addr: Address, len: usize) -> bool {
+        if len == 0 {
+            return true;
+        }
+        let end = addr as usize + len;
+        if end < addr as usize || end > self.len {
+            return false;
+        }
+        let start_page = addr as usize / 4096;
+        let end_page = end.div_ceil(4096);
+        if end_page > self.pages.len() {
+            return false;
+        }
+        self.pages[start_page..end_page]
+            .iter()
+            .all(|p| p & 0x80 != 0 && p & 0x02 != 0)
+    }
+
     /// Marca um intervalo como mapeado e o torna acessível (PROT_READ|WRITE).
     pub fn map_region(&mut self, addr: Address, len: usize, permission: u32) -> EmuResult<()> {
         if addr as usize + len > self.len {
@@ -160,13 +179,13 @@ impl GuestMemory for GuestArena {
 
     #[inline]
     fn write(&mut self, addr: Address, src: &[u8]) -> EmuResult<()> {
-        if !self.is_mapped(addr, src.len()) {
+        if !self.is_writable(addr, src.len()) {
             return Err(EmuError::MemoryFault {
                 address: addr,
                 kind: emu_api::MemAccess::Write,
             });
         }
-        // SAFETY: verificado por is_mapped acima.
+        // SAFETY: verificado por is_writable acima.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), self.host(addr), src.len());
         }
@@ -185,7 +204,7 @@ impl GuestMemory for GuestArena {
     }
 
     fn slice_mut(&mut self, addr: Address, len: usize) -> EmuResult<&mut [u8]> {
-        if !self.is_mapped(addr, len) {
+        if !self.is_writable(addr, len) {
             return Err(EmuError::MemoryFault {
                 address: addr,
                 kind: emu_api::MemAccess::Write,
@@ -205,10 +224,6 @@ impl GuestMemory for GuestArena {
             return false;
         }
         let start_page = addr as usize / 4096;
-        let end_page = end.div_ceil(4096);
-        if end_page > self.pages.len() {
-            return false;
-        }
         let end_page = end.div_ceil(4096);
         if end_page > self.pages.len() {
             return false;

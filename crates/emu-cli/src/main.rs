@@ -175,6 +175,9 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_TRACE").is_ok() {
         machine.trace = true;
     }
+    if std::env::var("EMU_HLE_TRACE").is_ok() {
+        machine.hle_trace = true;
+    }
     if std::env::var("EMU_JIT").is_ok() {
         machine.enable_jit(true);
         println!(

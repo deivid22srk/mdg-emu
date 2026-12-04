@@ -208,8 +208,22 @@ fn heap_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapReAlloc(hHeap, flags, lpMem, dwBytes): aloca um bloco novo e **copia**
+    // o conteúdo antigo (o comportamento real do Windows). Sem isso o jogo lê
+    // lixo/nulos do bloco realocado.
+    let old = ctx.arg32(2)?;
     let size = ctx.arg32(3)?;
-    Ok(ctx.guest_alloc(size, 8))
+    let new = ctx.guest_alloc(size, 8);
+    if new != 0 && old != 0 {
+        let old_size = ctx.heap_size(old);
+        let copy = old_size.min(size);
+        if copy > 0 {
+            let mut buf = vec![0u8; copy as usize];
+            ctx.memory_read_buf(old, &mut buf)?;
+            ctx.memory_write_buf(new, &buf)?;
+        }
+    }
+    Ok(new)
 }
 
 fn heap_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {

@@ -30,6 +30,172 @@ pub fn dispatch(
         "IDirect3DDevice8" => device8(m, index, this, args),
         "IDirect3DSurface8" => surface8(m, index, this, args),
         "IDirect3DTexture8" => texture8(m, index, this, args),
+        "IDirectSound8" => idirect_sound8(m, index, this, args),
+        "IDirectSoundBuffer8" => idirect_sound_buffer8(m, index, this, args),
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IUnknown::QueryInterface(riid, ppvObject)`: escreve o `this` em
+/// `*ppvObject` e devolve `S_OK`. (A implementação antiga devolvia o ponteiro em
+/// `eax`, o que fazia o jogo usar lixo como interface.)
+fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
+    let out = args[1];
+    if out != 0 {
+        m.memory_write_u32(out, this)?;
+    }
+    Ok((0, 2)) // S_OK
+}
+
+/// `IDirectSound8`: só o suficiente para o engine (o áudio ainda é mudo).
+fn idirect_sound8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args), // QueryInterface(riid, ppv)
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
+        // CreateSoundBuffer(pDesc, ppBuffer, pUnkOuter)
+        3 => {
+            let out = args[1];
+            let buf = m.create_com_object(
+                "IDirectSoundBuffer8",
+                crate::IDIRECTSOUNDBUFFER8,
+                vec![0; 4],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, buf)?;
+            }
+            Ok((0, 3))
+        }
+        // GetCaps(pCaps)
+        4 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 96];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // DuplicateSoundBuffer(pOriginal, ppDuplicate)
+        5 => {
+            let out = args[1];
+            let buf = m.create_com_object(
+                "IDirectSoundBuffer8",
+                crate::IDIRECTSOUNDBUFFER8,
+                vec![0; 4],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, buf)?;
+            }
+            Ok((0, 2))
+        }
+        // SetCooperativeLevel(hwnd, level)
+        6 => Ok((0, 2)),
+        7 => Ok((0, 0)), // Compact
+        // GetSpeakerConfig(pConfig)
+        8 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 1))
+        }
+        9 => Ok((0, 1)),  // SetSpeakerConfig
+        10 => Ok((0, 1)), // Initialize
+        11 => Ok((0, 1)), // VerifyCertification
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirectSoundBuffer8`: buffer de áudio mudo (só responde ao engine).
+fn idirect_sound_buffer8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // GetCaps(pCaps)
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 20];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 1))
+        }
+        // GetCurrentPosition(pPlay, pWrite)
+        4 => {
+            let p = args[0];
+            let w = args[1];
+            if p != 0 {
+                m.memory_write_u32(p, 0)?;
+            }
+            if w != 0 {
+                m.memory_write_u32(w, 0)?;
+            }
+            Ok((0, 2))
+        }
+        // GetFormat(pFormat, size, pSizeWritten)
+        5 => {
+            let out = args[0];
+            if out != 0 {
+                let zeros = vec![0u8; 18];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 3))
+        }
+        // GetVolume / GetPan / GetFrequency (pValue)
+        6..=8 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 1))
+        }
+        // GetStatus(pStatus)
+        9 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 1))
+        }
+        10 => Ok((0, 3)), // Initialize
+        // Lock(dwOffset, dwBytes, pp1, pdw1, pp2, pdw2, flags)
+        11 => {
+            let flags = args[6];
+            let p1 = args[2];
+            let s1 = args[3];
+            let p2 = args[4];
+            let s2 = args[5];
+            // Devolve um bloco de áudio silencioso no guest.
+            let block = m.guest_alloc(0x1000, 8);
+            if p1 != 0 {
+                m.memory_write_u32(p1, block)?;
+            }
+            if s1 != 0 {
+                m.memory_write_u32(s1, 0)?;
+            }
+            if p2 != 0 {
+                m.memory_write_u32(p2, 0)?;
+            }
+            if s2 != 0 {
+                m.memory_write_u32(s2, 0)?;
+            }
+            let _ = flags;
+            Ok((0, 7))
+        }
+        // Play / SetCurrentPosition / SetFormat / SetVolume / SetPan /
+        // SetFrequency / Stop / Unlock / Restore: no-op.
+        12..=20 => Ok((0, 1)),
         _ => Ok((0, 0)),
     }
 }
@@ -42,9 +208,9 @@ fn idirect3d8(
 ) -> EmuResult<(u32, u32)> {
     match index {
         // IUnknown
-        0 => Ok((this, 3)), // QueryInterface(riid, ppv)
-        1 => Ok((this, 1)), // AddRef
-        2 => Ok((0, 1)),    // Release
+        0 => query_interface(m, this, args), // QueryInterface(riid, ppv)
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
         // RegisterSoftwareDevice(pInit)
         3 => Ok((0, 1)),
         // GetAdapterCount -> 1
@@ -125,9 +291,9 @@ fn idirect3d8(
 
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
     match index {
-        0 => Ok((this, 3)), // QueryInterface
-        1 => Ok((this, 1)), // AddRef
-        2 => Ok((0, 1)),    // Release
+        0 => query_interface(m, this, args), // QueryInterface
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
         // TestCooperativeLevel
         3 => Ok((0, 0)),
         // GetAvailableTextureMem -> 64 MB livres
@@ -523,12 +689,12 @@ fn surface8(
     m: &mut Machine,
     index: usize,
     this: Address,
-    _args: &[u32; 8],
+    args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
     match index {
-        0 => Ok((this, 3)), // QueryInterface
-        1 => Ok((this, 1)), // AddRef
-        2 => Ok((0, 1)),    // Release
+        0 => query_interface(m, this, args), // QueryInterface
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
         // GetDevice(**ppDevice)
         3 => Ok((0, 1)),
         // SetPrivateData(refguid, pData, size, flags)
@@ -559,9 +725,9 @@ fn texture8(
     args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
     match index {
-        0 => Ok((this, 3)), // QueryInterface
-        1 => Ok((this, 1)), // AddRef
-        2 => Ok((0, 1)),    // Release
+        0 => query_interface(m, this, args), // QueryInterface
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
         // GetDevice(**ppDevice)
         3 => Ok((0, 1)),
         // SetPrivateData(refguid, pData, size, flags)

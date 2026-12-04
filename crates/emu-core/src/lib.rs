@@ -56,6 +56,165 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
     }
 }
 
+/// Módulo HLE mínimo de `ole32.dll` (COM básico).
+pub fn ole32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _ = ctx.arg32(0)?;
+        Ok(0) // S_OK (apartamento desligado, mas OK)
+    }
+    fn co_uninitialize(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn co_task_mem_alloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let size = ctx.arg32(0)?;
+        Ok(ctx.guest_alloc(size, 8))
+    }
+    fn co_task_mem_free(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv): devolve
+    // E_NOINTERFACE; o engine trata a ausência e segue com o stub.
+    fn co_create_instance(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(4)?;
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(0x8000_0402) // E_NOINTERFACE
+    }
+    let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
+        dll: "ole32.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args,
+        handler,
+    };
+    HleModule {
+        dll: "ole32.dll",
+        functions: vec![
+            f("CoInitialize", 1, co_initialize),
+            f("CoUninitialize", 0, co_uninitialize),
+            f("CoCreateInstance", 5, co_create_instance),
+            f("CoTaskMemAlloc", 1, co_task_mem_alloc),
+            f("CoTaskMemFree", 1, co_task_mem_free),
+        ],
+    }
+}
+
+/// Módulo HLE mínimo de `winmm.dll` (o engine usa timers).
+pub fn winmm_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn time_get_time(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(ctx.tick_count())
+    }
+    fn time_begin_period(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _ = ctx.arg32(0)?;
+        Ok(0) // TIMERR_NOERROR
+    }
+    fn time_end_period(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _ = ctx.arg32(0)?;
+        Ok(0)
+    }
+    // timeGetDevCaps(ptc, cbtc): TIMECAPS { wPeriodMin, wPeriodMax }.
+    fn time_get_dev_caps(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        if out != 0 {
+            // Periodo minimo/maximo em ms.
+            ctx.memory_write_u32(out, 1)?;
+            ctx.memory_write_u32(out + 4, 1000)?;
+        }
+        Ok(0) // TIMERR_NOERROR
+    }
+    let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
+        dll: "winmm.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args,
+        handler,
+    };
+    HleModule {
+        dll: "winmm.dll",
+        functions: vec![
+            f("timeGetTime", 0, time_get_time),
+            f("timeBeginPeriod", 1, time_begin_period),
+            f("timeEndPeriod", 1, time_end_period),
+            f("timeGetDevCaps", 2, time_get_dev_caps),
+        ],
+    }
+}
+
+/// Nomes dos metodos de `IDirectSound8` (na ordem da vtable COM, apos IUnknown).
+pub const IDIRECTSOUND8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateSoundBuffer",
+    "GetCaps",
+    "DuplicateSoundBuffer",
+    "SetCooperativeLevel",
+    "Compact",
+    "GetSpeakerConfig",
+    "SetSpeakerConfig",
+    "Initialize",
+    "VerifyCertification",
+];
+
+/// Nomes dos metodos de `IDirectSoundBuffer8`.
+pub const IDIRECTSOUNDBUFFER8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetCaps",
+    "GetCurrentPosition",
+    "GetFormat",
+    "GetVolume",
+    "GetPan",
+    "GetFrequency",
+    "GetStatus",
+    "Initialize",
+    "Lock",
+    "Play",
+    "SetCurrentPosition",
+    "SetFormat",
+    "SetVolume",
+    "SetPan",
+    "SetFrequency",
+    "Stop",
+    "Unlock",
+    "Restore",
+];
+
+/// Módulo HLE mínimo de `dsound.dll` (DirectSound 8).
+pub fn dsound_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // DirectSoundCreate8(guid, ppDS8, pUnkOuter): devolve um objeto COM.
+    fn direct_sound_create8(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(1)?;
+        let obj = ctx.create_com("IDirectSound8", IDIRECTSOUND8, &[0; 8]);
+        if out != 0 {
+            ctx.memory_write_u32(out, obj)?;
+        }
+        Ok(0) // DS_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "dsound.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "dsound.dll",
+        functions: vec![
+            f("DirectSoundCreate8", 3, direct_sound_create8),
+            // O import por ordinal #11 e' o DirectSoundCreate8.
+            f("ord#11", 3, direct_sound_create8),
+        ],
+    }
+}
+
 /// Valores padrão do registro virtual, como uma instalação real teria.
 ///
 /// O jogo lê `HKCU\Software\Activision\Madagascar\Settings\...` no boot; se as
@@ -126,6 +285,8 @@ pub struct Machine {
     pub last_error: u32,
     /// Imprime cada instrução executada (diagnóstico).
     pub trace: bool,
+    /// Imprime apenas chamadas HLE (diagnóstico leve; não imprime instruções).
+    pub hle_trace: bool,
     /// Contador de instruções (para limitar o trace).
     pub trace_count: u64,
     /// Heap do guest (bump).
@@ -142,6 +303,10 @@ pub struct Machine {
     pub loaded_libs: std::collections::HashMap<u32, String>,
     /// EIP da última instrução que falhou (diagnóstico).
     pub fault_eip: u32,
+    /// Anel dos últimos EIPs executados (diagnóstico em falhas).
+    pub recent_eips: Vec<u32>,
+    /// Índice de escrita do anel de EIPs.
+    recent_pos: usize,
     /// Endereço monitorado (watchpoint): imprime `eip` quando muda.
     pub watch_addr: Option<u32>,
     /// Ponteiro para a linha de comando em memória do guest.
@@ -253,6 +418,9 @@ impl Machine {
                 r.add_module(emu_win32_ui::module());
                 r.add_module(emu_win32_ui::gdi_module());
                 r.add_module(d3d8_module());
+                r.add_module(dsound_module());
+                r.add_module(ole32_module());
+                r.add_module(winmm_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -270,6 +438,7 @@ impl Machine {
             next_handle: 0x100,
             last_error: 0,
             trace: false,
+            hle_trace: false,
             trace_count: 0,
             heap_cursor: 0x2000_0000,
             heap_limit: 0x4000_0000,
@@ -278,6 +447,8 @@ impl Machine {
             module_path: "C:\\game\\game.exe".to_string(),
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
+            recent_eips: vec![0; 512],
+            recent_pos: 0,
             watch_addr: None,
             cmd_line_ptr: 0,
             main_hwnd: 0,
@@ -790,7 +961,18 @@ impl Machine {
                 if self.trace {
                     eprintln!("    -> HLE {dll}!{func} (esp={:#010x})", self.regs.esp);
                 }
+                if self.hle_trace {
+                    let before = self.instructions;
+                    eprintln!(
+                        "#{:<8} HLE {dll}!{func} eax={:#010x} ecx={:#010x} esp={:#010x}",
+                        self.trace_count, self.regs.eax, self.regs.ecx, self.regs.esp
+                    );
+                    let _ = before;
+                }
                 self.call_hle(&dll, &func)?;
+                if self.hle_trace {
+                    eprintln!("           -> {func} ret={:#010x}", self.regs.eax);
+                }
                 executed += 1;
                 continue;
             }
@@ -836,6 +1018,9 @@ impl Machine {
             }
             match self.interp.step(&mut self.regs, &mut self.mem) {
                 Ok(StepResult::Continue) => {
+                    // Registra o EIP no anel (diagnóstico de falhas).
+                    self.recent_eips[self.recent_pos] = self.regs.eip;
+                    self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                     if let (Some(a), Some(before)) = (self.watch_addr, watch_before) {
                         if let Ok(after) = self.mem.read_u32(a) {
                             if after != before {
@@ -858,6 +1043,20 @@ impl Machine {
                 Ok(other) => return Ok(other),
                 Err(e) => {
                     self.fault_eip = self.regs.eip;
+                    if self.hle_trace {
+                        // Despeja o anel de EIPs em ordem cronológica.
+                        let n = self.recent_eips.len();
+                        eprintln!("--- ultimos EIPs (mais antigo -> mais novo) ---");
+                        let mut out = String::new();
+                        for i in 0..n {
+                            let v = self.recent_eips[(self.recent_pos + i) % n];
+                            if v == 0 {
+                                continue;
+                            }
+                            out.push_str(&format!("{v:#010x} "));
+                        }
+                        eprintln!("{out}");
+                    }
                     return Err(e);
                 }
             }
@@ -940,24 +1139,22 @@ impl Machine {
             *a = self.mem.read_u32(arg_base.wrapping_add(4 * i as u32))?;
         }
         let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
-        if self.trace {
+        if self.trace || self.hle_trace {
             eprintln!(
                 "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} args={:08x?} -> eax={result:#010x} clean={n}",
                 args
             );
-            if std::env::var("EMU_COMDUMP").is_ok() {
-                let vtable = self.mem.read_u32(this).unwrap_or(0);
-                let mut vt = [0u32; 8];
-                for (i, v) in vt.iter_mut().enumerate() {
-                    *v = self
-                        .mem
-                        .read_u32(vtable.wrapping_add(4 * i as u32))
-                        .unwrap_or(0);
-                }
-                eprintln!(
-                    "         [dump] this={this:#010x} vtable={vtable:#010x} vt[0..8]={vt:08x?}"
-                );
+        }
+        if self.trace {
+            let vtable = self.mem.read_u32(this).unwrap_or(0);
+            let mut vt = [0u32; 8];
+            for (i, v) in vt.iter_mut().enumerate() {
+                *v = self
+                    .mem
+                    .read_u32(vtable.wrapping_add(4 * i as u32))
+                    .unwrap_or(0);
             }
+            eprintln!("         [dump] this={this:#010x} vtable={vtable:#010x} vt[0..8]={vt:08x?}");
         }
         self.regs.eax = result;
         // Limpa os argumentos do método (stdcall). Na variante `stdcall` o `this`
