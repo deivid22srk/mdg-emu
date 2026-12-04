@@ -86,11 +86,17 @@ bloqueio mudou de natureza:
   estavam erradas (`SetOrientation`=7, `SetPosition`/`SetVelocity`=4,
   `SetDopplerFactor`/`SetDistanceFactor`/`SetRolloffFactor`=2). Antes cada chamada
   sub-limpava a pilha. **Evidência:** o `ret` para `eip=0` sumiu.
-- **Bloqueio seguinte:** a thread principal crasha agora num `memcmp`
-  (`0x50f33c`, via `0x50e610`) com ponteiro null — é a **tabela de bindings de
-  atributos/entrada** do engine procurando um nome que não existe. Provável
-  dependência de dados de configuração (teclado/controles) ou de uma string
-  registrada que ainda não emulamos.
+- **Bloqueio seguinte (causa raiz identificada):** a thread principal crasha num
+  `memcmp` de 16 bytes (`0x50f33c`, via `0x50e610`, o registro de plugins do
+  RenderWare) com um operando **null**. O `memcmp` compara os IDs (GUIDs) do
+  `RmResource` base (`0x6305b8`) com uma tabela de atributos; a 15ª entrada é null.
+  A origem: `RwStreamOpen` (`0x50aba0`, chamado de `0x44ac15`) **falha** — o
+  `RwFindPlugin` (`0x50eab0`) **não encontra um handler de stream de arquivo** na
+  lista `0x62e580`. Sem handler, `RwStreamReadChunk` retorna 0 e o engine segue
+  com atributos incompletos, terminando no `memcmp` com null.
+  **Hipótese principal:** o registro dos handlers de stream (file/formato)
+  depende de código/dados que ainda não fornecemos — revisar como o jogo popula
+  `0x62e580` e se `CreateFileA`/`ReadFile` retornam o esperado nesse ponto.
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
