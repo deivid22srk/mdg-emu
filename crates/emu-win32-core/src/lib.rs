@@ -1113,6 +1113,9 @@ fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let file = ctx.arg32(0)?;
     let h = ctx.file_mapping_create(file);
+    if std::env::var("EMU_HLE_TRACE").is_ok() {
+        eprintln!("[CreateFileMappingA] file={file:#x} -> mapping={h:#x}");
+    }
     Ok(h) // 0 = falha
 }
 
@@ -1122,6 +1125,9 @@ fn map_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let off = ctx.arg32(3)?;
     let bytes = ctx.arg32(4)?;
     let addr = ctx.file_mapping_view(mapping, off, bytes);
+    if std::env::var("EMU_HLE_TRACE").is_ok() {
+        eprintln!("[MapViewOfFile] map={mapping:#x} off={off:#x} bytes={bytes:#x} -> {addr:#x}");
+    }
     Ok(addr)
 }
 
