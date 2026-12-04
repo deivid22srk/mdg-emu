@@ -38,6 +38,8 @@ pub fn dispatch(
         "IDirectSound3DListener8" => idirect_sound_3d_listener8(m, index, this, args),
         "IKsPropertySet" => iks_property_set(m, index, this, args),
         "EAXPropertySet" => eax_property_set(m, index, this, args),
+        "IDirectInput8" => idirect_input8(m, index, this, args),
+        "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
         _ => Ok((0, 0)),
     }
 }
@@ -77,12 +79,110 @@ fn eax_property_set(
             }
             Ok((0, 3))
         }
-        // Índice 8: 2 argumentos. Índices altos: o engine espera dados de efeito
-        // que não temos; retornamos sucesso no-op (o áudio é mudo).
+        // Índice 8: 2 args.
         8 => Ok((0, 2)),
-        // Índice 9: 3 argumentos.
-        9 => Ok((0, 3)),
+        // Índice 9: 4 args (o engine limpa o `this` sozinho via `popl %edi`;
+        // o valor extra acerta o alinhamento).
+        9 => Ok((0, 4)),
         // Demais: sem argumentos conhecidos.
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirectInput8`: cria dispositivos no-op (a entrada vem da plataforma).
+fn idirect_input8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // CreateDevice(rguid, ppDevice, pUnkOuter)
+        3 => {
+            let out = args[1];
+            let dev = m.create_com_object(
+                "IDirectInputDevice8",
+                crate::IDIRECTINPUTDEVICE8,
+                vec![0; 4],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, dev)?;
+            }
+            Ok((0, 3))
+        }
+        // EnumDevices(dwDevType, callback, pvRef, dwFlags)
+        4 => {
+            // Sem dispositivos enumerados; devolve sucesso.
+            Ok((0, 4))
+        }
+        // GetDeviceStatus(rguidInstance)
+        5 => Ok((0x8007_0000, 1)), // DIERR_NOTFOUND
+        // RunControlPanel / Initialize
+        6 | 7 => Ok((0, 2)),
+        // FindDevice
+        8 => Ok((0x8007_0000, 2)), // DIERR_NOTFOUND
+        // EnumDevicesBySemantics
+        9 => Ok((0, 4)),
+        // ConfigureDevices
+        10 => Ok((0, 4)),
+        _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirectInputDevice8`: dispositivo no-op.
+fn idirect_input_device8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args),
+        1 => Ok((this, 0)),
+        2 => Ok((0, 0)),
+        // GetCapabilities(pCaps)
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                let _ = m.memory_write_buf(out, &[0u8; 44]);
+            }
+            Ok((0, 1))
+        }
+        // EnumObjects
+        4 => Ok((0, 4)),
+        // GetProperty(, , pPropData, , )
+        5 => Ok((0, 4)),
+        // SetProperty
+        6 => Ok((0, 5)),
+        // Acquire / Unacquire
+        7 | 8 => Ok((0, 0)),
+        // GetDeviceState(cbData, pvData): zera o estado (nenhum botão).
+        9 => {
+            let size = args[0];
+            let out = args[1];
+            if out != 0 && size > 0 && size < 1024 {
+                let zeros = vec![0u8; size as usize];
+                let _ = m.memory_write_buf(out, &zeros);
+            }
+            Ok((0, 2))
+        }
+        // GetDeviceData
+        10 => Ok((0, 4)),
+        // SetDataFormat(lpdiDataFormat) — 1 arg.
+        11 => Ok((0, 1)),
+        // SetEventNotification(hEvent) — 1 arg.
+        12 => Ok((0, 1)),
+        // SetCooperativeLevel(hwnd, dwFlags) — 2 args.
+        13 => Ok((0, 2)),
+        // GetObjectInfo / GetDeviceInfo
+        14 | 15 => Ok((0x8007_0001, 4)), // DIERR_OBJECTNOTFOUND
+        16 | 17 => Ok((0, 2)),
+        // CreateEffect / EnumEffects / GetEffectInfo / ... / Poll / Escape
+        18..=26 => Ok((0, 4)),
+        // Demais
         _ => Ok((0, 0)),
     }
 }

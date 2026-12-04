@@ -291,6 +291,88 @@ pub const IDIRECTSOUND3DLISTENER8: &[&str] = &[
     "CommitDeferredSettings",
 ];
 
+/// Métodos de `IDirectInput8`.
+pub const IDIRECTINPUT8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateDevice",
+    "EnumDevices",
+    "GetDeviceStatus",
+    "RunControlPanel",
+    "Initialize",
+    "FindDevice",
+    "EnumDevicesBySemantics",
+    "ConfigureDevices",
+];
+
+/// Métodos de `IDirectInputDevice8`.
+pub const IDIRECTINPUTDEVICE8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetCapabilities",
+    "EnumObjects",
+    "GetProperty",
+    "SetProperty",
+    "Acquire",
+    "Unacquire",
+    "GetDeviceState",
+    "GetDeviceData",
+    "SetDataFormat",
+    "SetEventNotification",
+    "SetCooperativeLevel",
+    "GetObjectInfo",
+    "GetDeviceInfo",
+    "RunControlPanel",
+    "Initialize",
+    "CreateEffect",
+    "EnumEffects",
+    "GetEffectInfo",
+    "GetForceFeedbackState",
+    "SendForceFeedbackCommand",
+    "EnumCreatedEffectObjects",
+    "Escape",
+    "Poll",
+    "SendDeviceData",
+    "EnumEffectsInFile",
+    "WriteEffectToFile",
+    "BuildActionMap",
+    "SetActionMap",
+    "GetImageInfo",
+];
+
+/// Módulo HLE mínimo de `dinput8.dll` (DirectInput 8).
+///
+/// O engine carrega `dinput8.dll` e chama `DirectInput8Create`; sem o módulo o
+/// ponteiro de função fica null e o `LoadLibraryA` falha. Os dispositivos são
+/// no-op (a entrada vem do app Android pela camada de plataforma).
+pub fn dinput8_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // DirectInput8Create(hinst, version, riid, ppvOut, pUnkOuter)
+    fn direct_input8_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(3)?;
+        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[0; 4]);
+        if out != 0 {
+            ctx.memory_write_u32(out, obj)?;
+        }
+        Ok(0) // DI_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "dinput8.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "dinput8.dll",
+        functions: vec![f("DirectInput8Create", 5, direct_input8_create)],
+    }
+}
+
 /// Módulo HLE mínimo de `dsound.dll` (DirectSound 8).
 pub fn dsound_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
@@ -319,6 +401,43 @@ pub fn dsound_module() -> emu_api::hle::HleModule {
             // O import por ordinal #11 e' o DirectSoundCreate8.
             f("ord#11", 3, direct_sound_create8),
         ],
+    }
+}
+
+/// Módulo HLE mínimo de `shell32.dll`.
+///
+/// O engine usa `SHGetFolderPathA` para achar a pasta de documentos/saves.
+pub fn shell32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // SHGetFolderPathA(hwndOwner, nFolder, hToken, dwFlags, pszPath)
+    fn sh_get_folder_path_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let folder = ctx.arg32(1)?;
+        let out = ctx.arg32(4)?;
+        // CSIDL_PERSONAL(0x0005) / CSIDL_APPDATA(0x001a) etc. mapeiam para
+        // `C:\Documents and Settings\...`; simplificamos para uma pasta real.
+        let path = match folder & 0xFFFF {
+            0x001a => "C:\\WINDOWS\\Application Data",
+            0x0023 => "C:\\WINDOWS\\Application Data",
+            _ => "C:\\Documents and Settings\\User\\My Documents",
+        };
+        if out != 0 {
+            ctx.memory_write_buf(out, path.as_bytes())?;
+            ctx.memory_write_buf(out + path.len() as u32, &[0])?;
+        }
+        Ok(0) // S_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "shell32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "shell32.dll",
+        functions: vec![f("SHGetFolderPathA", 5, sh_get_folder_path_a)],
     }
 }
 
@@ -424,6 +543,10 @@ pub struct Machine {
     pub cmd_line_ptr: u32,
     /// HWND da janela principal (0 = ainda não criada).
     pub main_hwnd: Address,
+    /// `WndProc` do guest (capturado em `RegisterClassExA`), se registrado.
+    pub wndproc: Address,
+    /// Fila de mensagens sintéticas pendentes: `(hwnd, message, wparam, lparam)`.
+    pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
     /// Largura x altura da tela virtual.
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
@@ -538,6 +661,8 @@ impl Machine {
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());
+                r.add_module(dinput8_module());
+                r.add_module(shell32_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -571,6 +696,8 @@ impl Machine {
             verify_jit: false,
             cmd_line_ptr: 0,
             main_hwnd: 0,
+            wndproc: 0,
+            msg_queue: std::collections::VecDeque::new(),
             display: (1024, 768),
             files: FileTable::new(),
             registry: seed_registry(),
@@ -1715,6 +1842,30 @@ impl HleContext for Machine {
         self.main_hwnd = hwnd;
     }
 
+    fn wndproc(&self) -> Address {
+        self.wndproc
+    }
+
+    fn set_wndproc(&mut self, proc: Address) {
+        self.wndproc = proc;
+    }
+
+    fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
+        self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+    }
+
+    fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
+        self.msg_queue.pop_front()
+    }
+
+    fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
+        let proc = self.wndproc;
+        if proc == 0 {
+            return Ok(0);
+        }
+        self.call_guest(proc, &[hwnd, msg, wparam, lparam])
+    }
+
     fn display_size(&self) -> (u32, u32) {
         self.display
     }
@@ -1896,6 +2047,7 @@ impl HleContext for Machine {
         }
         self.guest_call_depth += 1;
         let result = (|| -> EmuResult<u32> {
+            let saved_esp = self.regs.esp;
             // Empilha os argumentos em ordem reversa (stdcall).
             for &a in args.iter().rev() {
                 self.regs.esp = self.regs.esp.wrapping_sub(4);
@@ -1918,6 +2070,7 @@ impl HleContext for Machine {
                     StepResult::Continue => {}
                     other => {
                         self.regs.eip = saved_eip;
+                        self.regs.esp = saved_esp;
                         return Err(EmuError::Internal(format!(
                             "call_guest parou inesperadamente: {other:?}"
                         )));
@@ -1925,8 +2078,10 @@ impl HleContext for Machine {
                 }
             }
             let r = self.regs.eax;
-            // Limpa argumentos + sentinela (stdcall).
-            self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * args.len() as u32);
+            // A rotina pode limpar os argumentos (stdcall `ret imm`) ou não;
+            // como a chamada foi iniciada pelo host, restauramos o `esp`
+            // original incondicionalmente.
+            self.regs.esp = saved_esp;
             self.regs.eip = saved_eip;
             Ok(r)
         })();

@@ -1245,6 +1245,29 @@ fn get_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(cwd.len() as u32 + 1)
 }
 
+/// `GetSystemDirectoryA(lpBuffer, uSize)`: devolve `C:\WINDOWS\SYSTEM32`.
+///
+/// O engine monta `%s\dinput8.dll` a partir daqui; devolver 0 fazia o caminho
+/// virar lixo e o `LoadLibraryA` falhar.
+fn get_system_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    write_dir_arg0(ctx, "C:\\WINDOWS\\SYSTEM32")
+}
+
+/// `GetWindowsDirectoryA(lpBuffer, uSize)`: devolve `C:\WINDOWS`.
+fn get_windows_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    write_dir_arg0(ctx, "C:\\WINDOWS")
+}
+
+/// Escreve um diretório cujo **buffer é o arg0** (forma de `Get*DirectoryA`
+/// que recebe o buffer primeiro) e devolve o comprimento sem o NUL.
+fn write_dir_arg0(ctx: &mut dyn HleContext, dir: &str) -> EmuResult<u32> {
+    let buf = ctx.arg32(0)?;
+    let _size = ctx.arg32(1)?;
+    ctx.memory_write_buf(buf, dir.as_bytes())?;
+    ctx.memory_write_buf(buf + dir.len() as u32, &[0])?;
+    Ok(dir.len() as u32)
+}
+
 fn set_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let _ = ctx.arg32(0)?;
     Ok(1)
@@ -1511,8 +1534,8 @@ pub fn module() -> HleModule {
             f("GetLogicalDrives", 0, get_logical_drives),
             f("GetDiskFreeSpaceExA", 4, get_disk_free_space_ex),
             f("SetHandleCount", 1, set_handle_count),
-            f("GetSystemDirectoryA", 2, unimplemented_stub),
-            f("GetWindowsDirectoryA", 2, unimplemented_stub),
+            f("GetSystemDirectoryA", 2, get_system_directory_a),
+            f("GetWindowsDirectoryA", 2, get_windows_directory_a),
             f("GetFileAttributesA", 1, get_file_attributes),
             f("GetFileAttributesExA", 3, get_file_attributes_ex),
             f("SetFileAttributesA", 2, set_file_attributes),
