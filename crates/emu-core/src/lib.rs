@@ -404,6 +404,43 @@ pub fn dsound_module() -> emu_api::hle::HleModule {
     }
 }
 
+/// Módulo HLE mínimo de `shell32.dll`.
+///
+/// O engine usa `SHGetFolderPathA` para achar a pasta de documentos/saves.
+pub fn shell32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // SHGetFolderPathA(hwndOwner, nFolder, hToken, dwFlags, pszPath)
+    fn sh_get_folder_path_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let folder = ctx.arg32(1)?;
+        let out = ctx.arg32(4)?;
+        // CSIDL_PERSONAL(0x0005) / CSIDL_APPDATA(0x001a) etc. mapeiam para
+        // `C:\Documents and Settings\...`; simplificamos para uma pasta real.
+        let path = match folder & 0xFFFF {
+            0x001a => "C:\\WINDOWS\\Application Data",
+            0x0023 => "C:\\WINDOWS\\Application Data",
+            _ => "C:\\Documents and Settings\\User\\My Documents",
+        };
+        if out != 0 {
+            ctx.memory_write_buf(out, path.as_bytes())?;
+            ctx.memory_write_buf(out + path.len() as u32, &[0])?;
+        }
+        Ok(0) // S_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "shell32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "shell32.dll",
+        functions: vec![f("SHGetFolderPathA", 5, sh_get_folder_path_a)],
+    }
+}
+
 /// Valores padrão do registro virtual, como uma instalação real teria.
 ///
 /// O jogo lê `HKCU\Software\Activision\Madagascar\Settings\...` no boot; se as
@@ -621,6 +658,7 @@ impl Machine {
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());
                 r.add_module(dinput8_module());
+                r.add_module(shell32_module());
                 r
             },
             thunks: ThunkTable::new(),

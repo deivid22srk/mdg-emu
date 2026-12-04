@@ -171,8 +171,12 @@ fn idirect_input_device8(
         }
         // GetDeviceData
         10 => Ok((0, 4)),
-        // SetDataFormat / SetEventNotification / SetCooperativeLevel
-        11..=13 => Ok((0, 2)),
+        // SetDataFormat(lpdiDataFormat) — 1 arg.
+        11 => Ok((0, 1)),
+        // SetEventNotification(hEvent) — 1 arg.
+        12 => Ok((0, 1)),
+        // SetCooperativeLevel(hwnd, dwFlags) — 2 args.
+        13 => Ok((0, 2)),
         // GetObjectInfo / GetDeviceInfo
         14 | 15 => Ok((0x8007_0001, 4)), // DIERR_OBJECTNOTFOUND
         16 | 17 => Ok((0, 2)),
