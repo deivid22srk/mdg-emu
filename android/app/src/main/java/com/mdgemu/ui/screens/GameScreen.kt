@@ -26,13 +26,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
@@ -44,7 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,11 +68,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
-import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.CpuMode
-import com.mdgemu.data.GameOverrides
 import com.mdgemu.data.Resolution
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.InfoPill

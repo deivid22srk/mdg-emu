@@ -150,6 +150,8 @@ class GameSession {
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
             if (settings.resolution != Resolution.NATIVE) {
                 NativeBridge.nativeResize(settings.resolution.width, settings.resolution.height)
+            } else {
+                NativeBridge.nativeResize(0, 0)
             }
         }
         refreshConfig()
@@ -250,6 +252,13 @@ class GameSession {
             "game",
             "start path=${game.relativeExe} cpu=${settings.cpuMode.id} " +
                 "fps=${settings.fpsLimit} display=${config.first}x${config.second}",
+        )
+        LogStore.log(
+            "native",
+            "readback requested=${nativeConfig.requestedCpu.id} " +
+                "effective=${nativeConfig.effectiveCpu.id} " +
+                "display=${nativeConfig.width}x${nativeConfig.height} " +
+                "fps=${nativeConfig.fpsLimit} jitSupported=${nativeConfig.jitSupported}",
         )
         state = GameRuntimeState.Running
         lastFpsAt = 0

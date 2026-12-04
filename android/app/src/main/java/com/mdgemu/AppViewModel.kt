@@ -115,8 +115,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setFpsLimit(fps: Int) {
         viewModelScope.launch {
             settingsRepo.setFpsLimit(fps)
-            gameSession.updateFpsLimit(fps)
-            LogStore.log("settings", "fps_limit=$fps")
+            // Com override por jogo, o laço em execução continua no valor do
+            // jogo; o novo global vale para os próximos inícios.
+            val effective = settings.value.copy(fpsLimit = fps)
+                .effectiveFor(selectedGame?.key)
+            gameSession.updateFpsLimit(effective.fpsLimit)
+            LogStore.log("settings", "fps_limit=$fps (efetivo=${effective.fpsLimit})")
         }
     }
 

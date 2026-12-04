@@ -26,11 +26,9 @@ import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,7 +41,6 @@ import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.ui.components.AppLogo
-import com.mdgemu.ui.components.LoadingState
 import com.mdgemu.ui.screens.AboutScreen
 import com.mdgemu.ui.screens.ControlsScreen
 import com.mdgemu.ui.screens.DetailsScreen
@@ -258,12 +255,16 @@ private fun MainShell(
                     composable(
                         Routes.GAME,
                         enterTransition = {
-                            androidx.compose.animation.scaleIn(initialScale = 0.90f) +
-                                androidx.compose.animation.fadeIn()
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.72f,
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
+                            ) + androidx.compose.animation.fadeIn()
                         },
                         exitTransition = {
-                            androidx.compose.animation.scaleOut(targetScale = 1.03f) +
-                                androidx.compose.animation.fadeOut()
+                            androidx.compose.animation.scaleOut(
+                                targetScale = 1.06f,
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
+                            ) + androidx.compose.animation.fadeOut()
                         },
                     ) {
                         GameScreen(
