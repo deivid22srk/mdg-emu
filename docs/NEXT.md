@@ -57,14 +57,19 @@ verdade**:
 - a thread de **I/O assíncrono** do engine (`0x51cb70`) fica num *pump* de
   `WaitForSingleObject`/`ReadFile`/`WriteFile`/`Sleep`; o flag `0x60d80c` a
   mantém girando.
-- a thread principal gira em `0x561340..0x56142a` (busca/bit-scan do
-  RenderWare).
+- a thread principal gira entre o **alocador do runtime C++** (`0x5612a6`,
+  chamado de `0x55ace7`/`0x55ae54`) e a busca/bit-scan do RenderWare
+  (`0x432f50`), processando texto/script.
 - aparecem `BeginScene` (2x) e muitas chamadas de estado
   (`SetTextureStageState`=63, `SetLightEnable`=50, `SetClipStatus`=61), mas
   **nenhum `Clear`/`DrawPrimitive`/`Present`** ainda.
+- `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
+  ~1016x (SEH de ponto flutuante); sem unwinding real, o handler não roda.
 
-Falta descobrir o que destrava a transição para o nível (provável dependência do
-conteúdo carregado pela thread de I/O — os arquivos de dados do jogo).
+Falta descobrir o que destrava a transição para o nível. Pistas: o jogo carrega
+`binkw32.dll` (base `0x10000000`, 86 exports) mas ainda não chama funções Bink; e
+só abre 1 arquivo de dados (`data\mdgdict.bnx`), embora existam `.stream` de
+níveis (17-19 MB cada) em `Levels/`.
 
 
 
