@@ -1507,6 +1507,10 @@ impl HleContext for Machine {
         self.thread_yield = true;
     }
 
+    fn advance_clock(&mut self, micros: u64) {
+        self.clock_micros = self.clock_micros.saturating_add(micros);
+    }
+
     fn thread_state(&self, handle: u32) -> Option<u8> {
         self.threads
             .iter()

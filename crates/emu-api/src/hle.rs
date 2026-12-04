@@ -161,6 +161,9 @@ pub trait HleContext {
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
+    /// Avança o relógio virtual em `micros` (usado por `Sleep`/timeouts).
+    fn advance_clock(&mut self, micros: u64);
+
     /// Estado de uma thread: 0=pronta, 1=bloqueada, 2=terminada.
     fn thread_state(&self, handle: u32) -> Option<u8>;
 

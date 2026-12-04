@@ -1001,7 +1001,9 @@ fn reset_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn sleep_ms(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Cede a vez (Sleep cooperativo).
+    // Cede a vez e avança o relógio virtual em `ms` (para waits por timeout).
+    let ms = ctx.arg32(0)?;
+    ctx.advance_clock(ms as u64 * 1000);
     ctx.request_yield();
     Ok(0)
 }
