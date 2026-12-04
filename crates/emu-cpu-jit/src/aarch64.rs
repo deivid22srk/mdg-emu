@@ -111,6 +111,11 @@ impl Asm {
         self.emit(0x1100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
     }
 
+    /// `ADDS Wd, Wn, #imm12` (com flags).
+    pub fn adds_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
+        self.emit(0x3100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
     /// `ADD Xd, Xn, Xm`.
     pub fn add_reg_x(&mut self, rd: u32, rn: u32, rm: u32) {
         self.emit(0x8B00_0000 | (rm << 16) | (rn << 5) | rd);
@@ -204,9 +209,10 @@ impl Asm {
         self.emit(0x5400_0000 | (imm19 << 5) | cond);
     }
 
-    /// `RET`.
+    /// `RET` (retorna para `X30`, o link register).
     pub fn ret(&mut self) {
-        self.emit(0xD65F_0000);
+        // `RET X30`: 1101011_0010_11111_000000_11110_00000.
+        self.emit(0xD65F_03C0);
     }
 
     /// `MRS Xt, NZCV` — lê as flags para o registrador `Xt`.

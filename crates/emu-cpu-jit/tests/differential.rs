@@ -41,7 +41,7 @@ fn tradutor_cobre_e_termina_com_ret() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs).unwrap();
     assert_eq!(blk.x86_len, code.len() as u32);
-    assert_eq!(*blk.code.last().unwrap(), 0xD65F_0000); // termina em `ret`
+    assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // termina em `ret` (X30)
 }
 
 #[test]

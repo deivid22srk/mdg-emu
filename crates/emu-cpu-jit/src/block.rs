@@ -15,6 +15,9 @@ pub struct Block {
     pub code: Vec<u32>,
     /// Número de bytes x86 cobertos pelo bloco.
     pub x86_len: u32,
+    /// `true` se o bloco produz flags (NZCV em `X12` e resultado em `X11`) que o
+    /// host precisa converter para o formato x86.
+    pub sets_flags: bool,
 }
 
 /// Erro da tradução.
@@ -36,6 +39,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     let mut asm = Asm::new();
     let mut pos = 0usize;
     let mut count = 0u32;
+    let mut sets_flags = false;
 
     while pos < code.len() && count < 64 {
         // Instruções de controle de fluxo e não suportadas terminam o bloco
@@ -63,6 +67,18 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             break;
         }
         emit_insn(&mut asm, &insn, X0);
+        if matches!(
+            insn,
+            Insn::Add { .. }
+                | Insn::Sub { .. }
+                | Insn::And { .. }
+                | Insn::Or { .. }
+                | Insn::Xor { .. }
+                | Insn::Inc(_)
+                | Insn::Dec(_)
+        ) {
+            sets_flags = true;
+        }
         pos += n as usize;
         count += 1;
     }
@@ -80,6 +96,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     Ok(Block {
         code: asm.code,
         x86_len: pos as u32,
+        sets_flags,
     })
 }
 
@@ -94,16 +111,24 @@ fn emit_insn(asm: &mut crate::aarch64::Asm, insn: &Insn, rbase: u32) {
         }
         Insn::Add { dst, src } | Insn::Sub { dst, src } => {
             let dr = reg_out(dst).unwrap();
-            load_operand(asm, src, rbase, X11);
-            asm.ldr_w(X10, rbase, dr * 4);
+            load_operand(asm, src, rbase, X11); // X11 = b
+            asm.ldr_w(X10, rbase, dr * 4); // X10 = a
+            asm.str_w(X11, rbase, 12 * 4); // b
+            asm.str_w(X10, rbase, 11 * 4); // a
             if matches!(insn, Insn::Add { .. }) {
                 asm.adds_reg_w(X10, X10, X11);
             } else {
                 asm.subs_reg_w(X10, X10, X11);
             }
-            asm.str_w(X10, rbase, dr * 4);
-            asm.mrs_nzcv(X12);
-            asm.str_w(X12, rbase, 9 * 4);
+            asm.str_w(X10, rbase, dr * 4); // resultado no registrador
+            asm.str_w(X10, rbase, 15 * 4); // resultado p/ o host
+            let kind = if matches!(insn, Insn::Add { .. }) {
+                1
+            } else {
+                2
+            };
+            asm.mov_imm_w(X10, kind);
+            asm.str_w(X10, rbase, 10 * 4);
         }
         Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
             let dr = reg_out(dst).unwrap();
@@ -115,18 +140,26 @@ fn emit_insn(asm: &mut crate::aarch64::Asm, insn: &Insn, rbase: u32) {
                 _ => asm.eor_reg_w(X10, X10, X11),
             }
             asm.str_w(X10, rbase, dr * 4);
-            asm.mrs_nzcv(X12);
-            asm.str_w(X12, rbase, 9 * 4);
+            asm.str_w(X10, rbase, 15 * 4);
+            asm.mov_imm_w(X10, 3); // lógica
+            asm.str_w(X10, rbase, 10 * 4);
         }
         Insn::Inc(op) | Insn::Dec(op) => {
             let dr = reg_out(op).unwrap();
-            asm.ldr_w(X10, rbase, dr * 4);
-            if matches!(insn, Insn::Inc(_)) {
-                asm.add_imm_w(X10, X10, 1);
+            asm.ldr_w(X10, rbase, dr * 4); // a = valor antigo
+            let inc = matches!(insn, Insn::Inc(_));
+            asm.str_w(X10, rbase, 11 * 4); // a
+            asm.mov_imm_w(X11, 1);
+            asm.str_w(X11, rbase, 12 * 4); // b = 1
+            if inc {
+                asm.adds_imm_w(X10, X10, 1);
             } else {
-                asm.sub_imm_w(X10, X10, 1);
+                asm.subs_imm_w(X10, X10, 1);
             }
             asm.str_w(X10, rbase, dr * 4);
+            asm.str_w(X10, rbase, 15 * 4);
+            asm.mov_imm_w(X10, if inc { 4 } else { 5 });
+            asm.str_w(X10, rbase, 10 * 4);
         }
         _ => {}
     }

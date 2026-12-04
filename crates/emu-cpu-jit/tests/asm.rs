@@ -23,5 +23,5 @@ fn tradutor_gera_eip_final() {
     assert_eq!(blk.x86_len, 8);
     // Termina com MOVZ/MOVK (eip=0x1008) + STR + RET.
     assert!(blk.code.len() >= 3);
-    assert_eq!(*blk.code.last().unwrap(), 0xD65F_0000); // ret
+    assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // ret (X30)
 }

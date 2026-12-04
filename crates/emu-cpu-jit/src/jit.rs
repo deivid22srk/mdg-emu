@@ -25,12 +25,28 @@ struct Compiled {
     len: usize,
     /// Quantos bytes x86 o bloco cobre.
     x86_len: u32,
+    /// Hash dos bytes x86 do bloco (para detectar automodificação).
+    hash: u64,
+    /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
+    sets_flags: bool,
+}
+
+/// Hash FNV-1a dos bytes x86 de um bloco.
+fn hash_bytes(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &x in b {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }
 
 /// Cache de blocos + execução.
 #[derive(Default)]
 pub struct Jit {
     blocks: Vec<Compiled>,
+    /// Índice `eip x86 -> posição em `blocks``.
+    by_eip: std::collections::HashMap<u32, usize>,
     enabled: bool,
 }
 
@@ -80,11 +96,45 @@ fn child_probe() -> bool {
         }
         let w = mem as *mut u32;
         std::ptr::write_unaligned(w, 0xD2800020); // mov x0, #1
-        std::ptr::write_unaligned(w.add(1), 0xD65F0000); // ret
+        std::ptr::write_unaligned(w.add(1), 0xD65F03C0); // ret (X30)
+                                                         // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
+                                                         // confiável; sem o flush I/D a execução é não-determinística
+                                                         // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
+        flush_icache(mem as *mut u8, 4096);
         let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(mem);
         let r = f();
         libc::munmap(mem, 4096);
         r == 1
+    }
+}
+
+/// Flush de coerência I/D da faixa `[p, p+len)` (`dc cvau` + `dsb ish` +
+/// `ic ivau` + `dsb ish` + `isb`). Sem ele, código recém-escrito pode ser
+/// buscado de um cache desatualizado — o que produz falhas intermitentes.
+///
+/// # Safety
+/// `p` deve apontar para uma faixa mapeada com pelo menos `len` bytes que o
+/// chamador possui.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn flush_icache(p: *mut u8, len: usize) {
+    let start = p as usize & !63;
+    let end = (p as usize + len + 63) & !63;
+    // SAFETY: `dc cvau`/`ic ivau`/`dsb`/`isb` não acessam memória do host; o
+    // chamador garante que a faixa é válida.
+    unsafe {
+        let mut a = start;
+        while a < end {
+            core::arch::asm!("dc cvau, {x}", x = in(reg) a, options(nostack, preserves_flags));
+            a += 64;
+        }
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        let mut a = start;
+        while a < end {
+            core::arch::asm!("ic ivau, {x}", x = in(reg) a, options(nostack, preserves_flags));
+            a += 64;
+        }
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        core::arch::asm!("isb", options(nostack, preserves_flags));
     }
 }
 
@@ -99,6 +149,7 @@ impl Jit {
     pub fn new() -> Self {
         Self {
             blocks: Vec::new(),
+            by_eip: std::collections::HashMap::new(),
             enabled: false,
         }
     }
@@ -129,6 +180,7 @@ impl Jit {
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
+        self.by_eip.clear();
         #[cfg(target_arch = "aarch64")]
         for b in self.blocks.drain(..) {
             // SAFETY: cada bloco foi alocado por nós com este tamanho.
@@ -156,8 +208,21 @@ impl Jit {
         if !self.enabled {
             return Ok(false);
         }
-        // Recompila sempre por simplicidade nesta fase (cache de hash virá
-        // depois); o importante é o teste diferencial.
+        // Acerto no cache: mesmo `eip` e bytes iguais → executa sem re-traduzir.
+        let cached = self.by_eip.get(&regs.eip).copied();
+        if let Some(i) = cached {
+            let c = &self.blocks[i];
+            let n = c.x86_len as usize;
+            if n <= bytes.len() && hash_bytes(&bytes[..n]) == c.hash {
+                let ptr = c.ptr;
+                let x86_len = c.x86_len;
+                let sets_flags = c.sets_flags;
+                return unsafe {
+                    self.run_block(ptr, x86_len, sets_flags, regs, mem_base, covered)
+                };
+            }
+        }
+        // Erro na tradução → interpretador.
         let blk = match translate(bytes, regs.eip, regs) {
             Ok(b) => b,
             Err(_) => return Ok(false),
@@ -165,25 +230,43 @@ impl Jit {
         if blk.code.is_empty() {
             return Ok(false);
         }
-        let compiled = self.compile(&blk.code, regs.eip, blk.x86_len)?;
-        // Monta o array de registradores que o código gerado lê/escreve.
+        let hash = hash_bytes(&bytes[..blk.x86_len as usize]);
+        let idx = self.compile(&blk.code, regs.eip, blk.x86_len, hash, blk.sets_flags)?;
+        self.by_eip.insert(regs.eip, idx);
+        let (ptr, x86_len, sets_flags) = {
+            let c = &self.blocks[idx];
+            (c.ptr, c.x86_len, c.sets_flags)
+        };
+        unsafe { self.run_block(ptr, x86_len, sets_flags, regs, mem_base, covered) }
+    }
+
+    /// Executa um bloco já compilado e sincroniza os registradores.
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn run_block(
+        &mut self,
+        ptr: *mut u8,
+        x86_len: u32,
+        sets_flags: bool,
+        regs: &mut Registers,
+        mem_base: *mut u8,
+        covered: &mut u32,
+    ) -> Result<bool, JitError> {
         let mut regarray = regs_to_array(regs);
-        // SAFETY: `compiled.ptr` aponta para código AArch64 válido; `X0` leva o
-        // ponteiro do array; `X9` a base da memória do guest.
-        // A função `run_block` está abaixo.
-        let f: unsafe extern "C" fn(*mut u32, *mut u8) =
-            unsafe { std::mem::transmute(compiled.ptr) };
+        // SAFETY: `ptr` é código AArch64 válido já compilado.
+        let f: unsafe extern "C" fn(*mut u32, *mut u8) = unsafe { std::mem::transmute(ptr) };
         if std::env::var("JIT_DEBUG").is_ok() {
             eprintln!("[jit] calling {f:p}");
         }
         unsafe {
             f(regarray.as_mut_ptr(), mem_base);
         }
-        if std::env::var("JIT_DEBUG").is_ok() {
-            eprintln!("[jit] returned; eax={} eip={:#x}", regarray[0], regarray[8]);
-        }
         array_to_regs(&regarray, regs);
-        *covered = compiled.x86_len;
+        // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
+        if sets_flags {
+            regs.eflags = flags_to_x86(&regarray, regs.eflags);
+        }
+        *covered = x86_len;
         Ok(true)
     }
 
@@ -200,7 +283,14 @@ impl Jit {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn compile(&mut self, code: &[u32], _eip: u32, x86_len: u32) -> Result<&Compiled, JitError> {
+    fn compile(
+        &mut self,
+        code: &[u32],
+        _eip: u32,
+        x86_len: u32,
+        hash: u64,
+        sets_flags: bool,
+    ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         // SAFETY: mmap anônimo RWX para hospedar o código gerado.
         let ptr = unsafe {
@@ -222,8 +312,9 @@ impl Jit {
             unsafe { std::ptr::write_unaligned(dst.add(i), *w) };
         }
         // No ARM o kernel invalida o cache de instruções ao conceder PROT_EXEC
-        // (via mprotect), o que é seguro no Android em EL0 — diferente das
-        // instruções `dc cvau`/`ic ivau`, que exigem UCI e podem trapar.
+        // (via mprotect), mas isso **não é confiável** em todos os kernels/
+        // aparelhos. Flushamos I/D explicitamente para evitar SIGILL/SIGBUS
+        // intermitentes ao executar o bloco gerado.
         // SAFETY: `ptr..ptr+bytes` é a região que acabamos de escrever.
         let rc = unsafe { libc::mprotect(ptr, bytes, libc::PROT_READ | libc::PROT_EXEC) };
         if rc != 0 {
@@ -233,6 +324,8 @@ impl Jit {
             }
             return Err(JitError::Alloc);
         }
+        // SAFETY: a faixa é nossa e está mapeada.
+        unsafe { flush_icache(ptr as *mut u8, bytes) };
         if std::env::var("JIT_DEBUG").is_ok() {
             eprintln!(
                 "[jit] code at {ptr:p} len={bytes} words={:08x?}",
@@ -243,8 +336,10 @@ impl Jit {
             ptr: ptr as *mut u8,
             len: bytes,
             x86_len,
+            hash,
+            sets_flags,
         });
-        Ok(self.blocks.last().unwrap())
+        Ok(self.blocks.len() - 1)
     }
 }
 
@@ -255,23 +350,26 @@ impl Drop for Jit {
 }
 
 /// Converte os registradores x86 no array que o código gerado espera.
-fn regs_to_array(regs: &Registers) -> [u32; 10] {
-    [
-        regs.eax,
-        regs.ecx,
-        regs.edx,
-        regs.ebx,
-        regs.esp,
-        regs.ebp,
-        regs.esi,
-        regs.edi,
-        regs.eip,
-        regs.eflags,
-    ]
+///
+/// Slots 0..=9 são os registradores x86; 10..=15 são área de trabalho usada pelo
+/// bloco para devolver, ao host, o que precisa para calcular as flags.
+fn regs_to_array(regs: &Registers) -> [u32; 16] {
+    let mut a = [0u32; 16];
+    a[0] = regs.eax;
+    a[1] = regs.ecx;
+    a[2] = regs.edx;
+    a[3] = regs.ebx;
+    a[4] = regs.esp;
+    a[5] = regs.ebp;
+    a[6] = regs.esi;
+    a[7] = regs.edi;
+    a[8] = regs.eip;
+    a[9] = regs.eflags;
+    a
 }
 
 /// Devolve o array para os registradores x86.
-fn array_to_regs(a: &[u32; 10], regs: &mut Registers) {
+fn array_to_regs(a: &[u32; 16], regs: &mut Registers) {
     regs.eax = a[0];
     regs.ecx = a[1];
     regs.edx = a[2];
@@ -282,4 +380,39 @@ fn array_to_regs(a: &[u32; 10], regs: &mut Registers) {
     regs.edi = a[7];
     regs.eip = a[8];
     regs.eflags = a[9];
+}
+
+/// Calcula as flags x86 a partir do que o bloco devolveu, usando **as mesmas
+/// funções do interpretador** (garante igualdade exata).
+///
+/// * `a[10]` = tipo: 1 add, 2 sub, 3 lógica, 4 inc, 5 dec.
+/// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
+#[cfg(target_arch = "aarch64")]
+fn flags_to_x86(a: &[u32; 16], old_flags: u32) -> u32 {
+    use emu_api::cpu::EFlags;
+    use emu_cpu::flags::{set_add_sub_flags, set_logic_flags};
+    let mut f = old_flags;
+    let kind = a[10];
+    let aa = a[11];
+    let bb = a[12];
+    let r = a[15];
+    match kind {
+        1 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 4, false);
+        }
+        2 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 4, true);
+        }
+        3 => {
+            set_logic_flags(&mut f, r, 4);
+        }
+        4 | 5 => {
+            // inc/dec preservam CF.
+            let cf = f & EFlags::CF.bits();
+            set_add_sub_flags(&mut f, aa, bb, r, 4, kind == 5);
+            f = (f & !EFlags::CF.bits()) | cf;
+        }
+        _ => {}
+    }
+    f
 }

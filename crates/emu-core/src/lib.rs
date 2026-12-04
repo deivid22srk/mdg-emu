@@ -1127,7 +1127,15 @@ impl Machine {
                             );
                             let a0 = self.mem.read_u32(sp).unwrap_or(0);
                             let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
-                            eprintln!("   memcmp-args: p1(A)={a0:#x} p2(B)={a1:#x}");
+                            eprintln!("   args: p1={a0:#x} p2={a1:#x}");
+                            // Se `eax` apontar para string ASCII, imprime (útil p/ nomes).
+                            if self.regs.eax > 0x1000 {
+                                if let Ok(s) = self.mem.read_cstr(self.regs.eax, 96) {
+                                    if s.len() >= 4 && s.iter().all(|b| (0x20..0x7f).contains(b)) {
+                                        eprintln!("   str(eax)={:?}", String::from_utf8_lossy(&s));
+                                    }
+                                }
+                            }
                         }
                     }
                     // Registra o EIP no anel (diagnóstico de falhas).
@@ -1156,6 +1164,20 @@ impl Machine {
                 Err(e) => {
                     self.fault_eip = self.regs.eip;
                     if self.hle_trace {
+                        // Estrutura do recurso em `ebp` e contagens do loop.
+                        let ebp = self.regs.ebp;
+                        if ebp > 0x1000 {
+                            let p4c = self.mem.read_u32(ebp.wrapping_add(0x4c)).unwrap_or(0);
+                            let c14 = self.mem.read_u32(p4c.wrapping_add(0x14)).unwrap_or(0);
+                            let c16 = self.mem.read_u32(p4c.wrapping_add(0x16)).unwrap_or(0);
+                            let c10 = self.mem.read_u32(p4c.wrapping_add(0x10)).unwrap_or(0);
+                            eprintln!(
+                                "[fault] ebp={ebp:#x} [ebp+0x4c]={p4c:#x} \
+                                 w14={:#x} w16={:#x} p10={c10:#x}",
+                                c14 & 0xFFFF,
+                                c16 & 0xFFFF
+                            );
+                        }
                         // Alocador do engine: [0x62ac18] -> +0x108
                         let ac18 = self.mem.read_u32(0x62ac18).unwrap_or(0);
                         let alloc = self.mem.read_u32(ac18.wrapping_add(0x108)).unwrap_or(0);
