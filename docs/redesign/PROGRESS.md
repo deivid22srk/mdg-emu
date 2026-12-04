@@ -65,28 +65,49 @@ código/manifesto, sem placebo, sem resquício do layout antigo).
 | R1-C-11 | P2 | Imports/código morto restantes | Em limpeza |
 | R1-C-12 | P2 | Sem testes instrumentados | Aberto |
 
-## Rodada 2 — em andamento
+## Rodada 2 — concluída
 
-**Criador:** commit pendente (a partir de `47d0d83`).
+**Criador:** commits `21411c3`, `0d37b58`
+**CI:** `47412760390` — **verde**
+(`lintDebug`, `testDebugUnitTest`, `assembleDebug`, `assembleRelease`)
+**Crítico:** `docs/redesign/reports/rodada-2-critico.md`
+**Nota: 8,4 / 10,0** — veredito **CONTINUAR (bloqueio externo)**
 
-Correções em andamento:
-- R1-C-03: `Column.weight(1f)` nas linhas com `RestartBadge`; texto curto +
-  `maxLines=1`.
-- R1-C-04: `GamepadOverlay` limita o tamanho pelo eixo disponível
-  (`BoxWithConstraints`), elimina sobreposição na prévia.
-- R1-C-05: `TransformOrigin` no scaleIn/scaleOut do jogo (container-ish).
-- R1-C-06: “∞” nos chips de FPS; leitura de volta e log efetivo.
-- R1-C-11: `mutableIntStateOf`, `@SuppressLint` de orientação intencional,
-  remoção de `super.onCleared`, limpeza de imports.
-- Extras: sem rodapé de package no onboarding; sem botão duplicado de pasta;
-  chips do herói com scroll; previews de onboarding/biblioteca/controles/
-  save states; APK debug publicado pelo CI.
+| Categoria | Nota |
+|---|---|
+| 1. Fidelidade M3E | 1,75/2,0 |
+| 2. Qualidade visual | 1,3/1,5 |
+| 3. Orientação e fluxo | 0,85/1,0 |
+| 4. Configurações reais | 1,6/2,0 |
+| 5. Código e arquitetura | 0,95/1,0 |
+| 6. Acessibilidade/adaptatividade | 0,7/1,0 |
+| 7. Desempenho/estabilidade | 0,4/0,5 |
+| 8. Build/CI/git | 0,5/0,5 |
+| 9. Completude | 0,4/0,5 |
 
-**Pendências da rodada 2:**
-- Confirmar CI do novo commit.
-- Testar orientação/tablet/fonte 200%/RTL quando o aparelho estiver livre.
-- Decidir sobre resolver SAF→caminho bruto e input no núcleo (fora do escopo
-  da UI, mas necessário para 9,5).
+Correções entregues: badge de reinício com largura correta + “Reiniciar”,
+`GamepadOverlay` sem sobreposição na prévia, onboarding sem rodapé de package
+e sem botão duplicado, chips do herói com scroll, `TransformOrigin` na
+transição do jogo, largura máxima de 840 dp nas configurações, limpeza de
+imports/código morto, `mutableIntStateOf`, `@SuppressLint` intencional,
+previews de quatro telas e **diagnóstico real da ponte JNI** em Configurações →
+Avançado (aplica CPU/FPS/resolução e lê `nativeGetConfig`/`nativeVersion`).
+
+Tetos aplicados: nenhum. Permanecem **P1 externos ao escopo da UI**:
+R2-C-01 (SAF/arquivos no JNI), R2-C-02 (`nativeInput` no-op). A nota 9,5 exige
+o backend Android de arquivos/vídeo/input (Fase 2/M14), que não é código de UI
+e não pode ser simulado.
+
+## Bloqueio externo declarado
+
+Para ir a 9,5+ é necessário:
+1. `emu-android-jni` abrir a pasta do jogo (SAF ou caminho bruto autorizado),
+   para que `nativeStart` rode o PE de verdade.
+2. `nativeInput` chegar ao HLE (Win32/DirectInput).
+3. Swapchain Vulkan Android para haver vídeo e FPS de verdade.
+
+Sem isso, qualquer nota acima de 9,0 seria sem evidência. A UI atual exibe
+esses limites com honestidade e não inventa opções.
 
 ## Decisões
 
