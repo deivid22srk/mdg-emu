@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T14:30:45.544507-03:00",
-  "generatedEpoch": 1796405445,
+  "generatedAt": "2026-12-04T19:21:39.847201-03:00",
+  "generatedEpoch": 1796422899,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -10,8 +10,8 @@
     "approach": "Emulação HLE — sem Wine, DXVK, Box64 ou FEX",
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
-    "updateBasis": "bug de raiz do decodificador (prefixo `0x66`) corrigido — o",
-    "commitCount": 97,
+    "updateBasis": "o jogo inicializa D3D8, DirectSound e DirectInput e abre",
+    "commitCount": 115,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -47,8 +47,8 @@
     "tests": 45,
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
-    "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T14:30:45.544507-03:00"
+    "blocker": "RenderWare: acesso virtual por ponteiro nulo em 0x4f1eec ([0x20123004]=0)",
+    "lastRun": "2026-12-04T19:21:39.847201-03:00"
   },
   "milestones": [
     {
@@ -112,7 +112,7 @@
       "name": "Madagascar até o menu",
       "percent": 25,
       "status": "blocked",
-      "detail": "Jogo estável no loop de engine; bloqueado no carregamento do RenderWare antes do render."
+      "detail": "O jogo abre Title.stream/global.stream; bloqueado no parser RenderWare em 0x4f1eec, antes de Clear/Present."
     },
     {
       "id": "M9",
@@ -338,14 +338,14 @@
       "Cria texturas, chama SetTexture/SetClipPlane e BeginScene (2x) com 74x SetTextureStageState.",
       "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
       "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
-      "Roda estável no loop de engine até estourar EMU_BUDGET — sem crashes."
+      "Abre LEVELS\\\\Title.stream e levels\\\\global.stream; os 5912 bytes verificados de Title.stream coincidem com o arquivo.",
+      "JIT e interpretador chegam ao mesmo bloqueio; EMU_JIT_VERIFY não reporta divergência nesse percurso."
     ],
     "missing": [
       "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
-      "Parada no carregamento do RenderWare: memcmp de 16 bytes em 0x50f33c com operando null (via 0x50e610).",
-      "RwFindPlugin (0x50eab0) não acha handler de stream em 0x62e580 -> RwStreamOpen falha -> atributos incompletos.",
-      "RaiseException 0xC0000090 (EXCEPTION_FLT_INVALID_OPERATION) ~1016x: SEH existe, mas sem unwinding real o handler não roda.",
-      "binkw32.dll carregada (86 exports) mas ainda não chamada; só 1 arquivo de dados aberto (data\\mdgdict.bnx)."
+      "Fault em 0x4f1eec ao chamar método virtual através de [0x20123004]=0 no parser RenderWare.",
+      "Callback de construção 0x4f4b00 ocorre; investigar retorno/callbacks de 0x4f4e40 e a montagem do plugin de tipo 4.",
+      "Access violation enviada ao SEH não é tratada: handlers retornam ExceptionContinueSearch (1) e preservam o EIP do fault."
     ],
     "counters": {
       "clear": 0,
@@ -353,10 +353,10 @@
       "present": 0
     },
     "blocker": {
-      "title": "RenderWare não carrega o plugin de stream",
-      "address": "0x50f33c",
-      "via": "0x50e610 (tabela de plugins) -> RwFindPlugin 0x50eab0 -> RwStreamOpen 0x50aba0",
-      "detail": "** a thread principal crasha num `memcmp` de 16 bytes (`0x50f33c`, via `0x50e610`, o registro de plugins do RenderWare) com um operando **null**. O `memcmp` compara os IDs (GUIDs) do `RmResource` base (`0x6305b8`) com uma tabela de atributos; a 15ª entrada é null."
+      "title": "RenderWare: campo de plugin nulo no parser de objetos",
+      "address": "0x4f1eec",
+      "via": "engine+0x84 (0x4f1dd0) -> dispatch tipo 4 -> objeto 0x20123004",
+      "detail": "O jogo abre `LEVELS\\Title.stream` e `levels\\global.stream`; portanto, a hipótese anterior de que nenhum stream era aberto está descartada. Os 5912 bytes lidos de `Title.stream` foram comparados com o arquivo e coincidem byte a byte."
     }
   },
   "evidence": {
@@ -420,6 +420,7 @@
     "Android",
     "CI",
     "CPU",
+    "Clippy",
     "Core",
     "D3D8",
     "Debug",
@@ -435,6 +436,114 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "84e76af",
+      "date": "2026-12-04T19:21:39-03:00",
+      "message": "docs: corrige diagnostico RenderWare e registra instrumentacao de traps",
+      "tag": "Docs"
+    },
+    {
+      "hash": "b20d9d7",
+      "date": "2026-12-04T18:23:59-03:00",
+      "message": "hle: implementa RtlUnwind (desenrola a cadeia SEH ate o frame alvo e transfere o controle para o __except). Complementa o despacho SEH do RaiseException",
+      "tag": "HLE"
+    },
+    {
+      "hash": "801682a",
+      "date": "2026-12-04T18:11:19-03:00",
+      "message": "docs: NEXT.md documenta o SEH real em RaiseException (filtro do jogo chamado 1017x) e a validacao byte-a-byte do Title.stream (0 mismatches)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "0d59ec6",
+      "date": "2026-12-04T17:56:16-03:00",
+      "message": "hle: RaiseException agora dispara o despacho SEH real (cadeia fs:[0]) - o filtro _except_handler do jogo (0x55a24d) e chamado 1017x; antes o RaiseException era no-op. Adiciona dispatch_exception na trait HleContext",
+      "tag": "HLE"
+    },
+    {
+      "hash": "0694576",
+      "date": "2026-12-04T17:45:16-03:00",
+      "message": "clippy: usa u32::is_multiple_of",
+      "tag": "Clippy"
+    },
+    {
+      "hash": "0301921",
+      "date": "2026-12-04T17:44:23-03:00",
+      "message": "hle: HeapAlloc respeita HEAP_ZERO_MEMORY; modo EMU_TOLERATE_FAULT (pula instrucao faltosa e segue, diagnostico); EMU_AUTOENTER (injeta ENTER no loop). Confirma que o crash 0x4f1eec e um loop no parser de atributos do RenderWare",
+      "tag": "HLE"
+    },
+    {
+      "hash": "178966a",
+      "date": "2026-12-04T17:32:58-03:00",
+      "message": "hle: ReadFile respeita OVERLAPPED (offset) + dump opt-in dos reads do Title.stream (EMU_DUMP_READS). Validado: os 5912 bytes lidos batem exatamente com Title.stream (0 mismatches) - o I/O esta correto e o crash e no parser de chunks do RenderWare",
+      "tag": "HLE"
+    },
+    {
+      "hash": "62c615b",
+      "date": "2026-12-04T17:23:18-03:00",
+      "message": "hle: despacho SEH opt-in (EMU_SEH) com ExceptionRecord/ContextRecord reais na cadeia fs:[0]; + gate de ativacao no Title.stream + trace de fault no call_guest. 44 testes verdes",
+      "tag": "HLE"
+    },
+    {
+      "hash": "2cd781d",
+      "date": "2026-12-04T16:13:07-03:00",
+      "message": "hle: trace de bytes dos reads de 12B (cabecalho de chunk RW) para diagnostico",
+      "tag": "HLE"
+    },
+    {
+      "hash": "8819271",
+      "date": "2026-12-04T16:11:41-03:00",
+      "message": "docs: NEXT.md documenta que o handler do chunk CTFBModel (0x445620) nunca e chamado ao carregar o nivel, deixando o RwFrame com vtable null",
+      "tag": "Docs"
+    },
+    {
+      "hash": "f00bc77",
+      "date": "2026-12-04T16:09:00-03:00",
+      "message": "hle: injeta WM_ACTIVATE/WM_SETFOCUS/WM_PAINT somente apos o engine abrir o *.stream do nivel (schedule_activate). Evita o primeiro frame renderizar com o mundo RenderWare vazio. 44 testes verdes, clippy limpo",
+      "tag": "HLE"
+    },
+    {
+      "hash": "7750971",
+      "date": "2026-12-04T16:01:12-03:00",
+      "message": "hle: trap de diagnostico dentro de call_guest (render roda dentro do WndProc via call_guest; confirma que 0x4f3490/0x4627e0 sao atingidos la)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "f602fd1",
+      "date": "2026-12-04T15:49:05-03:00",
+      "message": "hle: trace EMU_FILE_TRACE para aberturas de arquivo e ReadFile (diagnostico). Confirma que o engine carrega LEVELS\\Title.stream (o nivel do menu, 5.8MB) e as texturas; o crash 0x4f1eec ocorre durante o parse dos chunks RenderWare",
+      "tag": "HLE"
+    },
+    {
+      "hash": "11a3808",
+      "date": "2026-12-04T15:36:53-03:00",
+      "message": "hle: trace de diagnostico (EMU_HLE_TRACE) para CreateFileMappingA/MapViewOfFile",
+      "tag": "HLE"
+    },
+    {
+      "hash": "74eea9c",
+      "date": "2026-12-04T15:13:33-03:00",
+      "message": "docs: NEXT.md documenta o I/O com memory-mapped files (CreateFileMappingA/MapViewOfFile) usado para carregar os .stream de nivel",
+      "tag": "Docs"
+    },
+    {
+      "hash": "8c402fb",
+      "date": "2026-12-04T15:11:06-03:00",
+      "message": "HLE: implementa CreateFileMappingA/MapViewOfFile/UnmapViewOfFile (I/O com memory-mapped files). O engine usa esse caminho para carregar os .stream de nivel (visto em 0x5275xx); antes era import nao implementado. Adiciona FileTable::read_all e file_read_all na trait",
+      "tag": "SSE"
+    },
+    {
+      "hash": "884524e",
+      "date": "2026-12-04T14:39:24-03:00",
+      "message": "hle: trace de diagnostico do WndProc (EMU_HLE_TRACE mostra msg despachada); confirma que WM_ACTIVATE/WM_SETFOCUS/WM_PAINT chegam ao WndProc do jogo (0x464370) e o loop atinge o frame do engine (0x4620d0/0x464a5f)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "e8786fe",
+      "date": "2026-12-04T14:30:45-03:00",
+      "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
     {
       "hash": "a1dfb9b",
       "date": "2026-12-04T14:21:03-03:00",
@@ -1019,7 +1128,7 @@
     }
   ],
   "history": {
-    "total": 97,
+    "total": 115,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1027,9 +1136,9 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "a1dfb9b",
-      "date": "2026-12-04T14:21:03-03:00",
-      "message": "docs: NEXT.md documenta o despacho real de mensagens (WndProc) e o novo bloqueio de render (objeto RenderWare [0x62d36c] zerado; jogo ainda nao abre .stream de nivel)",
+      "hash": "84e76af",
+      "date": "2026-12-04T19:21:39-03:00",
+      "message": "docs: corrige diagnostico RenderWare e registra instrumentacao de traps",
       "tag": "Docs"
     }
   }
