@@ -199,8 +199,17 @@ fn heap_destroy(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn heap_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapAlloc(hHeap, dwFlags, dwBytes). HEAP_ZERO_MEMORY = 0x8.
+    let flags = ctx.arg32(1)?;
     let size = ctx.arg32(2)?;
-    Ok(ctx.guest_alloc(size, 8))
+    let p = ctx.guest_alloc(size, 8);
+    if flags & 0x8 != 0 && p != 0 && size > 0 {
+        // `guest_alloc` devolve memória nova (mmap zerado), mas reutilizações
+        // futuras podem não estar zeradas — garantimos zerando explicitamente.
+        let zeros = vec![0u8; size as usize];
+        let _ = ctx.memory_write_buf(p, &zeros);
+    }
+    Ok(p)
 }
 
 fn heap_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {

@@ -375,9 +375,29 @@ fn dispatch_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static AUTOENTER: AtomicU32 = AtomicU32::new(0);
     // PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg)
     let msg = ctx.arg32(0)?;
     let remove = ctx.arg32(4)?;
+    // Modo de teste: injeta ENTER periodicamente para pular a intro/menu.
+    if std::env::var("EMU_AUTOENTER").is_ok() {
+        let n = AUTOENTER.fetch_add(1, Ordering::Relaxed);
+        if n % 256 == 200 {
+            let hwnd = ctx.main_hwnd();
+            if msg != 0 {
+                ctx.memory_write_u32(msg, hwnd)?;
+                ctx.memory_write_u32(msg + 4, 0x0100)?; // WM_KEYDOWN
+                ctx.memory_write_u32(msg + 8, 0x0D)?; // VK_RETURN
+                ctx.memory_write_u32(msg + 12, 0)?;
+                ctx.memory_write_u32(msg + 16, 0)?;
+                ctx.memory_write_u32(msg + 20, 0)?;
+                ctx.memory_write_u32(msg + 24, 0)?;
+            }
+            let _ = remove;
+            return Ok(1);
+        }
+    }
     let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
         return Ok(0); // nada na fila
     };

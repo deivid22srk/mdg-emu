@@ -1557,6 +1557,31 @@ impl Machine {
                         executed += 1;
                         continue;
                     }
+                    // Modo tolerante (`EMU_TOLERATE_FAULT`): pula a instrução que
+                    // faltou e segue, simulando o `__except` do jogo.
+                    if std::env::var("EMU_TOLERATE_FAULT").is_ok()
+                        && matches!(e, EmuError::MemoryFault { .. })
+                    {
+                        let mut bytes = [0u8; 15];
+                        let len = if self.mem.read(self.regs.eip, &mut bytes).is_ok() {
+                            match emu_cpu::decode::decode(&bytes, &self.regs) {
+                                Ok((_, n)) => n as u32,
+                                Err(_) => 1,
+                            }
+                        } else {
+                            1
+                        };
+                        self.fault_count += 1;
+                        if self.fault_count <= 16 || self.fault_count % 1000 == 0 {
+                            eprintln!(
+                                "[tolerate] fault #{} em eip={:#x} (pula {len} byte(s))",
+                                self.fault_count, self.fault_eip
+                            );
+                        }
+                        self.regs.eip = self.regs.eip.wrapping_add(len);
+                        executed += 1;
+                        continue;
+                    }
                     return Err(e);
                 }
             }
