@@ -268,4 +268,11 @@
         <item quantity="one">%1$d jogo</item>
         <item quantity="other">%1$d jogos</item>
     </plurals>
+    <string name="settings_diagnostic">Diagnóstico do núcleo</string>
+    <string name="settings_diagnostic_summary">Lê de volta as configurações que o JNI aceitou.</string>
+    <string name="settings_diagnostic_title">Ponte JNI</string>
+    <string name="settings_diagnostic_unavailable">libemu.so não está carregada neste APK.</string>
+    <string name="settings_diagnostic_result">versão: %1$s\ncpu pedido: %2$d\ncpu efetivo: %3$d\ndisplay: %4$d x %5$d\nfps: %6$d\nJIT suportado: %7$s</string>
+    <string name="action_test">Testar</string>
+    <string name="settings_diagnostic_error">Falha ao ler o núcleo: %1$s</string>
 </resources>

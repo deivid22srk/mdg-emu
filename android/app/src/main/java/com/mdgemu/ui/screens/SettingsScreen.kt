@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RestartAlt
@@ -48,12 +49,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
+import com.mdgemu.NativeBridge
 import com.mdgemu.NativeConfig
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
@@ -75,9 +78,11 @@ fun SettingsScreen(
     onOpenControls: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val nativeConfig = viewModel.gameSession.nativeConfig
     var showResetDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var diagnostic by remember { mutableStateOf<String?>(null) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
         rememberTopAppBarState(),
     )
@@ -128,6 +133,14 @@ fun SettingsScreen(
                         leadingContent = { Icon(Icons.Filled.BugReport, contentDescription = null) },
                         onClick = onOpenAbout,
                     )
+                    SettingsDivider()
+                    ValueRow(
+                        title = stringResource(R.string.settings_diagnostic),
+                        value = stringResource(R.string.action_test),
+                        summary = stringResource(R.string.settings_diagnostic_summary),
+                        leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
+                        onClick = { diagnostic = runNativeDiagnostic(context, settings) },
+                    )
                 }
             }
         }
@@ -151,6 +164,19 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showResetDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (diagnostic != null) {
+        AlertDialog(
+            onDismissRequest = { diagnostic = null },
+            title = { Text(stringResource(R.string.settings_diagnostic_title)) },
+            text = { Text(diagnostic!!) },
+            confirmButton = {
+                TextButton(onClick = { diagnostic = null }) {
+                    Text(stringResource(R.string.action_close))
                 }
             },
         )
@@ -495,6 +521,33 @@ private fun applyLanguageTag(viewModel: AppViewModel, tag: String?) {
             LocaleList.forLanguageTags(tag)
         }
     }
+}
+
+private fun runNativeDiagnostic(context: android.content.Context, settings: AppSettings): String {
+    if (!NativeBridge.isAvailable) {
+        return context.getString(R.string.settings_diagnostic_unavailable)
+    }
+    return runCatching {
+        NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
+        NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
+        if (settings.resolution != Resolution.NATIVE) {
+            NativeBridge.nativeResize(settings.resolution.width, settings.resolution.height)
+        } else {
+            NativeBridge.nativeResize(0, 0)
+        }
+        val config = NativeBridge.nativeGetConfig()
+        val version = NativeBridge.nativeVersion()
+        context.getString(
+            R.string.settings_diagnostic_result,
+            version,
+            config.getOrNull(0) ?: -1,
+            config.getOrNull(1) ?: -1,
+            config.getOrNull(2) ?: -1,
+            config.getOrNull(3) ?: -1,
+            config.getOrNull(4) ?: -1,
+            if (config.getOrNull(5) == 1) "true" else "false",
+        )
+    }.getOrElse { context.getString(R.string.settings_diagnostic_error, it.message ?: "?") }
 }
 
 @Composable

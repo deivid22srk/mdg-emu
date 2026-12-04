@@ -163,3 +163,21 @@ conhecida, nunca como placebo.
 - O backend Android de render/input ainda não existe. A UI será honesta:
   nenhuma opção de áudio/vídeo/input que dependa dele será apresentada como
   funcional.
+
+## 9. Estado após a rodada 1 (pós-redesign)
+
+O reconhecimento acima é o “antes”. Depois da rodada 1:
+
+- Toolchain: AGP 9.5.3, Gradle 9.8.2, Kotlin 2.2.21, compileSdk 37,
+  targetSdk 36, Compose BOM 2026.09.00, material3 1.5.0.
+- UI 100% Compose/Material 3 Expressive; Activities de app em retrato e jogo
+  em paisagem via `requestedOrientation` + `configChanges`.
+- `MainActivity` única, `AppViewModel` (UDF), `GameSession` fora da composição,
+  DataStore, navegação Compose e shell adaptativo.
+- JNI: `nativeSetCpuMode`, `nativeGetConfig`, `nativeResize` e throttle do laço
+  implementados; resolução chega a `Machine::display`.
+- Limitações que continuam no núcleo (não na UI): arquivos via SAF no JNI,
+  apresentação Android de GPU, input do guest, save states e áudio audível.
+  A UI mostra estados honestos para todas elas.
+- Nenhum arquivo de layout/Views antigo permanece; `GamePreferences` e
+  `GameAdapter` foram substituídos por DataStore/Compose.
