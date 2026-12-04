@@ -547,6 +547,10 @@ pub struct Machine {
     pub wndproc: Address,
     /// Fila de mensagens sintéticas pendentes: `(hwnd, message, wparam, lparam)`.
     pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
+    /// HWND aguardando a injeção de ativação (feita após abrir o `.stream`).
+    pub pending_activate_hwnd: Option<u32>,
+    /// A injeção de ativação já foi feita?
+    pub pending_activate_done: bool,
     /// Largura x altura da tela virtual.
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
@@ -704,6 +708,8 @@ impl Machine {
             main_hwnd: 0,
             wndproc: 0,
             msg_queue: std::collections::VecDeque::new(),
+            pending_activate_hwnd: None,
+            pending_activate_done: false,
             display: (1024, 768),
             files: FileTable::new(),
             file_mappings: std::collections::HashMap::new(),
@@ -1859,6 +1865,10 @@ impl HleContext for Machine {
         self.wndproc = proc;
     }
 
+    fn schedule_activate(&mut self, hwnd: u32) {
+        self.pending_activate_hwnd = Some(hwnd);
+    }
+
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
         self.msg_queue.push_back((hwnd, msg, wparam, lparam));
     }
@@ -2118,6 +2128,17 @@ impl HleContext for Machine {
     }
 
     fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32 {
+        // A ativação da janela é injetada só depois que o engine abre o
+        // `*.stream` do nível: o primeiro frame de render precisa do mundo
+        // RenderWare já carregado (senão a câmera/cena vêm vazias).
+        if !self.pending_activate_done && path.to_ascii_lowercase().ends_with(".stream") {
+            self.pending_activate_done = true;
+            if let Some(hwnd) = self.pending_activate_hwnd.take() {
+                self.msg_queue.push_back((hwnd, 0x0006, 1, 0)); // WM_ACTIVATE
+                self.msg_queue.push_back((hwnd, 0x0007, 0, 0)); // WM_SETFOCUS
+                self.msg_queue.push_back((hwnd, 0x000F, 0, 0)); // WM_PAINT
+            }
+        }
         self.files.open(path, create, create, truncate)
     }
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {

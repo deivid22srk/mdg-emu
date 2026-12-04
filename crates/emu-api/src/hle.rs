@@ -141,6 +141,10 @@ pub trait HleContext {
     /// Define o `WndProc` do guest.
     fn set_wndproc(&mut self, proc: Address);
 
+    /// Agenda a injeção das mensagens de ativação (`WM_ACTIVATE`/
+    /// `WM_SETFOCUS`/`WM_PAINT`) para depois que o engine abrir um `.stream`.
+    fn schedule_activate(&mut self, hwnd: u32);
+
     /// Enfileira uma mensagem sintética `(hwnd, msg, wparam, lparam)`.
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32);
 
