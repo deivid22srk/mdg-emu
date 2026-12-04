@@ -97,10 +97,20 @@ fn idirect_sound_3d_listener8(
             }
             Ok((0, 1))
         }
-        // SetAllParameters(pParams)
+        // SetAllParameters(pcDs3dListener)
         10 => Ok((0, 1)),
-        // Set* (fValue / pVector)
-        11..=16 => Ok((0, 1)),
+        // SetDistanceFactor(fValue, dwApply)
+        11 => Ok((0, 2)),
+        // SetDopplerFactor(fValue, dwApply)
+        12 => Ok((0, 2)),
+        // SetOrientation(fXFront, fYFront, fZFront, fXTop, fYTop, fZTop, dwApply)
+        13 => Ok((0, 7)),
+        // SetPosition(fX, fY, fZ, dwApply)
+        14 => Ok((0, 4)),
+        // SetRolloffFactor(fValue, dwApply)
+        15 => Ok((0, 2)),
+        // SetVelocity(fX, fY, fZ, dwApply)
+        16 => Ok((0, 4)),
         // CommitDeferredSettings
         17 => Ok((0, 0)),
         _ => Ok((0, 0)),
