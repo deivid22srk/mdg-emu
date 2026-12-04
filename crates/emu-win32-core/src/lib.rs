@@ -974,10 +974,12 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.block_current_thread(handle);
         return Ok(0);
     }
-    // Objeto de sincronização com estado: espera até ficar sinalizado.
-    if let Some(count) = ctx.sync_count(handle) {
-        if count > 0 {
-            return Ok(0); // já sinalizado
+    // Objeto de sincronização: tenta **consumir** uma unidade (semáforo/mutex).
+    // Sem isso o semáforo fica sinalizado para sempre e as threads fazem
+    // busy-wait sem progresso.
+    if ctx.sync_count(handle).is_some() {
+        if ctx.try_acquire_sync(handle) {
+            return Ok(0); // WAIT_OBJECT_0
         }
         ctx.block_current_thread(handle);
         return Ok(0);

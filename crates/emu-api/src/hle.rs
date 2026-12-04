@@ -174,6 +174,11 @@ pub trait HleContext {
     /// Estado atual (`count`) de um objeto de sincronização, se existir.
     fn sync_count(&self, handle: u32) -> Option<i32>;
 
+    /// Tenta **adquirir** (decrementar) um objeto de sincronização. Devolve
+    /// `true` se conseguiu (era sinalizado). Semáforo: count -= 1. Mutex: fica
+    /// "não sinalizado". Evento: continua sinalizado (manual).
+    fn try_acquire_sync(&mut self, handle: u32) -> bool;
+
     /// Libera `n` de um semáforo (ou sinaliza evento/mutex).
     fn release_sync(&mut self, handle: u32, n: i32) -> bool;
 

@@ -1206,7 +1206,10 @@ impl Machine {
                 .mem
                 .read_u32(self.regs.esp.wrapping_add(8))
                 .unwrap_or(0);
-            if func == "RaiseException" || func == "UnhandledExceptionFilter" {
+            if func == "RaiseException"
+                || func == "UnhandledExceptionFilter"
+                || func == "WaitForSingleObject"
+            {
                 eprintln!("        HLE-args {func}({a0:#x}, {a1:#x})");
             }
         }
@@ -1546,6 +1549,27 @@ impl HleContext for Machine {
             .iter()
             .find(|o| o.handle == handle)
             .map(|o| o.count)
+    }
+
+    fn try_acquire_sync(&mut self, handle: u32) -> bool {
+        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
+            match o.kind {
+                // Semáforo e mutex: consomem uma unidade (ficam não sinalizados).
+                0 | 2 => {
+                    if o.count > 0 {
+                        o.count -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                // Evento: sinalizado permanece sinalizado.
+                _ => o.count != 0,
+            }
+        } else {
+            // Handle desconhecido (ex.: thread já terminada) = sinalizado.
+            true
+        }
     }
 
     fn release_sync(&mut self, handle: u32, n: i32) -> bool {
