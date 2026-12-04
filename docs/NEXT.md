@@ -123,6 +123,32 @@ a GPU — **444 `SetRenderState`, 72 `SetTexture`, 189 rotinas de desenho (2 arg
 campo nunca é escrito antes — provável dependência de SEH real ou de um recurso
 que ainda devolvemos vazio.
 
+## ESTÁVEL — o jogo não crasha mais (2/3 threads rodando)
+
+Cadeia de correções de raiz que destravaram a inicialização completa:
+
+1. **`CoCreateInstance` (CLSID EAX)** — o engine pede o objeto de efeitos 3D do
+   DirectSound (`{EF985E71-...}`) via `IKsPropertySet`; devolvíamos
+   `E_NOINTERFACE` e `[obj+0xa8]` ficava null (crash `0x56d2fe`). Agora criamos o
+   objeto e respondemos ao `QueryInterface` (IID EAX + `IKsPropertySet`), com um
+   dispatcher próprio (`EAXPropertySet`) de contagens de argumentos corretas.
+2. **`GetSystemDirectoryA`/`GetWindowsDirectoryA`** — eram stub (0). O engine
+   montava `C:\WINDOWS\SYSTEM32\dinput8.dll` com lixo, o `LoadLibraryA` falhava e
+   um ponteiro de função (`0x62f158`) ficava null (crash `0x51bf9a`).
+3. **Módulo `dinput8.dll`** — `DirectInput8Create` + objetos `IDirectInput8`/
+   `IDirectInputDevice8` (no-op; a entrada vem da plataforma). Contagens de
+   `SetDataFormat`=1 e `SetEventNotification`=1 corrigidas (desalinhavam a pilha).
+4. **Módulo `shell32.dll`** — `SHGetFolderPathA` (pasta de saves).
+5. **`resolve()`** normaliza só o nome-base da DLL (aceita caminho completo).
+
+**Resultado:** o `Game.exe` roda **15M de instruções sem nenhum crash**, com 3
+threads estáveis (principal no loop de mensagens em `0x464a56`, worker de
+áudio/streaming em `0x51ccb3` e um terceiro em `0x5103ce`). D3D8 monta estado
+(444 `SetRenderState`, 72 `SetTexture`, 189 draws). Ainda **não há**
+`BeginScene`/`Clear`/`Present` — o jogo está ocioso no loop de mensagens
+(`PeekMessageA` retorna 0). Próximo foco: entrar no loop de render de um nível.
+
+
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.

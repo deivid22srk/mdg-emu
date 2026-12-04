@@ -1,0 +1,561 @@
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+)
+
+package com.mdgemu.ui.screens
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FloatingActionButtonMenu
+import androidx.compose.material3.FloatingActionButtonMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SearchBar
+import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mdgemu.AppViewModel
+import com.mdgemu.GameEntry
+import com.mdgemu.GameFolder
+import com.mdgemu.NativeBridge
+import com.mdgemu.R
+import com.mdgemu.data.LibraryError
+import com.mdgemu.data.LibraryState
+import com.mdgemu.ui.components.EmptyState
+import com.mdgemu.ui.components.ErrorState
+import com.mdgemu.ui.components.GameCover
+import com.mdgemu.ui.components.LoadingState
+import com.mdgemu.ui.components.OptionPillRow
+import com.mdgemu.ui.components.ScanProgress
+import com.mdgemu.ui.rememberFolderPicker
+
+private enum class SortMode { NAME, RECENT }
+
+@Composable
+fun LibraryScreen(
+    viewModel: AppViewModel,
+    wide: Boolean,
+    onOpenGame: (GameEntry) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenFolders: () -> Unit,
+    onOpenControls: () -> Unit,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val library by viewModel.library.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val pickFolder = rememberFolderPicker { viewModel.onFolderChosen(it) }
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var sortMode by rememberSaveable { mutableStateOf(SortMode.NAME) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var searchActive by remember { mutableStateOf(false) }
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        rememberTopAppBarState(),
+    )
+    val gridState = rememberLazyGridState()
+
+    val allGames = (library as? LibraryState.Ready)?.games.orEmpty()
+    val recentKeys = settings.recentGames
+    val recents = recentKeys.mapNotNull { key -> allGames.firstOrNull { it.key == key } }
+
+    val filtered = remember(allGames, query, favoritesOnly, sortMode, settings.favorites) {
+        val base = allGames
+            .filter { game ->
+                !favoritesOnly || game.key in settings.favorites
+            }
+            .filter { game ->
+                query.isBlank() ||
+                    game.name.contains(query, ignoreCase = true) ||
+                    game.relativeExe.contains(query, ignoreCase = true)
+            }
+        when (sortMode) {
+            SortMode.NAME -> base.sortedBy { it.name.lowercase() }
+            SortMode.RECENT -> base.sortedByDescending { game ->
+                recentKeys.indexOf(game.key).let { if (it < 0) Int.MAX_VALUE else it }
+            }
+        }
+    }
+
+    LaunchedEffect(settings.gameFolderUri) {
+        if (settings.loaded && settings.gameFolderUri != null && library is LibraryState.Idle) {
+            viewModel.refreshLibrary()
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = { Text(stringResource(R.string.library_title)) },
+                subtitle = {
+                    Text(
+                        text = when (val state = library) {
+                            is LibraryState.Ready -> stringResource(
+                                R.string.library_count,
+                                state.games.size,
+                            )
+                            is LibraryState.Loading -> stringResource(R.string.library_scanning)
+                            else -> stringResource(R.string.library_subtitle)
+                        },
+                    )
+                },
+                navigationIcon = {
+                    Icon(
+                        Icons.Filled.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.padding(start = 16.dp, end = 8.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                actions = {
+                    IconButton(onClick = onOpenControls) {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = stringResource(R.string.nav_controls),
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            Icons.Filled.Settings,
+                            contentDescription = stringResource(R.string.nav_settings),
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = {
+            FloatingActionButtonMenu(
+                expanded = fabExpanded,
+                button = {
+                    ToggleFloatingActionButton(
+                        checked = fabExpanded,
+                        onCheckedChange = { fabExpanded = it },
+                    ) {
+                        Icon(
+                            imageVector = if (fabExpanded) Icons.Filled.Close else Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.library_fab_add_folder),
+                        )
+                    }
+                },
+            ) {
+                FloatingActionButtonMenuItem(
+                    onClick = {
+                        fabExpanded = false
+                        pickFolder(settings.gameFolderUri?.let(Uri::parse))
+                    },
+                    text = { Text(stringResource(R.string.library_fab_add_folder)) },
+                    icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                )
+                FloatingActionButtonMenuItem(
+                    onClick = {
+                        fabExpanded = false
+                        viewModel.refreshLibrary()
+                    },
+                    text = { Text(stringResource(R.string.action_rescan)) },
+                    icon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                )
+                FloatingActionButtonMenuItem(
+                    onClick = {
+                        fabExpanded = false
+                        onOpenFolders()
+                    },
+                    text = { Text(stringResource(R.string.nav_folders)) },
+                    icon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                )
+            }
+        },
+    ) { inner ->
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(if (wide) 190.dp else 154.dp),
+            state = gridState,
+            modifier = Modifier.fillMaxSize().padding(inner),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                LibrarySearchAndFilters(
+                    query = query,
+                    onQueryChange = { query = it },
+                    searchActive = searchActive,
+                    onSearchActiveChange = { searchActive = it },
+                    favoritesOnly = favoritesOnly,
+                    onFavoritesOnlyChange = { favoritesOnly = it },
+                    sortMode = sortMode,
+                    onSortModeChange = { sortMode = it },
+                )
+            }
+
+            if (!NativeBridge.isAvailable) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    NativeMissingBanner()
+                }
+            }
+
+            if (recents.isNotEmpty() && query.isBlank() && !favoritesOnly) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    RecentCarousel(recents, onOpenGame)
+                }
+            }
+
+            when (val state = library) {
+                LibraryState.Idle -> {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyState(
+                            icon = Icons.Filled.Folder,
+                            title = stringResource(R.string.library_empty_title),
+                            body = stringResource(R.string.library_empty_body),
+                            actionLabel = stringResource(R.string.action_choose_folder),
+                            onAction = { pickFolder(settings.gameFolderUri?.let(Uri::parse)) },
+                        )
+                    }
+                }
+                LibraryState.Loading -> {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(Modifier.padding(24.dp)) {
+                            LoadingState(message = stringResource(R.string.library_scanning))
+                            ScanProgress(label = stringResource(R.string.library_scanning_hint))
+                        }
+                    }
+                }
+                is LibraryState.Empty -> {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyState(
+                            icon = Icons.Filled.FolderOpen,
+                            title = stringResource(R.string.library_empty_title),
+                            body = stringResource(
+                                R.string.library_empty_folder,
+                                state.folderLabel ?: stringResource(R.string.folders_unknown),
+                            ),
+                            actionLabel = stringResource(R.string.action_change_folder),
+                            onAction = { pickFolder(settings.gameFolderUri?.let(Uri::parse)) },
+                        )
+                    }
+                }
+                is LibraryState.Error -> {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        LibraryErrorState(state, onChooseFolder = {
+                            pickFolder(settings.gameFolderUri?.let(Uri::parse))
+                        })
+                    }
+                }
+                is LibraryState.Ready -> {
+                    if (filtered.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyState(
+                                icon = Icons.Filled.Search,
+                                title = stringResource(R.string.library_no_results_title),
+                                body = stringResource(R.string.library_no_results_body),
+                            )
+                        }
+                    } else {
+                        items(filtered, key = { it.key }) { game ->
+                            GameCard(
+                                game = game,
+                                favorite = game.key in settings.favorites,
+                                onClick = { onOpenGame(game) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySearchAndFilters(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searchActive: Boolean,
+    onSearchActiveChange: (Boolean) -> Unit,
+    favoritesOnly: Boolean,
+    onFavoritesOnlyChange: (Boolean) -> Unit,
+    sortMode: SortMode,
+    onSortModeChange: (SortMode) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        SearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            onSearch = { onSearchActiveChange(false) },
+            active = searchActive,
+            onActiveChange = onSearchActiveChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(stringResource(R.string.library_search_hint)) },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_clear))
+                    }
+                }
+            },
+            colors = SearchBarDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            if (query.isBlank()) {
+                ListSearchHint()
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ButtonGroup(
+                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                modifier = Modifier.weight(1f),
+            ) {
+                toggleableItem(
+                    checked = !favoritesOnly,
+                    label = stringResource(R.string.filter_all),
+                    onCheckedChange = { if (it) onFavoritesOnlyChange(false) },
+                    weight = 1f,
+                )
+                toggleableItem(
+                    checked = favoritesOnly,
+                    label = stringResource(R.string.filter_favorites),
+                    onCheckedChange = { if (it) onFavoritesOnlyChange(true) },
+                    icon = {
+                        Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    weight = 1f,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OptionPillRow(
+            options = listOf(
+                stringResource(R.string.sort_name),
+                stringResource(R.string.sort_recent),
+            ),
+            selectedIndex = if (sortMode == SortMode.NAME) 0 else 1,
+            onSelected = { index ->
+                onSortModeChange(if (index == 0) SortMode.NAME else SortMode.RECENT)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ListSearchHint() {
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = stringResource(R.string.library_search_hint_long),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun NativeMissingBanner() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.FolderOpen, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = stringResource(R.string.game_native_missing_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(R.string.game_native_missing_body),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Unit) {
+    val state = rememberCarouselState(itemCount = { games.size })
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.library_recent),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+        )
+        HorizontalMultiBrowseCarousel(
+            state = state,
+            preferredItemWidth = 132.dp,
+            modifier = Modifier.fillMaxWidth().height(196.dp),
+            itemSpacing = 10.dp,
+            contentPadding = PaddingValues(horizontal = 4.dp),
+        ) { index ->
+            val game = games[index]
+            Card(
+                onClick = { onOpenGame(game) },
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                modifier = Modifier.fillMaxWidth().height(184.dp),
+            ) {
+                GameCover(
+                    game = game,
+                    modifier = Modifier.fillMaxWidth(),
+                    aspectRatio = 1.05f,
+                    cornerRadius = 18,
+                )
+                Text(
+                    text = game.name,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameCard(
+    game: GameEntry,
+    favorite: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Box {
+            GameCover(game = game, modifier = Modifier.fillMaxWidth(), cornerRadius = 22)
+            if (favorite) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                ) {
+                    Icon(
+                        Icons.Filled.Favorite,
+                        contentDescription = stringResource(R.string.filter_favorites),
+                        modifier = Modifier.padding(6.dp).size(16.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = game.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = game.relativeExe.substringBeforeLast('/')
+                    .ifBlank { stringResource(R.string.folders_root) },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryErrorState(state: LibraryState.Error, onChooseFolder: () -> Unit) {
+    when (state.reason) {
+        LibraryError.NATIVE_MISSING -> ErrorState(
+            title = stringResource(R.string.game_native_missing_title),
+            body = stringResource(R.string.game_native_missing_body),
+            onRetry = null,
+        )
+        LibraryError.NO_FOLDER -> EmptyState(
+            icon = Icons.Filled.Folder,
+            title = stringResource(R.string.library_empty_title),
+            body = stringResource(R.string.library_empty_body),
+            actionLabel = stringResource(R.string.action_choose_folder),
+            onAction = onChooseFolder,
+        )
+        LibraryError.PERMISSION_LOST -> ErrorState(
+            title = stringResource(R.string.folders_permission_title),
+            body = stringResource(R.string.folders_permission_body),
+            onRetry = onChooseFolder,
+            retryLabel = stringResource(R.string.action_change_folder),
+        )
+        LibraryError.READ_FAILED -> ErrorState(
+            title = stringResource(R.string.library_error_title),
+            body = state.detail ?: stringResource(R.string.library_error_body),
+            onRetry = onChooseFolder,
+        )
+    }
+}

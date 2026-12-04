@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T11:30:36.340867-03:00",
-  "generatedEpoch": 1796394636,
+  "generatedAt": "2026-12-04T13:14:25.203360-03:00",
+  "generatedEpoch": 1796400865,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "bug de raiz do decodificador (prefixo `0x66`) corrigido — o",
-    "commitCount": 92,
+    "commitCount": 97,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T11:30:36.340867-03:00"
+    "lastRun": "2026-12-04T13:14:25.203360-03:00"
   },
   "milestones": [
     {
@@ -435,6 +435,36 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "5221bec",
+      "date": "2026-12-04T13:02:33-03:00",
+      "message": "HLE: corrige contagens do IDirectInputDevice8 (SetDataFormat=1, SetEventNotification=1) + modulo shell32.dll (SHGetFolderPathA). Com isso o jogo NAO crasha mais: roda 15M de instrucoes em 2 threads estaveis (loop principal em 0x464a56 e worker em 0x51ccb3)",
+      "tag": "Threads"
+    },
+    {
+      "hash": "377b707",
+      "date": "2026-12-04T12:53:10-03:00",
+      "message": "HLE: GetSystemDirectoryA/GetWindowsDirectoryA reais + modulo dinput8.dll (DirectInput8Create) + resolve() normaliza nome-base da DLL. O engine montava 'C:\\WINDOWS\\SYSTEM32\\dinput8.dll' com GetSystemDirectoryA stub (0) -> LoadLibraryA falhava e um ponteiro de funcao ficava null (crash 0x51bf9a). Agora o jogo inicializa DirectInput e avanca para 0x51bc48",
+      "tag": "HLE"
+    },
+    {
+      "hash": "a3bcb7b",
+      "date": "2026-12-04T12:21:33-03:00",
+      "message": "HLE/EAX: dispatcher do objeto EAX com contagens de argumentos corretas (idx8=2, idx9=3) para nao desalinhar a pilha; no-op com sucesso (audio mudo)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "75f78b9",
+      "date": "2026-12-04T12:13:30-03:00",
+      "message": "ole32/HLE: CoCreateInstance agora cria o objeto de efeitos 3D do DirectSound (CLSID EAX {EF985E71-...}), que o engine pede via IKsPropertySet. Antes devolvia E_NOINTERFACE e o ponteiro [obj+0xa8] ficava null -> crash em 0x56d2fe. Adiciona dispatcher EAXPropertySet com contagens de args corretas (idx8=2, idx9=3) para nao desalinhar a pilha. O crash 0x56d2fe sumiu; jogo avanca para 0x56a4a6",
+      "tag": "HLE"
+    },
+    {
+      "hash": "daefcc1",
+      "date": "2026-12-04T11:30:40-03:00",
+      "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
     {
       "hash": "0943a1e",
       "date": "2026-12-04T11:27:38-03:00",
@@ -989,7 +1019,7 @@
     }
   ],
   "history": {
-    "total": 92,
+    "total": 97,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -997,10 +1027,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "0943a1e",
-      "date": "2026-12-04T11:27:38-03:00",
-      "message": "docs: STATUS.md atualizado (bug do 0x66 corrigido; jogo chama D3D8 ativamente; JIT verificado)",
-      "tag": "JIT"
+      "hash": "5221bec",
+      "date": "2026-12-04T13:02:33-03:00",
+      "message": "HLE: corrige contagens do IDirectInputDevice8 (SetDataFormat=1, SetEventNotification=1) + modulo shell32.dll (SHGetFolderPathA). Com isso o jogo NAO crasha mais: roda 15M de instrucoes em 2 threads estaveis (loop principal em 0x464a56 e worker em 0x51ccb3)",
+      "tag": "Threads"
     }
   }
 }

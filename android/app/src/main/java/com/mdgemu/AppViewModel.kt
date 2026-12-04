@@ -190,6 +190,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGameOverride(game: GameEntry, override: GameOverrides) {
+        viewModelScope.launch {
+            settingsRepo.setGameOverride(game.key, override)
+            LogStore.log("settings", "override ${game.key}: $override")
+        }
+    }
+
     fun clearGameOverride(game: GameEntry) {
         viewModelScope.launch {
             settingsRepo.clearGameOverride(game.key)
