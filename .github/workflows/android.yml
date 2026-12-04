@@ -213,6 +213,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publicar APK debug (teste de UI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdg-emu-apk-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publicar mapeamento do R8 (diagnóstico)
         if: always()
         uses: actions/upload-artifact@v4

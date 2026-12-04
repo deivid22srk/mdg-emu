@@ -196,13 +196,6 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
             )
         }
         SectionCard(title = stringResource(R.string.settings_gamepad)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_gamepad),
-                summary = stringResource(R.string.settings_gamepad_summary),
-                checked = settings.gamepadEnabled,
-                onCheckedChange = viewModel::setGamepadEnabled,
-            )
-            SettingsDivider()
             if (gamepads.isEmpty()) {
                 Row(
                     modifier = Modifier.padding(20.dp),

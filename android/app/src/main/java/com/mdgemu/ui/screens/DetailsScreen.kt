@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -326,7 +327,7 @@ private fun PlayActions(
                                 onMenuOpenChange(false)
                                 onOpenControls()
                             },
-                            leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Filled.Gamepad, contentDescription = null) },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.game_save_states)) },

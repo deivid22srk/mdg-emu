@@ -172,8 +172,11 @@ fun GameSettingsScreen(
                         val fpsOptions = listOf<Int?>(null) + AppSettings.FPS_OPTIONS
                         OptionPillRow(
                             options = fpsOptions.map { fps ->
-                                if (fps == null) stringResource(R.string.game_settings_global)
-                                else fpsLabel(fps)
+                                when {
+                                    fps == null -> stringResource(R.string.game_settings_global)
+                                    fps == 0 -> stringResource(R.string.settings_fps_unlimited_short)
+                                    else -> fpsLabel(fps)
+                                }
                             },
                             selectedIndex = fpsOptions.indexOf(currentOverride.fpsLimit).coerceAtLeast(0),
                             onSelected = { index ->

@@ -323,20 +323,11 @@ private fun ThemePage(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(24.dp))
-        val themeLabels = ThemeMode.entries.map { themeLabel(it) }
-        ButtonGroup(
-            overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+        ThemeModeButtonGroup(
+            selected = settings.themeMode,
+            onSelect = onTheme,
             modifier = Modifier.fillMaxWidth(),
-        ) {
-            ThemeMode.entries.forEachIndexed { index, mode ->
-                toggleableItem(
-                    checked = settings.themeMode == mode,
-                    label = themeLabels[index],
-                    onCheckedChange = { checked -> if (checked) onTheme(mode) },
-                    weight = 1f,
-                )
-            }
-        }
+        )
         Spacer(Modifier.height(20.dp))
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
@@ -358,6 +349,36 @@ private fun ThemePage(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Duas linhas de ButtonGroup (2+2). Uma única linha de 4 não cabe em 360dp
+ * sem cortar "AMOLED" no padding padrão do toggle.
+ */
+@Composable
+fun ThemeModeButtonGroup(
+    selected: ThemeMode,
+    onSelect: (ThemeMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val labels = ThemeMode.entries.map { themeLabel(it) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ThemeMode.entries.chunked(2).forEach { row ->
+            ButtonGroup(
+                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                row.forEach { mode ->
+                    toggleableItem(
+                        checked = selected == mode,
+                        label = labels[ThemeMode.entries.indexOf(mode)],
+                        onCheckedChange = { checked -> if (checked) onSelect(mode) },
+                        weight = 1f,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -46,7 +46,6 @@
 
     <string name="library_title">My games</string>
     <string name="library_subtitle">Tap a game to see its details.</string>
-    <string name="library_count">%1$d games</string>
     <string name="library_scanning">Looking for games…</string>
     <string name="library_scanning_hint">Scanning the chosen folder in the background.</string>
     <string name="library_search_hint">Search games</string>
@@ -109,6 +108,7 @@
     <string name="settings_fps_summary_short">Emulation loop rate.</string>
     <string name="settings_fps_note">0 = unlimited. The core reads the value back and applies it to the loop.</string>
     <string name="settings_fps_unlimited">Unlimited</string>
+    <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Video</string>
     <string name="settings_resolution">Internal resolution</string>
@@ -129,7 +129,7 @@
     <string name="settings_haptics">Haptic feedback</string>
     <string name="settings_haptics_summary">Vibration when touching the on-screen controls.</string>
     <string name="settings_gamepad">Physical gamepad</string>
-    <string name="settings_gamepad_summary">Forwards buttons, D-pad and triggers from the controller.</string>
+    <string name="settings_gamepad_summary">Detects connected controllers and shows the button mapping.</string>
     <string name="settings_show_fps">Show FPS and stats</string>
     <string name="settings_show_fps_summary">Chip with FPS, instructions and CPU mode during a game.</string>
     <string name="settings_system">System</string>
@@ -143,7 +143,7 @@
     <string name="settings_restore_summary">Resets theme, CPU, video, controls and overrides to defaults. Keeps folder, favorites and recents.</string>
     <string name="settings_restore_confirm_title">Restore defaults?</string>
     <string name="settings_restore_confirm_body">Behavior preferences return to defaults. Folder, favorites and recent games are preserved.</string>
-    <string name="chip_restart_required">Applies on restart</string>
+    <string name="chip_restart_required">Restart</string>
 
     <string name="game_settings_title">Game settings</string>
     <string name="game_settings_subtitle">Overrides the global values for this game only.</string>
@@ -247,4 +247,8 @@
     <string name="control_shoulder_r">Right shoulder</string>
     <string name="control_start">Start</string>
     <string name="control_select">Select</string>
+    <plurals name="library_count">
+        <item quantity="one">%1$d game</item>
+        <item quantity="other">%1$d games</item>
+    </plurals>
 </resources>

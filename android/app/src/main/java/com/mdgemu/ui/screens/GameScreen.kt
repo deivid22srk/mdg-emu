@@ -577,7 +577,7 @@ private fun PauseSheetContent(
                 com.mdgemu.ui.components.OptionPillRow(
                     options = listOf(
                         "30", "45", "60", "90", "120",
-                        stringResource(R.string.settings_fps_unlimited),
+                        stringResource(R.string.settings_fps_unlimited_short),
                     ),
                     selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
                     onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },

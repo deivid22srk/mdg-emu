@@ -53,7 +53,6 @@
     <!-- Biblioteca -->
     <string name="library_title">Meus jogos</string>
     <string name="library_subtitle">Toque num jogo para ver os detalhes.</string>
-    <string name="library_count">%1$d jogos</string>
     <string name="library_scanning">Procurando jogos…</string>
     <string name="library_scanning_hint">Varrendo a pasta escolhida em segundo plano.</string>
     <string name="library_search_hint">Buscar jogos</string>
@@ -118,6 +117,7 @@
     <string name="settings_fps_summary_short">Taxa do laço de emulação.</string>
     <string name="settings_fps_note">0 = sem limite. O núcleo lê o valor de volta e o aplica no loop.</string>
     <string name="settings_fps_unlimited">Ilimitado</string>
+    <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Vídeo</string>
     <string name="settings_resolution">Resolução interna</string>
@@ -138,7 +138,7 @@
     <string name="settings_haptics">Vibração ao tocar</string>
     <string name="settings_haptics_summary">Feedback tátil nos controles touch.</string>
     <string name="settings_gamepad">Gamepad físico</string>
-    <string name="settings_gamepad_summary">Encaminha botões, D-pad e gatilhos do controle.</string>
+    <string name="settings_gamepad_summary">Detecta controles conectados e mostra o mapeamento de botões.</string>
     <string name="settings_show_fps">Mostrar FPS e estatísticas</string>
     <string name="settings_show_fps_summary">Chip com FPS, instruções e modo de CPU durante o jogo.</string>
     <string name="settings_system">Sistema</string>
@@ -152,7 +152,7 @@
     <string name="settings_restore_summary">Volta tema, CPU, vídeo, controles e overrides aos padrões. Mantém pasta, favoritos e recentes.</string>
     <string name="settings_restore_confirm_title">Restaurar padrões?</string>
     <string name="settings_restore_confirm_body">As preferências de comportamento voltam ao padrão. A pasta, os favoritos e os jogos recentes são preservados.</string>
-    <string name="chip_restart_required">Aplica ao reiniciar</string>
+    <string name="chip_restart_required">Reiniciar</string>
 
     <!-- Configurações por jogo -->
     <string name="game_settings_title">Configurações do jogo</string>
@@ -264,4 +264,8 @@
     <string name="control_shoulder_r">Gatilho R</string>
     <string name="control_start">Iniciar</string>
     <string name="control_select">Selecionar</string>
+    <plurals name="library_count">
+        <item quantity="one">%1$d jogo</item>
+        <item quantity="other">%1$d jogos</item>
+    </plurals>
 </resources>

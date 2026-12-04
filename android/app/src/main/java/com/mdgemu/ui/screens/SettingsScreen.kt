@@ -95,14 +95,6 @@ fun SettingsScreen(
             LargeFlexibleTopAppBar(
                 title = { Text(stringResource(R.string.settings_title)) },
                 subtitle = { Text(stringResource(R.string.settings_subtitle)) },
-                navigationIcon = {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = null,
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                },
                 scrollBehavior = scrollBehavior,
             )
         },
@@ -190,20 +182,11 @@ private fun AppearanceSection(
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(10.dp))
-            val themeLabels = ThemeMode.entries.map { themeLabel(it) }
-            ButtonGroup(
-                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+            ThemeModeButtonGroup(
+                selected = settings.themeMode,
+                onSelect = viewModel::setThemeMode,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                ThemeMode.entries.forEachIndexed { index, mode ->
-                    toggleableItem(
-                        checked = settings.themeMode == mode,
-                        label = themeLabels[index],
-                        onCheckedChange = { checked -> if (checked) viewModel.setThemeMode(mode) },
-                        weight = 1f,
-                    )
-                }
-            }
+            )
         }
         SettingsDivider()
         val supportsDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -302,7 +285,7 @@ private fun PerformanceSection(
             OptionPillRow(
                 options = listOf(
                     "30", "45", "60", "90", "120",
-                    stringResource(R.string.settings_fps_unlimited),
+                    stringResource(R.string.settings_fps_unlimited_short),
                 ),
                 selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
                 onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
@@ -410,11 +393,11 @@ private fun ControlsSection(
             onCheckedChange = viewModel::setHaptics,
         )
         SettingsDivider()
-        SwitchRow(
+        ValueRow(
             title = stringResource(R.string.settings_gamepad),
+            value = stringResource(R.string.about_open),
             summary = stringResource(R.string.settings_gamepad_summary),
-            checked = settings.gamepadEnabled,
-            onCheckedChange = viewModel::setGamepadEnabled,
+            onClick = onOpenControls,
         )
         SettingsDivider()
         ValueRow(

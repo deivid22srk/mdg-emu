@@ -151,10 +151,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setHaptics(enabled) }
     }
 
-    fun setGamepadEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setGamepadEnabled(enabled) }
-    }
-
     fun toggleFavorite(game: GameEntry) {
         viewModelScope.launch {
             settingsRepo.toggleFavorite(game.key)

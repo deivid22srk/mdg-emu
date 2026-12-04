@@ -97,8 +97,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHaptics(enabled: Boolean) = edit { it[KEY_HAPTICS] = enabled }
 
-    suspend fun setGamepadEnabled(enabled: Boolean) = edit { it[KEY_GAMEPAD] = enabled }
-
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true

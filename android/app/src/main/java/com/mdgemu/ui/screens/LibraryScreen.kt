@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -153,21 +154,14 @@ fun LibraryScreen(
                 subtitle = {
                     Text(
                         text = when (val state = library) {
-                            is LibraryState.Ready -> stringResource(
-                                R.string.library_count,
+                            is LibraryState.Ready -> pluralStringResource(
+                                R.plurals.library_count,
+                                state.games.size,
                                 state.games.size,
                             )
                             is LibraryState.Loading -> stringResource(R.string.library_scanning)
                             else -> stringResource(R.string.library_subtitle)
                         },
-                    )
-                },
-                navigationIcon = {
-                    Icon(
-                        Icons.Filled.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp),
-                        tint = MaterialTheme.colorScheme.primary,
                     )
                 },
                 actions = {
