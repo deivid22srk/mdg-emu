@@ -126,6 +126,40 @@ fn free_library(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+/// `RtlUnwind(TargetFrame, TargetIp, ExceptionRecord, ReturnValue)`.
+///
+/// Desenrola a cadeia SEH até `TargetFrame` e transfere o controle para
+/// `TargetIp` (ou para o retorno da função que chamou, se `TargetIp==0`),
+/// deixando `ReturnValue` em `eax`. Usado pelo `__except` do MSVC.
+fn rtl_unwind(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let target_frame = ctx.arg32(0)?;
+    let target_ip = ctx.arg32(1)?;
+    let ret_value = ctx.arg32(3)?;
+    // Restaura `fs:[0]` para o frame alvo (fim da cadeia até ele).
+    if target_frame != 0 {
+        // Sobe a cadeia até o frame alvo.
+        let fsb = ctx.regs().fs_base;
+        let mut seh = ctx.memory_read_u32(fsb).unwrap_or(0xFFFF_FFFF);
+        for _ in 0..64 {
+            if seh == 0xFFFF_FFFF || seh == 0 || seh == target_frame {
+                break;
+            }
+            let prev = ctx.memory_read_u32(seh).unwrap_or(0xFFFF_FFFF);
+            if prev == 0xFFFF_FFFF {
+                break;
+            }
+            seh = prev;
+        }
+        // Ajusta o `fs:[0]` ao frame alvo.
+        let _ = ctx.memory_write_u32(fsb, target_frame);
+    }
+    if target_ip != 0 {
+        ctx.regs_mut().eip = target_ip;
+    }
+    ctx.regs_mut().eax = ret_value;
+    Ok(0)
+}
+
 fn is_bad_read_ptr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     let len = ctx.arg32(1)?;
@@ -1652,7 +1686,7 @@ pub fn module() -> HleModule {
             f("SetUnhandledExceptionFilter", 1, unimplemented_stub),
             f("UnhandledExceptionFilter", 1, unimplemented_stub),
             f("RaiseException", 4, raise_exception),
-            f("RtlUnwind", 4, unimplemented_stub),
+            f("RtlUnwind", 4, rtl_unwind),
         ],
     }
 }
