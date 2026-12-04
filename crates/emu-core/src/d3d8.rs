@@ -77,7 +77,8 @@ fn eax_property_set(
             }
             Ok((0, 3))
         }
-        // Índice 8: 2 argumentos.
+        // Índice 8: 2 argumentos. Índices altos: o engine espera dados de efeito
+        // que não temos; retornamos sucesso no-op (o áudio é mudo).
         8 => Ok((0, 2)),
         // Índice 9: 3 argumentos.
         9 => Ok((0, 3)),
