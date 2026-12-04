@@ -39,7 +39,10 @@ fn d3d8_clear_chega_no_backend() {
     // Dispara o método 38 (Clear) do IDirect3DDevice8.
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 38, this, &args).unwrap();
     assert_eq!(ret, 0, "Clear deve retornar D3D_OK");
-    assert_eq!(n, 7);
+    assert_eq!(
+        n, 6,
+        "Clear tem 6 argumentos (Count, pRects, Flags, Color, Z, Stencil)"
+    );
 
     // A cor de limpeza foi registrada e convertida de ARGB para floats.
     let c = m.last_clear.expect("Clear deveria registrar a cor");

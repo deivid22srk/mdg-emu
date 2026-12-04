@@ -1,7 +1,9 @@
 //! Dispatch dos métodos COM do Direct3D 8 (M6).
 //!
 //! O `Direct3DCreate8` (em `emu-d3d8`) cria o `IDirect3D8`; cada método COM é
-//! resolvido aqui. O `this` vem de `ecx` e os argumentos da pilha.
+//! resolvido aqui. O `this` e os argumentos vêm da pilha (ABI real do D3D8:
+//! `__stdcall`, com `this` como primeiro argumento) — a detecção fica em
+//! `Machine::call_com`, que também trata o caso `__thiscall` dos PEs de teste.
 //!
 //! Nesta fase o objetivo é **passar o boot do jogo**: reportar um adaptador,
 //! um dispositivo HAL, criar o device, `Clear`/`BeginScene`/`EndScene`/`Present`
@@ -13,7 +15,9 @@ use crate::{HleContext, Machine};
 
 /// Dispatcher de um método COM D3D8.
 ///
-/// Devolve `(valor_em_eax, número_de_argumentos_limpos)`.
+/// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
+/// `this`**. É a contagem que o `call_com` usa para limpar a pilha (a ABI real
+/// do D3D8 empilha o `this` como primeiro argumento).
 pub fn dispatch(
     m: &mut Machine,
     kind: &str,
@@ -26,7 +30,7 @@ pub fn dispatch(
         "IDirect3DDevice8" => device8(m, index, this, args),
         "IDirect3DSurface8" => surface8(m, index, this, args),
         "IDirect3DTexture8" => texture8(m, index, this, args),
-        _ => Ok((0, 4)),
+        _ => Ok((0, 0)),
     }
 }
 
@@ -38,28 +42,26 @@ fn idirect3d8(
 ) -> EmuResult<(u32, u32)> {
     match index {
         // IUnknown
-        0 => Ok((this, 3)), // QueryInterface
-        1 => Ok((this, 3)), // AddRef
-        2 => Ok((0, 3)),    // Release
-        // RegisterSoftwareDevice
-        3 => Ok((0, 4)),
+        0 => Ok((this, 3)), // QueryInterface(riid, ppv)
+        1 => Ok((this, 1)), // AddRef
+        2 => Ok((0, 1)),    // Release
+        // RegisterSoftwareDevice(pInit)
+        3 => Ok((0, 1)),
         // GetAdapterCount -> 1
-        4 => Ok((1, 4)),
-        // GetAdapterIdentifier(adapter, flags, *out) -> enche a struct
+        4 => Ok((1, 0)),
+        // GetAdapterIdentifier(adapter, flags, *out)
         5 => {
-            let out = args[1];
+            let out = args[2];
             if out != 0 {
-                // D3DADAPTER_IDENTIFIER8: Description[512] + ... (preencher zeros
-                // e o driver name). Deixamos zerado, mas com descrição ASCII.
+                // D3DADAPTER_IDENTIFIER8: Description[512] + Driver/Version...
                 let desc = b"mdg-emu Display";
                 m.memory_write_buf(out.wrapping_add(4), desc)?;
-                // VendorId/DeviceId em offsets altos ficam 0.
             }
-            Ok((0, 5)) // S_OK
+            Ok((0, 3)) // S_OK
         }
-        // GetAdapterModeCount -> 1 modo
-        6 => Ok((1, 5)),
-        // EnumAdapterModes(adapter, mode, *out) -> enche D3DDISPLAYMODE
+        // GetAdapterModeCount(adapter) -> 1 modo
+        6 => Ok((1, 1)),
+        // EnumAdapterModes(adapter, mode, *out)
         7 => {
             let out = args[2];
             if out != 0 {
@@ -69,7 +71,7 @@ fn idirect3d8(
                 m.memory_write_u32(out + 8, 60)?; // RefreshRate
                 m.memory_write_u32(out + 12, 22)?; // D3DFMT_X8R8G8B8
             }
-            Ok((0, 5))
+            Ok((0, 3))
         }
         // GetAdapterDisplayMode(adapter, *out)
         8 => {
@@ -81,71 +83,67 @@ fn idirect3d8(
                 m.memory_write_u32(out + 8, 60)?;
                 m.memory_write_u32(out + 12, 22)?;
             }
-            Ok((0, 4))
+            Ok((0, 2))
         }
-        // CheckDeviceType -> D3D_OK
-        9 => Ok((0, 6)),
-        // CheckDeviceFormat -> D3D_OK (aceita tudo; conversão na camada GPU)
-        10 => Ok((0, 8)),
-        // CheckDeviceMultiSampleType -> D3D_OK
-        11 => Ok((0, 7)),
-        // CheckDepthStencilMatch -> D3D_OK
-        12 => Ok((0, 7)),
-        // GetDeviceCaps(adapter, type, *caps): D3DCAPS8 é grande; preenche
-        // campos essenciais (DeviceType, MaxTextureWidth/Height, NumSimultaneousRTs).
+        // CheckDeviceType(adapter, type, adapterfmt, backbufferfmt, windowed)
+        9 => Ok((0, 5)),
+        // CheckDeviceFormat(adapter, type, adapterfmt, usage, rtype, rfmt)
+        10 => Ok((0, 6)),
+        // CheckDeviceMultiSampleType(adapter, type, fmt, windowed, mstype)
+        11 => Ok((0, 5)),
+        // CheckDepthStencilMatch(adapter, type, adapterfmt, rtf, dsf)
+        12 => Ok((0, 5)),
+        // GetDeviceCaps(adapter, type, *caps)
         13 => {
             let caps = args[2];
             if caps != 0 {
-                // Zero a struct inteira (conservador). O tamanho típico ~ 200 B.
                 let zeros = vec![0u8; 256];
                 let _ = m.memory_write_buf(caps, &zeros);
                 // DeviceType=1 (HAL) no offset 0.
                 m.memory_write_u32(caps, 1)?;
-                // MaxTextureWidth/Height em offsets conhecidos (~0x30/0x34).
+                // MaxTextureWidth/Height (~0x30/0x34).
                 m.memory_write_u32(caps + 0x30, 4096)?;
                 m.memory_write_u32(caps + 0x34, 4096)?;
             }
-            Ok((0, 5))
+            Ok((0, 3))
         }
-        // GetAdapterMonitor -> 1
-        14 => Ok((1, 4)),
+        // GetAdapterMonitor(adapter) -> 1
+        14 => Ok((1, 1)),
         // CreateDevice(adapter, type, hwnd, flags, *params, **device)
         15 => {
-            let params = args[4];
             let out = args[5];
             let device =
                 m.create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 16])?;
             if out != 0 {
                 m.memory_write_u32(out, device)?;
             }
-            let _ = params;
-            Ok((0, 7))
+            Ok((0, 6))
         }
-        _ => Ok((0, 4)),
+        _ => Ok((0, 0)),
     }
 }
 
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
     match index {
         0 => Ok((this, 3)), // QueryInterface
-        1 => Ok((this, 3)), // AddRef
-        2 => Ok((0, 3)),    // Release
-        // TestCooperativeLevel -> D3D_OK
-        3 => Ok((0, 3)),
+        1 => Ok((this, 1)), // AddRef
+        2 => Ok((0, 1)),    // Release
+        // TestCooperativeLevel
+        3 => Ok((0, 0)),
         // GetAvailableTextureMem -> 64 MB livres
-        4 => Ok((64 * 1024 * 1024, 3)),
-        // ResourceManagerDiscardBytes
-        5 => Ok((0, 4)),
-        // GetDirect3D(pThis, **ppD3D): devolve o IDirect3D8 (guardado em data[0])
+        4 => Ok((64 * 1024 * 1024, 0)),
+        // ResourceManagerDiscardBytes(bytes)
+        5 => Ok((0, 1)),
+        // GetDirect3D(**ppD3D): devolve o IDirect3D8 (guardado em data[0])
         6 => {
             let d3d = m.com_data(this, 0);
             let out = args[0];
             if out != 0 {
                 m.memory_write_u32(out, d3d)?;
             }
-            Ok((0, 4))
+            Ok((0, 1))
         }
-        // GetDeviceCaps(pThis, *caps)
+        // GetDeviceCaps(*caps)
         7 => {
             let caps = args[0];
             if caps != 0 {
@@ -153,9 +151,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let _ = m.memory_write_buf(caps, &zeros);
                 m.memory_write_u32(caps, 1)?;
             }
-            Ok((0, 4))
+            Ok((0, 1))
         }
-        // GetDisplayMode(pThis, *mode)
+        // GetDisplayMode(*mode)
         8 => {
             let out = args[0];
             if out != 0 {
@@ -165,40 +163,50 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 m.memory_write_u32(out + 8, 60)?;
                 m.memory_write_u32(out + 12, 22)?;
             }
-            Ok((0, 4))
+            Ok((0, 1))
         }
-        // GetCreationParameters
-        9 => Ok((0, 4)),
-        10 => Ok((0, 6)), // SetCursorProperties
-        11 => Ok((0, 5)), // SetCursorPosition
-        12 => Ok((0, 4)), // ShowCursor
-        13 => Ok((0, 7)), // CreateAdditionalSwapChain
-        14 => Ok((0, 6)), // GetSwapChain
-        15 => Ok((1, 4)), // GetNumberOfSwapChains
-        16 => Ok((0, 5)), // Reset
-        // Present(pThis, src, dst, hwnd): apresenta o quadro atual.
+        // GetCreationParameters(pParameters)
+        9 => Ok((0, 1)),
+        // SetCursorProperties(XHotSpot, YHotSpot, pCursorBitmap)
+        10 => Ok((0, 3)),
+        // SetCursorPosition(X, Y, Flags)
+        11 => Ok((0, 3)),
+        // ShowCursor(bShow)
+        12 => Ok((0, 1)),
+        // CreateAdditionalSwapChain(pParams, ppSwapChain)
+        13 => Ok((0, 2)),
+        // GetSwapChain(iSwapChain, ppSwapChain)
+        14 => Ok((0, 2)),
+        // GetNumberOfSwapChains -> 1
+        15 => Ok((1, 0)),
+        // Reset(pParams)
+        16 => Ok((0, 1)),
+        // Present(src, dst, hwnd): apresenta o quadro atual.
         17 => {
             m.present_pending = true;
             m.frames += 1;
             if let Some(gpu) = m.gpu.as_mut() {
-                // Executa a limpeza pendente e apresenta (o front-end D3D8 na
-                // Fase de boot só precisa de Clear; o desenho real vem no M7).
                 let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
             }
-            Ok((0, 7))
+            Ok((0, 3))
         }
-        // GetBackBuffer(pThis, swapchain, index, type, **surface)
+        // GetBackBuffer(backbuffer, type, **surface)
         18 => {
-            let out = args[3];
+            let out = args[2];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
-            Ok((0, 7))
+            Ok((0, 3))
         }
-        19..=21 => Ok((0, 4)), // GetRasterStatus/Set/GetGammaRamp
-        // CreateTexture(pThis, w, h, levels, usage, format, pool, **tex)
+        // GetRasterStatus(pRasterStatus)
+        19 => Ok((0, 1)),
+        // SetGammaRamp(flags, pRamp)
+        20 => Ok((0, 2)),
+        // GetGammaRamp(pRamp)
+        21 => Ok((0, 1)),
+        // CreateTexture(w, h, levels, usage, format, pool, **tex)
         22 => {
             let out = args[6];
             let tex =
@@ -206,11 +214,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
             }
-            Ok((0, 9))
+            Ok((0, 7))
         }
-        23 => Ok((0, 10)), // CreateVolumeTexture
-        24 => Ok((0, 11)), // CreateCubeTexture
-        // CreateVertexBuffer(pThis, len, usage, fvf, pool, **vb)
+        // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
+        23 => Ok((0, 8)),
+        // CreateCubeTexture(edge, levels, usage, format, pool, **tex)
+        24 => Ok((0, 6)),
+        // CreateVertexBuffer(len, usage, fvf, pool, **vb)
         25 => {
             let out = args[4];
             let res = m.create_com_object(
@@ -232,9 +242,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if out != 0 {
                 m.memory_write_u32(out, res)?;
             }
-            Ok((0, 7))
+            Ok((0, 5))
         }
-        // CreateIndexBuffer
+        // CreateIndexBuffer(len, usage, format, pool, **ib)
         26 => {
             let out = args[4];
             let res = m.create_com_object(
@@ -256,21 +266,88 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if out != 0 {
                 m.memory_write_u32(out, res)?;
             }
-            Ok((0, 7))
+            Ok((0, 5))
         }
-        27 => Ok((0, 8)), // CreateRenderTarget
-        28 => Ok((0, 8)), // CreateDepthStencilSurface
-        29 => Ok((0, 8)), // CreateImageSurface
-        30 => Ok((0, 8)), // CopyRects
-        31 => Ok((0, 5)), // UpdateTexture
-        32 => Ok((0, 5)), // GetFrontBuffer
-        33 => Ok((0, 5)), // SetRenderTarget
-        34 => Ok((0, 5)), // GetRenderTarget
-        35 => Ok((0, 4)), // GetDepthStencilSurface
-        36 => Ok((0, 3)), // BeginScene
-        37 => Ok((0, 3)), // EndScene
-        // Clear(pThis, Count, pRects, Flags, Color, Z, Stencil)
-        // args: [0]=Count, [1]=pRects, [2]=Flags, [3]=Color, [4]=Z, [5]=Stencil.
+        // CreateRenderTarget(w, h, format, multisample, **surface)
+        27 => {
+            let out = args[4];
+            let surf =
+                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            if out != 0 {
+                m.memory_write_u32(out, surf)?;
+            }
+            Ok((0, 5))
+        }
+        // CreateDepthStencilSurface(w, h, format, multisample, **surface)
+        28 => {
+            let out = args[4];
+            let surf =
+                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            if out != 0 {
+                m.memory_write_u32(out, surf)?;
+            }
+            Ok((0, 5))
+        }
+        // CreateImageSurface(w, h, format, **surface)
+        29 => {
+            let out = args[3];
+            let surf =
+                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            if out != 0 {
+                m.memory_write_u32(out, surf)?;
+            }
+            Ok((0, 4))
+        }
+        // CopyRects(pSourceRects, nRects, pDestSurface, pDestRects)
+        30 => Ok((0, 4)),
+        // UpdateTexture(pSourceTexture, pDestTexture)
+        31 => Ok((0, 2)),
+        // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
+        // passa o endereço de uma global e depois libera o que ficou lá.
+        32 => {
+            let out = args[0];
+            if out != 0 {
+                if m.com.by_this(out).is_some() {
+                    // `out` já é uma superfície: copiaria o front buffer nela.
+                } else {
+                    let surf = m.create_com_object(
+                        "IDirect3DSurface8",
+                        emu_d3d8::IDIRECT3DSURFACE8,
+                        vec![0; 4],
+                    )?;
+                    m.memory_write_u32(out, surf)?;
+                }
+            }
+            Ok((0, 1))
+        }
+        // SetRenderTarget(pRenderTarget, pNewZStencil). O engine aqui chama
+        // este slot como **getter de superfície** (passa o endereço de uma
+        // global e libera o resultado). Detectamos pelo argumento: se `args[0]`
+        // não é um objeto COM, tratamos como out-param e devolvemos uma nova
+        // superfície (e limpamos 1 arg); senão é o `SetRenderTarget` real.
+        33 => {
+            let a0 = args[0];
+            if a0 != 0 && m.com.by_this(a0).is_none() {
+                let surf = m.create_com_object(
+                    "IDirect3DSurface8",
+                    emu_d3d8::IDIRECT3DSURFACE8,
+                    vec![0; 4],
+                )?;
+                m.memory_write_u32(a0, surf)?;
+                Ok((0, 1))
+            } else {
+                Ok((0, 2))
+            }
+        }
+        // GetRenderTarget -> 0
+        34 => Ok((0, 0)),
+        // GetDepthStencilSurface(ppZStencil)
+        35 => Ok((0, 1)),
+        // BeginScene
+        36 => Ok((0, 0)),
+        // EndScene
+        37 => Ok((0, 0)),
+        // Clear(count, pRects, flags, color, z, stencil)
         38 => {
             let flags = args[2];
             let color = args[3];
@@ -298,95 +375,183 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 };
                 let _ = gpu.submit(cmd);
             }
-            Ok((0, 7))
+            Ok((0, 6))
         }
-        39..=51 => Ok((0, 5)), // SetTransform..GetClipPlane (aprox)
-        52 => Ok((0, 5)),      // SetRenderState
-        53 => Ok((0, 5)),      // GetRenderState
-        54 => Ok((0, 4)),      // BeginStateBlock
-        55 => Ok((0, 4)),      // EndStateBlock
-        56..=60 => Ok((0, 4)), // state blocks
-        61 => Ok((0, 4)),      // SetClipStatus
-        62 => Ok((0, 4)),      // GetClipStatus
-        // GetTexture(pThis, stage, **tex)
-        63 => {
+        // SetTransform(state, pMatrix)
+        39 => Ok((0, 2)),
+        // GetTransform(state, pMatrix)
+        40 => Ok((0, 2)),
+        // MultiplyTransform(state, pMatrix)
+        41 => Ok((0, 2)),
+        // SetViewport(pViewport)
+        42 => Ok((0, 1)),
+        // GetViewport(pViewport)
+        43 => Ok((0, 1)),
+        // SetMaterial(pMaterial)
+        44 => Ok((0, 1)),
+        // GetMaterial(pMaterial)
+        45 => Ok((0, 1)),
+        // SetLight(index, pLight)
+        46 => Ok((0, 2)),
+        // GetLight(index, pLight)
+        47 => Ok((0, 2)),
+        // LightEnable(index, enable)
+        48 => Ok((0, 2)),
+        // GetLightEnable(index, pEnable)
+        49 => Ok((0, 2)),
+        // SetClipPlane(index, pPlane)
+        50 => Ok((0, 2)),
+        // GetClipPlane(index, pPlane)
+        51 => Ok((0, 2)),
+        // SetRenderState(state, value)
+        52 => Ok((0, 2)),
+        // GetRenderState(state, pValue)
+        53 => Ok((0, 2)),
+        // BeginStateBlock
+        54 => Ok((0, 0)),
+        // EndStateBlock(pStateBlock)
+        55 => Ok((0, 1)),
+        // ApplyStateBlock(token)
+        56 => Ok((0, 1)),
+        // CaptureStateBlock(token)
+        57 => Ok((0, 1)),
+        // DeleteStateBlock(token)
+        58 => Ok((0, 1)),
+        // CreateStateBlock(type, pStateBlock)
+        59 => Ok((0, 2)),
+        // SetClipStatus(pClipStatus)
+        60 => Ok((0, 1)),
+        // GetClipStatus(pClipStatus)
+        61 => Ok((0, 1)),
+        // GetTexture(stage, **tex)
+        62 => {
             let out = args[1];
             if out != 0 {
                 m.memory_write_u32(out, 0)?;
             }
-            Ok((0, 4))
+            Ok((0, 2))
         }
-        64 => Ok((0, 5)), // SetTexture
-        65 => Ok((0, 5)), // GetTextureStageState
-        66 => Ok((0, 6)), // SetTextureStageState
-        67 => Ok((0, 5)), // ValidateDevice
-        68 => Ok((0, 5)), // GetInfo
-        69..=71 => Ok((0, 4)),
-        72 => Ok((0, 4)), // DrawPrimitive (no-op no boot)
-        73 => Ok((0, 7)), // DrawIndexedPrimitive
-        74 => Ok((0, 7)), // DrawPrimitiveUP
-        75 => Ok((0, 8)), // DrawIndexedPrimitiveUP
-        76 => Ok((0, 7)), // ProcessVertices
-        // CreateVertexShader(pThis, *decl, *code, **shader, usage)
+        // SetTexture(stage, pTexture)
+        63 => Ok((0, 2)),
+        // GetTextureStageState(stage, type, pValue)
+        64 => Ok((0, 3)),
+        // SetTextureStageState(stage, type, value)
+        65 => Ok((0, 3)),
+        // ValidateDevice(pNumPasses)
+        66 => Ok((0, 1)),
+        // GetInfo(devInfoID, pDevInfoStruct, devInfoStructSize)
+        67 => Ok((0, 3)),
+        // SetPaletteEntries(paletteNumber, pEntries)
+        68 => Ok((0, 2)),
+        // GetPaletteEntries(paletteNumber, pEntries)
+        69 => Ok((0, 2)),
+        // SetCurrentTexturePalette(paletteNumber)
+        70 => Ok((0, 1)),
+        // GetCurrentTexturePalette(pPaletteNumber)
+        71 => Ok((0, 1)),
+        // DrawPrimitive (no-op no boot)
+        72 => Ok((0, 4)),
+        // DrawIndexedPrimitive
+        73 => Ok((0, 5)),
+        // DrawPrimitiveUP
+        74 => Ok((0, 4)),
+        // DrawIndexedPrimitiveUP
+        75 => Ok((0, 8)),
+        // ProcessVertices
+        76 => Ok((0, 5)),
+        // CreateVertexShader(pDecl, pFunc, **shader, usage)
         77 => {
             let out = args[2];
             if out != 0 {
                 m.memory_write_u32(out, 1)?; // handle 1 (fixo, será tratado no M11)
             }
-            Ok((0, 6))
+            Ok((0, 4))
         }
-        78 => Ok((0, 4)), // SetVertexShader
-        79 => Ok((0, 4)), // GetVertexShader
-        80 => Ok((0, 4)), // DeleteVertexShader
-        81 => Ok((0, 6)), // SetVertexShaderConstant
-        82 => Ok((0, 6)), // GetVertexShaderConstant
-        83 => Ok((0, 5)), // GetVertexShaderDeclaration
-        84 => Ok((0, 5)), // GetVertexShaderFunction
-        85 => Ok((0, 6)), // SetStreamSource
-        86 => Ok((0, 6)), // GetStreamSource
-        87 => Ok((0, 5)), // SetIndices
-        88 => Ok((0, 5)), // GetIndices
+        // SetVertexShader(handle)
+        78 => Ok((0, 1)),
+        // GetVertexShader(pHandle)
+        79 => Ok((0, 1)),
+        // DeleteVertexShader(handle)
+        80 => Ok((0, 1)),
+        // SetVertexShaderConstant(reg, pData, count)
+        81 => Ok((0, 3)),
+        // GetVertexShaderConstant(reg, pData, count)
+        82 => Ok((0, 3)),
+        // GetVertexShaderDeclaration(handle, pData, pSize)
+        83 => Ok((0, 3)),
+        // GetVertexShaderFunction(handle, pData, pSize)
+        84 => Ok((0, 3)),
+        // SetStreamSource(stream, pStreamData, stride)
+        85 => Ok((0, 3)),
+        // GetStreamSource(stream, ppStreamData, pStride)
+        86 => Ok((0, 3)),
+        // SetIndices(pIndexData, baseVertexIndex)
+        87 => Ok((0, 2)),
+        // GetIndices(ppIndexData, pBaseVertexIndex)
+        88 => Ok((0, 2)),
+        // CreatePixelShader(pFunc, **shader)
         89 => {
-            // CreatePixelShader
-            let out = args[2];
+            let out = args[1];
             if out != 0 {
                 m.memory_write_u32(out, 1)?;
             }
-            Ok((0, 5))
+            Ok((0, 2))
         }
-        90 => Ok((0, 4)), // SetPixelShader
-        91 => Ok((0, 4)), // GetPixelShader
-        92 => Ok((0, 4)), // DeletePixelShader
-        93 => Ok((0, 7)), // SetPixelShaderConstant
-        94 => Ok((0, 6)), // GetPixelShaderConstant
-        95 => Ok((0, 5)), // GetPixelShaderFunction
-        96..=99 => Ok((0, 5)),
-        100 => Ok((0, 6)), // CreateQuery
-        _ => Ok((0, 4)),
+        // SetPixelShader(handle)
+        90 => Ok((0, 1)),
+        // GetPixelShader(pHandle)
+        91 => Ok((0, 1)),
+        // DeletePixelShader(handle)
+        92 => Ok((0, 1)),
+        // SetPixelShaderConstant(reg, pData, count)
+        93 => Ok((0, 3)),
+        // GetPixelShaderConstant(reg, pData, count)
+        94 => Ok((0, 3)),
+        // GetPixelShaderFunction(handle, pData, pSize)
+        95 => Ok((0, 3)),
+        // DrawRectPatch / DrawTriPatch
+        96 | 97 => Ok((0, 4)),
+        // DeletePatch(handle)
+        98 => Ok((0, 2)),
+        // CreateQuery(type, **query)
+        99 => Ok((0, 3)),
+        _ => Ok((0, 0)),
     }
 }
 
-#[allow(unused_variables)]
 fn surface8(
     m: &mut Machine,
     index: usize,
     this: Address,
-    args: &[u32; 8],
+    _args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
     match index {
-        0 => Ok((this, 3)),
-        1 => Ok((this, 3)),
-        2 => Ok((0, 3)),     // Release
-        3 => Ok((0, 4)),     // GetDevice
-        4..=7 => Ok((0, 5)), // SetPrivateData etc.
-        8 => Ok((0, 4)),     // GetDesc
-        9 => Ok((this, 7)),  // LockRect (M7 trará o ponteiro real)
-        10 => Ok((0, 4)),    // UnlockRect
-        _ => Ok((0, 4)),
+        0 => Ok((this, 3)), // QueryInterface
+        1 => Ok((this, 1)), // AddRef
+        2 => Ok((0, 1)),    // Release
+        // GetDevice(**ppDevice)
+        3 => Ok((0, 1)),
+        // SetPrivateData(refguid, pData, size, flags)
+        4 => Ok((0, 4)),
+        // GetPrivateData(refguid, pData, pSize)
+        5 => Ok((0, 3)),
+        // FreePrivateData(refguid)
+        6 => Ok((0, 1)),
+        // GetContainer(riid, ppContainer)
+        7 => Ok((0, 2)),
+        // GetDesc(pDesc)
+        8 => Ok((0, 1)),
+        // LockRect(pLockedRect, pRect, flags)
+        9 => {
+            let _ = m;
+            Ok((0, 3))
+        }
+        // UnlockRect
+        10 => Ok((0, 0)),
+        _ => Ok((0, 0)),
     }
 }
 
-#[allow(unused_variables)]
 fn texture8(
     m: &mut Machine,
     index: usize,
@@ -394,38 +559,51 @@ fn texture8(
     args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
     match index {
-        0 => Ok((this, 3)),
-        1 => Ok((this, 3)),
-        2 => Ok((0, 3)), // Release
-        3 => Ok((0, 4)), // GetDevice
-        4..=8 => Ok((0, 5)),
-        9 => Ok((0, 4)), // GetLevelCount -> 1
-        10 => Ok((0, 4)),
-        11 => Ok((0, 4)),
-        // GetLevelDesc
-        12 => {
+        0 => Ok((this, 3)), // QueryInterface
+        1 => Ok((this, 1)), // AddRef
+        2 => Ok((0, 1)),    // Release
+        // GetDevice(**ppDevice)
+        3 => Ok((0, 1)),
+        // SetPrivateData(refguid, pData, size, flags)
+        4 => Ok((0, 4)),
+        // GetPrivateData(refguid, pData, pSize)
+        5 => Ok((0, 3)),
+        // FreePrivateData(refguid)
+        6 => Ok((0, 1)),
+        // GetContainer(riid, ppContainer)
+        7 => Ok((0, 2)),
+        // GetLevelCount -> 1
+        8 => Ok((1, 0)),
+        // SetLOD(value)
+        9 => Ok((0, 1)),
+        // GetLOD -> 0
+        10 => Ok((0, 0)),
+        // GetLevelDesc(level, *out)
+        11 => {
             let out = args[1];
             if out != 0 {
                 let zeros = vec![0u8; 32];
                 let _ = m.memory_write_buf(out, &zeros);
                 m.memory_write_u32(out + 20, 21)?; // D3DFMT_A8R8G8B8
             }
-            Ok((0, 4))
+            Ok((0, 2))
         }
-        // GetSurfaceLevel
-        13 => {
-            let out = args[2];
+        // GetSurfaceLevel(level, **surface)
+        12 => {
+            let out = args[1];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
-            Ok((0, 5))
+            Ok((0, 2))
         }
-        // LockRect
-        14 => Ok((this, 6)),
-        // UnlockRect
-        15 => Ok((0, 4)),
-        _ => Ok((0, 4)),
+        // LockRect(level, pLockedRect, pRect, flags)
+        13 => Ok((0, 4)),
+        // UnlockRect(level)
+        14 => Ok((0, 1)),
+        // AddDirtyRect(pDirtyRect)
+        15 => Ok((0, 1)),
+        _ => Ok((0, 0)),
     }
 }

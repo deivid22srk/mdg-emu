@@ -902,8 +902,17 @@ impl Machine {
         Ok(())
     }
 
-    /// Despacha um método COM (`com:<kind>:<index>`). O `this` está em `ecx`
-    /// e os argumentos na pilha (thiscall: `stdcall` com `this` no registrador).
+    /// Despacha um método COM (`com:<kind>:<index>`).
+    ///
+    /// Há duas ABIs em jogo:
+    /// - **D3D8 real (`__stdcall`)**: o `this` é o **primeiro argumento na
+    ///   pilha** (`[esp+4]`), seguido dos argumentos do método. É o que os
+    ///   jogos usam (cabeçalhos MSVC `STDMETHOD(THIS_ ...)`).
+    /// - **`__thiscall`**: o `this` vem em `ecx` e os argumentos começam em
+    ///   `[esp+4]` (é o que o PE de teste `tests/d3d8test.exe` usa).
+    ///
+    /// Detectamos a variante observando se `[esp+4]` é um objeto COM conhecido:
+    /// nesse caso é `stdcall` (o `this` foi empilhado); senão, `thiscall`.
     fn call_com(&mut self, func: &str) -> EmuResult<()> {
         let (kind, index) = func
             .rsplit_once(':')
@@ -911,19 +920,51 @@ impl Machine {
         let index: usize = index
             .parse()
             .map_err(|_| EmuError::Internal(format!("índice COM inválido: {func}")))?;
-        let this = self.regs.ecx;
         let ret = self.mem.read_u32(self.regs.esp)?;
-        // Argumentos na ordem (arg0 = esp+4).
+        // Primeiro slot depois do retorno.
+        let first = self.mem.read_u32(self.regs.esp.wrapping_add(4))?;
+        let ecx_is_obj = self.com.by_this(self.regs.ecx).is_some();
+        let first_is_obj = self.com.by_this(first).is_some();
+        // `stdcall` (D3D8 real): o `this` foi empilhado como 1º argumento. O
+        // compilador às vezes também deixa o mesmo `this` em `ecx`, então tratar
+        // `ecx == [esp+4]` como `stdcall` evita falso `thiscall`.
+        let this_on_stack = first_is_obj && (!ecx_is_obj || first == self.regs.ecx);
+        let (this, arg_base) = if this_on_stack {
+            (first, self.regs.esp.wrapping_add(8))
+        } else {
+            (self.regs.ecx, self.regs.esp.wrapping_add(4))
+        };
+        // Argumentos do método (arg0 = arg_base).
         let mut args = [0u32; 8];
         for (i, a) in args.iter_mut().enumerate() {
-            *a = self
-                .mem
-                .read_u32(self.regs.esp.wrapping_add(4 + 4 * i as u32))?;
+            *a = self.mem.read_u32(arg_base.wrapping_add(4 * i as u32))?;
         }
         let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
+        if self.trace {
+            eprintln!(
+                "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} args={:08x?} -> eax={result:#010x} clean={n}",
+                args
+            );
+            if std::env::var("EMU_COMDUMP").is_ok() {
+                let vtable = self.mem.read_u32(this).unwrap_or(0);
+                let mut vt = [0u32; 8];
+                for (i, v) in vt.iter_mut().enumerate() {
+                    *v = self
+                        .mem
+                        .read_u32(vtable.wrapping_add(4 * i as u32))
+                        .unwrap_or(0);
+                }
+                eprintln!(
+                    "         [dump] this={this:#010x} vtable={vtable:#010x} vt[0..8]={vt:08x?}"
+                );
+            }
+        }
         self.regs.eax = result;
-        // thiscall: o método limpa os N argumentos da pilha; ret fica no topo.
-        self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * n);
+        // Limpa os argumentos do método (stdcall). Na variante `stdcall` o `this`
+        // empilhado também é limpo pelo chamador? Não: no `stdcall` o próprio
+        // método limpa tudo, inclusive o `this`.
+        let cleaned = if this_on_stack { 1 + n } else { n };
+        self.regs.esp = self.regs.esp.wrapping_add(4 + 4 * cleaned);
         self.regs.eip = ret;
         Ok(())
     }

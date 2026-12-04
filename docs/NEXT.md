@@ -22,48 +22,53 @@ por ~3000 instruções:
 
 ## M4/M5/M6 — estado atual
 
-O `Game.exe` executa ~790k instruções. O CRT roda por completo, o VFS e o
-registro virtual funcionam, e a camada **D3D8 foi validada de ponta a ponta** por
-um PE de teste (`tests/d3d8test.exe`): `Direct3DCreate8` → `CreateDevice` →
-`BeginScene` → `Clear` → `EndScene` → `Present` → saída 0.
+O `Game.exe` **passa do boot e roda ~1,3 milhão de instruções sem falha de
+memória**. O CRT, o VFS, o registro virtual e as threads funcionam, e o jogo
+**chega ao D3D8 de verdade**: `Direct3DCreate8` → `GetAdapterDisplayMode` →
+`GetDeviceCaps` → `CreateDevice` → cria texturas (`CreateVolumeTexture`) e chama
+`SetTexture`, `SetClipPlane`, etc. O loop atual fica na inicialização gráfica do
+engine (RenderWare).
 
-O Madagascar, porém, **sai com código 1 antes de chegar ao `Direct3DCreate8`**.
-Fluxo observado: cria o mutex `Madagascar Running`, abre `data\mdgdict.bnx`, lê
-`HKCU\Software\Activision\Madagascar\Settings\{Options,Display}\...` (seeded),
-cria 2 threads (recursos `0x51cb70` — sai logo porque o flag em `0x60d80c` é 0 —
-e render `0x55b64f`), chama `DestroyWindow`, `ChangeDisplaySettingsA`
-(CDS_FULLSCREEN) e `ExitProcess(1)`.
+Fluxo do boot (o que destravou): cria o mutex `Madagascar Running`, abre
+`data\mdgdict.bnx`, lê o registro semeado, cria as threads de recursos e render,
+chama `GetCurrentDirectoryA` no init do engine (`0x463360`) e só então chega ao
+`Direct3DCreate8`.
 
 **Avanços desta fase:**
-- **time-slicing de threads** (troca a cada 20k instruções) — sem isso o `main`
-  nunca cede a vez e as threads não rodam;
-- **pilha dedicada por thread** em `0x0100_0000`;
-- `WaitForSingleObject` bloqueia até a thread-alvo terminar;
-- `CreateMutexA` com `ERROR_ALREADY_EXISTS`; seed do registro; vários modos de
-  vídeo em `EnumDisplaySettingsA`;
-- **IO assíncrono** (`ReadFileEx`/`WriteFileEx`/`GetOverlappedResult`/`CancelIo`)
-  comprimido para síncrono, chamando a rotina de conclusão (APC) — o engine
-  importa esses símbolos para a thread de carregamento de recursos;
-- **`Clear`/`Present` do D3D8 ligados ao `GpuBackend`** (D3DCOLOR ARGB→float),
-  com teste de integração D3D8↔GPU.
+- **ABI real do D3D8**: o jogo empilha o `this` como **primeiro argumento**
+  (`__stdcall`), e não em `ecx`. O `call_com` agora detecta as duas variantes
+  (stdcall e thiscall) e cada método tem a contagem correta de argumentos. Esse
+  foi o bug que travava tudo: `GetDeviceCaps` lia `pCaps=1` e escrevia no
+  endereço `0x1`.
+- **`GetCurrentDirectoryA` estava duplicada** na tabela de kernel32 (a primeira
+  entrada, `unimplemented_stub`, vencia o `.find()`), devolvendo 0 e fazendo o
+  init do engine falhar. Removida a duplicata.
+- **time-slicing de threads** (troca a cada 20k instruções) e **pilha dedicada
+  por thread** em `0x0100_0000`;
+- `WaitForSingleObject` bloqueia até o objeto sinalizar; objetos de
+  sincronização com estado (semáforo/evento/mutex);
+- **IO assíncrono** comprimido para síncrono com APC;
+- **`Clear`/`Present` ligados ao `GpuBackend`** (D3DCOLOR ARGB→float) e
+  **`d3d8_frame`** prova D3D8→Vulkan headless com pixels exatos (`#2255AA`).
 
-**Próximo:** achar por que a thread de render (`0x55b64f`) sai antes de
-`LoadLibraryA("d3d8.dll")` — provável dependência da thread de recursos. Depois,
-ligar `Clear`/`Present` do D3D8 ao backend Vulkan para o primeiro frame real.
+**Próximo:** o jogo agora entra no loop gráfico do engine (a função em `0x55b0xx`
+é a `sqrt`/`ldexp` do CRT em ciclo). Falta descobrir se esse ciclo é o loop de
+render legítimo (esperando `Present`) ou uma espera por um estado que ainda não
+sinalizamos.
 
-## Descoberta do gargalo (init do engine)
 
-O `main` chama a **rotina de init do engine em `0x462aa0`** com os parâmetros de
-vídeo. Ela cria semáforos, cria a thread de render (`0x55b64f`, corpo em
-`0x55cf45`), chama `ResumeThread`, `WaitForSingleObject`, `ReleaseMutex`/
-`ReleaseSemaphore` e `Sleep` — e **retorna 0 (falha)**. O `main` então vai para o
-caminho `0x464a77`, destrói a janela e retorna 1. `Direct3DCreate8` só é chamado
-**depois** que o init passa.
+## Descoberta do gargalo (init do engine) — RESOLVIDO
 
-Ou seja, o gargalo é a **coordenação de thread/semáforo** dessa rotina, não o
-D3D8. Próximo passo concreto: dar estado real aos objetos de sincronização
-(semáforo/evento/mutex nomeados com contagem) e revisar `WaitForSingleObject`
-para só acordar quando os semáforos estiverem efetivamente sinalizados.
+O gargalo histórico era o init do engine em `0x462aa0` retornando 0. **Causa
+real:** `GetCurrentDirectoryA` estava registrada duas vezes na tabela de kernel32
+e a primeira entrada (`unimplemented_stub`) vencia, devolvendo 0. O engine checa
+o diretório atual em `0x463360`, tomava o caminho de falha e o `main` ia para
+`0x464a77`, destruindo a janela e saindo com 1.
+
+Corrigido isso, o engine passa e chama `Direct3DCreate8`. O segundo gargalo era a
+**ABI do D3D8**: o jogo empilha o `this` (stdcall) e o dispatcher lia os args em
+`esp+4` como thiscall, deslocando tudo em 1. Corrigido em `Machine::call_com`
+(detecta a variante e cada método declara a contagem correta de argumentos).
 
 ## Ferramentas de debug
 

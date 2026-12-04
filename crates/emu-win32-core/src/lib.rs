@@ -1477,8 +1477,6 @@ pub fn module() -> HleModule {
             f("SetHandleCount", 1, set_handle_count),
             f("GetSystemDirectoryA", 2, unimplemented_stub),
             f("GetWindowsDirectoryA", 2, unimplemented_stub),
-            f("GetCurrentDirectoryA", 2, unimplemented_stub),
-            f("GetFullPathNameA", 4, unimplemented_stub),
             f("GetFileAttributesA", 1, get_file_attributes),
             f("GetFileAttributesExA", 3, get_file_attributes_ex),
             f("SetFileAttributesA", 2, set_file_attributes),
