@@ -212,7 +212,11 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
 
-    match machine.run(50_000_000) {
+    let budget: u64 = std::env::var("EMU_BUDGET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50_000_000);
+    match machine.run(budget) {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");
             if code != 0 {
