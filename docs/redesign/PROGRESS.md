@@ -67,8 +67,9 @@ código/manifesto, sem placebo, sem resquício do layout antigo).
 
 ## Rodada 2 — concluída
 
-**Criador:** commits `21411c3`, `0d37b58`
-**CI:** `47412760390` — **verde**
+**Criador:** commits `21411c3`, `0d37b58`, merge `c680756`
+**CI:** `47412760390` (pré-merge) e `47415931415` / `47415939804`
+(pós-merge) — **verdes**
 (`lintDebug`, `testDebugUnitTest`, `assembleDebug`, `assembleRelease`)
 **Crítico:** `docs/redesign/reports/rodada-2-critico.md`
 **Nota: 8,4 / 10,0** — veredito **CONTINUAR (bloqueio externo)**
@@ -119,3 +120,16 @@ esses limites com honestidade e não inventa opções.
 - O switch de gamepad foi removido; o gamepad físico continua mapeado, mas a
   UI não promete que chega ao guest.
 - O limitador de FPS é rotulado como “limite do laço”, não FPS de vídeo.
+
+
+## Pull Request e merge com master
+
+- PR: https://github.com/deivid22srk/mdg-emu/pull/1
+- O master avançou em paralelo (HLE/threads/DirectInput/render do núcleo).
+  O merge `c680756` trouxe o master para a branch; conflitos em
+  `crates/emu-api`, `crates/emu-core`, `crates/emu-win32-ui`, `docs/NEXT.md`
+  e `site/progress.json` foram resolvidos **a favor do master** (o núcleo é
+  dono desses arquivos); o app/UI/docs/redesign foram preservados.
+- Checks do PR: `Compilar APK` verde em `47415931415` (push) e `47415939804`
+  (pull_request). PR `MERGEABLE`.
+- Último commit de código auditado: `c680756`.
