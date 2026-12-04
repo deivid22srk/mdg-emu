@@ -5,7 +5,6 @@
 //! Isso demonstra o caminho completo M6→M7 sem depender do engine do Madagascar.
 
 use emu_api::gpu::GpuBackend;
-use emu_api::memory::GuestMemory;
 
 fn main() {
     let out = std::env::args()
