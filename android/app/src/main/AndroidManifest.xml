@@ -2,15 +2,16 @@
 <!--
   Manifesto do MDG Emu.
 
-  - Tela única (MainActivity) em orientação paisagem.
-  - Suporte a gamepad declarado como "não obrigatório" (android.hardware.gamepad).
+  - Uma Activity (MainActivity), hospedando Jetpack Compose.
+  - O app abre em retrato em telefones. A Activity do jogo alterna para
+    paisagem por código e volta a retrato ao sair (ver MainActivity).
+  - targetSdk 36: em telas grandes (>= 600dp) o Android 16 ignora a restrição
+    de orientação; a UI é adaptativa e funciona em qualquer orientação.
+  - `configChanges` evita recriar a Activity durante a rotação do jogo,
+    preservando a sessão nativa (que vive fora da composição).
   - A pasta do jogo é escolhida pelo SAF (ACTION_OPEN_DOCUMENT_TREE), que não
     exige permissão. As permissões de armazenamento ficam declaradas como
-    conveniência para um modo de caminho bruto:
-      * READ_EXTERNAL_STORAGE (até API 32) é pedida na inicialização;
-      * MANAGE_EXTERNAL_STORAGE (API 30+) é opcional e só concedida se o
-        usuário optar nas configurações do sistema.
-  O app funciona plenamente sem qualquer uma delas.
+    conveniência para um modo de caminho bruto legado (API <= 28).
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
@@ -21,8 +22,9 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Recursos de hardware: GPU com Vulkan; gamepad é opcional. -->
+    <!-- Recursos de hardware: GPU com Vulkan; gamepad e touch são opcionais. -->
     <uses-feature
         android:name="android.hardware.vulkan.level"
         android:required="true"
@@ -38,22 +40,24 @@
         android:name=".MdgApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
+        android:resizeableActivity="true"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="false"
+        android:supportsRtl="true"
         android:theme="@style/Theme.MdgEmu"
-        tools:targetApi="34">
+        tools:targetApi="36">
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|layoutDirection|fontScale|locale"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
-            android:theme="@style/Theme.MdgEmu.Fullscreen"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
             tools:ignore="DiscouragedApi,LockedOrientationActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

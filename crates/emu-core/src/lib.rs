@@ -291,6 +291,88 @@ pub const IDIRECTSOUND3DLISTENER8: &[&str] = &[
     "CommitDeferredSettings",
 ];
 
+/// Métodos de `IDirectInput8`.
+pub const IDIRECTINPUT8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateDevice",
+    "EnumDevices",
+    "GetDeviceStatus",
+    "RunControlPanel",
+    "Initialize",
+    "FindDevice",
+    "EnumDevicesBySemantics",
+    "ConfigureDevices",
+];
+
+/// Métodos de `IDirectInputDevice8`.
+pub const IDIRECTINPUTDEVICE8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetCapabilities",
+    "EnumObjects",
+    "GetProperty",
+    "SetProperty",
+    "Acquire",
+    "Unacquire",
+    "GetDeviceState",
+    "GetDeviceData",
+    "SetDataFormat",
+    "SetEventNotification",
+    "SetCooperativeLevel",
+    "GetObjectInfo",
+    "GetDeviceInfo",
+    "RunControlPanel",
+    "Initialize",
+    "CreateEffect",
+    "EnumEffects",
+    "GetEffectInfo",
+    "GetForceFeedbackState",
+    "SendForceFeedbackCommand",
+    "EnumCreatedEffectObjects",
+    "Escape",
+    "Poll",
+    "SendDeviceData",
+    "EnumEffectsInFile",
+    "WriteEffectToFile",
+    "BuildActionMap",
+    "SetActionMap",
+    "GetImageInfo",
+];
+
+/// Módulo HLE mínimo de `dinput8.dll` (DirectInput 8).
+///
+/// O engine carrega `dinput8.dll` e chama `DirectInput8Create`; sem o módulo o
+/// ponteiro de função fica null e o `LoadLibraryA` falha. Os dispositivos são
+/// no-op (a entrada vem do app Android pela camada de plataforma).
+pub fn dinput8_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // DirectInput8Create(hinst, version, riid, ppvOut, pUnkOuter)
+    fn direct_input8_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(3)?;
+        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[0; 4]);
+        if out != 0 {
+            ctx.memory_write_u32(out, obj)?;
+        }
+        Ok(0) // DI_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "dinput8.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "dinput8.dll",
+        functions: vec![f("DirectInput8Create", 5, direct_input8_create)],
+    }
+}
+
 /// Módulo HLE mínimo de `dsound.dll` (DirectSound 8).
 pub fn dsound_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
@@ -538,6 +620,7 @@ impl Machine {
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());
+                r.add_module(dinput8_module());
                 r
             },
             thunks: ThunkTable::new(),

@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="UnusedResources">
-    <!-- Dimensões dos controles touch. -->
-    <dimen name="control_button_min">56dp</dimen>
-    <dimen name="control_button_large">64dp</dimen>
-</resources>

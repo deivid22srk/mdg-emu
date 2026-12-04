@@ -351,7 +351,10 @@ impl HleRegistry {
     /// ignorando o sufixo `.dll`.
     pub fn resolve(&self, dll: &str, name: &str) -> Option<&HleFunction> {
         let norm = |s: &str| {
-            s.trim_end_matches(".dll")
+            // Só o nome-base: o guest pode passar o caminho completo
+            // (`C:\WINDOWS\SYSTEM32\dinput8.dll`).
+            let base = s.rsplit(['\\', '/']).next().unwrap_or(s);
+            base.trim_end_matches(".dll")
                 .trim_end_matches(".DLL")
                 .to_ascii_lowercase()
         };

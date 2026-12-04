@@ -1,5 +1,5 @@
-// Módulo do app. Empacota a UI (Kotlin + XML) e a biblioteca nativa Rust
-// (libemu.so) que o JNI carrega.
+// Módulo do app. Empacota a UI (Jetpack Compose + Material 3 Expressive) e a
+// biblioteca nativa Rust (libemu.so) que o JNI carrega.
 //
 // A .so NÃO é compilada por aqui: quem a produz é o cargo-ndk no CI/PC, e o
 // workflow a copia para app/src/main/jniLibs/<abi>/. Se nenhuma .so existir,
@@ -13,7 +13,7 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 /**
@@ -51,7 +51,7 @@ fun loadSigningConfig(): Properties? {
 
 android {
     namespace = "com.mdgemu"
-    compileSdk = 34
+    compileSdk = 37
 
     // O NDK só é exigido quando há uma .so para empacotar. Sem ele, o AGP nem
     // procura o NDK (evita falha em máquinas sem o pacote instalado).
@@ -62,9 +62,9 @@ android {
     defaultConfig {
         applicationId = "com.mdgemu"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Só inclui ABI que realmente têm libemu.so. Sem .so, não filtra nada
         // (o build de UI puro continua válido).
@@ -119,6 +119,9 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
     }
 
     compileOptions {
@@ -126,28 +129,51 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+    buildFeatures {
+        compose = true
     }
 
-    buildFeatures {
-        viewBinding = true
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     lint {
-        abortOnError = false
+        // Qualidade não é negociável: lint quebra o CI. O workflow também roda
+        // `testDebugUnitTest` e `assembleDebug`.
+        abortOnError = true
+        checkReleaseBuilds = true
+        warningsAsErrors = false
+        disable += setOf("ExpiredTargetSdkVersion", "GradleDependency")
     }
 }
 
 dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    implementation(composeBom)
+    androidTestImplementation(composeBom)
+
+    // Compose + Material 3 Expressive (1.5.0 é a versão estável com os
+    // componentes Expressive; o BOM 2026.09.00 fixa Compose UI 1.12.1).
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.compose.material:material-icons-extended")
+
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("com.google.android.material:material:1.12.0")
+
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }

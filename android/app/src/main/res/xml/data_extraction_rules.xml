@@ -5,11 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
         <exclude domain="file" path="saves" />
         <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
+        <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
         <exclude domain="file" path="saves" />
         <exclude domain="external" path="." />

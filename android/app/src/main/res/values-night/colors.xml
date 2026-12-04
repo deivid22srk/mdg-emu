@@ -1,19 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Paleta escura (noite). Versão light em res/values/colors.xml. -->
-    <color name="mdg_background">#FF12141A</color>
-    <color name="mdg_surface">#FF1B1E27</color>
-    <color name="mdg_surface_variant">#FF252A36</color>
-    <color name="mdg_on_surface">#FFF2F4F8</color>
-    <color name="mdg_on_surface_muted">#FFA7AEC0</color>
-
-    <color name="mdg_primary">#FF6FA8FF</color>
-    <color name="mdg_on_primary">#FF06121F</color>
-    <color name="mdg_accent">#FFFFC857</color>
-
-    <color name="mdg_control_fill">#59101820</color>
-    <color name="mdg_control_stroke">#99E8EDF7</color>
-    <color name="mdg_control_pressed">#B36FA8FF</color>
-
-    <color name="mdg_scrim">#B3000000</color>
+    <color name="mdg_window_background">#FF121016</color>
+    <color name="mdg_accent">#FFD0BCFF</color>
+    <color name="mdg_launcher_background">#FF6750A4</color>
 </resources>
