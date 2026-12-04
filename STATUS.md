@@ -2,11 +2,11 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** bug de raiz do decodificador (prefixo `0x66`) corrigido — o
-RenderWare não crasha mais e o `Game.exe` **entra em comunicação ativa com a GPU**
-(444 `SetRenderState`, 72 `SetTexture`, 189 rotinas de desenho, init de
-DirectSound). Ainda não fecha um quadro (`Clear`/`Present`) e para em `0x56d2fe`
-(chamada COM com objeto null no init de áudio/streaming).
+**Última atualização:** o jogo inicializa D3D8, DirectSound e DirectInput e abre
+`LEVELS\Title.stream` e `levels\global.stream`. O bloqueio reproduzível mudou para
+`0x4f1eec`, dentro do parser de objetos/chunks do RenderWare: o callback de
+construção `0x4f4b00` é chamado, mas o objeto de cena acaba com um ponteiro de
+plugin nulo. `Clear`/`Present` ainda não foram alcançados.
 
 ## Marcos
 
@@ -60,16 +60,18 @@ DirectSound). Ainda não fecha um quadro (`Clear`/`Present`) e para em `0x56d2fe
   strings/memória. **Chamada host→guest** pronta (base para `WndProc`).
 - **VFS real** de arquivos e **registro virtual** (advapi32).
 
-## O que não funciona (ainda)
+## Bloqueio atual
 
-- **M5/M6 em andamento:** o MADAGASCAR roda o init completo e **entra no loop de
-  execução** (não sai mais com código 1), mas ainda **não chega ao
-  `Direct3DCreate8`** — está num caminho de inicialização de engine/threads.
-  Próximo: agendador de threads cooperativas com troca de contexto real e o loop
-  de mensagens com janela viva.
-- **SSE completo, SEH real** ainda parciais.
-- **D3D8**: a infra COM e o dispatcher existem, mas nenhum jogo chegou a usá-los
-  ainda (o Madagascar não chega ao `Direct3DCreate8`).
+- **Madagascar:** não renderiza ainda. As leituras de `Title.stream` foram
+  verificadas byte a byte (5912 bytes, 0 divergências); os arquivos `Title.stream`
+  e `global.stream` são abertos. O fault atual é leitura em endereço zero em
+  `0x4f1eec` durante o parse de um objeto RenderWare; ainda não foi demonstrado
+  que seja um problema de API D3D8 ou de I/O.
+- **SEH:** `RaiseException` despacha a cadeia `fs:[0]`, e `RtlUnwind` está
+  implementado. O tratamento completo de access violations continua pendente:
+  o handler observado retorna `ExceptionContinueSearch` e mantém o EIP do fault.
+- **D3D8:** o jogo inicializa o device e submete estado/draws, mas ainda não
+  chegou a `Clear`/`Present` no caminho que exibe o nível.
 
 ## Medições
 

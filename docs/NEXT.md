@@ -86,10 +86,10 @@ bloqueio mudou de natureza:
   estavam erradas (`SetOrientation`=7, `SetPosition`/`SetVelocity`=4,
   `SetDopplerFactor`/`SetDistanceFactor`/`SetRolloffFactor`=2). Antes cada chamada
   sub-limpava a pilha. **Evidência:** o `ret` para `eip=0` sumiu.
-- **Bloqueio seguinte (causa raiz identificada):** a thread principal crasha num
-  `memcmp` de 16 bytes (`0x50f33c`, via `0x50e610`, o registro de plugins do
-  RenderWare) com um operando **null**. O `memcmp` compara os IDs (GUIDs) do
-  `RmResource` base (`0x6305b8`) com uma tabela de atributos; a 15ª entrada é null.
+- **Diagnóstico histórico, superado:** o fault em `0x50f33c` e a hipótese de
+  terminador nulo eram do estado anterior à correção do prefixo `0x66`, não são o
+  bloqueio atual. O estado atual está documentado em
+  [Bloqueio atual: parser de objetos RenderWare](#bloqueio-atual-parser-de-objetos-renderware).
 
 ## CAUSA RAIZ DO CRASH DO RENDERWARE — CORRIGIDA (bug de raiz do decodificador)
 
@@ -191,39 +191,47 @@ Com `EMU_DUMP_READS`, os **5912 bytes** lidos do `LEVELS\Title.stream` batem
 Ou seja, o I/O está correto e o crash é no **parser de chunks do RenderWare**,
 não no carregamento.
 
-### Chunks de nível não processados (causa provável)
+### Bloqueio atual: parser de objetos RenderWare
 
-Rastreado: o engine abre e lê `LEVELS\Title.stream` (o nível do menu, 5.8 MB)
-via `ReadFile` sequencial (~48 KB processados antes do crash). O parser de
-chunks do RenderWare é o `+0x84` do engine object (`0x62ac18` → `0x4f1dd0`).
+O jogo abre `LEVELS\Title.stream` e `levels\global.stream`; portanto, a hipótese
+anterior de que nenhum stream era aberto está descartada. Os 5912 bytes lidos de
+`Title.stream` foram comparados com o arquivo e coincidem byte a byte.
 
-- O plugin `CTFBModel` é **registrado** (`0x5c6210`, rótulo `0x5d4dd4`), mas o
-  seu **handler (`0x445620`) nunca é chamado** — ou seja, o parser não encontra
-  o chunk ao carregar o nível.
-- Resultado: o objeto de cena (`0x20123004`, um `RwFrame`/`CTFBModel`) fica com
-  vtable null, e o primeiro frame de render (`0x4f1eec`) dereferencia o null.
+O parser é o método `0x4f1dd0` (slot `engine+0x84`), chamado por
+`0x4e2cc2`. No fault em `0x4f1eec`, ele seleciona o tipo `4` a partir do byte
+`[obj+0x20]` e tenta chamar um método virtual através de um ponteiro nulo em
+`[obj+0x34]`. O objeto envolvido é `0x20122fd0`; seu campo de plugin fica em
+`0x20123004`.
 
-Próximos passos: (a) verificar a tabela de tipos de chunk do RenderWare
-(`0x622474`) e por que o handler não é invocado (ID do chunk lido errado?);
-(b) confirmar o conteúdo do `ReadFile` (bytes batem com o arquivo?).
+Correção de hipótese importante: o callback de construção `0x4f4b00` **é
+chamado** para esse objeto (além de outros dois). Ele zera/inicializa campos e
+chama `0x4f4e40`; o watchpoint mostra que `[0x20123004]` permanece sem escrita.
+Logo, não se pode concluir que `CTFBModel` não foi registrado ou que o parser não
+leu o stream. O defeito ainda pode ser na montagem do objeto, no registro/dispatch
+do plugin ou numa chamada/callback anterior.
 
-**Novo bloqueio:** em `0x4f1eec` (`call *0x3c(%edx)`) o objeto global
-`[0x62d36c]` aponta para memória zerada — um recurso RenderWare (provavelmente
-o `RwWorld`/câmera do nível) que só é preenchido ao carregar `Levels\*.stream`.
-O jogo ainda **não abre** nenhum `.stream` de nível (`global.stream`/`jungle.stream`).
-Próximo foco: fazer o engine carregar o `.stream` do nível (provavelmente via
-o fluxo de RenderWare `RwStreamOpen`/`RmResource`) e só então o render produz
-`Clear`/`Present`.
+Experimentos reproduzíveis:
 
-- `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
-  ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
-  (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
-- O jogo carrega `binkw32.dll` (base `0x10000000`, 86 exports) mas ainda não
-  chama funções Bink.
+- `EMU_TRAP=0x4f1dd0`: uma chamada, com `ecx=0x20122fd0`, retorno para
+  `0x4e2cc2`.
+- `EMU_TRAP=0x4f4b00`: três chamadas; a terceira recebe
+  `this=0x20122fd0`, tipo `0x9504`.
+- `EMU_WATCH=0x20123004`: nenhuma escrita antes do crash.
+- `EMU_SEH=1 EMU_SEH_TRACE=1`: access violation `0xC0000005` chega a dois
+  handlers, ambos retornam `1` (`ExceptionContinueSearch`) e deixam o EIP em
+  `0x4f1eec`; portanto o SEH não recupera esse fault.
+- JIT e interpretador reproduzem o mesmo EIP de falha; a verificação diferencial
+  não reporta divergência nesse percurso.
 
-**Caminhos para destravar:** (a) carregar o `.stream` do nível (investigar por
-que `CreateFileA` do `.stream` não ocorre); ou (b) implementar despacho SEH real
-(`_except_handler3`) para o jogo tratar a falha de recurso.
+Próximo: instrumentar os argumentos/retornos de `0x4f4e40` e seus callbacks,
+decodificar a tabela de dispatch de tipo 4 com endereços corrigidos e comparar a
+estrutura do objeto antes/depois da construção. A documentação pública confirma
+o formato recursivo dos chunks (`type`, `length`, `version`) e o papel da lista
+de plugins; não explica os IDs proprietários `LevelHub`/`CTFBModel` do jogo.
+
+`RaiseException(0xC0000090)` ocorre 3048 vezes no HLE trace. O handler observado
+retorna `ExceptionContinueSearch`; não há evidência de que essas exceções de FPU
+sejam a causa do ponteiro nulo do parser.
 
 
 

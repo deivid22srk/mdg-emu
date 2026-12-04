@@ -1359,6 +1359,52 @@ impl Machine {
                                 sd.push_str(&format!(" [+{:#x}]={:#x}", k * 4, v));
                             }
                             eprintln!("   stack:{sd}");
+                            // Dump de memória em cada trap: `EMU_TRAP_DUMP=addr:len[,addr:len...]`.
+                            if let Ok(spec) = std::env::var("EMU_TRAP_DUMP") {
+                                for one in spec.split(',') {
+                                    let mut it = one.split(':');
+                                    let a = it
+                                        .next()
+                                        .and_then(|s| {
+                                            u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+                                        })
+                                        .unwrap_or(0);
+                                    let n: u32 =
+                                        it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(8);
+                                    if a > 0x1000 {
+                                        let mut line = format!("   dump[{a:#010x}]:");
+                                        for k in 0..n {
+                                            let v = self
+                                                .mem
+                                                .read_u32(a.wrapping_add(k * 4))
+                                                .unwrap_or(0);
+                                            line.push_str(&format!(" {v:#010x}"));
+                                        }
+                                        eprintln!("{line}");
+                                        // Interpreta cada palavra como string ASCII se parecer.
+                                        for k in 0..n {
+                                            let p = self
+                                                .mem
+                                                .read_u32(a.wrapping_add(k * 4))
+                                                .unwrap_or(0);
+                                            if p > 0x1000 {
+                                                if let Ok(s) = self.mem.read_cstr(p, 48) {
+                                                    if s.len() >= 3
+                                                        && s.iter()
+                                                            .all(|b| (0x20..0x7f).contains(b))
+                                                    {
+                                                        eprintln!(
+                                                            "     [{a:#x}+{:#x}] -> {:?}",
+                                                            k * 4,
+                                                            String::from_utf8_lossy(&s)
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if t == 0x0050_e5f1 {
                                 let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
                                 let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);

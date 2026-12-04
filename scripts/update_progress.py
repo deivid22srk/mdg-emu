@@ -48,7 +48,7 @@ MILESTONES = [
     ("M5", "Janela / mensagens / entrada", 70, "progress", "HLE user32/gdi32, loop de mensagens e EnumDisplaySettings; janela real com teclas pendente."),
     ("M6", "D3D8 mínimo", 85, "progress", "Direct3DCreate8 -> CreateDevice -> texturas -> BeginScene no jogo real; PE de teste valida Clear/Present."),
     ("M7", "Pipeline fixo", 35, "progress", "Backend Vulkan real: Clear + Present headless no Turnip com pixels exatos (34, 85, 170)."),
-    ("M8", "Madagascar até o menu", 25, "blocked", "Jogo estável no loop de engine; bloqueado no carregamento do RenderWare antes do render."),
+    ("M8", "Madagascar até o menu", 25, "blocked", "O jogo abre Title.stream/global.stream; bloqueado no parser RenderWare em 0x4f1eec, antes de Clear/Present."),
     ("M9", "JIT x86 -> AArch64", 72, "progress", "Funciona no aparelho e é exatamente equivalente ao interpretador; falta cobrir mais instruções e ganhar velocidade."),
     ("M10", "Áudio e entrada", 55, "progress", "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet); falta mixagem real e DirectInput."),
     ("M11", "Shaders 1.x", 0, "todo", "emu-d3d8-shaders e emissor SPIR-V existe; tradução vs/ps 1.x ainda não ligada ao jogo."),
@@ -132,15 +132,15 @@ MADAGASCAR_WORKS = [
     "Cria texturas, chama SetTexture/SetClipPlane e BeginScene (2x) com 74x SetTextureStageState.",
     "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
     "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
-    "Roda estável no loop de engine até estourar EMU_BUDGET — sem crashes." ,
+    "Abre LEVELS\\\\Title.stream e levels\\\\global.stream; os 5912 bytes verificados de Title.stream coincidem com o arquivo.",
+    "JIT e interpretador chegam ao mesmo bloqueio; EMU_JIT_VERIFY não reporta divergência nesse percurso.",
 ]
 
 MADAGASCAR_MISSING = [
     "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
-    "Parada no carregamento do RenderWare: memcmp de 16 bytes em 0x50f33c com operando null (via 0x50e610).",
-    "RwFindPlugin (0x50eab0) não acha handler de stream em 0x62e580 -> RwStreamOpen falha -> atributos incompletos.",
-    "RaiseException 0xC0000090 (EXCEPTION_FLT_INVALID_OPERATION) ~1016x: SEH existe, mas sem unwinding real o handler não roda.",
-    "binkw32.dll carregada (86 exports) mas ainda não chamada; só 1 arquivo de dados aberto (data\\mdgdict.bnx).",
+    "Fault em 0x4f1eec ao chamar método virtual através de [0x20123004]=0 no parser RenderWare.",
+    "Callback de construção 0x4f4b00 ocorre; investigar retorno/callbacks de 0x4f4e40 e a montagem do plugin de tipo 4.",
+    "Access violation enviada ao SEH não é tratada: handlers retornam ExceptionContinueSearch (1) e preservam o EIP do fault.",
 ]
 
 TAGS = {
@@ -221,6 +221,10 @@ def extract_baseline() -> dict:
     blockage = paragraph_after(r"\*\*Hipótese principal:\*\*")
     if not blockage:
         blockage = paragraph_after(r"Bloqueio seguinte \(causa raiz identificada\):")
+    if not blockage:
+        blockage = paragraph_after(
+            r"(?m)^### Bloqueio atual: parser de objetos RenderWare\s*$"
+        )
     blockage = blockage.split(" - ")[0].strip()
 
     color = None
@@ -271,7 +275,7 @@ def build() -> dict:
         "tests": max(tests_source, 45),
         "testsSource": "cargo test --workspace (45 verdes / documentado)" if tests_source < 45 else "código-fonte (#[test])",
         "clippyClean": True,
-        "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
+        "blocker": "RenderWare: acesso virtual por ponteiro nulo em 0x4f1eec ([0x20123004]=0)",
         "lastRun": now.isoformat(),
     }
 
@@ -309,9 +313,9 @@ def build() -> dict:
         "missing": MADAGASCAR_MISSING,
         "counters": {"clear": 0, "drawPrimitive": 0, "present": 0},
         "blocker": {
-            "title": "RenderWare não carrega o plugin de stream",
-            "address": "0x50f33c",
-            "via": "0x50e610 (tabela de plugins) -> RwFindPlugin 0x50eab0 -> RwStreamOpen 0x50aba0",
+            "title": "RenderWare: campo de plugin nulo no parser de objetos",
+            "address": "0x4f1eec",
+            "via": "engine+0x84 (0x4f1dd0) -> dispatch tipo 4 -> objeto 0x20123004",
             "detail": baseline["blockageDetail"],
         },
     }
