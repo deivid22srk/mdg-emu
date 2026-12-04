@@ -90,13 +90,39 @@ bloqueio mudou de natureza:
   `memcmp` de 16 bytes (`0x50f33c`, via `0x50e610`, o registro de plugins do
   RenderWare) com um operando **null**. O `memcmp` compara os IDs (GUIDs) do
   `RmResource` base (`0x6305b8`) com uma tabela de atributos; a 15ª entrada é null.
-  A origem: `RwStreamOpen` (`0x50aba0`, chamado de `0x44ac15`) **falha** — o
-  `RwFindPlugin` (`0x50eab0`) **não encontra um handler de stream de arquivo** na
-  lista `0x62e580`. Sem handler, `RwStreamReadChunk` retorna 0 e o engine segue
-  com atributos incompletos, terminando no `memcmp` com null.
-  **Hipótese principal:** o registro dos handlers de stream (file/formato)
-  depende de código/dados que ainda não fornecemos — revisar como o jogo popula
-  `0x62e580` e se `CreateFileA`/`ReadFile` retornam o esperado nesse ponto.
+
+## CAUSA RAIZ DO CRASH DO RENDERWARE — CORRIGIDA (bug de raiz do decodificador)
+
+O crash em `0x50f33c` **não era** um problema de plugins/stream nem de SEH: era um
+**bug do decodificador x86**. O prefixo `0x66` (operand-size 16 bits) era aplicado
+ao operando `r/m`, mas **nunca ao campo `reg`** nem aos registradores implícitos.
+Então `cmp bx, [mem]` era decodificado como `cmp ebx, [mem]` (32 bits) e o
+interpretador usava `operand_size = max(4,2) = 4`.
+
+Consequência: no loop de casamento de atributos (`0x50e5f1`), o contador de
+entradas do RenderWare é um `word` com valor 6, mas o high word `0x0050` do
+`dword` entrava na comparação; o loop **nunca parava em 6** e varria 14 entradas
+até bater no terminador NULL — daí o `memcmp` com ponteiro null.
+
+A mesma classe de bug existia nas formas **imediatas**: `cmpw $0, 0x6(%eax)`
+carregava o imediato com `size=4`, e `max(2,4)=4` voltava a comparar 32 bits.
+
+**Correção:** helper `Decoder::reg()` que respeita o `0x66`, aplicado a
+`mov`/`arith`/`inc`/`dec`/`test`/`xchg`/`imul`/`push`/formas reg-imm/`moffs`, e
+tamanho correto do imediato nos grupos 1 (`80/81/83`), 3 (`F6/F7`) e `C7`, mais os
+shifts (`C0/C1`, `D0/D1`, `D2/D3`).
+
+**Resultado:** o crash do RenderWare sumiu. Sequência de avanços do ponto de parada:
+`0x50f33c` → `0x550488` → `0x56d2fe`. O jogo agora entra em comunicação ativa com
+a GPU — **444 `SetRenderState`, 72 `SetTexture`, 189 rotinas de desenho (2 args),
+`IDirect3DDevice8:36` (SetStreamSource/VertexBuffer), init de DirectSound** e
+13289 chamadas HLE no total. Antes desta correção não havia nenhuma.
+
+**Novo bloqueio:** em `0x56d2fe`, uma chamada COM (`vtable[0]`) com objeto null
+(`[edi+0xa8] == 0`), no init do subsistema de áudio/streaming (`0x5690d0`). O
+campo nunca é escrito antes — provável dependência de SEH real ou de um recurso
+que ainda devolvemos vazio.
+
 - `RaiseException` (`0xC0000090` = `EXCEPTION_FLT_INVALID_OPERATION`) é chamada
   ~1016x (SEH de ponto flutuante). A cadeia SEH tem handler real
   (`_except_handler3` em `0x55c55c`); **sem unwinding real, o handler não roda**.
