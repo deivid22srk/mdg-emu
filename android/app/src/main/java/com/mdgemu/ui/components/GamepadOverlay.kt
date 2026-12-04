@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import com.mdgemu.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -50,43 +52,42 @@ fun GamepadOverlay(
     onInput: (Int, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!settings.showFps) {
-        // O indicador é controlado pela tela do jogo; aqui só os controles.
-    }
     val alpha = settings.touchOpacity
     val size = (54.dp * settings.touchScale)
-    val padSize = size * 3
+    val padSize = size * 3f
     val pad = Color.Black.copy(alpha = 0.30f)
     val stroke = Color.White.copy(alpha = 0.65f)
 
     Box(modifier = modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
         // Botões de ombro no topo (não interpolam com a câmera).
         Row(
-            modifier = Modifier.align(Alignment.TopCenter).fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
             HoldControl(
                 control = EmuInput.SHOULDER_L,
                 label = "L",
+                description = stringResource(R.string.control_shoulder_l),
                 size = size,
                 alpha = alpha,
                 pad = pad,
                 stroke = stroke,
                 haptics = settings.haptics,
                 onInput = onInput,
-                modifier = Modifier.align(Alignment.TopStart),
+                modifier = Modifier.align(Alignment.Top),
             )
             HoldControl(
                 control = EmuInput.SHOULDER_R,
                 label = "R",
+                description = stringResource(R.string.control_shoulder_r),
                 size = size,
                 alpha = alpha,
                 pad = pad,
                 stroke = stroke,
                 haptics = settings.haptics,
                 onInput = onInput,
-                modifier = Modifier.align(Alignment.TopEnd),
+                modifier = Modifier.align(Alignment.Top),
             )
         }
 
@@ -122,6 +123,7 @@ fun GamepadOverlay(
             HoldControl(
                 control = EmuInput.SELECT,
                 label = "SELECT",
+                description = stringResource(R.string.control_select),
                 size = size * 0.78f,
                 alpha = alpha,
                 pad = pad,
@@ -133,6 +135,7 @@ fun GamepadOverlay(
             HoldControl(
                 control = EmuInput.START,
                 label = "START",
+                description = stringResource(R.string.control_start),
                 size = size * 0.78f,
                 alpha = alpha,
                 pad = pad,
@@ -159,6 +162,7 @@ private fun DPad(
     Box(modifier = modifier.size(padSize)) {
         HoldControl(
             EmuInput.DPAD_UP, "", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_dpad_up),
             modifier = Modifier.align(Alignment.TopCenter),
             icon = {
                 Icon(
@@ -170,6 +174,7 @@ private fun DPad(
         )
         HoldControl(
             EmuInput.DPAD_DOWN, "", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_dpad_down),
             modifier = Modifier.align(Alignment.BottomCenter),
             icon = {
                 Icon(
@@ -181,6 +186,7 @@ private fun DPad(
         )
         HoldControl(
             EmuInput.DPAD_LEFT, "", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_dpad_left),
             modifier = Modifier.align(Alignment.CenterStart),
             icon = {
                 Icon(
@@ -192,6 +198,7 @@ private fun DPad(
         )
         HoldControl(
             EmuInput.DPAD_RIGHT, "", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_dpad_right),
             modifier = Modifier.align(Alignment.CenterEnd),
             icon = {
                 Icon(
@@ -224,18 +231,22 @@ private fun FaceButtons(
     Box(modifier = modifier.size(padSize)) {
         HoldControl(
             EmuInput.BUTTON_Y, "Y", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_button_y),
             modifier = Modifier.align(Alignment.TopCenter),
         )
         HoldControl(
             EmuInput.BUTTON_A, "A", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_button_a),
             modifier = Modifier.align(Alignment.BottomCenter),
         )
         HoldControl(
             EmuInput.BUTTON_X, "X", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_button_x),
             modifier = Modifier.align(Alignment.CenterStart),
         )
         HoldControl(
             EmuInput.BUTTON_B, "B", size, alpha, pad, stroke, haptics, onInput,
+            description = stringResource(R.string.control_button_b),
             modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
@@ -251,12 +262,12 @@ private fun HoldControl(
     stroke: Color,
     haptics: Boolean,
     onInput: (Int, Boolean) -> Unit,
+    description: String,
     modifier: Modifier = Modifier,
     pill: Boolean = false,
     icon: (@Composable () -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
-    val description = label.ifBlank { "Controle $control" }
     val shape = if (pill) RoundedCornerShape(50) else CircleShape
     Box(
         modifier = modifier

@@ -323,14 +323,15 @@ private fun ThemePage(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(24.dp))
+        val themeLabels = ThemeMode.entries.map { themeLabel(it) }
         ButtonGroup(
             overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            ThemeMode.entries.forEach { mode ->
+            ThemeMode.entries.forEachIndexed { index, mode ->
                 toggleableItem(
                     checked = settings.themeMode == mode,
-                    label = themeLabel(mode),
+                    label = themeLabels[index],
                     onCheckedChange = { checked -> if (checked) onTheme(mode) },
                     weight = 1f,
                 )

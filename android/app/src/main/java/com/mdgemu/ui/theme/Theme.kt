@@ -108,9 +108,9 @@ fun MdgTheme(settings: AppSettings, content: @Composable () -> Unit) {
         supportsDynamic,
     ) {
         val base = when {
-            settings.dynamicColor && supportsDynamic && themeState.isDark ->
-                dynamicDarkColorScheme(context)
-            settings.dynamicColor && supportsDynamic ->
+            settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                themeState.isDark -> dynamicDarkColorScheme(context)
+            settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                 dynamicLightColorScheme(context)
             themeState.isDark -> SeedDark
             else -> SeedLight.ifBlankRoleFallback()
@@ -119,7 +119,7 @@ fun MdgTheme(settings: AppSettings, content: @Composable () -> Unit) {
     }
 
     val baseType = Typography()
-    val typography = Typography(
+    val typography = baseType.copy(
         displayLarge = baseType.displayLargeEmphasized,
         displayMedium = baseType.displayMediumEmphasized,
         displaySmall = baseType.displaySmallEmphasized,
@@ -129,9 +129,6 @@ fun MdgTheme(settings: AppSettings, content: @Composable () -> Unit) {
         titleLarge = baseType.titleLargeEmphasized,
         titleMedium = baseType.titleMediumEmphasized,
         titleSmall = baseType.titleSmallEmphasized,
-        bodyLarge = baseType.bodyLarge,
-        bodyMedium = baseType.bodyMedium,
-        bodySmall = baseType.bodySmall,
         labelLarge = baseType.labelLargeEmphasized,
         labelMedium = baseType.labelMediumEmphasized,
         labelSmall = baseType.labelSmallEmphasized,

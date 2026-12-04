@@ -1,4 +1,4 @@
-# Compila o APK do MDG Emu.
+# Compila o APK do MDG Emu e roda lint/testes.
 #
 # Este workflow roda FORA do Termux (ubuntu-latest), porque o Termux não tem
 # Android SDK/NDK. Ele:
@@ -7,19 +7,20 @@
 #   3. instala o cargo-ndk;
 #   4. compila o núcleo Rust como biblioteca compartilhada (cdylib);
 #   5. copia libemu.so para android/app/src/main/jniLibs/<abi>/;
-#   6. roda ./gradlew assembleRelease;
+#   6. roda lint, testes unitários, assembleDebug e assembleRelease;
 #   7. publica o APK como artefato.
 #
-# NOTA (Fase 2 / M14): o backend Android do emulador ainda não existe. Enquanto
-# isso, o crate `emu-android-jni` é um esqueleto que só cria a janela. O passo de
-# compilação Rust é tolerante: se o crate ainda não existir/compilar, o workflow
-# segue e produz um APK de UI (sem libemu.so). Ver docs/ANDROID.md.
+# Falha em qualquer etapa é falha do workflow: nada de continue-on-error.
+#
+# Matriz de toolchain: AGP 9.5.3 / Gradle 9.8.2 / Kotlin 2.2.21 /
+# compileSdk 37 / targetSdk 36 / material3 1.5.0. Ver
+# docs/redesign/referencias.md.
 
 name: Android APK
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, redesign/material3-expressive]
     paths:
       - "android/**"
       - "crates/**"
@@ -27,6 +28,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/android.yml"
   pull_request:
+    branches: [master, main]
     paths:
       - "android/**"
       - "crates/**"
@@ -48,8 +50,11 @@ env:
   # Alvo principal. Ver docs/ANDROID.md sobre ABI.
   RUST_TARGET: aarch64-linux-android
   RUST_ABI: arm64-v8a
-  # Crate que produz a cdylib. Ajuste aqui se o nome mudar.
+  # Crate que produz a cdylib.
   JNI_CRATE: emu-android-jni
+  # API de compilação exigida pelo Compose 1.12.1 / material3 1.5.0.
+  COMPILE_SDK: "37.0"
+  BUILD_TOOLS: "37.0.0"
 
 jobs:
   apk:
@@ -60,7 +65,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # O JDK 17 é exigido tanto pelo sdkmanager quanto pelo AGP; instale antes.
+      # O JDK 17 é exigido tanto pelo sdkmanager quanto pelo AGP.
       - name: Preparar JDK 17
         uses: actions/setup-java@v4
         with:
@@ -91,15 +96,16 @@ jobs:
       - name: Preparar Android SDK
         uses: android-actions/setup-android@v3
         with:
-          # NÃO incluir "tools": o pacote foi removido do repositório atual e o
-          # sdkmanager falha com "Failed to find package 'tools'".
           packages: "platform-tools"
 
-      - name: Instalar NDK ${{ env.NDK_VERSION }}
+      - name: Instalar NDK, platform e build-tools
         run: |
-          # O setup-android traz cmdline-tools; instala/aceita licenças e o NDK.
+          # O setup-android traz cmdline-tools; instala/aceita licenças.
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          sdkmanager \
+            "ndk;${NDK_VERSION}" \
+            "platforms;android-${COMPILE_SDK}" \
+            "build-tools;${BUILD_TOOLS}" > /dev/null
 
       - name: Definir ANDROID_NDK_HOME
         run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
@@ -111,22 +117,13 @@ jobs:
           if ! command -v cargo-ndk >/dev/null 2>&1; then
             cargo install cargo-ndk --locked
           fi
-          cargo ndk --version || true
+          cargo ndk --version
 
       # --- Compilar o núcleo Rust ---------------------------------------------
-      # O crate do JNI precisa ser cdylib. Compila para o alvo Android e deixa o
-      # cargo-ndk copiar a .so, ou copiamos manualmente em seguida.
       - name: Compilar libemu.so (Rust -> Android)
         if: ${{ github.event.inputs.skip_rust != 'true' }}
-        continue-on-error: true
-        id: rust_build
         run: |
           set -euo pipefail
-          # Se o crate ainda não existir (Fase 2), não falha o workflow.
-          if ! cargo metadata --no-deps --format-version=1 | grep -q "\"${JNI_CRATE}\""; then
-            echo "crate ${JNI_CRATE} ausente; pulando o build nativo"
-            exit 0
-          fi
           cargo ndk \
             -t "${RUST_ABI}" \
             -o android/app/src/main/jniLibs \
@@ -140,7 +137,6 @@ jobs:
         run: |
           set -euo pipefail
           for dir in android/app/src/main/jniLibs/*/; do
-            # Qualquer .so que não seja libemu.so vira libemu.so.
             for so in "$dir"*.so; do
               [ -e "$so" ] || continue
               base="$(basename "$so")"
@@ -158,7 +154,7 @@ jobs:
             && echo "libemu.so presente" \
             || echo "AVISO: libemu.so ausente (APK só de UI)"
 
-      # --- Gradle + APK --------------------------------------------------------
+      # --- Gradle + qualidade + APK -------------------------------------------
       - name: Cache do Gradle
         uses: actions/cache@v4
         with:
@@ -170,8 +166,6 @@ jobs:
       - name: Dar permissão ao gradlew
         run: chmod +x android/gradlew
 
-      # Assinatura opcional: se os secrets existirem, exporta os nomes que o
-      # android/app/build.gradle.kts lê. Sem eles, o APK de release não é assinado.
       - name: Configurar assinatura (opcional)
         env:
           MDG_STORE_BASE64: ${{ secrets.MDG_STORE_BASE64 }}
@@ -186,6 +180,14 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
 
+      - name: Lint e testes unitários
+        working-directory: android
+        run: ./gradlew --no-daemon --stacktrace lintDebug testDebugUnitTest
+
+      - name: build APK debug
+        working-directory: android
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
       - name: build APK (release)
         working-directory: android
         run: ./gradlew --no-daemon --stacktrace assembleRelease
@@ -197,7 +199,6 @@ jobs:
           apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
           echo "path=$apk" >> "$GITHUB_OUTPUT"
           ls -lh "$apk"
-          # Confirma que saiu assinado (deve ter META-INF/*.RSA).
           if unzip -l "$apk" | grep -qiE "META-INF/.*\.(RSA|DSA|EC)"; then
             echo "APK assinado ✓"
           else
@@ -218,4 +219,12 @@ jobs:
         with:
           name: mdg-emu-mapping
           path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
+
+      - name: Publicar relatório de lint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdg-emu-lint
+          path: android/app/build/reports/lint-results-debug.*
           if-no-files-found: ignore

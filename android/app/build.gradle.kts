@@ -52,6 +52,7 @@ fun loadSigningConfig(): Properties? {
 android {
     namespace = "com.mdgemu"
     compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     // O NDK só é exigido quando há uma .so para empacotar. Sem ele, o AGP nem
     // procura o NDK (evita falha em máquinas sem o pacote instalado).

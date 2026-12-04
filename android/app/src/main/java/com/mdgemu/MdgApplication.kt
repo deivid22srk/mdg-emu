@@ -1,14 +1,18 @@
 package com.mdgemu
 
 import android.app.Application
+import com.mdgemu.data.LogStore
 
 /**
  * Application do MDG Emu.
  *
- * Por enquanto não tem estado próprio; existe para centralizar pontos que
- * precisarão rodar uma vez (ex.: instalar um handler de crash, pré-aquecer o
- * backend Vulkan). O carregamento da biblioteca nativa fica em
- * [MainActivity] para que a ausência de `libemu.so` vire uma mensagem clara,
- * não um crash na inicialização.
+ * Mantido simples: o carregamento de `libemu.so` acontece em [NativeBridge] e
+ * a primeira tela decide se mostra aviso. Aqui só registramos o início do
+ * processo no diário exportável.
  */
-class MdgApplication : Application()
+class MdgApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        LogStore.log("app", "processo iniciado (pid=${android.os.Process.myPid()})")
+    }
+}

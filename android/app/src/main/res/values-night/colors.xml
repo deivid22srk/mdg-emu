@@ -2,5 +2,4 @@
 <resources>
     <color name="mdg_window_background">#FF121016</color>
     <color name="mdg_accent">#FFD0BCFF</color>
-    <color name="mdg_launcher_background">#FF6750A4</color>
 </resources>

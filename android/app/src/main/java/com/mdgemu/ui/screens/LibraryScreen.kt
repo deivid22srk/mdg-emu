@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -119,7 +120,7 @@ fun LibraryScreen(
     val recentKeys = settings.recentGames
     val recents = recentKeys.mapNotNull { key -> allGames.firstOrNull { it.key == key } }
 
-    val filtered = remember(allGames, query, favoritesOnly, sortMode, settings.favorites) {
+    val filtered = remember(allGames, query, favoritesOnly, sortMode, settings.favorites, recentKeys) {
         val base = allGames
             .filter { game ->
                 !favoritesOnly || game.key in settings.favorites
@@ -144,6 +145,7 @@ fun LibraryScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeFlexibleTopAppBar(
@@ -368,19 +370,21 @@ private fun LibrarySearchAndFilters(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val allLabel = stringResource(R.string.filter_all)
+            val favoritesLabel = stringResource(R.string.filter_favorites)
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                 modifier = Modifier.weight(1f),
             ) {
                 toggleableItem(
                     checked = !favoritesOnly,
-                    label = stringResource(R.string.filter_all),
+                    label = allLabel,
                     onCheckedChange = { if (it) onFavoritesOnlyChange(false) },
                     weight = 1f,
                 )
                 toggleableItem(
                     checked = favoritesOnly,
-                    label = stringResource(R.string.filter_favorites),
+                    label = favoritesLabel,
                     onCheckedChange = { if (it) onFavoritesOnlyChange(true) },
                     icon = {
                         Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))

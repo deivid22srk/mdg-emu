@@ -1,6 +1,5 @@
 package com.mdgemu
 
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -64,6 +63,7 @@ class GameSession {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicInteger(0)
+    private val startRunnable = Runnable { maybeStartNow() }
 
     private var surface: Surface? = null
     private var surfaceWidth = 0
@@ -103,6 +103,7 @@ class GameSession {
     }
 
     fun detachSurface() {
+        mainHandler.removeCallbacks(startRunnable)
         if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
             runCatching { NativeBridge.nativeSurfaceDestroyed() }
         }
@@ -147,6 +148,9 @@ class GameSession {
         runCatching {
             NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
+            if (settings.resolution != Resolution.NATIVE) {
+                NativeBridge.nativeResize(settings.resolution.width, settings.resolution.height)
+            }
         }
         refreshConfig()
     }
@@ -195,6 +199,7 @@ class GameSession {
 
     private fun stopInternal(notifyNative: Boolean) {
         generation.incrementAndGet()
+        mainHandler.removeCallbacks(startRunnable)
         val wasActive = state is GameRuntimeState.Running ||
             state is GameRuntimeState.Paused ||
             state is GameRuntimeState.Preparing
@@ -211,7 +216,19 @@ class GameSession {
         if (wasActive) LogStore.log("game", "sessão encerrada")
     }
 
+    /**
+     * Agenda o início com um atraso curto. Ao entrar no jogo a Activity muda
+     * para paisagem; a primeira Surface pode ter o tamanho antigo (retrato).
+     * Esperar o próximo `surfaceChanged` evita iniciar com resolução errada.
+     */
     private fun maybeStart() {
+        if (state != GameRuntimeState.Preparing) return
+        if (surface == null) return
+        mainHandler.removeCallbacks(startRunnable)
+        mainHandler.postDelayed(startRunnable, START_DELAY_MS)
+    }
+
+    private fun maybeStartNow() {
         if (state != GameRuntimeState.Preparing) return
         val game = launchGame ?: return
         val settings = launchSettings ?: return
@@ -263,5 +280,9 @@ class GameSession {
                 }
             }
         }, "mdg-emu-loop").also { it.start() }
+    }
+
+    private companion object {
+        const val START_DELAY_MS = 350L
     }
 }

@@ -45,7 +45,7 @@ fun GameCover(
     cornerRadius: Int = 24,
 ) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, game.coverUri) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = game.coverUri) {
         val uri = game.coverUri
         value = if (uri == null) {
             null

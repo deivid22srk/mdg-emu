@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package com.mdgemu.ui.screens
 
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -86,6 +90,7 @@ fun SettingsScreen(
     )
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             LargeFlexibleTopAppBar(
                 title = { Text(stringResource(R.string.settings_title)) },
@@ -185,14 +190,15 @@ private fun AppearanceSection(
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(10.dp))
+            val themeLabels = ThemeMode.entries.map { themeLabel(it) }
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                ThemeMode.entries.forEach { mode ->
+                ThemeMode.entries.forEachIndexed { index, mode ->
                     toggleableItem(
                         checked = settings.themeMode == mode,
-                        label = themeLabel(mode),
+                        label = themeLabels[index],
                         onCheckedChange = { checked -> if (checked) viewModel.setThemeMode(mode) },
                         weight = 1f,
                     )
@@ -242,30 +248,34 @@ private fun PerformanceSection(
                 RestartBadge()
             }
             Spacer(Modifier.height(12.dp))
+            val jitLabel = stringResource(R.string.settings_cpu_jit)
+            val interpLabel = stringResource(R.string.settings_cpu_interp)
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 toggleableItem(
                     checked = settings.cpuMode == CpuMode.JIT,
-                    label = stringResource(R.string.settings_cpu_jit),
+                    label = jitLabel,
                     onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.JIT) },
                     icon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     weight = 1f,
                 )
                 toggleableItem(
                     checked = settings.cpuMode == CpuMode.INTERPRETER,
-                    label = stringResource(R.string.settings_cpu_interp),
+                    label = interpLabel,
                     onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.INTERPRETER) },
                     weight = 1f,
                 )
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = if (nativeConfig.jitSupported) {
-                    stringResource(R.string.settings_cpu_effective, cpuLabel(nativeConfig.effectiveCpu))
-                } else {
-                    stringResource(R.string.settings_cpu_jit_unsupported)
+                text = when {
+                    nativeConfig.width == 0 ->
+                        stringResource(R.string.settings_cpu_not_measured)
+                    nativeConfig.jitSupported ->
+                        stringResource(R.string.settings_cpu_effective, cpuLabel(nativeConfig.effectiveCpu))
+                    else -> stringResource(R.string.settings_cpu_jit_unsupported)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

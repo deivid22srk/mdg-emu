@@ -34,12 +34,12 @@ data class AppSettings(
 ) {
     /** Configuração efetiva de um jogo: global + override. */
     fun effectiveFor(gameKey: String?): EffectiveSettings {
-        val override = gameKey?.let(gameOverrides::get)
+        val gameOverride = gameKey?.let { gameOverrides[it] }
         return EffectiveSettings(
-            cpuMode = override?.cpuMode ?: cpuMode,
-            fpsLimit = override?.fpsLimit ?: fpsLimit,
-            resolution = override?.resolution ?: resolution,
-            touchScale = override?.touchScale ?: touchScale,
+            cpuMode = gameOverride?.cpuMode ?: cpuMode,
+            fpsLimit = gameOverride?.fpsLimit ?: fpsLimit,
+            resolution = gameOverride?.resolution ?: resolution,
+            touchScale = gameOverride?.touchScale ?: touchScale,
             touchOpacity = touchOpacity,
             leftHanded = leftHanded,
             haptics = haptics,

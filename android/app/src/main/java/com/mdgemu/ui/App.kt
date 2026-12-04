@@ -47,7 +47,6 @@ import com.mdgemu.ui.components.LoadingState
 import com.mdgemu.ui.screens.AboutScreen
 import com.mdgemu.ui.screens.ControlsScreen
 import com.mdgemu.ui.screens.DetailsScreen
-import com.mdgemu.ui.screens.FavoritesNotAvailableScreen
 import com.mdgemu.ui.screens.FoldersScreen
 import com.mdgemu.ui.screens.GameScreen
 import com.mdgemu.ui.screens.GameSettingsScreen
@@ -66,7 +65,6 @@ object Routes {
     const val SAVES = "saves"
     const val ABOUT = "about"
     const val GAME = "game"
-    const val FAVORITES = "favorites"
 }
 
 private data class TopDestination(
@@ -173,7 +171,7 @@ private fun MainShell(
                         }
                     }
                 }
-                val navModifier = Modifier.fillMaxSize()
+                val navModifier = Modifier.weight(1f).fillMaxSize()
                 NavHost(
                     navController = navController,
                     startDestination = Routes.LIBRARY,
@@ -257,9 +255,6 @@ private fun MainShell(
                     composable(Routes.ABOUT) {
                         AboutScreen(onBack = { navController.popBackStack() })
                     }
-                    composable(Routes.FAVORITES) {
-                        FavoritesNotAvailableScreen(onBack = { navController.popBackStack() })
-                    }
                     composable(
                         Routes.GAME,
                         enterTransition = {
@@ -274,6 +269,7 @@ private fun MainShell(
                         GameScreen(
                             viewModel = viewModel,
                             onGameMode = onGameMode,
+                            onOpenGameSettings = { navController.navigate(Routes.GAME_SETTINGS) },
                             onExit = {
                                 if (!navController.popBackStack()) {
                                     navController.navigateTop(Routes.LIBRARY)
@@ -294,18 +290,5 @@ private fun NavController.navigateTop(route: String) {
         }
         launchSingleTop = true
         restoreState = true
-    }
-}
-
-/** Placeholder honesto para uma rota que não deve existir na navegação. */
-@Composable
-fun LegacyRouteNotice(onBack: () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.app_name))
-            androidx.compose.material3.Button(onClick = onBack) {
-                Text(stringResource(R.string.action_back))
-            }
-        }
     }
 }

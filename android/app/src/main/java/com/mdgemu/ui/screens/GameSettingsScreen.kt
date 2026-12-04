@@ -68,14 +68,14 @@ fun GameSettingsScreen(
     }
 
     val stored = settings.gameOverrides[game.key] ?: GameOverrides()
-    var override by remember(game.key, stored) { mutableStateOf(stored) }
+    var currentOverride by remember(game.key, stored) { mutableStateOf(stored) }
     var touchScale by remember(game.key, stored.touchScale) {
         mutableFloatStateOf(stored.touchScale ?: settings.touchScale)
     }
     val effective = settings.effectiveFor(game.key)
 
     fun save(updated: GameOverrides) {
-        override = updated
+        currentOverride = updated
         viewModel.setGameOverride(game, updated)
     }
 
@@ -128,27 +128,30 @@ fun GameSettingsScreen(
                             RestartBadge()
                         }
                         Spacer(Modifier.height(10.dp))
+                        val globalLabel = stringResource(R.string.game_settings_global)
+                        val jitLabel = stringResource(R.string.settings_cpu_jit)
+                        val interpLabel = stringResource(R.string.settings_cpu_interp)
                         ButtonGroup(
                             overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             toggleableItem(
-                                checked = override.cpuMode == null,
-                                label = stringResource(R.string.game_settings_global),
-                                onCheckedChange = { if (it) save(override.copy(cpuMode = null)) },
+                                checked = currentOverride.cpuMode == null,
+                                label = globalLabel,
+                                onCheckedChange = { if (it) save(currentOverride.copy(cpuMode = null)) },
                                 weight = 1f,
                             )
                             toggleableItem(
-                                checked = override.cpuMode == CpuMode.JIT,
-                                label = stringResource(R.string.settings_cpu_jit),
-                                onCheckedChange = { if (it) save(override.copy(cpuMode = CpuMode.JIT)) },
+                                checked = currentOverride.cpuMode == CpuMode.JIT,
+                                label = jitLabel,
+                                onCheckedChange = { if (it) save(currentOverride.copy(cpuMode = CpuMode.JIT)) },
                                 icon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 weight = 1f,
                             )
                             toggleableItem(
-                                checked = override.cpuMode == CpuMode.INTERPRETER,
-                                label = stringResource(R.string.settings_cpu_interp),
-                                onCheckedChange = { if (it) save(override.copy(cpuMode = CpuMode.INTERPRETER)) },
+                                checked = currentOverride.cpuMode == CpuMode.INTERPRETER,
+                                label = interpLabel,
+                                onCheckedChange = { if (it) save(currentOverride.copy(cpuMode = CpuMode.INTERPRETER)) },
                                 weight = 1f,
                             )
                         }
@@ -172,9 +175,9 @@ fun GameSettingsScreen(
                                 if (fps == null) stringResource(R.string.game_settings_global)
                                 else fpsLabel(fps)
                             },
-                            selectedIndex = fpsOptions.indexOf(override.fpsLimit).coerceAtLeast(0),
+                            selectedIndex = fpsOptions.indexOf(currentOverride.fpsLimit).coerceAtLeast(0),
                             onSelected = { index ->
-                                save(override.copy(fpsLimit = fpsOptions[index]))
+                                save(currentOverride.copy(fpsLimit = fpsOptions[index]))
                             },
                         )
                     }
@@ -197,9 +200,9 @@ fun GameSettingsScreen(
                                 if (resolution == null) stringResource(R.string.game_settings_global)
                                 else resolutionLabel(resolution)
                             },
-                            selectedIndex = resolutions.indexOf(override.resolution).coerceAtLeast(0),
+                            selectedIndex = resolutions.indexOf(currentOverride.resolution).coerceAtLeast(0),
                             onSelected = { index ->
-                                save(override.copy(resolution = resolutions[index]))
+                                save(currentOverride.copy(resolution = resolutions[index]))
                             },
                         )
                     }
@@ -210,12 +213,12 @@ fun GameSettingsScreen(
                     SwitchRow(
                         title = stringResource(R.string.game_settings_override_touch),
                         summary = stringResource(R.string.game_settings_override_touch_summary),
-                        checked = override.touchScale != null,
+                        checked = currentOverride.touchScale != null,
                         onCheckedChange = { enabled ->
                             if (enabled) {
-                                save(override.copy(touchScale = settings.touchScale))
+                                save(currentOverride.copy(touchScale = settings.touchScale))
                             } else {
-                                save(override.copy(touchScale = null))
+                                save(currentOverride.copy(touchScale = null))
                             }
                         },
                     )
@@ -228,12 +231,12 @@ fun GameSettingsScreen(
                             value = touchScale,
                             onValueChange = { touchScale = it },
                             onValueChangeFinished = {
-                                if (override.touchScale != null) {
-                                    save(override.copy(touchScale = touchScale))
+                                if (currentOverride.touchScale != null) {
+                                    save(currentOverride.copy(touchScale = touchScale))
                                 }
                             },
                             valueRange = 0.75f..1.5f,
-                            enabled = override.touchScale != null,
+                            enabled = currentOverride.touchScale != null,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -261,7 +264,7 @@ fun GameSettingsScreen(
                         }
                         TextButton(
                             onClick = {
-                                override = GameOverrides()
+                                currentOverride = GameOverrides()
                                 touchScale = settings.touchScale
                                 viewModel.clearGameOverride(game)
                             },

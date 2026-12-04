@@ -121,9 +121,9 @@ class SettingsRepository(private val context: Context) {
         prefs[KEY_FAVORITES] = current
     }
 
-    suspend fun setGameOverride(key: String, override: GameOverrides) = edit { prefs ->
+    suspend fun setGameOverride(key: String, values: GameOverrides) = edit { prefs ->
         val all = decodeOverrides(prefs[KEY_OVERRIDES]).toMutableMap()
-        if (override.isEmpty) all.remove(key) else all[key] = override
+        if (values.isEmpty) all.remove(key) else all[key] = values
         prefs[KEY_OVERRIDES] = encodeOverrides(all)
     }
 
@@ -241,8 +241,10 @@ class SettingsRepository(private val context: Context) {
             return runCatching {
                 val root = JSONObject(raw)
                 buildMap {
-                    root.keys().forEach { key ->
-                        val item = root.optJSONObject(key) ?: return@forEach
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val item = root.optJSONObject(key) ?: continue
                         put(
                             key,
                             GameOverrides(

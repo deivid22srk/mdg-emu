@@ -1,0 +1,647 @@
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+)
+
+package com.mdgemu.ui.screens
+
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mdgemu.AppViewModel
+import com.mdgemu.GameRuntimeState
+import com.mdgemu.GameErrorKind
+import com.mdgemu.NativeBridge
+import com.mdgemu.R
+import com.mdgemu.data.AppSettings
+import com.mdgemu.data.CpuMode
+import com.mdgemu.data.GameOverrides
+import com.mdgemu.data.Resolution
+import com.mdgemu.ui.components.GamepadOverlay
+import com.mdgemu.ui.components.InfoPill
+import com.mdgemu.ui.components.RestartBadge
+import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.components.SettingsDivider
+import com.mdgemu.ui.components.SwitchRow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+@Composable
+fun GameScreen(
+    viewModel: AppViewModel,
+    onGameMode: (Boolean) -> Unit,
+    onOpenGameSettings: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val session = viewModel.gameSession
+    val state = session.state
+    val stats = session.stats
+    var pauseSheet by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var surfaceWidth by remember { mutableStateOf(0) }
+    var surfaceHeight by remember { mutableStateOf(0) }
+
+    DisposableEffect(Unit) {
+        onGameMode(true)
+        onDispose { onGameMode(false) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (viewModel.selectedGame == null && viewModel.gameSession.state == GameRuntimeState.Idle) {
+            onExit()
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        viewModel.pauseGame()
+    }
+
+    BackHandler {
+        if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
+            viewModel.exitGame()
+            onExit()
+        } else {
+            pauseSheet = true
+            viewModel.pauseGame()
+        }
+    }
+
+    LaunchedEffect(state) {
+        if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
+            while (true) {
+                session.refreshStats()
+                delay(500)
+            }
+        }
+    }
+
+    LaunchedEffect(state) {
+        if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
+            pauseSheet = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        GameSurface(
+            session = session,
+            onSurfaceSize = { width, height ->
+                surfaceWidth = width
+                surfaceHeight = height
+            },
+        )
+
+        if (settings.showFps) {
+            StatsPill(
+                state = state,
+                stats = stats,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(12.dp),
+            )
+        }
+
+        if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
+            HorizontalFloatingToolbar(
+                expanded = true,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = 10.dp),
+            ) {
+                IconButton(onClick = {
+                    pauseSheet = true
+                    viewModel.pauseGame()
+                }) {
+                    Icon(Icons.Filled.Pause, contentDescription = stringResource(R.string.overlay_pause))
+                }
+                IconButton(onClick = { viewModel.setShowFps(!settings.showFps) }) {
+                    Icon(Icons.Filled.Speed, contentDescription = stringResource(R.string.overlay_stats))
+                }
+                IconButton(onClick = {
+                    pauseSheet = true
+                    viewModel.pauseGame()
+                }) {
+                    Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings))
+                }
+            }
+        }
+
+        if (settings.touchControlsEnabled &&
+            (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
+        ) {
+            GamepadOverlay(
+                settings = settings.effectiveFor(viewModel.selectedGame?.key),
+                onInput = viewModel::sendTouchInput,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.displayCutout),
+            )
+        }
+
+        when (state) {
+            GameRuntimeState.Preparing -> GameOverlayMessage(
+                title = stringResource(R.string.game_preparing),
+                body = stringResource(R.string.game_preparing_body),
+                showSpinner = true,
+            )
+            is GameRuntimeState.Error -> GameErrorOverlay(
+                kind = state.kind,
+                detail = state.detail,
+                onRetry = {
+                    val game = viewModel.selectedGame
+                    if (game != null) {
+                        viewModel.prepareGame(game)
+                    }
+                },
+                onExit = {
+                    viewModel.exitGame()
+                    onExit()
+                },
+            )
+            GameRuntimeState.Finished -> GameOverlayMessage(
+                title = stringResource(R.string.game_finished_title),
+                body = stringResource(R.string.game_finished_body),
+                showSpinner = false,
+                actionLabel = stringResource(R.string.action_back),
+                onAction = {
+                    viewModel.exitGame()
+                    onExit()
+                },
+            )
+            else -> Unit
+        }
+    }
+
+    if (pauseSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { pauseSheet = false },
+            sheetState = sheetState,
+        ) {
+            PauseSheetContent(
+                settings = settings,
+                state = state,
+                stats = stats,
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+                onResume = {
+                    scope.launch {
+                        sheetState.hide()
+                    }.invokeOnCompletion {
+                        pauseSheet = false
+                        viewModel.resumeGame()
+                    }
+                },
+                onQuickSettings = {
+                    // Fecha a sheet e abre as configurações por jogo; o loop
+                    // continua pausado até o usuário voltar e retomar.
+                    scope.launch {
+                        sheetState.hide()
+                    }.invokeOnCompletion {
+                        pauseSheet = false
+                        onOpenGameSettings()
+                    }
+                },
+                onExit = {
+                    viewModel.exitGame()
+                    pauseSheet = false
+                    onExit()
+                },
+                viewModel = viewModel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GameSurface(
+    session: com.mdgemu.GameSession,
+    onSurfaceSize: (Int, Int) -> Unit,
+) {
+    val holderCallback = remember {
+        object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                // O tamanho pode ser 0 aqui; o surfaceChanged entrega o real.
+                val frame = holder.surfaceFrame
+                if (frame.width() > 0 && frame.height() > 0) {
+                    onSurfaceSize(frame.width(), frame.height())
+                    session.attachSurface(holder.surface, frame.width(), frame.height())
+                }
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                onSurfaceSize(width, height)
+                session.attachSurface(holder.surface, width, height)
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                session.detachSurface()
+            }
+        }
+    }
+    DisposableEffect(session) {
+        onDispose { session.detachSurface() }
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            SurfaceView(context).also { view ->
+                view.holder.addCallback(holderCallback)
+                view.setZOrderOnTop(false)
+                view.holder.setFormat(android.graphics.PixelFormat.RGBA_8888)
+            }
+        },
+        onRelease = { view ->
+            view.holder.removeCallback(holderCallback)
+        },
+    )
+}
+
+@Composable
+private fun StatsPill(
+    state: GameRuntimeState,
+    stats: com.mdgemu.GameStats,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = Color.Black.copy(alpha = 0.55f),
+        contentColor = Color.White,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                text = stringResource(R.string.overlay_fps_format, stats.fps),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = stringResource(
+                    R.string.overlay_detail_format,
+                    formatCount(stats.instructions),
+                    if (stats.mode == CpuMode.JIT) {
+                        stringResource(R.string.stats_mode_jit)
+                    } else {
+                        stringResource(R.string.stats_mode_interp)
+                    },
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.8f),
+            )
+            if (state is GameRuntimeState.Paused) {
+                Text(
+                    text = stringResource(R.string.game_paused),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFFD54F),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameOverlayMessage(
+    title: String,
+    body: String,
+    showSpinner: Boolean,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.padding(24.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (showSpinner) {
+                    com.mdgemu.ui.components.LoadingState(message = title)
+                } else {
+                    Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (actionLabel != null && onAction != null) {
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onAction) { Text(actionLabel) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameErrorOverlay(
+    kind: GameErrorKind,
+    detail: String?,
+    onRetry: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val title = when (kind) {
+        GameErrorKind.NATIVE_MISSING -> stringResource(R.string.game_native_missing_title)
+        GameErrorKind.FOLDER_LOST -> stringResource(R.string.error_folder_lost_title)
+        GameErrorKind.START_FAILED -> stringResource(R.string.error_start_title)
+    }
+    val body = when (kind) {
+        GameErrorKind.NATIVE_MISSING -> stringResource(R.string.game_native_missing_body)
+        GameErrorKind.FOLDER_LOST -> stringResource(R.string.error_folder_lost_body)
+        GameErrorKind.START_FAILED -> stringResource(R.string.error_start_body)
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.padding(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text(text = body, style = MaterialTheme.typography.bodyMedium)
+                if (!detail.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                    FilledTonalButton(onClick = onExit) {
+                        Text(stringResource(R.string.action_back))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseSheetContent(
+    settings: AppSettings,
+    state: GameRuntimeState,
+    stats: com.mdgemu.GameStats,
+    surfaceWidth: Int,
+    surfaceHeight: Int,
+    onResume: () -> Unit,
+    onQuickSettings: () -> Unit,
+    onExit: () -> Unit,
+    viewModel: AppViewModel,
+) {
+    val game = viewModel.selectedGame
+    val effective = settings.effectiveFor(game?.key)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = if (state is GameRuntimeState.Paused) {
+                        stringResource(R.string.game_paused)
+                    } else {
+                        stringResource(R.string.overlay_pause)
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    text = game?.name ?: stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            InfoPill(
+                text = if (stats.mode == CpuMode.JIT) {
+                    stringResource(R.string.stats_mode_jit)
+                } else {
+                    stringResource(R.string.stats_mode_interp)
+                },
+                icon = Icons.Filled.Speed,
+            )
+        }
+
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                PauseStat(stringResource(R.string.overlay_fps_format, stats.fps))
+                PauseStat(stringResource(R.string.overlay_detail_format, formatCount(stats.instructions), ""))
+                PauseStat("${surfaceWidth}x${surfaceHeight}")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onResume, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Text(stringResource(R.string.action_resume))
+            }
+            FilledTonalButton(onClick = onExit) {
+                Icon(Icons.Filled.ExitToApp, contentDescription = null)
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Text(stringResource(R.string.action_quit_game))
+            }
+        }
+
+        SectionCard(title = stringResource(R.string.pause_quick_settings)) {
+            Column(Modifier.padding(20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_cpu_mode),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    RestartBadge()
+                }
+                Spacer(Modifier.height(8.dp))
+                val jitLabel = stringResource(R.string.settings_cpu_jit)
+                val interpLabel = stringResource(R.string.settings_cpu_interp)
+                ButtonGroup(
+                    overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    toggleableItem(
+                        checked = settings.cpuMode == CpuMode.JIT,
+                        label = jitLabel,
+                        onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.JIT) },
+                        weight = 1f,
+                    )
+                    toggleableItem(
+                        checked = settings.cpuMode == CpuMode.INTERPRETER,
+                        label = interpLabel,
+                        onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.INTERPRETER) },
+                        weight = 1f,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.settings_fps_limit),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Spacer(Modifier.height(6.dp))
+                com.mdgemu.ui.components.OptionPillRow(
+                    options = listOf(
+                        "30", "45", "60", "90", "120",
+                        stringResource(R.string.settings_fps_unlimited),
+                    ),
+                    selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
+                    onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.settings_resolution),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Spacer(Modifier.height(6.dp))
+                com.mdgemu.ui.components.OptionPillRow(
+                    options = Resolution.entries.map { resolutionLabel(it) },
+                    selectedIndex = Resolution.entries.indexOf(settings.resolution),
+                    onSelected = { index -> viewModel.setResolution(Resolution.entries[index]) },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.settings_apply_restart_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        SectionCard(title = stringResource(R.string.settings_controls)) {
+            SwitchRow(
+                title = stringResource(R.string.settings_controls_enabled),
+                summary = stringResource(R.string.settings_controls_enabled_summary),
+                checked = settings.touchControlsEnabled,
+                onCheckedChange = viewModel::setTouchControlsEnabled,
+            )
+            SettingsDivider()
+            SwitchRow(
+                title = stringResource(R.string.settings_show_fps),
+                summary = stringResource(R.string.settings_show_fps_summary),
+                checked = settings.showFps,
+                onCheckedChange = viewModel::setShowFps,
+            )
+        }
+
+        TextButton(
+            onClick = onQuickSettings,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Filled.Settings, contentDescription = null)
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Text(stringResource(R.string.game_settings))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PauseStat(value: String) {
+    Text(
+        text = value,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private fun formatCount(value: Long): String = when {
+    value >= 1_000_000_000 -> String.format(Locale.US, "%.1fB", value / 1_000_000_000.0)
+    value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
+    value >= 1_000 -> String.format(Locale.US, "%.1fk", value / 1_000.0)
+    else -> value.toString()
+}

@@ -4,5 +4,4 @@
          Todo o tema Material 3 Expressive é construído em Kotlin. -->
     <color name="mdg_window_background">#FFF8F6FC</color>
     <color name="mdg_accent">#FF6750A4</color>
-    <color name="mdg_launcher_background">#FF6750A4</color>
 </resources>

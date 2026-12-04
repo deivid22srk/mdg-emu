@@ -128,8 +128,7 @@ fun SwitchRow(
 ) {
     ListItem(
         modifier = modifier,
-        headlineContent = { Text(title) },
-        supportingContent = { Text(summary) },
+        leadingContent = null,
         trailingContent = {
             Switch(
                 checked = checked,
@@ -137,7 +136,9 @@ fun SwitchRow(
                 enabled = enabled,
             )
         },
+        supportingContent = { Text(summary) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        content = { Text(title) },
     )
 }
 
@@ -150,44 +151,35 @@ fun ValueRow(
     leadingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val trailing: @Composable () -> Unit = {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (onClick != null) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
     if (onClick != null) {
         ListItem(
             modifier = modifier,
-            headlineContent = { Text(title) },
-            supportingContent = if (summary != null) {
-                { Text(summary) }
-            } else {
-                null
-            },
-            trailingContent = {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            },
             leadingContent = leadingContent,
+            trailingContent = trailing,
+            supportingContent = summary?.let { { Text(it) } },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             onClick = onClick,
+            content = { Text(title) },
         )
     } else {
         ListItem(
             modifier = modifier,
-            headlineContent = { Text(title) },
-            supportingContent = if (summary != null) {
-                { Text(summary) }
-            } else {
-                null
-            },
-            trailingContent = {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
             leadingContent = leadingContent,
+            trailingContent = trailing,
+            supportingContent = summary?.let { { Text(it) } },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            content = { Text(title) },
         )
     }
 }

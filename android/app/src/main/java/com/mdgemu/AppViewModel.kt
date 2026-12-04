@@ -45,10 +45,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var selectedGame: GameEntry? by mutableStateOf(null)
         private set
 
-    /** Último motivo de erro exibido por uma tela (consumido por snackbar). */
-    var transientError: String? by mutableStateOf(null)
-        private set
-
     init {
         LogStore.log(
             "app",
@@ -68,10 +64,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 libraryRepo.refresh(Uri.parse(uri))
             }
         }
-    }
-
-    fun clearTransientError() {
-        transientError = null
     }
 
     fun selectGame(game: GameEntry) {
@@ -170,30 +162,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateGameOverride(
-        game: GameEntry,
-        cpuMode: CpuMode? = null,
-        fpsLimit: Int? = null,
-        resolution: Resolution? = null,
-        touchScale: Float? = null,
-    ) {
+    fun setGameOverride(game: GameEntry, values: GameOverrides) {
         viewModelScope.launch {
-            val current = settings.value.gameOverrides[game.key] ?: GameOverrides()
-            val updated = current.copy(
-                cpuMode = cpuMode ?: current.cpuMode,
-                fpsLimit = fpsLimit ?: current.fpsLimit,
-                resolution = resolution ?: current.resolution,
-                touchScale = touchScale ?: current.touchScale,
-            )
-            settingsRepo.setGameOverride(game.key, updated)
-            LogStore.log("settings", "override ${game.key}: $updated")
-        }
-    }
-
-    fun setGameOverride(game: GameEntry, override: GameOverrides) {
-        viewModelScope.launch {
-            settingsRepo.setGameOverride(game.key, override)
-            LogStore.log("settings", "override ${game.key}: $override")
+            settingsRepo.setGameOverride(game.key, values)
+            LogStore.log("settings", "override ${game.key}: $values")
         }
     }
 
@@ -235,5 +207,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun sendGamepadInput(control: Int, pressed: Boolean) {
         if (!settings.value.gamepadEnabled) return
         runCatching { NativeBridge.nativeInput(control, pressed) }
+    }
+
+    override fun onCleared() {
+        gameSession.stop()
+        super.onCleared()
     }
 }
