@@ -939,6 +939,17 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+/// `RaiseException(dwExceptionCode, dwExceptionFlags, nArgs, pArgs)`.
+///
+/// Implementação mínima: loga o código (diagnóstico) e, sem um despachante de
+/// SEH real, **não faz unwinding** — devolve 0. Um jogo que usa `try/catch` do
+/// C++ depende disto; deixamos o caminho visível no trace.
+fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Sem despachante de SEH real, apenas consumimos o argumento e seguimos.
+    let _code = ctx.arg32(0)?;
+    Ok(0)
+}
+
 // ---- Threads (stub cooperativo do M4) ----
 
 fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1533,7 +1544,7 @@ pub fn module() -> HleModule {
             f("GetExitCodeProcess", 2, unimplemented_stub),
             f("SetUnhandledExceptionFilter", 1, unimplemented_stub),
             f("UnhandledExceptionFilter", 1, unimplemented_stub),
-            f("RaiseException", 4, unimplemented_stub),
+            f("RaiseException", 4, raise_exception),
             f("RtlUnwind", 4, unimplemented_stub),
         ],
     }

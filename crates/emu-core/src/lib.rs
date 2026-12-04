@@ -1197,6 +1197,19 @@ impl Machine {
         };
         // O topo da pilha é o endereço de retorno.
         let ret = self.mem.read_u32(self.regs.esp)?;
+        if self.hle_trace {
+            let a0 = self
+                .mem
+                .read_u32(self.regs.esp.wrapping_add(4))
+                .unwrap_or(0);
+            let a1 = self
+                .mem
+                .read_u32(self.regs.esp.wrapping_add(8))
+                .unwrap_or(0);
+            if func == "RaiseException" || func == "UnhandledExceptionFilter" {
+                eprintln!("        HLE-args {func}({a0:#x}, {a1:#x})");
+            }
+        }
         let value = handler(self)?;
         self.regs.eax = value;
         match convention {
