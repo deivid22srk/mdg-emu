@@ -944,25 +944,32 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
-    // Se for uma thread viva, cede a vez até ela terminar.
-    // (Se não for uma thread conhecida — evento/mutex — devolve sinalizado.)
-    match ctx.thread_state(handle) {
-        Some(0) => {
-            ctx.block_current_thread(handle);
-            Ok(0) // WAIT_OBJECT_0 (será reavaliado ao acordar)
-        }
-        _ => {
-            // Thread terminada, ou objeto não-thread: sinalizado.
-            Ok(0)
-        }
+    // Thread viva: cede a vez até ela terminar.
+    if ctx.thread_state(handle) == Some(0) {
+        ctx.block_current_thread(handle);
+        return Ok(0);
     }
+    // Objeto de sincronização com estado: espera até ficar sinalizado.
+    if let Some(count) = ctx.sync_count(handle) {
+        if count > 0 {
+            return Ok(0); // já sinalizado
+        }
+        ctx.block_current_thread(handle);
+        return Ok(0);
+    }
+    // Thread terminada, ou objeto não-thread: sinalizado.
+    Ok(0)
 }
 
-fn set_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn set_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    ctx.release_sync(handle, 1);
     Ok(1)
 }
 
-fn reset_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn reset_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    let _ = ctx.sync_count(handle);
     Ok(1)
 }
 
@@ -1496,11 +1503,11 @@ pub fn module() -> HleModule {
             f("FindNextFileA", 2, find_next_file_a),
             f("FindClose", 1, find_close),
             // eventos/mutex/semáforos (stubs)
-            f("CreateEventA", 4, unimplemented_stub),
+            f("CreateEventA", 4, create_event_a),
             f("CreateMutexA", 3, create_mutex),
             f("CreateSemaphoreA", 4, create_semaphore),
-            f("ReleaseMutex", 1, unimplemented_stub),
-            f("ReleaseSemaphore", 3, unimplemented_stub),
+            f("ReleaseMutex", 1, release_mutex),
+            f("ReleaseSemaphore", 3, release_semaphore),
             f("WaitForSingleObject", 2, wait_for_single_object),
             f("SetEvent", 1, set_event),
             f("ResetEvent", 1, reset_event),
@@ -1707,8 +1714,36 @@ fn set_priority_class(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn create_semaphore(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0000_D000)
+fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateSemaphoreA(attrs, initial, max, name).
+    let initial = ctx.arg32(1)? as i32;
+    let max = ctx.arg32(2)? as i32;
+    Ok(ctx.create_sync(0, initial, max))
+}
+
+fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateEventA(attrs, manualReset, initialState, name).
+    let initial = ctx.arg32(2)? as i32;
+    Ok(ctx.create_sync(1, initial, i32::MAX))
+}
+
+fn release_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    ctx.release_sync(handle, 1);
+    Ok(1)
+}
+
+fn release_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ReleaseSemaphore(handle, releaseCount, lpPreviousCount).
+    let handle = ctx.arg32(0)?;
+    let n = ctx.arg32(1)? as i32;
+    let prev = ctx.arg32(2)?;
+    if prev != 0 {
+        let old = ctx.sync_count(handle).unwrap_or(0);
+        ctx.memory_write_u32(prev, old as u32)?;
+    }
+    ctx.release_sync(handle, n);
+    Ok(1)
 }
 
 fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1723,7 +1758,7 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     };
     if name.is_empty() {
         ctx.set_last_error(0);
-        return Ok(0x0000_D100);
+        return Ok(ctx.create_sync(2, 1, 1));
     }
     let already = ctx.named_object_exists(&name);
     ctx.register_named_object(&name);
@@ -1732,7 +1767,7 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         ctx.set_last_error(0); // sucesso: zera o erro
     }
-    Ok(0x0000_D100)
+    Ok(ctx.create_sync(2, 1, 1))
 }
 
 fn get_current_directory_a_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {

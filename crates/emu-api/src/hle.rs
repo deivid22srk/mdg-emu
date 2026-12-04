@@ -167,6 +167,16 @@ pub trait HleContext {
     /// Marca uma thread como terminada e acorda quem a esperava.
     fn thread_terminated(&mut self, handle: u32);
 
+    /// Cria um objeto de sincronização: `kind` 0=semáforo (count inicial e
+    /// máximo), 1=evento (count != 0 = sinalizado), 2=mutex. Devolve o handle.
+    fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32;
+
+    /// Estado atual (`count`) de um objeto de sincronização, se existir.
+    fn sync_count(&self, handle: u32) -> Option<i32>;
+
+    /// Libera `n` de um semáforo (ou sinaliza evento/mutex).
+    fn release_sync(&mut self, handle: u32, n: i32) -> bool;
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.

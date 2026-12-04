@@ -1,0 +1,8 @@
+### D3D8 -> Vulkan headless (d3d8_frame)
+dispositivo: Turnip Adreno (TM) 660
+frame salvo em /data/data/com.termux/files/home/.cache/opencode/tmp/opencode/d3d8_frame.png (320x200)
+cor de limpeza: r=0.13 g=0.33 b=0.67 a=1.00
+
+### pixels do PNG
+IHDR 320 200 bit 8 type 6
+canto(0,0)= (34, 85, 170, 255)  centro= (34, 85, 170, 255)  canto(br)= (34, 85, 170, 255)

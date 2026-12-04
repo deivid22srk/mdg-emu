@@ -170,8 +170,12 @@ pub struct Machine {
     loading_modules: std::collections::HashSet<String>,
     /// Nomes de objetos de sincronização criados (mutex/evento).
     pub named_objects: Vec<String>,
+    /// Objetos de sincronização com estado (semáforo/evento/mutex).
+    pub sync_objects: Vec<SyncObject>,
     /// Próxima base de pilha de thread (região 0x0100_0000).
     thread_stack_cursor: u32,
+    /// Próximo handle de objeto de sincronização.
+    next_sync_handle: u32,
     /// Profundidade de carga (limite de segurança).
     load_depth: u32,
     /// Objetos COM vivos (D3D8 etc.).
@@ -213,6 +217,15 @@ pub struct ThreadCtx {
     pub sentinel: u32,
     /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
     pub wait_handle: u32,
+}
+
+/// Um objeto de sincronização com estado (semáforo/evento/mutex).
+#[derive(Debug, Clone)]
+pub struct SyncObject {
+    pub handle: u32,
+    pub kind: u8, // 0=semáforo, 1=evento, 2=mutex
+    /// Contagem (semáforo) ou sinalizado (evento) ou dono (mutex).
+    pub count: i32,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -279,7 +292,9 @@ impl Machine {
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
             named_objects: Vec::new(),
+            sync_objects: Vec::new(),
             thread_stack_cursor: 0x0100_0000,
+            next_sync_handle: 0x0001_0000,
             load_depth: 0,
             com: crate::com::ComRegistry::new(),
             threads: Vec::new(),
@@ -1146,6 +1161,46 @@ impl HleContext for Machine {
                 t.state = 0;
                 t.wait_handle = 0;
             }
+        }
+    }
+
+    fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32 {
+        let handle = self.next_sync_handle;
+        self.next_sync_handle += 4;
+        self.sync_objects.push(SyncObject {
+            handle,
+            kind,
+            count: initial,
+        });
+        handle
+    }
+
+    fn sync_count(&self, handle: u32) -> Option<i32> {
+        self.sync_objects
+            .iter()
+            .find(|o| o.handle == handle)
+            .map(|o| o.count)
+    }
+
+    fn release_sync(&mut self, handle: u32, n: i32) -> bool {
+        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
+            o.count = o.count.saturating_add(n.max(1));
+            // Acorda threads bloqueadas neste handle.
+            let waiters: Vec<u32> = self
+                .threads
+                .iter()
+                .filter(|t| t.state == 1 && t.wait_handle == handle)
+                .map(|t| t.handle)
+                .collect();
+            for h in waiters {
+                if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
+                    t.state = 0;
+                    t.wait_handle = 0;
+                }
+            }
+            true
+        } else {
+            false
         }
     }
 

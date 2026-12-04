@@ -181,7 +181,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.present_pending = true;
             m.frames += 1;
             if let Some(gpu) = m.gpu.as_mut() {
-                let _ = gpu.flush();
+                // Executa a limpeza pendente e apresenta (o front-end D3D8 na
+                // Fase de boot só precisa de Clear; o desenho real vem no M7).
+                let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
             }
             Ok((0, 7))
         }
