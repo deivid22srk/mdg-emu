@@ -251,7 +251,7 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
 
 private fun connectedGamepads(): List<String> {
     return runCatching {
-        InputDevice.getDeviceIds().mapNotNull { id ->
+        InputDevice.getDeviceIds().toList().mapNotNull { id ->
             val device = InputDevice.getDevice(id) ?: return@mapNotNull null
             val sources = device.sources
             val hasGamepad =
