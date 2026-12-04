@@ -551,6 +551,8 @@ pub struct Machine {
     pub pending_activate_hwnd: Option<u32>,
     /// A injeção de ativação já foi feita?
     pub pending_activate_done: bool,
+    /// Contador de faults tolerados (diagnóstico `EMU_TOLERATE_FAULT`).
+    pub fault_count: u32,
     /// Largura x altura da tela virtual.
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
@@ -710,6 +712,7 @@ impl Machine {
             msg_queue: std::collections::VecDeque::new(),
             pending_activate_hwnd: None,
             pending_activate_done: false,
+            fault_count: 0,
             display: (1024, 768),
             files: FileTable::new(),
             file_mappings: std::collections::HashMap::new(),
@@ -1545,6 +1548,15 @@ impl Machine {
                             );
                         }
                     }
+                    // Antes de desistir, tenta o despacho SEH (o Windows real
+                    // manteria o jogo vivo capturando o fault no `__try`).
+                    if std::env::var("EMU_SEH").is_ok()
+                        && matches!(e, EmuError::MemoryFault { .. })
+                        && self.try_seh_dispatch()
+                    {
+                        executed += 1;
+                        continue;
+                    }
                     return Err(e);
                 }
             }
@@ -1741,6 +1753,84 @@ impl Machine {
     /// Memória do guest (acesso direto).
     pub fn memory(&mut self) -> &mut GuestArena {
         &mut self.mem
+    }
+
+    /// Tenta despachar uma exceção de memória pelos handlers SEH instalados
+    /// (cadeia `fs:[0]`). Devolve `true` se um handler capturou.
+    fn try_seh_dispatch(&mut self) -> bool {
+        let fsb = self.regs.fs_base;
+        let mut seh = match self.mem.read_u32(fsb) {
+            Ok(v) if v != 0xFFFF_FFFF && v != 0 => v,
+            _ => return false,
+        };
+        for _ in 0..8 {
+            let prev = self.mem.read_u32(seh).unwrap_or(0xFFFF_FFFF);
+            let handler = self.mem.read_u32(seh.wrapping_add(4)).unwrap_or(0);
+            if handler != 0 {
+                let base = self.regs.esp.wrapping_sub(0x800) & !0xF;
+                let exc = base;
+                let ctx = exc + 0x40;
+                let _ = self.mem.write_u32(exc, 0xC000_0005);
+                let _ = self.mem.write_u32(exc + 4, 0);
+                let _ = self.mem.write_u32(exc + 8, 0);
+                let _ = self.mem.write_u32(exc + 12, self.fault_eip);
+                let _ = self.mem.write_u32(exc + 16, 0);
+                for i in 0..(0x2cc / 4) {
+                    let _ = self.mem.write_u32(ctx + i as u32 * 4, 0);
+                }
+                // CONTEXT x86 (offsets após ContextFlags):
+                // Edi=0x9C Esi=0xA0 Ebx=0xA4 Edx=0xA8 Ecx=0xAC Eax=0xB0
+                // Ebp=0xB4 Eip=0xB8 SegCs=0xBC EFlags=0xC0 Esp=0xC4 SegSs=0xC8
+                let (eax, ecx, edx, ebx, esi, edi) = (
+                    self.regs.eax,
+                    self.regs.ecx,
+                    self.regs.edx,
+                    self.regs.ebx,
+                    self.regs.esi,
+                    self.regs.edi,
+                );
+                let (ebp, eip, eflags, esp) = (
+                    self.regs.ebp,
+                    self.regs.eip,
+                    self.regs.eflags,
+                    self.regs.esp,
+                );
+                let _ = self.mem.write_u32(ctx + 0x9C, edi);
+                let _ = self.mem.write_u32(ctx + 0xA0, esi);
+                let _ = self.mem.write_u32(ctx + 0xA4, ebx);
+                let _ = self.mem.write_u32(ctx + 0xA8, edx);
+                let _ = self.mem.write_u32(ctx + 0xAC, ecx);
+                let _ = self.mem.write_u32(ctx + 0xB0, eax);
+                let _ = self.mem.write_u32(ctx + 0xB4, ebp);
+                let _ = self.mem.write_u32(ctx + 0xB8, eip);
+                let _ = self.mem.write_u32(ctx + 0xC0, eflags);
+                let _ = self.mem.write_u32(ctx + 0xC4, esp);
+                let disp = ctx + 0x2cc;
+                let _ = self.mem.write_u32(disp, 0);
+                if std::env::var("EMU_SEH_TRACE").is_ok() {
+                    eprintln!("[seh] chamando handler={handler:#x} frame={seh:#x}");
+                }
+                let ret = self
+                    .call_guest(handler, &[exc, seh, ctx, disp])
+                    .unwrap_or(0);
+                // O handler pode ter ajustado o `eip` no ContextRecord.
+                let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
+                if std::env::var("EMU_SEH_TRACE").is_ok() {
+                    eprintln!("[seh] handler retornou {ret:#x} new_eip={new_eip:#x}");
+                }
+                if ret == 1 && new_eip != 0 && new_eip != self.fault_eip {
+                    // Handler tratou e forneceu um ponto de retomada.
+                    self.regs.eip = new_eip;
+                    return true;
+                }
+                // Mesmo retornando 1, se não deu um eip novo, seguimos a cadeia.
+            }
+            if prev == 0xFFFF_FFFF || prev == 0 || prev == seh {
+                break;
+            }
+            seh = prev;
+        }
+        false
     }
 }
 
@@ -2104,14 +2194,35 @@ impl HleContext for Machine {
                     self.call_hle(&dll, &func)?;
                     continue;
                 }
-                match self.interp.step(&mut self.regs, &mut self.mem)? {
-                    StepResult::Continue => {}
-                    other => {
+                self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
+                self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
+                let cur_eip = self.regs.eip;
+                match self.interp.step(&mut self.regs, &mut self.mem) {
+                    Ok(StepResult::Continue) => {}
+                    Ok(other) => {
                         self.regs.eip = saved_eip;
                         self.regs.esp = saved_esp;
                         return Err(EmuError::Internal(format!(
                             "call_guest parou inesperadamente: {other:?}"
                         )));
+                    }
+                    Err(e) => {
+                        // Diagnóstico: imprime o rastro de EIPs do render.
+                        if std::env::var("EMU_GUEST_TRACE").is_ok() {
+                            let n = self.recent_eips.len();
+                            let mut out = String::new();
+                            for i in 0..n {
+                                let (v, sp) = self.recent_eips[(self.recent_pos + i) % n];
+                                if v == 0 {
+                                    continue;
+                                }
+                                out.push_str(&format!("{v:#010x}:{sp:x} "));
+                            }
+                            eprintln!("[guest-fault] eip={cur_eip:#x}: {out}");
+                        }
+                        self.regs.eip = saved_eip;
+                        self.regs.esp = saved_esp;
+                        return Err(e);
                     }
                 }
             }
@@ -2127,13 +2238,22 @@ impl HleContext for Machine {
         result
     }
 
+    /// Tenta despachar uma exceção de memória pelos handlers SEH instalados
+    /// (cadeia `fs:[0]`). Devolve `true` se um handler capturou e o fluxo pode
+    /// continuar; `false` se ninguém tratou.
+    ///
+    /// Layout no guest (x86): cada registro é `[prev:u32][handler:u32]`. O
+    /// `_except_handler3` recebe `(ExceptionRecord*, EstablisherFrame*,
+    /// ContextRecord*, DispatcherContext*)` e devolve 1 (continuar execução) ou
+    /// 0 (continuar a busca).
     fn file_open(&mut self, path: &str, create: bool, truncate: bool) -> u32 {
-        // A ativação da janela é injetada só depois que o engine abre o
-        // `*.stream` do nível: o primeiro frame de render precisa do mundo
-        // RenderWare já carregado (senão a câmera/cena vêm vazias).
-        if !self.pending_activate_done && path.to_ascii_lowercase().ends_with(".stream") {
+        // A ativação da janela é injetada após o engine abrir o `*.stream` do
+        // **nível do menu** (`Title.stream`); antes disso o mundo RenderWare
+        // ainda está vazio e o primeiro frame dereferenciaria ponteiros null.
+        let lower = path.to_ascii_lowercase();
+        if !self.pending_activate_done && lower.ends_with(".stream") {
             self.pending_activate_done = true;
-            if let Some(hwnd) = self.pending_activate_hwnd.take() {
+            if let Some(hwnd) = self.pending_activate_hwnd {
                 self.msg_queue.push_back((hwnd, 0x0006, 1, 0)); // WM_ACTIVATE
                 self.msg_queue.push_back((hwnd, 0x0007, 0, 0)); // WM_SETFOCUS
                 self.msg_queue.push_back((hwnd, 0x000F, 0, 0)); // WM_PAINT

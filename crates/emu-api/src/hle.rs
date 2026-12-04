@@ -147,7 +147,6 @@ pub trait HleContext {
 
     /// Enfileira uma mensagem sintética `(hwnd, msg, wparam, lparam)`.
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32);
-
     /// Retira a próxima mensagem da fila.
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)>;
 
