@@ -1046,6 +1046,9 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let read_ptr = ctx.arg32(3)?;
     match ctx.file_read(handle, want) {
         Some(data) => {
+            if std::env::var("EMU_FILE_TRACE").is_ok() {
+                eprintln!("[ReadFile] h={handle:#x} want={want} got={}", data.len());
+            }
             ctx.memory_write_buf(buf, &data)?;
             if read_ptr != 0 {
                 ctx.memory_write_u32(read_ptr, data.len() as u32)?;

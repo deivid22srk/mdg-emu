@@ -91,9 +91,13 @@ impl FileTable {
 
     /// Abre um arquivo, devolvendo um handle (0 em falha).
     pub fn open(&mut self, win_path: &str, write: bool, create: bool, truncate: bool) -> u32 {
+        let trace = std::env::var("EMU_FILE_TRACE").is_ok();
         let path = match self.resolve(win_path) {
             Some(p) => p,
             None => {
+                if trace {
+                    eprintln!("[file] open FALHA(resolve) {win_path:?}");
+                }
                 if create {
                     // Caminho relativo sem resolução: usa a raiz + caminho limpo.
                     return self.create_new(win_path);
@@ -101,6 +105,9 @@ impl FileTable {
                 return 0;
             }
         };
+        if trace {
+            eprintln!("[file] open {win_path:?} -> {}", path.display());
+        }
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true);
         if write || create {
@@ -113,10 +120,18 @@ impl FileTable {
         match file {
             Ok(file) => {
                 let handle = self.alloc();
+                if trace {
+                    eprintln!("[file]   ok handle={handle:#x}");
+                }
                 self.files.push(OpenFile { handle, file });
                 handle
             }
-            Err(_) => 0,
+            Err(e) => {
+                if trace {
+                    eprintln!("[file]   erro: {e}");
+                }
+                0
+            }
         }
     }
 

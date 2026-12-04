@@ -47,8 +47,9 @@ fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(MAIN_HWND);
-    // Sintetiza a ativação da janela (o engine só inicia o render após
-    // receber WM_ACTIVATE/WM_PAINT pelo WndProc).
+    // As mensagens de ativação/foco/paint são enfileiradas pelo `Machine`
+    // **depois** que o engine carregar o nível do menu (`*.stream`); postá-las
+    // aqui cedo faria o primeiro frame renderizar com o mundo RenderWare vazio.
     ctx.post_msg(MAIN_HWND, 0x0006, 1, 0); // WM_ACTIVATE (WA_ACTIVE)
     ctx.post_msg(MAIN_HWND, 0x0007, 0, 0); // WM_SETFOCUS
     ctx.post_msg(MAIN_HWND, 0x000F, 0, 0); // WM_PAINT
