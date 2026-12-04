@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T13:14:25.203360-03:00",
-  "generatedEpoch": 1796400865,
+  "generatedAt": "2026-12-04T13:35:08.416598-03:00",
+  "generatedEpoch": 1796402108,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "bug de raiz do decodificador (prefixo `0x66`) corrigido — o",
-    "commitCount": 97,
+    "commitCount": 98,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T13:14:25.203360-03:00"
+    "lastRun": "2026-12-04T13:35:08.416598-03:00"
   },
   "milestones": [
     {
@@ -435,6 +435,12 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "471dfbf",
+      "date": "2026-12-04T13:14:25-03:00",
+      "message": "docs: NEXT.md documenta o marco de estabilidade (jogo roda 15M de instrucoes sem crash, 3 threads; correcoes de raiz: CoCreateInstance EAX, GetSystemDirectoryA, dinput8, shell32). site/progress.json atualizado",
+      "tag": "Docs"
+    },
     {
       "hash": "5221bec",
       "date": "2026-12-04T13:02:33-03:00",
@@ -1019,7 +1025,7 @@
     }
   ],
   "history": {
-    "total": 97,
+    "total": 98,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1027,10 +1033,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "5221bec",
-      "date": "2026-12-04T13:02:33-03:00",
-      "message": "HLE: corrige contagens do IDirectInputDevice8 (SetDataFormat=1, SetEventNotification=1) + modulo shell32.dll (SHGetFolderPathA). Com isso o jogo NAO crasha mais: roda 15M de instrucoes em 2 threads estaveis (loop principal em 0x464a56 e worker em 0x51ccb3)",
-      "tag": "Threads"
+      "hash": "471dfbf",
+      "date": "2026-12-04T13:14:25-03:00",
+      "message": "docs: NEXT.md documenta o marco de estabilidade (jogo roda 15M de instrucoes sem crash, 3 threads; correcoes de raiz: CoCreateInstance EAX, GetSystemDirectoryA, dinput8, shell32). site/progress.json atualizado",
+      "tag": "Docs"
     }
   }
 }
