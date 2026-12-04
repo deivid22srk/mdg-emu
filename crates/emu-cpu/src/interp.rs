@@ -560,11 +560,22 @@ impl Interpreter {
                 regs.esp = regs.ebp;
                 regs.ebp = Self::pop32(mem, regs)?;
             }
-            Insn::Pushf => {
-                Self::push32(mem, regs, regs.eflags)?;
+            Insn::Pushf(size) => {
+                if size == 2 {
+                    regs.esp = regs.esp.wrapping_sub(2);
+                    mem.write_u16(regs.esp, regs.eflags as u16)?;
+                } else {
+                    Self::push32(mem, regs, regs.eflags)?;
+                }
             }
-            Insn::Popf => {
-                regs.eflags = Self::pop32(mem, regs)?;
+            Insn::Popf(size) => {
+                if size == 2 {
+                    let v = mem.read_u16(regs.esp)?;
+                    regs.esp = regs.esp.wrapping_add(2);
+                    regs.eflags = (regs.eflags & 0xFFFF_0000) | (v as u32);
+                } else {
+                    regs.eflags = Self::pop32(mem, regs)?;
+                }
             }
             Insn::Sahf => {
                 let ah = (regs.eax >> 8) & 0xFF;

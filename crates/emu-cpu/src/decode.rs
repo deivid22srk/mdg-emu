@@ -142,8 +142,8 @@ pub enum Insn {
     Ret,
     RetImm(u16),
     Leave,
-    Pushf,
-    Popf,
+    Pushf(u8),
+    Popf(u8),
     Sahf,
     Lahf,
     Cpuid,
@@ -1517,8 +1517,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // leave
         0xC9 => Insn::Leave,
         // pushfd/popfd
-        0x9C => Insn::Pushf,
-        0x9D => Insn::Popf,
+        0x9C => Insn::Pushf(if d.op16 { 2 } else { 4 }),
+        0x9D => Insn::Popf(if d.op16 { 2 } else { 4 }),
         // pusha/popa (pushad/popad sem prefixo 0x66)
         0x60 => Insn::Pusha,
         0x61 => Insn::Popa,
