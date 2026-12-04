@@ -969,6 +969,13 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
+    // Handle NULL (0) é inválido no Windows: `WAIT_FAILED` imediato, sem bloquear.
+    // (Sem isto a thread principal — registrada com handle 0 — esperava por si
+    // mesma e travava o jogo.)
+    if handle == 0 {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        return Ok(0xFFFF_FFFF); // WAIT_FAILED
+    }
     // Thread viva: cede a vez até ela terminar.
     if ctx.thread_state(handle) == Some(0) {
         ctx.block_current_thread(handle);

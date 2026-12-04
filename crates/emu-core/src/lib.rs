@@ -1176,6 +1176,30 @@ impl Machine {
                 }
             }
         }
+        // Estado das threads sempre é impresso ao esgotar o orçamento.
+        if let Err(EmuError::Internal(ref msg)) = result {
+            if msg.contains("orçamento") {
+                eprintln!("--- estado no fim do orçamento ---");
+                for (i, t) in self.threads.iter().enumerate() {
+                    eprintln!(
+                        "  [{i}] handle={:#x} state={} eip={:#010x} esp={:#010x} wait={:#x} stack={:#010x}",
+                        t.handle, t.state, t.regs.eip, t.regs.esp, t.wait_handle, t.stack_base
+                    );
+                }
+                eprintln!("cur_thread={}", self.cur_thread);
+                let mut sp = self.regs.esp;
+                eprint!("  current callstack:");
+                for _ in 0..24 {
+                    if let Ok(v) = self.mem.read_u32(sp) {
+                        if v != 0 {
+                            eprint!(" {v:#x}");
+                        }
+                    }
+                    sp = sp.wrapping_add(4);
+                }
+                eprintln!();
+            }
+        }
         result
     }
 
@@ -1210,7 +1234,10 @@ impl Machine {
                 || func == "UnhandledExceptionFilter"
                 || func == "WaitForSingleObject"
             {
-                eprintln!("        HLE-args {func}({a0:#x}, {a1:#x})");
+                eprintln!(
+                    "        HLE-args {func}({a0:#x}, {a1:#x}) called_from={ret:#010x} esp={:#x}",
+                    self.regs.esp
+                );
             }
         }
         let value = handler(self)?;
