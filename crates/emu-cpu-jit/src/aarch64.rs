@@ -277,6 +277,33 @@ impl Asm {
         self.emit(0x5300_0000 | (immr << 16) | (31 << 10) | (rn << 5) | rd);
     }
 
+    /// `LSR Wd, Wn, #shift`.
+    pub fn lsr_imm_w(&mut self, rd: u32, rn: u32, shift: u32) {
+        // UBFM Wd, Wn, #shift, #31
+        self.emit(0x5300_0000 | ((shift & 31) << 16) | (31 << 10) | (rn << 5) | rd);
+    }
+
+    /// `ASR Wd, Wn, #shift`.
+    pub fn asr_imm_w(&mut self, rd: u32, rn: u32, shift: u32) {
+        // SBFM Wd, Wn, #shift, #31
+        self.emit(0x1300_0000 | ((shift & 31) << 16) | (31 << 10) | (rn << 5) | rd);
+    }
+
+    /// `LSL Wd, Wn, Wm` (contagem em registrador).
+    pub fn lsl_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_2000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `LSR Wd, Wn, Wm`.
+    pub fn lsr_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_2400 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `ASR Wd, Wn, Wm`.
+    pub fn asr_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_2800 | (rm << 16) | (rn << 5) | rd);
+    }
+
     /// `CSEL Xd, Xn, Xm, cond`.
     pub fn csel_x(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
         self.emit(0x9A80_0000 | (rm << 16) | (cond << 12) | (rn << 5) | rd);

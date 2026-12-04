@@ -282,9 +282,6 @@ impl Jit {
         // apontam para memória viva do processo.
         let f: unsafe extern "C" fn(*mut u32, *mut u8, *mut u8) =
             unsafe { std::mem::transmute(ptr) };
-        if std::env::var("JIT_DEBUG").is_ok() {
-            eprintln!("[jit] calling {f:p} eip={:#x} x86len={x86_len}", regs.eip);
-        }
         unsafe {
             f(regarray.as_mut_ptr(), mem_base, fs_ptr);
         }
