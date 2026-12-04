@@ -375,10 +375,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val stats = try {
             NativeBridge.nativeStats()
         } catch (_: Throwable) {
-            longArrayOf(0, 0)
+            longArrayOf(0, 0, 0)
         }
         val instructions = if (stats.isNotEmpty()) stats[0] else 0
         val frames = if (stats.size > 1) stats[1] else 0
+        val mode = if (stats.size > 2) stats[2] else 0
 
         // Mantém o contador vivo mesmo quando o núcleo está ocioso.
         try {
@@ -394,7 +395,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             lastFpsTime = now
         }
 
-        binding.textFps.text = getString(R.string.stats_fps, currentFps)
+        val modeLabel = getString(
+            if (mode == 1L) R.string.stats_mode_jit else R.string.stats_mode_interp
+        )
+        binding.textFps.text = getString(R.string.stats_fps, currentFps, modeLabel)
         binding.textStats.text = getString(
             R.string.stats_detail,
             formatCount(instructions),

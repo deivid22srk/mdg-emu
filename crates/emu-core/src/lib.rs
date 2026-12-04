@@ -1128,6 +1128,19 @@ impl Machine {
                             let a0 = self.mem.read_u32(sp).unwrap_or(0);
                             let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
                             eprintln!("   args: p1={a0:#x} p2={a1:#x}");
+                            // Registro de plugins: [ebp+0x4c] e a contagem [+0xc].
+                            let ebp = self.regs.ebp;
+                            if ebp > 0x1000 {
+                                let s = self.mem.read_u32(ebp.wrapping_add(0x4c)).unwrap_or(0);
+                                if s > 0x1000 {
+                                    let cnt = self.mem.read_u32(s.wrapping_add(0xc)).unwrap_or(0);
+                                    let arr = self.mem.read_u32(s.wrapping_add(0x10)).unwrap_or(0);
+                                    eprintln!(
+                                        "   reg: ebp={ebp:#x} S={s:#x} cnt[+0xc]={:#x} arr[+0x10]={arr:#x}",
+                                        cnt & 0xFFFF
+                                    );
+                                }
+                            }
                             // Se `eax` apontar para string ASCII, imprime (útil p/ nomes).
                             if self.regs.eax > 0x1000 {
                                 if let Ok(s) = self.mem.read_cstr(self.regs.eax, 96) {

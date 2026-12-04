@@ -17,7 +17,7 @@ Estado atual do emulador. Atualizado a cada marco.
 | M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida o pipeline; **o jogo real chega ao `Direct3DCreate8`→`CreateDevice`→cria texturas→`BeginScene`**; falta `Clear`/`Present` |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
-| M9 — JIT x86→AArch64 | ⏳ | — |
+| M9 — JIT x86→AArch64 | 🚧 | **Funciona no aparelho** (corrigidos o `ret` e o flush de cache I/D). Sonda 12/12 OK; `EMU_JIT=1` → `JIT: ativo`; produz o mesmo estado do interpretador. Cobre subconjunto de instruções (mov/add/sub/logic/inc/dec); falta alargar a cobertura e ganhar do interpretador em velocidade |
 | M10 — Áudio e entrada | 🚧 | DirectSound inicializa (buffers mudos); falta mixagem real |
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |

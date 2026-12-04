@@ -30,6 +30,8 @@ struct EmuState {
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
     frames: std::sync::atomic::AtomicU64,
+    /// Modo de execução: 0 = interpretador, 1 = recompilador JIT.
+    exec_mode: AtomicI32,
 }
 
 static STATE: EmuState = EmuState {
@@ -40,6 +42,7 @@ static STATE: EmuState = EmuState {
     game_exe: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
+    exec_mode: AtomicI32::new(0),
 };
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
@@ -141,6 +144,13 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         Ok(m) => m,
         Err(_) => return false,
     };
+    // Liga o recompilador JIT (faz a sondagem; se o dispositivo não permitir,
+    // cai no interpretador automaticamente). O modo fica visível no overlay.
+    machine.enable_jit(true);
+    let jit_active = machine.jit.is_some();
+    STATE
+        .exec_mode
+        .store(if jit_active { 1 } else { 0 }, Ordering::SeqCst);
     if let Some(dir) = std::path::Path::new(exe).parent() {
         machine.files.set_root(dir.to_path_buf());
     }
@@ -271,19 +281,22 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeVersion(
     }
 }
 
-/// `nativeStats() -> long[2]` = `[instruções, quadros]` (para o overlay).
+/// `nativeStats() -> long[3]` = `[instruções, quadros, modo]` (para o overlay).
+///
+/// `modo`: 0 = interpretador, 1 = recompilador JIT.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
     env: JNIEnv,
     _this: JClass,
 ) -> jni::sys::jlongArray {
-    let arr = match env.new_long_array(2) {
+    let arr = match env.new_long_array(3) {
         Ok(a) => a,
         Err(_) => return std::ptr::null_mut(),
     };
     let ins = STATE.instructions.load(Ordering::Relaxed) as i64;
     let frames = STATE.frames.load(Ordering::Relaxed) as i64;
-    let _ = env.set_long_array_region(&arr, 0, &[ins, frames]);
+    let mode = STATE.exec_mode.load(Ordering::Relaxed) as i64;
+    let _ = env.set_long_array_region(&arr, 0, &[ins, frames, mode]);
     arr.into_raw()
 }
 

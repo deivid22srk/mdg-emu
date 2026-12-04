@@ -61,6 +61,8 @@
     <string name="cd_emulator_surface">Tela do emulador</string>
 
     <!-- Overlay de estatísticas -->
-    <string name="stats_fps">FPS %1$d</string>
+    <string name="stats_fps">FPS %1$d · %2$s</string>
     <string name="stats_detail">inst %1$s\n%2$s</string>
+    <string name="stats_mode_jit">JIT</string>
+    <string name="stats_mode_interp">Interp</string>
 </resources>
