@@ -161,6 +161,20 @@ Implementado:
 **Resultado:** o engine recebe a ativação e sai do estado ocioso, avançando para
 o **caminho de render do nível** (`0x4f1dd0`, 18 `BeginScene`).
 
+## I/O com memory-mapped files — `CreateFileMappingA`/`MapViewOfFile`
+
+O engine carrega os `.stream` de nível via **memory-mapped file**
+(`CreateFileMappingA` em `0x52759d` → `MapViewOfFile` em `0x5275b1`), não via
+`CreateFileA`. Sem esses HLE o nível não carregava.
+
+Implementado: `CreateFileMappingA` lê o arquivo inteiro do handle e guarda os
+bytes; `MapViewOfFile` aloca memória no guest e **copia** o trecho pedido;
+`UnmapViewOfFile` libera a view. `FileTable::read_all` foi adicionado.
+
+**Ainda em investigação:** mesmo com o mapping, o crash em `0x4f1eec`
+(`call *0x3c(%edx)` com a `RwCamera` `[0x62d36c]` zerada) persiste — o mundo
+RenderWare do nível não é montado antes do primeiro frame de render.
+
 **Novo bloqueio:** em `0x4f1eec` (`call *0x3c(%edx)`) o objeto global
 `[0x62d36c]` aponta para memória zerada — um recurso RenderWare (provavelmente
 o `RwWorld`/câmera do nível) que só é preenchido ao carregar `Levels\*.stream`.
