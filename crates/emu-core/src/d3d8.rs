@@ -193,9 +193,24 @@ fn idirect_sound_buffer8(
             let _ = flags;
             Ok((0, 7))
         }
-        // Play / SetCurrentPosition / SetFormat / SetVolume / SetPan /
-        // SetFrequency / Stop / Unlock / Restore: no-op.
-        12..=20 => Ok((0, 1)),
+        // Play(dwReserved1, dwPriority, dwFlags)
+        12 => Ok((0, 3)),
+        // SetCurrentPosition(dwNewPosition)
+        13 => Ok((0, 1)),
+        // SetFormat(pcfxFormat)
+        14 => Ok((0, 1)),
+        // SetVolume(lVolume)
+        15 => Ok((0, 1)),
+        // SetPan(lPan)
+        16 => Ok((0, 1)),
+        // SetFrequency(dwFrequency)
+        17 => Ok((0, 1)),
+        // Stop
+        18 => Ok((0, 0)),
+        // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2)
+        19 => Ok((0, 4)),
+        // Restore
+        20 => Ok((0, 0)),
         _ => Ok((0, 0)),
     }
 }

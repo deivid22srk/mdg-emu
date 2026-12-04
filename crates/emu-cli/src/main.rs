@@ -208,6 +208,9 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_WATCH") {
         machine.watch_addr = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
+    if let Ok(v) = std::env::var("EMU_TRAP") {
+        machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+    }
 
     match machine.run(50_000_000) {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {

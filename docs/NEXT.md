@@ -22,39 +22,36 @@ por ~3000 instruções:
 
 ## M4/M5/M6 — estado atual
 
-O `Game.exe` **passa do boot e roda ~1,3 milhão de instruções sem falha de
-memória**. O CRT, o VFS, o registro virtual e as threads funcionam, e o jogo
-**chega ao D3D8 de verdade**: `Direct3DCreate8` → `GetAdapterDisplayMode` →
-`GetDeviceCaps` → `CreateDevice` → cria texturas (`CreateVolumeTexture`) e chama
-`SetTexture`, `SetClipPlane`, etc. O loop atual fica na inicialização gráfica do
-engine (RenderWare).
+O `Game.exe` **passa do boot, cria o dispositivo D3D8 e toca o vídeo de abertura
+(Bink)** — roda ~1,8 milhão de instruções antes de um desvio de pilha na
+inicialização gráfica do RenderWare.
 
-Fluxo do boot (o que destravou): cria o mutex `Madagascar Running`, abre
-`data\mdgdict.bnx`, lê o registro semeado, cria as threads de recursos e render,
-chama `GetCurrentDirectoryA` no init do engine (`0x463360`) e só então chega ao
-`Direct3DCreate8`.
+Cadeia vencida nesta fase: `Direct3DCreate8` → `GetAdapterDisplayMode` →
+`GetDeviceCaps` → `CreateDevice` → `CreateTexture`/`SetTexture`/`SetClipPlane` →
+cria direto de som (`DirectSoundCreate8`) e **toca o vídeo Bink** (via
+`binkw32.dll`, carregada da pasta do jogo).
 
 **Avanços desta fase:**
 - **ABI real do D3D8**: o jogo empilha o `this` como **primeiro argumento**
-  (`__stdcall`), e não em `ecx`. O `call_com` agora detecta as duas variantes
-  (stdcall e thiscall) e cada método tem a contagem correta de argumentos. Esse
-  foi o bug que travava tudo: `GetDeviceCaps` lia `pCaps=1` e escrevia no
-  endereço `0x1`.
+  (`__stdcall`), e não em `ecx`. O `call_com` detecta as duas variantes (stdcall
+  e thiscall) e cada método tem a contagem correta de argumentos — esse era o
+  bug que travava tudo (`GetDeviceCaps` lia `pCaps=1` e escrevia no endereço 1).
 - **`GetCurrentDirectoryA` estava duplicada** na tabela de kernel32 (a primeira
-  entrada, `unimplemented_stub`, vencia o `.find()`), devolvendo 0 e fazendo o
-  init do engine falhar. Removida a duplicata.
-- **time-slicing de threads** (troca a cada 20k instruções) e **pilha dedicada
-  por thread** em `0x0100_0000`;
-- `WaitForSingleObject` bloqueia até o objeto sinalizar; objetos de
-  sincronização com estado (semáforo/evento/mutex);
-- **IO assíncrono** comprimido para síncrono com APC;
-- **`Clear`/`Present` ligados ao `GpuBackend`** (D3DCOLOR ARGB→float) e
-  **`d3d8_frame`** prova D3D8→Vulkan headless com pixels exatos (`#2255AA`).
+  entrada, stub, vencia o `.find()`), devolvendo 0 e falhando o init do engine.
+- **`QueryInterface`** agora escreve em `*ppvObject` (antes devolvia o ponteiro em
+  `eax`, e o jogo usava lixo como interface).
+- **`HeapReAlloc`** copia o conteúdo antigo (o jogo dependia disso).
+- **Memória do guest respeita permissão de escrita** (antes um `memcpy` para uma
+  página read-only crashava o *host*).
+- Módulos HLE novos: **`winmm`** (timers), **`ole32`** (`CoInitialize` etc.) e
+  **`dsound`** (`DirectSoundCreate8` + buffers de áudio mudos).
+- Ferramentas de debug: `EMU_HLE_TRACE` (só chamadas HLE), `EMU_TRAP=ENDERECO`
+  (log na entrada de uma função) e um anel de EIPs despejado na falha.
 
-**Próximo:** o jogo agora entra no loop gráfico do engine (a função em `0x55b0xx`
-é a `sqrt`/`ldexp` do CRT em ciclo). Falta descobrir se esse ciclo é o loop de
-render legítimo (esperando `Present`) ou uma espera por um estado que ainda não
-sinalizamos.
+**Próximo:** o desvio de pilha (~0x20) em `0x569470` (setup gráfico do
+RenderWare) — provável contagem de argumentos errada numa chamada COM ou
+convenção de uma função do guest.
+
 
 
 ## Descoberta do gargalo (init do engine) — RESOLVIDO

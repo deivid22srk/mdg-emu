@@ -303,12 +303,14 @@ pub struct Machine {
     pub loaded_libs: std::collections::HashMap<u32, String>,
     /// EIP da última instrução que falhou (diagnóstico).
     pub fault_eip: u32,
-    /// Anel dos últimos EIPs executados (diagnóstico em falhas).
-    pub recent_eips: Vec<u32>,
+    /// Anel dos últimos `(eip, esp)` executados (diagnóstico em falhas).
+    pub recent_eips: Vec<(u32, u32)>,
     /// Índice de escrita do anel de EIPs.
     recent_pos: usize,
     /// Endereço monitorado (watchpoint): imprime `eip` quando muda.
     pub watch_addr: Option<u32>,
+    /// Endereço de função do guest cuja entrada deve ser logada (diagnóstico).
+    pub trap_entry: Option<u32>,
     /// Ponteiro para a linha de comando em memória do guest.
     pub cmd_line_ptr: u32,
     /// HWND da janela principal (0 = ainda não criada).
@@ -447,9 +449,10 @@ impl Machine {
             module_path: "C:\\game\\game.exe".to_string(),
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
-            recent_eips: vec![0; 512],
+            recent_eips: vec![(0, 0); 8192],
             recent_pos: 0,
             watch_addr: None,
+            trap_entry: None,
             cmd_line_ptr: 0,
             main_hwnd: 0,
             display: (1024, 768),
@@ -971,7 +974,10 @@ impl Machine {
                 }
                 self.call_hle(&dll, &func)?;
                 if self.hle_trace {
-                    eprintln!("           -> {func} ret={:#010x}", self.regs.eax);
+                    eprintln!(
+                        "           -> {func} ret={:#010x} esp_after={:#010x}",
+                        self.regs.eax, self.regs.esp
+                    );
                 }
                 executed += 1;
                 continue;
@@ -1018,8 +1024,20 @@ impl Machine {
             }
             match self.interp.step(&mut self.regs, &mut self.mem) {
                 Ok(StepResult::Continue) => {
+                    // Trap de entrada (diagnóstico).
+                    if let Some(t) = self.trap_entry {
+                        if self.regs.eip == t {
+                            eprintln!(
+                                "TRAP entry {t:#010x}: esp={:#010x} ret={:#010x} args={:08x?} {:08x?}",
+                                self.regs.esp,
+                                self.mem.read_u32(self.regs.esp).unwrap_or(0),
+                                self.mem.read_u32(self.regs.esp.wrapping_add(4)).unwrap_or(0),
+                                self.mem.read_u32(self.regs.esp.wrapping_add(8)).unwrap_or(0),
+                            );
+                        }
+                    }
                     // Registra o EIP no anel (diagnóstico de falhas).
-                    self.recent_eips[self.recent_pos] = self.regs.eip;
+                    self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
                     self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                     if let (Some(a), Some(before)) = (self.watch_addr, watch_before) {
                         if let Ok(after) = self.mem.read_u32(a) {
@@ -1049,11 +1067,11 @@ impl Machine {
                         eprintln!("--- ultimos EIPs (mais antigo -> mais novo) ---");
                         let mut out = String::new();
                         for i in 0..n {
-                            let v = self.recent_eips[(self.recent_pos + i) % n];
+                            let (v, sp) = self.recent_eips[(self.recent_pos + i) % n];
                             if v == 0 {
                                 continue;
                             }
-                            out.push_str(&format!("{v:#010x} "));
+                            out.push_str(&format!("{v:#010x}:{sp:x} "));
                         }
                         eprintln!("{out}");
                     }
