@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T13:35:08.416598-03:00",
-  "generatedEpoch": 1796402108,
+  "generatedAt": "2026-12-04T13:52:42.832874-03:00",
+  "generatedEpoch": 1796403162,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "bug de raiz do decodificador (prefixo `0x66`) corrigido — o",
-    "commitCount": 98,
+    "commitCount": 100,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "RenderWare: memcmp(16) em 0x50f33c com operando null",
-    "lastRun": "2026-12-04T13:35:08.416598-03:00"
+    "lastRun": "2026-12-04T13:52:42.832874-03:00"
   },
   "milestones": [
     {
@@ -435,6 +435,18 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "d76f560",
+      "date": "2026-12-04T13:51:55-03:00",
+      "message": "HLE/user32: despacho real de mensagens. RegisterClassExA captura o WndProc; CreateWindowExA enfileira WM_ACTIVATE/WM_SETFOCUS/WM_PAINT; PeekMessageA desenfileira; DispatchMessageA chama o WndProc do guest. call_guest salva/restaura esp (rotinas stdcall ret imm). O engine agora recebe ativacao/foco e avanca para o render (0x4f1eec, 18 BeginScene)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "d260954",
+      "date": "2026-12-04T13:35:24-03:00",
+      "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
     {
       "hash": "471dfbf",
       "date": "2026-12-04T13:14:25-03:00",
@@ -1025,7 +1037,7 @@
     }
   ],
   "history": {
-    "total": 98,
+    "total": 100,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1033,10 +1045,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "471dfbf",
-      "date": "2026-12-04T13:14:25-03:00",
-      "message": "docs: NEXT.md documenta o marco de estabilidade (jogo roda 15M de instrucoes sem crash, 3 threads; correcoes de raiz: CoCreateInstance EAX, GetSystemDirectoryA, dinput8, shell32). site/progress.json atualizado",
-      "tag": "Docs"
+      "hash": "d76f560",
+      "date": "2026-12-04T13:51:55-03:00",
+      "message": "HLE/user32: despacho real de mensagens. RegisterClassExA captura o WndProc; CreateWindowExA enfileira WM_ACTIVATE/WM_SETFOCUS/WM_PAINT; PeekMessageA desenfileira; DispatchMessageA chama o WndProc do guest. call_guest salva/restaura esp (rotinas stdcall ret imm). O engine agora recebe ativacao/foco e avanca para o render (0x4f1eec, 18 BeginScene)",
+      "tag": "SSE"
     }
   }
 }
