@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Regras de backup automático (Android 11 e anterior via android:fullBackupContent).
-  Inclui as preferências (DataStore e o SharedPreferences legado da migração),
-  nunca os arquivos do jogo nem dados do guest.
+  Inclui apenas as preferências (DataStore e o SharedPreferences legado da
+  migração). Nada de arquivos do jogo ou dados do guest é incluído.
 -->
 <full-backup-content>
     <include domain="file" path="datastore/" />
     <include domain="sharedpref" path="." />
-    <exclude domain="file" path="saves" />
-    <exclude domain="external" path="." />
 </full-backup-content>
