@@ -1125,6 +1125,15 @@ impl Machine {
                                 self.regs.edi,
                                 self.regs.ebp,
                             );
+                            eprintln!(
+                                "   mem: [esp+0x20]={:#x} [esp+0x28]={:#x} [esp+0x2c]={:#x} [esp+0x10]={:#x} [esp+0x14]={:#x} [esp+0x24]={:#x}",
+                                self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(0x2c)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(0x14)).unwrap_or(0),
+                                self.mem.read_u32(sp.wrapping_add(0x24)).unwrap_or(0),
+                            );
                         }
                     }
                     // Registra o EIP no anel (diagnóstico de falhas).
@@ -1161,6 +1170,35 @@ impl Machine {
                              rm=[0x62da80]={:#010x}",
                             self.mem.read_u32(0x62da80).unwrap_or(0)
                         );
+                        // Tabela de atributos: em 0x50e5f1, lê [esp+0x20], [esp+0x2c].
+                        let sp = self.regs.esp;
+                        // O loop usa o esp ANTES dos 2 pushes + ret do call: +0xc.
+                        let lp = sp.wrapping_add(0xc);
+                        let a = self.mem.read_u32(lp.wrapping_add(0x20)).unwrap_or(0);
+                        let b = self.mem.read_u32(lp.wrapping_add(0x10)).unwrap_or(0);
+                        let cnt = self.mem.read_u32(lp.wrapping_add(0x28)).unwrap_or(0);
+                        eprintln!(
+                            "[fault] attr-walk: A=[esp+0x20]={a:#x} B=[esp+0x10]={b:#x} count=[esp+0x28]={cnt:#x} edi={:#x}",
+                            self.regs.edi
+                        );
+                        for (lbl, base) in [("A", a), ("B", b)] {
+                            if base != 0 {
+                                let arr = self.mem.read_u32(base.wrapping_add(0x10)).unwrap_or(0);
+                                let c = self.mem.read_u32(base.wrapping_add(0xc)).unwrap_or(0);
+                                eprintln!("   {lbl} base={base:#x} [+0xc]={c:#x} [+0x10]={arr:#x}");
+                                if arr != 0 {
+                                    let mut s = String::new();
+                                    for k in 0..8u32 {
+                                        s.push_str(&format!(
+                                            " [{:#x}]={:#x}",
+                                            arr + k * 0x18,
+                                            self.mem.read_u32(arr + k * 0x18).unwrap_or(0)
+                                        ));
+                                    }
+                                    eprintln!("   {lbl} arr{s}");
+                                }
+                            }
+                        }
                     }
                     // Diagnóstico: há um handler SEH instalado? (cadeia em fs:[0])
                     if self.hle_trace {
