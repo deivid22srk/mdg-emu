@@ -1131,7 +1131,14 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
     let insn = match op {
         // add/sub/and/or/xor/cmp com imediato (grupo 1: 80/81/83)
         0x80 | 0x81 | 0x83 => {
-            let size = if op == 0x80 { 1 } else { 4 };
+            // Prefixo 0x66: operand-size 16.
+            let size = if op == 0x80 {
+                1
+            } else if d.op16 {
+                2
+            } else {
+                4
+            };
             let m = d.u8()?;
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
@@ -1290,13 +1297,14 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // mov r/m32, imm32 (group 11 /0)
         0xC7 => {
             let m = d.u8()?;
-            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+            let size = if d.op16 { 2 } else { 4 };
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
             if (m >> 3) & 7 != 0 {
                 return Err(DecodeError::Unknown);
             }
             Insn::Mov {
                 dst: rm,
-                src: Operand::Imm(d.imm()?, 4),
+                src: Operand::Imm(d.imm()?, size),
             }
         }
         // mov r/m8, imm8
@@ -1400,7 +1408,13 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         },
         // grupo 3 (F6/F7)
         0xF6 | 0xF7 => {
-            let size = if op == 0xF6 { 1 } else { 4 };
+            let size = if op == 0xF6 {
+                1
+            } else if d.op16 {
+                2
+            } else {
+                4
+            };
             let m = d.u8()?;
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
