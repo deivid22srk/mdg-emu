@@ -1468,7 +1468,13 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         }
         // grupo 2 (C0/C1/D0-D3): deslocamentos
         0xC0 | 0xC1 => {
-            let size = if op == 0xC0 { 1 } else { 4 };
+            let size = if op == 0xC0 {
+                1
+            } else if d.op16 {
+                2
+            } else {
+                4
+            };
             let m = d.u8()?;
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
@@ -1476,14 +1482,26 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
             shift_insn(sub, rm, cnt)?
         }
         0xD0 | 0xD1 => {
-            let size = if op == 0xD0 { 1 } else { 4 };
+            let size = if op == 0xD0 {
+                1
+            } else if d.op16 {
+                2
+            } else {
+                4
+            };
             let m = d.u8()?;
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
             shift_insn(sub, rm, ShiftCount::One)?
         }
         0xD2 | 0xD3 => {
-            let size = if op == 0xD2 { 1 } else { 4 };
+            let size = if op == 0xD2 {
+                1
+            } else if d.op16 {
+                2
+            } else {
+                4
+            };
             let m = d.u8()?;
             let sub = (m >> 3) & 7;
             let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
