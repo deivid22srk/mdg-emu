@@ -1044,10 +1044,30 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let buf = ctx.arg32(1)?;
     let want = ctx.arg32(2)? as usize;
     let read_ptr = ctx.arg32(3)?;
+    let overlapped = ctx.arg32(4)?;
+    // `ReadFile` com `lpOverlapped`: a posição vem do OVERLAPPED (offset em
+    // 0x10/0x14, little-endian 64-bit). O engine do RenderWare usa isso para
+    // ler os `.stream`.
+    if overlapped != 0 {
+        let lo = ctx.memory_read_u32(overlapped + 0x10).unwrap_or(0) as u64;
+        let hi = ctx.memory_read_u32(overlapped + 0x14).unwrap_or(0) as u64;
+        let off = (hi << 32) | lo;
+        if off != 0 || lo != 0 {
+            let _ = ctx.file_seek(handle, off as i64, 0);
+        }
+    }
     match ctx.file_read(handle, want) {
         Some(data) => {
             if std::env::var("EMU_FILE_TRACE").is_ok() {
                 eprintln!("[ReadFile] h={handle:#x} want={want} got={}", data.len());
+            }
+            if std::env::var("EMU_DUMP_READS").is_ok() && handle == 0x204c {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(
+                    "/data/data/com.termux/files/home/.cache/opencode/tmp/opencode/title_reads.bin",
+                ) {
+                    let _ = f.write_all(&data);
+                }
             }
             ctx.memory_write_buf(buf, &data)?;
             if read_ptr != 0 {
