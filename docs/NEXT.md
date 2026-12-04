@@ -175,6 +175,22 @@ bytes; `MapViewOfFile` aloca memória no guest e **copia** o trecho pedido;
 (`call *0x3c(%edx)` com a `RwCamera` `[0x62d36c]` zerada) persiste — o mundo
 RenderWare do nível não é montado antes do primeiro frame de render.
 
+## SEH real em `RaiseException`
+
+O jogo chama `RaiseException` ~3048× (código `0xC0000090`, exceção de FPU). Antes
+o HLE era no-op. Agora `RaiseException` **despacha a cadeia SEH** (`fs:[0]`):
+monta `EXCEPTION_RECORD` + `CONTEXT` no guest e chama o handler. Resultado: o
+filtro `_except_handler` do jogo (`0x55a24d`) é chamado 1017× e o
+`_CxxFrameHandler` (`0x55ce65`) processa as exceções C++ — o mesmo que o Windows
+real faria.
+
+## I/O validado byte a byte
+
+Com `EMU_DUMP_READS`, os **5912 bytes** lidos do `LEVELS\Title.stream` batem
+**exatamente** com o arquivo (0 mismatches). O `ReadFile` respeita `OVERLAPPED`.
+Ou seja, o I/O está correto e o crash é no **parser de chunks do RenderWare**,
+não no carregamento.
+
 ### Chunks de nível não processados (causa provável)
 
 Rastreado: o engine abre e lê `LEVELS\Title.stream` (o nível do menu, 5.8 MB)
