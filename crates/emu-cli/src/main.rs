@@ -254,11 +254,90 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         machine.verify_jit = true;
     }
 
+    // Modo janela X11 (`EMU_WINDOW=1` com `DISPLAY` definido): cria a janela,
+    // liga o Vulkan à GPU do `Machine` e apresenta os `Present` do jogo. Sem
+    // isso, roda headless (como antes).
+    let mut platform: Option<X11Platform> = None;
+    if std::env::var("EMU_WINDOW").is_ok() {
+        let (w, h) = machine.display;
+        let mut plat = X11Platform::new();
+        match plat.init().and_then(|()| plat.create_window("MDG Emu", w, h)) {
+            Ok(win) => {
+                let desc = plat.surface_desc(win);
+                let (display, window) = match desc {
+                    emu_api::platform::SurfaceDesc::Xlib { display, window } => (display, window),
+                    _ => (0, 0),
+                };
+                match VulkanGpu::new(VulkanConfig {
+                    surface: SurfaceKind::Xlib { display, window },
+                    width: w,
+                    height: h,
+                }) {
+                    Ok(mut gpu) => {
+                        match gpu.init() {
+                            Ok(name) => println!("janela X11: {name} ({w}x{h})"),
+                            Err(e) => eprintln!("aviso: Vulkan init falhou: {e}"),
+                        }
+                        machine.gpu = Some(Box::new(gpu));
+                        platform = Some(plat);
+                    }
+                    Err(e) => eprintln!("aviso: Vulkan indisponível: {e}"),
+                }
+            }
+            Err(e) => eprintln!("aviso: não foi possível abrir a janela X11: {e}"),
+        }
+    }
+
     let budget: u64 = std::env::var("EMU_BUDGET")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(50_000_000);
-    match machine.run(budget) {
+    // Executa em fatias: quando há janela, bombeia eventos X11 e apresenta os
+    // quadros entre fatias (senão o SO marcaria a janela como "não responde" e
+    // não haveria redraw). Sem janela, roda o orçamento de uma vez.
+    let result = if let Some(plat) = platform.as_mut() {
+        let slice = 2_000_000u64;
+        let mut done = 0u64;
+        let mut last = Ok(emu_api::cpu::StepResult::Continue);
+        let win = emu_api::platform::WindowId(0);
+        while done < budget {
+            let step = slice.min(budget - done);
+            done += step;
+            last = machine.run(step);
+            // Eventos da janela (fechar, redimensionar).
+            let mut evs = Vec::new();
+            let _ = plat.poll_events(&mut evs);
+            let mut close = false;
+            for ev in &evs {
+                match ev {
+                    emu_api::platform::InputEvent::Close => close = true,
+                    emu_api::platform::InputEvent::Resize { width, height } => {
+                        let _ = machine.resize_display(*width, *height);
+                        if let Some(g) = machine.gpu.as_mut() {
+                            let _ = g.resize(emu_api::gpu::Extent2D {
+                                width: *width,
+                                height: *height,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Apresenta o quadro atual (o `Present` do jogo já foi submetido ao
+            // backend Vulkan; aqui só bombeamos o X11).
+            let _ = plat.present(win);
+            if !matches!(last, Ok(emu_api::cpu::StepResult::Continue)) {
+                break;
+            }
+            if close {
+                break;
+            }
+        }
+        last
+    } else {
+        machine.run(budget)
+    };
+    match result {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");
             if code != 0 {
@@ -310,5 +389,32 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             std::process::exit(5);
         }
     }
+
+    // Screenshot (`EMU_SCREENSHOT=arquivo.png`): salva o último frame lido do
+    // backend gráfico (funciona com ou sem janela).
+    if let Ok(path) = std::env::var("EMU_SCREENSHOT") {
+        if let Some(gpu) = machine.gpu.as_mut() {
+            let _ = gpu.flush();
+            match gpu.readback() {
+                Ok(data) => {
+                    let (w, h) = machine.display;
+                    let mut img = Image::new(w, h);
+                    for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
+                        let (x, y) = (i as u32 % w, i as u32 / w);
+                        if x < w && y < h {
+                            // O alvo é BGRA8; converte para RGBA.
+                            img.set(x, y, [px[2], px[1], px[0], 255]);
+                        }
+                    }
+                    match write_png(&img, &path) {
+                        Ok(()) => println!("screenshot salvo em {path} ({w}x{h})"),
+                        Err(e) => eprintln!("aviso: falha ao salvar screenshot: {e:?}"),
+                    }
+                }
+                Err(e) => eprintln!("aviso: readback falhou: {e}"),
+            }
+        }
+    }
+
     Ok(())
 }

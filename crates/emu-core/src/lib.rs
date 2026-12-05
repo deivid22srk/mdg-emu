@@ -1278,6 +1278,14 @@ impl Machine {
         }
     }
 
+    /// Redimensiona a tela virtual e o backend gráfico (janela X11).
+    pub fn resize_display(&mut self, width: u32, height: u32) -> EmuResult<()> {
+        if width > 0 && height > 0 {
+            self.display = (width, height);
+        }
+        Ok(())
+    }
+
     /// Executa até o guest encerrar ou estourar o orçamento de instruções.
     ///
     /// Faz **time-slicing cooperativo**: troca de thread a cada
