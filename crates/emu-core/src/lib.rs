@@ -2111,6 +2111,14 @@ impl Machine {
             eprintln!(
                 "[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}"
             );
+            // Hooks de mensagem do engine (usados no WndProc) e a base do mundo.
+            let h1 = self.mem.read_u32(0x5ca218).unwrap_or(0);
+            let h2 = self.mem.read_u32(0x5ca21c).unwrap_or(0);
+            let h3 = self.mem.read_u32(0x5ca20c).unwrap_or(0);
+            let world = self.mem.read_u32(0x631f00).unwrap_or(0);
+            eprintln!(
+                "[status] hooks 5ca218={h1:#x} 5ca21c={h2:#x} 5ca20c={h3:#x} world(0x631f00)={world:#x}"
+            );
             // Fila de mensagens / janela: a ativação (WM_ACTIVATE) é injetada no
             // primeiro `.stream`. Se a janela nunca fica ativa, o jogo apresenta
             // sem desenhar (active=0).

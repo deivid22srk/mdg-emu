@@ -78,18 +78,20 @@ fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
 
 @Composable
 fun SectionCard(
-    title: String,
+    title: String? = null,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
+        if (title != null) {
+            Text(
+                text = title,
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         if (subtitle != null) {
             Text(
                 text = subtitle,
@@ -150,21 +152,37 @@ fun ValueRow(
     summary: String? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    trailingIcon: ImageVector? = null,
 ) {
     val trailing: @Composable () -> Unit = {
-        Text(
-            text = value,
-            modifier = Modifier.widthIn(max = 156.dp),
-            style = MaterialTheme.typography.labelLarge,
-            color = if (onClick != null) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (value.isNotEmpty()) {
+                Text(
+                    text = value,
+                    modifier = Modifier.widthIn(max = 156.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (onClick != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                )
+            }
+            if (trailingIcon != null) {
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
     if (onClick != null) {
         ListItem(
