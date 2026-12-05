@@ -441,12 +441,28 @@ fn post_quit_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn post_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `PostMessageA(hwnd, msg, wparam, lparam)`: enfileira a mensagem para o
+    // loop de mensagens entregar via `PeekMessageA` e `DispatchMessageA`. Antes
+    // era no-op, o que engolia notificações que o jogo posta para si mesmo.
+    let hwnd = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    let hwnd = if hwnd != 0 { hwnd } else { ctx.main_hwnd() };
+    ctx.post_msg(hwnd, msg, wparam, lparam);
     Ok(1)
 }
 
-fn send_message_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn send_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `SendMessageA(hwnd, msg, wparam, lparam)`: entrega imediatamente ao
+    // `WndProc` (comportamento síncrono). Também pode ser `HWND_BROADCAST` (0xffff).
+    let hwnd = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    let hwnd = if hwnd != 0 { hwnd } else { ctx.main_hwnd() };
+    ctx.call_wndproc(hwnd, msg, wparam, lparam)
 }
 
 fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {

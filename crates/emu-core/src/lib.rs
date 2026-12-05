@@ -1302,6 +1302,13 @@ impl Machine {
                 self.thread_yield = true;
             }
             self.schedule_threads();
+            // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
+            // ativa (`0x631f3c=1` + estágio 3) a cada fatia, para verificar se a
+            // inatividade é o que impede o `BeginScene`.
+            if std::env::var("EMU_FORCE_ACTIVE").is_ok() && self.main_base != 0 {
+                let _ = self.mem.write_u32(0x631f3c, 1);
+                let _ = self.mem.write_u32(0x631f34, 3);
+            }
             // Multi-trap silencioso **exato**: checa o EIP antes de executar,
             // cobrindo tanto o interpretador quanto o JIT (um bloco JIT pode
             // pular vários EIPs, então este é o ponto correto da contagem).
