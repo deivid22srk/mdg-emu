@@ -2086,6 +2086,25 @@ impl Machine {
             }
             eprintln!("{line}");
         }
+        // Estado da cena/user32 do engine: `0x631f34` (estágio), `0x631f3c`
+        // (ativo), `0x631f50` (foco), e o ponteiro de dispositivo `0x62ce78`.
+        {
+            let stage = self.mem.read_u32(0x631f34).unwrap_or(0);
+            let active = self.mem.read_u32(0x631f3c).unwrap_or(0);
+            let focus = self.mem.read_u32(0x631f50).unwrap_or(0);
+            let dev = self.mem.read_u32(0x62ce78).unwrap_or(0);
+            let swap = self.mem.read_u32(0x62ceac).unwrap_or(0);
+            eprintln!(
+                "[status] scene stage={stage:#x} active={active:#x} focus={focus:#x} dev={dev:#x} begin_pending={swap:#x}"
+            );
+            let a = self.mem.read_u32(0x632258).unwrap_or(0);
+            let b = self.mem.read_u32(0x60b078).unwrap_or(0);
+            let c = self.mem.read_u32(0x60b07c).unwrap_or(0);
+            let hwnd = self.mem.read_u32(0x62ce74).unwrap_or(0);
+            eprintln!(
+                "[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}"
+            );
+        }
         if !self.trap_points.is_empty() {
             let mut line = String::from("[status] traps:");
             for (a, n) in &self.trap_points {
