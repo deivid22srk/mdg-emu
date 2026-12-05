@@ -121,7 +121,7 @@ fun FoldersScreen(
             if (settings.recentFolders.isNotEmpty()) {
                 SectionCard(title = stringResource(R.string.folders_recent)) {
                     settings.recentFolders.forEachIndexed { index, uri ->
-                        key(uri) {
+                        key(index, uri) {
                             ValueRow(
                                 title = GameFolder.displayName(Uri.parse(uri)),
                                 value = if (uri == current) {

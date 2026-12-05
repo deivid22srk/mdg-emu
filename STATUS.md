@@ -36,22 +36,18 @@ o jogo **entrou no loop de render**: `Present` subiu de 4 para **~4 milhões**
 (`frames=4027583`) com `Clear=4`. Ainda **não** há `BeginScene`/draws — o engine
 roda o laço de quadro mas ainda não inicia a cena com geometria.
 
-**Bloqueio atual (cena inativa):** o engine mantém a flag de cena
-`active` (`0x631f3c`) em **0**, então o callback de cena (`0x4e8e30`, id 1 na
-tabela em `engine+0x44`) nunca é despachado e o `BeginScene` (`0x4e87ef`, dentro
-de `0x4e8710`) não roda. A função que liga `active` (`0x4e6e48`, ramo de
-`0x4e6dc0`) nunca é atingida; a chamada que existe usa `[0x632258]=1`, que cai no
-ramo de **desativação**. O jogo consome `WM_ACTIVATE`/`WM_SETFOCUS`/`WM_PAINT`
-(a injeção sintética) e roda ~500k frames ociosos (só `PeekMessageA` +
-`GetTickCount` + `QueryPerformanceCounter` + `Present`), sem abrir o
-`Title.stream` — ou seja, fica num estado de "janela inativa" antes do nível.
+**Bloqueio atual (renderizador de cena nulo):** o frame handler (`0x4e9690`)
+decide entre desenhar a cena ou só `Present` olhando o ponteiro
+`[scene + 0x34 + 0x24]`. Em runtime esse ponteiro é **0** (`scene=0x20122fb8`,
+`world_off=0x34`, `renderer[+0x24]=0`), então ele só faz `Present` — nunca
+`BeginScene` nem draws. O renderizador de cena não é criado nesse caminho. A
+flag `active` (`0x631f3c`) também fica em 0 (só `0x4e6e48` a liga, e esse ramo
+não roda). O jogo lê `global.stream` e fica em ~500k frames ociosos, sem abrir o
+`Title.stream`.
 
-Correções auxiliares: `PostMessageA` passou a enfileirar e `SendMessageA` a
-despachar ao `WndProc` (antes eram no-op e engoliam notificações).
-
-Próximo passo: descobrir o que o engine espera para ativar a cena (a transição
-para o ramo `0x4e6e48`) e, então, validar `BeginScene`/primeiro `Draw` e capturar
-o frame.
+Próximo passo: descobrir quem deveria preencher `[scene+0x34+0x24]` (o
+renderizador de cena) e por que não é criado — provavelmente no fluxo de
+carregamento de nível que ainda não é alcançado.
 
 ## Marcos
 

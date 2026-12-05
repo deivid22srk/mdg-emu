@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T07:58:59.916015-03:00",
-  "generatedEpoch": 1796468339,
+  "generatedAt": "2026-12-05T08:22:03.678275-03:00",
+  "generatedEpoch": 1796469723,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 149,
+    "commitCount": 152,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T07:58:59.916015-03:00"
+    "lastRun": "2026-12-05T08:22:03.678275-03:00"
   },
   "milestones": [
     {
@@ -439,6 +439,24 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "8775a29",
+      "date": "2026-12-05T08:21:29-03:00",
+      "message": "diag: renderizador de cena nulo ([scene+0x34+0x24]=0) causa frame ocioso",
+      "tag": "CI"
+    },
+    {
+      "hash": "98f9a92",
+      "date": "2026-12-05T08:10:34-03:00",
+      "message": "user32: EMU_AUTOENTER reporta ENTER em GetKeyState/GetAsyncKeyState",
+      "tag": "Core"
+    },
+    {
+      "hash": "beae220",
+      "date": "2026-12-05T07:58:59-03:00",
+      "message": "chore: regenera progress.json",
+      "tag": "Core"
+    },
     {
       "hash": "9e7335a",
       "date": "2026-12-05T07:58:40-03:00",
@@ -1335,7 +1353,7 @@
     }
   ],
   "history": {
-    "total": 149,
+    "total": 152,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1343,10 +1361,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "9e7335a",
-      "date": "2026-12-05T07:58:40-03:00",
-      "message": "diag: hooks de mensagem e base do mundo no status",
-      "tag": "Core"
+      "hash": "8775a29",
+      "date": "2026-12-05T08:21:29-03:00",
+      "message": "diag: renderizador de cena nulo ([scene+0x34+0x24]=0) causa frame ocioso",
+      "tag": "CI"
     }
   }
 }
