@@ -1614,6 +1614,25 @@ impl Machine {
                                         self.regs.eax & 0xFFFF
                                     );
                                 }
+                                if t == 0x004e_9690 {
+                                    // Frame handler: se `[arg+[0x631f00]+0x24]`
+                                    // for 0, ele só faz `Present` (ocioso). Loga
+                                    // esse campo e o argumento.
+                                    let arg = self
+                                        .mem
+                                        .read_u32(self.regs.esp.wrapping_add(4))
+                                        .unwrap_or(0);
+                                    let world_off = self.mem.read_u32(0x631f00).unwrap_or(0);
+                                    let scene = self.mem.read_u32(arg).unwrap_or(0);
+                                    let base = scene.wrapping_add(world_off);
+                                    let renderer = self
+                                        .mem
+                                        .read_u32(base.wrapping_add(0x24))
+                                        .unwrap_or(0x7fff_ffff);
+                                    eprintln!(
+                                        "[frame] arg={arg:#x} scene={scene:#x} world_off={world_off:#x} renderer[+0x24]={renderer:#x}"
+                                    );
+                                }
                                 if t == 0x0050_e5f1 {
                                     let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
                                     let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);

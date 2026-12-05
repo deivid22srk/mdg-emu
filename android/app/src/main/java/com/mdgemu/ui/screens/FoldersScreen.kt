@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -120,17 +121,19 @@ fun FoldersScreen(
             if (settings.recentFolders.isNotEmpty()) {
                 SectionCard(title = stringResource(R.string.folders_recent)) {
                     settings.recentFolders.forEachIndexed { index, uri ->
-                        ValueRow(
-                            title = GameFolder.displayName(Uri.parse(uri)),
-                            value = if (uri == current) {
-                                stringResource(R.string.folders_in_use)
-                            } else {
-                                stringResource(R.string.folders_use)
-                            },
-                            leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                            onClick = { viewModel.onFolderChosen(Uri.parse(uri)) },
-                        )
-                        if (index != settings.recentFolders.lastIndex) SettingsDivider()
+                        key(uri) {
+                            ValueRow(
+                                title = GameFolder.displayName(Uri.parse(uri)),
+                                value = if (uri == current) {
+                                    stringResource(R.string.folders_in_use)
+                                } else {
+                                    stringResource(R.string.folders_use)
+                                },
+                                leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                                onClick = { viewModel.onFolderChosen(Uri.parse(uri)) },
+                            )
+                            if (index != settings.recentFolders.lastIndex) SettingsDivider()
+                        }
                     }
                 }
             }

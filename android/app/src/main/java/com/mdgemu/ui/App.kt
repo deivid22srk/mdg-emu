@@ -91,22 +91,22 @@ private val topDestinations = listOf(
 
 // Transições globais leves: fade curto + deslize discreto. As telas de detalhes
 // e do jogo mantêm as transições próprias (scale/fade) declaradas abaixo.
-private const val NavFadeMs = 160
-private const val NavSlideMs = 220
+private const val NAV_FADE_MS = 160
+private const val NAV_SLIDE_MS = 220
 
 private fun defaultEnterTransition(): EnterTransition =
-    fadeIn(tween(NavFadeMs)) +
-        slideInHorizontally(tween(NavSlideMs)) { width -> width / 24 }
+    fadeIn(tween(NAV_FADE_MS)) +
+        slideInHorizontally(tween(NAV_SLIDE_MS)) { width -> width / 24 }
 
 private fun defaultExitTransition(): ExitTransition =
-    fadeOut(tween(NavFadeMs))
+    fadeOut(tween(NAV_FADE_MS))
 
 private fun defaultPopEnterTransition(): EnterTransition =
-    fadeIn(tween(NavFadeMs))
+    fadeIn(tween(NAV_FADE_MS))
 
 private fun defaultPopExitTransition(): ExitTransition =
-    fadeOut(tween(NavFadeMs)) +
-        slideOutHorizontally(tween(NavSlideMs)) { width -> width / 24 }
+    fadeOut(tween(NAV_FADE_MS)) +
+        slideOutHorizontally(tween(NAV_SLIDE_MS)) { width -> width / 24 }
 
 @Composable
 fun MdgApp(
@@ -257,7 +257,9 @@ private fun MainShell(
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             onOpenCategory = { category ->
-                                navController.navigate(Routes.settingsCategory(category.segment))
+                                navController.navigate(Routes.settingsCategory(category.segment)) {
+                                    launchSingleTop = true
+                                }
                             },
                         )
                     }
@@ -266,7 +268,11 @@ private fun MainShell(
                             SettingsCategoryScreen(
                                 viewModel = viewModel,
                                 category = category,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navController.navigateTop(Routes.SETTINGS)
+                                    }
+                                },
                                 onOpenAbout = { navController.navigate(Routes.ABOUT) },
                                 onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
                                 onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
