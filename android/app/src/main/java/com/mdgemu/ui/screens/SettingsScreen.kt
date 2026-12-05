@@ -244,21 +244,20 @@ fun SettingsCategoryScreen(
             ) {
                 when (category) {
                     SettingsCategory.APPEARANCE -> item(key = "appearance") {
-                        AppearanceSection(settings, viewModel, showTitle = false)
+                        AppearanceSection(settings, viewModel)
                     }
                     SettingsCategory.PERFORMANCE -> item(key = "performance") {
                         PerformanceSection(
                             settings = settings,
                             viewModel = viewModel,
                             nativeConfig = viewModel.gameSession.nativeConfig,
-                            showTitle = false,
                         )
                     }
                     SettingsCategory.VIDEO -> item(key = "video") {
-                        VideoSection(settings, viewModel, showTitle = false)
+                        VideoSection(settings, viewModel)
                     }
                     SettingsCategory.CONTROLS -> item(key = "controls") {
-                        ControlsSection(settings, viewModel, onOpenControls, showTitle = false)
+                        ControlsSection(settings, viewModel, onOpenControls)
                     }
                     SettingsCategory.SYSTEM -> item(key = "system") {
                         SystemSection(
@@ -267,7 +266,6 @@ fun SettingsCategoryScreen(
                             onOpenFolders = onOpenFolders,
                             onOpenAbout = onOpenAbout,
                             onLanguage = { showLanguageDialog = true },
-                            showTitle = false,
                         )
                     }
                     SettingsCategory.ADVANCED -> item(key = "advanced") {
@@ -275,7 +273,6 @@ fun SettingsCategoryScreen(
                             onRestoreDefaults = { showResetDialog = true },
                             onOpenLogs = onOpenAbout,
                             onDiagnostic = { diagnostic = runNativeDiagnostic(context, settings) },
-                            showTitle = false,
                         )
                     }
                 }
@@ -334,11 +331,8 @@ fun SettingsCategoryScreen(
 private fun AppearanceSection(
     settings: AppSettings,
     viewModel: AppViewModel,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_appearance) else null,
-    ) {
+    SectionCard {
         Column(Modifier.padding(20.dp)) {
             Text(
                 text = stringResource(R.string.settings_theme),
@@ -372,11 +366,8 @@ private fun PerformanceSection(
     settings: AppSettings,
     viewModel: AppViewModel,
     nativeConfig: NativeConfig,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_performance) else null,
-    ) {
+    SectionCard {
         Column(Modifier.padding(20.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -471,11 +462,8 @@ private fun PerformanceSection(
 private fun VideoSection(
     settings: AppSettings,
     viewModel: AppViewModel,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_video) else null,
-    ) {
+    SectionCard {
         Column(Modifier.padding(20.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -516,11 +504,8 @@ private fun ControlsSection(
     settings: AppSettings,
     viewModel: AppViewModel,
     onOpenControls: () -> Unit,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_controls) else null,
-    ) {
+    SectionCard {
         SwitchRow(
             title = stringResource(R.string.settings_controls_enabled),
             summary = stringResource(R.string.settings_controls_enabled_summary),
@@ -593,11 +578,8 @@ private fun SystemSection(
     onOpenFolders: () -> Unit,
     onOpenAbout: () -> Unit,
     onLanguage: () -> Unit,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_system) else null,
-    ) {
+    SectionCard {
         ValueRow(
             title = stringResource(R.string.folders_current),
             value = settings.gameFolderUri?.let {
@@ -635,11 +617,8 @@ private fun AdvancedSection(
     onRestoreDefaults: () -> Unit,
     onOpenLogs: () -> Unit,
     onDiagnostic: () -> Unit,
-    showTitle: Boolean = true,
 ) {
-    SectionCard(
-        title = if (showTitle) stringResource(R.string.settings_advanced) else null,
-    ) {
+    SectionCard {
         ValueRow(
             title = stringResource(R.string.settings_restore_defaults),
             value = "",
