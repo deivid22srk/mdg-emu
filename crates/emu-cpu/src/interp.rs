@@ -972,10 +972,14 @@ impl Interpreter {
                 }
             }
             X87::CompareMem { mem: m, kind, pop } => {
-                let b = read_x87(mem, regs, &m, kind)?;
-                fpu.push(b);
-                fpu.compare(1);
-                fpu.pop();
+                let src = read_x87(mem, regs, &m, kind)?;
+                // x86: `fcom`/`fcomp m` compara **`ST(0)` com o operando de
+                // memória** (`flags = cmp(st0, mem)`). O código anterior
+                // empilhava o operando e comparava `st(0)` com `st(1)`, o que
+                // computava `cmp(mem, st0)` — **invertia** C0/C3 e fazia o laço
+                // temporal do Madagascar (`0x57402d`) girar para sempre.
+                let st0 = fpu.st(0);
+                fpu.compare_with(st0, src);
                 if pop {
                     fpu.pop();
                 }

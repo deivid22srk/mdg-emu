@@ -252,6 +252,19 @@ impl Fpu {
     pub fn compare(&mut self, i: u8) -> std::cmp::Ordering {
         let a = self.st(0);
         let b = self.st(i);
+        self.compare_values(a, b)
+    }
+
+    /// Compara `a` com `b` (para `a` = operando de memória), ajustando C0/C2/C3.
+    ///
+    /// Usado pelo `fcom`/`fcomp m32/m64`, onde o operando de memória é o
+    /// **primeiro** termo da comparação: `flags = cmp(mem, st0)`. Empilhar o
+    /// operando e chamar `compare(1)` inverteria a ordem e trocaria C0/C3.
+    pub fn compare_with(&mut self, a: f64, b: f64) -> std::cmp::Ordering {
+        self.compare_values(a, b)
+    }
+
+    fn compare_values(&mut self, a: f64, b: f64) -> std::cmp::Ordering {
         if a.is_nan() || b.is_nan() {
             self.set_cc(false, true, true);
             return std::cmp::Ordering::Less;
