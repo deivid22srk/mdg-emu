@@ -40,7 +40,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val library: StateFlow<LibraryState> = libraryRepo.state
-    val gameSession = GameSession()
+    val gameSession = GameSession(application)
 
     var selectedGame: GameEntry? by mutableStateOf(null)
         private set
@@ -81,6 +81,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onFolderChosen(uri: Uri) {
+        // O núcleo Rust abre o jogo por caminho POSIX: precisa de "todos os
+        // arquivos". Se ainda não há, pede ao usuário (não bloqueia a escolha).
+        GameFolder.ensureAllFilesAccess(getApplication())
         viewModelScope.launch {
             settingsRepo.setFolder(uri.toString())
             LogStore.log("library", "pasta escolhida: ${uri.lastPathSegment}")

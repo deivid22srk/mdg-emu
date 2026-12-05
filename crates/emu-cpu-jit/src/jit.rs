@@ -130,6 +130,9 @@ fn slot(eip: u32) -> usize {
 /// detecta no `waitpid` e conclui que o JIT não é suportado.
 #[cfg(target_arch = "aarch64")]
 pub fn probe_exec_support() -> bool {
+    // No Android o `fork` pode falhar por restrições do aparelho; nesse caso
+    // arriscamos a sondagem no próprio processo (o handler de SIGSEGV do JIT já
+    // devolve ao interpretador, então um fault aqui não derruba o app).
     // SAFETY: fork/waitpid/_exit são seguros aqui; o filho só faz mmap+call.
     unsafe {
         let pid = libc::fork();
@@ -144,6 +147,9 @@ pub fn probe_exec_support() -> bool {
             let code = libc::WEXITSTATUS(status);
             exited && code == 0
         } else {
+            // `fork` falhou (comum em apps Android restritos): não arriscamos
+            // executar memória não mapeada no processo principal. O JIT fica
+            // desligado e o interpretador assume (a UI mostra o fallback).
             false
         }
     }

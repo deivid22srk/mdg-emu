@@ -263,4 +263,5 @@
     <string name="settings_diagnostic_result">version: %1$s\ncpu requested: %2$d\ncpu effective: %3$d\ndisplay: %4$d x %5$d\nfps: %6$d\nJIT supported: %7$s</string>
     <string name="action_test">Test</string>
     <string name="settings_diagnostic_error">Failed to read the core: %1$s</string>
+    <string name="folders_grant_access">Grant file access</string>
 </resources>

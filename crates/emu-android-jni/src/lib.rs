@@ -146,7 +146,6 @@ fn resolve_exe(path: &str) -> Option<String> {
 
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
-    let _ = window; // a swapchain Android conecta em M14.
     let bytes = match std::fs::read(exe) {
         Ok(b) => b,
         Err(_) => return false,
@@ -161,6 +160,36 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     let display_w = if width > 0 { width } else { 1024 };
     let display_h = if height > 0 { height } else { 768 };
     machine.display = (display_w, display_h);
+
+    // GPU Android: a mesma camada Vulkan usada no X11 (`VK_KHR_android_surface`
+    // sobre o `ANativeWindow*` da Surface). Sem isto, o `Present`/`Clear` do jogo
+    // não chegariam a nenhuma superfície no app. Falha de Vulkan não aborta o
+    // boot — cai para "só contadores", como antes.
+    if window != 0 {
+        #[cfg(target_os = "android")]
+        {
+            use emu_api::gpu::GpuBackend;
+            let cfg = emu_gpu::VulkanConfig {
+                surface: emu_gpu::SurfaceKind::Android { window },
+                width: display_w,
+                height: display_h,
+            };
+            match emu_gpu::VulkanGpu::new(cfg) {
+                Ok(mut gpu) => match gpu.init() {
+                    Ok(name) => {
+                        eprintln!("[mdg-emu] gpu android: {name} ({display_w}x{display_h})");
+                        machine.gpu = Some(Box::new(gpu));
+                    }
+                    Err(e) => eprintln!("[mdg-emu] gpu init falhou: {e}"),
+                },
+                Err(e) => eprintln!("[mdg-emu] gpu indisponivel: {e}"),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (window, display_w, display_h);
+        }
+    }
 
     // CPU: o modo pedido pelo usuário. O JIT faz a sondagem; se o dispositivo
     // não permitir executar memória gerada, `jit` fica None e caímos no

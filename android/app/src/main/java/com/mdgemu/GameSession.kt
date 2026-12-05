@@ -1,5 +1,6 @@
 package com.mdgemu
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -47,7 +48,7 @@ data class GameStats(
  * perder a emulação: a thread, a Surface e o estado ficam aqui (no ViewModel),
  * não na composição.
  */
-class GameSession {
+class GameSession(private val appContext: android.content.Context) {
 
     var state: GameRuntimeState by mutableStateOf(GameRuntimeState.Idle)
         private set
@@ -241,6 +242,28 @@ class GameSession {
             surfaceWidth.coerceAtLeast(1),
             surfaceHeight.coerceAtLeast(1),
         )
+        // O núcleo Rust usa caminhos POSIX. Resolvemos o `.exe` real a partir da
+        // tree URI SAF (exige "todos os arquivos"); sem isso o jogo não inicia e
+        // o overlay fica em `inst 0 • Interp`.
+        val context = appContext
+        val folderUri = settings.gameFolderUri?.let(Uri::parse)
+        val exePathResolved = folderUri?.let { GameFolder.resolveExePath(it, game.relativeExe) }
+        if (exePathResolved == null) {
+            state = GameRuntimeState.Error(
+                if (folderUri == null || !GameFolder.hasAllFilesAccess(context)) {
+                    GameErrorKind.FOLDER_LOST
+                } else {
+                    GameErrorKind.START_FAILED
+                },
+                null,
+            )
+            LogStore.log(
+                "game",
+                "não resolvi o caminho do exe (uri=$folderUri allFiles=${GameFolder.hasAllFilesAccess(context)})",
+            )
+            return
+        }
+        val exePath = exePathResolved!!
         val g = generation.get()
         runCatching {
             NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
@@ -250,7 +273,7 @@ class GameSession {
         refreshConfig()
         LogStore.log(
             "game",
-            "start path=${game.relativeExe} cpu=${settings.cpuMode.id} " +
+            "start path=$exePath cpu=${settings.cpuMode.id} " +
                 "fps=${settings.fpsLimit} display=${config.first}x${config.second}",
         )
         LogStore.log(
@@ -268,7 +291,7 @@ class GameSession {
             val ok = try {
                 NativeBridge.nativeStart(
                     currentSurface,
-                    game.relativeExe,
+                    exePath,
                     settings.fpsLimit,
                     config.first,
                     config.second,

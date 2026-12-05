@@ -44,6 +44,7 @@ data class AppSettings(
             leftHanded = leftHanded,
             haptics = haptics,
             showFps = showFps,
+            gameFolderUri = gameFolderUri,
         )
     }
 
@@ -111,6 +112,8 @@ data class EffectiveSettings(
     val leftHanded: Boolean,
     val haptics: Boolean,
     val showFps: Boolean,
+    /** Tree URI da pasta do jogo (SAF); usada para resolver o caminho real. */
+    val gameFolderUri: String? = null,
 )
 
 /** Opções de resolução para exibição, com labels resolvidos na UI. */

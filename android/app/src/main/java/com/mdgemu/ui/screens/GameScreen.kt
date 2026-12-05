@@ -213,6 +213,9 @@ fun GameScreen(
                         viewModel.prepareGame(game)
                     }
                 },
+                onOpenAllFiles = {
+                    com.mdgemu.GameFolder.ensureAllFilesAccess(context)
+                },
                 onExit = {
                     viewModel.exitGame()
                     onExit()
@@ -406,6 +409,7 @@ private fun GameErrorOverlay(
     detail: String?,
     onRetry: () -> Unit,
     onExit: () -> Unit,
+    onOpenAllFiles: () -> Unit,
 ) {
     val title = when (kind) {
         GameErrorKind.NATIVE_MISSING -> stringResource(R.string.game_native_missing_title)
@@ -442,6 +446,12 @@ private fun GameErrorOverlay(
                     )
                 }
                 Spacer(Modifier.height(20.dp))
+                if (kind == GameErrorKind.FOLDER_LOST) {
+                    Button(onClick = onOpenAllFiles) {
+                        Text(stringResource(R.string.folders_grant_access))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                     FilledTonalButton(onClick = onExit) {
