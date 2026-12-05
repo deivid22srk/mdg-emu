@@ -642,6 +642,10 @@ pub struct Machine {
     pub d3d8_lockrect_buffer: Address,
     /// Capacidade do buffer temporário de `LockRect`.
     pub d3d8_lockrect_capacity: u32,
+    /// Buffer reutilizável para `Lock` de buffer de áudio.
+    pub d3d8_audio_buffer: Address,
+    /// Capacidade do buffer de áudio.
+    pub d3d8_audio_capacity: u32,
     /// Fonte de vértices ativa (`SetStreamSource`, slot 83).
     pub stream_source: Option<StreamSource>,
     /// Fonte de índices ativa (`SetIndices`, slot 85).
@@ -823,6 +827,8 @@ impl Machine {
             present_pending: false,
             d3d8_lockrect_buffer: 0,
             d3d8_lockrect_capacity: 0,
+            d3d8_audio_buffer: 0,
+            d3d8_audio_capacity: 0,
             stream_source: None,
             index_buffer: None,
         })
@@ -2207,6 +2213,12 @@ impl Machine {
                 jit.average_insn_per_block()
             );
         }
+        eprintln!(
+            "[status] heap usado={} KiB de 512 MiB (cursor={:#x}) com_objects={}",
+            self.heap_cursor.saturating_sub(0x2000_0000) / 1024,
+            self.heap_cursor,
+            self.com.objects.len()
+        );
     }
 
     fn call_com(&mut self, func: &str) -> EmuResult<()> {

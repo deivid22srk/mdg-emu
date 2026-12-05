@@ -652,13 +652,28 @@ fn idirect_sound_buffer8(
             let s1 = args[3];
             let p2 = args[4];
             let s2 = args[5];
-            // Devolve um bloco de áudio silencioso no guest.
-            let block = m.guest_alloc(0x1000, 8);
+            let want = args[1];
+            // Buffer de áudio **reutilizável**: antes cada `Lock` alocava 4 KiB
+            // novos no heap do guest; com áudio ativo isso esgotava o heap
+            // (`sem memória para objeto COM`). Mantemos um buffer único, grande
+            // o bastante para o bloco pedido, e o devolvemos sempre.
+            let need = want.max(0x40);
+            if m.d3d8_audio_capacity < need {
+                let block = m.guest_alloc(need, 16);
+                if block == 0 {
+                    return Err(EmuError::Internal(
+                        "sem memória para o buffer de áudio".into(),
+                    ));
+                }
+                m.d3d8_audio_buffer = block;
+                m.d3d8_audio_capacity = need;
+            }
+            let block = m.d3d8_audio_buffer;
             if p1 != 0 {
                 m.memory_write_u32(p1, block)?;
             }
             if s1 != 0 {
-                m.memory_write_u32(s1, 0)?;
+                m.memory_write_u32(s1, want)?;
             }
             if p2 != 0 {
                 m.memory_write_u32(p2, 0)?;
