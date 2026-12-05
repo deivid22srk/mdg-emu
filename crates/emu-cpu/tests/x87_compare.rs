@@ -45,3 +45,37 @@ fn fcomps_m32_compara_st0_com_memoria() {
     // st0=3, mem=3: Equal => C3=1, C0=0.
     assert_eq!(cc(3.0, 3.0), (false, false, true), "st0==mem");
 }
+
+/// `fnstsw ax` (`DF E0`) precisa gravar o status word em AH — o laço temporal
+/// do Madagascar em `0x574039` depende disso (`testb $0x5, %ah`).
+#[test]
+fn fnstsw_ax_grava_status_em_ah() {
+    let bytes = [0xDFu8, 0xE0]; // fnstsw ax
+    let mut arena = emu_mem::GuestArena::reserve().unwrap();
+    arena
+        .map_region(
+            0x1000,
+            0x1000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    arena.write(0x1000, &bytes).unwrap();
+    let mut it = emu_cpu::Interpreter::new();
+    // Coloca um valor conhecido no status (C0=1, C3=0) via comparação.
+    it.fpu.push(0.0);
+    it.fpu.push(1.0);
+    it.fpu.compare(1); // cmp(1, 0) => Greater => C0=0,C3=0 (só para ter status)
+    let st = it.fpu.status;
+    let mut regs = Registers {
+        eax: 0x2220_f940,
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    it.step(&mut regs, &mut arena).unwrap();
+    assert_eq!(
+        (regs.eax >> 8) & 0xFF,
+        (st & 0xFF) as u32,
+        "fnstsw deve gravar o status em AH"
+    );
+}
+

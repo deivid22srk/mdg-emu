@@ -776,6 +776,12 @@ fn decode_x87(
             _ => X87::Nop,
         },
         0xDF => match reg {
+            4 => match rm {
+                // `fnstsw ax` (`DF E0`) e `fnstcw` (`DF E1`)? O primeiro é o
+                // usado pelo laço temporal do Madagascar em 0x574039.
+                0 => X87::StoreStatusAx,
+                _ => X87::Nop,
+            },
             5 => X87::CompareInt {
                 i: rm,
                 pop: true,
