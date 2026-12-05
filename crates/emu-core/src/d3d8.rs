@@ -771,11 +771,16 @@ fn idirect3d8(
             if caps != 0 {
                 let zeros = vec![0u8; 256];
                 let _ = m.memory_write_buf(caps, &zeros);
-                // DeviceType=1 (HAL) no offset 0.
+                // D3DCAPS8: DeviceType (0x00), AdapterOrdinal (0x04), Caps (0x08).
+                // D3DDEVTYPE_HAL = 1.
                 m.memory_write_u32(caps, 1)?;
-                // MaxTextureWidth/Height (~0x30/0x34).
-                m.memory_write_u32(caps + 0x30, 4096)?;
-                m.memory_write_u32(caps + 0x34, 4096)?;
+                // Caps2 (0x0c): o engine só adiciona o modo janela (índice 0,
+                // sem troca de modo) se o dispositivo puder renderizar em
+                // janela — D3DCAPS2_CANRENDERWINDOWED (0x0008_0000).
+                m.memory_write_u32(caps + 0x0c, 0x0008_0000)?;
+                // MaxTextureWidth/Height (0x58/0x5c no D3DCAPS8).
+                m.memory_write_u32(caps + 0x58, 4096)?;
+                m.memory_write_u32(caps + 0x5c, 4096)?;
             }
             Ok((0, 3))
         }
@@ -822,6 +827,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let zeros = vec![0u8; 256];
                 let _ = m.memory_write_buf(caps, &zeros);
                 m.memory_write_u32(caps, 1)?;
+                // Mesmos Caps2/MaxTexture usados no IDirect3D8::GetDeviceCaps.
+                m.memory_write_u32(caps + 0x0c, 0x0008_0000)?;
+                m.memory_write_u32(caps + 0x58, 4096)?;
+                m.memory_write_u32(caps + 0x5c, 4096)?;
             }
             Ok((0, 1))
         }

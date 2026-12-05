@@ -993,6 +993,12 @@ impl Interpreter {
                     fpu.pop();
                 }
             }
+            X87::BinaryStDest { op, i, rev } => {
+                let a = if rev { fpu.st(0) } else { fpu.st(i) };
+                let b = if rev { fpu.st(i) } else { fpu.st(0) };
+                let r = crate::x87::Fpu::apply(op, a, b);
+                fpu.set_st(i, r);
+            }
             X87::BinaryStRev { op, i, pop } => {
                 let b = fpu.st(i);
                 let a = fpu.st(0);
@@ -1089,12 +1095,14 @@ impl Interpreter {
                 fpu.pop();
                 fpu.pop();
             }
-            X87::BinaryPAdd => store_pop_binary(fpu, crate::x87::BinOp::Add, 0),
-            X87::BinaryPMul => store_pop_binary(fpu, crate::x87::BinOp::Mul, 0),
-            X87::BinaryPSubR => store_pop_binary_rev(fpu, crate::x87::BinOp::Sub, 0),
-            X87::BinaryPSub => store_pop_binary(fpu, crate::x87::BinOp::Sub, 0),
-            X87::BinaryPDivR => store_pop_binary_rev(fpu, crate::x87::BinOp::Div, 0),
-            X87::BinaryPDiv => store_pop_binary(fpu, crate::x87::BinOp::Div, 0),
+            X87::BinaryPAdd(i) => store_pop_binary(fpu, crate::x87::BinOp::Add, i),
+            X87::BinaryPMul(i) => store_pop_binary(fpu, crate::x87::BinOp::Mul, i),
+            // `fsubrp`/`fdivrp`: `st(i) = st(0) - st(i)` / `st(0) / st(i)`.
+            X87::BinaryPSubR(i) => store_pop_binary(fpu, crate::x87::BinOp::Sub, i),
+            // `fsubp`/`fdivp`: `st(i) = st(i) - st(0)` / `st(i) / st(0)`.
+            X87::BinaryPSub(i) => store_pop_binary_rev(fpu, crate::x87::BinOp::Sub, i),
+            X87::BinaryPDivR(i) => store_pop_binary(fpu, crate::x87::BinOp::Div, i),
+            X87::BinaryPDiv(i) => store_pop_binary_rev(fpu, crate::x87::BinOp::Div, i),
             X87::StoreStatusAx => {
                 // `fnstsw ax`: AX recebe o **status word** inteiro —
                 // `AL=status[7:0]`, `AH=status[15:8]`. Como C0..C3 são os bits

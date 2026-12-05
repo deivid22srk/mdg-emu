@@ -408,19 +408,19 @@ fn decode_x87(
                     pop: false,
                 },
                 5 => X87::BinaryMem {
-                    op: BinOp::Div,
+                    op: BinOp::SubRev,
                     mem,
                     kind: X87MemKind::F32,
                     pop: false,
                 },
                 6 => X87::BinaryMem {
-                    op: BinOp::Sub,
+                    op: BinOp::Div,
                     mem,
                     kind: X87MemKind::F32,
                     pop: false,
                 },
                 _ => X87::BinaryMem {
-                    op: BinOp::Div,
+                    op: BinOp::DivRev,
                     mem,
                     kind: X87MemKind::F32,
                     pop: false,
@@ -459,7 +459,12 @@ fn decode_x87(
                     kind: X87MemKind::I32,
                     pop: false,
                 },
-                2 | 3 => X87::CompareMem {
+                2 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                3 => X87::CompareMem {
                     mem,
                     kind: X87MemKind::I32,
                     pop: true,
@@ -471,12 +476,23 @@ fn decode_x87(
                     pop: false,
                 },
                 5 => X87::BinaryMem {
+                    op: BinOp::SubRev,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
+                6 => X87::BinaryMem {
                     op: BinOp::Div,
                     mem,
                     kind: X87MemKind::I32,
                     pop: false,
                 },
-                _ => X87::Nop,
+                _ => X87::BinaryMem {
+                    op: BinOp::DivRev,
+                    mem,
+                    kind: X87MemKind::I32,
+                    pop: false,
+                },
             },
             0xDB => match reg {
                 0 => X87::Load {
@@ -534,12 +550,23 @@ fn decode_x87(
                     pop: false,
                 },
                 5 => X87::BinaryMem {
+                    op: BinOp::SubRev,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
+                6 => X87::BinaryMem {
                     op: BinOp::Div,
                     mem,
                     kind: X87MemKind::F64,
                     pop: false,
                 },
-                _ => X87::Nop,
+                _ => X87::BinaryMem {
+                    op: BinOp::DivRev,
+                    mem,
+                    kind: X87MemKind::F64,
+                    pop: false,
+                },
             },
             0xDD => match reg {
                 0 => X87::Load {
@@ -564,10 +591,20 @@ fn decode_x87(
                     op: BinOp::Add,
                     mem,
                     kind: X87MemKind::I16,
-                    pop: true,
+                    pop: false,
                 },
                 1 => X87::BinaryMem {
                     op: BinOp::Mul,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: false,
+                },
+                2 => X87::CompareMem {
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: false,
+                },
+                3 => X87::CompareMem {
                     mem,
                     kind: X87MemKind::I16,
                     pop: true,
@@ -576,15 +613,26 @@ fn decode_x87(
                     op: BinOp::Sub,
                     mem,
                     kind: X87MemKind::I16,
-                    pop: true,
+                    pop: false,
                 },
                 5 => X87::BinaryMem {
+                    op: BinOp::SubRev,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: false,
+                },
+                6 => X87::BinaryMem {
                     op: BinOp::Div,
                     mem,
                     kind: X87MemKind::I16,
-                    pop: true,
+                    pop: false,
                 },
-                _ => X87::Nop,
+                _ => X87::BinaryMem {
+                    op: BinOp::DivRev,
+                    mem,
+                    kind: X87MemKind::I16,
+                    pop: false,
+                },
             },
             0xDF => match reg {
                 0 => X87::Load {
@@ -643,17 +691,17 @@ fn decode_x87(
                 pop: false,
             },
             5 => X87::BinarySt {
+                op: BinOp::SubRev,
+                i: rm,
+                pop: false,
+            },
+            6 => X87::BinarySt {
                 op: BinOp::Div,
                 i: rm,
                 pop: false,
             },
-            6 => X87::BinaryStRev {
-                op: BinOp::Sub,
-                i: rm,
-                pop: false,
-            },
-            _ => X87::BinaryStRev {
-                op: BinOp::Div,
+            _ => X87::BinarySt {
+                op: BinOp::DivRev,
                 i: rm,
                 pop: false,
             },
@@ -720,35 +768,35 @@ fn decode_x87(
             _ => X87::Nop,
         },
         0xDC => match reg {
-            0 => X87::BinarySt {
+            0 => X87::BinaryStDest {
                 op: BinOp::Add,
                 i: rm,
-                pop: false,
+                rev: false,
             },
-            1 => X87::BinarySt {
+            1 => X87::BinaryStDest {
                 op: BinOp::Mul,
                 i: rm,
-                pop: false,
+                rev: false,
             },
-            4 => X87::BinaryStRev {
+            4 => X87::BinaryStDest {
                 op: BinOp::Sub,
                 i: rm,
-                pop: false,
+                rev: true,
             },
-            5 => X87::BinaryStRev {
-                op: BinOp::Div,
-                i: rm,
-                pop: false,
-            },
-            6 => X87::BinarySt {
+            5 => X87::BinaryStDest {
                 op: BinOp::Sub,
                 i: rm,
-                pop: false,
+                rev: false,
             },
-            7 => X87::BinarySt {
+            6 => X87::BinaryStDest {
                 op: BinOp::Div,
                 i: rm,
-                pop: false,
+                rev: true,
+            },
+            7 => X87::BinaryStDest {
+                op: BinOp::Div,
+                i: rm,
+                rev: false,
             },
             _ => X87::Nop,
         },
@@ -766,13 +814,13 @@ fn decode_x87(
             _ => X87::Nop,
         },
         0xDE => match reg {
-            0 => X87::BinaryPAdd,
-            1 => X87::BinaryPMul,
+            0 => X87::BinaryPAdd(rm),
+            1 => X87::BinaryPMul(rm),
             3 => X87::ComparePop2,
-            4 => X87::BinaryPSubR,
-            5 => X87::BinaryPDivR,
-            6 => X87::BinaryPSub,
-            7 => X87::BinaryPDiv,
+            4 => X87::BinaryPSubR(rm),
+            5 => X87::BinaryPSub(rm),
+            6 => X87::BinaryPDivR(rm),
+            7 => X87::BinaryPDiv(rm),
             _ => X87::Nop,
         },
         0xDF => match reg {

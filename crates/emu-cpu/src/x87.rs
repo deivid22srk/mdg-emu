@@ -22,6 +22,10 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    /// `fsubr`: `b - a` (operandos invertidos em relação a `Sub`).
+    SubRev,
+    /// `fdivr`: `b / a` (operandos invertidos em relação a `Div`).
+    DivRev,
 }
 
 /// Tipo do operando de memória x87.
@@ -66,7 +70,13 @@ pub enum X87 {
     },
     /// Operação `st(0)` op= `st(i)`.
     BinarySt { op: BinOp, i: u8, pop: bool },
-    /// Operação `st(i)` op= `st(0)` (formas DC).
+    /// Operação `st(i)` op= `st(0)` (formas DC), gravando em `st(i)`.
+    ///
+    /// `rev` indica a ordem dos operandos: `rev=false` computa
+    /// `st(i) op st(0)`; `rev=true` computa `st(0) op st(i)` (usado por
+    /// `fsubr`/`fdivr`).
+    BinaryStDest { op: BinOp, i: u8, rev: bool },
+    /// Operação `st(i)` op= `st(0)` (formas DC), gravando em `st(0)`.
     BinaryStRev { op: BinOp, i: u8, pop: bool },
     /// `fcom st(i)`; `pops` indica 0, 1 ou 2 pops (fcompp).
     CompareSt { i: u8, pops: u8 },
@@ -100,18 +110,18 @@ pub enum X87 {
     Examine,
     /// `fcompp`/`fucompp` (dois pops após comparar).
     ComparePop2,
-    /// `faddp` (DE C0+i).
-    BinaryPAdd,
-    /// `fmulp` (DE C8+i).
-    BinaryPMul,
-    /// `fsubrp` (DE E0+i).
-    BinaryPSubR,
-    /// `fsubp` (DE E8+i).
-    BinaryPSub,
-    /// `fdivrp` (DE F0+i).
-    BinaryPDivR,
-    /// `fdivp` (DE F8+i).
-    BinaryPDiv,
+    /// `faddp st(i), st(0)` (DE C0+i).
+    BinaryPAdd(u8),
+    /// `fmulp st(i), st(0)` (DE C8+i).
+    BinaryPMul(u8),
+    /// `fsubrp st(i), st(0)` (DE E0+i).
+    BinaryPSubR(u8),
+    /// `fsubp st(i), st(0)` (DE E8+i).
+    BinaryPSub(u8),
+    /// `fdivrp st(i), st(0)` (DE F0+i).
+    BinaryPDivR(u8),
+    /// `fdivp st(i), st(0)` (DE F8+i).
+    BinaryPDiv(u8),
     /// `fnstsw ax`.
     StoreStatusAx,
     /// `fnstsw mem16`.
@@ -232,6 +242,8 @@ impl Fpu {
             BinOp::Sub => a - b,
             BinOp::Mul => a * b,
             BinOp::Div => a / b,
+            BinOp::SubRev => b - a,
+            BinOp::DivRev => b / a,
         }
     }
 

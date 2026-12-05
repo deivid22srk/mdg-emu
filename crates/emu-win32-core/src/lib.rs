@@ -53,8 +53,12 @@ fn set_last_error(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn get_tick_count(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_tick_count(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // O relógio virtual avança com as instruções (e com `Sleep`); devolver 0
+    // fixo congela qualquer lógica do guest baseada em `GetTickCount`: em
+    // especial, o acumulador de 1 s em `0x461ae0` nunca atinge 1000 ms e o
+    // Madagascar pula todo o update de jogo, ficando só no `Present`.
+    Ok(ctx.tick_count())
 }
 
 fn get_current_process_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
