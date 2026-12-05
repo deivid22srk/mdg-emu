@@ -2104,6 +2104,16 @@ impl Machine {
             eprintln!(
                 "[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}"
             );
+            // Fila de mensagens / janela: a ativação (WM_ACTIVATE) é injetada no
+            // primeiro `.stream`. Se a janela nunca fica ativa, o jogo apresenta
+            // sem desenhar (active=0).
+            eprintln!(
+                "[status] msg pending_hwnd={:?} activate_done={} queue_len={} main_hwnd={:#x}",
+                self.pending_activate_hwnd,
+                self.pending_activate_done,
+                self.msg_queue.len(),
+                self.main_hwnd
+            );
         }
         if !self.trap_points.is_empty() {
             let mut line = String::from("[status] traps:");

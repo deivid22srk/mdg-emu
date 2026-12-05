@@ -214,6 +214,24 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_STATUS_EVERY") {
         machine.status_every = v.parse().unwrap_or(0);
     }
+    // Poke de diagnóstico: `EMU_POKE=0x631f3c:1` escreve um `u32` num endereço
+    // do guest depois do load (para testar hipóteses de estado). Vários pares
+    // separados por vírgula.
+    if let Ok(v) = std::env::var("EMU_POKE") {
+        use emu_api::memory::GuestMemory;
+        for one in v.split(',') {
+            let mut it = one.split(':');
+            let addr = it
+                .next()
+                .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
+            let val = it
+                .next()
+                .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
+            if let (Some(a), Some(b)) = (addr, val) {
+                let _ = machine.mem.write_u32(a, b);
+            }
+        }
+    }
     // Janela de trace de EIP: EMU_EIP_TRACE=0xSTART:COUNT
     if let Ok(v) = std::env::var("EMU_EIP_TRACE") {
         let mut it = v.split(':');
