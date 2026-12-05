@@ -274,8 +274,16 @@ private fun MainShell(
                                     }
                                 },
                                 onOpenAbout = { navController.navigate(Routes.ABOUT) },
-                                onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
-                                onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
+                                onOpenFolders = {
+                                    navController.navigate(Routes.FOLDERS) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenControls = {
+                                    navController.navigate(Routes.CONTROLS) {
+                                        launchSingleTop = true
+                                    }
+                                },
                             )
                         }
                     }

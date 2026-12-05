@@ -1629,9 +1629,19 @@ impl Machine {
                                         .mem
                                         .read_u32(base.wrapping_add(0x24))
                                         .unwrap_or(0x7fff_ffff);
-                                    eprintln!(
-                                        "[frame] arg={arg:#x} scene={scene:#x} world_off={world_off:#x} renderer[+0x24]={renderer:#x}"
-                                    );
+                                    if std::env::var("EMU_FRAME_DUMP").is_ok() {
+                                        let mut line = format!(
+                                            "[frame] arg={arg:#x} scene={scene:#x} world_off={world_off:#x} base={base:#x} renderer[+0x24]={renderer:#x}"
+                                        );
+                                        for k in 0..10u32 {
+                                            let v = self
+                                                .mem
+                                                .read_u32(base.wrapping_add(k * 4))
+                                                .unwrap_or(0);
+                                            line.push_str(&format!(" [+{:#x}]={:#x}", k * 4, v));
+                                        }
+                                        eprintln!("{line}");
+                                    }
                                 }
                                 if t == 0x0050_e5f1 {
                                     let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
