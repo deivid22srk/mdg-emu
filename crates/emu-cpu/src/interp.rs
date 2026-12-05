@@ -1096,8 +1096,14 @@ impl Interpreter {
             X87::BinaryPDivR => store_pop_binary_rev(fpu, crate::x87::BinOp::Div, 0),
             X87::BinaryPDiv => store_pop_binary(fpu, crate::x87::BinOp::Div, 0),
             X87::StoreStatusAx => {
+                // `fnstsw ax`: AX recebe o **status word** inteiro —
+                // `AL=status[7:0]`, `AH=status[15:8]`. Como C0..C3 são os bits
+                // 8,9,10,14, eles caem no **AH**. O código anterior gravava
+                // `status & 0xFF` (byte baixo, só flags de exceção) em AH, então
+                // `testb $0x5,%ah`/`testb $0x41,%ah` liam sempre 0 e os laços
+                // temporais do jogo (`0x574039`, `0x57426e`) nunca saíam.
                 let st = fpu.status;
-                regs.eax = (regs.eax & 0xFFFF_00FF) | ((st as u32 & 0xFF) << 8);
+                regs.eax = (regs.eax & 0xFFFF_0000) | (st as u32);
             }
             X87::StoreStatusMem(m) => {
                 let st = fpu.status;

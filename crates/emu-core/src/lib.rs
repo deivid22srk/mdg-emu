@@ -1591,6 +1591,22 @@ impl Machine {
                                         "[temporal] this={this:#x} acc={acc} max_step={max_step}"
                                     );
                                 }
+                                if t == 0x0057_4263 {
+                                    // Segundo laço temporal de catch-up: `acc -=
+                                    // bound` enquanto `acc > bound`. Deveria
+                                    // convergir; diagnosticar os operandos.
+                                    let st0 = self.interp.fpu.st(0);
+                                    let status = self.interp.fpu.status;
+                                    let bound = self
+                                        .mem
+                                        .read_u32(self.regs.ebp.wrapping_sub(0x20))
+                                        .map(f32::from_bits)
+                                        .unwrap_or(0.0);
+                                    eprintln!(
+                                        "[temporal2] st0={st0} bound={bound} status={status:#06x} ax={:#06x}",
+                                        self.regs.eax & 0xFFFF
+                                    );
+                                }
                                 if t == 0x0050_e5f1 {
                                     let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
                                     let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);
@@ -2057,6 +2073,19 @@ impl Machine {
         eprintln!(
             "[status] engine={dd:#010x} arr[0]={a044:#010x} arr[0x0a/scene]={a06c:#010x} arr[0x15/present]={handler:#010x}"
         );
+        // Dump da tabela de handlers do engine (`engine+0x44`, 8 bytes por
+        // entrada: `{função, id}`) para ver quais estão registrados.
+        {
+            let mut line = String::from("[status] handlers:");
+            for i in 0..0x1cu32 {
+                let f = self.mem.read_u32(dd.wrapping_add(0x44 + i * 8)).unwrap_or(0);
+                let id = self.mem.read_u32(dd.wrapping_add(0x48 + i * 8)).unwrap_or(0);
+                if f != 0 {
+                    line.push_str(&format!(" [{i}]={f:#x}/id{id:#x}"));
+                }
+            }
+            eprintln!("{line}");
+        }
         if !self.trap_points.is_empty() {
             let mut line = String::from("[status] traps:");
             for (a, n) in &self.trap_points {
