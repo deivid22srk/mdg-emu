@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T06:16:21.573880-03:00",
-  "generatedEpoch": 1796462181,
+  "generatedAt": "2026-12-05T07:44:13.011090-03:00",
+  "generatedEpoch": 1796467453,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 143,
+    "commitCount": 147,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T06:16:21.573880-03:00"
+    "lastRun": "2026-12-05T07:44:13.011090-03:00"
   },
   "milestones": [
     {
@@ -439,6 +439,30 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "c088bb2",
+      "date": "2026-12-05T07:34:20-03:00",
+      "message": "user32: PostMessageA/SendMessageA reais; diag FORCE_ACTIVE + forcar active",
+      "tag": "Core"
+    },
+    {
+      "hash": "3b6836f",
+      "date": "2026-12-05T07:07:15-03:00",
+      "message": "diag: POKE no guest, estado de cena/msg e traces de ativacao",
+      "tag": "Core"
+    },
+    {
+      "hash": "dc33058",
+      "date": "2026-12-05T06:25:29-03:00",
+      "message": "diag: estado de cena (stage/active/focus) no status periodico",
+      "tag": "Core"
+    },
+    {
+      "hash": "861eae6",
+      "date": "2026-12-05T06:16:21-03:00",
+      "message": "docs: registra o desbloqueio (fnstsw ax) e o loop de render (~4M Present)",
+      "tag": "Docs"
+    },
     {
       "hash": "8a3a3fa",
       "date": "2026-12-05T05:56:48-03:00",
@@ -1299,7 +1323,7 @@
     }
   ],
   "history": {
-    "total": 143,
+    "total": 147,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1307,10 +1331,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "8a3a3fa",
-      "date": "2026-12-05T05:56:48-03:00",
-      "message": "x87: fnstsw ax grava o status word inteiro (AH=C0..C3)",
-      "tag": "x87"
+      "hash": "c088bb2",
+      "date": "2026-12-05T07:34:20-03:00",
+      "message": "user32: PostMessageA/SendMessageA reais; diag FORCE_ACTIVE + forcar active",
+      "tag": "Core"
     }
   }
 }

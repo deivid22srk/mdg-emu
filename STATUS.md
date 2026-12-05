@@ -34,9 +34,24 @@ regressões em `crates/emu-cpu/tests/x87_compare.rs`.
 **Resultado:** os laços temporais caíram de ~21 milhões de iterações para **0** e
 o jogo **entrou no loop de render**: `Present` subiu de 4 para **~4 milhões**
 (`frames=4027583`) com `Clear=4`. Ainda **não** há `BeginScene`/draws — o engine
-roda o laço de quadro mas ainda não inicia a cena com geometria. Próximo alvo:
-por que o callback de cena (`0x4e8e30`, id 1 na tabela em `engine+0x44`) é
-registrado mas nunca despachado.
+roda o laço de quadro mas ainda não inicia a cena com geometria.
+
+**Bloqueio atual (cena inativa):** o engine mantém a flag de cena
+`active` (`0x631f3c`) em **0**, então o callback de cena (`0x4e8e30`, id 1 na
+tabela em `engine+0x44`) nunca é despachado e o `BeginScene` (`0x4e87ef`, dentro
+de `0x4e8710`) não roda. A função que liga `active` (`0x4e6e48`, ramo de
+`0x4e6dc0`) nunca é atingida; a chamada que existe usa `[0x632258]=1`, que cai no
+ramo de **desativação**. O jogo consome `WM_ACTIVATE`/`WM_SETFOCUS`/`WM_PAINT`
+(a injeção sintética) e roda ~500k frames ociosos (só `PeekMessageA` +
+`GetTickCount` + `QueryPerformanceCounter` + `Present`), sem abrir o
+`Title.stream` — ou seja, fica num estado de "janela inativa" antes do nível.
+
+Correções auxiliares: `PostMessageA` passou a enfileirar e `SendMessageA` a
+despachar ao `WndProc` (antes eram no-op e engoliam notificações).
+
+Próximo passo: descobrir o que o engine espera para ativar a cena (a transição
+para o ramo `0x4e6e48`) e, então, validar `BeginScene`/primeiro `Draw` e capturar
+o frame.
 
 ## Marcos
 
