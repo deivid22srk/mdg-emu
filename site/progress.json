@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T07:44:13.011090-03:00",
-  "generatedEpoch": 1796467453,
+  "generatedAt": "2026-12-05T07:58:59.916015-03:00",
+  "generatedEpoch": 1796468339,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 147,
+    "commitCount": 149,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T07:44:13.011090-03:00"
+    "lastRun": "2026-12-05T07:58:59.916015-03:00"
   },
   "milestones": [
     {
@@ -439,6 +439,18 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "9e7335a",
+      "date": "2026-12-05T07:58:40-03:00",
+      "message": "diag: hooks de mensagem e base do mundo no status",
+      "tag": "Core"
+    },
+    {
+      "hash": "4ad2921",
+      "date": "2026-12-05T07:44:13-03:00",
+      "message": "docs: registra o bloqueio de cena inativa (active=0)",
+      "tag": "Docs"
+    },
     {
       "hash": "c088bb2",
       "date": "2026-12-05T07:34:20-03:00",
@@ -1323,7 +1335,7 @@
     }
   ],
   "history": {
-    "total": 147,
+    "total": 149,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1331,9 +1343,9 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "c088bb2",
-      "date": "2026-12-05T07:34:20-03:00",
-      "message": "user32: PostMessageA/SendMessageA reais; diag FORCE_ACTIVE + forcar active",
+      "hash": "9e7335a",
+      "date": "2026-12-05T07:58:40-03:00",
+      "message": "diag: hooks de mensagem e base do mundo no status",
       "tag": "Core"
     }
   }
