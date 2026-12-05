@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T03:08:01.291502-03:00",
-  "generatedEpoch": 1796450881,
+  "generatedAt": "2026-12-05T03:44:37.254381-03:00",
+  "generatedEpoch": 1796453077,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 138,
+    "commitCount": 140,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T03:08:01.291502-03:00"
+    "lastRun": "2026-12-05T03:44:37.254381-03:00"
   },
   "milestones": [
     {
@@ -439,6 +439,18 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "9e6cfbe",
+      "date": "2026-12-05T03:35:38-03:00",
+      "message": "x87: corrige fcom/fcomp com memoria (cmp(ST0,mem))",
+      "tag": "x87"
+    },
+    {
+      "hash": "c0f56b9",
+      "date": "2026-12-05T03:08:58-03:00",
+      "message": "JIT: corrige vazamento de memoria (chunks), SHL CF/shift>=32 e slots D3D8",
+      "tag": "JIT"
+    },
     {
       "hash": "96e4b04",
       "date": "2026-12-04T19:35:34-03:00",
@@ -1269,7 +1281,7 @@
     }
   ],
   "history": {
-    "total": 138,
+    "total": 140,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1277,10 +1289,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "96e4b04",
-      "date": "2026-12-04T19:35:34-03:00",
-      "message": "Merge remote-tracking branch 'origin/redesign/material3-expressive' into core-master",
-      "tag": "Core"
+      "hash": "9e6cfbe",
+      "date": "2026-12-05T03:35:38-03:00",
+      "message": "x87: corrige fcom/fcomp com memoria (cmp(ST0,mem))",
+      "tag": "x87"
     }
   }
 }

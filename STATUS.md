@@ -21,6 +21,15 @@ max_step` com `max_step` positivo, ~3,33), que inanição o carregamento a ~75 K
 do fim do arquivo. O callback de cena (`0x4e8e30`, id 1 na tabela em
 `engine+0x44`) é registrado mas nunca despachado.
 
+**Correção do laço (x87):** a causa raiz era `fcom`/`fcomp m` comparando na
+ordem errada. O emulador empilhava o operando de memória e comparava `st(0)`
+com `st(1)` — ou seja `cmp(mem, ST0)` em vez de `cmp(ST0, mem)` — invertendo
+C0/C3. Com isso o laço `while (acc <= 0) acc += max_step` nunca via
+`mem < ST0` e girava para sempre. Corrigido em `crates/emu-cpu/src/interp.rs`
+(`CompareMem`) com regressão em `crates/emu-cpu/tests/x87_compare.rs`; o trap
+em `0x574046` passou de 1,8M visitas para **0** e o carregamento avança até
+~98% do `Title.stream`.
+
 ## Marcos
 
 | Marco | Estado | Evidência |
