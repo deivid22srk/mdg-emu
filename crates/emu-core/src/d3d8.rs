@@ -246,8 +246,32 @@ fn idirect_input_device8(
         // GetObjectInfo / GetDeviceInfo
         14 | 15 => Ok((0x8007_0001, 4)), // DIERR_OBJECTNOTFOUND
         16 | 17 => Ok((0, 2)),
-        // CreateEffect / EnumEffects / GetEffectInfo / ... / Poll / Escape
-        18..=26 => Ok((0, 4)),
+        // CreateEffect(rguid, pEffect, ppEffect, pUnkOuter) — 4 args.
+        18 => Ok((0x8000_4005, 4)), // E_NOTIMPL
+        // EnumEffects(callback, pvRef, dwEffType) — 3 args.
+        19 => Ok((0, 3)),
+        // GetEffectInfo(pdei, rguid) — 2 args.
+        20 => Ok((0x8007_0001, 2)), // DIERR_OBJECTNOTFOUND
+        // GetForceFeedbackState(pdwOut) — 1 arg.
+        21 => {
+            let out = args[0];
+            if out != 0 {
+                let _ = m.memory_write_u32(out, 0);
+            }
+            Ok((0, 1))
+        }
+        // SendForceFeedbackCommand(dwFlags) — 1 arg.
+        22 => Ok((0, 1)),
+        // EnumCreatedEffectObjects(callback, pvRef, fl) — 3 args.
+        23 => Ok((0, 3)),
+        // Escape(pesc) — 1 arg.
+        24 => Ok((0, 1)),
+        // Poll() — **sem argumentos**. Tratar como 4 desloca a pilha do guest
+        // (`this` empilhado em `0x51b4c6`); no Madagascar isso corrompia o frame
+        // e causava o write em `0x129cc` (`0x51b5ad`).
+        25 => Ok((0, 0)),
+        // SendDeviceData(cbObjectData, rgdod, pdwInOut, fl) — 4 args.
+        26 => Ok((0, 4)),
         // Demais
         _ => Ok((0, 0)),
     }
@@ -1189,7 +1213,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.primitives += args[4] as u64;
             emit_draw(m, args[0], args[3], args[4], true, args[2]);
-            Ok((0, 4))
+            Ok((0, 5))
         }
         // DrawPrimitiveUP(type, primitiveCount, pVertexData, stride)
         72 => {

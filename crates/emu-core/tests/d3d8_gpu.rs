@@ -443,7 +443,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
     let dip: [u32; 8] = [4, 0, 12, 5, 2, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 71, 0, &dip).unwrap();
     assert_eq!(ret, 0);
-    assert_eq!(n, 4);
+    assert_eq!(n, 5);
 
     let log = log.lock().unwrap();
     let draw = log.iter().find_map(|c| match c {
