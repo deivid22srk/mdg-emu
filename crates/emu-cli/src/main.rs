@@ -288,6 +288,27 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
     }
 
+    // Backend GPU headless opcional (`EMU_VULKAN=1`, sem janela): sem ele os
+    // `Draw` ficam só nos contadores; com ele os comandos vão para o Vulkan
+    // real. Só liga se ainda não houver GPU (a janela X11 já liga a sua).
+    if machine.gpu.is_none() && std::env::var("EMU_VULKAN").is_ok() {
+        let (w, h) = machine.display;
+        match VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: w,
+            height: h,
+        }) {
+            Ok(mut gpu) => match gpu.init() {
+                Ok(name) => {
+                    println!("GPU: {name} ({w}x{h})");
+                    machine.gpu = Some(Box::new(gpu));
+                }
+                Err(e) => eprintln!("GPU indisponível (init): {e}"),
+            },
+            Err(e) => eprintln!("GPU indisponível: {e}"),
+        }
+    }
+
     let budget: u64 = std::env::var("EMU_BUDGET")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -337,6 +358,34 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     } else {
         machine.run(budget)
     };
+
+    // Screenshot (`EMU_SCREENSHOT=arquivo.png`): salva o último frame lido do
+    // backend gráfico **antes** de tratar o resultado (o ramo de erro faz
+    // `process::exit`, então a captura precisa acontecer aqui).
+    if let Ok(path) = std::env::var("EMU_SCREENSHOT") {
+        if let Some(gpu) = machine.gpu.as_mut() {
+            let _ = gpu.flush();
+            match gpu.readback() {
+                Ok(data) => {
+                    let (w, h) = machine.display;
+                    let mut img = Image::new(w, h);
+                    for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
+                        let (x, y) = (i as u32 % w, i as u32 / w);
+                        if x < w && y < h {
+                            // O alvo é BGRA8; converte para RGBA.
+                            img.set(x, y, [px[2], px[1], px[0], 255]);
+                        }
+                    }
+                    match write_png(&img, &path) {
+                        Ok(()) => println!("screenshot salvo em {path} ({w}x{h})"),
+                        Err(e) => eprintln!("aviso: falha ao salvar screenshot: {e:?}"),
+                    }
+                }
+                Err(e) => eprintln!("aviso: readback falhou: {e}"),
+            }
+        }
+    }
+
     match result {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");
@@ -387,32 +436,6 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 }
             }
             std::process::exit(5);
-        }
-    }
-
-    // Screenshot (`EMU_SCREENSHOT=arquivo.png`): salva o último frame lido do
-    // backend gráfico (funciona com ou sem janela).
-    if let Ok(path) = std::env::var("EMU_SCREENSHOT") {
-        if let Some(gpu) = machine.gpu.as_mut() {
-            let _ = gpu.flush();
-            match gpu.readback() {
-                Ok(data) => {
-                    let (w, h) = machine.display;
-                    let mut img = Image::new(w, h);
-                    for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
-                        let (x, y) = (i as u32 % w, i as u32 / w);
-                        if x < w && y < h {
-                            // O alvo é BGRA8; converte para RGBA.
-                            img.set(x, y, [px[2], px[1], px[0], 255]);
-                        }
-                    }
-                    match write_png(&img, &path) {
-                        Ok(()) => println!("screenshot salvo em {path} ({w}x{h})"),
-                        Err(e) => eprintln!("aviso: falha ao salvar screenshot: {e:?}"),
-                    }
-                }
-                Err(e) => eprintln!("aviso: readback falhou: {e}"),
-            }
         }
     }
 

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T08:22:03.678275-03:00",
-  "generatedEpoch": 1796469723,
+  "generatedAt": "2026-12-05T09:46:25.969355-03:00",
+  "generatedEpoch": 1796474785,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 152,
+    "commitCount": 156,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -48,7 +48,7 @@
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
     "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T08:22:03.678275-03:00"
+    "lastRun": "2026-12-05T09:46:25.969355-03:00"
   },
   "milestones": [
     {
@@ -439,6 +439,30 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "12e15a5",
+      "date": "2026-12-05T09:19:16-03:00",
+      "message": "fix(ci): OnboardingScreen key(mode) quebrava compileDebugKotlin",
+      "tag": "Debug"
+    },
+    {
+      "hash": "80ddf95",
+      "date": "2026-12-05T08:41:53-03:00",
+      "message": "ui: nav bar com Library+Settings; Configuracoes por subcategorias; polimento de fluidez",
+      "tag": "Core"
+    },
+    {
+      "hash": "0b81007",
+      "date": "2026-12-05T08:26:53-03:00",
+      "message": "diag: dump da estrutura de cena no frame handler (EMU_FRAME_DUMP)",
+      "tag": "Core"
+    },
+    {
+      "hash": "99c06ac",
+      "date": "2026-12-05T08:22:03-03:00",
+      "message": "docs: bloqueio do renderizador de cena nulo",
+      "tag": "Docs"
+    },
     {
       "hash": "8775a29",
       "date": "2026-12-05T08:21:29-03:00",
@@ -1353,7 +1377,7 @@
     }
   ],
   "history": {
-    "total": 152,
+    "total": 156,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1361,10 +1385,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "8775a29",
-      "date": "2026-12-05T08:21:29-03:00",
-      "message": "diag: renderizador de cena nulo ([scene+0x34+0x24]=0) causa frame ocioso",
-      "tag": "CI"
+      "hash": "12e15a5",
+      "date": "2026-12-05T09:19:16-03:00",
+      "message": "fix(ci): OnboardingScreen key(mode) quebrava compileDebugKotlin",
+      "tag": "Debug"
     }
   }
 }

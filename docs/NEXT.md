@@ -95,6 +95,13 @@ seja, o jogo ainda não entrou na reprodução do vídeo.
 - Ferramentas: `EMU_HLE_TRACE`, `EMU_TRAP=ENDERECO` (com até 6 args), anel de
   EIPs+esp na falha, dump de threads (eip/esp/state/teb) e da cadeia SEH,
   `EMU_BUDGET` (orçamento de instruções).
+- **Janela X11 no Termux:** `EMU_WINDOW=1` (com `DISPLAY` e `TMPDIR` corretos)
+  abre uma janela via `termux-x11` + Vulkan (Turnip) e apresenta os quadros do
+  jogo; `EMU_SCREENSHOT=arq.png` salva o último frame. Passo a passo:
+  `TMPDIR=/data/data/com.termux/files/usr/tmp termux-x11 :7 -ac &` e então
+  `TMPDIR=... DISPLAY=:7 EMU_WINDOW=1 EMU_JIT=1 emu run Game.exe`.
+  **Atenção:** o `XOpenDisplay` usa `$TMPDIR/.X11-unix`; se `TMPDIR` não for o do
+  Termux, a conexão falha.
 
 **Próximo:** o jogo **não trava mais** num `Wait` (isso era um bug corrigido: a
 thread principal chamava `WaitForSingleObject(0)` — handle NULL — e se

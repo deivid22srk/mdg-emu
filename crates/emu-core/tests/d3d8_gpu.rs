@@ -3,7 +3,133 @@
 //! Usa o backend de GPU **nulo** (sem GPU real) e dispara `Clear`/`Present`
 //! como os jogos fazem, verificando que os comandos chegam ao backend.
 
+use std::sync::{Arc, Mutex};
+
+use emu_api::gpu::{
+    BufferDesc, Extent2D, GpuBackend, GpuCommand, GpuPipeline, GpuResource, PipelineKey,
+    TextureDesc,
+};
+use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
+use emu_api::EmuResult;
+
+/// Backend de GPU que **grava** todos os comandos recebidos, para inspeção.
+#[derive(Default)]
+struct RecordingGpu {
+    next: u32,
+    commands: Arc<Mutex<Vec<GpuCommand>>>,
+}
+
+impl RecordingGpu {
+    fn new() -> (Self, Arc<Mutex<Vec<GpuCommand>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                next: 1,
+                commands: log.clone(),
+            },
+            log,
+        )
+    }
+
+    fn bump(&mut self) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+}
+
+impl GpuBackend for RecordingGpu {
+    fn init(&mut self) -> EmuResult<String> {
+        Ok("recording".into())
+    }
+
+    fn create_texture(&mut self, _desc: TextureDesc) -> EmuResult<GpuResource> {
+        Ok(GpuResource(self.bump()))
+    }
+
+    fn create_buffer(&mut self, _desc: BufferDesc) -> EmuResult<GpuResource> {
+        Ok(GpuResource(self.bump()))
+    }
+
+    fn create_pipeline(&mut self, _key: &PipelineKey) -> EmuResult<GpuPipeline> {
+        Ok(GpuPipeline(self.bump()))
+    }
+
+    fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()> {
+        self.commands.lock().unwrap().push(cmd);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> EmuResult<()> {
+        Ok(())
+    }
+
+    fn resize(&mut self, _extent: Extent2D) -> EmuResult<()> {
+        Ok(())
+    }
+
+    fn readback(&mut self) -> EmuResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+
+    fn destroy(&mut self, _res: GpuResource) -> EmuResult<()> {
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "recording"
+    }
+}
+
+/// Registra um bloco de memória gravável para usar como out-param/stack nos
+/// testes de draw e devolve o endereço.
+fn scratch(m: &mut emu_core::Machine, addr: u32, len: usize) -> u32 {
+    m.mem
+        .map_region(
+            addr,
+            len,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    addr
+}
+
+/// Cria um vertex buffer pelo slot 23 e devolve `(this, addr_do_conteudo, gpu_id)`.
+fn create_vb(
+    m: &mut emu_core::Machine,
+    len: u32,
+    fvf: u32,
+    out: u32,
+) -> (u32, u32, u32) {
+    let args: [u32; 8] = [len, 0, fvf, 1, out, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 23, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 5);
+    let this = m.mem.read_u32(out).unwrap();
+    assert_ne!(this, 0, "CreateVertexBuffer deve preencher ppVB");
+    let addr = m.com_data(this, 0);
+    let gpu_id = m.com_data(this, 3);
+    (this, addr, gpu_id)
+}
+
+/// Cria um index buffer pelo slot 24.
+fn create_ib(
+    m: &mut emu_core::Machine,
+    len: u32,
+    format: u32,
+    out: u32,
+) -> (u32, u32, u32) {
+    let args: [u32; 8] = [len, 0, format, 1, out, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 24, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 5);
+    let this = m.mem.read_u32(out).unwrap();
+    assert_ne!(this, 0, "CreateIndexBuffer deve preencher ppIB");
+    let addr = m.com_data(this, 0);
+    let gpu_id = m.com_data(this, 3);
+    (this, addr, gpu_id)
+}
 
 #[test]
 fn d3d8_clear_chega_no_backend() {
@@ -171,4 +297,193 @@ fn d3d8_surface_lockrect_entrega_buffer_guest() {
         "LockRect deve reutilizar o buffer e não consumir heap em cada chamada"
     );
     assert_eq!(m.d3d8_lockrect_capacity, 4 * 1024 * 1024);
+}
+
+#[test]
+fn d3d8_create_vertex_buffer_aloca_buffer_de_guest() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (this, addr, gpu_id) = create_vb(&mut m, 64, 0x112, out);
+    assert_ne!(addr, 0, "CreateVertexBuffer deve alocar buffer de guest");
+    assert_ne!(gpu_id, 0, "CreateVertexBuffer deve criar recurso de GPU");
+    assert_eq!(m.com_data(this, 1), 64, "tamanho em data[1]");
+    assert_eq!(m.com_data(this, 2), 0x112, "FVF em data[2]");
+    assert_eq!(m.com_data(this, 4), 1, "flag de GPU em data[4]");
+}
+
+#[test]
+fn d3d8_vertex_buffer_lock_escreve_e_unlock_faz_upload() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+    let lock_out = scratch(&mut m, 0x3000_1000, 0x1000);
+
+    let (vb, content, gpu_id) = create_vb(&mut m, 16, 0x142, out);
+
+    // Lock(0, 0, &ptr, 0) — devolve o ponteiro do buffer real.
+    let args: [u32; 8] = [0, 0, lock_out, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 8, vb, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 4);
+    let ptr = m.mem.read_u32(lock_out).unwrap();
+    assert_eq!(ptr, content, "Lock devolve o endereço do buffer de guest");
+
+    // O jogo escreve os vértices (4 floats = 16 bytes).
+    for (i, v) in [1.0f32, 2.0, 3.0, 4.0].iter().enumerate() {
+        m.mem.write_u32(ptr + i as u32 * 4, v.to_bits()).unwrap();
+    }
+
+    // Unlock() — deve emitir UpdateBuffer com os bytes reais.
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 9, vb, &[0u32; 8]).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 0);
+    let log = log.lock().unwrap();
+    let upd = log.iter().find_map(|c| match c {
+        GpuCommand::UpdateBuffer { buffer, data, .. } => Some((*buffer, data.clone())),
+        _ => None,
+    });
+    let (buffer, data) = upd.expect("Unlock deve emitir UpdateBuffer");
+    assert_eq!(buffer, GpuResource(gpu_id));
+    assert_eq!(data.len(), 16);
+    assert_eq!(f32::from_bits(u32::from_le_bytes([data[0], data[1], data[2], data[3]])), 1.0);
+}
+
+#[test]
+fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (vb, _content, gpu_id) = create_vb(&mut m, 64, 0x112, out);
+
+    // SetStreamSource(stream=0, pStreamData=vb, stride=32)
+    let ss: [u32; 8] = [0, vb, 32, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 83, 0, &ss).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+    assert_eq!(m.stream_source.unwrap().vb, vb);
+
+    // DrawPrimitive(TRIANGLELIST=4, startVertex=3, primCount=2) -> 6 vértices
+    let dp: [u32; 8] = [4, 3, 2, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &dp).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+
+    let log = log.lock().unwrap();
+    let draws: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::Draw {
+                vertex_buffer,
+                index_buffer,
+                vertex_count,
+                start_vertex,
+                primitive,
+            } => Some((*vertex_buffer, *index_buffer, *vertex_count, *start_vertex, *primitive)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
+    let (v, idx, count, start, prim) = draws[0];
+    assert_eq!(v, GpuResource(gpu_id));
+    assert_eq!(idx, None);
+    assert_eq!(count, 6, "2 triângulos = 6 vértices");
+    assert_eq!(start, 3);
+    assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
+    assert_eq!(m.counters.draws, 1);
+    assert_eq!(m.counters.primitives, 2);
+}
+
+#[test]
+fn d3d8_draw_primitive_sem_stream_source_nao_emite() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+
+    let dp: [u32; 8] = [4, 0, 1, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &dp).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3, "contagem de limpeza não muda");
+    assert!(
+        !log.lock().unwrap().iter().any(|c| matches!(c, GpuCommand::Draw { .. })),
+        "sem SetStreamSource não deve emitir Draw"
+    );
+    assert_eq!(m.counters.draws, 1, "contador ainda conta a chamada");
+}
+
+#[test]
+fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (vb, _vb_addr, vb_gpu) = create_vb(&mut m, 64, 0x112, out);
+    let (ib, _ib_addr, ib_gpu) = create_ib(&mut m, 48, 101 /*D3DFMT_INDEX16*/, out + 4);
+
+    let ss: [u32; 8] = [0, vb, 32, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 83, 0, &ss).unwrap();
+    // SetIndices(pIndexData=ib, baseVertexIndex=10)
+    let si: [u32; 8] = [ib, 10, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 85, 0, &si).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+
+    // DrawIndexedPrimitive(type=4, minIndex=0, numVertices=12, startIndex=5, primCount=2)
+    let dip: [u32; 8] = [4, 0, 12, 5, 2, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 71, 0, &dip).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 4);
+
+    let log = log.lock().unwrap();
+    let draw = log.iter().find_map(|c| match c {
+        GpuCommand::Draw {
+            vertex_buffer,
+            index_buffer,
+            vertex_count,
+            start_vertex,
+            primitive,
+        } => Some((*vertex_buffer, *index_buffer, *vertex_count, *start_vertex, *primitive)),
+        _ => None,
+    });
+    let (v, idx, count, start, prim) = draw.expect("deve emitir Draw");
+    assert_eq!(v, GpuResource(vb_gpu));
+    assert_eq!(idx, Some(GpuResource(ib_gpu)));
+    assert_eq!(count, 12);
+    assert_eq!(start, 5 + 10, "StartIndex + BaseVertexIndex");
+    assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
+}
+
+#[test]
+fn d3d8_set_indices_get_indices_roundtrip_e_limpa() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+    m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let (ib, _addr, _gpu_id) = create_ib(&mut m, 48, 101, out);
+
+    let si: [u32; 8] = [ib, 7, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 85, 0, &si).unwrap();
+
+    let gi: [u32; 8] = [out, out + 4, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 86, 0, &gi).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    assert_eq!(m.mem.read_u32(out).unwrap(), ib);
+    assert_eq!(m.mem.read_u32(out + 4).unwrap(), 7);
+
+    // SetIndices(NULL, 0) desliga.
+    let off: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 85, 0, &off).unwrap();
+    assert!(m.index_buffer.is_none());
 }

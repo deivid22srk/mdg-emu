@@ -9,10 +9,72 @@
 //! um dispositivo HAL, criar o device, `Clear`/`BeginScene`/`EndScene`/`Present`
 //! e os estados mais comuns. O pipeline fixo de verdade é o M7.
 
+use emu_api::gpu::{BufferDesc, BufferUsage, GpuCommand, GpuResource, Primitive};
 use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
 
 use crate::{HleContext, Machine};
+
+/// Aloca o buffer de guest que guarda o conteúdo real de um vertex/index buffer.
+///
+/// Devolve `(endereço_no_guest, id_do_recurso_GPU, tem_GPU)`:
+/// - `endereço_no_guest` é para onde `Lock` aponta e onde o jogo escreve;
+/// - `id_do_recurso_GPU` é o `GpuResource` criado no backend (0 se não houver);
+/// - `tem_GPU` indica se o id é válido (para não emitir `Draw` sem recurso).
+///
+/// Segue o mesmo padrão do buffer de `LockRect`: aloca no heap do guest via
+/// [`Machine::guest_alloc`], que já mapeia a região como leitura/escrita.
+fn alloc_resource_buffer(
+    m: &mut Machine,
+    len: u32,
+    usage: BufferUsage,
+) -> (Address, u32, bool) {
+    let size = len.max(4);
+    let addr = m.guest_alloc(size, 16);
+    let gpu = m
+        .gpu
+        .as_mut()
+        .and_then(|g| {
+            g.create_buffer(BufferDesc {
+                size: size as u64,
+                usage,
+                dynamic: false,
+            })
+            .ok()
+        })
+        .map(|r| r.0);
+    match gpu {
+        Some(id) => (addr, id, true),
+        None => (addr, 0, false),
+    }
+}
+
+/// Traduz o `D3DPRIMITIVETYPE` (1..=6) para [`Primitive`].
+fn primitive_from_d3d(value: u32) -> Option<Primitive> {
+    match value {
+        1 => Some(Primitive::PointList),
+        2 => Some(Primitive::LineList),
+        3 => Some(Primitive::LineStrip),
+        4 => Some(Primitive::TriangleList),
+        5 => Some(Primitive::TriangleStrip),
+        6 => Some(Primitive::TriangleFan),
+        _ => None,
+    }
+}
+
+/// Número de vértices cobertos por `prim_count` primitivas deste tipo.
+///
+/// `DrawPrimitive` recebe `PrimitiveCount` (não a contagem de vértices), então
+/// para um `GpuCommand::Draw` precisamos converter (como o D3D8 define).
+fn vertex_count_for(primitive: Primitive, prim_count: u32) -> u32 {
+    match primitive {
+        Primitive::PointList => prim_count,
+        Primitive::LineList => prim_count.saturating_mul(2),
+        Primitive::LineStrip => prim_count.saturating_add(1),
+        Primitive::TriangleList => prim_count.saturating_mul(3),
+        Primitive::TriangleStrip | Primitive::TriangleFan => prim_count.saturating_add(2),
+    }
+}
 
 /// Dispatcher de um método COM D3D8.
 ///
@@ -31,6 +93,10 @@ pub fn dispatch(
         "IDirect3DDevice8" => device8(m, index, this, args),
         "IDirect3DSurface8" => surface8(m, index, this, args),
         "IDirect3DTexture8" => texture8(m, index, this, args),
+        // Vertex/index buffers compartilham a mesma vtable (10 slots: IUnknown
+        // + GetDevice/Set/Get/FreePrivateData/GetType + Lock/Unlock).
+        "IDirect3DVertexBuffer8" => resource_buffer8(m, "vertex", index, this, args),
+        "IDirect3DIndexBuffer8" => resource_buffer8(m, "index", index, this, args),
         "IDirectSound8" => idirect_sound8(m, index, this, args),
         "IDirectSoundBuffer8" => idirect_sound_buffer8(m, index, this, args),
         "IDirectSoundNotify8" => idirect_sound_notify8(m, index, this, args),
@@ -540,6 +606,11 @@ fn idirect_sound_buffer8(
         4 => {
             let p = args[0];
             let w = args[1];
+            // Posição de reprodução fixa em 0: o engine usa esse valor para
+            // saber quanto do buffer já tocou. Avançar a posição faz o
+            // decodificador de áudio do jogo escrever num buffer de destino que
+            // ainda não é criado corretamente (fault em address ~0x3c00), então
+            // mantemos 0 (áudio mudo) até implementar o buffer de reprodução.
             if p != 0 {
                 m.memory_write_u32(p, 0)?;
             }
@@ -823,7 +894,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         22 => Ok((0, 6)),
         // CreateVertexBuffer(len, usage, fvf, pool, **vb)
         23 => {
+            let len = args[0];
+            let fvf = args[2];
             let out = args[4];
+            // Buffer de guest que guarda a cópia "real" dos vértices (o
+            // `Lock` devolve um ponteiro para dentro dele e o jogo escreve
+            // direto ali). O `GpuResource` correspondente fica em `data[3]`.
+            let (addr, gpu, has_gpu) = alloc_resource_buffer(m, len, BufferUsage::Vertex);
             let res = m.create_com_object(
                 "IDirect3DVertexBuffer8",
                 &[
@@ -838,7 +915,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     "Lock",
                     "Unlock",
                 ],
-                vec![0; 4],
+                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -847,7 +924,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         }
         // CreateIndexBuffer(len, usage, format, pool, **ib)
         24 => {
+            let len = args[0];
+            let format = args[2];
             let out = args[4];
+            let (addr, gpu, has_gpu) = alloc_resource_buffer(m, len, BufferUsage::Index);
             let res = m.create_com_object(
                 "IDirect3DIndexBuffer8",
                 &[
@@ -862,7 +942,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     "Lock",
                     "Unlock",
                 ],
-                vec![0; 4],
+                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -1077,12 +1157,14 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         70 => {
             m.counters.draws += 1;
             m.counters.primitives += args[2] as u64;
+            emit_draw(m, args[0], args[1], args[2], false, 0);
             Ok((0, 3))
         }
         // DrawIndexedPrimitive(type, minIndex, numVertices, startIndex, primCount)
         71 => {
             m.counters.draws += 1;
             m.counters.primitives += args[4] as u64;
+            emit_draw(m, args[0], args[3], args[4], true, args[2]);
             Ok((0, 4))
         }
         // DrawPrimitiveUP(type, primitiveCount, pVertexData, stride)
@@ -1123,13 +1205,60 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // GetVertexShaderFunction(handle, pData, pSize)
         82 => Ok((0, 3)),
         // SetStreamSource(stream, pStreamData, stride)
-        83 => Ok((0, 3)),
+        83 => {
+            let vb = args[1];
+            let stride = args[2];
+            // `pStreamData == NULL` (0) desliga o stream.
+            if vb == 0 {
+                m.stream_source = None;
+            } else {
+                m.stream_source = Some(crate::StreamSource { vb, stride });
+            }
+            Ok((0, 3))
+        }
         // GetStreamSource(stream, ppStreamData, pStride)
-        84 => Ok((0, 3)),
+        84 => {
+            let out = args[1];
+            let stride_out = args[2];
+            let (vb, stride) = m
+                .stream_source
+                .map(|ss| (ss.vb, ss.stride))
+                .unwrap_or((0, 0));
+            if out != 0 {
+                m.memory_write_u32(out, vb)?;
+            }
+            if stride_out != 0 {
+                m.memory_write_u32(stride_out, stride)?;
+            }
+            Ok((0, 3))
+        }
         // SetIndices(pIndexData, baseVertexIndex)
-        85 => Ok((0, 2)),
+        85 => {
+            let ib = args[0];
+            let base_vertex = args[1];
+            if ib == 0 {
+                m.index_buffer = None;
+            } else {
+                m.index_buffer = Some(crate::IndexSource { ib, base_vertex });
+            }
+            Ok((0, 2))
+        }
         // GetIndices(ppIndexData, pBaseVertexIndex)
-        86 => Ok((0, 2)),
+        86 => {
+            let out = args[0];
+            let base_out = args[1];
+            let (ib, base) = m
+                .index_buffer
+                .map(|is| (is.ib, is.base_vertex))
+                .unwrap_or((0, 0));
+            if out != 0 {
+                m.memory_write_u32(out, ib)?;
+            }
+            if base_out != 0 {
+                m.memory_write_u32(base_out, base)?;
+            }
+            Ok((0, 2))
+        }
         // CreatePixelShader(pFunc, **shader)
         87 => {
             let out = args[1];
@@ -1217,6 +1346,141 @@ fn surface8(
         // UnlockRect
         10 => Ok((0, 0)),
         _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`: a vtable é idêntica
+/// (`GetDevice`...`Lock`/`Unlock`); só muda o tipo de recurso.
+///
+/// Layout de `data` (definido em `CreateVertexBuffer`/`CreateIndexBuffer`):
+/// - `[0]` = endereço do buffer de guest (conteúdo real);
+/// - `[1]` = tamanho em bytes;
+/// - `[2]` = FVF (vertex) ou formato de índice (index);
+/// - `[3]` = `GpuResource` no backend (0 = sem backend);
+/// - `[4]` = 1 se o `GpuResource` é válido.
+fn resource_buffer8(
+    m: &mut Machine,
+    kind: &str,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args), // QueryInterface
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
+        // GetDevice(**ppDevice) — não rastreamos o device por buffer.
+        3 => Ok((0, 1)),
+        // SetPrivateData / GetPrivateData / FreePrivateData
+        4..=6 => Ok((0, 1)),
+        // GetType -> D3DRTYPE_VERTEXBUFFER (6) / D3DRTYPE_INDEXBUFFER (7)
+        7 => Ok((if kind == "vertex" { 6 } else { 7 }, 0)),
+        // Lock(offset, size, **ppbData, flags)
+        8 => {
+            let offset = args[0];
+            let size = args[1];
+            let out = args[2];
+            let base = m.com_data(this, 0);
+            let len = m.com_data(this, 1);
+            if out != 0 {
+                if base != 0 {
+                    // Aponta para dentro do buffer real do guest.
+                    let ptr = base.wrapping_add(offset.min(len));
+                    m.memory_write_u32(out, ptr)?;
+                } else {
+                    m.memory_write_u32(out, 0)?;
+                }
+            }
+            // Ignora `size`/`flags`: o buffer é sempre mapeado inteiro.
+            let _ = size;
+            Ok((0, 4))
+        }
+        // Unlock() — synca o conteúdo para a GPU via UpdateBuffer.
+        9 => {
+            let gpu = m.com_data(this, 3);
+            // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
+            let has_gpu = m.com_data(this, 4) != 0;
+            let base = m.com_data(this, 0);
+            let len = m.com_data(this, 1);
+            if has_gpu && base != 0 && len > 0 {
+                let mut data = vec![0u8; len as usize];
+                let _ = m.mem.read(base, &mut data);
+                if let Some(backend) = m.gpu.as_mut() {
+                    let _ = backend.submit(GpuCommand::UpdateBuffer {
+                        buffer: GpuResource(gpu),
+                        offset: 0,
+                        data,
+                    });
+                }
+            }
+            Ok((0, 0))
+        }
+        // Slots extras (não existem na vtable D3D8; defensivo).
+        _ => Ok((0, 0)),
+    }
+}
+
+/// Emite um [`GpuCommand::Draw`] se houver stream source válido.
+///
+/// - `start_vertex`: primeiro vértice (draw não-indexado) ou `StartIndex`
+///   (indexado; o `BaseVertexIndex` do `SetIndices` é somado aqui).
+/// - `num_vertices`: em draw indexado usamos o `NumVertices` informado; em
+///   não-indexado derivamos de `prim_count` e do tipo.
+fn emit_draw(
+    m: &mut Machine,
+    prim_type: u32,
+    start_vertex: u32,
+    prim_count: u32,
+    indexed: bool,
+    num_vertices: u32,
+) {
+    let Some(primitive) = primitive_from_d3d(prim_type) else {
+        return;
+    };
+    let Some(ss) = m.stream_source else {
+        return; // sem `SetStreamSource` válido, nada a desenhar
+    };
+    if ss.vb == 0 {
+        return;
+    }
+    let vb_gpu = m.com_data(ss.vb, 3);
+    // A flag `data[4]` é a fonte da verdade: um `GpuResource(0)` é válido
+    // (o `NullGpu` começa em 0). Só não emite se o backend faltou na criação.
+    if m.com_data(ss.vb, 4) == 0 {
+        return;
+    }
+
+    let mut base_vertex = 0;
+    let mut index_res: Option<GpuResource> = None;
+    if indexed {
+        if let Some(is) = m.index_buffer.filter(|is| is.ib != 0) {
+            if m.com_data(is.ib, 4) != 0 {
+                index_res = Some(GpuResource(m.com_data(is.ib, 3)));
+            }
+            base_vertex = is.base_vertex;
+        }
+    }
+
+    let vertex_count = if indexed {
+        num_vertices.max(1)
+    } else {
+        vertex_count_for(primitive, prim_count).max(1)
+    };
+    let start = if indexed {
+        start_vertex.saturating_add(base_vertex)
+    } else {
+        start_vertex
+    };
+
+    let cmd = GpuCommand::Draw {
+        vertex_buffer: GpuResource(vb_gpu),
+        index_buffer: index_res,
+        vertex_count,
+        start_vertex: start,
+        primitive,
+    };
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.submit(cmd);
     }
 }
 

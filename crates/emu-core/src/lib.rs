@@ -642,6 +642,30 @@ pub struct Machine {
     pub d3d8_lockrect_buffer: Address,
     /// Capacidade do buffer temporário de `LockRect`.
     pub d3d8_lockrect_capacity: u32,
+    /// Fonte de vértices ativa (`SetStreamSource`, slot 83).
+    pub stream_source: Option<StreamSource>,
+    /// Fonte de índices ativa (`SetIndices`, slot 85).
+    pub index_buffer: Option<IndexSource>,
+}
+
+/// Fonte de vértices ativa definida por `SetStreamSource`.
+///
+/// O `vb` é o `this` do `IDirect3DVertexBuffer8` no espaço do guest (0 = nenhum).
+#[derive(Debug, Clone, Copy)]
+pub struct StreamSource {
+    /// `this` do vertex buffer.
+    pub vb: Address,
+    /// Distância entre vértices consecutivos em bytes.
+    pub stride: u32,
+}
+
+/// Fonte de índices ativa definida por `SetIndices`.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexSource {
+    /// `this` do `IDirect3DIndexBuffer8` (0 = nenhum).
+    pub ib: Address,
+    /// `BaseVertexIndex` informado no `SetIndices`.
+    pub base_vertex: u32,
 }
 
 /// Contadores de eventos de render do D3D8 (diagnóstico e progresso).
@@ -799,6 +823,8 @@ impl Machine {
             present_pending: false,
             d3d8_lockrect_buffer: 0,
             d3d8_lockrect_capacity: 0,
+            stream_source: None,
+            index_buffer: None,
         })
     }
 
