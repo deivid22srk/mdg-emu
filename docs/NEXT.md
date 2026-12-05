@@ -1,7 +1,45 @@
 # NEXT — estado atual e próximos passos
 
-**Atualizado após:** execução JIT do Madagascar validada até 3 bilhões de
-instruções; **Clear/Present alcançados, primeiro draw ainda pendente**.
+**Atualizado após:** correções de raiz de **x87** e do **DirectInput** que
+destravaram o boot do Madagascar; o jogo agora carrega `Title.stream`, texturas
+e entra no traversal de cena sem fault — falta throughput até `BeginScene`/draws.
+
+## Sessão 05/12 — raízes do travamento (x87 + DirectInput)
+
+Dois bugs de raiz explicavam por que o jogo nunca saía do loop
+`PeekMessageA`+`Present` (`begin=0 draws=0`):
+
+1. **x87 `fdivs` virava `fsubs`** (`crates/emu-cpu/src/decode.rs`):
+   - no grupo `D8` de memória, `/6` (`fdivs`) era decodificado como `Sub` e
+     `/7` (`fdivr`) como `Div`; as formas reversas (`fsubr`/`fdivr`) e as formas
+     com pop `fsubp/fdivp` também estavam trocadas.
+   - Em `0x464e8a` (`flds 1.0; fdivs [60.0]`) o passo de quadro virava `-59.0`,
+     o timer/limiter ficava negativo/NaN e o teste em `0x4620f3` **pulava todo o
+     update de jogo**. Corrigidos os grupos `D8/DA/DC/DE` (memória e
+     registrador), `BinOp::SubRev/DivRev` e `X87::BinaryStDest`; regressões em
+     `crates/emu-cpu/tests/x87_arith.rs`.
+   - `GetTickCount` devolvia 0 fixo (acumulador de 1 s em `0x461ae0` nunca
+     vencia) → agora `ctx.tick_count()`.
+   - `D3DCAPS8` tinha offsets errados: `Caps2=0x0c` (`CANRENDERWINDOWED`) e
+     `MaxTextureWidth/Height=0x58/0x5c` (antes `0x30/0x34`).
+
+2. **DirectInput `Poll` com contagem de args errada** (`crates/emu-core/src/
+   d3d8.rs`): os métodos 18..26 do `IDirectInputDevice8` eram todos tratados como
+   4 args. `Poll` (índice 25) tem **0**; o engine empilha só o `this`
+   (`0x51b4c6`), então limpar 4 slots deslocava `ESP` em +16 bytes e corrompia o
+   frame → crash determinístico `write 0x129cc` em `0x51b5ad`. Corrigidas as
+   contagens reais (CreateEffect 4, EnumEffects 3, GetEffectInfo 2,
+   GetForceFeedbackState 1, SendForceFeedbackCommand 1,
+   EnumCreatedEffectObjects 3, Escape 1, **Poll 0**, SendDeviceData 4).
+   `DrawIndexedPrimitive` do D3D8 tem 5 parâmetros (sem `BaseVertexIndex`, que é
+   do D3D9); passou a limpar 5.
+
+**Efeito medido:** antes o jogo ficava preso no loop ocioso (~4M `Present`,
+`begin=0`). Depois das correções ele carrega `LEVELS\Title.stream`, converte
+texturas (`0x500a00`, swizzle por pixel), cria ~338 objetos COM e entra no
+traversal/culling de cena (`0x448800`), passando de **1B instruções sem fault**.
+O `begin=0` remanescente é **throughput**: a montagem CPU-side da cena consome
+centenas de milhões de instruções e ainda não terminou dentro do orçamento.
 
 ## Concluído
 

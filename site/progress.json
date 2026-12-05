@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T09:46:25.969355-03:00",
-  "generatedEpoch": 1796474785,
+  "generatedAt": "2026-12-05T12:08:21.997554-03:00",
+  "generatedEpoch": 1796483301,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 156,
+    "commitCount": 161,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -37,18 +37,18 @@
     ]
   },
   "metrics": {
-    "instructions": 3000000000,
+    "instructions": 1000000000,
     "instructionsLabel": "orçamento executado no JIT (não equivale a frame)",
     "fps": 0,
     "fpsLabel": "jogo ainda não renderiza (overlay pronto)",
     "mode": "JIT",
     "jitActive": true,
     "divergences": 0,
-    "tests": 45,
-    "testsSource": "cargo test --workspace (45 verdes / documentado)",
+    "tests": 52,
+    "testsSource": "código-fonte (#[test])",
     "clippyClean": true,
-    "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
-    "lastRun": "2026-12-05T09:46:25.969355-03:00"
+    "blocker": "Boot travado liberado por correções de x87 (fdivs virava fsubs e congelava o timer) e do DirectInput (Poll limpava 4 args em vez de 0, corrompia a pilha). O jogo agora carrega níveis/texturas e entra no traversal de cena; pode passar de 1B instruções sem fault. Falta throughput para terminar o carregamento e chegar a BeginScene/draws.",
+    "lastRun": "2026-12-05T12:08:21.997554-03:00"
   },
   "milestones": [
     {
@@ -96,9 +96,9 @@
     {
       "id": "M6",
       "name": "D3D8 mínimo",
-      "percent": 85,
+      "percent": 88,
       "status": "progress",
-      "detail": "No JIT real: 6 Clear e 4 Present; ainda sem BeginScene nem draws."
+      "detail": "Vtable e contagens de args do D3D8/DirectInput conferidas contra o header; DrawIndexedPrimitive limpa 5 e Poll 0. Ainda sem BeginScene nem draws."
     },
     {
       "id": "M7",
@@ -110,9 +110,9 @@
     {
       "id": "M8",
       "name": "Madagascar até o menu",
-      "percent": 30,
-      "status": "blocked",
-      "detail": "JIT chega a Clear/Present (6/4), mas após 3B instruções ainda não emite BeginScene nem draws; rotina temporal 0x574033 progride, condição para iniciar a cena segue desconhecida."
+      "percent": 42,
+      "status": "progress",
+      "detail": "Bug de x87 (fdivs virava fsubs) destravou o timer e a lógica de jogo; DirectInput Poll com args errados causava crash em 0x129cc. Agora carrega Title.stream, texturas e entra no traversal de cena (0x448800) sem fault. Falta throughput até BeginScene/draws."
     },
     {
       "id": "M9",
@@ -124,9 +124,9 @@
     {
       "id": "M10",
       "name": "Áudio e entrada",
-      "percent": 55,
+      "percent": 60,
       "status": "progress",
-      "detail": "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet); falta mixagem real e DirectInput."
+      "detail": "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet). DirectInput com contagens de args corrigidas (Poll=0); falta ligar entrada real e mixagem."
     },
     {
       "id": "M11",
@@ -439,6 +439,36 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "fe7d288",
+      "date": "2026-12-05T12:06:59-03:00",
+      "message": "d3d8: corrige contagem de argumentos do DirectInput e DrawIndexedPrimitive",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "55138de",
+      "date": "2026-12-05T11:22:04-03:00",
+      "message": "x87: corrige fdiv/fsub reversos e com pop; D3D8 caps; GetTickCount",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "059e8a2",
+      "date": "2026-12-05T10:55:31-03:00",
+      "message": "android: JIT/render de verdade no app",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c78846a",
+      "date": "2026-12-05T10:08:45-03:00",
+      "message": "d3d8: buffer de audio reutilizavel + heap usado no [status]",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "e46afc1",
+      "date": "2026-12-05T09:46:26-03:00",
+      "message": "d3d8: rastreia VB/IB e emite GpuCommand::Draw; janela X11 no run",
+      "tag": "D3D8"
+    },
     {
       "hash": "12e15a5",
       "date": "2026-12-05T09:19:16-03:00",
@@ -1377,7 +1407,7 @@
     }
   ],
   "history": {
-    "total": 156,
+    "total": 161,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1385,10 +1415,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "12e15a5",
-      "date": "2026-12-05T09:19:16-03:00",
-      "message": "fix(ci): OnboardingScreen key(mode) quebrava compileDebugKotlin",
-      "tag": "Debug"
+      "hash": "fe7d288",
+      "date": "2026-12-05T12:06:59-03:00",
+      "message": "d3d8: corrige contagem de argumentos do DirectInput e DrawIndexedPrimitive",
+      "tag": "D3D8"
     }
   }
 }
