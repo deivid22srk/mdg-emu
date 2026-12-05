@@ -1,6 +1,7 @@
 # NEXT — estado atual e próximos passos
 
-**Atualizado após:** M3 concluído; **M4 em andamento**.
+**Atualizado após:** execução JIT do Madagascar validada até 3 bilhões de
+instruções; **Clear/Present alcançados, primeiro draw ainda pendente**.
 
 ## Concluído
 
@@ -23,9 +24,44 @@ por ~3000 instruções:
 ## M4/M5/M6 — estado atual
 
 O `Game.exe` **passa do boot, cria o dispositivo D3D8, inicializa o áudio
-(DirectSound) e entra num estado estável de execução** — não há mais falha: ele
-roda até estourar o orçamento de instruções (loop de engine/jogo). Ainda **não
-chega ao loop de render** (`Clear`/`DrawPrimitive`/`Present`).
+(DirectSound) e entra num estado estável de execução**. O JIT alcança `Clear` e
+`Present`, mas ainda não emite `DrawPrimitive`/`DrawIndexedPrimitive` nem chama
+`BeginScene`/`EndScene`.
+
+**Evidência atual (04/12/2026):** `EMU_JIT=1 EMU_HLE_TRACE=1
+EMU_BUDGET=3000000000` registrou 6 chamadas a `Clear` (slot 36), 4 a `Present`
+(slot 15), 0 a `BeginScene`/`EndScene` e 0 aos slots de desenho 70–73. A
+execução sem trace também chegou a 3 bilhões sem fault de memória. O EIP
+`0x574033` no dump final não significa que o engine esteja preso nessa instrução:
+um trap instrumentado registrou 1.832.537 visitas em 900 s, e o campo temporal
+do objeto `0x2220f940` avançou de `0.0` a `6.158.514,5`. O endereço pertence à
+rotina temporal/animação (`0x573fa0`), chamada por `0x574490` e `0x449aae`; o
+código progride, mas não alcança a cena com geometria. Workers continuam em
+sincronização/áudio/I/O. `Clear`/`Present` iniciais não comprovam uma cena
+renderizada.
+
+**Sessão JIT (correções de raiz, 05/12/2026):** o recompilador x86→AArch64
+deixou de ser mais lento que o interpretador e de divergir no orçamento:
+- orçamento passou a contar **instruções** (antes somava bytes, então parava em
+  EIP diferente do interpretador);
+- `lsl_imm_w` codificava `UBFM` com `imms=31` (virava `LSR`): `mov reg,[idx*8]`
+  lia o próprio opcode. Corrigido e coberto por teste;
+- operandos de memória de 32 bits agora são traduzidos (domina o jogo: 11,18M
+  de `mov_r_m` no histograma `EMU_OPSTATS`) com acesso direto ao guest;
+- handler `SIGSEGV`/`SIGBUS` com `sigsetjmp`/`siglongjmp`: ponteiro inválido
+  volta ao interpretador em vez de derrubar o processo;
+- revalidação por **época de escrita de página** (o jogo se auto-patacha);
+- corrigido `shift >= 32` no interpretador (overflow de shift).
+Medição release: JIT 200M em ~50s vs interpretador ~56s; 0 divergências em 300M
+com `EMU_JIT_VERIFY`. Falta cobrir `push/pop/leave/jcc/call/ret` para blocos
+maiores (média atual ~1,6 instruções).
+
+**LockRect:** o buffer temporário passou a ser reutilizado entre chamadas
+(capacidade inicial 4 MiB, cresce até 64 MiB), removendo a exaustão do heap
+observada após centenas de texturas. O teste JIT até 3 bilhões não repetiu esse
+fault. Próximo bloqueio: localizar qual condição de estado/câmera mantém a
+atualização temporal sem iniciar a cena com draws e validar o primeiro frame
+com geometria.
 
 Cadeia vencida nesta fase: `Direct3DCreate8` → `GetAdapterDisplayMode` →
 `GetDeviceCaps` → `CreateDevice` → `CreateTexture`/`SetTexture`/`SetClipPlane` →

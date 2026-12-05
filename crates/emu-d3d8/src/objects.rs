@@ -39,8 +39,6 @@ pub const IDIRECT3DDEVICE8: &[&str] = &[
     "SetCursorPosition",
     "ShowCursor",
     "CreateAdditionalSwapChain",
-    "GetSwapChain",
-    "GetNumberOfSwapChains",
     "Reset",
     "Present",
     "GetBackBuffer",
@@ -161,3 +159,22 @@ pub const IDIRECT3DTEXTURE8: &[&str] = &[
     "UnlockRect",
     "AddDirtyRect",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::IDIRECT3DDEVICE8;
+
+    #[test]
+    fn device8_slots_seguem_d3d8_e_nao_d3d9() {
+        assert_eq!(IDIRECT3DDEVICE8[13], "CreateAdditionalSwapChain");
+        assert_eq!(IDIRECT3DDEVICE8[14], "Reset");
+        assert_eq!(IDIRECT3DDEVICE8[15], "Present");
+        assert_eq!(IDIRECT3DDEVICE8[16], "GetBackBuffer");
+        assert_eq!(IDIRECT3DDEVICE8[20], "CreateTexture");
+        assert_eq!(IDIRECT3DDEVICE8[34], "BeginScene");
+        assert_eq!(IDIRECT3DDEVICE8[36], "Clear");
+        assert_eq!(IDIRECT3DDEVICE8[50], "SetRenderState");
+        assert_eq!(IDIRECT3DDEVICE8[70], "DrawPrimitive");
+        assert_eq!(IDIRECT3DDEVICE8.len(), 98);
+    }
+}

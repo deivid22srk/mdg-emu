@@ -25,3 +25,27 @@ fn tradutor_gera_eip_final() {
     assert!(blk.code.len() >= 3);
     assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // ret (X30)
 }
+
+#[test]
+fn emissor_lsl_imm_codifica_ubfm_correto() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.lsl_imm_w(4, 4, 3);
+    // UBFM W4, W4, #29 (immr), #28 (imms)  => 0x531D7084
+    assert_eq!(a.code[0], 0x531D_7084);
+}
+
+#[test]
+fn tradutor_conta_instrucoes_nao_bytes() {
+    use emu_cpu_jit::block::translate;
+    // `mov eax, 5` + `mov ebx, 6` + `mov ecx, 7` (5 bytes cada; não afetam flags).
+    // O orçamento é contado em **instruções** (3), não em bytes x86 (15).
+    let mut code = vec![];
+    for (reg, imm) in [(0xB8u8, 5u8), (0xBB, 6), (0xB9, 7)] {
+        code.extend_from_slice(&[reg, imm, 0x00, 0x00, 0x00]);
+    }
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.x86_len, 15, "bytes x86 cobertos");
+    assert_eq!(blk.insn_count, 3, "instruções x86 cobertas");
+}

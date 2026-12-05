@@ -20,6 +20,10 @@ pub struct GuestArena {
     base: *mut u8,
     /// Bitmap de páginas (4 KiB) para `is_mapped` e permissões.
     pages: Vec<u8>,
+    /// Contador de escrita por página (`u32`), usado pelo JIT para saber se o
+    /// código de um bloco pode ter sido modificado desde a compilação. Uma
+    /// escrita em qualquer byte da página incrementa o contador.
+    write_epoch: Vec<u32>,
     len: usize,
 }
 
@@ -50,9 +54,11 @@ impl GuestArena {
             });
         }
         let pages = vec![0u8; len / 4096];
+        let write_epoch = vec![0u32; len / 4096];
         Ok(Self {
             base: base as *mut u8,
             pages,
+            write_epoch,
             len,
         })
     }
@@ -154,6 +160,19 @@ impl GuestArena {
     pub unsafe fn write_u32_unchecked(&mut self, addr: Address, v: u32) {
         // SAFETY: garantido pelo chamador.
         unsafe { std::ptr::write_unaligned(self.host(addr) as *mut u32, v) }
+        let p = addr as usize / 4096;
+        if let Some(e) = self.write_epoch.get_mut(p) {
+            *e = e.wrapping_add(1);
+        }
+    }
+
+    /// Contador de escrita da página que contém `addr`. Muda a cada escrita na
+    /// página; o JIT guarda o valor na compilação e invalida o bloco se mudou.
+    pub fn page_write_epoch(&self, addr: Address) -> u32 {
+        self.write_epoch
+            .get(addr as usize / 4096)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -188,6 +207,14 @@ impl GuestMemory for GuestArena {
         // SAFETY: verificado por is_writable acima.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), self.host(addr), src.len());
+        }
+        // Marca as páginas tocadas: o JIT usa isto para invalidar blocos cujo
+        // código-fonte pode ter mudado (auto-patch).
+        let start = addr as usize / 4096;
+        let end = (addr as usize + src.len()).div_ceil(4096);
+        let we_len = self.write_epoch.len();
+        for e in &mut self.write_epoch[start..end.min(we_len)] {
+            *e = e.wrapping_add(1);
         }
         Ok(())
     }

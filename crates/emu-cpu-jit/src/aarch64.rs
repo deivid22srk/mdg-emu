@@ -270,11 +270,12 @@ impl Asm {
         self.emit(0x0B00_0000 | (rm << 16) | (scale << 10) | (rn << 5) | rd);
     }
 
-    /// `LSL Wd, Wn, #shift`.
+    /// `LSL Wd, Wn, #shift` (alias `UBFM Wd, Wn, #(-shift mod 32), #(31-shift)`).
     pub fn lsl_imm_w(&mut self, rd: u32, rn: u32, shift: u32) {
-        // UBFM Wd, Wn, #(-shift mod 32), #31
-        let immr = (32 - shift) & 31;
-        self.emit(0x5300_0000 | (immr << 16) | (31 << 10) | (rn << 5) | rd);
+        let s = shift & 31;
+        let immr = (32 - s) & 31;
+        let imms = 31 - s;
+        self.emit(0x5300_0000 | (immr << 16) | (imms << 10) | (rn << 5) | rd);
     }
 
     /// `LSR Wd, Wn, #shift`.
@@ -325,6 +326,17 @@ impl Asm {
     pub fn b_cond(&mut self, cond: u32, off_words: i32) {
         let imm19 = (off_words as u32) & 0x7FFFF;
         self.emit(0x5400_0000 | (imm19 << 5) | cond);
+    }
+
+    /// `SUB Xd, Xn, #imm` (SP pode ser `Xn`/`Xd`).
+    pub fn sub_imm_x_sp(&mut self, rd: u32, rn: u32, imm: u32) {
+        // imm12 ocupa [21:10]; op=1 (SUB), S=0, shift=0.
+        self.emit(0xD100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
+    /// `ADD Xd, Xn, #imm` (SP permitido).
+    pub fn add_imm_x_sp(&mut self, rd: u32, rn: u32, imm: u32) {
+        self.emit(0x9100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
     }
 
     /// `RET` (retorna para `X30`, o link register).

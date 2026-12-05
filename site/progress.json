@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-04T19:32:14.148528-03:00",
-  "generatedEpoch": 1796423534,
+  "generatedAt": "2026-12-05T03:08:01.291502-03:00",
+  "generatedEpoch": 1796450881,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -10,8 +10,8 @@
     "approach": "Emulação HLE — sem Wine, DXVK, Box64 ou FEX",
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
-    "updateBasis": "o jogo inicializa D3D8, DirectSound e DirectInput e abre",
-    "commitCount": 117,
+    "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
+    "commitCount": 138,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -37,8 +37,8 @@
     ]
   },
   "metrics": {
-    "instructions": 50000000,
-    "instructionsLabel": "instruções verificadas (JIT = interp)",
+    "instructions": 3000000000,
+    "instructionsLabel": "orçamento executado no JIT (não equivale a frame)",
     "fps": 0,
     "fpsLabel": "jogo ainda não renderiza (overlay pronto)",
     "mode": "JIT",
@@ -47,8 +47,8 @@
     "tests": 45,
     "testsSource": "cargo test --workspace (45 verdes / documentado)",
     "clippyClean": true,
-    "blocker": "RenderWare: acesso virtual por ponteiro nulo em 0x4f1eec ([0x20123004]=0)",
-    "lastRun": "2026-12-04T19:32:14.148528-03:00"
+    "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
+    "lastRun": "2026-12-05T03:08:01.291502-03:00"
   },
   "milestones": [
     {
@@ -98,7 +98,7 @@
       "name": "D3D8 mínimo",
       "percent": 85,
       "status": "progress",
-      "detail": "Direct3DCreate8 -> CreateDevice -> texturas -> BeginScene no jogo real; PE de teste valida Clear/Present."
+      "detail": "No JIT real: 6 Clear e 4 Present; ainda sem BeginScene nem draws."
     },
     {
       "id": "M7",
@@ -110,9 +110,9 @@
     {
       "id": "M8",
       "name": "Madagascar até o menu",
-      "percent": 25,
+      "percent": 30,
       "status": "blocked",
-      "detail": "O jogo abre Title.stream/global.stream; bloqueado no parser RenderWare em 0x4f1eec, antes de Clear/Present."
+      "detail": "JIT chega a Clear/Present (6/4), mas após 3B instruções ainda não emite BeginScene nem draws; rotina temporal 0x574033 progride, condição para iniciar a cena segue desconhecida."
     },
     {
       "id": "M9",
@@ -222,7 +222,7 @@
       "name": "D3D8 (COM + HLE)",
       "crate": "emu-d3d8",
       "percent": 80,
-      "detail": "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo cria device/texturas e chama BeginScene."
+      "detail": "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo alcança Clear/Present, sem draws ainda."
     },
     {
       "name": "DirectSound",
@@ -258,28 +258,31 @@
     "verifyCommand": "EMU_JIT_VERIFY=1 emu run Game.exe",
     "enableCommand": "EMU_JIT=1 emu run Game.exe",
     "benchmark": {
-      "speedup": 1.3,
-      "slowerThan": "interpretador",
-      "blockLength": 9,
-      "note": "Ainda ~1,3x mais lento que o interpretador: blocos curtos (~9 instruções) e partes com memória ficam no interpretador. Correção e equivalência vieram primeiro."
+      "speedup": 1.11,
+      "slowerThan": "interpretador (superado)",
+      "blockLength": 1.56,
+      "note": "Release: JIT 200M em ~50s vs interpretador ~56s. Blocos ainda curtos (~1,6 instruções) porque operandos de memória terminam o bloco; ganho cresce ao cobrir push/pop/jcc."
     },
     "coverage": [
-      "mov",
-      "add",
-      "sub",
-      "and/or/xor",
-      "inc",
-      "dec",
-      "jmp/jcc",
-      "call/ret",
-      "flags"
+      "mov/add/sub/and/or/xor/inc/dec",
+      "operandos de memória 32 bits",
+      "recuperação de SIGSEGV via sigsetjmp",
+      "revalidação por época de página (auto-patch)",
+      "flags NZCV->EFLAGS"
     ],
     "notCovered": [
-      "lea (recusado conscientemente)",
       "operandos de 16 bits (recusados)",
-      "acessos à memória do guest (caem no interpretador)"
+      "push/pop/leave/jcc/call/ret (no interpretador)",
+      "shift/lea (no interpretador)"
     ],
     "fixes": [
+      "Alocador de código por *chunks* (1 MiB) + teto de 400k blocos: o RSS caiu de ~2,7 GB (mmap por bloco) para ~57 MB em execucoes longas — antes o proprio emulador derrubava o Termux.",
+      "Contabilidade do orçamento passou a contar instruções (não bytes): JIT e interpretador param no mesmo EIP.",
+      "Corrigido o emissor de LSL imediato (codificava UBFM como LSR); `mov reg,[idx*8+disp]` lia o opcode.",
+      "Operandos de memória de 32 bits traduzidos com acesso direto ao guest.",
+      "Handler de SIGSEGV/SIGBUS com sigsetjmp/siglongjmp: acesso inválido volta ao interpretador em vez de derrubar o processo.",
+      "Revalidação por época de escrita de página (auto-patch): elimina execução de código obsoleto que causava fault em 0x5614e4.",
+      "Corrigido shift ≥32 no interpretador (overflow de shift) achado ao destravar o JIT.",
       {
         "hash": "90ed595",
         "title": "RET X30 em vez de X0",
@@ -339,24 +342,24 @@
       "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
       "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
       "Abre LEVELS\\\\Title.stream e levels\\\\global.stream; os 5912 bytes verificados de Title.stream coincidem com o arquivo.",
+      "JIT com orçamento 3B: Clear=6 e Present=4; LockRect reutiliza buffer e não esgota heap.",
       "JIT e interpretador chegam ao mesmo bloqueio; EMU_JIT_VERIFY não reporta divergência nesse percurso."
     ],
     "missing": [
-      "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
-      "Fault em 0x4f1eec ao chamar método virtual através de [0x20123004]=0 no parser RenderWare.",
-      "Callback de construção 0x4f4b00 ocorre; investigar retorno/callbacks de 0x4f4e40 e a montagem do plugin de tipo 4.",
+      "Ainda não há cena: Clear=6 / DrawPrimitive e slots 70–73=0 / Present=4; BeginScene/EndScene=0.",
+      "Sem draws após 3B instruções JIT. 0x574033 é rotina temporal/animação revisitada (1.832.537 traps; campo progride), não um hang; descobrir condição de início da cena.",
       "Access violation enviada ao SEH não é tratada: handlers retornam ExceptionContinueSearch (1) e preservam o EIP do fault."
     ],
     "counters": {
-      "clear": 0,
+      "clear": 6,
       "drawPrimitive": 0,
-      "present": 0
+      "present": 4
     },
     "blocker": {
-      "title": "RenderWare: campo de plugin nulo no parser de objetos",
-      "address": "0x4f1eec",
-      "via": "engine+0x84 (0x4f1dd0) -> dispatch tipo 4 -> objeto 0x20123004",
-      "detail": "O jogo abre `LEVELS\\Title.stream` e `levels\\global.stream`; portanto, a hipótese anterior de que nenhum stream era aberto está descartada. Os 5912 bytes lidos de `Title.stream` foram comparados com o arquivo e coincidem byte a byte."
+      "title": "Render ainda não chega à cena com geometria",
+      "address": "0x574033",
+      "via": "JIT 3B: Clear=6, Present=4, BeginScene=0, draws=0; rotina 0x574033 é ativa e progride",
+      "detail": "LockRect deixa de esgotar o heap; 0x574033 pertence à atualização temporal/animação e progride. A condição que iniciaria a cena com geometria ainda é desconhecida."
     }
   },
   "evidence": {
@@ -437,6 +440,18 @@
   ],
   "commits": [
     {
+      "hash": "96e4b04",
+      "date": "2026-12-04T19:35:34-03:00",
+      "message": "Merge remote-tracking branch 'origin/redesign/material3-expressive' into core-master",
+      "tag": "Core"
+    },
+    {
+      "hash": "6e08f63",
+      "date": "2026-12-04T19:32:14-03:00",
+      "message": "site: inclui evidência do callback RenderWare",
+      "tag": "CI"
+    },
+    {
       "hash": "5c99d5a",
       "date": "2026-12-04T19:32:13-03:00",
       "message": "docs: registra retorno de sucesso do callback RenderWare",
@@ -491,16 +506,52 @@
       "tag": "HLE"
     },
     {
+      "hash": "c2cd623",
+      "date": "2026-12-04T17:23:33-03:00",
+      "message": "docs(redesign): PR #1, merge com master e CI final",
+      "tag": "Docs"
+    },
+    {
       "hash": "62c615b",
       "date": "2026-12-04T17:23:18-03:00",
       "message": "hle: despacho SEH opt-in (EMU_SEH) com ExceptionRecord/ContextRecord reais na cadeia fs:[0]; + gate de ativacao no Title.stream + trace de fault no call_guest. 44 testes verdes",
       "tag": "HLE"
     },
     {
+      "hash": "c680756",
+      "date": "2026-12-04T17:10:06-03:00",
+      "message": "Merge remote-tracking branch 'origin/master' into redesign/material3-expressive",
+      "tag": "Core"
+    },
+    {
+      "hash": "f430559",
+      "date": "2026-12-04T17:09:16-03:00",
+      "message": "docs(redesign): rodada 2 concluída (CI 47412760390, nota 8,4, bloqueio externo)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "0d37b58",
+      "date": "2026-12-04T16:52:14-03:00",
+      "message": "feat(ui): diagnóstico real da ponte JNI + relatórios da rodada 1",
+      "tag": "Core"
+    },
+    {
+      "hash": "21411c3",
+      "date": "2026-12-04T16:36:25-03:00",
+      "message": "fix(ui): rodada 2 — orientação, previews, largura e limpeza",
+      "tag": "Core"
+    },
+    {
       "hash": "2cd781d",
       "date": "2026-12-04T16:13:07-03:00",
       "message": "hle: trace de bytes dos reads de 12B (cabecalho de chunk RW) para diagnostico",
       "tag": "HLE"
+    },
+    {
+      "hash": "47d0d83",
+      "date": "2026-12-04T16:11:49-03:00",
+      "message": "fix(ui): corrige sobreposição dos controles na prévia e polimentos finais",
+      "tag": "Core"
     },
     {
       "hash": "8819271",
@@ -527,6 +578,12 @@
       "tag": "HLE"
     },
     {
+      "hash": "67e5a35",
+      "date": "2026-12-04T15:40:41-03:00",
+      "message": "fix(ui): polimento visual da rodada 1",
+      "tag": "Core"
+    },
+    {
       "hash": "11a3808",
       "date": "2026-12-04T15:36:53-03:00",
       "message": "hle: trace de diagnostico (EMU_HLE_TRACE) para CreateFileMappingA/MapViewOfFile",
@@ -545,15 +602,51 @@
       "tag": "SSE"
     },
     {
+      "hash": "4fe45a1",
+      "date": "2026-12-04T14:54:39-03:00",
+      "message": "fix(lint): remove excludes de backup fora das inclusões (FullBackupContent)",
+      "tag": "Core"
+    },
+    {
+      "hash": "384d7d4",
+      "date": "2026-12-04T14:46:34-03:00",
+      "message": "fix(ui): IntArray.toList() antes de mapNotNull na lista de gamepads",
+      "tag": "Core"
+    },
+    {
+      "hash": "1c13bcb",
+      "date": "2026-12-04T14:41:03-03:00",
+      "message": "fix(ui): lista gamepads com InputDevice.getDeviceIds() público",
+      "tag": "Core"
+    },
+    {
       "hash": "884524e",
       "date": "2026-12-04T14:39:24-03:00",
       "message": "hle: trace de diagnostico do WndProc (EMU_HLE_TRACE mostra msg despachada); confirma que WM_ACTIVATE/WM_SETFOCUS/WM_PAINT chegam ao WndProc do jogo (0x464370) e o loop atinge o frame do engine (0x4620d0/0x464a5f)",
       "tag": "HLE"
     },
     {
+      "hash": "026cece",
+      "date": "2026-12-04T14:34:40-03:00",
+      "message": "fix(ui): usa InputManager.getInputDeviceIds() (API explícita)",
+      "tag": "CI"
+    },
+    {
       "hash": "e8786fe",
       "date": "2026-12-04T14:30:45-03:00",
       "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
+    {
+      "hash": "acb94dc",
+      "date": "2026-12-04T14:29:30-03:00",
+      "message": "fix(ui): compila SettingsRepository/DataStore, imports de setValue e gamepad",
+      "tag": "Core"
+    },
+    {
+      "hash": "30453ae",
+      "date": "2026-12-04T14:23:05-03:00",
+      "message": "feat(ui): redesign completo em Compose + Material 3 Expressive (rodada 1)",
       "tag": "Core"
     },
     {
@@ -567,6 +660,42 @@
       "date": "2026-12-04T14:01:52-03:00",
       "message": "core: traz para o master as correcoes de HLE que destravaram o jogo (dinput8.dll, shell32.dll SHGetFolderPathA, GetSystemDirectoryA/GetWindowsDirectoryA, contagens do IDirectInputDevice8, despacho real de mensagens user32 com WndProc, call_guest que salva/restaura esp) + docs/NEXT.md. Commits originalmente feitos na branch do redesign; aqui isolados no master sem o trabalho de UI Android",
       "tag": "Android"
+    },
+    {
+      "hash": "c5bdd13",
+      "date": "2026-12-04T13:52:42-03:00",
+      "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
+    {
+      "hash": "d76f560",
+      "date": "2026-12-04T13:51:55-03:00",
+      "message": "HLE/user32: despacho real de mensagens. RegisterClassExA captura o WndProc; CreateWindowExA enfileira WM_ACTIVATE/WM_SETFOCUS/WM_PAINT; PeekMessageA desenfileira; DispatchMessageA chama o WndProc do guest. call_guest salva/restaura esp (rotinas stdcall ret imm). O engine agora recebe ativacao/foco e avanca para o render (0x4f1eec, 18 BeginScene)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "d260954",
+      "date": "2026-12-04T13:35:24-03:00",
+      "message": "site: progress.json atualizado",
+      "tag": "Core"
+    },
+    {
+      "hash": "471dfbf",
+      "date": "2026-12-04T13:14:25-03:00",
+      "message": "docs: NEXT.md documenta o marco de estabilidade (jogo roda 15M de instrucoes sem crash, 3 threads; correcoes de raiz: CoCreateInstance EAX, GetSystemDirectoryA, dinput8, shell32). site/progress.json atualizado",
+      "tag": "Docs"
+    },
+    {
+      "hash": "5221bec",
+      "date": "2026-12-04T13:02:33-03:00",
+      "message": "HLE: corrige contagens do IDirectInputDevice8 (SetDataFormat=1, SetEventNotification=1) + modulo shell32.dll (SHGetFolderPathA). Com isso o jogo NAO crasha mais: roda 15M de instrucoes em 2 threads estaveis (loop principal em 0x464a56 e worker em 0x51ccb3)",
+      "tag": "Threads"
+    },
+    {
+      "hash": "377b707",
+      "date": "2026-12-04T12:53:10-03:00",
+      "message": "HLE: GetSystemDirectoryA/GetWindowsDirectoryA reais + modulo dinput8.dll (DirectInput8Create) + resolve() normaliza nome-base da DLL. O engine montava 'C:\\WINDOWS\\SYSTEM32\\dinput8.dll' com GetSystemDirectoryA stub (0) -> LoadLibraryA falhava e um ponteiro de funcao ficava null (crash 0x51bf9a). Agora o jogo inicializa DirectInput e avanca para 0x51bc48",
+      "tag": "HLE"
     },
     {
       "hash": "a3bcb7b",
@@ -1140,7 +1269,7 @@
     }
   ],
   "history": {
-    "total": 117,
+    "total": 138,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1148,10 +1277,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "5c99d5a",
-      "date": "2026-12-04T19:32:13-03:00",
-      "message": "docs: registra retorno de sucesso do callback RenderWare",
-      "tag": "Docs"
+      "hash": "96e4b04",
+      "date": "2026-12-04T19:35:34-03:00",
+      "message": "Merge remote-tracking branch 'origin/redesign/material3-expressive' into core-master",
+      "tag": "Core"
     }
   }
 }

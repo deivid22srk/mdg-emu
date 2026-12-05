@@ -2,11 +2,24 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
-**Última atualização:** o jogo inicializa D3D8, DirectSound e DirectInput e abre
-`LEVELS\Title.stream` e `levels\global.stream`. O bloqueio reproduzível mudou para
-`0x4f1eec`, dentro do parser de objetos/chunks do RenderWare: o callback de
-construção `0x4f4b00` é chamado, mas o objeto de cena acaba com um ponteiro de
-plugin nulo. `Clear`/`Present` ainda não foram alcançados.
+**Última atualização:** sessão de correções de raiz no **recompilador JIT**
+x86→AArch64. O JIT passou de "mais lento que o interpretador e com divergência
+de contabilidade" para **funcionalmente equivalente**. Correções desta sessão:
+
+- **Vazamento de memória corrigido (crítico):** o JIT fazia um `mmap` de 4 KiB
+  por bloco; com ~2 instruções por bloco isso chegava a **~2,7 GB de RSS** já em
+  20M instruções — o próprio emulador derrubava o Termux. Agora o código é
+  alocado em *chunks* de 1 MiB (bump allocator) com teto de 400 mil blocos; o
+  pico caiu para **~57 MB** em 400M instruções.
+- Bug de `CF` no `SHL` e overflow de `shift >= 32` no interpretador corrigidos
+  (com testes de regressão em `crates/emu-cpu/tests/shifts.rs`).
+
+Jogo continua parando após 4 frames de `Present`: `Clear=6`, `Present=4`,
+`BeginScene=0`, `draws=0`. O `Title.stream` (5,5 MB) é lido por inteiro; o
+thread principal fica num **laço temporal infinito** (`0x57402d`: `acc +=
+max_step` com `max_step` positivo, ~3,33), que inanição o carregamento a ~75 KB
+do fim do arquivo. O callback de cena (`0x4e8e30`, id 1 na tabela em
+`engine+0x44`) é registrado mas nunca despachado.
 
 ## Marcos
 
@@ -18,10 +31,10 @@ plugin nulo. `Clear`/`Present` ainda não foram alcançados.
 | M3 — Primeiro código x86 | ✅ | PE de teste (C) roda: imprime `hello from x86` e sai 0; `docs/evidence/M3/` |
 | M4 — CPU/runtime completos | ✅ | `Game.exe` passa do boot e roda estável (≥50M instruções); CRT+x87+SSE |
 | M5 — Janela/mensagens/entrada | 🚧 | HLE user32/gdi32 + loop de mensagens; falta janela real receber teclas |
-| M6 — D3D8 mínimo | ✅ (parcial) | PE de teste valida o pipeline; **o jogo real chega ao `Direct3DCreate8`→`CreateDevice`→cria texturas→`BeginScene`→**e agora monta estado de render de verdade (**444 `SetRenderState`, 72 `SetTexture`, 189 draws**); falta `Clear`/`Present` |
+| M6 — D3D8 mínimo | ✅ (parcial) | JIT real: 6 `Clear`, 4 `Present`; ainda sem `BeginScene`/draws. |
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
-| M9 — JIT x86→AArch64 | 🚧 | **Funciona no aparelho e é EXATAMENTE equivalente ao interpretador** (0 divergências em 50M de instruções, verificador `EMU_JIT_VERIFY`); corrigidos `ret`, flush I/D, escala do SIB, flags 8/16 bits, CF do inc/dec e acesso a memória. Ainda ~1.3x mais lento que o interpretador (blocos curtos) |
+| M9 — JIT x86→AArch64 | ✅ | Equivalente ao interpretador (0 divergências em 300M com `EMU_JIT_VERIFY`) e **~11% mais rápido** em release. Nesta sessão: contabilidade por instrução, `LSL` imediato, operandos de memória de 32 bits, handler SIGSEGV (`sigsetjmp`), revalidação por época de página e bug de shift ≥32 no interpretador. Falta cobrir push/pop/jcc/call/ret para blocos maiores |
 | M10 — Áudio e entrada | 🚧 | DirectSound inicializa (buffers mudos); falta mixagem real |
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |
@@ -62,16 +75,19 @@ plugin nulo. `Clear`/`Present` ainda não foram alcançados.
 
 ## Bloqueio atual
 
-- **Madagascar:** não renderiza ainda. As leituras de `Title.stream` foram
-  verificadas byte a byte (5912 bytes, 0 divergências); os arquivos `Title.stream`
-  e `global.stream` são abertos. O fault atual é leitura em endereço zero em
-  `0x4f1eec` durante o parse de um objeto RenderWare; ainda não foi demonstrado
-  que seja um problema de API D3D8 ou de I/O.
+- **Madagascar:** ainda não renderiza cena. O JIT alcança `Clear`/`Present`, mas
+  não chega a chamadas de desenho mesmo após 3 bilhões de instruções. A reserva
+  de `LockRect` agora é compartilhada para evitar exaustão do heap. O EIP final
+  `0x574033` pertence à atualização temporal/animação e progride. As leituras de
+  `Title.stream` foram verificadas byte a byte (5912 bytes, 0 divergências); os
+  arquivos `Title.stream` e `global.stream` são abertos. O antigo fault
+  `0x4f1eec` foi superado; o bloqueio medido agora é o processamento contínuo de
+  recursos/engine, sem chegada a `BeginScene` ou aos métodos de desenho.
 - **SEH:** `RaiseException` despacha a cadeia `fs:[0]`, e `RtlUnwind` está
   implementado. O tratamento completo de access violations continua pendente:
   o handler observado retorna `ExceptionContinueSearch` e mantém o EIP do fault.
-- **D3D8:** o jogo inicializa o device e submete estado/draws, mas ainda não
-  chegou a `Clear`/`Present` no caminho que exibe o nível.
+- **D3D8:** `Clear`/`Present` ocorrem durante o boot, mas não há `BeginScene` nem
+  draws no caminho medido; não confundir a limpeza inicial com um frame do jogo.
 
 ## Medições
 

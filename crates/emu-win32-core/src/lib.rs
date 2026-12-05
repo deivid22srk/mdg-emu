@@ -1110,6 +1110,13 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             if std::env::var("EMU_FILE_TRACE").is_ok() {
                 eprintln!("[ReadFile] h={handle:#x} want={want} got={}", data.len());
             }
+            if std::env::var("EMU_FILE_OFFSET_TRACE").is_ok() {
+                let pos = ctx.file_tell(handle).unwrap_or(0);
+                eprintln!(
+                    "[ReadFile] h={handle:#x} off={pos} want={want} got={}",
+                    data.len()
+                );
+            }
             if std::env::var("EMU_DUMP_READS").is_ok() && handle == 0x204c {
                 use std::io::Write as _;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(

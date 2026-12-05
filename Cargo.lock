@@ -103,6 +103,7 @@ name = "emu-cpu"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-mem",
 ]
 
 [[package]]

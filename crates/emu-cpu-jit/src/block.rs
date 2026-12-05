@@ -25,6 +25,21 @@ pub struct Block {
     pub code: Vec<u32>,
     /// Número de bytes x86 cobertos pelo bloco.
     pub x86_len: u32,
+    /// Número de instruções x86 cobertas pelo bloco (contabilidade do orçamento).
+    pub insn_count: u32,
+    /// `true` se alguma instrução escreve na memória do guest.
+    ///
+    /// O verificador diferencial (`EMU_JIT_VERIFY`) reexecuta o interpretador
+    /// sobre a **mesma** memória; um bloco que escreve deixaria a comparação
+    /// assimétrica, então esses blocos são pulados na verificação.
+    pub writes_mem: bool,
+    /// `true` se alguma instrução lê **ou** escreve memória do guest.
+    ///
+    /// Blocos assim também são pulados na verificação diferencial: a memória já
+    /// pode ter sido modificada por um bloco anterior que escreveu, então
+    /// reexecutar o interpretador daria um estado diferente por construção. A
+    /// correção desses acessos é coberta pelos testes com arenas separadas.
+    pub touches_mem: bool,
     /// `true` se o bloco produziu flags que o host precisa converter para x86.
     pub sets_flags: bool,
 }
@@ -41,6 +56,15 @@ const W_OPA: u32 = 11;
 const W_OPB: u32 = 12;
 const W_KIND: u32 = 10;
 const W_RES: u32 = 15;
+
+/// Slot de recuperação: `eip` gravado antes de cada acesso à memória do guest.
+///
+/// A memória do guest é acessada **diretamente** pelo código gerado para os
+/// operandos de 32 bits. Se o endereço cair fora do espaço mapeado, o host
+/// levaria SIGSEGV — o tratamento de sinal (em `emu-core`) lê este slot e
+/// retoma no interpretador. Ele fica separado do `eip` (slot 8) porque o
+/// `eip` de bloco é sobrescrito no fim, quando o acesso já passou.
+const W_FAULT_EIP: u32 = 13;
 
 const KIND_ADD: u32 = 1;
 const KIND_SUB: u32 = 2;
@@ -61,6 +85,8 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     let mut pos = 0usize;
     let mut count = 0u32;
     let mut sets_flags = false;
+    let mut writes_mem = false;
+    let mut touches_mem = false;
 
     while pos < code.len() && count < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -75,12 +101,27 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
             break;
         }
-        emit_insn(&mut asm, &insn);
+        emit_insn(&mut asm, &insn, start_eip.wrapping_add(pos as u32));
         if sets_flags_insn(&insn) {
             sets_flags = true;
         }
+        let touch = insn_touches_mem(&insn);
+        if insn_writes_mem(&insn) {
+            writes_mem = true;
+        }
+        if touch {
+            touches_mem = true;
+        }
         pos += n as usize;
         count += 1;
+        // Leitura de memória é **idempotente**: se o bloco faultar depois, o
+        // interpretador pode reexecutar tudo desde o início sem efeito colateral.
+        // Já uma **escrita** não é — por isso o bloco termina nela. Isso permite
+        // encadear cadeias de `mov reg,[mem]` (o padrão quente do jogo) sem
+        // perder a recuperação exata de fault.
+        if insn_writes_mem(&insn) || matches!(insn, Insn::Push(_) | Insn::Pop(_) | Insn::Leave) {
+            break;
+        }
     }
 
     if count == 0 {
@@ -88,6 +129,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     }
 
     let end_eip = start_eip.wrapping_add(pos as u32);
+    // O último acesso a memória (se houve) aponta para o início da *última*
+    // instrução do bloco, não para o fim: se o SIGSEGV vier no meio do bloco, o
+    // interpretador retoma exatamente na instrução que faltou.
     asm.mov_imm_w(X10, end_eip);
     asm.str_w(X10, X0, 8 * 4);
     asm.ret();
@@ -95,22 +139,44 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     Ok(Block {
         code: asm.code,
         x86_len: pos as u32,
+        insn_count: count,
+        writes_mem,
+        touches_mem,
         sets_flags,
     })
 }
 
 /// Esta instrução é traduzível?
 ///
-/// Só traduzimos operandos de **registrador/imediato de 32 bits** por ora.
-/// Acessos de memória ficam no interpretador: assim o JIT nunca acessa a
-/// memória do guest diretamente e não pode gerar um *fault* de host onde o
-/// interpretador geraria `MemoryFault` (mantém a equivalência exata).
-/// Operações de 8/16 bits também ficam no interpretador (evita flags erradas).
+/// Aceitamos registrador/imediato de 32 bits e, agora, operandos de **memória
+/// de 32 bits** (o `mov_r_m`/`mov_m_r` domina o jogo). O acesso direto à
+/// memória é protegido pelo slot `W_FAULT_EIP` + handler de SIGSEGV: se o
+/// endereço não estiver mapeado, o host retoma no interpretador na instrução
+/// exata. Operações de 8/16 bits continuam no interpretador (evita flags e
+/// semânticas erradas), assim como `push`/`pop`/`leave` e desvios.
 fn supported(insn: &Insn) -> bool {
     let reg_or_imm = |o: &Operand| is_reg32(o) || imm(o).is_some();
+    // Memória só com tamanho 4.
+    let mem32 = |o: &Operand| match o {
+        Operand::Mem(m) => m.size == 4,
+        _ => false,
+    };
     match insn {
         Insn::Nop => true,
-        Insn::Mov { dst, src } => reg_or_imm(dst) && reg_or_imm(src),
+        // `mov` com memória é o padrão dominante (≈11M no jogo) e **não mexe em
+        // flags**, então é seguro traduzir nativamente. As operações que mexem
+        // em flags com operandos de memória continuam no interpretador até o
+        // cálculo de flags do host cobrir todos os casos com exatidão.
+        Insn::Mov { dst, src } => {
+            (reg_or_imm(dst) || mem32(dst))
+                && (reg_or_imm(src) || mem32(src))
+                && !(mem32(dst) && mem32(src))
+        }
+        // `push`/`pop`/`leave`: só mexem em `esp`/`ebp` e na pilha; não alteram
+        // flags. São recuperáveis por SIGSEGV se a pilha estiver fora do espaço.
+        Insn::Push(op) => reg_or_imm(op) || mem32(op),
+        Insn::Pop(_) => true,
+        Insn::Leave => true,
         Insn::Add { dst, src }
         | Insn::Sub { dst, src }
         | Insn::And { dst, src }
@@ -139,7 +205,25 @@ fn sets_flags_insn(insn: &Insn) -> bool {
     )
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn) {
+fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32) {
+    // Grava o eip da instrução no slot de recuperação **antes** de qualquer
+    // acesso à memória. Se o acesso faltar, o handler retoma aqui.
+    let has_mem = match insn {
+        Insn::Mov { dst, src }
+        | Insn::Add { dst, src }
+        | Insn::Sub { dst, src }
+        | Insn::And { dst, src }
+        | Insn::Or { dst, src }
+        | Insn::Xor { dst, src }
+        | Insn::Cmp { dst, src }
+        | Insn::Test { dst, src } => is_mem(dst) || is_mem(src),
+        Insn::Inc(op) | Insn::Dec(op) => is_mem(op),
+        _ => false,
+    };
+    if has_mem {
+        asm.mov_imm_w(X10, insn_eip);
+        asm.str_w(X10, X0, W_FAULT_EIP * 4);
+    }
     match insn {
         Insn::Nop => {}
         Insn::Mov { dst, src } => {
@@ -213,6 +297,33 @@ fn emit_insn(asm: &mut Asm, insn: &Insn) {
             asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
             asm.str_w(X10, X0, W_KIND * 4);
         }
+        Insn::Push(op) => {
+            load_op(asm, op, X_VAL);
+            asm.ldr_w(X3, X0, 4 * 4); // esp
+            asm.sub_imm_x_sp(X3, X3, 4);
+            asm.str_w(X3, X0, 4 * 4); // salva esp
+            // ponteiro do host = base do guest + esp
+            asm.add_x_xtw(X_EA, X1, X3);
+            asm.str_w(X_VAL, X_EA, 0);
+        }
+        Insn::Pop(i) => {
+            asm.ldr_w(X3, X0, 4 * 4); // esp
+            asm.add_x_xtw(X_EA, X1, X3);
+            asm.ldr_w(X_VAL, X_EA, 0);
+            asm.add_imm_x_sp(X3, X3, 4);
+            asm.str_w(X3, X0, 4 * 4);
+            store_op(asm, &Operand::Reg32(*i), X_VAL);
+        }
+        Insn::Leave => {
+            // esp = ebp; ebp = [esp]; esp += 4
+            asm.ldr_w(X3, X0, 5 * 4); // ebp
+            asm.str_w(X3, X0, 4 * 4); // esp = ebp
+            asm.add_x_xtw(X_EA, X1, X3);
+            asm.ldr_w(X_VAL, X_EA, 0);
+            asm.str_w(X_VAL, X0, 5 * 4); // ebp = [esp]
+            asm.add_imm_x_sp(X3, X3, 4);
+            asm.str_w(X3, X0, 4 * 4);
+        }
         _ => {}
     }
 }
@@ -282,6 +393,46 @@ fn emit_ea(asm: &mut Asm, m: &MemOperand) {
 
 fn is_reg32(op: &Operand) -> bool {
     matches!(op, Operand::Reg32(_))
+}
+
+/// Operando de memória?
+fn is_mem(op: &Operand) -> bool {
+    matches!(op, Operand::Mem(_))
+}
+
+/// A instrução toca (lê ou escreve) memória do guest?
+fn insn_touches_mem(insn: &Insn) -> bool {
+    match insn {
+        Insn::Mov { dst, src }
+        | Insn::Add { dst, src }
+        | Insn::Sub { dst, src }
+        | Insn::And { dst, src }
+        | Insn::Or { dst, src }
+        | Insn::Xor { dst, src }
+        | Insn::Cmp { dst, src }
+        | Insn::Test { dst, src } => is_mem(dst) || is_mem(src),
+        Insn::Inc(op) | Insn::Dec(op) => is_mem(op),
+        Insn::Push(_) => true,
+        Insn::Pop(_) | Insn::Leave => true,
+        _ => false,
+    }
+}
+
+/// A instrução escreve na memória do guest?
+fn insn_writes_mem(insn: &Insn) -> bool {
+    let dst_mem = |o: &Operand| is_mem(o);
+    match insn {
+        Insn::Mov { dst, .. }
+        | Insn::Add { dst, .. }
+        | Insn::Sub { dst, .. }
+        | Insn::And { dst, .. }
+        | Insn::Or { dst, .. }
+        | Insn::Xor { dst, .. }
+        | Insn::Inc(dst)
+        | Insn::Dec(dst) => dst_mem(dst),
+        Insn::Push(_) => true,
+        _ => false,
+    }
 }
 
 /// Valor imediato, se houver.

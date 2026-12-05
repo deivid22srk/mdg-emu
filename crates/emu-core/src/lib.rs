@@ -147,7 +147,11 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
 pub fn winmm_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     fn time_get_time(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(ctx.tick_count())
+        let t = ctx.tick_count();
+        if std::env::var("EMU_TIME_TRACE").is_ok() {
+            eprintln!("[timeGetTime] -> {t} ms");
+        }
+        Ok(t)
     }
     fn time_begin_period(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let _ = ctx.arg32(0)?;
@@ -537,6 +541,25 @@ pub struct Machine {
     pub watch_addr: Option<u32>,
     /// Endereço de função do guest cuja entrada deve ser logada (diagnóstico).
     pub trap_entry: Option<u32>,
+    /// Multi-trap: lista de `(endereço, contagem)` monitorada silenciosamente.
+    pub trap_points: Vec<(u32, u64)>,
+    /// Janela de trace de EIPs: quando `Some((start, end, count))`, registra os
+    /// EIPs das próximas `count` instruções (a partir da instrução `start`).
+    pub eip_trace_window: Option<(u32, u32, u32)>,
+    /// EIPs registrados na janela.
+    pub eip_trace: Vec<u32>,
+    /// Contagem silenciosa de entradas no `trap_entry` (sem log por chamada).
+    pub trap_hits: u64,
+    /// Último ESP observado na entrada do `trap_entry` (diagnóstico).
+    pub trap_last_esp: u32,
+    /// Imprime um resumo de progresso a cada N instruções (0 = desligado).
+    pub status_every: u64,
+    /// Contador de "dicas" de progresso do render (log único por evento).
+    pub render_hints: std::collections::HashSet<&'static str>,
+    /// Contadores de render D3D8.
+    pub counters: RenderCounters,
+    /// Histograma de tipos de instrução x86 (diagnóstico `EMU_OPSTATS`).
+    pub op_stats: std::collections::HashMap<String, u64>,
     /// Modo de verificação: compara o JIT com o interpretador bloco a bloco.
     pub verify_jit: bool,
     /// Ponteiro para a linha de comando em memória do guest.
@@ -615,6 +638,27 @@ pub struct Machine {
     pub last_clear: Option<emu_api::gpu::ClearColor>,
     /// Se o D3D8 pediu `Present` desde a última leitura.
     pub present_pending: bool,
+    /// Buffer temporário reutilizável para `LockRect` do D3D8.
+    pub d3d8_lockrect_buffer: Address,
+    /// Capacidade do buffer temporário de `LockRect`.
+    pub d3d8_lockrect_capacity: u32,
+}
+
+/// Contadores de eventos de render do D3D8 (diagnóstico e progresso).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RenderCounters {
+    /// Chamadas a `Clear`.
+    pub clear: u64,
+    /// Chamadas a `BeginScene`.
+    pub begin_scene: u64,
+    /// Chamadas a `EndScene`.
+    pub end_scene: u64,
+    /// Chamadas a `Present`.
+    pub present: u64,
+    /// Chamadas de desenho (slots 70–73).
+    pub draws: u64,
+    /// Total de primitivas desenhadas (soma de `PrimitiveCount`).
+    pub primitives: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -705,6 +749,15 @@ impl Machine {
             recent_pos: 0,
             watch_addr: None,
             trap_entry: None,
+            trap_points: Vec::new(),
+            eip_trace_window: None,
+            eip_trace: Vec::new(),
+            trap_hits: 0,
+            trap_last_esp: 0,
+            status_every: 0,
+            render_hints: std::collections::HashSet::new(),
+            counters: RenderCounters::default(),
+            op_stats: std::collections::HashMap::new(),
             verify_jit: false,
             cmd_line_ptr: 0,
             main_hwnd: 0,
@@ -744,6 +797,8 @@ impl Machine {
             render_target: None,
             last_clear: None,
             present_pending: false,
+            d3d8_lockrect_buffer: 0,
+            d3d8_lockrect_capacity: 0,
         })
     }
 
@@ -1210,6 +1265,10 @@ impl Machine {
             let mut jit = emu_cpu_jit::Jit::new();
             jit.enable(true);
             if jit.is_enabled() {
+                // O JIT acessa memória do guest diretamente (operandos de 32
+                // bits). Um ponteiro inválido deve voltar ao interpretador em
+                // vez de derrubar o processo — instala o handler de SIGSEGV.
+                emu_cpu_jit::Jit::install_fault_handler();
                 self.jit = Some(jit);
             } else {
                 self.jit = None;
@@ -1227,9 +1286,14 @@ impl Machine {
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
         let mut slice = 0u64;
+        let mut last_status = 0u64;
         while executed < budget {
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
+            }
+            if self.status_every != 0 && executed - last_status >= self.status_every {
+                last_status = executed;
+                self.print_status(executed);
             }
             // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
             slice += 1;
@@ -1238,6 +1302,26 @@ impl Machine {
                 self.thread_yield = true;
             }
             self.schedule_threads();
+            // Multi-trap silencioso **exato**: checa o EIP antes de executar,
+            // cobrindo tanto o interpretador quanto o JIT (um bloco JIT pode
+            // pular vários EIPs, então este é o ponto correto da contagem).
+            if !self.trap_points.is_empty() {
+                let eip = self.regs.eip;
+                for tp in self.trap_points.iter_mut() {
+                    if tp.0 == eip {
+                        tp.1 += 1;
+                    }
+                }
+            }
+            // Janela de trace de EIP: começa a registrar ao passar por `start`.
+            if let Some((start, end, count)) = self.eip_trace_window {
+                let _ = end;
+                if self.eip_trace.len() >= count as usize {
+                    self.eip_trace_window = None;
+                } else if !self.eip_trace.is_empty() || self.regs.eip == start {
+                    self.eip_trace.push(self.regs.eip);
+                }
+            }
             // Intercepta thunk?
             if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
                 if self.trace {
@@ -1283,19 +1367,57 @@ impl Machine {
             // permitir executar memória gerada.)
             if self.jit.is_some() {
                 let mut code = [0u8; 64];
-                if self.mem.read(self.regs.eip, &mut code).is_ok() {
+                let page_epoch = self.mem.page_write_epoch(self.regs.eip);
+                // Caminho quente: se o bloco já está compilado e a página não
+                // mudou, evita a cópia de 64 bytes checada (que dominava, já que
+                // a média é ~1,5 instrução por bloco). O `try_run` reencontra o
+                // bloco no cache sem usar `code`.
+                let cached = self
+                    .jit
+                    .as_ref()
+                    .map(|j| j.is_cached(self.regs.eip, page_epoch))
+                    .unwrap_or(false);
+                let need_bytes = !cached || self.verify_jit;
+                let bytes_ok = !need_bytes || self.mem.read(self.regs.eip, &mut code).is_ok();
+                if bytes_ok {
                     let base = self.mem.base() as *mut u8;
+                    let saved_regs = self.regs;
                     let mut covered = 0u32;
                     // Modo de verificação: roda o bloco no JIT e no interpretador
                     // sobre cópias do estado e compara — para achar divergências.
+                    // `covered` conta **instruções** x86 (não bytes).
                     if self.verify_jit {
                         let jit_before = self.regs;
+                        let mut bailout = false;
                         let mut jit = self.jit.take().unwrap();
-                        let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
-                            .unwrap_or(false);
+                        let ran = unsafe {
+                            jit.try_run(
+                                &mut self.regs,
+                                base,
+                                &code,
+                                &mut covered,
+                                &mut bailout,
+                                page_epoch,
+                            )
+                        }
+                        .unwrap_or(false);
                         self.jit = Some(jit);
                         if ran {
                             let jit_after = self.regs;
+                            // Agora o bloco já está no cache: dá para saber se
+                            // toca memória (o que inviabiliza reexecutar o
+                            // interpretador sobre a mesma memória já alterada).
+                            let skip_cmp = self
+                                .jit
+                                .as_ref()
+                                .map(|j| j.entry_writes_mem(jit_before.eip))
+                                .unwrap_or(false);
+                            if skip_cmp {
+                                executed += covered as u64;
+                                self.instructions += covered as u64;
+                                continue;
+                            }
+                            // Refaz no interpretador quantas instruções o bloco cobriu.
                             self.regs = jit_before;
                             let mut guard = 0;
                             while self.regs.eip != jit_after.eip && guard < covered + 64 {
@@ -1318,27 +1440,68 @@ impl Machine {
                             continue;
                         }
                     } else {
+                        let mut bailout = false;
                         let mut jit = self.jit.take().unwrap();
                         // SAFETY: `base` é a base da memória do guest e o JIT só
                         // fica armado após `probe_exec_support` dar certo.
-                        let ran = unsafe { jit.try_run(&mut self.regs, base, &code, &mut covered) }
-                            .unwrap_or(false);
+                        let ran = unsafe {
+                            jit.try_run(
+                                &mut self.regs,
+                                base,
+                                &code,
+                                &mut covered,
+                                &mut bailout,
+                                page_epoch,
+                            )
+                        }
+                        .unwrap_or(false);
                         self.jit = Some(jit);
                         if ran {
                             executed += covered as u64;
                             self.instructions += covered as u64;
                             continue;
                         }
+                        if bailout {
+                            // O código nativo acessou memória inválida. Restaura
+                            // o estado de entrada (o JIT não sincronizou nada em
+                            // caso de falha) e deixa o interpretador levantar o
+                            // `MemoryFault`/SEH exatamente como sem JIT.
+                            if std::env::var("EMU_JIT_DEBUG").is_ok() {
+                                eprintln!(
+                                    "[jit] bailout em eip={:#x} (memória inválida)",
+                                    saved_regs.eip
+                                );
+                            }
+                            self.regs = saved_regs;
+                        }
                     }
                 }
             }
             match self.interp.step(&mut self.regs, &mut self.mem) {
                 Ok(StepResult::Continue) => {
+                    // Histograma de instruções executadas pelo interpretador
+                    // (diagnóstico `EMU_OPSTATS`): mostra onde estender o JIT.
+                    if std::env::var("EMU_OPSTATS").is_ok() {
+                        if let Some(mn) = self.current_mnemonic() {
+                            *self.op_stats.entry(mn).or_insert(0) += 1;
+                        }
+                    }
                     // Trap de entrada (diagnóstico).
                     if let Some(t) = self.trap_entry {
                         if self.regs.eip == t {
                             let sp = self.regs.esp;
-                            eprintln!(
+                            self.trap_hits += 1;
+                            self.trap_last_esp = sp;
+                            // Limite de traps logados (`EMU_TRAP_MAX`); 0 = sem limite.
+                            let trap_max: u64 = std::env::var("EMU_TRAP_MAX")
+                                .ok()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
+                            // Modo compacto (`EMU_TRAP_QUIET`): só conta, não loga.
+                            let quiet = std::env::var("EMU_TRAP_QUIET").is_ok()
+                                || (trap_max != 0 && self.trap_hits > trap_max);
+                            if !quiet {
+                                eprintln!(
                                 "TRAP entry {t:#010x}: esp={sp:#010x} ret={:#010x} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x}",
                                 self.mem.read_u32(sp).unwrap_or(0),
                                 self.regs.eax,
@@ -1348,111 +1511,143 @@ impl Machine {
                                 self.regs.edi,
                                 self.regs.ebp,
                             );
-                            let a0 = self.mem.read_u32(sp).unwrap_or(0);
-                            let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
-                            eprintln!("   args: p1={a0:#x} p2={a1:#x}");
-                            // Despeja palavras da pilha do frame (diagnóstico do
-                            // loop de atributos do RenderWare em 0x50e5f1).
-                            let mut sd = String::new();
-                            for k in 0..12u32 {
-                                let v = self.mem.read_u32(sp.wrapping_add(k * 4)).unwrap_or(0);
-                                sd.push_str(&format!(" [+{:#x}]={:#x}", k * 4, v));
-                            }
-                            eprintln!("   stack:{sd}");
-                            // Dump de memória em cada trap: `EMU_TRAP_DUMP=addr:len[,addr:len...]`.
-                            if let Ok(spec) = std::env::var("EMU_TRAP_DUMP") {
-                                for one in spec.split(',') {
-                                    let mut it = one.split(':');
-                                    let a = it
-                                        .next()
-                                        .and_then(|s| {
-                                            u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
-                                        })
-                                        .unwrap_or(0);
-                                    let n: u32 =
-                                        it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(8);
-                                    if a > 0x1000 {
-                                        let mut line = format!("   dump[{a:#010x}]:");
-                                        for k in 0..n {
-                                            let v = self
-                                                .mem
-                                                .read_u32(a.wrapping_add(k * 4))
-                                                .unwrap_or(0);
-                                            line.push_str(&format!(" {v:#010x}"));
-                                        }
-                                        eprintln!("{line}");
-                                        // Interpreta cada palavra como string ASCII se parecer.
-                                        for k in 0..n {
-                                            let p = self
-                                                .mem
-                                                .read_u32(a.wrapping_add(k * 4))
-                                                .unwrap_or(0);
-                                            if p > 0x1000 {
-                                                if let Ok(s) = self.mem.read_cstr(p, 48) {
-                                                    if s.len() >= 3
-                                                        && s.iter()
-                                                            .all(|b| (0x20..0x7f).contains(b))
-                                                    {
-                                                        eprintln!(
-                                                            "     [{a:#x}+{:#x}] -> {:?}",
-                                                            k * 4,
-                                                            String::from_utf8_lossy(&s)
-                                                        );
+                                let a0 = self.mem.read_u32(sp).unwrap_or(0);
+                                let a1 = self.mem.read_u32(sp.wrapping_add(4)).unwrap_or(0);
+                                eprintln!("   args: p1={a0:#x} p2={a1:#x}");
+                                // Despeja palavras da pilha do frame (diagnóstico do
+                                // loop de atributos do RenderWare em 0x50e5f1).
+                                let mut sd = String::new();
+                                for k in 0..12u32 {
+                                    let v = self.mem.read_u32(sp.wrapping_add(k * 4)).unwrap_or(0);
+                                    sd.push_str(&format!(" [+{:#x}]={:#x}", k * 4, v));
+                                }
+                                eprintln!("   stack:{sd}");
+                                // Dump de memória em cada trap: `EMU_TRAP_DUMP=addr:len[,addr:len...]`.
+                                if let Ok(spec) = std::env::var("EMU_TRAP_DUMP") {
+                                    for one in spec.split(',') {
+                                        let mut it = one.split(':');
+                                        let a = it
+                                            .next()
+                                            .and_then(|s| {
+                                                u32::from_str_radix(s.trim_start_matches("0x"), 16)
+                                                    .ok()
+                                            })
+                                            .unwrap_or(0);
+                                        let n: u32 = it
+                                            .next()
+                                            .and_then(|s| s.trim().parse().ok())
+                                            .unwrap_or(8);
+                                        if a > 0x1000 {
+                                            let mut line = format!("   dump[{a:#010x}]:");
+                                            for k in 0..n {
+                                                let v = self
+                                                    .mem
+                                                    .read_u32(a.wrapping_add(k * 4))
+                                                    .unwrap_or(0);
+                                                line.push_str(&format!(" {v:#010x}"));
+                                            }
+                                            eprintln!("{line}");
+                                            // Interpreta cada palavra como string ASCII se parecer.
+                                            for k in 0..n {
+                                                let p = self
+                                                    .mem
+                                                    .read_u32(a.wrapping_add(k * 4))
+                                                    .unwrap_or(0);
+                                                if p > 0x1000 {
+                                                    if let Ok(s) = self.mem.read_cstr(p, 48) {
+                                                        if s.len() >= 3
+                                                            && s.iter()
+                                                                .all(|b| (0x20..0x7f).contains(b))
+                                                        {
+                                                            eprintln!(
+                                                                "     [{a:#x}+{:#x}] -> {:?}",
+                                                                k * 4,
+                                                                String::from_utf8_lossy(&s)
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            if t == 0x0050_e5f1 {
-                                let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
-                                let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);
-                                let aa = self.mem.read_u32(a.wrapping_add(0x10)).unwrap_or(0);
-                                let ba = self.mem.read_u32(b.wrapping_add(0x10)).unwrap_or(0);
-                                let run = self.mem.read_u32(sp.wrapping_add(0x2c)).unwrap_or(0);
-                                let cnt =
-                                    self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0) & 0xFFFF;
-                                let p1 = self.mem.read_u32(aa.wrapping_add(run)).unwrap_or(0xDEAD);
-                                let p2 = self
-                                    .mem
-                                    .read_u32(ba.wrapping_add(self.regs.edi))
-                                    .unwrap_or(0xDEAD);
-                                eprintln!(
+                                if t == 0x0057_4046 {
+                                    // Loop de "catch-up" temporal: `acc += max_step`
+                                    // até `acc < 0`. Se `max_step` for positivo o
+                                    // loop nunca termina — diagnóstico do bloqueio.
+                                    let this = self.regs.eax;
+                                    let acc = self
+                                        .mem
+                                        .read_u32(this.wrapping_add(4))
+                                        .map(f32::from_bits)
+                                        .unwrap_or(0.0);
+                                    let max_step = self
+                                        .mem
+                                        .read_u32(this.wrapping_add(0))
+                                        .and_then(|n| self.mem.read_u32(n.wrapping_add(0xc)))
+                                        .map(f32::from_bits)
+                                        .unwrap_or(0.0);
+                                    eprintln!(
+                                        "[temporal] this={this:#x} acc={acc} max_step={max_step}"
+                                    );
+                                }
+                                if t == 0x0050_e5f1 {
+                                    let a = self.mem.read_u32(sp.wrapping_add(0x20)).unwrap_or(0);
+                                    let b = self.mem.read_u32(sp.wrapping_add(0x10)).unwrap_or(0);
+                                    let aa = self.mem.read_u32(a.wrapping_add(0x10)).unwrap_or(0);
+                                    let ba = self.mem.read_u32(b.wrapping_add(0x10)).unwrap_or(0);
+                                    let run = self.mem.read_u32(sp.wrapping_add(0x2c)).unwrap_or(0);
+                                    let cnt = self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0)
+                                        & 0xFFFF;
+                                    let p1 =
+                                        self.mem.read_u32(aa.wrapping_add(run)).unwrap_or(0xDEAD);
+                                    let p2 = self
+                                        .mem
+                                        .read_u32(ba.wrapping_add(self.regs.edi))
+                                        .unwrap_or(0xDEAD);
+                                    eprintln!(
                                     "   LOOP A={a:#x} Aarr={aa:#x} run={run:#x} -> p1={p1:#x} | B={b:#x} Barr={ba:#x} edi={:#x} -> p2={p2:#x} cnt={cnt}",
                                     self.regs.edi
                                 );
-                            }
-                            if t == 0x0050_e5e8 || t == 0x0050_e634 {
-                                let raw = self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0);
-                                eprintln!(
+                                }
+                                if t == 0x0050_e5e8 || t == 0x0050_e634 {
+                                    let raw = self.mem.read_u32(sp.wrapping_add(0x28)).unwrap_or(0);
+                                    eprintln!(
                                     "   BOUND raw[esp+0x28]={raw:#010x} word={:#x} bx={:#x} eflags={:#x}",
                                     raw & 0xFFFF,
                                     self.regs.ebx & 0xFFFF,
                                     self.regs.eflags
                                 );
-                            }
-                            // Registro de plugins: [ebp+0x4c] e a contagem [+0xc].
-                            let ebp = self.regs.ebp;
-                            if ebp > 0x1000 {
-                                let s = self.mem.read_u32(ebp.wrapping_add(0x4c)).unwrap_or(0);
-                                if s > 0x1000 {
-                                    let cnt = self.mem.read_u32(s.wrapping_add(0xc)).unwrap_or(0);
-                                    let arr = self.mem.read_u32(s.wrapping_add(0x10)).unwrap_or(0);
-                                    eprintln!(
+                                }
+                                // Registro de plugins: [ebp+0x4c] e a contagem [+0xc].
+                                let ebp = self.regs.ebp;
+                                if ebp > 0x1000 {
+                                    let s = self.mem.read_u32(ebp.wrapping_add(0x4c)).unwrap_or(0);
+                                    if s > 0x1000 {
+                                        let cnt =
+                                            self.mem.read_u32(s.wrapping_add(0xc)).unwrap_or(0);
+                                        let arr =
+                                            self.mem.read_u32(s.wrapping_add(0x10)).unwrap_or(0);
+                                        eprintln!(
                                         "   reg: ebp={ebp:#x} S={s:#x} cnt[+0xc]={:#x} arr[+0x10]={arr:#x}",
                                         cnt & 0xFFFF
                                     );
-                                }
-                            }
-                            // Se `eax` apontar para string ASCII, imprime (útil p/ nomes).
-                            if self.regs.eax > 0x1000 {
-                                if let Ok(s) = self.mem.read_cstr(self.regs.eax, 96) {
-                                    if s.len() >= 4 && s.iter().all(|b| (0x20..0x7f).contains(b)) {
-                                        eprintln!("   str(eax)={:?}", String::from_utf8_lossy(&s));
                                     }
                                 }
-                            }
+                                // Se `eax` apontar para string ASCII, imprime (útil p/ nomes).
+                                if self.regs.eax > 0x1000 {
+                                    if let Ok(s) = self.mem.read_cstr(self.regs.eax, 96) {
+                                        if s.len() >= 4
+                                            && s.iter().all(|b| (0x20..0x7f).contains(b))
+                                        {
+                                            eprintln!(
+                                                "   str(eax)={:?}",
+                                                String::from_utf8_lossy(&s)
+                                            );
+                                        }
+                                    }
+                                }
+                            } // fim do modo não-quiet
                         }
                     }
                     // Registra o EIP no anel (diagnóstico de falhas).
@@ -1652,9 +1847,26 @@ impl Machine {
                 }
             }
         }
+        if !self.eip_trace.is_empty() {
+            eprintln!("--- janela de EIP ({} instruções) ---", self.eip_trace.len());
+            let mut line = String::new();
+            for (i, e) in self.eip_trace.iter().enumerate() {
+                line.push_str(&format!("{e:#07x}"));
+                if (i + 1) % 12 == 0 {
+                    eprintln!("  {line}");
+                    line.clear();
+                } else {
+                    line.push(' ');
+                }
+            }
+            if !line.is_empty() {
+                eprintln!("  {line}");
+            }
+        }
         // Estado das threads sempre é impresso ao esgotar o orçamento.
         if let Err(EmuError::Internal(ref msg)) = result {
             if msg.contains("orçamento") {
+                self.dump_op_stats();
                 eprintln!("--- estado no fim do orçamento ---");
                 for (i, t) in self.threads.iter().enumerate() {
                     eprintln!(
@@ -1744,6 +1956,123 @@ impl Machine {
     ///
     /// Detectamos a variante observando se `[esp+4]` é um objeto COM conhecido:
     /// nesse caso é `stdcall` (o `this` foi empilhado); senão, `thiscall`.
+    /// Mnemônico da instrução em `eip` (primeiro byte opcode, agrupado).
+    ///
+    /// Usado pelo histograma `EMU_OPSTATS` para saber onde o JIT deve crescer.
+    /// Agrupa pela forma do opcode para não explodir em milhares de entradas.
+    fn current_mnemonic(&self) -> Option<String> {
+        let mut b = [0u8; 1];
+        self.mem.read(self.regs.eip, &mut b).ok()?;
+        let op = b[0];
+        Some(
+            match op {
+                0x50..=0x5F => {
+                    if op < 0x58 {
+                        "push_r32".to_string()
+                    } else {
+                        "pop_r32".to_string()
+                    }
+                }
+                0x68 | 0x6A => "push_imm".to_string(),
+                0xB8..=0xBF => "mov_r32_imm".to_string(),
+                0x88..=0x8B => "mov_r_m".to_string(),
+                0xC6 | 0xC7 => "mov_m_imm".to_string(),
+                0x01 | 0x03 => "add".to_string(),
+                0x29 | 0x2B => "sub".to_string(),
+                0x39 | 0x3B => "cmp".to_string(),
+                0x85 => "test".to_string(),
+                0x31 | 0x33 => "xor".to_string(),
+                0x21 | 0x23 => "and".to_string(),
+                0x09 | 0x0B => "or".to_string(),
+                0xC1 | 0xD1 | 0xD3 => "shift".to_string(),
+                0x83 => "grp1_imm8".to_string(),
+                0x81 => "grp1_imm32".to_string(),
+                0xFF => "grp5_incdec_calljmp".to_string(),
+                0xFE => "incdec8".to_string(),
+                0x8F => "pop_rm".to_string(),
+                0x8D => "lea".to_string(),
+                0xE8 => "call_rel".to_string(),
+                0xE9 | 0xEB => "jmp".to_string(),
+                0x70..=0x7F => "jcc8".to_string(),
+                0x0F => "two_byte".to_string(),
+                0xC3 => "ret".to_string(),
+                0xC2 => "ret_imm".to_string(),
+                0xC9 => "leave".to_string(),
+                0x90 => "nop".to_string(),
+                0x84 => "test8".to_string(),
+                0x38 | 0x3A => "cmp8".to_string(),
+                0x86 | 0x87 => "xchg".to_string(),
+                0x69 | 0x6B => "imul".to_string(),
+                0xF7 => "grp3".to_string(),
+                _ => format!("op_{op:02x}"),
+            }
+            .to_string(),
+        )
+    }
+
+    /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
+    pub fn dump_op_stats(&self) {
+        if self.op_stats.is_empty() {
+            return;
+        }
+        let mut v: Vec<_> = self.op_stats.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        eprintln!("--- histograma de instruções (interpretador) ---");
+        for (name, count) in v.iter().take(30) {
+            eprintln!("  {name:24} {count}");
+        }
+    }
+
+    /// Resumo de progresso periódico (diagnóstico sem log por instrução).
+    ///
+    /// Mostra a thread principal, os contadores de render e quantas entradas no
+    /// `trap_entry` ocorreram. Ajuda a ver o jogo progredir sem gerar GB de log.
+    pub fn print_status(&mut self, executed: u64) {
+        let t = &self.threads[self.cur_thread];
+        // Diagnóstico do despachante de plugins: qual handler está no slot
+        // `[0x62ac18+0x98]` (o id 0x0A da cena). Só aparece com `EMU_STATUS_EVERY`.
+        let dd = self.mem.read_u32(0x62ac18).unwrap_or(0);
+        let handler = self.mem.read_u32(dd.wrapping_add(0x98)).unwrap_or(0);
+        // Caminha a lista encadeada de plugins: cada nó tem `[nó+0x9c]` = próximo
+        // e `[nó+0xb8]`/`[nó+0xb4]` = id/função (layout observado no instalador).
+        let trap = self
+            .trap_entry
+            .map(|t| (t, self.trap_hits))
+            .unwrap_or((0, 0));
+        eprintln!(
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{}",
+            self.cur_thread,
+            t.regs.eip,
+            t.regs.esp,
+            self.frames,
+            self.counters.clear,
+            self.counters.present,
+            self.counters.begin_scene,
+            self.counters.draws,
+            trap.0,
+            trap.1,
+        );
+        let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
+        let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);
+        eprintln!(
+            "[status] engine={dd:#010x} arr[0]={a044:#010x} arr[0x0a/scene]={a06c:#010x} arr[0x15/present]={handler:#010x}"
+        );
+        if !self.trap_points.is_empty() {
+            let mut line = String::from("[status] traps:");
+            for (a, n) in &self.trap_points {
+                line.push_str(&format!(" {a:#010x}={n}"));
+            }
+            eprintln!("{line}");
+        }
+        if let Some(jit) = &self.jit {
+            eprintln!(
+                "[status] jit blocks={} avg_insn={:.2}",
+                jit.block_count(),
+                jit.average_insn_per_block()
+            );
+        }
+    }
+
     fn call_com(&mut self, func: &str) -> EmuResult<()> {
         let esp_in = self.regs.esp;
         let (kind, index) = func
@@ -1774,7 +2103,7 @@ impl Machine {
         let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
         if self.trace || self.hle_trace {
             eprintln!(
-                "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} esp_in={esp_in:#x} args={:08x?} -> eax={result:#010x} clean={n} esp_out={:#x}",
+                "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} caller={ret:#010x} esp_in={esp_in:#x} args={:08x?} -> eax={result:#010x} clean={n} esp_out={:#x}",
                 args,
                 esp_in.wrapping_add(4 + 4 * (if this_on_stack { 1 + n } else { n }))
             );

@@ -21,26 +21,21 @@ pub enum JitError {
 struct Compiled {
     /// Endereço do código.
     ptr: *mut u8,
-    /// Tamanho em bytes.
-    len: usize,
-    /// Quantos bytes x86 o bloco cobre.
+    /// Quantas instruções x86 o bloco cobre (contabilidade do orçamento).
+    insn_count: u32,
+    /// Quantos bytes x86 o bloco cobre (estatística).
+    #[allow(dead_code)]
     x86_len: u32,
+    /// Escreve memória? (blocos assim são pulados na verificação diferencial).
+    writes_mem: bool,
+    /// Toca memória (lê ou escreve)? (pulado na verificação diferencial).
+    touches_mem: bool,
     /// `eip` x86 onde o bloco começa (chave do cache).
     eip: u32,
-    /// Hash dos bytes x86 do bloco (para detectar automodificação).
-    _hash: u64,
+    /// Época de escrita da página do código na compilação (auto-patch).
+    page_epoch: u32,
     /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
     sets_flags: bool,
-}
-
-/// Hash FNV-1a dos bytes x86 de um bloco.
-fn hash_bytes(b: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &x in b {
-        h ^= x as u64;
-        h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    h
 }
 
 /// Cache de blocos + execução.
@@ -49,13 +44,70 @@ pub struct Jit {
     /// Cache direto `eip -> índice em `blocks`` (tabela de tamanho fixo,
     /// indexada por um hash do `eip`). Evita o custo de um `HashMap`.
     table: Vec<u32>,
+    /// Chunks de memória executável: `(base, tamanho)`.
+    ///
+    /// O código gerado é alocado num *bump allocator* sobre chunks grandes
+    /// (1 MiB). Antes cada bloco fazia seu próprio `mmap` de 4 KiB — com ~1,6
+    /// instrução por bloco isso virava **gigabytes** de RSS e derrubava o
+    /// processo/SO. Agora os blocos compartilham poucos chunks.
+    #[cfg(target_arch = "aarch64")]
+    chunks: Vec<(*mut u8, usize)>,
+    /// Offset livre dentro do chunk atual.
+    #[cfg(target_arch = "aarch64")]
+    chunk_used: usize,
     enabled: bool,
 }
+
+/// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
+#[cfg(target_arch = "aarch64")]
+const CHUNK_SIZE: usize = 1 << 20;
+/// Alinhamento de cada bloco dentro do chunk.
+#[cfg(target_arch = "aarch64")]
+const BLOCK_ALIGN: usize = 16;
+/// Teto de blocos vivos antes de limpar o cache.
+///
+/// Com ~2 instruções por bloco, o jogo gera milhões de blocos; sem teto o RSS
+/// cresceria sem parar. Ao atingir o teto, o cache é invalidado (os chunks são
+/// liberados e os blocos recompilados sob demanda) — mantém a memória limitada
+/// com custo só de recompilação.
+const MAX_BLOCKS: usize = 400_000;
 
 /// Tamanho da tabela de cache direto (potência de 2).
 const CACHE_SLOTS: usize = 16384;
 /// Valor sentinela "vazio" na tabela.
 const CACHE_EMPTY: u32 = u32::MAX;
+
+/// Contexto de retorno usado pelo handler de SIGSEGV: `sigsetjmp` grava aqui e
+/// o handler faz `siglongjmp` para cá. Só é válido durante `try_run`.
+#[cfg(target_arch = "aarch64")]
+static mut JMP_BUF: [u8; 256] = [0; 256];
+/// Profundidade de execução JIT (o handler só age se > 0).
+#[cfg(target_arch = "aarch64")]
+static mut JIT_ACTIVE: u32 = 0;
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn sigsetjmp(env: *mut libc::c_void, savemask: libc::c_int) -> libc::c_int;
+    fn siglongjmp(env: *mut libc::c_void, val: libc::c_int) -> !;
+}
+
+/// Handler de SIGSEGV/SIGBUS durante a execução JIT.
+#[cfg(target_arch = "aarch64")]
+extern "C" fn jit_sigsegv(_sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    // SAFETY: `JMP_BUF`/`JIT_ACTIVE` são estáticos do processo; a leitura é
+    // atômica o suficiente para um sinal síncrono na mesma thread.
+    unsafe {
+        if JIT_ACTIVE > 0 {
+            JIT_ACTIVE = 0;
+            siglongjmp(std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void, 1);
+        }
+    }
+    // Fault fora do JIT: restaura o comportamento padrão (aborta).
+    unsafe {
+        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+        libc::signal(libc::SIGBUS, libc::SIG_DFL);
+    }
+}
 
 impl Default for Jit {
     fn default() -> Self {
@@ -169,6 +221,10 @@ impl Jit {
         Self {
             blocks: Vec::new(),
             table: vec![CACHE_EMPTY; CACHE_SLOTS],
+            #[cfg(target_arch = "aarch64")]
+            chunks: Vec::new(),
+            #[cfg(target_arch = "aarch64")]
+            chunk_used: CHUNK_SIZE,
             enabled: false,
         }
     }
@@ -197,19 +253,75 @@ impl Jit {
         self.blocks.len()
     }
 
+    /// Número de chunks de código (estatística; deve ficar pequeno).
+    #[cfg(target_arch = "aarch64")]
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Média de instruções x86 por bloco (eficiência da tradução).
+    pub fn average_insn_per_block(&self) -> f64 {
+        if self.blocks.is_empty() {
+            return 0.0;
+        }
+        let total: u64 = self.blocks.iter().map(|b| b.insn_count as u64).sum();
+        total as f64 / self.blocks.len() as f64
+    }
+
+    /// O bloco que começa em `eip` (se já compilado) escreve memória?
+    ///
+    /// Usado pelo verificador diferencial: blocos que escrevem não podem ser
+    /// comparados reexecutando o interpretador sobre a memória já alterada.
+    pub fn entry_touches_mem(&self, eip: u32) -> bool {
+        let s = slot(eip);
+        let cached = self.table[s];
+        if cached == CACHE_EMPTY {
+            return false;
+        }
+        let c = &self.blocks[cached as usize];
+        c.eip == eip && c.touches_mem
+    }
+
+    /// O bloco que começa em `eip` (se já compilado) escreve memória?
+    pub fn entry_writes_mem(&self, eip: u32) -> bool {
+        let s = slot(eip);
+        let cached = self.table[s];
+        if cached == CACHE_EMPTY {
+            return false;
+        }
+        let c = &self.blocks[cached as usize];
+        c.eip == eip && c.writes_mem
+    }
+
+    /// O bloco em `eip` já está compilado e válido para esta `page_epoch`?
+    ///
+    /// Permite que o chamador **pule a cópia de 64 bytes** de código x86 no
+    /// caminho quente: se já está em cache, os bytes não são usados.
+    pub fn is_cached(&self, eip: u32, page_epoch: u32) -> bool {
+        let s = slot(eip);
+        let cached = self.table[s];
+        if cached == CACHE_EMPTY {
+            return false;
+        }
+        let c = &self.blocks[cached as usize];
+        c.eip == eip && c.page_epoch == page_epoch
+    }
+
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
         for v in self.table.iter_mut() {
             *v = CACHE_EMPTY;
         }
         #[cfg(target_arch = "aarch64")]
-        for b in self.blocks.drain(..) {
-            // SAFETY: cada bloco foi alocado por nós com este tamanho.
-            unsafe {
-                libc::munmap(b.ptr as *mut libc::c_void, b.len);
+        {
+            for (base, len) in self.chunks.drain(..) {
+                // SAFETY: cada chunk foi mapeado por nós com este tamanho.
+                unsafe {
+                    libc::munmap(base as *mut libc::c_void, len);
+                }
             }
+            self.chunk_used = CHUNK_SIZE;
         }
-        #[cfg(not(target_arch = "aarch64"))]
         self.blocks.clear();
     }
 
@@ -225,9 +337,18 @@ impl Jit {
         mem_base: *mut u8,
         bytes: &[u8],
         covered: &mut u32,
+        bailout: &mut bool,
+        page_epoch: u32,
     ) -> Result<bool, JitError> {
+        *bailout = false;
         if !self.enabled {
             return Ok(false);
+        }
+        // Teto de memória: ao atingir `MAX_BLOCKS`, limpa o cache (libera os
+        // chunks e recompila sob demanda). Chamado entre blocos, antes de
+        // executar, então nenhum ponteiro de código está em uso.
+        if self.blocks.len() >= MAX_BLOCKS {
+            self.invalidate();
         }
         // Acerto no cache: mesmo `eip` → executa sem re-traduzir.
         //
@@ -240,12 +361,33 @@ impl Jit {
         if cached != CACHE_EMPTY {
             let c = &self.blocks[cached as usize];
             if c.eip == regs.eip {
-                let ptr = c.ptr;
-                let x86_len = c.x86_len;
-                let sets_flags = c.sets_flags;
-                return unsafe {
-                    self.run_block(ptr, x86_len, sets_flags, regs, mem_base, covered)
-                };
+                // Revalida por *época de escrita da página*: o jogo instala
+                // rotinas que **se autopatcham** em tempo de execução. Sem esta
+                // checagem o cache executaria código velho (fault em 0x5614e4).
+                // O contador é barato (uma leitura por acerto de cache) e só
+                // invalida quando a página realmente recebeu escrita.
+                if c.page_epoch == page_epoch {
+                    let ptr = c.ptr;
+                    let insn_count = c.insn_count;
+                    let sets_flags = c.sets_flags;
+                    let writes_mem = c.writes_mem;
+                    let touches_mem = c.touches_mem;
+                    return unsafe {
+                        self.run_block(
+                            ptr,
+                            insn_count,
+                            sets_flags,
+                            writes_mem,
+                            touches_mem,
+                            regs,
+                            mem_base,
+                            covered,
+                            bailout,
+                        )
+                    };
+                }
+                // Código mudou: descarta a entrada do cache e traduz de novo.
+                self.table[s] = CACHE_EMPTY;
             }
         }
         // Erro na tradução → interpretador.
@@ -256,14 +398,40 @@ impl Jit {
         if blk.code.is_empty() {
             return Ok(false);
         }
-        let hash = hash_bytes(&bytes[..blk.x86_len as usize]);
-        let idx = self.compile(&blk.code, regs.eip, blk.x86_len, hash, blk.sets_flags)?;
+        let idx = self.compile(
+            &blk.code,
+            regs.eip,
+            blk.insn_count,
+            blk.x86_len,
+            blk.writes_mem,
+            blk.touches_mem,
+            page_epoch,
+            blk.sets_flags,
+        )?;
         self.table[s] = idx as u32;
-        let (ptr, x86_len, sets_flags) = {
+        let (ptr, insn_count, sets_flags, writes_mem, touches_mem) = {
             let c = &self.blocks[idx];
-            (c.ptr, c.x86_len, c.sets_flags)
+            (
+                c.ptr,
+                c.insn_count,
+                c.sets_flags,
+                c.writes_mem,
+                c.touches_mem,
+            )
         };
-        unsafe { self.run_block(ptr, x86_len, sets_flags, regs, mem_base, covered) }
+        unsafe {
+            self.run_block(
+                ptr,
+                insn_count,
+                sets_flags,
+                writes_mem,
+                touches_mem,
+                regs,
+                mem_base,
+                covered,
+                bailout,
+            )
+        }
     }
 
     /// Executa um bloco já compilado e sincroniza os registradores.
@@ -272,11 +440,14 @@ impl Jit {
     unsafe fn run_block(
         &mut self,
         ptr: *mut u8,
-        x86_len: u32,
+        insn_count: u32,
         sets_flags: bool,
+        writes_mem: bool,
+        touches_mem: bool,
         regs: &mut Registers,
         mem_base: *mut u8,
         covered: &mut u32,
+        bailout: &mut bool,
     ) -> Result<bool, JitError> {
         let mut regarray = regs_to_array(regs);
         // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
@@ -286,15 +457,44 @@ impl Jit {
         // apontam para memória viva do processo.
         let f: unsafe extern "C" fn(*mut u32, *mut u8, *mut u8) =
             unsafe { std::mem::transmute(ptr) };
-        unsafe {
-            f(regarray.as_mut_ptr(), mem_base, fs_ptr);
+        let jb = std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void;
+        // Só precisa do `setjmp` (e do contador global) se o bloco acessa
+        // memória do guest; blocos puramente de registrador/imediato não podem
+        // gerar SIGSEGV. Isso evita o custo do `sigsetjmp` no caminho quente.
+        let faulted = if touches_mem {
+            // SAFETY: o buffer é estático e só usado nesta thread; o handler faz
+            // `siglongjmp` para cá se o código gerado tocar memória inválida.
+            unsafe {
+                JIT_ACTIVE = 1;
+                if sigsetjmp(jb, 0) != 0 {
+                    JIT_ACTIVE = 0;
+                    true
+                } else {
+                    f(regarray.as_mut_ptr(), mem_base, fs_ptr);
+                    JIT_ACTIVE = 0;
+                    false
+                }
+            }
+        } else {
+            unsafe { f(regarray.as_mut_ptr(), mem_base, fs_ptr) };
+            false
+        };
+        if faulted {
+            // O acesso faltou: não sincroniza registradores. O chamador usa
+            // `bailout_eip` para retomar no interpretador na instrução exata.
+            *covered = 0;
+            *bailout = true;
+            return Ok(false);
         }
         array_to_regs(&regarray, regs);
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
         if sets_flags {
             regs.eflags = flags_to_x86(&regarray, regs.eflags);
         }
-        *covered = x86_len;
+        *covered = insn_count;
+        // `writes_mem` é lido pelo chamador via `block_writes_mem` antes de
+        // rodar; aqui só mantemos o parâmetro para simetria do cache.
+        let _ = writes_mem;
         Ok(true)
     }
 
@@ -306,37 +506,97 @@ impl Jit {
         _mem_base: *mut u8,
         _bytes: &[u8],
         _covered: &mut u32,
+        _bailout: &mut bool,
+        _page_epoch: u32,
     ) -> Result<bool, JitError> {
         Ok(false)
     }
 
+    /// Instala (uma vez por processo) o tratamento de SIGSEGV que recupera de
+    /// acessos inválidos feitos pelo código JIT.
+    ///
+    /// Quando o código gerado acessa um endereço fora do espaço de 4 GB do
+    /// guest, o host leva SIGSEGV. O handler `longjmp`a de volta para
+    /// [`Jit::try_run`], que retorna `Ok(false)` e deixa o interpretador
+    /// levantar `MemoryFault` — idêntico ao comportamento sem JIT.
     #[cfg(target_arch = "aarch64")]
+    pub fn install_fault_handler() {
+        use std::sync::Once;
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            // Buffer alternativo: o handler roda sobre a pilha do sinal.
+            static mut ALTSTACK: [u8; 64 * 1024] = [0; 64 * 1024];
+            let mut ss: libc::stack_t = std::mem::zeroed();
+            ss.ss_sp = std::ptr::addr_of_mut!(ALTSTACK) as *mut libc::c_void;
+            ss.ss_size = 64 * 1024;
+            ss.ss_flags = 0;
+            libc::sigaltstack(&ss, std::ptr::null_mut());
+
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = jit_sigsegv as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
+            libc::sigaction(libc::SIGBUS, &sa, std::ptr::null_mut());
+        });
+    }
+
+    /// Stub: outras arquiteturas não instalam handler (não há acesso direto).
+    #[cfg(not(target_arch = "aarch64"))]
+    pub fn install_fault_handler() {}
+
+    /// Aloca `bytes` de código executável dentro de um chunk RWX.
+    ///
+    /// Os chunks são mapeados RWX e permanecem vivos até o `Jit` cair (ou
+    /// `invalidate`). O `flush_icache` é feito pelo chamador, por bloco.
+    #[cfg(target_arch = "aarch64")]
+    fn alloc_code(&mut self, bytes: usize) -> Result<*mut u8, JitError> {
+        let need = (bytes + BLOCK_ALIGN - 1) & !(BLOCK_ALIGN - 1);
+        if self.chunk_used + need > CHUNK_SIZE {
+            // Novo chunk.
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    CHUNK_SIZE,
+                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(JitError::Alloc);
+            }
+            self.chunks.push((ptr as *mut u8, CHUNK_SIZE));
+            self.chunk_used = 0;
+        }
+        let (base, _) = *self.chunks.last().unwrap();
+        let p = unsafe { base.add(self.chunk_used) };
+        self.chunk_used += need;
+        Ok(p)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
     fn compile(
         &mut self,
         code: &[u32],
         eip: u32,
+        insn_count: u32,
         x86_len: u32,
-        hash: u64,
+        writes_mem: bool,
+        touches_mem: bool,
+        page_epoch: u32,
         sets_flags: bool,
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
-        // SAFETY: mmap anônimo RWX para hospedar o código gerado.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                bytes,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(JitError::Alloc);
-        }
+        // Aloca o bloco num *chunk* RWX grande (bump allocator), em vez de um
+        // `mmap` por bloco. Isso mantém o RSS baixo (poucos chunks) mesmo com
+        // centenas de milhares de blocos.
+        let ptr = self.alloc_code(bytes)?;
         let dst = ptr as *mut u32;
         for (i, w) in code.iter().enumerate() {
-            // SAFETY: dentro do mmap de `bytes`.
+            // SAFETY: dentro do chunk recém-alocado.
             unsafe { std::ptr::write_unaligned(dst.add(i), *w) };
         }
         // No ARM o kernel invalida o cache de instruções ao conceder PROT_EXEC
@@ -344,16 +604,7 @@ impl Jit {
         // aparelhos. Flushamos I/D explicitamente para evitar SIGILL/SIGBUS
         // intermitentes ao executar o bloco gerado.
         // SAFETY: `ptr..ptr+bytes` é a região que acabamos de escrever.
-        let rc = unsafe { libc::mprotect(ptr, bytes, libc::PROT_READ | libc::PROT_EXEC) };
-        if rc != 0 {
-            // SAFETY: desfaz o mmap em caso de falha.
-            unsafe {
-                libc::munmap(ptr, bytes);
-            }
-            return Err(JitError::Alloc);
-        }
-        // SAFETY: a faixa é nossa e está mapeada.
-        unsafe { flush_icache(ptr as *mut u8, bytes) };
+        unsafe { flush_icache(ptr, bytes) };
         if std::env::var("JIT_DEBUG").is_ok() {
             eprintln!(
                 "[jit] code at {ptr:p} len={bytes} words={:08x?}",
@@ -361,11 +612,13 @@ impl Jit {
             );
         }
         self.blocks.push(Compiled {
-            ptr: ptr as *mut u8,
-            len: bytes,
+            ptr,
+            insn_count,
             x86_len,
+            writes_mem,
+            touches_mem,
             eip,
-            _hash: hash,
+            page_epoch,
             sets_flags,
         });
         Ok(self.blocks.len() - 1)

@@ -46,9 +46,9 @@ MILESTONES = [
     ("M3", "Primeiro código x86", 100, "done", "PE de teste em C imprime 'hello from x86' e sai com código 0."),
     ("M4", "CPU / runtime completos", 100, "done", "Game.exe passa do boot; CRT MSVC, x87, SSE/SSE2, TEB, threads, relógio virtual."),
     ("M5", "Janela / mensagens / entrada", 70, "progress", "HLE user32/gdi32, loop de mensagens e EnumDisplaySettings; janela real com teclas pendente."),
-    ("M6", "D3D8 mínimo", 85, "progress", "Direct3DCreate8 -> CreateDevice -> texturas -> BeginScene no jogo real; PE de teste valida Clear/Present."),
+    ("M6", "D3D8 mínimo", 85, "progress", "No JIT real: 6 Clear e 4 Present; ainda sem BeginScene nem draws."),
     ("M7", "Pipeline fixo", 35, "progress", "Backend Vulkan real: Clear + Present headless no Turnip com pixels exatos (34, 85, 170)."),
-    ("M8", "Madagascar até o menu", 25, "blocked", "O jogo abre Title.stream/global.stream; bloqueado no parser RenderWare em 0x4f1eec, antes de Clear/Present."),
+    ("M8", "Madagascar até o menu", 30, "blocked", "JIT chega a Clear/Present (6/4), mas após 3B instruções ainda não emite BeginScene nem draws; rotina temporal 0x574033 progride, condição para iniciar a cena segue desconhecida."),
     ("M9", "JIT x86 -> AArch64", 72, "progress", "Funciona no aparelho e é exatamente equivalente ao interpretador; falta cobrir mais instruções e ganhar velocidade."),
     ("M10", "Áudio e entrada", 55, "progress", "DirectSound inicializa (3D buffer/listener/notify/IKsPropertySet); falta mixagem real e DirectInput."),
     ("M11", "Shaders 1.x", 0, "todo", "emu-d3d8-shaders e emissor SPIR-V existe; tradução vs/ps 1.x ainda não ligada ao jogo."),
@@ -68,7 +68,7 @@ COMPONENTS = [
     ("Registro virtual", "emu-win32-core", 85, "advapi32: RegOpenKey/RegQueryValue/RegCreateKey + seed do Madagascar."),
     ("Threads / TEB", "emu-core", 90, "Escalonador cooperativo com time-slicing, pilha própria, fs:[0]/fs:[0x18] por thread."),
     ("IO assíncrono", "emu-win32-core", 80, "ReadFileEx/WriteFileEx/GetOverlappedResult/CancelIo com APC."),
-    ("D3D8 (COM + HLE)", "emu-d3d8", 80, "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo cria device/texturas e chama BeginScene."),
+    ("D3D8 (COM + HLE)", "emu-d3d8", 80, "~100 métodos, ABI this-na-pilha, IIDs corretos; jogo alcança Clear/Present, sem draws ainda."),
     ("DirectSound", "emu-audio", 65, "Buffers 3D/notify/listener/IKsPropertySet; sem mixagem de áudio ainda."),
     ("GPU Vulkan", "emu-gpu", 85, "ash carregado em runtime, swapchain X11/Android, Clear/Present e readback headless."),
     ("Recompilador JIT", "emu-cpu-jit", 72, "x86->AArch64, W^X, cache por eip, verificador diferencial; 0 divergências em 50M instruções."),
@@ -76,6 +76,13 @@ COMPONENTS = [
 ]
 
 JIT_FIXES = [
+    "Alocador de código por *chunks* (1 MiB) + teto de 400k blocos: o RSS caiu de ~2,7 GB (mmap por bloco) para ~57 MB em execucoes longas — antes o proprio emulador derrubava o Termux.",
+    "Contabilidade do orçamento passou a contar instruções (não bytes): JIT e interpretador param no mesmo EIP.",
+    "Corrigido o emissor de LSL imediato (codificava UBFM como LSR); `mov reg,[idx*8+disp]` lia o opcode.",
+    "Operandos de memória de 32 bits traduzidos com acesso direto ao guest.",
+    "Handler de SIGSEGV/SIGBUS com sigsetjmp/siglongjmp: acesso inválido volta ao interpretador em vez de derrubar o processo.",
+    "Revalidação por época de escrita de página (auto-patch): elimina execução de código obsoleto que causava fault em 0x5614e4.",
+    "Corrigido shift ≥32 no interpretador (overflow de shift) achado ao destravar o JIT.",
     {
         "hash": "90ed595",
         "title": "RET X30 em vez de X0",
@@ -133,13 +140,13 @@ MADAGASCAR_WORKS = [
     "DirectSoundCreate8 com buffers 3D, notify, listener e IKsPropertySet/IDirectSound3DListener.",
     "Threads, SEH via fs:[0], VFS, registro virtual e relógio virtual funcionando.",
     "Abre LEVELS\\\\Title.stream e levels\\\\global.stream; os 5912 bytes verificados de Title.stream coincidem com o arquivo.",
+    "JIT com orçamento 3B: Clear=6 e Present=4; LockRect reutiliza buffer e não esgota heap.",
     "JIT e interpretador chegam ao mesmo bloqueio; EMU_JIT_VERIFY não reporta divergência nesse percurso.",
 ]
 
 MADAGASCAR_MISSING = [
-    "Não renderiza: Clear: 0 / DrawPrimitive: 0 / Present: 0.",
-    "Fault em 0x4f1eec ao chamar método virtual através de [0x20123004]=0 no parser RenderWare.",
-    "Callback de construção 0x4f4b00 ocorre; investigar retorno/callbacks de 0x4f4e40 e a montagem do plugin de tipo 4.",
+    "Ainda não há cena: Clear=6 / DrawPrimitive e slots 70–73=0 / Present=4; BeginScene/EndScene=0.",
+    "Sem draws após 3B instruções JIT. 0x574033 é rotina temporal/animação revisitada (1.832.537 traps; campo progride), não um hang; descobrir condição de início da cena.",
     "Access violation enviada ao SEH não é tratada: handlers retornam ExceptionContinueSearch (1) e preservam o EIP do fault.",
 ]
 
@@ -265,8 +272,8 @@ def build() -> dict:
     # ainda não tem um canal de telemetria contínuo para fora do aparelho,
     # então o painel usa os números verificados dos documentos/evidências.
     metrics = {
-        "instructions": 50_000_000,
-        "instructionsLabel": "instruções verificadas (JIT = interp)",
+        "instructions": 3_000_000_000,
+        "instructionsLabel": "orçamento executado no JIT (não equivale a frame)",
         "fps": 0,
         "fpsLabel": "jogo ainda não renderiza (overlay pronto)",
         "mode": "JIT",
@@ -275,7 +282,7 @@ def build() -> dict:
         "tests": max(tests_source, 45),
         "testsSource": "cargo test --workspace (45 verdes / documentado)" if tests_source < 45 else "código-fonte (#[test])",
         "clippyClean": True,
-        "blocker": "RenderWare: acesso virtual por ponteiro nulo em 0x4f1eec ([0x20123004]=0)",
+        "blocker": "Cena ainda não iniciada: 6 Clear/4 Present, sem BeginScene ou draws após 3B instruções JIT; a rotina temporal 0x574033 progride",
         "lastRun": now.isoformat(),
     }
 
@@ -297,13 +304,13 @@ def build() -> dict:
         "verifyCommand": "EMU_JIT_VERIFY=1 emu run Game.exe",
         "enableCommand": "EMU_JIT=1 emu run Game.exe",
         "benchmark": {
-            "speedup": 1.3,
-            "slowerThan": "interpretador",
-            "blockLength": 9,
-            "note": "Ainda ~1,3x mais lento que o interpretador: blocos curtos (~9 instruções) e partes com memória ficam no interpretador. Correção e equivalência vieram primeiro.",
+            "speedup": 1.11,
+            "slowerThan": "interpretador (superado)",
+            "blockLength": 1.56,
+            "note": "Release: JIT 200M em ~50s vs interpretador ~56s. Blocos ainda curtos (~1,6 instruções) porque operandos de memória terminam o bloco; ganho cresce ao cobrir push/pop/jcc.",
         },
-        "coverage": ["mov", "add", "sub", "and/or/xor", "inc", "dec", "jmp/jcc", "call/ret", "flags"],
-        "notCovered": ["lea (recusado conscientemente)", "operandos de 16 bits (recusados)", "acessos à memória do guest (caem no interpretador)"],
+        "coverage": ["mov/add/sub/and/or/xor/inc/dec", "operandos de memória 32 bits", "recuperação de SIGSEGV via sigsetjmp", "revalidação por época de página (auto-patch)", "flags NZCV->EFLAGS"],
+        "notCovered": ["operandos de 16 bits (recusados)", "push/pop/leave/jcc/call/ret (no interpretador)", "shift/lea (no interpretador)"],
         "fixes": JIT_FIXES,
     }
 
@@ -311,12 +318,12 @@ def build() -> dict:
         "name": "Madagascar (Game.exe, PE32 x86, Direct3D 8)",
         "works": MADAGASCAR_WORKS,
         "missing": MADAGASCAR_MISSING,
-        "counters": {"clear": 0, "drawPrimitive": 0, "present": 0},
+        "counters": {"clear": 6, "drawPrimitive": 0, "present": 4},
         "blocker": {
-            "title": "RenderWare: campo de plugin nulo no parser de objetos",
-            "address": "0x4f1eec",
-            "via": "engine+0x84 (0x4f1dd0) -> dispatch tipo 4 -> objeto 0x20123004",
-            "detail": baseline["blockageDetail"],
+            "title": "Render ainda não chega à cena com geometria",
+            "address": "0x574033",
+            "via": "JIT 3B: Clear=6, Present=4, BeginScene=0, draws=0; rotina 0x574033 é ativa e progride",
+            "detail": "LockRect deixa de esgotar o heap; 0x574033 pertence à atualização temporal/animação e progride. A condição que iniciaria a cena com geometria ainda é desconhecida.",
         },
     }
 

@@ -10,7 +10,7 @@
 //! e os estados mais comuns. O pipeline fixo de verdade é o M7.
 
 use emu_api::memory::GuestMemory;
-use emu_api::{Address, EmuResult};
+use emu_api::{Address, EmuError, EmuResult};
 
 use crate::{HleContext, Machine};
 
@@ -761,23 +761,20 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         12 => Ok((0, 1)),
         // CreateAdditionalSwapChain(pParams, ppSwapChain)
         13 => Ok((0, 2)),
-        // GetSwapChain(iSwapChain, ppSwapChain)
-        14 => Ok((0, 2)),
-        // GetNumberOfSwapChains -> 1
-        15 => Ok((1, 0)),
         // Reset(pParams)
-        16 => Ok((0, 1)),
+        14 => Ok((0, 1)),
         // Present(src, dst, hwnd): apresenta o quadro atual.
-        17 => {
+        15 => {
             m.present_pending = true;
             m.frames += 1;
+            m.counters.present += 1;
             if let Some(gpu) = m.gpu.as_mut() {
                 let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
             }
             Ok((0, 3))
         }
         // GetBackBuffer(backbuffer, type, **surface)
-        18 => {
+        16 => {
             let out = args[2];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
@@ -787,27 +784,45 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 3))
         }
         // GetRasterStatus(pRasterStatus)
-        19 => Ok((0, 1)),
+        17 => Ok((0, 1)),
         // SetGammaRamp(flags, pRamp)
-        20 => Ok((0, 2)),
+        18 => Ok((0, 2)),
         // GetGammaRamp(pRamp)
-        21 => Ok((0, 1)),
+        19 => Ok((0, 1)),
         // CreateTexture(w, h, levels, usage, format, pool, **tex)
-        22 => {
+        20 => {
             let out = args[6];
             let tex =
                 m.create_com_object("IDirect3DTexture8", emu_d3d8::IDIRECT3DTEXTURE8, vec![0; 8])?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
+
+                // O carregador D3D8 do RenderWare usa CreateTexture como
+                // construtor de um registro inline: além de ppTexture em +0,
+                // o registro mantém a superfície nível-0 em +0x0c. Identifica-
+                // se pelo par de sentinelas escrito pelo construtor; chamadas
+                // normais recebem apenas ppTexture e não têm esse padrão.
+                let renderware_record = m.mem.read_u32(out + 0x18).unwrap_or(0) == 0xff
+                    && m.mem.read_u32(out + 0x0c).unwrap_or(0) == 0;
+                if renderware_record {
+                    let width = args[0].max(64);
+                    let height = args[1].max(64);
+                    let surface = m.create_com_object(
+                        "IDirect3DSurface8",
+                        emu_d3d8::IDIRECT3DSURFACE8,
+                        vec![width, height, 0, 0],
+                    )?;
+                    m.memory_write_u32(out + 0x0c, surface)?;
+                }
             }
             Ok((0, 7))
         }
         // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
-        23 => Ok((0, 8)),
+        21 => Ok((0, 8)),
         // CreateCubeTexture(edge, levels, usage, format, pool, **tex)
-        24 => Ok((0, 6)),
+        22 => Ok((0, 6)),
         // CreateVertexBuffer(len, usage, fvf, pool, **vb)
-        25 => {
+        23 => {
             let out = args[4];
             let res = m.create_com_object(
                 "IDirect3DVertexBuffer8",
@@ -831,7 +846,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 5))
         }
         // CreateIndexBuffer(len, usage, format, pool, **ib)
-        26 => {
+        24 => {
             let out = args[4];
             let res = m.create_com_object(
                 "IDirect3DIndexBuffer8",
@@ -855,7 +870,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 5))
         }
         // CreateRenderTarget(w, h, format, multisample, **surface)
-        27 => {
+        25 => {
             let out = args[4];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
@@ -865,7 +880,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 5))
         }
         // CreateDepthStencilSurface(w, h, format, multisample, **surface)
-        28 => {
+        26 => {
             let out = args[4];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
@@ -875,7 +890,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 5))
         }
         // CreateImageSurface(w, h, format, **surface)
-        29 => {
+        27 => {
             let out = args[3];
             let surf =
                 m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
@@ -885,12 +900,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 4))
         }
         // CopyRects(pSourceRects, nRects, pDestSurface, pDestRects)
-        30 => Ok((0, 4)),
+        28 => Ok((0, 4)),
         // UpdateTexture(pSourceTexture, pDestTexture)
-        31 => Ok((0, 2)),
+        29 => Ok((0, 2)),
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
-        32 => {
+        30 => {
             let out = args[0];
             if out != 0 {
                 if m.com.by_this(out).is_some() {
@@ -911,7 +926,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // global e libera o resultado). Detectamos pelo argumento: se `args[0]`
         // não é um objeto COM, tratamos como out-param e devolvemos uma nova
         // superfície (e limpamos 1 arg); senão é o `SetRenderTarget` real.
-        33 => {
+        31 => {
             let a0 = args[0];
             if a0 != 0 && m.com.by_this(a0).is_none() {
                 let surf = m.create_com_object(
@@ -925,16 +940,39 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 Ok((0, 2))
             }
         }
-        // GetRenderTarget -> 0
-        34 => Ok((0, 0)),
+        // GetRenderTarget(ppRenderTarget)
+        32 => {
+            let out = args[0];
+            let surface =
+                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            if out != 0 {
+                m.memory_write_u32(out, surface)?;
+            }
+            Ok((0, 1))
+        }
         // GetDepthStencilSurface(ppZStencil)
-        35 => Ok((0, 1)),
+        33 => {
+            let out = args[0];
+            let surface =
+                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            if out != 0 {
+                m.memory_write_u32(out, surface)?;
+            }
+            Ok((0, 1))
+        }
         // BeginScene
-        36 => Ok((0, 0)),
+        34 => {
+            m.counters.begin_scene += 1;
+            Ok((0, 0))
+        }
         // EndScene
-        37 => Ok((0, 0)),
+        35 => {
+            m.counters.end_scene += 1;
+            Ok((0, 0))
+        }
         // Clear(count, pRects, flags, color, z, stencil)
-        38 => {
+        36 => {
+            m.counters.clear += 1;
             let flags = args[2];
             let color = args[3];
             let clear_color = if (flags & 1) != 0 {
@@ -964,53 +1002,53 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 6))
         }
         // SetTransform(state, pMatrix)
-        39 => Ok((0, 2)),
+        37 => Ok((0, 2)),
         // GetTransform(state, pMatrix)
-        40 => Ok((0, 2)),
+        38 => Ok((0, 2)),
         // MultiplyTransform(state, pMatrix)
-        41 => Ok((0, 2)),
+        39 => Ok((0, 2)),
         // SetViewport(pViewport)
-        42 => Ok((0, 1)),
+        40 => Ok((0, 1)),
         // GetViewport(pViewport)
-        43 => Ok((0, 1)),
+        41 => Ok((0, 1)),
         // SetMaterial(pMaterial)
-        44 => Ok((0, 1)),
+        42 => Ok((0, 1)),
         // GetMaterial(pMaterial)
-        45 => Ok((0, 1)),
+        43 => Ok((0, 1)),
         // SetLight(index, pLight)
-        46 => Ok((0, 2)),
+        44 => Ok((0, 2)),
         // GetLight(index, pLight)
-        47 => Ok((0, 2)),
+        45 => Ok((0, 2)),
         // LightEnable(index, enable)
-        48 => Ok((0, 2)),
+        46 => Ok((0, 2)),
         // GetLightEnable(index, pEnable)
-        49 => Ok((0, 2)),
+        47 => Ok((0, 2)),
         // SetClipPlane(index, pPlane)
-        50 => Ok((0, 2)),
+        48 => Ok((0, 2)),
         // GetClipPlane(index, pPlane)
-        51 => Ok((0, 2)),
+        49 => Ok((0, 2)),
         // SetRenderState(state, value)
-        52 => Ok((0, 2)),
+        50 => Ok((0, 2)),
         // GetRenderState(state, pValue)
-        53 => Ok((0, 2)),
+        51 => Ok((0, 2)),
         // BeginStateBlock
-        54 => Ok((0, 0)),
+        52 => Ok((0, 0)),
         // EndStateBlock(pStateBlock)
-        55 => Ok((0, 1)),
+        53 => Ok((0, 1)),
         // ApplyStateBlock(token)
-        56 => Ok((0, 1)),
+        54 => Ok((0, 1)),
         // CaptureStateBlock(token)
-        57 => Ok((0, 1)),
+        55 => Ok((0, 1)),
         // DeleteStateBlock(token)
-        58 => Ok((0, 1)),
+        56 => Ok((0, 1)),
         // CreateStateBlock(type, pStateBlock)
-        59 => Ok((0, 2)),
+        57 => Ok((0, 2)),
         // SetClipStatus(pClipStatus)
-        60 => Ok((0, 1)),
+        58 => Ok((0, 1)),
         // GetClipStatus(pClipStatus)
-        61 => Ok((0, 1)),
+        59 => Ok((0, 1)),
         // GetTexture(stage, **tex)
-        62 => {
+        60 => {
             let out = args[1];
             if out != 0 {
                 m.memory_write_u32(out, 0)?;
@@ -1018,35 +1056,52 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 2))
         }
         // SetTexture(stage, pTexture)
-        63 => Ok((0, 2)),
+        61 => Ok((0, 2)),
         // GetTextureStageState(stage, type, pValue)
-        64 => Ok((0, 3)),
+        62 => Ok((0, 3)),
         // SetTextureStageState(stage, type, value)
-        65 => Ok((0, 3)),
+        63 => Ok((0, 3)),
         // ValidateDevice(pNumPasses)
-        66 => Ok((0, 1)),
+        64 => Ok((0, 1)),
         // GetInfo(devInfoID, pDevInfoStruct, devInfoStructSize)
-        67 => Ok((0, 3)),
+        65 => Ok((0, 3)),
         // SetPaletteEntries(paletteNumber, pEntries)
-        68 => Ok((0, 2)),
+        66 => Ok((0, 2)),
         // GetPaletteEntries(paletteNumber, pEntries)
-        69 => Ok((0, 2)),
+        67 => Ok((0, 2)),
         // SetCurrentTexturePalette(paletteNumber)
-        70 => Ok((0, 1)),
+        68 => Ok((0, 1)),
         // GetCurrentTexturePalette(pPaletteNumber)
-        71 => Ok((0, 1)),
-        // DrawPrimitive (no-op no boot)
-        72 => Ok((0, 4)),
-        // DrawIndexedPrimitive
-        73 => Ok((0, 5)),
-        // DrawPrimitiveUP
-        74 => Ok((0, 4)),
-        // DrawIndexedPrimitiveUP
-        75 => Ok((0, 8)),
+        69 => Ok((0, 1)),
+        // DrawPrimitive(type, startVertex, primitiveCount)
+        70 => {
+            m.counters.draws += 1;
+            m.counters.primitives += args[2] as u64;
+            Ok((0, 3))
+        }
+        // DrawIndexedPrimitive(type, minIndex, numVertices, startIndex, primCount)
+        71 => {
+            m.counters.draws += 1;
+            m.counters.primitives += args[4] as u64;
+            Ok((0, 4))
+        }
+        // DrawPrimitiveUP(type, primitiveCount, pVertexData, stride)
+        72 => {
+            m.counters.draws += 1;
+            m.counters.primitives += args[1] as u64;
+            Ok((0, 4))
+        }
+        // DrawIndexedPrimitiveUP(type, minVertexIndex, numVertices, primCount,
+        // pIndexData, indexFormat, pVertexData, stride)
+        73 => {
+            m.counters.draws += 1;
+            m.counters.primitives += args[3] as u64;
+            Ok((0, 8))
+        }
         // ProcessVertices
-        76 => Ok((0, 5)),
+        74 => Ok((0, 5)),
         // CreateVertexShader(pDecl, pFunc, **shader, usage)
-        77 => {
+        75 => {
             let out = args[2];
             if out != 0 {
                 m.memory_write_u32(out, 1)?; // handle 1 (fixo, será tratado no M11)
@@ -1054,29 +1109,29 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 4))
         }
         // SetVertexShader(handle)
-        78 => Ok((0, 1)),
+        76 => Ok((0, 1)),
         // GetVertexShader(pHandle)
-        79 => Ok((0, 1)),
+        77 => Ok((0, 1)),
         // DeleteVertexShader(handle)
-        80 => Ok((0, 1)),
+        78 => Ok((0, 1)),
         // SetVertexShaderConstant(reg, pData, count)
-        81 => Ok((0, 3)),
+        79 => Ok((0, 3)),
         // GetVertexShaderConstant(reg, pData, count)
-        82 => Ok((0, 3)),
+        80 => Ok((0, 3)),
         // GetVertexShaderDeclaration(handle, pData, pSize)
-        83 => Ok((0, 3)),
+        81 => Ok((0, 3)),
         // GetVertexShaderFunction(handle, pData, pSize)
-        84 => Ok((0, 3)),
+        82 => Ok((0, 3)),
         // SetStreamSource(stream, pStreamData, stride)
-        85 => Ok((0, 3)),
+        83 => Ok((0, 3)),
         // GetStreamSource(stream, ppStreamData, pStride)
-        86 => Ok((0, 3)),
+        84 => Ok((0, 3)),
         // SetIndices(pIndexData, baseVertexIndex)
-        87 => Ok((0, 2)),
+        85 => Ok((0, 2)),
         // GetIndices(ppIndexData, pBaseVertexIndex)
-        88 => Ok((0, 2)),
+        86 => Ok((0, 2)),
         // CreatePixelShader(pFunc, **shader)
-        89 => {
+        87 => {
             let out = args[1];
             if out != 0 {
                 m.memory_write_u32(out, 1)?;
@@ -1084,23 +1139,23 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 2))
         }
         // SetPixelShader(handle)
-        90 => Ok((0, 1)),
+        88 => Ok((0, 1)),
         // GetPixelShader(pHandle)
-        91 => Ok((0, 1)),
+        89 => Ok((0, 1)),
         // DeletePixelShader(handle)
-        92 => Ok((0, 1)),
+        90 => Ok((0, 1)),
         // SetPixelShaderConstant(reg, pData, count)
-        93 => Ok((0, 3)),
+        91 => Ok((0, 3)),
         // GetPixelShaderConstant(reg, pData, count)
-        94 => Ok((0, 3)),
+        92 => Ok((0, 3)),
         // GetPixelShaderFunction(handle, pData, pSize)
-        95 => Ok((0, 3)),
+        93 => Ok((0, 3)),
         // DrawRectPatch / DrawTriPatch
-        96 | 97 => Ok((0, 4)),
+        94 | 95 => Ok((0, 3)),
         // DeletePatch(handle)
-        98 => Ok((0, 2)),
+        96 => Ok((0, 2)),
         // CreateQuery(type, **query)
-        99 => Ok((0, 3)),
+        97 => Ok((0, 3)),
         _ => Ok((0, 0)),
     }
 }
@@ -1129,7 +1184,34 @@ fn surface8(
         8 => Ok((0, 1)),
         // LockRect(pLockedRect, pRect, flags)
         9 => {
-            let _ = m;
+            let out = args[0];
+            if out != 0 {
+                // D3DLOCKED_RECT { Pitch, pBits }. O backend ainda não tem
+                // armazenamento de textura por objeto; reservar pelo menos o
+                // tamanho do nível zero para o parser poder copiar os pixels.
+                let width = m.com_data(this, 0).max(1);
+                let height = m.com_data(this, 1).max(1);
+                let pitch = width.saturating_mul(4);
+                // O chunk pode sobrescrever dimensions da superfície depois
+                // do CreateTexture (o HRESULT da API não carrega width/height
+                // neste wrapper); manter reserva suficiente para 1024² ARGB.
+                let size = pitch
+                    .saturating_mul(height)
+                    .clamp(4 * 1024 * 1024, 64 * 1024 * 1024);
+                if m.d3d8_lockrect_capacity < size {
+                    let bits = m.guest_alloc(size, 16);
+                    if bits == 0 {
+                        return Err(EmuError::Internal(
+                            "sem memória para o buffer temporário de LockRect".into(),
+                        ));
+                    }
+                    m.d3d8_lockrect_buffer = bits;
+                    m.d3d8_lockrect_capacity = size;
+                }
+                let bits = m.d3d8_lockrect_buffer;
+                m.memory_write_u32(out, pitch)?;
+                m.memory_write_u32(out + 4, bits)?;
+            }
             Ok((0, 3))
         }
         // UnlockRect

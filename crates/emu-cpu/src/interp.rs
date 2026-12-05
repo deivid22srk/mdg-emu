@@ -471,36 +471,30 @@ impl Interpreter {
                     (1u32 << bits) - 1
                 };
                 let a = Self::read_op(&dst, size, mem, regs)? & mask;
+                // O hardware x86 **mascara a contagem em 5 bits** (`& 31`) para
+                // qualquer largura. Com contagem efetiva 0, nada muda (nem valor
+                // nem flags). Isso evita o pânico de `shift >= 32`.
+                let n = c & 31;
+                let change_flags = n != 0;
                 let (r, cf, of) = match insn {
                     Insn::Shl { .. } => {
-                        let cnt = c % 32;
-                        let r = if c == 0 { a } else { (a << cnt) & mask };
-                        let cf = if c == 0 {
-                            false
-                        } else {
-                            (a >> (bits - c % 32)) & 1 != 0
-                        };
+                        let r = if n == 0 { a } else { (a << n) & mask };
+                        // `CF` = **último bit deslocado para fora** = bit
+                        // `(largura - n)` do valor original. Para 8/16 bits com
+                        // `n > largura` fica falso (sem estourar o shift).
+                        let cf = n != 0 && n <= bits && (a >> (bits - n)) & 1 != 0;
                         (r, cf, ((r >> (bits - 1)) & 1) != (cf as u32))
                     }
                     Insn::Shr { .. } => {
-                        let cnt = c % 32;
-                        let r = if c == 0 { a } else { a >> cnt };
-                        let cf = if c == 0 {
-                            false
-                        } else {
-                            (a >> (c - 1)) & 1 != 0
-                        };
+                        let r = if n == 0 { a } else { (a >> n) & mask };
+                        // `CF` = último bit deslocado para fora = bit `n-1`.
+                        let cf = n != 0 && (a >> (n - 1)) & 1 != 0;
                         (r, cf, (a >> (bits - 1)) & 1 != 0)
                     }
                     Insn::Sar { .. } => {
-                        let cnt = c.min(bits - 1);
                         let sv = sign_extend(a, size);
-                        let r = if c == 0 { sv } else { sv >> cnt };
-                        let cf = if c == 0 {
-                            false
-                        } else {
-                            ((sv >> (c - 1)) & 1) != 0
-                        };
+                        let r = if n == 0 { sv } else { sv >> n };
+                        let cf = n != 0 && ((a >> (n - 1)) & 1) != 0;
                         (r as u32 & mask, cf, false)
                     }
                     Insn::Rol { .. } => {
@@ -522,10 +516,12 @@ impl Interpreter {
                         (r, (r >> (bits - 1)) & 1 != 0, false)
                     }
                 };
-                set_logic_flags(&mut regs.eflags, r, size);
-                set_cf(&mut regs.eflags, cf);
-                if !matches!(insn, Insn::Rol { .. } | Insn::Ror { .. }) {
-                    set_of(&mut regs.eflags, of);
+                if change_flags {
+                    set_logic_flags(&mut regs.eflags, r, size);
+                    set_cf(&mut regs.eflags, cf);
+                    if !matches!(insn, Insn::Rol { .. } | Insn::Ror { .. }) {
+                        set_of(&mut regs.eflags, of);
+                    }
                 }
                 Self::write_op(&dst, size, r, mem, regs)?;
             }
@@ -1311,3 +1307,4 @@ impl CpuBackend for Interpreter {
 pub fn current_eip(regs: &Registers) -> Address {
     regs.eip
 }
+

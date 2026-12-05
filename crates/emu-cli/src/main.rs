@@ -211,6 +211,27 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_TRAP") {
         machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
+    if let Ok(v) = std::env::var("EMU_STATUS_EVERY") {
+        machine.status_every = v.parse().unwrap_or(0);
+    }
+    // Janela de trace de EIP: EMU_EIP_TRACE=0xSTART:COUNT
+    if let Ok(v) = std::env::var("EMU_EIP_TRACE") {
+        let mut it = v.split(':');
+        if let Some(a) = it.next() {
+            if let Ok(start) = u32::from_str_radix(a.trim().trim_start_matches("0x"), 16) {
+                let count: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(4000);
+                machine.eip_trace_window = Some((start, 0, count));
+            }
+        }
+    }
+    // Multi-trap: `EMU_TRAPS=0x4e8e30,0x4e9690,...` (contagem silenciosa).
+    if let Ok(v) = std::env::var("EMU_TRAPS") {
+        for one in v.split(',') {
+            if let Ok(a) = u32::from_str_radix(one.trim().trim_start_matches("0x"), 16) {
+                machine.trap_points.push((a, 0));
+            }
+        }
+    }
     if std::env::var("EMU_JIT_VERIFY").is_ok() {
         machine.verify_jit = true;
     }
