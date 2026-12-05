@@ -21,14 +21,22 @@ max_step` com `max_step` positivo, ~3,33), que inanição o carregamento a ~75 K
 do fim do arquivo. O callback de cena (`0x4e8e30`, id 1 na tabela em
 `engine+0x44`) é registrado mas nunca despachado.
 
-**Correção do laço (x87):** a causa raiz era `fcom`/`fcomp m` comparando na
-ordem errada. O emulador empilhava o operando de memória e comparava `st(0)`
-com `st(1)` — ou seja `cmp(mem, ST0)` em vez de `cmp(ST0, mem)` — invertendo
-C0/C3. Com isso o laço `while (acc <= 0) acc += max_step` nunca via
-`mem < ST0` e girava para sempre. Corrigido em `crates/emu-cpu/src/interp.rs`
-(`CompareMem`) com regressão em `crates/emu-cpu/tests/x87_compare.rs`; o trap
-em `0x574046` passou de 1,8M visitas para **0** e o carregamento avança até
-~98% do `Title.stream`.
+**Correção do laço (x87):** a causa raiz era dupla. (1) `fcom`/`fcomp m`
+comparava na ordem errada (`cmp(mem, ST0)` em vez de `cmp(ST0, mem)`). (2)
+— a mais grave — `fnstsw ax` (`DF E0`) era decodificado como `Nop` no `0xDF` e,
+quando tratado, gravava só o byte baixo do status em `AH`; mas C0..C3 ficam nos
+bits 8/9/10/14, isto é no **`AH`**. Com isso `testb $0x41,%ah` e `testb $0x5,%ah`
+liam sempre 0 e os dois laços temporais (`0x574046` e `0x574263`) giravam para
+sempre. Corrigido em `crates/emu-cpu/src/decode.rs` (`0xDF` reg=4 rm=0 →
+`StoreStatusAx`) e `crates/emu-cpu/src/interp.rs` (`AX = status word`), com
+regressões em `crates/emu-cpu/tests/x87_compare.rs`.
+
+**Resultado:** os laços temporais caíram de ~21 milhões de iterações para **0** e
+o jogo **entrou no loop de render**: `Present` subiu de 4 para **~4 milhões**
+(`frames=4027583`) com `Clear=4`. Ainda **não** há `BeginScene`/draws — o engine
+roda o laço de quadro mas ainda não inicia a cena com geometria. Próximo alvo:
+por que o callback de cena (`0x4e8e30`, id 1 na tabela em `engine+0x44`) é
+registrado mas nunca despachado.
 
 ## Marcos
 
