@@ -38,8 +38,38 @@ Dois bugs de raiz explicavam por que o jogo nunca saía do loop
 `begin=0`). Depois das correções ele carrega `LEVELS\Title.stream`, converte
 texturas (`0x500a00`, swizzle por pixel), cria ~338 objetos COM e entra no
 traversal/culling de cena (`0x448800`), passando de **1B instruções sem fault**.
-O `begin=0` remanescente é **throughput**: a montagem CPU-side da cena consome
-centenas de milhões de instruções e ainda não terminou dentro do orçamento.
+
+## Diagnóstico do bloqueio de render (05/12, tarde)
+
+Sob **interpretador** (traps exatos), após o load:
+
+```
+traps: 0x4e89b0=0  0x4e6dc0=1  0x4e63c8=1  0x62ce8c=1(setado)
+```
+
+- `0x4e63c8` (dispatcher de comando 2 → `0x4e68c0` → BeginScene) roda **1×** no
+  boot e liga o flag de render `0x62ce8c=1` (confirmado com `EMU_WATCH`, escrito
+  em `0x4e63e1`).
+- `0x4e6dc0` (BeginScene path) roda **1×** (o `Clear=6`/`Present=4` iniciais).
+- **`0x4e89b0` (renderizador begin/draw/end por frame) roda 0×.** Ele não tem
+  chamador direto nem ponteiro imediato no binário (busca no `.text`/`.rdata` por
+  `0x4e89b0` = 0 hits) — é alcançado por aritmética de ponteiro/vtable em runtime.
+
+O dispatcher `0x4e6050` (que contém os cases de begin/draw/end) é registrado no
+engine em `0x4e667e` (`engine->vtable[0xcc/4]` recebe `&0x60b094`), durante a
+criação do render device. Ele só roda quando o engine **enfileira** um comando de
+render; no boot foi despachado 1×, depois não mais.
+
+**Laço de frame observado:** a thread principal cicla
+`0x428075` (tick ~60 Hz) → `0x424c40` (fixed-timestep: `restante(1.0) -= dt(1/60)`,
+até ~60 subpassos, teto 100) → `0x448800` (traversal/culling) → volta. O
+`dt`/fps em `0x618314` é `60.0` (correto: `1000/(bloco/10)` = fps). Ou seja, o
+**update** roda a 60 Hz, mas o **render handler por frame nunca é despachado**.
+
+**Próximo alvo mensurável:** descobrir quem deveria chamar `0x4e89b0` por frame
+(cadeia de comandos do engine) e por que o enfileiramento de render parou após o
+boot. Alternativa: confirmar se o render é acionado pelo `0x4e8a3a` (2º caller de
+BeginScene) e o que o precede.
 
 ## Concluído
 
