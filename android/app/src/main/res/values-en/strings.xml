@@ -85,6 +85,7 @@
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Global app and core preferences</string>
     <string name="settings_appearance">Appearance</string>
+    <string name="settings_appearance_summary">Theme and dynamic color.</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
@@ -94,6 +95,7 @@
     <string name="settings_dynamic_color_summary">Pulls colors from the wallpaper on Android 12+.</string>
     <string name="settings_dynamic_color_unavailable">Available on Android 12+. Below that the app uses its seed color.</string>
     <string name="settings_performance">Performance</string>
+    <string name="settings_performance_summary">CPU mode and loop limit.</string>
     <string name="settings_cpu_mode">CPU mode</string>
     <string name="settings_cpu_summary">x86→AArch64 JIT recompiler or interpreter.</string>
     <string name="settings_cpu_summary_short">Recompiler or interpreter.</string>
@@ -111,6 +113,7 @@
     <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Video</string>
+    <string name="settings_video_summary">Direct3D 8 internal resolution.</string>
     <string name="settings_resolution">Internal resolution</string>
     <string name="settings_resolution_summary">Backbuffer handed to Direct3D 8.</string>
     <string name="settings_resolution_summary_short">D3D8 internal backbuffer.</string>
@@ -133,11 +136,13 @@
     <string name="settings_show_fps">Show FPS and stats</string>
     <string name="settings_show_fps_summary">Chip with FPS, instructions and CPU mode during a game.</string>
     <string name="settings_system">System</string>
+    <string name="settings_system_summary">Folder, language and about the app.</string>
     <string name="settings_language">App language</string>
     <string name="settings_language_summary">Language for this app only (Android 13+).</string>
     <string name="settings_language_unavailable">Available on Android 13+. Below that the app follows the system.</string>
     <string name="settings_language_system">System</string>
     <string name="settings_advanced">Advanced</string>
+    <string name="settings_advanced_summary">Restore defaults, logs and diagnostics.</string>
     <string name="settings_apply_restart_hint">CPU and resolution apply when the game starts again.</string>
     <string name="settings_restore_defaults">Restore preferences</string>
     <string name="settings_restore_summary">Resets theme, CPU, video, controls and overrides to defaults. Keeps folder, favorites and recents.</string>

@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -354,12 +355,14 @@ fun ThemeModeButtonGroup(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 row.forEach { mode ->
-                    toggleableItem(
-                        checked = selected == mode,
-                        label = labels[ThemeMode.entries.indexOf(mode)],
-                        onCheckedChange = { checked -> if (checked) onSelect(mode) },
-                        weight = 1f,
-                    )
+                    key(mode) {
+                        toggleableItem(
+                            checked = selected == mode,
+                            label = labels[ThemeMode.entries.indexOf(mode)],
+                            onCheckedChange = { checked -> if (checked) onSelect(mode) },
+                            weight = 1f,
+                        )
+                    }
                 }
             }
         }

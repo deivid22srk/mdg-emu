@@ -101,7 +101,7 @@ fun GameSettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            item {
+            item(key = "game_settings_header") {
                 Column {
                     Text(
                         text = game.name,
@@ -114,7 +114,7 @@ fun GameSettingsScreen(
                     )
                 }
             }
-            item {
+            item(key = "game_settings_performance") {
                 SectionCard(title = stringResource(R.string.settings_performance)) {
                     Column(Modifier.padding(20.dp)) {
                         Row(
@@ -211,7 +211,7 @@ fun GameSettingsScreen(
                     }
                 }
             }
-            item {
+            item(key = "game_settings_controls") {
                 SectionCard(title = stringResource(R.string.settings_controls)) {
                     SwitchRow(
                         title = stringResource(R.string.game_settings_override_touch),
@@ -245,7 +245,7 @@ fun GameSettingsScreen(
                     }
                 }
             }
-            item {
+            item(key = "game_settings_footer") {
                 Column {
                     Text(
                         text = stringResource(

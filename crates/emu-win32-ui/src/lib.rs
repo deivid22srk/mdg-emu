@@ -328,12 +328,33 @@ fn bring_window_to_top(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn get_key_state(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(auto_key_state(ctx.arg32(0)?))
 }
 
-fn get_async_key_state(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(auto_key_state(ctx.arg32(0)?))
+}
+
+/// Estado de tecla para `GetKeyState`/`GetAsyncKeyState`.
+///
+/// Com `EMU_AUTOENTER`, a tecla ENTER (`VK_RETURN=0x0D`) é reportada como
+/// pressionada em pulsos, para avançar telas de "pressione uma tecla" (intro/
+/// menu) sem input real. Sem a variável, nenhuma tecla está pressionada.
+fn auto_key_state(vk: u32) -> u32 {
+    if std::env::var("EMU_AUTOENTER").is_err() || vk != 0x0D {
+        return 0;
+    }
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PULSE: AtomicU32 = AtomicU32::new(0);
+    // Pressiona por 8 leituras a cada 256 (~1% do tempo). O bit 0x8000 indica
+    // pressionada; o bit 0x1 indica que foi pressionada desde a última leitura.
+    let n = PULSE.fetch_add(1, Ordering::Relaxed);
+    if n % 256 < 8 {
+        0x8000
+    } else {
+        0
+    }
 }
 
 fn screen_to_client(_ctx: &mut dyn HleContext) -> EmuResult<u32> {

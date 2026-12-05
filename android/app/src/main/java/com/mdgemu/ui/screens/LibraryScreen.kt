@@ -117,13 +117,21 @@ fun LibraryScreen(
     val gridState = rememberLazyGridState()
 
     val allGames = (library as? LibraryState.Ready)?.games.orEmpty()
+    val favorites = settings.favorites
     val recentKeys = settings.recentGames
-    val recents = recentKeys.mapNotNull { key -> allGames.firstOrNull { it.key == key } }
+    val recents = remember(allGames, recentKeys) {
+        if (recentKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val byKey = allGames.associateBy { it.key }
+            recentKeys.mapNotNull { key -> byKey[key] }
+        }
+    }
 
-    val filtered = remember(allGames, query, favoritesOnly, sortMode, settings.favorites, recentKeys) {
+    val filtered = remember(allGames, query, favoritesOnly, sortMode, favorites, recentKeys) {
         val base = allGames
             .filter { game ->
-                !favoritesOnly || game.key in settings.favorites
+                !favoritesOnly || game.key in favorites
             }
             .filter { game ->
                 query.isBlank() ||
@@ -231,7 +239,7 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "library_search", span = { GridItemSpan(maxLineSpan) }) {
                 LibrarySearchAndFilters(
                     query = query,
                     onQueryChange = { query = it },
@@ -245,20 +253,20 @@ fun LibraryScreen(
             }
 
             if (!NativeBridge.isAvailable) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "library_native_missing", span = { GridItemSpan(maxLineSpan) }) {
                     NativeMissingBanner()
                 }
             }
 
             if (recents.isNotEmpty() && query.isBlank() && !favoritesOnly) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "library_recents", span = { GridItemSpan(maxLineSpan) }) {
                     RecentCarousel(recents, onOpenGame)
                 }
             }
 
             when (val state = library) {
                 LibraryState.Idle -> {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "library_idle", span = { GridItemSpan(maxLineSpan) }) {
                         EmptyState(
                             icon = Icons.Filled.Folder,
                             title = stringResource(R.string.library_empty_title),
@@ -269,7 +277,7 @@ fun LibraryScreen(
                     }
                 }
                 LibraryState.Loading -> {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "library_loading", span = { GridItemSpan(maxLineSpan) }) {
                         Column(Modifier.padding(24.dp)) {
                             LoadingState(message = stringResource(R.string.library_scanning))
                             ScanProgress(label = stringResource(R.string.library_scanning_hint))
@@ -277,7 +285,7 @@ fun LibraryScreen(
                     }
                 }
                 is LibraryState.Empty -> {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "library_empty", span = { GridItemSpan(maxLineSpan) }) {
                         EmptyState(
                             icon = Icons.Filled.FolderOpen,
                             title = stringResource(R.string.library_empty_title),
@@ -291,7 +299,7 @@ fun LibraryScreen(
                     }
                 }
                 is LibraryState.Error -> {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "library_error", span = { GridItemSpan(maxLineSpan) }) {
                         LibraryErrorState(state, onChooseFolder = {
                             pickFolder(settings.gameFolderUri?.let(Uri::parse))
                         })
@@ -299,7 +307,7 @@ fun LibraryScreen(
                 }
                 is LibraryState.Ready -> {
                     if (filtered.isEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "library_no_results", span = { GridItemSpan(maxLineSpan) }) {
                             EmptyState(
                                 icon = Icons.Filled.Search,
                                 title = stringResource(R.string.library_no_results_title),
@@ -310,7 +318,7 @@ fun LibraryScreen(
                         items(filtered, key = { it.key }) { game ->
                             GameCard(
                                 game = game,
-                                favorite = game.key in settings.favorites,
+                                favorite = game.key in favorites,
                                 onClick = { onOpenGame(game) },
                             )
                         }

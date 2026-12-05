@@ -8,9 +8,11 @@ package com.mdgemu.ui.screens
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,11 +25,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -35,23 +42,27 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,19 +81,61 @@ import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ValueRow
 
-@Composable
-fun SettingsScreen(
-    viewModel: AppViewModel,
-    onOpenAbout: () -> Unit,
-    onOpenFolders: () -> Unit,
-    onOpenControls: () -> Unit,
+/**
+ * Categorias do índice de Configurações. O [segment] também vira a rota
+ * `settings/<segment>` no NavHost, então cada categoria tem sua própria tela.
+ */
+enum class SettingsCategory(
+    val segment: String,
+    @StringRes val titleRes: Int,
+    @StringRes val summaryRes: Int,
+    val icon: ImageVector,
 ) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val nativeConfig = viewModel.gameSession.nativeConfig
-    var showResetDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var diagnostic by remember { mutableStateOf<String?>(null) }
+    APPEARANCE(
+        segment = "appearance",
+        titleRes = R.string.settings_appearance,
+        summaryRes = R.string.settings_appearance_summary,
+        icon = Icons.Filled.Palette,
+    ),
+    PERFORMANCE(
+        segment = "performance",
+        titleRes = R.string.settings_performance,
+        summaryRes = R.string.settings_performance_summary,
+        icon = Icons.Filled.Speed,
+    ),
+    VIDEO(
+        segment = "video",
+        titleRes = R.string.settings_video,
+        summaryRes = R.string.settings_video_summary,
+        icon = Icons.Filled.Movie,
+    ),
+    CONTROLS(
+        segment = "controls",
+        titleRes = R.string.settings_controls,
+        summaryRes = R.string.controls_subtitle,
+        icon = Icons.Filled.Tune,
+    ),
+    SYSTEM(
+        segment = "system",
+        titleRes = R.string.settings_system,
+        summaryRes = R.string.settings_system_summary,
+        icon = Icons.Filled.Settings,
+    ),
+    ADVANCED(
+        segment = "advanced",
+        titleRes = R.string.settings_advanced,
+        summaryRes = R.string.settings_advanced_summary,
+        icon = Icons.Filled.Build,
+    ),
+}
+
+/**
+ * Índice de Configurações: uma lista de categorias. Cada linha abre a tela
+ * dedicada daquela categoria (rota própria), em vez de despejar tudo numa
+ * única LazyColumn gigante.
+ */
+@Composable
+fun SettingsScreen(onOpenCategory: (SettingsCategory) -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
         rememberTopAppBarState(),
     )
@@ -101,49 +154,132 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
             contentAlignment = Alignment.TopCenter,
         ) {
-        LazyColumn(
-            modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 8.dp,
-                bottom = 96.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            item { AppearanceSection(settings, viewModel) }
-            item { PerformanceSection(settings, viewModel, nativeConfig) }
-            item { VideoSection(settings, viewModel) }
-            item { ControlsSection(settings, viewModel, onOpenControls) }
-            item { SystemSection(settings, viewModel, onOpenFolders, onOpenAbout, onLanguage = { showLanguageDialog = true }) }
-            item {
-                SectionCard(title = stringResource(R.string.settings_advanced)) {
-                    ValueRow(
-                        title = stringResource(R.string.settings_restore_defaults),
-                        value = "",
-                        summary = stringResource(R.string.settings_restore_summary),
-                        leadingContent = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
-                        onClick = { showResetDialog = true },
-                    )
-                    SettingsDivider()
-                    ValueRow(
-                        title = stringResource(R.string.about_logs),
-                        value = stringResource(R.string.about_open),
-                        summary = stringResource(R.string.about_logs_summary),
-                        leadingContent = { Icon(Icons.Filled.BugReport, contentDescription = null) },
-                        onClick = onOpenAbout,
-                    )
-                    SettingsDivider()
-                    ValueRow(
-                        title = stringResource(R.string.settings_diagnostic),
-                        value = stringResource(R.string.action_test),
-                        summary = stringResource(R.string.settings_diagnostic_summary),
-                        leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
-                        onClick = { diagnostic = runNativeDiagnostic(context, settings) },
-                    )
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 8.dp,
+                    bottom = 96.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                item(key = "settings_categories") {
+                    SettingsCategoryList(onOpenCategory)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsCategoryList(onOpenCategory: (SettingsCategory) -> Unit) {
+    SectionCard {
+        val categories = SettingsCategory.entries
+        categories.forEachIndexed { index, category ->
+            key(category.name) {
+                ValueRow(
+                    title = stringResource(category.titleRes),
+                    value = "",
+                    summary = stringResource(category.summaryRes),
+                    leadingContent = {
+                        Icon(category.icon, contentDescription = null)
+                    },
+                    trailingIcon = Icons.Filled.ChevronRight,
+                    onClick = { onOpenCategory(category) },
+                )
+            }
+            if (index != categories.lastIndex) {
+                SettingsDivider()
+            }
+        }
+    }
+}
+
+/** Tela dedicada de uma categoria de configurações. */
+@Composable
+fun SettingsCategoryScreen(
+    viewModel: AppViewModel,
+    category: SettingsCategory,
+    onBack: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onOpenFolders: () -> Unit,
+    onOpenControls: () -> Unit,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var diagnostic by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(category.titleRes)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                        )
+                    }
+                },
+            )
+        },
+    ) { inner ->
+        Box(
+            modifier = Modifier.fillMaxSize().padding(inner),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 8.dp,
+                    bottom = 96.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                when (category) {
+                    SettingsCategory.APPEARANCE -> item(key = "appearance") {
+                        AppearanceSection(settings, viewModel, showTitle = false)
+                    }
+                    SettingsCategory.PERFORMANCE -> item(key = "performance") {
+                        PerformanceSection(
+                            settings = settings,
+                            viewModel = viewModel,
+                            nativeConfig = viewModel.gameSession.nativeConfig,
+                            showTitle = false,
+                        )
+                    }
+                    SettingsCategory.VIDEO -> item(key = "video") {
+                        VideoSection(settings, viewModel, showTitle = false)
+                    }
+                    SettingsCategory.CONTROLS -> item(key = "controls") {
+                        ControlsSection(settings, viewModel, onOpenControls, showTitle = false)
+                    }
+                    SettingsCategory.SYSTEM -> item(key = "system") {
+                        SystemSection(
+                            settings = settings,
+                            viewModel = viewModel,
+                            onOpenFolders = onOpenFolders,
+                            onOpenAbout = onOpenAbout,
+                            onLanguage = { showLanguageDialog = true },
+                            showTitle = false,
+                        )
+                    }
+                    SettingsCategory.ADVANCED -> item(key = "advanced") {
+                        AdvancedSection(
+                            onRestoreDefaults = { showResetDialog = true },
+                            onOpenLogs = onOpenAbout,
+                            onDiagnostic = { diagnostic = runNativeDiagnostic(context, settings) },
+                            showTitle = false,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -169,11 +305,11 @@ fun SettingsScreen(
         )
     }
 
-    if (diagnostic != null) {
+    diagnostic?.let { report ->
         AlertDialog(
             onDismissRequest = { diagnostic = null },
             title = { Text(stringResource(R.string.settings_diagnostic_title)) },
-            text = { Text(diagnostic!!) },
+            text = { Text(report) },
             confirmButton = {
                 TextButton(onClick = { diagnostic = null }) {
                     Text(stringResource(R.string.action_close))
@@ -198,8 +334,11 @@ fun SettingsScreen(
 private fun AppearanceSection(
     settings: AppSettings,
     viewModel: AppViewModel,
+    showTitle: Boolean = true,
 ) {
-    SectionCard(title = stringResource(R.string.settings_appearance)) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_appearance) else null,
+    ) {
         Column(Modifier.padding(20.dp)) {
             Text(
                 text = stringResource(R.string.settings_theme),
@@ -233,8 +372,11 @@ private fun PerformanceSection(
     settings: AppSettings,
     viewModel: AppViewModel,
     nativeConfig: NativeConfig,
+    showTitle: Boolean = true,
 ) {
-    SectionCard(title = stringResource(R.string.settings_performance)) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_performance) else null,
+    ) {
         Column(Modifier.padding(20.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -306,11 +448,12 @@ private fun PerformanceSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
+            val unlimitedLabel = stringResource(R.string.settings_fps_unlimited_short)
+            val fpsOptions = remember(unlimitedLabel) {
+                listOf("30", "45", "60", "90", "120", unlimitedLabel)
+            }
             OptionPillRow(
-                options = listOf(
-                    "30", "45", "60", "90", "120",
-                    stringResource(R.string.settings_fps_unlimited_short),
-                ),
+                options = fpsOptions,
                 selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
                 onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
             )
@@ -325,8 +468,14 @@ private fun PerformanceSection(
 }
 
 @Composable
-private fun VideoSection(settings: AppSettings, viewModel: AppViewModel) {
-    SectionCard(title = stringResource(R.string.settings_video)) {
+private fun VideoSection(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+    showTitle: Boolean = true,
+) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_video) else null,
+    ) {
         Column(Modifier.padding(20.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -367,8 +516,11 @@ private fun ControlsSection(
     settings: AppSettings,
     viewModel: AppViewModel,
     onOpenControls: () -> Unit,
+    showTitle: Boolean = true,
 ) {
-    SectionCard(title = stringResource(R.string.settings_controls)) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_controls) else null,
+    ) {
         SwitchRow(
             title = stringResource(R.string.settings_controls_enabled),
             summary = stringResource(R.string.settings_controls_enabled_summary),
@@ -441,8 +593,11 @@ private fun SystemSection(
     onOpenFolders: () -> Unit,
     onOpenAbout: () -> Unit,
     onLanguage: () -> Unit,
+    showTitle: Boolean = true,
 ) {
-    SectionCard(title = stringResource(R.string.settings_system)) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_system) else null,
+    ) {
         ValueRow(
             title = stringResource(R.string.folders_current),
             value = settings.gameFolderUri?.let {
@@ -476,6 +631,42 @@ private fun SystemSection(
 }
 
 @Composable
+private fun AdvancedSection(
+    onRestoreDefaults: () -> Unit,
+    onOpenLogs: () -> Unit,
+    onDiagnostic: () -> Unit,
+    showTitle: Boolean = true,
+) {
+    SectionCard(
+        title = if (showTitle) stringResource(R.string.settings_advanced) else null,
+    ) {
+        ValueRow(
+            title = stringResource(R.string.settings_restore_defaults),
+            value = "",
+            summary = stringResource(R.string.settings_restore_summary),
+            leadingContent = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+            onClick = onRestoreDefaults,
+        )
+        SettingsDivider()
+        ValueRow(
+            title = stringResource(R.string.about_logs),
+            value = stringResource(R.string.about_open),
+            summary = stringResource(R.string.about_logs_summary),
+            leadingContent = { Icon(Icons.Filled.BugReport, contentDescription = null) },
+            onClick = onOpenLogs,
+        )
+        SettingsDivider()
+        ValueRow(
+            title = stringResource(R.string.settings_diagnostic),
+            value = stringResource(R.string.action_test),
+            summary = stringResource(R.string.settings_diagnostic_summary),
+            leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
+            onClick = onDiagnostic,
+        )
+    }
+}
+
+@Composable
 private fun LanguageDialog(
     current: String?,
     onDismiss: () -> Unit,
@@ -492,7 +683,7 @@ private fun LanguageDialog(
         text = {
             Column {
                 options.forEach { (tag, label) ->
-                    androidx.compose.material3.TextButton(
+                    TextButton(
                         onClick = { onSelect(tag) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

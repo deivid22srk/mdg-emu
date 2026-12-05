@@ -1,5 +1,14 @@
 package com.mdgemu.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -11,9 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +33,9 @@ import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,7 +48,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
-import com.mdgemu.data.AppSettings
 import com.mdgemu.ui.components.AppLogo
 import com.mdgemu.ui.screens.AboutScreen
 import com.mdgemu.ui.screens.ControlsScreen
@@ -50,6 +58,8 @@ import com.mdgemu.ui.screens.GameSettingsScreen
 import com.mdgemu.ui.screens.LibraryScreen
 import com.mdgemu.ui.screens.OnboardingScreen
 import com.mdgemu.ui.screens.SavesScreen
+import com.mdgemu.ui.screens.SettingsCategory
+import com.mdgemu.ui.screens.SettingsCategoryScreen
 import com.mdgemu.ui.screens.SettingsScreen
 
 object Routes {
@@ -62,8 +72,12 @@ object Routes {
     const val SAVES = "saves"
     const val ABOUT = "about"
     const val GAME = "game"
+
+    /** Rota de uma categoria de Configurações, ex.: `settings/appearance`. */
+    fun settingsCategory(segment: String) = "$SETTINGS/$segment"
 }
 
+@Immutable
 private data class TopDestination(
     val route: String,
     val labelRes: Int,
@@ -72,10 +86,27 @@ private data class TopDestination(
 
 private val topDestinations = listOf(
     TopDestination(Routes.LIBRARY, R.string.nav_library, Icons.Filled.Home),
-    TopDestination(Routes.FOLDERS, R.string.nav_folders, Icons.Filled.Folder),
-    TopDestination(Routes.CONTROLS, R.string.nav_controls, Icons.Filled.Tune),
     TopDestination(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings),
 )
+
+// Transições globais leves: fade curto + deslize discreto. As telas de detalhes
+// e do jogo mantêm as transições próprias (scale/fade) declaradas abaixo.
+private const val NavFadeMs = 160
+private const val NavSlideMs = 220
+
+private fun defaultEnterTransition(): EnterTransition =
+    fadeIn(tween(NavFadeMs)) +
+        slideInHorizontally(tween(NavSlideMs)) { width -> width / 24 }
+
+private fun defaultExitTransition(): ExitTransition =
+    fadeOut(tween(NavFadeMs))
+
+private fun defaultPopEnterTransition(): EnterTransition =
+    fadeIn(tween(NavFadeMs))
+
+private fun defaultPopExitTransition(): ExitTransition =
+    fadeOut(tween(NavFadeMs)) +
+        slideOutHorizontally(tween(NavSlideMs)) { width -> width / 24 }
 
 @Composable
 fun MdgApp(
@@ -94,7 +125,7 @@ fun MdgApp(
             onFinished = { viewModel.setOnboardingDone(true) },
         )
     } else {
-        MainShell(settings, viewModel, onGameMode)
+        MainShell(viewModel, onGameMode)
     }
 }
 
@@ -110,7 +141,6 @@ private fun BootScreen() {
 
 @Composable
 private fun MainShell(
-    settings: AppSettings,
     viewModel: AppViewModel,
     onGameMode: (Boolean) -> Unit,
 ) {
@@ -129,14 +159,16 @@ private fun MainShell(
                 if (!expanded && isTop) {
                     ShortNavigationBar {
                         topDestinations.forEach { destination ->
-                            ShortNavigationBarItem(
-                                selected = route == destination.route,
-                                onClick = { navController.navigateTop(destination.route) },
-                                icon = {
-                                    Icon(destination.icon, contentDescription = null)
-                                },
-                                label = { Text(stringResource(destination.labelRes)) },
-                            )
+                            key(destination.route) {
+                                ShortNavigationBarItem(
+                                    selected = route == destination.route,
+                                    onClick = { navController.navigateTop(destination.route) },
+                                    icon = {
+                                        Icon(destination.icon, contentDescription = null)
+                                    },
+                                    label = { Text(stringResource(destination.labelRes)) },
+                                )
+                            }
                         }
                     }
                 }
@@ -155,16 +187,18 @@ private fun MainShell(
                         },
                     ) {
                         topDestinations.forEach { destination ->
-                            WideNavigationRailItem(
-                                selected = route == destination.route,
-                                onClick = { navController.navigateTop(destination.route) },
-                                icon = {
-                                    Icon(destination.icon, contentDescription = null)
-                                },
-                                label = { Text(stringResource(destination.labelRes)) },
-                                railExpanded = false,
-                                iconPosition = NavigationItemIconPosition.Top,
-                            )
+                            key(destination.route) {
+                                WideNavigationRailItem(
+                                    selected = route == destination.route,
+                                    onClick = { navController.navigateTop(destination.route) },
+                                    icon = {
+                                        Icon(destination.icon, contentDescription = null)
+                                    },
+                                    label = { Text(stringResource(destination.labelRes)) },
+                                    railExpanded = false,
+                                    iconPosition = NavigationItemIconPosition.Top,
+                                )
+                            }
                         }
                     }
                 }
@@ -173,6 +207,10 @@ private fun MainShell(
                     navController = navController,
                     startDestination = Routes.LIBRARY,
                     modifier = navModifier,
+                    enterTransition = { defaultEnterTransition() },
+                    exitTransition = { defaultExitTransition() },
+                    popEnterTransition = { defaultPopEnterTransition() },
+                    popExitTransition = { defaultPopExitTransition() },
                 ) {
                     composable(Routes.LIBRARY) {
                         LibraryScreen(
@@ -190,12 +228,10 @@ private fun MainShell(
                     composable(
                         Routes.DETAILS,
                         enterTransition = {
-                            androidx.compose.animation.scaleIn(initialScale = 0.94f) +
-                                androidx.compose.animation.fadeIn()
+                            scaleIn(initialScale = 0.94f) + fadeIn()
                         },
                         exitTransition = {
-                            androidx.compose.animation.scaleOut(targetScale = 1.02f) +
-                                androidx.compose.animation.fadeOut()
+                            scaleOut(targetScale = 1.02f) + fadeOut()
                         },
                     ) {
                         DetailsScreen(
@@ -220,11 +256,22 @@ private fun MainShell(
                     }
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
-                            viewModel = viewModel,
-                            onOpenAbout = { navController.navigate(Routes.ABOUT) },
-                            onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
-                            onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
+                            onOpenCategory = { category ->
+                                navController.navigate(Routes.settingsCategory(category.segment))
+                            },
                         )
+                    }
+                    SettingsCategory.entries.forEach { category ->
+                        composable(Routes.settingsCategory(category.segment)) {
+                            SettingsCategoryScreen(
+                                viewModel = viewModel,
+                                category = category,
+                                onBack = { navController.popBackStack() },
+                                onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                                onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
+                                onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
+                            )
+                        }
                     }
                     composable(Routes.CONTROLS) {
                         ControlsScreen(
@@ -255,16 +302,16 @@ private fun MainShell(
                     composable(
                         Routes.GAME,
                         enterTransition = {
-                            androidx.compose.animation.scaleIn(
+                            scaleIn(
                                 initialScale = 0.72f,
                                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
-                            ) + androidx.compose.animation.fadeIn()
+                            ) + fadeIn()
                         },
                         exitTransition = {
-                            androidx.compose.animation.scaleOut(
+                            scaleOut(
                                 targetScale = 1.06f,
                                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
-                            ) + androidx.compose.animation.fadeOut()
+                            ) + fadeOut()
                         },
                     ) {
                         GameScreen(
