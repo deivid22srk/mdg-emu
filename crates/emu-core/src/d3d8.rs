@@ -93,6 +93,12 @@ pub fn dispatch(
         "IDirect3DDevice8" => device8(m, index, this, args),
         "IDirect3DSurface8" => surface8(m, index, this, args),
         "IDirect3DTexture8" => texture8(m, index, this, args),
+        "IDirect3DSwapChain8" => swap_chain8(m, index, this, args),
+        "IDirect3DCubeTexture8" => cube_texture8(m, index, this, args),
+        // O layout da volume texture é idêntico ao da textura 2D em todos
+        // os slots (só mudam os nomes dos métodos 12–15); o handler da
+        // textura 2D já limpa a pilha com as contagens certas.
+        "IDirect3DVolumeTexture8" => texture8(m, index, this, args),
         // Vertex/index buffers compartilham a mesma vtable (10 slots: IUnknown
         // + GetDevice/Set/Get/FreePrivateData/GetType + Lock/Unlock).
         "IDirect3DVertexBuffer8" => resource_buffer8(m, "vertex", index, this, args),
@@ -824,6 +830,21 @@ fn idirect3d8(
     }
 }
 
+/// Apresenta o quadro atual (o mesmo caminho do `IDirect3DDevice8::Present`).
+///
+/// Usado tanto pelo `Present` do device (índice 15) quanto pelo `Present` da
+/// swap chain (`IDirect3DSwapChain8`, índice 3): quando o jogo tem um renderer
+/// (swap chain), o frame handler chama `swapchain->Present` em vez de
+/// `dev->Present`, e o contador de frames/presents tem que andar do mesmo jeito.
+fn do_present(m: &mut Machine) {
+    m.present_pending = true;
+    m.frames += 1;
+    m.counters.present += 1;
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
+    }
+}
+
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
     match index {
         0 => query_interface(m, this, args), // QueryInterface
@@ -879,17 +900,23 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // ShowCursor(bShow)
         12 => Ok((0, 1)),
         // CreateAdditionalSwapChain(pParams, ppSwapChain)
-        13 => Ok((0, 2)),
+        13 => {
+            let out = args[1];
+            let chain = m.create_com_object(
+                "IDirect3DSwapChain8",
+                emu_d3d8::IDIRECT3DSWAPCHAIN8,
+                vec![this, 0, 0, 0],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, chain)?;
+            }
+            Ok((0, 2))
+        }
         // Reset(pParams)
         14 => Ok((0, 1)),
         // Present(src, dst, hwnd): apresenta o quadro atual.
         15 => {
-            m.present_pending = true;
-            m.frames += 1;
-            m.counters.present += 1;
-            if let Some(gpu) = m.gpu.as_mut() {
-                let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
-            }
+            do_present(m);
             Ok((0, 3))
         }
         // GetBackBuffer(backbuffer, type, **surface)
@@ -937,9 +964,31 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 7))
         }
         // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
-        21 => Ok((0, 8)),
+        21 => {
+            let out = args[7];
+            let tex = m.create_com_object(
+                "IDirect3DVolumeTexture8",
+                emu_d3d8::IDIRECT3DVOLUMETEXTURE8,
+                vec![0; 8],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, tex)?;
+            }
+            Ok((0, 8))
+        }
         // CreateCubeTexture(edge, levels, usage, format, pool, **tex)
-        22 => Ok((0, 6)),
+        22 => {
+            let out = args[5];
+            let tex = m.create_com_object(
+                "IDirect3DCubeTexture8",
+                emu_d3d8::IDIRECT3DCUBETEXTURE8,
+                vec![0; 8],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, tex)?;
+            }
+            Ok((0, 6))
+        }
         // CreateVertexBuffer(len, usage, fvf, pool, **vb)
         23 => {
             let len = args[0];
@@ -1375,6 +1424,49 @@ fn surface8(
     }
 }
 
+/// `IDirect3DSwapChain8`: `QueryInterface`/`AddRef`/`Release`/`Present`/
+/// `GetBackBuffer`.
+///
+/// Criado por `CreateAdditionalSwapChain` (device, índice 13). O jogo
+/// (Madagascar, `0x4e8c90`) chama `GetBackBuffer(0, 0, &backbuffer)` logo
+/// após criar a swap chain e guarda o resultado; o frame handler
+/// (`0x4e9690`) chama `Present(0, 0, 0, 0)` na swap chain quando ela existe
+/// (e `dev->Present` quando não existe).
+///
+/// Layout de `data`: `[0]` = device que criou a swap chain.
+fn swap_chain8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args), // QueryInterface
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
+        // Present(pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion):
+        // mesmo caminho do Present do device (conta o frame).
+        3 => {
+            do_present(m);
+            Ok((0, 4))
+        }
+        // GetBackBuffer(BackBuffer, Type, **ppBackBuffer)
+        4 => {
+            let out = args[2];
+            let surf = m.create_com_object(
+                "IDirect3DSurface8",
+                emu_d3d8::IDIRECT3DSURFACE8,
+                vec![0; 4],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, surf)?;
+            }
+            Ok((0, 3))
+        }
+        _ => Ok((0, 0)),
+    }
+}
+
 /// Métodos de `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`.
 ///
 /// Os 10 primeiros são o layout D3D8 (`GetType`=7, `Lock`=8, `Unlock`=9).
@@ -1590,5 +1682,45 @@ fn texture8(
         // AddDirtyRect(pDirtyRect)
         15 => Ok((0, 1)),
         _ => Ok((0, 0)),
+    }
+}
+
+/// `IDirect3DCubeTexture8`: igual a `IDirect3DTexture8`, exceto os slots
+/// 12–15, cujas assinaturas diferem (a face do cubo é um argumento extra):
+/// - `GetCubeMapSurface(face, level, **surface)` — 3 args, out em `args[2]`;
+/// - `LockRect(face, level, pLockedRect, pRect, flags)` — 5 args (no-op);
+/// - `UnlockRect(face, level)` — 2 args;
+/// - `AddDirtyRect(face, pDirtyRect)` — 2 args.
+///
+/// Os demais slots (0–11) são idênticos aos da textura 2D e delegam para
+/// [`texture8`]. Usar o handler da textura 2D direto aqui quebraria a
+/// limpeza da pilha nos slots 12–15 (a contagem de argumentos difere).
+fn cube_texture8(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        // GetCubeMapSurface(face, level, **surface)
+        12 => {
+            let out = args[2];
+            let surf = m.create_com_object(
+                "IDirect3DSurface8",
+                emu_d3d8::IDIRECT3DSURFACE8,
+                vec![0; 4],
+            )?;
+            if out != 0 {
+                m.memory_write_u32(out, surf)?;
+            }
+            Ok((0, 3))
+        }
+        // LockRect(face, level, pLockedRect, pRect, flags) — no-op.
+        13 => Ok((0, 5)),
+        // UnlockRect(face, level)
+        14 => Ok((0, 2)),
+        // AddDirtyRect(face, pDirtyRect)
+        15 => Ok((0, 2)),
+        _ => texture8(m, index, this, args),
     }
 }

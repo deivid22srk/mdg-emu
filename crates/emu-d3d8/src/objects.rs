@@ -140,6 +140,55 @@ pub const IDIRECT3DSURFACE8: &[&str] = &[
     "UnlockRect",
 ];
 
+/// `IDirect3DSwapChain8`.
+pub const IDIRECT3DSWAPCHAIN8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "Present",
+    "GetBackBuffer",
+];
+
+/// `IDirect3DCubeTexture8`.
+pub const IDIRECT3DCUBETEXTURE8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetDevice",
+    "SetPrivateData",
+    "GetPrivateData",
+    "FreePrivateData",
+    "GetContainer",
+    "GetLevelCount",
+    "SetLOD",
+    "GetLOD",
+    "GetLevelDesc",
+    "GetCubeMapSurface",
+    "LockRect",
+    "UnlockRect",
+    "AddDirtyRect",
+];
+
+/// `IDirect3DVolumeTexture8`.
+pub const IDIRECT3DVOLUMETEXTURE8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetDevice",
+    "SetPrivateData",
+    "GetPrivateData",
+    "FreePrivateData",
+    "GetContainer",
+    "GetLevelCount",
+    "SetLOD",
+    "GetLOD",
+    "GetLevelDesc",
+    "GetVolumeLevel",
+    "LockBox",
+    "UnlockBox",
+    "AddDirtyBox",
+];
+
 /// `IDirect3DTexture8`.
 pub const IDIRECT3DTEXTURE8: &[&str] = &[
     "QueryInterface",
@@ -162,7 +211,9 @@ pub const IDIRECT3DTEXTURE8: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::IDIRECT3DDEVICE8;
+    use super::{
+        IDIRECT3DDEVICE8, IDIRECT3DSWAPCHAIN8, IDIRECT3DCUBETEXTURE8, IDIRECT3DVOLUMETEXTURE8,
+    };
 
     #[test]
     fn device8_slots_seguem_d3d8_e_nao_d3d9() {
@@ -176,5 +227,12 @@ mod tests {
         assert_eq!(IDIRECT3DDEVICE8[50], "SetRenderState");
         assert_eq!(IDIRECT3DDEVICE8[70], "DrawPrimitive");
         assert_eq!(IDIRECT3DDEVICE8.len(), 98);
+        assert_eq!(IDIRECT3DSWAPCHAIN8[3], "Present");
+        assert_eq!(IDIRECT3DSWAPCHAIN8[4], "GetBackBuffer");
+        assert_eq!(IDIRECT3DSWAPCHAIN8.len(), 5);
+        assert_eq!(IDIRECT3DCUBETEXTURE8[12], "GetCubeMapSurface");
+        assert_eq!(IDIRECT3DCUBETEXTURE8.len(), 16);
+        assert_eq!(IDIRECT3DVOLUMETEXTURE8[12], "GetVolumeLevel");
+        assert_eq!(IDIRECT3DVOLUMETEXTURE8.len(), 16);
     }
 }

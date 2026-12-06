@@ -465,6 +465,112 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
 }
 
 #[test]
+fn d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame() {
+    let mut m = emu_core::Machine::new().unwrap();
+    m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // CreateAdditionalSwapChain(pParams, ppSwapChain) — 2 args, out em args[1].
+    // Antes o slot devolvia S_OK sem escrever *ppSwapChain (o jogo então
+    // chamaria GetBackBuffer num ponteiro nulo quando 0x4e8c90 rodasse).
+    let device = 0x1000_0000u32;
+    let args: [u32; 8] = [0, out, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 13, device, &args).unwrap();
+    assert_eq!(ret, 0, "CreateAdditionalSwapChain deve retornar D3D_OK");
+    assert_eq!(n, 2, "CreateAdditionalSwapChain recebe dois argumentos");
+    let chain = m.mem.read_u32(out).unwrap();
+    assert_ne!(
+        chain, 0,
+        "CreateAdditionalSwapChain deve preencher ppSwapChain"
+    );
+    assert_eq!(m.com_kind(chain).as_deref(), Some("IDirect3DSwapChain8"));
+    assert_eq!(m.com_data(chain, 0), device, "data[0] guarda o device");
+
+    // GetBackBuffer(0, 0, &surface) — 3 args, out em args[2].
+    let out2 = out + 4;
+    let gb: [u32; 8] = [0, 0, out2, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 4, chain, &gb).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+    let surf = m.mem.read_u32(out2).unwrap();
+    assert_ne!(
+        surf, 0,
+        "GetBackBuffer da swap chain deve devolver uma superfície"
+    );
+    assert_eq!(m.com_kind(surf).as_deref(), Some("IDirect3DSurface8"));
+
+    // Present(0, 0, 0, 0) na swap chain conta o frame como o Present do device.
+    let frames_before = m.frames;
+    let present_before = m.counters.present;
+    let pr: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 3, chain, &pr).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 4, "Present da swap chain recebe quatro argumentos");
+    assert_eq!(m.frames, frames_before + 1);
+    assert_eq!(m.counters.present, present_before + 1);
+    assert!(m.present_pending);
+}
+
+#[test]
+fn d3d8_create_cube_e_volume_texture_preenchem_o_out_param() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // CreateCubeTexture(edge, levels, usage, format, pool, **tex) — out em args[5].
+    let args: [u32; 8] = [64, 1, 0, 21, 1, out, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 22, 0, &args).unwrap();
+    assert_eq!(ret, 0, "CreateCubeTexture deve retornar D3D_OK");
+    assert_eq!(n, 6, "CreateCubeTexture recebe seis argumentos");
+    let cube = m.mem.read_u32(out).unwrap();
+    assert_ne!(cube, 0, "CreateCubeTexture deve preencher ppCubeTexture");
+    assert_eq!(m.com_kind(cube).as_deref(), Some("IDirect3DCubeTexture8"));
+
+    // GetCubeMapSurface(face, level, **surface) — 3 args, out em args[2] (não args[1]).
+    let out2 = out + 4;
+    let gcm: [u32; 8] = [0, 0, out2, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 12, cube, &gcm).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3, "GetCubeMapSurface recebe três argumentos");
+    assert_ne!(
+        m.mem.read_u32(out2).unwrap(),
+        0,
+        "GetCubeMapSurface deve devolver uma superfície"
+    );
+
+    // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex) — out em args[7].
+    let args: [u32; 8] = [64, 64, 16, 1, 0, 21, 1, out];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 21, 0, &args).unwrap();
+    assert_eq!(ret, 0, "CreateVolumeTexture deve retornar D3D_OK");
+    assert_eq!(n, 8, "CreateVolumeTexture recebe oito argumentos");
+    let vol = m.mem.read_u32(out).unwrap();
+    assert_ne!(
+        vol, 0,
+        "CreateVolumeTexture deve preencher ppVolumeTexture"
+    );
+    assert_eq!(
+        m.com_kind(vol).as_deref(),
+        Some("IDirect3DVolumeTexture8")
+    );
+
+    // GetVolumeLevel(level, **volume) — 2 args, out em args[1].
+    let gvl: [u32; 8] = [0, out2, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 12, vol, &gvl).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2, "GetVolumeLevel recebe dois argumentos");
+    assert_ne!(
+        m.mem.read_u32(out2).unwrap(),
+        0,
+        "GetVolumeLevel deve devolver um objeto"
+    );
+}
+
+#[test]
 fn d3d8_set_indices_get_indices_roundtrip_e_limpa() {
     let mut m = emu_core::Machine::new().unwrap();
     let out = scratch(&mut m, 0x3000_0000, 0x1000);
