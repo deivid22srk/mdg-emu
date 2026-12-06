@@ -1022,12 +1022,39 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
+    let timeout = ctx.arg32(1)?;
     // Handle NULL (0) é inválido no Windows: `WAIT_FAILED` imediato, sem bloquear.
     // (Sem isto a thread principal — registrada com handle 0 — esperava por si
     // mesma e travava o jogo.)
     if handle == 0 {
         ctx.set_last_error(6); // ERROR_INVALID_HANDLE
         return Ok(0xFFFF_FFFF); // WAIT_FAILED
+    }
+    // Poll com timeout 0: nunca bloqueia. No Windows, `WaitForSingleObject(h, 0)`
+    // só testa o objeto e devolve `WAIT_TIMEOUT` (0x102) se ele não está
+    // sinalizado. Sem isto o jogo trava: o wrapper `0x50ffd0` usa o poll para
+    // testar o semáforo-token `[0x62e544]` (handle 0x10010) do sistema de jobs,
+    // e a thread principal ficava bloqueada para sempre dentro do que deveria
+    // ser um teste instantâneo — enquanto a worker esvaziava a fila e o jogo
+    // nunca avançava para a próxima cena.
+    // (Timeouts finitos != 0 continuam com o comportamento antigo — bloquear
+    // até o objeto ser sinalizado — pois o escalonador cooperativo não tem
+    // wake por timeout; o jogo só usa 0 e INFINITE, então o poll é o caso
+    // que importa.)
+    if timeout == 0 {
+        // Thread viva: não sinalizada.
+        if ctx.thread_state(handle) == Some(0) {
+            return Ok(0x102); // WAIT_TIMEOUT
+        }
+        // Objeto de sincronização: consome uma unidade se houver.
+        if ctx.sync_count(handle).is_some() {
+            if ctx.try_acquire_sync(handle) {
+                return Ok(0); // WAIT_OBJECT_0
+            }
+            return Ok(0x102); // WAIT_TIMEOUT
+        }
+        // Thread terminada, ou objeto não-thread: sinalizado.
+        return Ok(0);
     }
     // Thread viva: cede a vez até ela terminar.
     if ctx.thread_state(handle) == Some(0) {
