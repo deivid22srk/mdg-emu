@@ -98,11 +98,19 @@ jobs:
       - name: Rodar Game.exe com JIT e validar o render
         env:
           EMU_JIT: "1"
-          EMU_JIT_VERIFY: ${{ inputs.verify_jit == true && '1' || '' }}
         run: |
           set -euo pipefail
+          # Só exporta EMU_JIT_VERIFY quando verify_jit=true: o emu-cli
+          # liga o verify pela mera presença da variável, então exportar
+          # vazia também ligaria — foi o que aconteceu no run 47681476039,
+          # que rodou com verify ligado sem ninguém pedir.
+          if [ "${{ inputs.verify_jit }}" = "true" ]; then
+            export EMU_JIT_VERIFY=1
+          fi
           chmod +x tools/validate-render.sh
-          tools/validate-render.sh "game/Game Files/Game/Game.exe" "${{ inputs.budget }}"
+          # Fallback 2B: em runs disparados por push não há inputs, então
+          # inputs.budget vem vazio e o script cairia no padrão de 300M.
+          tools/validate-render.sh "game/Game Files/Game/Game.exe" "${{ inputs.budget || '2000000000' }}"
 
       # O script sempre sai 0 quando o emu rodou; o veredito está no
       # relatório. Falha o job se o emu saiu com código inesperado
@@ -114,6 +122,13 @@ jobs:
           emu_exit="$(sed -n 's/^emu_exit=//p' out/validate-render/report.txt)"
           if [ "$emu_exit" != "0" ] && [ "$emu_exit" != "5" ]; then
             echo "emu saiu com código inesperado: $emu_exit"
+            exit 1
+          fi
+          # emu_exit=5 cobre fim de orçamento E erro (ex.: divergência
+          # JIT), então uma divergência no log também falha o job — sem
+          # isso um aborto por divergência passa como SUCCESS.
+          if grep -q "DIVERGE\|divergência JIT" out/validate-render/run.log; then
+            echo "divergência JIT encontrada no log — falhando o job"
             exit 1
           fi
 
