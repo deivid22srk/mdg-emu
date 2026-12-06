@@ -7,3 +7,4 @@ _emu/
 # PNG porque o ícone adaptativo só existe a partir da API 26.
 !android/app/src/main/res/mipmap-*/ic_launcher.png
 !android/app/src/main/res/mipmap-*/ic_launcher_round.png
+/out
