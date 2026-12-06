@@ -65,11 +65,20 @@ EMU_STATUS_EVERY="$STATUS_EVERY" \
 EMU_SCREENSHOT="$SCREENSHOT" \
 ./target/fastdev/emu run "$GAME" >"$LOG" 2>&1
 EMU_EXIT=$?
-echo "emu saiu com código $EMU_EXIT (4 = orçamento esgotado, esperado)"
+# Códigos de saída do emu (crates/emu-cli/src/main.rs): 0 = saída limpa
+# do PE; 3 = instrução não implementada; 4 = parou (Ok, não é erro);
+# 5 = caminho de erro — que inclui o fim normal do orçamento
+# ("erro interno: orçamento de instruções esgotado"), pois o run()
+# devolve Err nesse caso. Ou seja, 5 + essa mensagem no log é o fim
+# esperado de um run de validação, não um crash.
+echo "emu saiu com código $EMU_EXIT (5 + 'orçamento esgotado' no log = fim esperado)"
 echo "log: $LOG"
 
-# Última linha [status] tem os contadores.
-LAST_STATUS="$(grep '\[status\]' "$LOG" | tail -1)"
+# Última linha [status] com contadores — é a que começa com insn=.
+# (Há outras linhas [status] sem contadores: engine/handlers/scene/
+# heap. Grepar por '[status]' genérico pegava a última delas, a de
+# heap, e os contadores ficavam vazios.)
+LAST_STATUS="$(grep '\[status\] insn=' "$LOG" | tail -1)"
 echo "último status: $LAST_STATUS"
 
 FRAMES="$(echo "$LAST_STATUS" | sed -n 's/.*frames=\([0-9]*\).*/\1/p')"
