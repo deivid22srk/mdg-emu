@@ -28,6 +28,16 @@
 name: Game AArch64
 
 on:
+  # O push (só quando este arquivo muda) registra o workflow no GitHub:
+  # um workflow só de workflow_dispatch, que só existe numa branch que
+  # não é a default e nunca rodou, não pode ser disparado pela API
+  # (404). O push registra o workflow e já dispara o run com os inputs
+  # padrão (budget 2B, sem verify); depois disso o dispatch manual passa
+  # a funcionar.
+  push:
+    branches: [work/first-render]
+    paths:
+      - ".github/workflows/game-arm.yml"
   workflow_dispatch:
     inputs:
       budget:
