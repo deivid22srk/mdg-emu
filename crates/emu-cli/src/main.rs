@@ -206,7 +206,10 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
     }
     if let Ok(v) = std::env::var("EMU_WATCH") {
-        machine.watch_addr = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+        machine.watch_addrs = v
+            .split(',')
+            .filter_map(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+            .collect();
     }
     if let Ok(v) = std::env::var("EMU_TRAP") {
         machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
@@ -229,6 +232,28 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
             if let (Some(a), Some(b)) = (addr, val) {
                 let _ = machine.mem.write_u32(a, b);
+            }
+        }
+    }
+    // Poke de diagnóstico com atraso: `EMU_POKE_AT=800000000:0x62a2f8:0x10`
+    // escreve um u32 num endereço do guest quando o contador de instruções
+    // atinge o valor dado (uma vez por entrada). Várias entradas separadas
+    // por vírgula. Diferente de EMU_POKE (aplicado na largada, antes da
+    // primeira instrução), este sobrevive ao boot: o loader reescreve
+    // `target` durante o boot, então o poke do modo tem que acontecer
+    // depois (no steady state, ~800M).
+    if let Ok(v) = std::env::var("EMU_POKE_AT") {
+        for one in v.split(',') {
+            let mut it = one.split(':');
+            let at = it.next().and_then(|s| s.trim().parse::<u64>().ok());
+            let addr = it
+                .next()
+                .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
+            let val = it
+                .next()
+                .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
+            if let (Some(a), Some(b), Some(c)) = (at, addr, val) {
+                machine.poke_at.push((a, b, c));
             }
         }
     }

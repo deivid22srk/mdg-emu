@@ -537,8 +537,14 @@ pub struct Machine {
     pub recent_eips: Vec<(u32, u32)>,
     /// Índice de escrita do anel de EIPs.
     recent_pos: usize,
-    /// Endereço monitorado (watchpoint): imprime `eip` quando muda.
-    pub watch_addr: Option<u32>,
+    /// Endereços monitorados (watchpoints): imprime `eip` quando algum
+    /// deles muda. Vários separados por vírgula em `EMU_WATCH`.
+    pub watch_addrs: Vec<u32>,
+    /// Poke de diagnóstico com atraso: `(instruções, endereço, valor)` —
+    /// escreve `valor` em `endereço` quando o contador de instruções
+    /// desta chamada a `run()` atinge `instruções` (uma vez por entrada;
+    /// `EMU_POKE_AT`).
+    pub poke_at: Vec<(u64, u32, u32)>,
     /// Endereço de função do guest cuja entrada deve ser logada (diagnóstico).
     pub trap_entry: Option<u32>,
     /// Multi-trap: lista de `(endereço, contagem)` monitorada silenciosamente.
@@ -775,7 +781,8 @@ impl Machine {
             fault_eip: 0,
             recent_eips: vec![(0, 0); 8192],
             recent_pos: 0,
-            watch_addr: None,
+            watch_addrs: Vec::new(),
+            poke_at: Vec::new(),
             trap_entry: None,
             trap_points: Vec::new(),
             eip_trace_window: None,
@@ -1335,6 +1342,23 @@ impl Machine {
                 last_status = executed;
                 self.print_status(executed);
             }
+            // Poke de diagnóstico com atraso (`EMU_POKE_AT=<insn>:<addr>:<valor>`):
+            // escreve um u32 no guest quando o contador de instruções atinge
+            // `insn` (uma vez por entrada). O contador é o desta chamada a
+            // run() — no modo headless é uma única chamada com o orçamento
+            // total, então `insn` é o total desde o início do processo.
+            if !self.poke_at.is_empty() {
+                let (due, later): (Vec<_>, Vec<_>) = self
+                    .poke_at
+                    .drain(..)
+                    .partition(|(at, _, _)| *at <= executed);
+                self.poke_at = later;
+                for (_, addr, val) in due {
+                    if self.mem.write_u32(addr, val).is_ok() {
+                        eprintln!("POKE_AT insn={executed}: [{addr:#010x}] = {val:#010x}");
+                    }
+                }
+            }
             // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
             slice += 1;
             if slice >= THREAD_SLICE && self.threads.len() > 1 {
@@ -1408,7 +1432,11 @@ impl Machine {
                     return Err(EmuError::Internal("trace limit atingido".into()));
                 }
             }
-            let watch_before = self.watch_addr.and_then(|a| self.mem.read_u32(a).ok());
+            let watch_before: Vec<(u32, u32)> = self
+                .watch_addrs
+                .iter()
+                .filter_map(|a| self.mem.read_u32(*a).ok().map(|v| (*a, v)))
+                .collect();
             // JIT: tenta executar o bloco atual nativamente; se não der, segue
             // no interpretador. (Só ativo se `enable_jit(true)` e o dispositivo
             // permitir executar memória gerada.)
@@ -1756,7 +1784,7 @@ impl Machine {
                     // Registra o EIP no anel (diagnóstico de falhas).
                     self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
                     self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
-                    if let (Some(a), Some(before)) = (self.watch_addr, watch_before) {
+                    for (a, before) in watch_before {
                         if let Ok(after) = self.mem.read_u32(a) {
                             if after != before {
                                 eprintln!(
