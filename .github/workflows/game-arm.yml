@@ -1,0 +1,117 @@
+# Validação do Game.exe (Madagascar) num runner ARM de verdade.
+#
+# Roda num runner GitHub-hosted `ubuntu-24.04-arm` (ARM64 nativo) com o
+# JIT ligado (`EMU_JIT=1`) e roda tools/validate-render.sh no Game.exe,
+# publicando relatório, log e screenshot como artefato.
+#
+# O jogo NÃO está no git: ele vive como asset `MD.zip` da release
+# privada `game-assets` deste repositório (o repo é privado; só quem
+# tem acesso ao repo vê a release). O workflow baixa o asset com o
+# GITHUB_TOKEN automático e descompacta em `game/`.
+#
+# CONDIÇÃO DO DONO DO JOGO: quando o jogo finalmente estiver rodando
+# direitinho (renderizando), o jogo é excluído do GitHub — apagar a
+# release `game-assets` (e o asset `MD.zip`) cumpre isso, pois o jogo
+# nunca entra no histórico do git.
+#
+# Disparo manual (workflow_dispatch) com orçamento configurável:
+# o padrão 2B cobre a fase de carregamento e mostra o veredito de
+# render (os contadores já são estáveis a partir de 300M no
+# interpretador; aqui o JIT nativo deve ser bem mais rápido).
+#
+# Custo: o repositório é privado — minutos ARM são cobrados
+# (US$ 0,005/min no Linux arm64, após os minutos incluídos).
+# O timeout de 120 min limita o pior caso.
+#
+# Falha em qualquer etapa é falha do workflow: nada de continue-on-error.
+
+name: Game AArch64
+
+on:
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Orçamento de instruções (ex.: 300000000, 2000000000)"
+        type: string
+        required: false
+        default: "2000000000"
+      verify_jit:
+        description: "Verificação diferencial JIT (EMU_JIT_VERIFY=1) — mais lento, mais rigoroso"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  game-arm:
+    name: Validar Game.exe em ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Toolchain fixada para casar com a usada no desenvolvimento local.
+      - name: Instalar Rust 1.100.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: game-arm
+
+      # lavapipe (Vulkan por software) para o caminho EMU_VULKAN=1 +
+      # EMU_SCREENSHOT; python3-pil para a checagem de pixels do
+      # validate-render.sh; unzip para o MD.zip.
+      - name: Instalar Vulkan por software (lavapipe), PIL e unzip
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools python3-pil unzip
+
+      # O asset MD.zip está na release privada `game-assets` deste mesmo
+      # repositório; o GITHUB_TOKEN automático tem leitura dela.
+      - name: Baixar o jogo (asset MD.zip da release game-assets)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download game-assets --pattern 'MD.zip' --dir .
+          ls -lh MD.zip
+          unzip -q MD.zip -d game
+          ls -lh "game/Game Files/Game/Game.exe"
+
+      - name: Rodar Game.exe com JIT e validar o render
+        env:
+          EMU_JIT: "1"
+          EMU_JIT_VERIFY: ${{ inputs.verify_jit == true && '1' || '' }}
+        run: |
+          set -euo pipefail
+          chmod +x tools/validate-render.sh
+          tools/validate-render.sh "game/Game Files/Game/Game.exe" "${{ inputs.budget }}"
+
+      # O script sempre sai 0 quando o emu rodou; o veredito está no
+      # relatório. Falha o job se o emu saiu com código inesperado
+      # (0 = saída limpa, 5 = fim do orçamento).
+      - name: Conferir saída do emulador
+        run: |
+          set -euo pipefail
+          cat out/validate-render/report.txt
+          emu_exit="$(sed -n 's/^emu_exit=//p' out/validate-render/report.txt)"
+          if [ "$emu_exit" != "0" ] && [ "$emu_exit" != "5" ]; then
+            echo "emu saiu com código inesperado: $emu_exit"
+            exit 1
+          fi
+
+      - name: Publicar relatório, log e screenshot da validação
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-arm-validate-render
+          path: out/validate-render/
+          if-no-files-found: warn
+          retention-days: 30
