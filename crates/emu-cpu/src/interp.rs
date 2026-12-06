@@ -354,6 +354,13 @@ impl Interpreter {
                 Self::write_op(&a, size, vb, mem, regs)?;
                 Self::write_op(&b, size, va, mem, regs)?;
             }
+            Insn::Xlat => {
+                // `xlat`: AL = [DS:(E)BX + AL]. Modelo flat (DS base 0);
+                // sem prefixo 0x67 usa EBX. Não mexe em flags.
+                let addr = regs.ebx.wrapping_add(regs.eax & 0xFF);
+                let v = mem.read_u8(addr)?;
+                regs.eax = (regs.eax & 0xFFFF_FF00) | (v as u32);
+            }
             Insn::Imul { dst, src, imm } => {
                 let size = 4u8;
                 let b = Self::read_op(&src, size, mem, regs)?;

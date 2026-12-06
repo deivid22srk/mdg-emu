@@ -185,6 +185,8 @@ pub enum Insn {
     DivZero,
     /// Instrução x87 (`0xD8..=0xDF`).
     X87(crate::x87::X87),
+    /// `xlat` (`0xD7`): `AL = [DS:(E)BX + AL]` (tabela de tradução).
+    Xlat,
     /// `pushad`.
     Pusha,
     /// `popad`.
@@ -1596,6 +1598,10 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         // cwde (98) / cdq (99)
         0x98 => Insn::Cwde,
         0x99 => Insn::Cdq,
+        // xlat (D7): AL = [DS:(E)BX + AL]. Usado pelo Madagascar em
+        // tabelas de conversão (ex.: 0x55e2ad). Sem o prefixo 0x67 usa
+        // EBX; o modelo de memória aqui é flat (base de DS = 0).
+        0xD7 => Insn::Xlat,
         // enter imm16, imm8
         0xC8 => Insn::Enter(d.u16()?, d.u8()?),
         // sahf/lahf
