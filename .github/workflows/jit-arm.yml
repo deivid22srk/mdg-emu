@@ -1,0 +1,95 @@
+# Validação do JIT x86->AArch64 em ARM de verdade (sem celular).
+#
+# Roda num runner GitHub-hosted `ubuntu-24.04-arm` (ARM64 nativo) e:
+#   1. roda os testes de tradução de emu-cpu-jit;
+#   2. roda os testes de execução/diferencial com MDG_JIT_EXEC=1 —
+#      esses só executam código gerado quando dá para executar
+#      memória gerada (crates/emu-cpu-jit/tests/differential.rs,
+#      alloc.rs), ou seja, só validam de verdade num host AArch64;
+#   3. compila o emu-cli (perfil fastdev) e roda tests/d3d8test.exe
+#      com EMU_JIT_VERIFY=1 (o JIT executa e o interpretador
+#      reexecuta para comparar — qualquer divergência falha o run);
+#   4. publica o relatório e o log como artefato.
+#
+# O Game.exe NÃO está neste repositório e NÃO é usado aqui: a
+# validação do jogo continua sendo local (tools/validate-render.sh).
+# Aqui valida-se o JIT com o binário de teste que já está no repo.
+#
+# Custo: o repositório é privado — minutos ARM são cobrados
+# (US$ 0,005/min no Linux arm64, após os minutos incluídos).
+# O timeout de 120 min limita o pior caso; um run típico fica
+# bem abaixo disso. Não rodar orçamentos longos de jogo aqui.
+#
+# Falha em qualquer etapa é falha do workflow: nada de continue-on-error.
+
+name: JIT AArch64
+
+on:
+  push:
+    branches: [work/first-render]
+    paths:
+      - "crates/emu-cpu-jit/**"
+      - "crates/emu-cpu/**"
+      - "crates/emu-cli/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/jit-arm.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  jit-arm:
+    name: Validar JIT em ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Toolchain fixada para casar com a usada no desenvolvimento local.
+      - name: Instalar Rust 1.100.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: jit-arm
+
+      # lavapipe (Vulkan por software) para o caminho EMU_VULKAN=1 +
+      # EMU_SCREENSHOT; python3-pil para a checagem de pixels do
+      # validate-render.sh.
+      - name: Instalar Vulkan por software (lavapipe) e PIL
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools python3-pil
+
+      - name: Testes de tradução do JIT
+        run: cargo test -p emu-cpu-jit
+
+      - name: Testes de execução/diferencial do JIT (MDG_JIT_EXEC=1)
+        env:
+          MDG_JIT_EXEC: "1"
+        run: cargo test -p emu-cpu-jit
+
+      - name: Rodar d3d8test.exe com JIT + verificação diferencial
+        env:
+          MDG_JIT_EXEC: "1"
+          EMU_JIT_VERIFY: "1"
+        run: |
+          set -euo pipefail
+          chmod +x tools/validate-render.sh
+          tools/validate-render.sh tests/d3d8test.exe 5000000
+
+      - name: Publicar relatório e log da validação
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jit-arm-validate-render
+          path: out/validate-render/
+          if-no-files-found: error
+          retention-days: 30
