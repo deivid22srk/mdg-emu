@@ -951,18 +951,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let (addr, gpu, has_gpu) = alloc_resource_buffer(m, len, BufferUsage::Vertex);
             let res = m.create_com_object(
                 "IDirect3DVertexBuffer8",
-                &[
-                    "QueryInterface",
-                    "AddRef",
-                    "Release",
-                    "GetDevice",
-                    "SetPrivateData",
-                    "GetPrivateData",
-                    "FreePrivateData",
-                    "GetType",
-                    "Lock",
-                    "Unlock",
-                ],
+                RESOURCE_BUFFER8_METHODS,
                 vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }],
             )?;
             if out != 0 {
@@ -978,18 +967,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let (addr, gpu, has_gpu) = alloc_resource_buffer(m, len, BufferUsage::Index);
             let res = m.create_com_object(
                 "IDirect3DIndexBuffer8",
-                &[
-                    "QueryInterface",
-                    "AddRef",
-                    "Release",
-                    "GetDevice",
-                    "SetPrivateData",
-                    "GetPrivateData",
-                    "FreePrivateData",
-                    "GetType",
-                    "Lock",
-                    "Unlock",
-                ],
+                RESOURCE_BUFFER8_METHODS,
                 vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }],
             )?;
             if out != 0 {
@@ -1397,6 +1375,30 @@ fn surface8(
     }
 }
 
+/// Métodos de `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`.
+///
+/// Os 10 primeiros são o layout D3D8 (`GetType`=7, `Lock`=8, `Unlock`=9).
+/// O jogo (RenderWare, `0x57ccd7`/`0x57cd72`) também chama `Lock`/`Unlock`
+/// nos índices 11/12 — o layout D3D9, em que o recurso tem 3 métodos a
+/// mais (`SetPriority`/`GetPriority`/`PreLoad`) e `GetType` vai para 10.
+/// A vtable carrega os dois layouts (o `dispatch` aceita ambos), senão
+/// `[vtable+0x2c]` lia 0 (o terminador) e o jogo saltava para o endereço 0.
+const RESOURCE_BUFFER8_METHODS: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetDevice",
+    "SetPrivateData",
+    "GetPrivateData",
+    "FreePrivateData",
+    "GetType",
+    "Lock",
+    "Unlock",
+    "GetType",
+    "Lock",
+    "Unlock",
+];
+
 /// `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`: a vtable é idêntica
 /// (`GetDevice`...`Lock`/`Unlock`); só muda o tipo de recurso.
 ///
@@ -1421,10 +1423,12 @@ fn resource_buffer8(
         3 => Ok((0, 1)),
         // SetPrivateData / GetPrivateData / FreePrivateData
         4..=6 => Ok((0, 1)),
-        // GetType -> D3DRTYPE_VERTEXBUFFER (6) / D3DRTYPE_INDEXBUFFER (7)
-        7 => Ok((if kind == "vertex" { 6 } else { 7 }, 0)),
-        // Lock(offset, size, **ppbData, flags)
-        8 => {
+        // GetType -> D3DRTYPE_VERTEXBUFFER (6) / D3DRTYPE_INDEXBUFFER (7).
+        // Índice 10 é o `GetType` do layout D3D9 (ver RESOURCE_BUFFER8_METHODS).
+        7 | 10 => Ok((if kind == "vertex" { 6 } else { 7 }, 0)),
+        // Lock(offset, size, **ppbData, flags). Índice 11 é o `Lock` do
+        // layout D3D9 (o jogo o usa em 0x57ccd7).
+        8 | 11 => {
             let offset = args[0];
             let size = args[1];
             let out = args[2];
@@ -1444,7 +1448,8 @@ fn resource_buffer8(
             Ok((0, 4))
         }
         // Unlock() — synca o conteúdo para a GPU via UpdateBuffer.
-        9 => {
+        // Índice 12 é o `Unlock` do layout D3D9.
+        9 | 12 => {
             let gpu = m.com_data(this, 3);
             // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
             let has_gpu = m.com_data(this, 4) != 0;
