@@ -1464,10 +1464,21 @@ impl Machine {
                                 self.instructions += covered as u64;
                                 continue;
                             }
-                            // Refaz no interpretador quantas instruções o bloco cobriu.
+                            // Refaz no interpretador exatamente as instruções que o
+                            // bloco cobriu. (Antes o laço parava quando o eip
+                            // coincidia — errado quando o bloco termina com um
+                            // salto para trás para um endereço que o interpretador
+                            // alcança antes de completar o bloco, ex. o loop head
+                            // de strchr em 0x558ed8: o replay parava após 1
+                            // instrução em vez de 17 e comparava estados de
+                            // pontos diferentes do programa — falso positivo de
+                            // divergência. `covered` >= 1 sempre que `ran` é
+                            // verdadeiro: o código gerado grava a contagem no
+                            // slot 14 (W_COUNT), com fallback para
+                            // `insn_count`.)
                             self.regs = jit_before;
                             let mut guard = 0;
-                            while self.regs.eip != jit_after.eip && guard < covered + 64 {
+                            while guard < covered {
                                 if self.interp.step(&mut self.regs, &mut self.mem).is_err() {
                                     break;
                                 }
