@@ -717,9 +717,18 @@ fn decode_x87(
                 _ => X87::Nop,
             },
             5 => match rm {
-                4 => X87::Sqrt,
-                5 => X87::Sqrt, // fsin aproximado por 0 (raro)
-                6 => X87::Nop,
+                // D9 E8-EE: `fld1`, `fldl2t`, `fldl2e`, `fldpi`, `fldlg2`,
+                // `fldln2`, `fldz` — empilham a constante. O código anterior
+                // mapeava EC/ED para `Sqrt` e o resto para `Nop`, então o
+                // jogo (434 ocorrências) não empilhava nada e a pilha x87
+                // ficava dessincronizada.
+                0 => X87::LoadConst(1),
+                1 => X87::LoadConst(2),
+                2 => X87::LoadConst(3),
+                3 => X87::LoadConst(4),
+                4 => X87::LoadConst(5),
+                5 => X87::LoadConst(6),
+                6 => X87::LoadConst(0),
                 _ => X87::Nop,
             },
             6 => match rm {
@@ -728,20 +737,26 @@ fn decode_x87(
                 _ => X87::Nop,
             },
             7 => match rm {
-                3 => X87::Scale,
+                // D9 FA = `fsqrt`, D9 FC = `frndint`, D9 FD = `fscale`.
+                // D9 FB (`fsincos`), FE (`fsin`) e FF (`fcos`) não têm
+                // variante ainda; `Nop` é menos errado que o `Scale` que
+                // estava no lugar do `fsincos`.
+                2 => X87::Sqrt,
                 4 => X87::Round,
+                5 => X87::Scale,
                 _ => X87::Nop,
             },
             _ => X87::Nop,
         },
         0xDA => match reg {
-            0 => X87::LoadConst(0),
-            1 => X87::LoadConst(1),
-            2 => X87::LoadConst(2),
-            3 => X87::LoadConst(3),
-            4 => X87::LoadConst(4),
-            5 => X87::LoadConst(5),
-            6 => X87::LoadConst(6),
+            // DA E8-EF (reg 5) = `fucompp`: compara st(0) com st(1) e dá
+            // dois pops. O código anterior mapeava reg 0-6 para `LoadConst`
+            // (tabela do D9), então `fucompp` empilhava `fldlg2` em vez de
+            // comparar — o status word ficava obsoleto e o idioma
+            // `fucompp; fnstsw; test $0x44,%ah; jnp` do laço temporal do
+            // Madagascar (`0x424c40`) nunca saía (350 ocorrências).
+            // Reg 0-3 são `fcmovcc` (não usados pelo jogo); 4, 6, 7 reservados.
+            5 => X87::ComparePop2,
             _ => X87::Nop,
         },
         0xDB => match reg {
