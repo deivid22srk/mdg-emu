@@ -128,6 +128,272 @@ fn diferencial_encadeado_reg_imm() {
 }
 
 #[test]
+fn tradutor_jmp_rel8_termina_no_alvo() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,5 ; jmp +1 -> 0x1008 (next_eip 0x1007 + 1)
+    let code = [0xB8u8, 0x05, 0x00, 0x00, 0x00, 0xEB, 0x01];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    // O epílogo grava o EIP-alvo (0x1008) no slot 8, não o EIP de fall-through.
+    // Procura o `MOVZ X10` com o imediato 0x1007 antes do `STR`/`RET`.
+    assert!(
+        blk.code.contains(&(0x5280_0000 | (0x1008u32 << 5) | 10)),
+        "esperava o EIP-alvo 0x1008 no epílogo"
+    );
+}
+
+#[test]
+fn tradutor_jcc_apos_cmp_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx (39 D8) ; jne -0x10 (75 F0) — o `jcc` deve ser traduzido
+    // (as flags de `cmp` estão vivas em NZCV), e o bloco segue pelo caminho reto.
+    let code = [0x39u8, 0xD8, 0x75, 0xF0, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    // cmp + jne + nop (a instrução após o jcc continua no bloco).
+    assert_eq!(blk.insn_count, 3, "cmp, jne e nop devem ser traduzidos");
+}
+
+#[test]
+fn tradutor_jcc_sem_flags_termina_antes() {
+    use emu_cpu_jit::block::translate;
+    // jne +1 na *primeira* instrução: sem flag viva, o bloco fica vazio e o
+    // interpretador resolve.
+    let code = [0x75u8, 0x01];
+    let regs = Registers::default();
+    assert!(translate(&code, 0x1000, &regs).is_err());
+}
+
+#[test]
+fn diferencial_jcc_nao_tomado() {
+    // mov eax,5 ; cmp eax,eax ; jne +2 (não tomado) ; mov ecx,7
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x39, 0xC0, // cmp eax,eax
+        0x75, 0x02, // jne +2
+        0xB9, 0x07, 0x00, 0x00, 0x00, // mov ecx,7
+    ];
+    compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_jcc_tomado() {
+    // mov eax,5 ; cmp eax,ebx(0) ; jne +1 (tomado, pula `inc ecx`) ; inc ecx ; mov ecx,2
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x39, 0xD8, // cmp eax,ebx -> não iguais
+        0x75, 0x01, // jne +1 -> 0x100A (tomado)
+        0x41, // inc ecx (pulado)
+        0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx,2
+    ];
+    // 3 instruções: mov, cmp, jne(tomado) -> eip 0x100A.
+    compare(&code, 3, Registers::default());
+}
+
+/// Executa um único bloco do JIT a partir do início e compara o estado final com
+/// o interpretador tendo executado até o **mesmo EIP**. Isso aceita que um
+/// `jcc` tomado pare o bloco antes de instruções do caminho reto (o laço externo
+/// as executará no próximo bloco), sem exigir um `end_eip` fixo.
+fn compare_one_block(code: &[u8], mut regs: Registers) {
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    // Estado de entrada (antes de qualquer execução).
+    let mut init = regs;
+    init.eip = 0x1000;
+    // JIT: um único bloco; observa onde ele parou.
+    let mut ja = emu_mem::GuestArena::reserve().unwrap();
+    ja.map_region(0x1000, 0x2000, 7).unwrap();
+    ja.write(0x1000, code).unwrap();
+    regs.eip = 0x1000;
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let mut buf = [0u8; 64];
+    let _ = ja.read(0x1000, &mut buf);
+    let base = ja.base() as *mut u8;
+    let mut cov = 0u32;
+    let mut bo = false;
+    let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+    assert!(ran, "JIT recusou o bloco");
+    let jit_eip = regs.eip;
+    // Interp: a partir do estado inicial, executa até atingir o mesmo EIP.
+    let mut ia = emu_mem::GuestArena::reserve().unwrap();
+    ia.map_region(0x1000, 0x2000, 7).unwrap();
+    ia.write(0x1000, code).unwrap();
+    let mut ir = init;
+    let mut it = emu_cpu::Interpreter::new();
+    for _ in 0..16 {
+        if ir.eip == jit_eip {
+            break;
+        }
+        if !matches!(it.step(&mut ir, &mut ia).unwrap(), StepResult::Continue) {
+            break;
+        }
+    }
+    assert_eq!(ir.eip, jit_eip, "interpretador não chegou ao EIP do JIT");
+    assert_eq!(regs.eax, ir.eax, "eax divergiu");
+    assert_eq!(regs.ecx, ir.ecx, "ecx divergiu");
+    assert_eq!(regs.edx, ir.edx, "edx divergiu");
+    assert_eq!(regs.ebx, ir.ebx, "ebx divergiu");
+    assert_eq!(
+        regs.eflags & 0x8D5,
+        ir.eflags & 0x8D5,
+        "flags divergiram (jit={:#x} interp={:#x})",
+        regs.eflags,
+        ir.eflags
+    );
+}
+
+/// Condições x86 que o JIT decide nativamente após um `cmp` (FlagOp::Sub).
+///
+/// Cada caso: `cmp eax, ebx` ; `jcc +1` ; `inc ecx`. Se o salto é tomado, o
+/// `inc ecx` é pulado; senão, executa. Comparar `ecx` e `eip` distingue os dois
+/// caminhos e valida que o `jcc` foi decidido certo.
+#[test]
+fn diferencial_condicoes_apos_cmp() {
+    let jcc_codes = [
+        0x74u8, // JE
+        0x75,   // JNE
+        0x72,   // JB
+        0x73,   // JAE
+        0x76,   // JBE
+        0x77,   // JA
+        0x7C,   // JL
+        0x7D,   // JGE
+        0x7E,   // JLE
+        0x7F,   // JG
+        0x78,   // JS
+        0x79,   // JNS
+        0x70,   // JO
+        0x71,   // JNO
+    ];
+    let pairs = [(5u32, 5u32), (3, 7), (7, 3), (0, 0), (0x8000_0000, 1)];
+    for &op in &jcc_codes {
+        for &(a, b) in &pairs {
+            // cmp eax,ebx ; jcc +1 (pula `inc ecx`) ; inc ecx
+            let code = [0x39u8, 0xD8, op, 0x01, 0x41];
+            let regs = Registers {
+                eax: a,
+                ebx: b,
+                ..Registers::default()
+            };
+            compare_one_block(&code, regs);
+        }
+    }
+}
+
+/// Condições após `sub` (mesmo mapeamento de flags que `cmp`).
+#[test]
+fn diferencial_condicoes_apos_sub() {
+    // sub eax, ebx ; jcc +1 ; inc ecx
+    for op in [0x74u8, 0x75, 0x72, 0x73, 0x76, 0x77, 0x7C, 0x7D, 0x7E, 0x7F] {
+        for &(a, b) in &[(5u32, 5u32), (3, 7), (7, 3), (0x8000_0000, 1)] {
+            let code = [0x2Bu8, 0xC3, op, 0x01, 0x41];
+            let regs = Registers {
+                eax: a,
+                ebx: b,
+                ..Registers::default()
+            };
+            compare_one_block(&code, regs);
+        }
+    }
+}
+
+/// Condições após `add` (CF = carry, mapeamento de `B`/`Ae` inverte em relação
+/// ao `cmp`).
+#[test]
+fn diferencial_condicoes_apos_add() {
+    // add eax, ebx ; jcc +1 ; inc ecx
+    for op in [0x74u8, 0x75, 0x72, 0x73, 0x78, 0x79, 0x70, 0x71] {
+        for &(a, b) in &[(5u32, 5u32), (3, 7), (0xFFFF_FFFF, 1), (0x8000_0000, 0x8000_0000)] {
+            let code = [0x01u8, 0xD8, op, 0x01, 0x41];
+            let regs = Registers {
+                eax: a,
+                ebx: b,
+                ..Registers::default()
+            };
+            compare_one_block(&code, regs);
+        }
+    }
+}
+
+/// Condições após `and`/`test` (CF=OF=0): só NV importam.
+#[test]
+fn diferencial_condicoes_apos_and_test() {
+    for op in [0x74u8, 0x75, 0x78, 0x79, 0x7C, 0x7D, 0x7E, 0x7F, 0x76, 0x77] {
+        for &(a, b) in &[(5u32, 5u32), (0x8000_0000, 0x8000_0000), (1, 2)] {
+            // and eax, ebx ; jcc +1 ; inc ecx
+            let code = [0x21u8, 0xD8, op, 0x01, 0x41];
+            let regs = Registers {
+                eax: a,
+                ebx: b,
+                ..Registers::default()
+            };
+            compare_one_block(&code, regs);
+            // test eax, ebx ; jcc +1 ; inc ecx
+            let code = [0x85u8, 0xD8, op, 0x01, 0x41];
+            compare_one_block(&code, regs);
+        }
+    }
+}
+
+/// JCC tomado: o stub grava o EIP-alvo e retorna; valida o caminho tomado.
+#[test]
+fn diferencial_jcc_tomado_stub() {
+    // cmp eax, ebx ; je +3 (tomado quando iguais) ; 3 nops ; mov eax,0xAA
+    // cmp/jcc ocupam 0x1000..0x1004; je alvo = next_eip(0x1004)+3 = 0x1007,
+    // que é o início do `mov` (limite de instrução).
+    let code = [
+        0x39u8, 0xD8, // cmp eax,ebx
+        0x74, 0x03, // je +3 -> 0x1007
+        0x90, 0x90, 0x90, // 3 nops (pulados)
+        0xB8, 0xAA, 0x00, 0x00, 0x00, // mov eax,0xAA (não executado)
+    ];
+    let regs = Registers {
+        eax: 5,
+        ebx: 5,
+        ..Registers::default()
+    };
+    // Interpretador: cmp, je(tomado) -> eip 0x1007.
+    compare_one_block(&code, regs);
+}
+
+/// JCC tomado após `add` (carry) exercita o mapeamento de CF de ADD.
+#[test]
+fn diferencial_add_carry_jc() {
+    // add eax, ebx ; jb +3 (tomado se carry) ; 3 nops ; mov
+    // add/jb ocupam 0x1000..0x1004; jb alvo = 0x1004+3 = 0x1007.
+    let code = [
+        0x01u8, 0xD8, // add eax,ebx
+        0x72, 0x03, // jb +3 -> 0x1007
+        0x90, 0x90, 0x90, // nops (pulados)
+        0xB8, 0xBB, 0x00, 0x00, 0x00, // mov eax,0xBB
+    ];
+    let regs = Registers {
+        eax: 0xFFFF_FFFF,
+        ebx: 1, // carry
+        ..Registers::default()
+    };
+    compare_one_block(&code, regs);
+}
+
+#[test]
+fn diferencial_jmp_rel8() {
+    // mov eax,1 ; jmp +2 ; mov eax,2 ; mov ecx,3
+    let code = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xEB, 0x05, // jmp +5 -> 0x100C
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2 (pulado)
+        0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx,3
+    ];
+    compare(&code, 2, Registers::default());
+}
+
+#[test]
 fn jit_traduz_memoria_32bits() {
     // `mov eax, [esp+0x10]` acessa memória de 32 bits: agora o tradutor deve
     // aceitar o bloco (a proteção é o slot `W_FAULT_EIP` + handler de SIGSEGV).

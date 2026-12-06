@@ -16,8 +16,26 @@
 
 use emu_api::cpu::Registers;
 use emu_cpu::decode::{decode, Insn, MemOperand, Operand};
+use emu_cpu::flags::Cond;
 
 use crate::aarch64::*;
+
+/// Tipo da última operação que deixou as flags **diretamente** em `NZCV`.
+///
+/// O JIT não recalcula EFLAGS no código gerado: as instruções que mexem em
+/// flags emitem `ADDS`/`SUBS`/`ANDS`, que deixam `N=SF`, `Z=ZF`, `V=OF` e o
+/// carry do ARM. Um `jcc` só pode ser decidido nativamente se as flags que ele
+/// consome estiverem vivas em `NZCV` — por isso guardamos de que *tipo* foi a
+/// última operação (o mapeamento de `CF` difere entre soma e subtração).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlagOp {
+    /// `ADD`: carry do ARM == `CF` do x86.
+    Add,
+    /// `SUB`/`CMP`: carry do ARM == `!CF` do x86 (ARM usa "no borrow").
+    Sub,
+    /// `AND`/`TEST`: `CF=OF=0`; só `N`/`Z` importam.
+    Logic,
+}
 
 /// Resultado da tradução de um bloco.
 pub struct Block {
@@ -66,6 +84,15 @@ const W_RES: u32 = 15;
 /// `eip` de bloco é sobrescrito no fim, quando o acesso já passou.
 const W_FAULT_EIP: u32 = 13;
 
+/// Slot da contagem de instruções **executadas** pelo bloco.
+///
+/// O `run_block` (em `jit.rs`) lê este slot como `covered` para o orçamento:
+/// no epílogo ele recebe o total traduzido; num stub de `jcc` tomado, só as
+/// instruções até o salto — as do caminho reto após ele não executaram, então
+/// contá-las inflaria o orçamento (e o `guard` do verificador diferencial).
+/// O slot 14 estava livre na área de trabalho (10..=15).
+const W_COUNT: u32 = 14;
+
 const KIND_ADD: u32 = 1;
 const KIND_SUB: u32 = 2;
 const KIND_LOGIC: u32 = 3;
@@ -87,12 +114,68 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     let mut sets_flags = false;
     let mut writes_mem = false;
     let mut touches_mem = false;
+    // Tipo da última operação do bloco que deixou `NZCV` consistente com as
+    // flags x86 (necessário para decidir um `jcc` nativamente).
+    let mut last_flag: Option<FlagOp> = None;
+    // EIP final forçado (por um `jmp` incondicional).
+    let mut final_eip: Option<u32> = None;
+    // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
+    // de cada `jcc` tomado.
+    let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
 
     while pos < code.len() && count < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
             Ok(v) => v,
             Err(_) => break,
         };
+        let insn_eip = start_eip.wrapping_add(pos as u32);
+        let next_eip = insn_eip.wrapping_add(n as u32);
+        // Desvios. O bloco **não** desvia nativamente para o alvo: no caminho
+        // tomado ele grava o EIP-alvo e retorna; no caminho reto continua
+        // traduzindo. Isso estende blocos longos no caso comum (predicado falso
+        // ou `jmp` de cauda) sem precisar de controle de fluxo intra-bloco.
+        match &insn {
+            Insn::JmpRel(rel) => {
+                // `jmp` incondicional: termina o bloco no alvo.
+                let target = (next_eip as i32).wrapping_add(*rel) as u32;
+                // Salto para o próprio início do bloco não faz progresso: o
+                // verificador diferencial compararia o estado pós-bloco com o
+                // estado *inicial* (o interpretador não executa nada), então
+                // deixamos o `jmp` para o interpretador.
+                if target == start_eip {
+                    break;
+                }
+                final_eip = Some(target);
+                pos += n as usize;
+                count += 1;
+                break;
+            }
+            Insn::Jcc { cond, rel } => {
+                // Só decidimos nativamente se as flags testadas estão vivas em
+                // `NZCV` (operações do próprio bloco). Senão, o bloco termina
+                // antes do `jcc` e o interpretador resolve — sem regressão.
+                match last_flag.and_then(|op| arm_cond(*cond, op)) {
+                    Some(c) => {
+                        let target = (next_eip as i32).wrapping_add(*rel) as u32;
+                        // Ver comentário do `jmp`: alvo == início = sem progresso.
+                        if target == start_eip {
+                            break;
+                        }
+                        let at = asm.len();
+                        asm.b_cond(c, 0); // alvo preenchido no epílogo
+                        pos += n as usize;
+                        count += 1;
+                        // Instruções executadas se este `jcc` for tomado: todas
+                        // até ele, inclusive.
+                        jcc_stubs.push((at, target, count));
+                        // `jcc` não altera flags: segue pelo caminho reto.
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            _ => {}
+        }
         if !supported(&insn) {
             break;
         }
@@ -101,9 +184,22 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
             break;
         }
-        emit_insn(&mut asm, &insn, start_eip.wrapping_add(pos as u32));
+        emit_insn(&mut asm, &insn, insn_eip);
         if sets_flags_insn(&insn) {
             sets_flags = true;
+        }
+        // Atualiza o rastreio de flags vivas em `NZCV`. `mov`/`push`/`pop`/etc.
+        // não mexem em flags (nem no x86 nem no ARM), então preservam o estado.
+        match &insn {
+            Insn::Add { .. } => last_flag = Some(FlagOp::Add),
+            Insn::Sub { .. } | Insn::Cmp { .. } => last_flag = Some(FlagOp::Sub),
+            Insn::And { .. } | Insn::Test { .. } => last_flag = Some(FlagOp::Logic),
+            // `or`/`xor` zeram o rastreio por conservadorismo: o `xor` usa
+            // `EOR` (sem `S`), então NZCV fica obsoleto; o `or` é agrupado
+            // com ele. `inc`/`dec` têm semântica de CF diferente: as flags
+            // ficam inconsistentes para um `jcc`.
+            Insn::Or { .. } | Insn::Xor { .. } | Insn::Inc(_) | Insn::Dec(_) => last_flag = None,
+            _ => {}
         }
         let touch = insn_touches_mem(&insn);
         if insn_writes_mem(&insn) {
@@ -128,13 +224,29 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         return Err(BlockError::Empty);
     }
 
-    let end_eip = start_eip.wrapping_add(pos as u32);
+    let end_eip = final_eip.unwrap_or_else(|| start_eip.wrapping_add(pos as u32));
     // O último acesso a memória (se houve) aponta para o início da *última*
     // instrução do bloco, não para o fim: se o SIGSEGV vier no meio do bloco, o
     // interpretador retoma exatamente na instrução que faltou.
     asm.mov_imm_w(X10, end_eip);
     asm.str_w(X10, X0, 8 * 4);
+    // Caminho reto: todas as instruções do bloco executaram.
+    asm.mov_imm_w(X10, count);
+    asm.str_w(X10, X0, W_COUNT * 4);
     asm.ret();
+
+    // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
+    // condicionais emitidos no corpo são preenchidos para pular para cá.
+    for (branch_pos, target, executed) in jcc_stubs {
+        let stub = asm.len();
+        // Só as instruções até este `jcc` executaram.
+        asm.mov_imm_w(X10, executed);
+        asm.str_w(X10, X0, W_COUNT * 4);
+        asm.mov_imm_w(X10, target);
+        asm.str_w(X10, X0, 8 * 4);
+        asm.ret();
+        asm.patch_bcond(branch_pos, stub);
+    }
 
     Ok(Block {
         code: asm.code,
@@ -146,6 +258,74 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     })
 }
 
+/// Mapeia uma condição x86 para o código de condição do AArch64, **somente**
+/// se `NZCV` refletir as flags que `cond` testa.
+///
+/// O mapeamento depende de como os bits ARM se relacionam com EFLAGS na última
+/// operação (`op`):
+/// * `ADDS` deixa `C` = carry-out = `CF` x86 e `V` = `OF`.
+/// * `SUBS`/`CMP` deixa `C` = "sem borrow" = `!CF` e `V` = `OF`.
+/// * `ANDS`/`TEST` deixa `C=V=0` (logo `CF=OF=0`).
+///
+/// Condições que dependem de `PF` (paridade), ou de combinações que não têm um
+/// único código ARM (`Be`/`A` sobre `ADD`), devolvem `None`: o `jcc` fica no
+/// interpretador. Isso é sempre seguro — nunca decidimos errado.
+fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
+    use crate::aarch64::cond::*;
+    Some(match op {
+        FlagOp::Add => match cond {
+            // `CF` == carry do ARM.
+            Cond::B => CS,
+            Cond::Ae => CC,
+            // `Be`=CF||ZF e `A`=!CF&&!ZF não têm código ARM único com C.
+            Cond::Be | Cond::A => return None,
+            Cond::O => VS,
+            Cond::No => VC,
+            Cond::E => EQ,
+            Cond::Ne => NE,
+            Cond::S => MI,
+            Cond::Ns => PL,
+            Cond::L => LT,
+            Cond::Ge => GE,
+            Cond::Le => LE,
+            Cond::G => GT,
+            Cond::P | Cond::Np => return None,
+        },
+        FlagOp::Sub => match cond {
+            // `CF` == !carry do ARM.
+            Cond::B => CC,
+            Cond::Ae => CS,
+            Cond::Be => LS, // !C || Z
+            Cond::A => HI,  //  C && !Z
+            Cond::O => VS,
+            Cond::No => VC,
+            Cond::E => EQ,
+            Cond::Ne => NE,
+            Cond::S => MI,
+            Cond::Ns => PL,
+            Cond::L => LT,
+            Cond::Ge => GE,
+            Cond::Le => LE,
+            Cond::G => GT,
+            Cond::P | Cond::Np => return None,
+        },
+        FlagOp::Logic => match cond {
+            // `CF`=`OF`=0 (V=0).
+            Cond::Be => EQ, // 0 || Z
+            Cond::A => NE,  // !0 && !Z
+            Cond::E => EQ,
+            Cond::Ne => NE,
+            Cond::S => MI,
+            Cond::Ns => PL,
+            Cond::L => MI, // N != 0
+            Cond::Ge => PL,
+            Cond::Le => LE, // Z || N!=0
+            Cond::G => GT,  // !Z && N==0
+            Cond::B | Cond::Ae | Cond::O | Cond::No | Cond::P | Cond::Np => return None,
+        },
+    })
+}
+
 /// Esta instrução é traduzível?
 ///
 /// Aceitamos registrador/imediato de 32 bits e, agora, operandos de **memória
@@ -153,7 +333,8 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
 /// memória é protegido pelo slot `W_FAULT_EIP` + handler de SIGSEGV: se o
 /// endereço não estiver mapeado, o host retoma no interpretador na instrução
 /// exata. Operações de 8/16 bits continuam no interpretador (evita flags e
-/// semânticas erradas), assim como `push`/`pop`/`leave` e desvios.
+/// semânticas erradas), assim como `push`/`pop`/`leave`. `jmp`/`jcc` são
+/// tratados antes desta função (ver `translate`) e nunca chegam aqui.
 fn supported(insn: &Insn) -> bool {
     let reg_or_imm = |o: &Operand| is_reg32(o) || imm(o).is_some();
     // Memória só com tamanho 4.

@@ -265,6 +265,14 @@ impl Jit {
         self.chunks.len()
     }
 
+    /// Stub em outras arquiteturas: sem chunks de código, mas o método precisa
+    /// existir para o teste de alocação compilar em x86_64 (ele só executa
+    /// sob `MDG_JIT_EXEC=1` num host aarch64).
+    #[cfg(not(target_arch = "aarch64"))]
+    pub fn chunk_count(&self) -> usize {
+        0
+    }
+
     /// Média de instruções x86 por bloco (eficiência da tradução).
     pub fn average_insn_per_block(&self) -> f64 {
         if self.blocks.is_empty() {
@@ -497,7 +505,16 @@ impl Jit {
         if sets_flags {
             regs.eflags = flags_to_x86(&regarray, regs.eflags);
         }
-        *covered = insn_count;
+        // Instruções x86 **executadas**: o código gerado grava a contagem no
+        // slot 14 (`W_COUNT` em `block.rs`) — total no epílogo, parcial num
+        // stub de `jcc` tomado (o caminho reto após o salto não executou).
+        // `insn_count` (total traduzido) só serve de fallback defensivo.
+        let executed = regarray[14];
+        *covered = if executed != 0 {
+            executed
+        } else {
+            insn_count
+        };
         // `writes_mem` é lido pelo chamador via `block_writes_mem` antes de
         // rodar; aqui só mantemos o parâmetro para simetria do cache.
         let _ = writes_mem;

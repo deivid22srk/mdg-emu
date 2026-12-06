@@ -36,6 +36,150 @@ fn emissor_lsl_imm_codifica_ubfm_correto() {
 }
 
 #[test]
+fn tradutor_jmp_rel32_termina_no_alvo() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; jmp rel32 +5 -> 0x100F (next_eip 0x100A + 5)
+    let code = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x05, 0x00, 0x00, 0x00,
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    // MOVZ W10, #0x100F no epílogo.
+    assert!(blk.code.contains(&(0x5280_0000 | (0x100F_u32 << 5) | 10)));
+}
+
+#[test]
+fn tradutor_jcc_rel32_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx ; je rel32 +0 ; nop
+    let code = [0x39u8, 0xD8, 0x0F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 3, "cmp, je rel32 e nop devem ser traduzidos");
+    assert_eq!(blk.x86_len, 9);
+}
+
+#[test]
+fn tradutor_jcc_be_apos_add_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // add eax,ebx ; jbe +1 : `Be` não tem código ARM único sobre ADD
+    // (CF||ZF), então o bloco termina antes do `jcc`.
+    let code = [0x01u8, 0xD8, 0x76, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 2);
+}
+
+#[test]
+fn tradutor_jcc_apos_or_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // or eax,ebx ; jne +1 : `or`/`xor` zeram o rastreio de flags por
+    // conservadorismo (o `xor` usa `EOR` sem `S`, então NZCV fica obsoleto;
+    // o `or` é agrupado com ele).
+    let code = [0x09u8, 0xD8, 0x75, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 2);
+}
+
+#[test]
+fn tradutor_jcc_apos_inc_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // inc eax ; jne +1 : `inc` preserva CF no x86 mas o `ADDS` do ARM o
+    // altera, então as flags ficam inconsistentes para `jcc`.
+    let code = [0x40u8, 0x75, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 1);
+}
+
+#[test]
+fn tradutor_jmp_para_inicio_do_bloco_e_rejeitado() {
+    use emu_cpu_jit::block::translate;
+    // jmp -2 na primeira instrução: alvo == início, sem progresso.
+    let code = [0xEBu8, 0xFE];
+    let regs = Registers::default();
+    assert!(translate(&code, 0x1000, &regs).is_err());
+    // mov eax,5 ; jmp -7 -> 0x1000 (início): o bloco fica só com o `mov`.
+    let code = [0xB8u8, 0x05, 0x00, 0x00, 0x00, 0xEB, 0xF9];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+}
+
+#[test]
+fn tradutor_dois_jcc_geram_dois_stubs() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx ; je +1 ; jne +1 ; nop — dois desvios, dois stubs.
+    let code = [0x39u8, 0xD8, 0x74, 0x01, 0x75, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    // 1 `ret` do epílogo + 1 por stub.
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == 0xD65F_03C0).count(),
+        3,
+        "esperava 3 rets (epílogo + 2 stubs)"
+    );
+}
+
+#[test]
+fn tradutor_epilogo_e_stub_gravam_contagem_executada() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx ; je +1 ; nop — 3 instruções traduzidas; se o `je` for
+    // tomado, só 2 executaram. Ambas as contagens vão para o slot 14.
+    let code = [0x39u8, 0xD8, 0x74, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    // STR W10, [X0, #56] (slot 14): epílogo (3) + stub (2) = 2 ocorrências.
+    let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == str_slot14).count(),
+        2,
+        "epílogo e stub devem gravar a contagem no slot 14"
+    );
+    // MOVZ W10, #3 (só o epílogo) e MOVZ W10, #2 (o `cmp` grava KIND_SUB=2
+    // e o stub grava executed=2: 2 ocorrências).
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == (0x5280_0000 | (3 << 5) | 10)).count(),
+        1,
+        "só o epílogo deve gravar a contagem 3"
+    );
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == (0x5280_0000 | (2 << 5) | 10)).count(),
+        2,
+        "KIND_SUB do cmp + executed do stub devem gravar 2"
+    );
+}
+
+#[test]
+fn tradutor_bloco_longo_com_jcc_no_meio() {
+    use emu_cpu_jit::block::translate;
+    // Sequência típica de corpo de laço: sem o `jcc`, o bloco terminaria no
+    // `jne` com 3 instruções; com ele, o caminho reto inteiro vira um bloco.
+    // mov eax,[esp+0x10] ; add eax,1 ; cmp eax,ebx ; jne +2 ; mov ecx,eax ;
+    // add ecx,5 ; mov [esp+0x14],ecx (escrita encerra o bloco)
+    let code = [
+        0x8Bu8, 0x44, 0x24, 0x10, // mov eax,[esp+0x10]
+        0x83, 0xC0, 0x01, // add eax,1
+        0x39, 0xD8, // cmp eax,ebx
+        0x75, 0x02, // jne +2
+        0x89, 0xC1, // mov ecx,eax
+        0x83, 0xC1, 0x05, // add ecx,5
+        0x89, 0x4C, 0x24, 0x14, // mov [esp+0x14],ecx
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 7, "o bloco deve cobrir as 7 instruções");
+    assert_eq!(blk.x86_len, 20); // 4+3+2+2+2+3+4
+    assert!(blk.writes_mem, "o último mov escreve memória");
+}
+
+#[test]
 fn tradutor_conta_instrucoes_nao_bytes() {
     use emu_cpu_jit::block::translate;
     // `mov eax, 5` + `mov ebx, 6` + `mov ecx, 7` (5 bytes cada; não afetam flags).
