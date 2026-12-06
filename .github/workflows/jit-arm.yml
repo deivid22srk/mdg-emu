@@ -91,5 +91,8 @@ jobs:
         with:
           name: jit-arm-validate-render
           path: out/validate-render/
-          if-no-files-found: error
+          # warn (não error): se um passo anterior falhou, o diretório pode
+          # não existir — o erro real já falha o job, o upload não precisa
+          # falhar junto e esconder o que houve.
+          if-no-files-found: warn
           retention-days: 30

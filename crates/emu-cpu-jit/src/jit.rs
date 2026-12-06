@@ -87,6 +87,11 @@ static mut JIT_ACTIVE: u32 = 0;
 
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
+    // A glibc não exporta o símbolo `sigsetjmp`: no <setjmp.h> ele é uma
+    // macro para `__sigsetjmp`, que é o símbolo real em libc.so.6. Sem o
+    // link_name o link falha em AArch64 (só aparece lá, porque este bloco
+    // é cfg(aarch64) — em x86_64 nem é compilado).
+    #[link_name = "__sigsetjmp"]
     fn sigsetjmp(env: *mut libc::c_void, savemask: libc::c_int) -> libc::c_int;
     fn siglongjmp(env: *mut libc::c_void, val: libc::c_int) -> !;
 }
