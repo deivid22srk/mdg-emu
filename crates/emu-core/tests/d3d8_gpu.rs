@@ -393,6 +393,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 primitive,
                 fvf,
                 stride,
+                transform,
             } => Some((
                 *vertex_buffer,
                 *index_buffer,
@@ -405,12 +406,13 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 *primitive,
                 *fvf,
                 *stride,
+                *transform,
             )),
             _ => None,
         })
         .collect();
     assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
-    let (v, idx, texture, count, start, first_index, vertex_offset, index_format, prim, fvf, stride) =
+    let (v, idx, texture, count, start, first_index, vertex_offset, index_format, prim, fvf, stride, transform) =
         draws[0];
     assert_eq!(v, GpuResource(gpu_id));
     assert_eq!(idx, None);
@@ -423,6 +425,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
     assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
     assert_eq!(stride, 32, "stride do SetStreamSource");
+    assert_eq!(transform, None, "draw pré-transformado não leva matriz");
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -484,6 +487,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             primitive,
             fvf,
             stride,
+            transform,
         } => Some((
             *vertex_buffer,
             *index_buffer,
@@ -496,10 +500,11 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             *primitive,
             *fvf,
             *stride,
+            *transform,
         )),
         _ => None,
     });
-    let (v, idx, texture, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride) =
+    let (v, idx, texture, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride, transform) =
         draw.expect("deve emitir Draw");
     assert_eq!(v, GpuResource(vb_gpu));
     assert_eq!(idx, Some(GpuResource(ib_gpu)));
@@ -513,6 +518,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
     assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
     assert_eq!(stride, 32, "stride do SetStreamSource");
+    assert_eq!(transform, None, "draw pré-transformado não leva matriz");
 }
 
 #[test]
@@ -1041,4 +1047,232 @@ fn d3d8_draw_indexed_primitive_up_copia_indices_e_vertices() {
     assert_eq!(count, 6, "2 triângulos = 6 índices");
     assert_eq!(first_index, 0);
     assert_eq!(vertex_offset, 0, "índices relativos ao pVertexData");
+}
+
+/// Escreve uma matriz 4×4 (16 floats) na memória do guest.
+fn write_matrix(m: &mut emu_core::Machine, addr: u32, mat: &[f32; 16]) {
+    for (i, v) in mat.iter().enumerate() {
+        m.mem.write_u32(addr + i as u32 * 4, v.to_bits()).unwrap();
+    }
+}
+
+/// Compara duas matrizes com tolerância (evita exigir bit a bit nas
+/// divisões do orto, ex.: 2/768 não é exato em binário).
+fn assert_mat_near(a: [f32; 16], b: [f32; 16]) {
+    for i in 0..16 {
+        assert!(
+            (a[i] - b[i]).abs() < 1e-6,
+            "matriz difere no elemento {i}: {} != {}",
+            a[i],
+            b[i]
+        );
+    }
+}
+
+/// Escreve um vértice FVF 0x102 (XYZ + UV, stride 20) na memória do guest.
+fn write_vertex_102(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, z: f32, u: f32, v: f32) {
+    let words = [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits()];
+    for (i, w) in words.iter().enumerate() {
+        m.mem.write_u32(addr + i as u32 * 4, *w).unwrap();
+    }
+}
+
+/// Extrai `(transform, fvf, stride)` do primeiro `GpuCommand::Draw` do log.
+fn draw_transform(
+    log: &std::sync::MutexGuard<Vec<GpuCommand>>,
+) -> Option<(Option<[f32; 16]>, u32, u32)> {
+    log.iter().find_map(|c| match c {
+        GpuCommand::Draw {
+            transform,
+            fvf,
+            stride,
+            ..
+        } => Some((*transform, *fvf, *stride)),
+        _ => None,
+    })
+}
+
+#[test]
+fn d3d8_set_transform_guarda_matriz_e_up_102_anexa_transform() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let mat_addr = base + 0x400;
+    let verts = base + 0x800;
+
+    // SetVertexShader(FVF 0x102) — vértices não-transformados.
+    let svs: [u32; 8] = [0x102, 0, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 76, 0, &svs).unwrap();
+
+    // World = identidade, View = identidade, Projection = escala 2×.
+    let ident: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let proj2: [f32; 16] = [
+        2.0, 0.0, 0.0, 0.0, //
+        0.0, 2.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    write_matrix(&mut m, mat_addr, &ident);
+    let st: [u32; 8] = [256, mat_addr, 0, 0, 0, 0, 0, 0]; // WORLD
+    assert_eq!(
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, 0, &st).unwrap(),
+        (0, 2)
+    );
+    let st: [u32; 8] = [2, mat_addr, 0, 0, 0, 0, 0, 0]; // VIEW
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, 0, &st).unwrap();
+    write_matrix(&mut m, mat_addr, &proj2);
+    let st: [u32; 8] = [3, mat_addr, 0, 0, 0, 0, 0, 0]; // PROJECTION
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, 0, &st).unwrap();
+    assert_eq!(m.counters.set_transform_world, 1);
+    assert_eq!(m.counters.set_transform_view, 1);
+    assert_eq!(m.counters.set_transform_projection, 1);
+    assert_eq!(m.counters.set_transform_other, 0);
+
+    // 4 vértices em triangle fan (2 prims): um quad.
+    for i in 0..4 {
+        write_vertex_102(&mut m, verts + i * 20, i as f32 * 10.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    // DrawPrimitiveUP(TRIANGLEFAN=6, primCount=2, pVertexData, stride=20)
+    let dp: [u32; 8] = [6, 2, verts, 20, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
+    assert_eq!((ret, n), (0, 4));
+    assert_eq!(m.counters.draw_up_submitted, 1, "UP 0x102 submetido");
+    assert_eq!(m.counters.draw_up_no_fvf, 0);
+
+    let (transform, fvf, stride) =
+        draw_transform(&log.lock().unwrap()).expect("deve emitir Draw");
+    assert_eq!(fvf, 0x102);
+    assert_eq!(stride, 20);
+    // Combinada = I × I × escala-2 = escala-2.
+    assert_mat_near(transform.expect("0x102 leva matriz"), proj2);
+}
+
+#[test]
+fn d3d8_set_transform_projecao_nao_finita_usa_fallback_orto() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let mat_addr = base + 0x400;
+    let verts = base + 0x800;
+
+    let svs: [u32; 8] = [0x102, 0, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 76, 0, &svs).unwrap();
+
+    // A projeção degenerada do jogo: orto de um retângulo 0×0.
+    let bad: [f32; 16] = [
+        f32::INFINITY,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        f32::INFINITY,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        f32::NAN,
+        f32::NAN,
+        -0.0,
+        1.0,
+    ];
+    write_matrix(&mut m, mat_addr, &bad);
+    let st: [u32; 8] = [3, mat_addr, 0, 0, 0, 0, 0, 0]; // PROJECTION
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, 0, &st).unwrap();
+
+    for i in 0..4 {
+        write_vertex_102(&mut m, verts + i * 20, i as f32 * 10.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let dp: [u32; 8] = [6, 2, verts, 20, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
+    assert_eq!(m.counters.draw_up_submitted, 1);
+    assert_eq!(m.counters.transform_fallback, 1, "matriz inf/NaN usa o fallback");
+
+    let (transform, fvf, _) = draw_transform(&log.lock().unwrap()).expect("deve emitir Draw");
+    assert_eq!(fvf, 0x102);
+    // Fallback orto tela→NDC com o viewport default 1024×768:
+    // x' = x·(2/1024) − 1, y' = y·(2/768) − 1, z' = z, w' = 1
+    // (`D3DXMatrixOrthoOffCenterLH(0, w, 0, h, 0, 1)`, y-para-cima).
+    let ortho: [f32; 16] = [
+        2.0 / 1024.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0 / 768.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0,
+        -1.0,
+        0.0,
+        1.0,
+    ];
+    assert_mat_near(transform.expect("0x102 leva matriz"), ortho);
+    // Pin de orientação: o v0 do quad fullscreen do jogo (-0.5, 768.5)
+    // tem de cair em clip (≈-1, ≈+1) — topo-esquerdo D3D — para que o
+    // backend (`-cy/cw`) o leve ao topo-esquerdo Vulkan e a textura
+    // saia direita. A matriz antiga (`y' = 1 − y·(2/h)`) punha o v0
+    // em clip y ≈ -1 e o frame 3B saía de cabeça para baixo.
+    let apply = |m: [f32; 16], x: f32, y: f32, z: f32| -> [f32; 4] {
+        [
+            x * m[0] + y * m[4] + z * m[8] + m[12],
+            x * m[1] + y * m[5] + z * m[9] + m[13],
+            x * m[2] + y * m[6] + z * m[10] + m[14],
+            x * m[3] + y * m[7] + z * m[11] + m[15],
+        ]
+    };
+    let clip = apply(ortho, -0.5, 768.5, 0.0);
+    assert!((clip[0] - -1.0).abs() < 0.01, "v0 em clip x ≈ -1: {clip:?}");
+    assert!((clip[1] - 1.0).abs() < 0.01, "v0 em clip y ≈ +1 (topo D3D): {clip:?}");
+    assert!((clip[3] - 1.0).abs() < 0.01, "v0 em clip w = 1: {clip:?}");
+}
+
+#[test]
+fn d3d8_set_viewport_guarda_e_get_viewport_devolve() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let vp_addr = base + 0x400;
+    let out_addr = base + 0x800;
+
+    // Default antes de qualquer chamada: alvo inteiro 1024×768.
+    assert_eq!(m.viewport, (0, 0, 1024, 768, 0.0, 1.0));
+
+    // D3DVIEWPORT8: X, Y, Width, Height, MinZ, MaxZ.
+    let words: [u32; 6] = [10, 20, 640, 480, 0.0f32.to_bits(), 1.0f32.to_bits()];
+    for (i, w) in words.iter().enumerate() {
+        m.mem.write_u32(vp_addr + i as u32 * 4, *w).unwrap();
+    }
+    let sv: [u32; 8] = [vp_addr, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 40, 0, &sv).unwrap(),
+        (0, 1)
+    );
+    assert_eq!(m.counters.set_viewport, 1);
+    assert_eq!(m.viewport, (10, 20, 640, 480, 0.0, 1.0));
+
+    let gv: [u32; 8] = [out_addr, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 41, 0, &gv).unwrap(),
+        (0, 1)
+    );
+    assert_eq!(m.counters.get_viewport, 1);
+    let mut back = [0u32; 6];
+    for (i, w) in back.iter_mut().enumerate() {
+        *w = m.mem.read_u32(out_addr + i as u32 * 4).unwrap();
+    }
+    assert_eq!(back, words, "GetViewport devolve o que SetViewport guardou");
 }

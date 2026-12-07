@@ -83,17 +83,22 @@ fn vertex_count_for(primitive: Primitive, prim_count: u32) -> u32 {
 /// TEX1; mesmo valor de `FVF_XYZRHW_DIFFUSE_TEX1` em `vulkan.rs`).
 const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
 
+/// FVF dos draws UP do jogo: XYZ + TEX1 (12 + 8 = 20 bytes por
+/// vértice), vértices não-transformados — precisam da matriz combinada
+/// world × view × projection (ver `resolve_transform`).
+const FVF_XYZ_TEX1: u32 = 0x102;
+
 /// Resolve o FVF de um draw UP a partir do `SetVertexShader` corrente.
 ///
 /// O D3D8 exige um vertex shader setado antes de `DrawPrimitiveUP`; o
-/// jogo normalmente passa o código FVF direto (`SetVertexShader(0x144)`).
-/// Se nada foi setado (0) ou o valor parece um handle de vertex shader
-/// criado por `CreateVertexShader` (valor pequeno, não é um FVF), o
-/// stride 28 é a assinatura do 0x144 (XYZRHW+DIFFUSE+TEX1 = 16+4+8) e
-/// vale como fallback. Qualquer outro FVF real não tem pipeline no
-/// backend e o draw é descartado (`None`).
+/// jogo normalmente passa o código FVF direto (`SetVertexShader(0x144)`
+/// ou `SetVertexShader(0x102)`). Se nada foi setado (0) ou o valor
+/// parece um handle de vertex shader criado por `CreateVertexShader`
+/// (valor pequeno, não é um FVF), o stride 28 é a assinatura do 0x144
+/// (XYZRHW+DIFFUSE+TEX1 = 16+4+8) e vale como fallback. Qualquer outro
+/// FVF real não tem pipeline no backend e o draw é descartado (`None`).
 fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
-    if current_fvf == FVF_XYZRHW_DIFFUSE_TEX1 {
+    if current_fvf == FVF_XYZRHW_DIFFUSE_TEX1 || current_fvf == FVF_XYZ_TEX1 {
         return Some(current_fvf);
     }
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 28 {
@@ -102,9 +107,147 @@ fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
     None
 }
 
-/// Devolve o próximo buffer temporário do anel de UP (`vertex` = VB, senão
-/// IB) com pelo menos `nbytes` bytes, criando-o (ou substituindo o slot,
-/// se cresceu) quando preciso. O anel existe porque o backend só lê o
+/// Lê uma `D3DMATRIX` (16 floats, row-major) do guest. `None` se o
+/// ponteiro for 0 ou a leitura falhar.
+fn read_guest_matrix(m: &Machine, ptr: u32) -> Option<[f32; 16]> {
+    if ptr == 0 {
+        return None;
+    }
+    let mut buf = [0u8; 64];
+    m.mem.read(ptr, &mut buf).ok()?;
+    let mut out = [0f32; 16];
+    for i in 0..16 {
+        out[i] = f32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().ok()?);
+    }
+    Some(out)
+}
+
+/// Produto de matrizes 4×4 row-major (vetores-linha do D3D: `v * A * B`).
+fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0f32; 16];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i * 4 + j] = (0..4).map(|k| a[i * 4 + k] * b[k * 4 + j]).sum();
+        }
+    }
+    out
+}
+
+/// Matriz combinada world × view × projection em vigor (aplicar na
+/// ordem: primeiro world, depois view, depois projection).
+fn combined_transform(m: &Machine) -> [f32; 16] {
+    let wv = mat_mul(&m.transform_world, &m.transform_view);
+    mat_mul(&wv, &m.transform_projection)
+}
+
+/// Matriz ortográfica D3D (`D3DXMatrixOrthoOffCenterLH(0, w, 0, h, 0, 1)`)
+/// que mapeia as posições que o jogo passa nos draws 0x102 para clip
+/// space D3D (y = +1 no topo). Vetores-linha (v · M):
+/// x' = x·(2/w) − 1, y' = y·(2/h) − 1, z' = z, w' = 1.
+///
+/// A convenção é y-para-cima (janela com bottom=0, top=h) — é a do
+/// orto que o próprio jogo calcula (o degenerado tem a mesma forma).
+/// O backend converte clip D3D → NDC Vulkan com `-cy/cw` em
+/// `prepara_vertices`, então esta matriz NÃO deve embutir o flip de Y:
+/// a versão anterior usava `y' = 1 − y·(2/h)` (como se a saída já
+/// fosse NDC Vulkan) e o backend negava de novo — duplo flip, e o
+/// frame 3B saía de cabeça para baixo (ver `fvf102-findings.md` §3).
+/// Com esta matriz, o v0 do quad fullscreen do jogo (-0.5, 768.5)
+/// cai em clip (≈-1, ≈+1) — topo-esquerdo D3D — e o backend o leva
+/// ao topo-esquerdo Vulkan, com a UV (0,0) no texel do topo: a
+/// textura sai direita.
+fn ortho_screen_to_ndc(w: f32, h: f32) -> [f32; 16] {
+    [
+        2.0 / w, 0.0, 0.0, 0.0, //
+        0.0, 2.0 / h, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        -1.0, -1.0, 0.0, 1.0,
+    ]
+}
+
+/// Resolve a matriz a anexar a um draw de vértices não-transformados
+/// (FVF 0x102): a combinada world × view × projection em vigor — ou o
+/// fallback ortográfico tela→NDC quando ela é não-finita.
+///
+/// O fallback existe porque o jogo seta uma projeção degenerada antes
+/// de cada draw UP (diagnóstico: `PROJ = [inf,0,0,0, 0,inf,0,0,
+/// 0,0,-1,0, NaN,NaN,-0,1]` — um orto calculado de um retângulo 0×0).
+/// A primeira hipótese era `GetViewport` stub, mas o run 3B a refutou:
+/// o jogo seta o viewport 1024×768 (`svp=4728`) e nunca chama
+/// `GetViewport` (`gvp=0`), e a projeção continua degenerada — a
+/// janela 0×0 vem de outro lugar (provável: a view window da câmera
+/// RenderWare, vinda do display mode). Com essa matriz, `M × pos` dá
+/// NaN e nada rasteriza — mas as posições que o jogo passa JÁ são
+/// pixels de tela (v0 = (-0.5, 768.5) num alvo 1024×768), então o
+/// orto tela→NDC reconstrói a intenção do jogo. O viewport guardado
+/// (default 1024×768) dá as dimensões. O fallback ignora W/V/P por
+/// completo: é um orto puro, então o `VIEW` espelho-em-X do jogo não
+/// espelha a textura.
+fn resolve_transform(m: &mut Machine) -> [f32; 16] {
+    let combined = combined_transform(m);
+    if combined.iter().all(|v| v.is_finite()) {
+        return combined;
+    }
+    m.counters.transform_fallback += 1;
+    if m.counters.transform_fallback <= 3 {
+        let (_, _, w, h, _, _) = m.viewport;
+        eprintln!(
+            "[xform] matriz combinada não-finita — fallback orto tela→NDC (viewport {w}x{h})"
+        );
+    }
+    let (_, _, w, h, _, _) = m.viewport;
+    ortho_screen_to_ndc(w as f32, h as f32)
+}
+
+/// Uma matriz em uma linha só, 3 casas decimais (log de diagnóstico).
+fn fmt_mat(mat: &[f32; 16]) -> String {
+    let mut s = String::from("[");
+    for (i, v) in mat.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!("{v:.3}"));
+    }
+    s.push(']');
+    s
+}
+
+/// Slot interno da matriz para um estado `D3DTS_*`: 0=world (256),
+/// 1=view (2), 2=projection (3). `None` = outro estado (WORLD1..3,
+/// TEXTURE0..7, ...). CUIDADO: os valores do `d3d8types.h` são
+/// VIEW=2, PROJECTION=3, WORLD=256 — não 257/258.
+fn xform_slot(state: u32) -> Option<usize> {
+    match state {
+        256 => Some(0),
+        2 => Some(1),
+        3 => Some(2),
+        _ => None,
+    }
+}
+
+const XFORM_NAMES: [&str; 3] = ["WORLD", "VIEW", "PROJ"];
+
+/// Guarda a matriz no slot e loga (primeira de cada estado + quando
+/// muda, com teto de linhas para o log não explodir se o jogo mudar a
+/// matriz world a cada draw).
+fn xform_store(m: &mut Machine, slot: usize, mat: [f32; 16], state: u32) {
+    match slot {
+        0 => m.transform_world = mat,
+        1 => m.transform_view = mat,
+        _ => m.transform_projection = mat,
+    }
+    let changed = m.transform_logged[slot].map_or(true, |prev| prev != mat);
+    if changed && m.transform_log_lines < 40 {
+        m.transform_logged[slot] = Some(mat);
+        m.transform_log_lines += 1;
+        eprintln!(
+            "[xform] {}({}) {}",
+            XFORM_NAMES[slot],
+            state,
+            fmt_mat(&mat)
+        );
+    }
+}
 /// conteúdo do buffer no `Present`: reutilizar um único buffer faria
 /// todos os draws UP de um frame pintarem com o último upload.
 /// Devolve `None` sem backend GPU. O slot antigo, quando substituído,
@@ -1716,16 +1859,110 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 6))
         }
-        // SetTransform(state, pMatrix)
-        37 => Ok((0, 2)),
-        // GetTransform(state, pMatrix)
-        38 => Ok((0, 2)),
-        // MultiplyTransform(state, pMatrix)
-        39 => Ok((0, 2)),
-        // SetViewport(pViewport)
-        40 => Ok((0, 1)),
-        // GetViewport(pViewport)
-        41 => Ok((0, 1)),
+        // SetTransform(state, pMatrix): guarda a matriz (world/view/
+        // projection) — vértices não-transformados (FVF 0x102) precisam
+        // dela; antes era stub puro (a matriz era descartada).
+        37 => {
+            let state = args[0];
+            match xform_slot(state) {
+                Some(0) => m.counters.set_transform_world += 1,
+                Some(1) => m.counters.set_transform_view += 1,
+                Some(2) => m.counters.set_transform_projection += 1,
+                _ => {
+                    m.counters.set_transform_other += 1;
+                    if m.counters.set_transform_other <= 5 {
+                        eprintln!("[xform] SetTransform estado desconhecido {state} (ignorado)");
+                    }
+                }
+            }
+            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1]))
+            {
+                xform_store(m, slot, mat, state);
+            }
+            Ok((0, 2))
+        }
+        // GetTransform(state, pMatrix): devolve a matriz guardada.
+        38 => {
+            if let Some(slot) = xform_slot(args[0]) {
+                let mat = match slot {
+                    0 => m.transform_world,
+                    1 => m.transform_view,
+                    _ => m.transform_projection,
+                };
+                let mut bytes = [0u8; 64];
+                for i in 0..16 {
+                    bytes[i * 4..i * 4 + 4].copy_from_slice(&mat[i].to_le_bytes());
+                }
+                let _ = m.memory_write_buf(args[1], &bytes);
+            }
+            Ok((0, 2))
+        }
+        // MultiplyTransform(state, pMatrix): M_estado = M_estado × M_arg.
+        39 => {
+            let state = args[0];
+            match xform_slot(state) {
+                Some(0) => m.counters.set_transform_world += 1,
+                Some(1) => m.counters.set_transform_view += 1,
+                Some(2) => m.counters.set_transform_projection += 1,
+                _ => m.counters.set_transform_other += 1,
+            }
+            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1]))
+            {
+                let cur = match slot {
+                    0 => m.transform_world,
+                    1 => m.transform_view,
+                    _ => m.transform_projection,
+                };
+                xform_store(m, slot, mat_mul(&cur, &mat), state);
+            }
+            Ok((0, 2))
+        },
+        // SetViewport(pViewport): guarda o viewport (D3DVIEWPORT8: X, Y,
+        // Width, Height, MinZ, MaxZ — 24 bytes). Antes era stub puro, e
+        // o `GetViewport` também — o jogo (RenderWare) lia o viewport de
+        // volta como 0×0 e calculava a projeção ortográfica com divisão
+        // por zero (inf/NaN) antes de cada draw UP (ver `fvf102-
+        // findings.md` §1). Só aceita w>0 e h>0: o jogo pode setar 0×0
+        // transitoriamente, e o viewport anterior continua valendo.
+        40 => {
+            m.counters.set_viewport += 1;
+            let p = args[0];
+            let mut buf = [0u8; 24];
+            if p != 0 && m.mem.read(p, &mut buf).is_ok() {
+                let rd32 = |i: usize| {
+                    u32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+                };
+                let rf32 = |i: usize| {
+                    f32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+                };
+                let vp = (rd32(0), rd32(1), rd32(2), rd32(3), rf32(4), rf32(5));
+                if vp.2 > 0 && vp.3 > 0 && vp != m.viewport {
+                    if m.counters.set_viewport <= 10 {
+                        eprintln!(
+                            "[d3d8] SetViewport x={} y={} w={} h={} minz={} maxz={}",
+                            vp.0, vp.1, vp.2, vp.3, vp.4, vp.5
+                        );
+                    }
+                    m.viewport = vp;
+                }
+            }
+            Ok((0, 1))
+        }
+        // GetViewport(pViewport): devolve o viewport guardado (default =
+        // alvo inteiro 1024×768).
+        41 => {
+            m.counters.get_viewport += 1;
+            let (x, y, w, h, min_z, max_z) = m.viewport;
+            let mut bytes = [0u8; 24];
+            bytes[0..4].copy_from_slice(&x.to_le_bytes());
+            bytes[4..8].copy_from_slice(&y.to_le_bytes());
+            bytes[8..12].copy_from_slice(&w.to_le_bytes());
+            bytes[12..16].copy_from_slice(&h.to_le_bytes());
+            bytes[16..20].copy_from_slice(&min_z.to_le_bytes());
+            bytes[20..24].copy_from_slice(&max_z.to_le_bytes());
+            let _ = m.memory_write_buf(args[0], &bytes);
+            Ok((0, 1))
+        }
         // SetMaterial(pMaterial)
         42 => Ok((0, 1)),
         // GetMaterial(pMaterial)
@@ -2453,6 +2690,16 @@ fn emit_draw_resolved(
     fvf: u32,
     stride: u32,
 ) -> bool {
+    // Matriz de transformação (só para vértices não-transformados, FVF
+    // 0x102): a combinada world × view × projection em vigor — ou o
+    // fallback ortográfico tela→NDC quando ela é não-finita (ver
+    // `resolve_transform`). Vértices pré-transformados (0x144) não
+    // levam matriz (`None`).
+    let transform = if fvf == FVF_XYZ_TEX1 {
+        Some(resolve_transform(m))
+    } else {
+        None
+    };
     let cmd = GpuCommand::Draw {
         vertex_buffer,
         index_buffer,
@@ -2474,6 +2721,7 @@ fn emit_draw_resolved(
         primitive,
         fvf,
         stride,
+        transform,
     };
     // Amostra das primeiras draws com textura ligada no stage 0: qual
     // textura o draw que pinta usa (formato/dimensões). Calculada antes
@@ -2541,6 +2789,69 @@ fn emit_draw_up(
     };
     let vertex_count = vertex_count_for(primitive, prim_count).max(1);
     let num_vertices = num_vertices.unwrap_or(vertex_count);
+    // Amostra dos draws UP (diagnóstico FVF 0x102): os 3 primeiros + 1 a
+    // cada 500 — ANTES da resolução do FVF, porque os draws 0x102 são
+    // descartados nela e nunca chegariam a uma amostra de depois. Lê só
+    // o primeiro vértice do ponteiro do guest (peek, sem copiar o
+    // buffer): posição/UV (stride 20 = XYZ+UV; stride 28 =
+    // XYZRHW+DIFFUSE+TEX1), textura ligada no stage 0 e matriz
+    // combinada em vigor. Isso decide se as posições UP já são espaço
+    // de tela ou coordenadas de modelo 3D.
+    let up_n = m.counters.draw_slot72 + m.counters.draw_slot73;
+    if up_n <= 3 || up_n % 500 == 0 {
+        let mut head = [0u8; 28];
+        let nhead = (stride as usize).min(28);
+        let vok = p_vertex_data != 0
+            && stride >= 20
+            && m.mem.read(p_vertex_data, &mut head[..nhead]).is_ok();
+        let f = |i: usize| {
+            f32::from_le_bytes(head[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+        };
+        let v0 = if !vok {
+            " v0=?".to_string()
+        } else if stride == 28 {
+            format!(
+                " v0=({:.1},{:.1},{:.3},{:.3}) diff={:#010x} uv=({:.3},{:.3})",
+                f(0),
+                f(1),
+                f(2),
+                f(3),
+                u32::from_le_bytes(head[16..20].try_into().unwrap_or([0; 4])),
+                f(5),
+                f(6),
+            )
+        } else if stride == 20 {
+            format!(
+                " v0=({:.3},{:.3},{:.3}) uv=({:.3},{:.3})",
+                f(0),
+                f(1),
+                f(2),
+                f(3),
+                f(4),
+            )
+        } else {
+            String::new()
+        };
+        let tex = match m.bound_textures[0] {
+            Some(t) => format!(
+                " tex={t:#010x} {} {}x{} fmt={}({})",
+                m.com
+                    .by_this(t)
+                    .map(|o| o.kind.to_string())
+                    .unwrap_or_else(|| "?".to_string()),
+                m.com_data(t, 0),
+                m.com_data(t, 1),
+                m.com_data(t, 3),
+                d3d_fmt_name(m.com_data(t, 3)),
+            ),
+            None => " tex=none".to_string(),
+        };
+        eprintln!(
+            "[updraw] #{up_n} prim={prim_type} primcount={prim_count} vcount={vertex_count} nverts={num_vertices} stride={stride} svs={:#06x} indexed={indexed}{v0}{tex} M={}",
+            m.current_fvf,
+            fmt_mat(&combined_transform(m)),
+        );
+    }
     // FVF: vem do `SetVertexShader` corrente (ver `fvf_for_up`).
     let fvf = match fvf_for_up(m.current_fvf, stride) {
         Some(f) => {
@@ -2570,32 +2881,6 @@ fn emit_draw_up(
     if m.mem.read(p_vertex_data, &mut data).is_err() {
         m.counters.draw_up_drop += 1;
         return;
-    }
-    // Amostra dos primeiros draws UP: responde se são vértices reais e
-    // o que eles carregam (posição/difusa/UV do primeiro vértice quando
-    // o stride é 28, o layout do FVF 0x144).
-    if m.counters.draw_slot72 + m.counters.draw_slot73 <= 3 {
-        let v0 = if stride == 28 && data.len() >= 28 {
-            let f = |i: usize| {
-                f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
-            };
-            format!(
-                " v0=({:.1},{:.1},{:.3},{:.3}) diff={:#010x} uv=({:.3},{:.3})",
-                f(0),
-                f(1),
-                f(2),
-                f(3),
-                u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4])),
-                f(5),
-                f(6),
-            )
-        } else {
-            String::new()
-        };
-        eprintln!(
-            "[updraw] #{} prim={prim_type} primcount={prim_count} vcount={vertex_count} nverts={num_vertices} stride={stride} fvf={fvf:#06x} indexed={indexed}{v0}",
-            m.counters.draw_slot72 + m.counters.draw_slot73,
-        );
     }
     let Some(vb) = up_temp_buffer(m, true, nbytes) else {
         m.counters.draw_up_drop += 1;

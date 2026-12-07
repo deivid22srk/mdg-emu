@@ -164,7 +164,13 @@ pub enum GpuCommand {
     /// stream (`SetStreamSource`) — o backend precisa dos dois para
     /// montar o vertex input (o HLE nunca submete `SetPipeline`).
     /// `texture` é a textura ligada no stage 0 (`SetTexture`); `None` =
-    /// sem textura (o draw usa só a cor difusa).
+    /// sem textura (o draw usa só a cor difusa). `transform` é a matriz
+    /// combinada world × view × projection (row-major, vetores-linha)
+    /// para vértices NÃO-transformados (FVF 0x102, XYZ+TEX1): o backend
+    /// aplica `clip = M × (x, y, z, 1)` na CPU e usa NDC = xyz/w (com
+    /// y invertido para o NDC do Vulkan). `None` = vértices já
+    /// pré-transformados (FVF 0x144, XYZRHW) — o backend usa a conversão
+    /// tela→NDC de sempre.
     Draw {
         vertex_buffer: GpuResource,
         index_buffer: Option<GpuResource>,
@@ -177,6 +183,7 @@ pub enum GpuCommand {
         primitive: Primitive,
         fvf: u32,
         stride: u32,
+        transform: Option<[f32; 16]>,
     },
     /// Apresenta o resultado no swapchain.
     Present,

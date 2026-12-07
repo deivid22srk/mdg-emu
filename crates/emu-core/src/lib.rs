@@ -490,6 +490,15 @@ pub fn data_import(dll: &str, func: &str) -> Option<u32> {
 
 pub use thunks::{ThunkTable, THUNK_BASE};
 
+/// Matriz identidade 4×4 row-major (estado inicial das matrizes de
+/// transformação do D3D8 — `Machine::transform_*`).
+pub const MAT4_IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, //
+    0.0, 1.0, 0.0, 0.0, //
+    0.0, 0.0, 1.0, 0.0, //
+    0.0, 0.0, 0.0, 1.0,
+];
+
 /// Estado completo do emulador para uma execução.
 pub struct Machine {
     pub mem: GuestArena,
@@ -675,6 +684,31 @@ pub struct Machine {
     /// criado por `CreateVertexShader` (nesse caso o fallback por stride
     /// do `emit_draw_up` tenta resolver).
     pub current_fvf: u32,
+    /// Matrizes de transformação do D3D8 (`SetTransform`, slot 37 do
+    /// device): world, view e projection. Estados `D3DTS_*` do
+    /// `d3d8types.h`: VIEW=2, PROJECTION=3, WORLD=256 (WORLD1..3 =
+    /// 257..259). Identidade até o jogo setar. Vértices não-transformados
+    /// (FVF 0x102, XYZ+TEX1) precisam de world × view × projection,
+    /// aplicada na CPU (nada de aritmética float nos shaders, regra do
+    /// llvmpipe) — ver `combined_transform` em `d3d8.rs`.
+    pub transform_world: [f32; 16],
+    pub transform_view: [f32; 16],
+    pub transform_projection: [f32; 16],
+    /// Últimas matrizes já logadas no diagnóstico (`SetTransform` só
+    /// loga a primeira de cada estado e quando a matriz muda):
+    /// (world, view, projection) — `None` = ainda não logada.
+    pub transform_logged: [Option<[f32; 16]>; 3],
+    /// Linhas de log de matriz já emitidas (teto: o log não pode
+    /// explodir se o jogo mudar a matriz world a cada draw).
+    pub transform_log_lines: u64,
+    /// Viewport corrente (`SetTransform` não — `SetViewport`, slot 40):
+    /// (x, y, w, h, min_z, max_z). Padrão = alvo inteiro (0,0,1024,768),
+    /// o default do D3D8. O jogo (RenderWare) calcula a projeção
+    /// ortográfica a partir dele — com `GetViewport` stub (sem escrever
+    /// nada de volta) o jogo lia 0×0 e a projeção saía inf/NaN (ver
+    /// `fvf102-findings.md` §1). Guardar o viewport aqui alimenta o
+    /// fallback ortográfico de `resolve_transform` em `d3d8.rs`.
+    pub viewport: (u32, u32, u32, u32, f32, f32),
     /// Anel de vertex buffers temporários para os draws UP: cada draw UP
     /// copia os vértices do ponteiro do guest para o próximo slot e
     /// desenha a partir dele. O anel existe porque o backend só lê o
@@ -802,6 +836,18 @@ pub struct RenderCounters {
     pub draw_up_drop: u64,
     /// Crescimentos (criação/substituição) dos buffers temporários de UP.
     pub draw_up_vb_grow: u64,
+    /// Chamadas a `SetTransform`/`MultiplyTransform` por estado
+    /// (world/view/projection/outros estados `D3DTS_*`).
+    pub set_transform_world: u64,
+    pub set_transform_view: u64,
+    pub set_transform_projection: u64,
+    pub set_transform_other: u64,
+    /// Draws 0x102 cuja matriz combinada era não-finita (inf/NaN) e
+    /// usaram o fallback ortográfico tela→NDC (ver `resolve_transform`).
+    pub transform_fallback: u64,
+    /// Chamadas a `SetViewport` (slot 40) / `GetViewport` (slot 41).
+    pub set_viewport: u64,
+    pub get_viewport: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -953,6 +999,12 @@ impl Machine {
             blend_dst: emu_api::gpu::Blend::Zero,
             tex_lock: None,
             current_fvf: 0,
+            transform_world: MAT4_IDENTITY,
+            transform_view: MAT4_IDENTITY,
+            transform_projection: MAT4_IDENTITY,
+            transform_logged: [None; 3],
+            transform_log_lines: 0,
+            viewport: (0, 0, 1024, 768, 0.0, 1.0),
             up_vb_ring: [(None, 0); 4],
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
@@ -2290,7 +2342,7 @@ impl Machine {
             .map(|t| (t, self.trap_hits))
             .unwrap_or((0, 0));
         eprintln!(
-            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={} svs={} upsub={} upnofvf={} upfb={} updrop={} upgrow={}",
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={} svs={} upsub={} upnofvf={} upfb={} updrop={} upgrow={} stw={} stv={} stp={} sto={} tfl={} svp={} gvp={}",
             self.cur_thread,
             t.regs.eip,
             t.regs.esp,
@@ -2332,6 +2384,13 @@ impl Machine {
             self.counters.draw_up_fvf_fallback,
             self.counters.draw_up_drop,
             self.counters.draw_up_vb_grow,
+            self.counters.set_transform_world,
+            self.counters.set_transform_view,
+            self.counters.set_transform_projection,
+            self.counters.set_transform_other,
+            self.counters.transform_fallback,
+            self.counters.set_viewport,
+            self.counters.get_viewport,
         );
         let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
         let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);
