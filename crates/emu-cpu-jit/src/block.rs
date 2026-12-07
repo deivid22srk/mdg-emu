@@ -201,6 +201,14 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 emit_fault_guard(&mut asm, insn_eip, count);
                 asm.mov_imm_w(X_VAL, next_eip);
                 emit_push_xval(&mut asm);
+                // O `push` escreve memória, mas este braço sai do laço antes
+                // da atualização de `writes_mem`/`touches_mem` no fim dele —
+                // sem estas linhas o bloco diria que não escreve memória e o
+                // verificador diferencial compararia o replay sobre a pilha
+                // já alterada (falso positivo, ex. 0x55f784: `pop %esi` relê
+                // o endereço de retorno empilhado pelo `call`).
+                writes_mem = true;
+                touches_mem = true;
                 final_eip = Some(target);
                 pos += n as usize;
                 count += 1;
@@ -216,6 +224,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 load_op(&mut asm, op, X_VAL2);
                 asm.mov_imm_w(X_VAL, next_eip);
                 emit_push_xval(&mut asm);
+                // Idem ao `call rel32`: o `push` escreve memória.
+                writes_mem = true;
+                touches_mem = true;
                 asm.str_w(X_VAL2, X0, 8 * 4); // eip = alvo
                 dynamic_eip = true;
                 pos += n as usize;
@@ -229,6 +240,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 }
                 emit_fault_guard(&mut asm, insn_eip, count);
                 load_op(&mut asm, op, X_VAL);
+                // O alvo indireto é lido (da memória ou do registrador);
+                // este braço também sai do laço antes da atualização.
+                touches_mem = true;
                 asm.str_w(X_VAL, X0, 8 * 4); // eip = alvo
                 dynamic_eip = true;
                 pos += n as usize;
@@ -240,6 +254,10 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             Insn::Ret => {
                 emit_fault_guard(&mut asm, insn_eip, count);
                 emit_pop_xval(&mut asm, 0);
+                // O `pop` lê a pilha; este braço sai do laço antes da
+                // atualização de `touches_mem` (sem ela, um bloco que é só
+                // `ret` rodaria sem a proteção de fault do `setjmp`).
+                touches_mem = true;
                 asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
                 dynamic_eip = true;
                 pos += n as usize;
@@ -249,6 +267,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             Insn::RetImm(extra) => {
                 emit_fault_guard(&mut asm, insn_eip, count);
                 emit_pop_xval(&mut asm, *extra as u32);
+                touches_mem = true;
                 asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
                 dynamic_eip = true;
                 pos += n as usize;

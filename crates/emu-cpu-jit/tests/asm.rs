@@ -241,6 +241,64 @@ fn tradutor_call_rel32_termina_no_alvo() {
 }
 
 #[test]
+fn tradutor_epilogo_call_marca_writes_mem() {
+    use emu_cpu_jit::block::translate;
+    // Epílogo real do jogo em 0x55f784 (run game-arm 47818749617):
+    // mov -0x4(%ebp),%ecx ; pop %esi ; call 0x55b7cc.
+    // O `call` empilha o endereço de retorno: o bloco ESCREVE memória.
+    // O verificador diferencial (EMU_JIT_VERIFY) usa `writes_mem` para
+    // pular a comparação — sem ele, o replay do interpretador lê a pilha
+    // já alterada pelo `call` do JIT (o `pop %esi` relê o endereço de
+    // retorno 0x55f78d) e acusa divergência falsa (esi 1252 vs 0x55f78d).
+    let code = [
+        0x8Bu8, 0x4D, 0xFC, // mov -0x4(%ebp),%ecx
+        0x5E, // pop %esi
+        0xE8, 0x3F, 0xC0, 0xFF, 0xFF, // call rel32 -> 0x55b7cc
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x55f784, &regs).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 9);
+    assert!(blk.writes_mem, "o call empilha o endereço de retorno");
+    assert!(blk.touches_mem);
+}
+
+#[test]
+fn tradutor_call_indireto_marca_writes_mem() {
+    use emu_cpu_jit::block::translate;
+    // call [eax] — empilha o endereço de retorno como o call relativo.
+    let code = [0xFFu8, 0x10];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.writes_mem, "o call indireto empilha o endereço de retorno");
+    assert!(blk.touches_mem);
+}
+
+#[test]
+fn tradutor_ret_e_jmp_indireto_marcam_touches_mem() {
+    use emu_cpu_jit::block::translate;
+    // ret — desempilha o endereço de retorno (lê a pilha).
+    let code = [0xC3u8];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.touches_mem, "o ret lê a pilha");
+    assert!(!blk.writes_mem);
+    // ret 8 — idem.
+    let code = [0xC2u8, 0x08, 0x00];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.touches_mem, "o ret imm lê a pilha");
+    // jmp [eax] — lê o alvo da memória.
+    let code = [0xFFu8, 0x20];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.touches_mem, "o jmp indireto lê o alvo da memória");
+    assert!(!blk.writes_mem);
+}
+
+#[test]
 fn tradutor_ret_usa_eip_dinamico() {
     use emu_cpu_jit::block::translate;
     // mov eax,1 ; ret — o ret grava o EIP desempilhado no slot 8 e o
