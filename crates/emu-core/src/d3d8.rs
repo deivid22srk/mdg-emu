@@ -1231,6 +1231,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // DrawPrimitive(type, startVertex, primitiveCount)
         70 => {
             m.counters.draws += 1;
+            m.counters.draw_slot70 += 1;
             m.counters.primitives += args[2] as u64;
             emit_draw(m, args[0], args[1], args[2], false, 0);
             Ok((0, 3))
@@ -1238,6 +1239,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // DrawIndexedPrimitive(type, minIndex, numVertices, startIndex, primCount)
         71 => {
             m.counters.draws += 1;
+            m.counters.draw_slot71 += 1;
             m.counters.primitives += args[4] as u64;
             emit_draw(m, args[0], args[3], args[4], true, args[2]);
             Ok((0, 5))
@@ -1245,6 +1247,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // DrawPrimitiveUP(type, primitiveCount, pVertexData, stride)
         72 => {
             m.counters.draws += 1;
+            m.counters.draw_slot72 += 1;
             m.counters.primitives += args[1] as u64;
             Ok((0, 4))
         }
@@ -1252,6 +1255,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // pIndexData, indexFormat, pVertexData, stride)
         73 => {
             m.counters.draws += 1;
+            m.counters.draw_slot73 += 1;
             m.counters.primitives += args[3] as u64;
             Ok((0, 8))
         }
@@ -1556,6 +1560,7 @@ fn resource_buffer8(
                         offset: 0,
                         data,
                     });
+                    m.counters.draw_update_buf += 1;
                 }
             }
             Ok((0, 0))
@@ -1579,19 +1584,24 @@ fn emit_draw(
     indexed: bool,
     num_vertices: u32,
 ) {
+    m.counters.draw_emit += 1;
     let Some(primitive) = primitive_from_d3d(prim_type) else {
+        m.counters.draw_drop_bad_prim += 1;
         return;
     };
     let Some(ss) = m.stream_source else {
+        m.counters.draw_drop_no_stream += 1;
         return; // sem `SetStreamSource` válido, nada a desenhar
     };
     if ss.vb == 0 {
+        m.counters.draw_drop_vb_zero += 1;
         return;
     }
     let vb_gpu = m.com_data(ss.vb, 3);
     // A flag `data[4]` é a fonte da verdade: um `GpuResource(0)` é válido
     // (o `NullGpu` começa em 0). Só não emite se o backend faltou na criação.
     if m.com_data(ss.vb, 4) == 0 {
+        m.counters.draw_drop_no_gpu_res += 1;
         return;
     }
 
@@ -1617,6 +1627,10 @@ fn emit_draw(
         start_vertex
     };
 
+    if indexed && index_res.is_none() {
+        m.counters.draw_submit_no_ib += 1;
+    }
+
     let cmd = GpuCommand::Draw {
         vertex_buffer: GpuResource(vb_gpu),
         index_buffer: index_res,
@@ -1624,8 +1638,35 @@ fn emit_draw(
         start_vertex: start,
         primitive,
     };
+    // Amostra única do conteúdo do vertex buffer no primeiro draw
+    // submetido: responde se os dados são zeros ou vértices reais
+    // (o `Unlock` faz o upload via `UpdateBuffer`, mas o backend pode
+    // ignorá-lo — ver `vulkan.rs`). Calculada antes do empréstimo do
+    // backend, porque `com_data`/`mem.read` tomam `&m`.
+    let first_sample = if m.counters.draw_submits == 0 && m.gpu.is_some() {
+        let base = m.com_data(ss.vb, 0);
+        let len = m.com_data(ss.vb, 1);
+        let fvf = m.com_data(ss.vb, 2);
+        let vb = ss.vb;
+        let stride = ss.stride;
+        let mut head = vec![0u8; len.min(64) as usize];
+        let _ = m.mem.read(base, &mut head);
+        let nonzero = head.iter().any(|b| *b != 0);
+        Some((vb, len, fvf, stride, nonzero, head))
+    } else {
+        None
+    };
+    if let Some((vb, len, fvf, stride, nonzero, head)) = first_sample {
+        m.counters.draw_first_vb_nonzero = nonzero as u64;
+        eprintln!(
+            "[drawpath] first submit: vb={vb:#010x} len={len} fvf={fvf:#06x} stride={stride} nonzero={nonzero} head={head:02x?}",
+        );
+    }
     if let Some(gpu) = m.gpu.as_mut() {
+        m.counters.draw_submits += 1;
         let _ = gpu.submit(cmd);
+    } else {
+        m.counters.draw_drop_no_gpu += 1;
     }
 }
 

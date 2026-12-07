@@ -693,6 +693,34 @@ pub struct RenderCounters {
     pub draws: u64,
     /// Total de primitivas desenhadas (soma de `PrimitiveCount`).
     pub primitives: u64,
+    /// Chamadas a `DrawPrimitive` (slot 70).
+    pub draw_slot70: u64,
+    /// Chamadas a `DrawIndexedPrimitive` (slot 71).
+    pub draw_slot71: u64,
+    /// Chamadas a `DrawPrimitiveUP` (slot 72).
+    pub draw_slot72: u64,
+    /// Chamadas a `DrawIndexedPrimitiveUP` (slot 73).
+    pub draw_slot73: u64,
+    /// Chamadas a `emit_draw` (slots 70/71).
+    pub draw_emit: u64,
+    /// `emit_draw` descartado: tipo de primitiva desconhecido.
+    pub draw_drop_bad_prim: u64,
+    /// `emit_draw` descartado: sem `SetStreamSource`.
+    pub draw_drop_no_stream: u64,
+    /// `emit_draw` descartado: `vb == 0`.
+    pub draw_drop_vb_zero: u64,
+    /// `emit_draw` descartado: vertex buffer sem recurso GPU (`data[4]==0`).
+    pub draw_drop_no_gpu_res: u64,
+    /// `emit_draw` descartado: sem backend GPU (`m.gpu` é `None`).
+    pub draw_drop_no_gpu: u64,
+    /// `GpuCommand::Draw` submetidos ao backend.
+    pub draw_submits: u64,
+    /// Draws indexados submetidos sem index buffer.
+    pub draw_submit_no_ib: u64,
+    /// `GpuCommand::UpdateBuffer` submetidos (uploads de `Unlock`).
+    pub draw_update_buf: u64,
+    /// 1 se o primeiro draw submetido tinha algum byte não-zero no vertex buffer.
+    pub draw_first_vb_nonzero: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -2171,7 +2199,7 @@ impl Machine {
             .map(|t| (t, self.trap_hits))
             .unwrap_or((0, 0));
         eprintln!(
-            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{}",
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={}",
             self.cur_thread,
             t.regs.eip,
             t.regs.esp,
@@ -2182,6 +2210,20 @@ impl Machine {
             self.counters.draws,
             trap.0,
             trap.1,
+            self.counters.draw_slot70,
+            self.counters.draw_slot71,
+            self.counters.draw_slot72,
+            self.counters.draw_slot73,
+            self.counters.draw_emit,
+            self.counters.draw_drop_bad_prim,
+            self.counters.draw_drop_no_stream,
+            self.counters.draw_drop_vb_zero,
+            self.counters.draw_drop_no_gpu_res,
+            self.counters.draw_drop_no_gpu,
+            self.counters.draw_submits,
+            self.counters.draw_submit_no_ib,
+            self.counters.draw_update_buf,
+            self.counters.draw_first_vb_nonzero,
         );
         let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
         let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);

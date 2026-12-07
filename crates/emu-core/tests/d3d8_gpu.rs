@@ -465,6 +465,60 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
 }
 
 #[test]
+fn d3d8_draw_breakdown_conta_slots_descartes_e_submits() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // Slot 70 sem stream source: conta o draw e descarta por falta de stream.
+    let dp: [u32; 8] = [4, 0, 1, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &dp).unwrap();
+    assert_eq!(m.counters.draw_slot70, 1);
+    assert_eq!(m.counters.draw_emit, 1);
+    assert_eq!(m.counters.draw_drop_no_stream, 1);
+    assert_eq!(m.counters.draw_submits, 0);
+
+    // Slots UP (72/73) contam, mas não passam por `emit_draw`.
+    let up: [u32; 8] = [4, 1, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &up).unwrap();
+    let upi: [u32; 8] = [4, 0, 1, 1, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 73, 0, &upi).unwrap();
+    assert_eq!(m.counters.draw_slot72, 1);
+    assert_eq!(m.counters.draw_slot73, 1);
+    assert_eq!(m.counters.draw_emit, 1, "UP não passa por emit_draw");
+
+    // Stream source com vb real; tipo de primitiva inválido (0).
+    let (vb, vb_addr, _gpu_id) = create_vb(&mut m, 64, 0x112, out);
+    let ss: [u32; 8] = [0, vb, 32, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 83, 0, &ss).unwrap();
+    let bad: [u32; 8] = [0, 0, 1, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &bad).unwrap();
+    assert_eq!(m.counters.draw_drop_bad_prim, 1);
+
+    // Escreve um vértice não-zero no buffer do guest e desenha de verdade.
+    m.mem.write_u32(vb_addr, 0x3f80_0000).unwrap(); // 1.0f
+    let good: [u32; 8] = [4, 0, 1, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &good).unwrap();
+    assert_eq!(m.counters.draw_submits, 1);
+    assert_eq!(m.counters.draw_first_vb_nonzero, 1);
+    assert!(log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| matches!(c, GpuCommand::Draw { .. })));
+
+    // Unlock faz upload (UpdateBuffer) e conta.
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 9, vb, &[0u32; 8]).unwrap();
+    assert_eq!(m.counters.draw_update_buf, 1);
+
+    assert_eq!(m.counters.draws, 5);
+    assert_eq!(m.counters.draw_slot70, 3);
+    assert_eq!(m.counters.draw_emit, 3);
+}
+
+#[test]
 fn d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame() {
     let mut m = emu_core::Machine::new().unwrap();
     m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));

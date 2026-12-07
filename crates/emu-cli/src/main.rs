@@ -381,7 +381,19 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
         last
     } else {
-        machine.run(budget)
+        let r = machine.run(budget);
+        // Linha final de status no fim do orçamento: o `print_status`
+        // periódico não imprime no instante exato do budget (o laço sai
+        // antes do teste), então sem ela os contadores finais ficariam no
+        // último múltiplo de `EMU_STATUS_EVERY`. Só quando o run terminou
+        // em erro: no fim de orçamento `executed` é o budget (exato); numa
+        // falha os contadores estão certos, mas o `insn` impresso é o
+        // budget (um teto, não o ponto da falha). Se o jogo saiu limpo
+        // (`Ok(Exit)`), não imprime — o budget não é o total executado.
+        if r.is_err() {
+            machine.print_status(budget);
+        }
+        r
     };
 
     // Screenshot (`EMU_SCREENSHOT=arquivo.png`): salva o último frame lido do
