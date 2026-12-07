@@ -1361,10 +1361,15 @@ fn idirect3d8(
             // object. Create it here, keep the address in the device
             // data[1] (data[0] is the IDirect3D8), and log it so a
             // diagnostic poke can target a real COM pointer.
+            // A swap chain implícita herda o tamanho do back buffer dos
+            // present params da criação do device (0 = tamanho da
+            // janela), para que o `GetDesc` do back buffer reporte
+            // dimensões reais em vez de deixar lixo de pilha no ctor.
+            let (bw, bh, bfmt) = present_backbuffer_size(m, args[4]);
             let chain = m.create_com_object(
                 "IDirect3DSwapChain8",
                 emu_d3d8::IDIRECT3DSWAPCHAIN8,
-                vec![device, 0, 0, 0],
+                vec![device, bw, bh, bfmt],
             )?;
             m.com_set_data(device, 1, chain);
             eprintln!(
@@ -1393,6 +1398,32 @@ fn do_present(m: &mut Machine) {
     if let Some(gpu) = m.gpu.as_mut() {
         let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
     }
+}
+
+/// Lê (largura, altura, formato) do back buffer dos
+/// `D3DPRESENT_PARAMETERS` em `params` (D3D8: `BackBufferWidth`@0,
+/// `BackBufferHeight`@4, `BackBufferFormat`@8).
+///
+/// Largura/altura 0 significam "tamanho da janela" no D3D8 real — o
+/// jogo (Madagascar, ctor `0x4e8c90`) zera os dois antes de chamar
+/// `CreateAdditionalSwapChain`, então resolver para o tamanho de
+/// display atual é obrigatório: sem isso a swap chain guardaria 0×0
+/// e o `GetDesc` do back buffer não escreveria nada, deixando lixo
+/// de pilha no `desc.Width/Height` do ctor (o loop de recriação por
+/// frame visto no run sm). Formato 0/ilegível vira X8R8G8B8 (22).
+fn present_backbuffer_size(m: &Machine, params: Address) -> (u32, u32, u32) {
+    let (dw, dh) = m.display_size();
+    if params == 0 {
+        return (dw, dh, 22);
+    }
+    let w = m.mem.read_u32(params).unwrap_or(0);
+    let h = m.mem.read_u32(params.wrapping_add(4)).unwrap_or(0);
+    let fmt = m.mem.read_u32(params.wrapping_add(8)).unwrap_or(0);
+    (
+        if w == 0 { dw } else { w },
+        if h == 0 { dh } else { h },
+        if fmt == 0 { 22 } else { fmt },
+    )
 }
 
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
@@ -1449,13 +1480,16 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         11 => Ok((0, 3)),
         // ShowCursor(bShow)
         12 => Ok((0, 1)),
-        // CreateAdditionalSwapChain(pParams, ppSwapChain)
+        // CreateAdditionalSwapChain(pParams, ppSwapChain): guarda o
+        // tamanho do back buffer na swap chain (data[1]/[2]/[3]) para
+        // que o `GetBackBuffer` crie a superfície com dimensões reais.
         13 => {
             let out = args[1];
+            let (bw, bh, bfmt) = present_backbuffer_size(m, args[0]);
             let chain = m.create_com_object(
                 "IDirect3DSwapChain8",
                 emu_d3d8::IDIRECT3DSWAPCHAIN8,
-                vec![this, 0, 0, 0],
+                vec![this, bw, bh, bfmt],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, chain)?;
@@ -1469,11 +1503,28 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             do_present(m);
             Ok((0, 3))
         }
-        // GetBackBuffer(backbuffer, type, **surface)
+        // GetBackBuffer(backbuffer, type, **surface): o back buffer do
+        // device é o da swap chain implícita (data[1] do device) — a
+        // superfície herda as dimensões dela, como no caminho da swap
+        // chain, para que o `GetDesc` reporte o tamanho real.
         16 => {
             let out = args[2];
-            let surf =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let chain = m.com_data(this, 1);
+            let (w, h, fmt) = if chain != 0 {
+                (
+                    m.com_data(chain, 1),
+                    m.com_data(chain, 2),
+                    m.com_data(chain, 3),
+                )
+            } else {
+                let (dw, dh) = m.display_size();
+                (dw, dh, 22)
+            };
+            let surf = m.create_com_object(
+                "IDirect3DSurface8",
+                emu_d3d8::IDIRECT3DSURFACE8,
+                vec![w, h, 0, 0, fmt, 0, 0, 0],
+            )?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -2459,7 +2510,10 @@ fn surface8(
 /// (`0x4e9690`) chama `Present(0, 0, 0, 0)` na swap chain quando ela existe
 /// (e `dev->Present` quando não existe).
 ///
-/// Layout de `data`: `[0]` = device que criou a swap chain.
+/// Layout de `data`: `[0]` = device que criou a swap chain, `[1]` =
+/// largura do back buffer, `[2]` = altura, `[3]` = formato (dos
+/// present params; 0 no params = tamanho da janela, resolvido na
+/// criação).
 fn swap_chain8(
     m: &mut Machine,
     index: usize,
@@ -2476,13 +2530,24 @@ fn swap_chain8(
             do_present(m);
             Ok((0, 4))
         }
-        // GetBackBuffer(BackBuffer, Type, **ppBackBuffer)
+        // GetBackBuffer(BackBuffer, Type, **ppBackBuffer): a superfície
+        // herda as dimensões do back buffer guardadas na swap chain,
+        // para que o `GetDesc` reporte (largura, altura) reais.
         4 => {
             let out = args[2];
             let surf = m.create_com_object(
                 "IDirect3DSurface8",
                 emu_d3d8::IDIRECT3DSURFACE8,
-                vec![0; 4],
+                vec![
+                    m.com_data(this, 1),
+                    m.com_data(this, 2),
+                    0,
+                    0,
+                    m.com_data(this, 3),
+                    0,
+                    0,
+                    0,
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
