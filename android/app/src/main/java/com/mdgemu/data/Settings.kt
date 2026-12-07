@@ -27,6 +27,10 @@ data class AppSettings(
     val gamepadEnabled: Boolean = true,
     val gameFolderUri: String? = null,
     val lastExe: String? = null,
+    /** Caminho do `.so` do driver Vulkan personalizado (Turnip/AdrenoTools). */
+    val customDriverPath: String? = null,
+    /** Nome de exibição do driver personalizado (do `meta.json` do pacote). */
+    val customDriverName: String? = null,
     val favorites: Set<String> = emptySet(),
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),
@@ -45,6 +49,8 @@ data class AppSettings(
             haptics = haptics,
             showFps = showFps,
             gameFolderUri = gameFolderUri,
+            // Driver Vulkan é global (não há override por jogo).
+            customDriverPath = customDriverPath,
         )
     }
 
@@ -114,6 +120,8 @@ data class EffectiveSettings(
     val showFps: Boolean,
     /** Tree URI da pasta do jogo (SAF); usada para resolver o caminho real. */
     val gameFolderUri: String? = null,
+    /** `.so` do driver Vulkan personalizado; `null` = driver do sistema. */
+    val customDriverPath: String? = null,
 )
 
 /** Opções de resolução para exibição, com labels resolvidos na UI. */

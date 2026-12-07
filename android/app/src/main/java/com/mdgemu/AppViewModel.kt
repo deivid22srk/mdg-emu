@@ -17,6 +17,7 @@ import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -43,6 +44,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val gameSession = GameSession(application)
 
     var selectedGame: GameEntry? by mutableStateOf(null)
+        private set
+
+    /** Último erro ao instalar um driver Turnip; `null` = sem erro. */
+    var driverInstallError: String? by mutableStateOf(null)
         private set
 
     init {
@@ -139,6 +144,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setResolution(resolution)
             LogStore.log("settings", "resolution=${resolution.id}")
+        }
+    }
+
+    /**
+     * Instala um driver Vulkan Turnip a partir do zip AdrenoTools em [uri]:
+     * valida, extrai o `.so` para o armazenamento interno e persiste a
+     * escolha. Vale no próximo início do jogo. Em falha, [driverInstallError]
+     * recebe a mensagem (a UI mostra) e nada muda.
+     */
+    fun installTurnipDriver(uri: Uri) {
+        driverInstallError = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = TurnipDriver.install(getApplication(), uri)
+            result.onSuccess { installed ->
+                settingsRepo.setCustomDriver(installed.soPath, installed.displayName)
+                LogStore.log("driver", "Turnip instalado: ${installed.displayName}")
+            }.onFailure { error ->
+                driverInstallError = error.message ?: "falha desconhecida"
+                LogStore.log("driver", "instalação falhou: ${error.message}")
+            }
+        }
+    }
+
+    /** Remove o driver personalizado (volta ao driver Vulkan do sistema). */
+    fun clearCustomDriver() {
+        viewModelScope.launch {
+            TurnipDriver.clear(getApplication())
+            settingsRepo.clearCustomDriver()
+            driverInstallError = null
+            LogStore.log("driver", "driver personalizado removido; driver do sistema")
         }
     }
 

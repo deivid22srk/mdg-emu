@@ -106,6 +106,16 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastExe(relativeExe: String) = edit { it[KEY_LAST_EXE] = relativeExe }
 
+    suspend fun setCustomDriver(path: String, name: String) = edit { prefs ->
+        prefs[KEY_CUSTOM_DRIVER_PATH] = path
+        prefs[KEY_CUSTOM_DRIVER_NAME] = name
+    }
+
+    suspend fun clearCustomDriver() = edit { prefs ->
+        prefs.remove(KEY_CUSTOM_DRIVER_PATH)
+        prefs.remove(KEY_CUSTOM_DRIVER_NAME)
+    }
+
     suspend fun addRecentGame(key: String) = edit { prefs ->
         val current = decodeList(prefs[KEY_RECENT_GAMES])
         val next = (listOf(key) + current.filterNot { it == key }).take(12)
@@ -171,6 +181,8 @@ class SettingsRepository(private val context: Context) {
         gamepadEnabled = prefs[KEY_GAMEPAD] ?: true,
         gameFolderUri = prefs[KEY_GAME_FOLDER],
         lastExe = prefs[KEY_LAST_EXE],
+        customDriverPath = prefs[KEY_CUSTOM_DRIVER_PATH],
+        customDriverName = prefs[KEY_CUSTOM_DRIVER_NAME],
         favorites = prefs[KEY_FAVORITES].orEmpty(),
         recentGames = decodeList(prefs[KEY_RECENT_GAMES]),
         recentFolders = decodeList(prefs[KEY_RECENT_FOLDERS]),
@@ -201,6 +213,8 @@ class SettingsRepository(private val context: Context) {
         private val KEY_GAMEPAD = booleanPreferencesKey("gamepad_enabled")
         private val KEY_GAME_FOLDER = stringPreferencesKey("game_folder_uri")
         private val KEY_LAST_EXE = stringPreferencesKey("last_exe")
+        private val KEY_CUSTOM_DRIVER_PATH = stringPreferencesKey("custom_driver_path")
+        private val KEY_CUSTOM_DRIVER_NAME = stringPreferencesKey("custom_driver_name")
         private val KEY_FAVORITES = stringSetPreferencesKey("favorites")
         private val KEY_RECENT_GAMES = stringPreferencesKey("recent_games")
         private val KEY_RECENT_FOLDERS = stringPreferencesKey("recent_folders")

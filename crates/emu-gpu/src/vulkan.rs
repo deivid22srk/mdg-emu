@@ -90,11 +90,15 @@ pub enum SurfaceKind {
 }
 
 /// Configuração de criação.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct VulkanConfig {
     pub surface: SurfaceKind,
     pub width: u32,
     pub height: u32,
+    /// Caminho de um driver Vulkan personalizado (pacote AdrenoTools/Turnip,
+    /// `.so` já extraído) — só faz efeito no Android. `None` = driver do
+    /// sistema, comportamento de sempre. Ver `android_driver.rs`.
+    pub driver_path: Option<String>,
 }
 
 /// Backend Vulkan.
@@ -194,9 +198,27 @@ pub struct VulkanGpu {
 impl VulkanGpu {
     /// Cria e inicializa o backend.
     pub fn new(config: VulkanConfig) -> EmuResult<Self> {
-        // SAFETY: carregar o loader Vulkan é seguro; só falha se ausente.
-        let entry = unsafe { Entry::load() }
-            .map_err(|e| EmuError::Gpu(format!("dlopen libvulkan: {e}")))?;
+        // Driver personalizado (Turnip/AdrenoTools, só Android): carrega os
+        // pontos de entrada do `.so` via HAL; qualquer falha cai para o
+        // driver do sistema, com o motivo no log.
+        let entry = match &config.driver_path {
+            Some(path) => match crate::android_driver::load_custom_entry(path) {
+                Some(entry) => entry,
+                None => {
+                    eprintln!(
+                        "[emu-gpu] driver personalizado {path} indisponível; usando driver do sistema"
+                    );
+                    // SAFETY: carregar o loader Vulkan é seguro; só falha se ausente.
+                    unsafe { Entry::load() }
+                        .map_err(|e| EmuError::Gpu(format!("dlopen libvulkan: {e}")))?
+                }
+            },
+            None => {
+                // SAFETY: carregar o loader Vulkan é seguro; só falha se ausente.
+                unsafe { Entry::load() }
+                    .map_err(|e| EmuError::Gpu(format!("dlopen libvulkan: {e}")))?
+            }
+        };
 
         let has_surface = !matches!(config.surface, SurfaceKind::Headless);
         let mut instance_exts: Vec<*const std::ffi::c_char> = Vec::new();
@@ -2558,6 +2580,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();
@@ -2627,6 +2650,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();
@@ -2702,6 +2726,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();
@@ -2816,6 +2841,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();
@@ -2923,6 +2949,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();
@@ -3016,6 +3043,7 @@ mod tests {
             surface: SurfaceKind::Headless,
             width: 320,
             height: 200,
+            driver_path: None,
         })
         .unwrap();
         gpu.init().unwrap();

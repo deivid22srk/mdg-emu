@@ -8,6 +8,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod android_driver;
 pub mod null;
 pub mod spirv;
 pub mod vulkan;

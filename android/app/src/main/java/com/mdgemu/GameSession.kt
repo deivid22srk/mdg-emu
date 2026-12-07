@@ -149,6 +149,7 @@ class GameSession(private val appContext: android.content.Context) {
         runCatching {
             NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
+            NativeBridge.nativeSetDriverPath(settings.customDriverPath)
             if (settings.resolution != Resolution.NATIVE) {
                 NativeBridge.nativeResize(settings.resolution.width, settings.resolution.height)
             } else {
@@ -287,6 +288,7 @@ class GameSession(private val appContext: android.content.Context) {
             NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
             NativeBridge.nativeResize(config.first, config.second)
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
+            NativeBridge.nativeSetDriverPath(settings.customDriverPath)
         }
         refreshConfig()
         LogStore.log(

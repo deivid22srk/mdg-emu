@@ -9,3 +9,7 @@ emu-api.workspace = true
 # ash com o recurso `loaded` (usa libloading, ~pequeno) para carregar
 # libvulkan.so em runtime. Justificativa: ADR-0004 em DECISIONS.md.
 ash = { workspace = true, features = ["loaded"] }
+# libc: dlopen/dlsym do driver Vulkan personalizado (HAL) no Android
+# (ver android_driver.rs). Só no alvo Android.
+[target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true

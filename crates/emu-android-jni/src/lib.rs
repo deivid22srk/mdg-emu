@@ -42,6 +42,9 @@ struct EmuState {
     window: Mutex<usize>,
     /// Caminho do `.exe` selecionado.
     game_exe: Mutex<Option<String>>,
+    /// Caminho do driver Vulkan personalizado (Turnip/AdrenoTools, `.so`
+    /// extraído para o armazenamento interno); `None` = driver do sistema.
+    driver_path: Mutex<Option<String>>,
     /// Instruções executadas (lidas pelo overlay de estatísticas).
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
@@ -58,6 +61,7 @@ static STATE: EmuState = EmuState {
     effective_cpu: AtomicI32::new(0),
     window: Mutex::new(0),
     game_exe: Mutex::new(None),
+    driver_path: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
 };
@@ -187,6 +191,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 surface: emu_gpu::SurfaceKind::Android { window },
                 width: display_w,
                 height: display_h,
+                driver_path: STATE.driver_path.lock().unwrap().clone(),
             };
             match emu_gpu::VulkanGpu::new(cfg) {
                 Ok(mut gpu) => match gpu.init() {
@@ -358,6 +363,30 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCpuMode(
     STATE
         .cpu_mode
         .store(if mode == 1 { 1 } else { 0 }, Ordering::SeqCst);
+}
+
+/// `nativeSetDriverPath(path)` — caminho do driver Vulkan personalizado
+/// (Turnip/AdrenoTools, `.so` já extraído). `null`/vazio = driver do
+/// sistema. Aplica no próximo início (o `VulkanGpu` é criado dentro de
+/// `nativeStart`). O caminho é guardado aqui; `run_game` o entrega ao
+/// `VulkanConfig` e o `emu-gpu` carrega o HAL (ver `android_driver.rs`).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) {
+    let value: String = env
+        .get_string(&path)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let value = value.trim().to_string();
+    let stored = if value.is_empty() { None } else { Some(value) };
+    eprintln!(
+        "[mdg-emu] driver Vulkan personalizado: {}",
+        stored.as_deref().unwrap_or("(sistema)")
+    );
+    *STATE.driver_path.lock().unwrap() = stored;
 }
 
 /// `nativeGetConfig() -> int[6]`:

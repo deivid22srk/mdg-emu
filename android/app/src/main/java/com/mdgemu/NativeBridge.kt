@@ -18,6 +18,9 @@ import android.view.Surface
  * - `nativeSetFpsLimit(fps)`: 0 = sem limite.
  * - `nativeResize(w, h)`: resolução interna (0,0 = nativa).
  * - `nativeSetCpuMode(mode)`: 0 = interpretador, 1 = JIT.
+ * - `nativeSetDriverPath(path)`: caminho do driver Vulkan personalizado
+ *   (Turnip/AdrenoTools, `.so` extraído); `null`/vazio = driver do sistema.
+ *   Deve ser chamada antes de `nativeStart`; vale no próximo início.
  * - `nativeGetConfig() -> IntArray`: `[cpuPedido, cpuEfetivo, w, h, fps,
  *   jitSuportado]`. É a leitura de volta que comprova o que o núcleo aceitou.
  * - `nativeInput(control, pressed)`: entrada (o backend Android ainda não
@@ -79,6 +82,9 @@ object NativeBridge {
     external fun nativeResize(width: Int, height: Int)
 
     external fun nativeSetCpuMode(mode: Int)
+
+    /** Caminho do driver Vulkan personalizado (`.so` Turnip); `null` = sistema. */
+    external fun nativeSetDriverPath(path: String?)
 
     /** `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`. */
     external fun nativeGetConfig(): IntArray

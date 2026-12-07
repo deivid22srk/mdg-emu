@@ -8,6 +8,8 @@ package com.mdgemu.ui.screens
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -254,7 +256,10 @@ fun SettingsCategoryScreen(
                         )
                     }
                     SettingsCategory.VIDEO -> item(key = "video") {
-                        VideoSection(settings, viewModel)
+                        Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                            VideoSection(settings, viewModel)
+                            DriverSection(settings, viewModel)
+                        }
                     }
                     SettingsCategory.CONTROLS -> item(key = "controls") {
                         ControlsSection(settings, viewModel, onOpenControls)
@@ -492,6 +497,68 @@ private fun VideoSection(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = stringResource(R.string.settings_resolution_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Driver Vulkan personalizado (Turnip/AdrenoTools): mostra o driver ativo
+ * (ou "driver do sistema"), permite escolher um zip e remover a escolha.
+ * A instalação valida o zip e extrai o `.so` (ver `TurnipDriver`); vale no
+ * próximo início do jogo.
+ */
+@Composable
+private fun DriverSection(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+) {
+    val pickDriver = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.installTurnipDriver(uri)
+    }
+    SectionCard {
+        Column(Modifier.padding(20.dp)) {
+            Text(
+                text = stringResource(R.string.settings_driver),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(R.string.settings_driver_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = settings.customDriverName
+                    ?: stringResource(R.string.settings_driver_system),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { pickDriver.launch(arrayOf("application/zip")) }) {
+                    Text(stringResource(R.string.settings_driver_choose))
+                }
+                if (settings.customDriverPath != null) {
+                    TextButton(onClick = { viewModel.clearCustomDriver() }) {
+                        Text(stringResource(R.string.settings_driver_remove))
+                    }
+                }
+            }
+            viewModel.driverInstallError?.let { error ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.settings_driver_error, error),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.settings_driver_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
