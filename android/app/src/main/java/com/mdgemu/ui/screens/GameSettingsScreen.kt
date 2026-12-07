@@ -172,13 +172,16 @@ fun GameSettingsScreen(
                         val fpsOptions = remember {
                             listOf<Int?>(null) + AppSettings.FPS_OPTIONS
                         }
-                        val fpsLabels = remember(fpsOptions) {
-                            fpsOptions.map { fps ->
-                                when {
-                                    fps == null -> stringResource(R.string.game_settings_global)
-                                    fps == 0 -> stringResource(R.string.settings_fps_unlimited_short)
-                                    else -> fpsLabel(fps)
-                                }
+                        // Os rótulos chamam funções @Composable (stringResource,
+                        // fpsLabel) e por isso não podem ser calculados dentro
+                        // do remember — o cálculo do remember não é escopo
+                        // @Composable. A lista é pequena (FPS_OPTIONS) e só é
+                        // refeita quando esta seção recompõe.
+                        val fpsLabels = fpsOptions.map { fps ->
+                            when {
+                                fps == null -> stringResource(R.string.game_settings_global)
+                                fps == 0 -> stringResource(R.string.settings_fps_unlimited_short)
+                                else -> fpsLabel(fps)
                             }
                         }
                         OptionPillRow(
@@ -205,11 +208,11 @@ fun GameSettingsScreen(
                         val resolutions = remember {
                             listOf<Resolution?>(null) + Resolution.entries
                         }
-                        val resolutionLabels = remember(resolutions) {
-                            resolutions.map { resolution ->
-                                if (resolution == null) stringResource(R.string.game_settings_global)
-                                else resolutionLabel(resolution)
-                            }
+                        // Idem acima: resolutionLabel é @Composable, não pode
+                        // viver dentro do cálculo do remember.
+                        val resolutionLabels = resolutions.map { resolution ->
+                            if (resolution == null) stringResource(R.string.game_settings_global)
+                            else resolutionLabel(resolution)
                         }
                         OptionPillRow(
                             options = resolutionLabels,

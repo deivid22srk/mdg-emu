@@ -489,9 +489,9 @@ private fun VideoSection(
                 RestartBadge()
             }
             Spacer(Modifier.height(10.dp))
-            val resolutionOptions = remember {
-                Resolution.entries.map { resolutionLabel(it) }
-            }
+            // resolutionLabel é @Composable: o mapa tem que rodar no escopo
+            // de composição, não dentro do cálculo do remember.
+            val resolutionOptions = Resolution.entries.map { resolutionLabel(it) }
             OptionPillRow(
                 options = resolutionOptions,
                 selectedIndex = Resolution.entries.indexOf(settings.resolution),

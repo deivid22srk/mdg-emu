@@ -1,7 +1,9 @@
 package com.mdgemu.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -383,6 +385,19 @@ private fun HoldControl(
 }
 
 /**
+ * Conversor Offset <-> AnimationVector2D do botão do analógico.
+ * Offset.VectorConverter não resolve nesta versão do Compose, então o
+ * conversor é declarado explicitamente (a mesma conversão do original:
+ * x -> v1, y -> v2). Sem ele o Animatable não infere T/V e animateTo,
+ * snapTo e value deixam de resolver em cascata.
+ */
+private val OffsetVectorConverter: TwoWayConverter<Offset, AnimationVector2D> =
+    TwoWayConverter(
+        convertToVector = { offset -> AnimationVector2D(offset.x, offset.y) },
+        convertFromVector = { vector -> Offset(vector.v1, vector.v2) },
+    )
+
+/**
  * Analógico virtual: o botão segue o dedo dentro da base, volta ao centro
  * com mola ao soltar e emite os eixos em [-1, 1] (convenção MotionEvent:
  * x para a direita, y para baixo) com a zona morta de [EmuInput] aplicada.
@@ -406,7 +421,7 @@ private fun AnalogStick(
     // Curso do botão: do centro até a borda interna da base.
     val travelPx = with(density) { (size * 0.28f).toPx() }
     val knobSize = size * 0.44f
-    val knob = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val knob = remember { Animatable(Offset.Zero, OffsetVectorConverter) }
     var lastEmitted by remember { mutableStateOf(0f to 0f) }
     // O bloco pointerInput captura o callback da primeira composição; o
     // rememberUpdatedState entrega sempre o onAxis mais recente sem

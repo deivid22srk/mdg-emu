@@ -36,6 +36,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SplitButtonDefaults
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +65,6 @@ import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.Resolution
-import com.mdgemu.ui.components.Clover4LeafShape
 import com.mdgemu.ui.components.GameCover
 import com.mdgemu.ui.components.InfoPill
 import com.mdgemu.ui.components.RestartBadge
@@ -216,7 +217,9 @@ private fun HeroSection(
     favorite: Boolean,
 ) {
     Box(contentAlignment = Alignment.Center) {
-        val decoration = Clover4LeafShape
+        // toShape() é @Composable: tem que ser chamado aqui, no escopo de
+        // composição (um val top-level com ele não compila).
+        val decoration = MaterialShapes.Clover4Leaf.toShape()
         Box(
             modifier = Modifier
                 .size(300.dp)

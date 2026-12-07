@@ -48,14 +48,13 @@ import androidx.compose.material3.toShape
 import com.mdgemu.R
 
 /** Marca do app: uma forma expressiva que remete a um botão de gamepad. */
-/** Forma da marca, criada uma vez (antes era realocada a cada recomposição). */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-internal val Clover4LeafShape = MaterialShapes.Clover4Leaf.toShape()
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
-    val shape = Clover4LeafShape
+    // toShape() é @Composable: tem que ser chamado aqui, no escopo de
+    // composição. Um val top-level com ele não compila (foi o que quebrou
+    // o build na otimização da UI).
+    val shape = MaterialShapes.Clover4Leaf.toShape()
     Box(
         modifier = modifier
             .size(96.dp)
