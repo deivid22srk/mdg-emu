@@ -91,6 +91,13 @@ private val topDestinations = listOf(
 
 // Transições globais leves: fade curto + deslize discreto. As telas de detalhes
 // e do jogo mantêm as transições próprias (scale/fade) declaradas abaixo.
+//
+// Regra de simetria: cada transição de volta é o espelho exato da ida —
+// entrar desliza da direita e sair desliza para a esquerda; ao voltar, a
+// tela anterior desliza da esquerda e a atual sai para a direita. Antes, a
+// ida tinha deslize mas a volta não (popEnter era só fade e exit era só
+// fade), então a tela anterior "materializava" parada no lugar em vez de
+// voltar da borda esquerda — era o aspecto estranho do voltar.
 private const val NAV_FADE_MS = 160
 private const val NAV_SLIDE_MS = 220
 
@@ -99,10 +106,12 @@ private fun defaultEnterTransition(): EnterTransition =
         slideInHorizontally(tween(NAV_SLIDE_MS)) { width -> width / 24 }
 
 private fun defaultExitTransition(): ExitTransition =
-    fadeOut(tween(NAV_FADE_MS))
+    fadeOut(tween(NAV_FADE_MS)) +
+        slideOutHorizontally(tween(NAV_SLIDE_MS)) { width -> -width / 24 }
 
 private fun defaultPopEnterTransition(): EnterTransition =
-    fadeIn(tween(NAV_FADE_MS))
+    fadeIn(tween(NAV_FADE_MS)) +
+        slideInHorizontally(tween(NAV_SLIDE_MS)) { width -> -width / 24 }
 
 private fun defaultPopExitTransition(): ExitTransition =
     fadeOut(tween(NAV_FADE_MS)) +
@@ -235,6 +244,12 @@ private fun MainShell(
                         exitTransition = {
                             scaleOut(targetScale = 1.02f) + fadeOut()
                         },
+                        popEnterTransition = {
+                            scaleIn(initialScale = 1.02f) + fadeIn()
+                        },
+                        popExitTransition = {
+                            scaleOut(targetScale = 0.94f) + fadeOut()
+                        },
                     ) {
                         DetailsScreen(
                             viewModel = viewModel,
@@ -326,6 +341,18 @@ private fun MainShell(
                         exitTransition = {
                             scaleOut(
                                 targetScale = 1.06f,
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
+                            ) + fadeOut()
+                        },
+                        popEnterTransition = {
+                            scaleIn(
+                                initialScale = 1.06f,
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
+                            ) + fadeIn()
+                        },
+                        popExitTransition = {
+                            scaleOut(
+                                targetScale = 0.72f,
                                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.36f),
                             ) + fadeOut()
                         },
