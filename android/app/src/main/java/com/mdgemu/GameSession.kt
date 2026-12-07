@@ -76,6 +76,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var lastFpsAt = 0L
     private var lastFrames = 0L
     private var currentFps = 0
+    private var lastConfigAt = 0L
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
         if (!NativeBridge.isAvailable) {
@@ -183,7 +184,13 @@ class GameSession(private val appContext: android.content.Context) {
             frames = frames,
             mode = if (values.size > 2 && values[2] == 1L) CpuMode.JIT else CpuMode.INTERPRETER,
         )
-        refreshConfig()
+        // A config só muda por ação do usuário ou no início (que chamam
+        // refreshConfig direto); no laço de stats, reler no máximo a cada
+        // 5 s evita uma chamada JNI por tick de 500 ms.
+        if (now - lastConfigAt >= 5_000) {
+            lastConfigAt = now
+            refreshConfig()
+        }
     }
 
     private fun refreshConfig() {

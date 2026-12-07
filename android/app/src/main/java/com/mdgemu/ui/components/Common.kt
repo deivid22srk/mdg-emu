@@ -48,10 +48,14 @@ import androidx.compose.material3.toShape
 import com.mdgemu.R
 
 /** Marca do app: uma forma expressiva que remete a um botão de gamepad. */
+/** Forma da marca, criada uma vez (antes era realocada a cada recomposição). */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal val Clover4LeafShape = MaterialShapes.Clover4Leaf.toShape()
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
-    val shape = MaterialShapes.Clover4Leaf.toShape()
+    val shape = Clover4LeafShape
     Box(
         modifier = modifier
             .size(96.dp)

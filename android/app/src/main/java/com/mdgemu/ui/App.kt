@@ -148,6 +148,9 @@ private fun MainShell(
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: Routes.LIBRARY
     val isTop = topDestinations.any { it.route == route }
+    // Estado do rail fora do `if (expanded)`: o remember não pode sumir e
+    // reaparecer quando a largura cruza 840dp (perderia o estado).
+    val railState = rememberWideNavigationRailState()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val expanded = maxWidth >= 600.dp
@@ -176,7 +179,6 @@ private fun MainShell(
         ) { inner ->
             Row(Modifier.fillMaxSize().padding(inner)) {
                 if (expanded && isTop) {
-                    val railState = rememberWideNavigationRailState()
                     WideNavigationRail(
                         state = railState,
                         header = {

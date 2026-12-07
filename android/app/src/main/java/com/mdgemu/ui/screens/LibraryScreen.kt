@@ -315,7 +315,7 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(filtered, key = { it.key }) { game ->
+                        items(filtered, key = { it.key }, contentType = { "game_card" }) { game ->
                             GameCard(
                                 game = game,
                                 favorite = game.key in favorites,

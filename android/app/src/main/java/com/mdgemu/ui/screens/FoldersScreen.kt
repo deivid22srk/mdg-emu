@@ -31,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,10 @@ fun FoldersScreen(
     val library by viewModel.library.collectAsStateWithLifecycle()
     val pickFolder = rememberFolderPicker { viewModel.onFolderChosen(it) }
     val current = settings.gameFolderUri
+    // displayName faz Uri.parse + I/O de SAF; cacheia por URI.
+    val currentName = remember(current) {
+        current?.let { GameFolder.displayName(Uri.parse(it)) }
+    }
     val scanning = library is LibraryState.Loading
 
     Scaffold(
@@ -89,7 +94,7 @@ fun FoldersScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = current?.let { GameFolder.displayName(Uri.parse(it)) }
+                        text = currentName
                             ?: stringResource(R.string.folders_none),
                         style = MaterialTheme.typography.headlineSmall,
                     )
@@ -122,8 +127,11 @@ fun FoldersScreen(
                 SectionCard(title = stringResource(R.string.folders_recent)) {
                     settings.recentFolders.forEachIndexed { index, uri ->
                         key(index, uri) {
+                            val folderName = remember(uri) {
+                                GameFolder.displayName(Uri.parse(uri))
+                            }
                             ValueRow(
-                                title = GameFolder.displayName(Uri.parse(uri)),
+                                title = folderName,
                                 value = if (uri == current) {
                                     stringResource(R.string.folders_in_use)
                                 } else {

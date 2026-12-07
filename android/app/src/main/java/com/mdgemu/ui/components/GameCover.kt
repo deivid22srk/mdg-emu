@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,16 +64,18 @@ fun GameCover(
         }
     }
 
-    val shape = RoundedCornerShape(cornerRadius.dp)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius.dp) }
     val hue = (game.name.hashCode() and 0x7fffffff) % 360
     val start = Color.hsv(hue.toFloat(), 0.42f, 0.62f)
     val end = Color.hsv(((hue + 52) % 360).toFloat(), 0.55f, 0.35f)
+    // O gradiente (shader) era realocado a cada recomposição do card.
+    val gradient = remember(start, end) { Brush.linearGradient(listOf(start, end)) }
 
     Box(
         modifier = modifier
             .aspectRatio(aspectRatio)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(start, end)))
+            .background(gradient)
             .semantics { contentDescription = game.name },
         contentAlignment = Alignment.Center,
     ) {

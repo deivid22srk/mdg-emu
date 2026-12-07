@@ -95,6 +95,36 @@ fun rememberThemeState(settings: AppSettings): ThemeState {
     }
 }
 
+/** Tipografia e formas do tema: constantes, criadas uma vez (antes eram
+ * realocadas a cada recomposição do `MdgTheme`). */
+private val mdgTypography: Typography = Typography().let { base ->
+    base.copy(
+        displayLarge = base.displayLargeEmphasized,
+        displayMedium = base.displayMediumEmphasized,
+        displaySmall = base.displaySmallEmphasized,
+        headlineLarge = base.headlineLargeEmphasized,
+        headlineMedium = base.headlineMediumEmphasized,
+        headlineSmall = base.headlineSmallEmphasized,
+        titleLarge = base.titleLargeEmphasized,
+        titleMedium = base.titleMediumEmphasized,
+        titleSmall = base.titleSmallEmphasized,
+        labelLarge = base.labelLargeEmphasized,
+        labelMedium = base.labelMediumEmphasized,
+        labelSmall = base.labelSmallEmphasized,
+    )
+}
+
+private val mdgShapes = Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+    largeIncreased = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+    extraLargeIncreased = androidx.compose.foundation.shape.RoundedCornerShape(38.dp),
+    extraExtraLarge = androidx.compose.foundation.shape.RoundedCornerShape(44.dp),
+)
+
 @Composable
 fun MdgTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val themeState = rememberThemeState(settings)
@@ -118,32 +148,8 @@ fun MdgTheme(settings: AppSettings, content: @Composable () -> Unit) {
         if (themeState.isAmoled) base.amoled() else base
     }
 
-    val baseType = Typography()
-    val typography = baseType.copy(
-        displayLarge = baseType.displayLargeEmphasized,
-        displayMedium = baseType.displayMediumEmphasized,
-        displaySmall = baseType.displaySmallEmphasized,
-        headlineLarge = baseType.headlineLargeEmphasized,
-        headlineMedium = baseType.headlineMediumEmphasized,
-        headlineSmall = baseType.headlineSmallEmphasized,
-        titleLarge = baseType.titleLargeEmphasized,
-        titleMedium = baseType.titleMediumEmphasized,
-        titleSmall = baseType.titleSmallEmphasized,
-        labelLarge = baseType.labelLargeEmphasized,
-        labelMedium = baseType.labelMediumEmphasized,
-        labelSmall = baseType.labelSmallEmphasized,
-    )
-
-    val shapes = Shapes(
-        extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-        small = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-        medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-        large = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
-        largeIncreased = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
-        extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
-        extraLargeIncreased = androidx.compose.foundation.shape.RoundedCornerShape(38.dp),
-        extraExtraLarge = androidx.compose.foundation.shape.RoundedCornerShape(44.dp),
-    )
+    val typography = mdgTypography
+    val shapes = mdgShapes
 
     MaterialExpressiveTheme(
         colorScheme = scheme,

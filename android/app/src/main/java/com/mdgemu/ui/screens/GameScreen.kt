@@ -92,7 +92,6 @@ fun GameScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val session = viewModel.gameSession
     val state = session.state
-    val stats = session.stats
     var pauseSheet by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
@@ -151,8 +150,8 @@ fun GameScreen(
 
         if (settings.showFps) {
             StatsPill(
+                session = session,
                 state = state,
-                stats = stats,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .windowInsetsPadding(WindowInsets.displayCutout)
@@ -189,8 +188,14 @@ fun GameScreen(
         if (settings.touchControlsEnabled &&
             (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
         ) {
+            // effectiveFor aloca um EffectiveSettings novo; cacheia por
+            // settings/jogo para o overlay não recompor à toa.
+            val gameKey = viewModel.selectedGame?.key
+            val effective = remember(settings, gameKey) {
+                settings.effectiveFor(gameKey)
+            }
             GamepadOverlay(
-                settings = settings.effectiveFor(viewModel.selectedGame?.key),
+                settings = effective,
                 onInput = viewModel::sendTouchInput,
                 modifier = Modifier
                     .fillMaxSize()
@@ -243,7 +248,7 @@ fun GameScreen(
             PauseSheetContent(
                 settings = settings,
                 state = state,
-                stats = stats,
+                session = session,
                 surfaceWidth = surfaceWidth,
                 surfaceHeight = surfaceHeight,
                 onResume = {
@@ -321,10 +326,13 @@ private fun GameSurface(
 
 @Composable
 private fun StatsPill(
+    session: com.mdgemu.GameSession,
     state: GameRuntimeState,
-    stats: com.mdgemu.GameStats,
     modifier: Modifier = Modifier,
 ) {
+    // Lê os stats aqui dentro (e não na tela): o tick de 500 ms do loop de
+    // stats recompõe só esta pílula, não a tela do jogo inteira.
+    val stats = session.stats
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
@@ -467,7 +475,7 @@ private fun GameErrorOverlay(
 private fun PauseSheetContent(
     settings: AppSettings,
     state: GameRuntimeState,
-    stats: com.mdgemu.GameStats,
+    session: com.mdgemu.GameSession,
     surfaceWidth: Int,
     surfaceHeight: Int,
     onResume: () -> Unit,
@@ -475,6 +483,7 @@ private fun PauseSheetContent(
     onExit: () -> Unit,
     viewModel: AppViewModel,
 ) {
+    val stats = session.stats
     val game = viewModel.selectedGame
     val effective = settings.effectiveFor(game?.key)
     Column(

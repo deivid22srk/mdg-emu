@@ -489,8 +489,11 @@ private fun VideoSection(
                 RestartBadge()
             }
             Spacer(Modifier.height(10.dp))
+            val resolutionOptions = remember {
+                Resolution.entries.map { resolutionLabel(it) }
+            }
             OptionPillRow(
-                options = Resolution.entries.map { resolutionLabel(it) },
+                options = resolutionOptions,
                 selectedIndex = Resolution.entries.indexOf(settings.resolution),
                 onSelected = { index -> viewModel.setResolution(Resolution.entries[index]) },
             )

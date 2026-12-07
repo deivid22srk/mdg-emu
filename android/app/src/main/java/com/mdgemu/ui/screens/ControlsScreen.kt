@@ -62,7 +62,9 @@ fun ControlsScreen(
     onBack: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val effective = settings.effectiveFor(viewModel.selectedGame?.key)
+    // effectiveFor aloca um EffectiveSettings novo; cacheia por settings/jogo.
+    val gameKey = viewModel.selectedGame?.key
+    val effective = remember(settings, gameKey) { settings.effectiveFor(gameKey) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),

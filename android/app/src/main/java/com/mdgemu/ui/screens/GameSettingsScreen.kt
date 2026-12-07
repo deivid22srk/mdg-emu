@@ -169,15 +169,20 @@ fun GameSettingsScreen(
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Spacer(Modifier.height(10.dp))
-                        val fpsOptions = listOf<Int?>(null) + AppSettings.FPS_OPTIONS
-                        OptionPillRow(
-                            options = fpsOptions.map { fps ->
+                        val fpsOptions = remember {
+                            listOf<Int?>(null) + AppSettings.FPS_OPTIONS
+                        }
+                        val fpsLabels = remember(fpsOptions) {
+                            fpsOptions.map { fps ->
                                 when {
                                     fps == null -> stringResource(R.string.game_settings_global)
                                     fps == 0 -> stringResource(R.string.settings_fps_unlimited_short)
                                     else -> fpsLabel(fps)
                                 }
-                            },
+                            }
+                        }
+                        OptionPillRow(
+                            options = fpsLabels,
                             selectedIndex = fpsOptions.indexOf(currentOverride.fpsLimit).coerceAtLeast(0),
                             onSelected = { index ->
                                 save(currentOverride.copy(fpsLimit = fpsOptions[index]))
@@ -197,12 +202,17 @@ fun GameSettingsScreen(
                             RestartBadge()
                         }
                         Spacer(Modifier.height(10.dp))
-                        val resolutions = listOf<Resolution?>(null) + Resolution.entries
-                        OptionPillRow(
-                            options = resolutions.map { resolution ->
+                        val resolutions = remember {
+                            listOf<Resolution?>(null) + Resolution.entries
+                        }
+                        val resolutionLabels = remember(resolutions) {
+                            resolutions.map { resolution ->
                                 if (resolution == null) stringResource(R.string.game_settings_global)
                                 else resolutionLabel(resolution)
-                            },
+                            }
+                        }
+                        OptionPillRow(
+                            options = resolutionLabels,
                             selectedIndex = resolutions.indexOf(currentOverride.resolution).coerceAtLeast(0),
                             onSelected = { index ->
                                 save(currentOverride.copy(resolution = resolutions[index]))
