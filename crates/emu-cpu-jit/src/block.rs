@@ -79,9 +79,19 @@ const W_RES: u32 = 15;
 ///
 /// A memória do guest é acessada **diretamente** pelo código gerado para os
 /// operandos de 32 bits. Se o endereço cair fora do espaço mapeado, o host
-/// levaria SIGSEGV — o tratamento de sinal (em `emu-core`) lê este slot e
-/// retoma no interpretador. Ele fica separado do `eip` (slot 8) porque o
-/// `eip` de bloco é sobrescrito no fim, quando o acesso já passou.
+/// levaria SIGSEGV — o tratamento de sinal (em `jit.rs`) retoma no
+/// interpretador **na instrução exata** (precise resume): `run_block` lê
+/// este slot, sincroniza os registradores parciais e devolve `bailout`.
+/// Ele fica separado do `eip` (slot 8) porque o `eip` de bloco é
+/// sobrescrito no fim, quando o acesso já passou.
+///
+/// Invariante (ver o documento de design em
+/// `out/validate-render/jit-speed-findings.md` §2): no instante do acesso,
+/// o array contém exatamente o estado arquitetural do interpretador logo
+/// antes da instrução que falta — os registradores das instruções anteriores
+/// já foram gravados nele, e a instrução que falta ainda não teve efeito
+/// (exceto `push`/`call`, cujo `esp` só é atualizado DEPOIS do store, para
+/// a instrução ser reexecutável).
 const W_FAULT_EIP: u32 = 13;
 
 /// Slot da contagem de instruções **executadas** pelo bloco.
@@ -90,6 +100,10 @@ const W_FAULT_EIP: u32 = 13;
 /// no epílogo ele recebe o total traduzido; num stub de `jcc` tomado, só as
 /// instruções até o salto — as do caminho reto após ele não executaram, então
 /// contá-las inflaria o orçamento (e o `guard` do verificador diferencial).
+/// **Num fault**, ele recebe as instruções completadas *antes* da instrução
+/// que faltou (gravado junto com `W_FAULT_EIP` antes de cada acesso): o
+/// chamador soma esse prefixo ao orçamento e o interpretador retoma na
+/// instrução que faltou.
 /// O slot 14 estava livre na área de trabalho (10..=15).
 const W_COUNT: u32 = 14;
 
@@ -119,6 +133,11 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     let mut last_flag: Option<FlagOp> = None;
     // EIP final forçado (por um `jmp` incondicional).
     let mut final_eip: Option<u32> = None;
+    // `true` se o EIP final já está no slot 8 (alvo dinâmico: `call [mem]`,
+    // `jmp [mem]`, `ret`): o epílogo NÃO deve sobrescrevê-lo com o EIP de
+    // fall-through. `call rel32`/`jmp rel32` têm alvo estático e usam
+    // `final_eip`.
+    let mut dynamic_eip = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
     let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
@@ -174,6 +193,68 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                     None => break,
                 }
             }
+            // `call rel32`: empilha o endereço de retorno e desvia. É o fim
+            // do bloco (o alvo é outro bloco), mas o `push` é nativo: sem
+            // isso, cada `call` forçava um round-trip ao interpretador.
+            Insn::CallRel(rel) => {
+                let target = (next_eip as i32).wrapping_add(*rel) as u32;
+                emit_fault_guard(&mut asm, insn_eip, count);
+                asm.mov_imm_w(X_VAL, next_eip);
+                emit_push_xval(&mut asm);
+                final_eip = Some(target);
+                pos += n as usize;
+                count += 1;
+                break;
+            }
+            // `call [mem]`/`call reg`: alvo dinâmico — o EIP final vai para
+            // o slot 8 na hora (epílogo não sobrescreve; ver `dynamic_eip`).
+            Insn::CallRm(op) => {
+                if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
+                    break;
+                }
+                emit_fault_guard(&mut asm, insn_eip, count);
+                load_op(&mut asm, op, X_VAL2);
+                asm.mov_imm_w(X_VAL, next_eip);
+                emit_push_xval(&mut asm);
+                asm.str_w(X_VAL2, X0, 8 * 4); // eip = alvo
+                dynamic_eip = true;
+                pos += n as usize;
+                count += 1;
+                break;
+            }
+            // `jmp [mem]`/`jmp reg`: mesma forma do `call` indireto, sem push.
+            Insn::JmpRm(op) => {
+                if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
+                    break;
+                }
+                emit_fault_guard(&mut asm, insn_eip, count);
+                load_op(&mut asm, op, X_VAL);
+                asm.str_w(X_VAL, X0, 8 * 4); // eip = alvo
+                dynamic_eip = true;
+                pos += n as usize;
+                count += 1;
+                break;
+            }
+            // `ret`: desempilha o endereço de retorno para o EIP. O `pop`
+            // pode faltar (pilha inválida) — o guarda cobre o acesso.
+            Insn::Ret => {
+                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_pop_xval(&mut asm, 0);
+                asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
+                dynamic_eip = true;
+                pos += n as usize;
+                count += 1;
+                break;
+            }
+            Insn::RetImm(extra) => {
+                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_pop_xval(&mut asm, *extra as u32);
+                asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
+                dynamic_eip = true;
+                pos += n as usize;
+                count += 1;
+                break;
+            }
             _ => {}
         }
         if !supported(&insn) {
@@ -184,7 +265,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
             break;
         }
-        emit_insn(&mut asm, &insn, insn_eip);
+        emit_insn(&mut asm, &insn, insn_eip, count);
         if sets_flags_insn(&insn) {
             sets_flags = true;
         }
@@ -210,12 +291,20 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         }
         pos += n as usize;
         count += 1;
-        // Leitura de memória é **idempotente**: se o bloco faultar depois, o
-        // interpretador pode reexecutar tudo desde o início sem efeito colateral.
-        // Já uma **escrita** não é — por isso o bloco termina nela. Isso permite
-        // encadear cadeias de `mov reg,[mem]` (o padrão quente do jogo) sem
-        // perder a recuperação exata de fault.
-        if insn_writes_mem(&insn) || matches!(insn, Insn::Push(_) | Insn::Pop(_) | Insn::Leave) {
+        // Precise resume (§2 do design): uma escrita no meio do bloco já
+        // aconteceu exatamente uma vez e nunca é reexecutada, então o antigo
+        // motivo para encerrar o bloco (idempotência) não existe mais.
+        //
+        // Exceção — auto-patch com fall-through: se a escrita mira um
+        // endereço absoluto dentro da página do próprio bloco (ou da próxima,
+        // pois o bloco pode atravessá-la), as instruções seguintes no mesmo
+        // bloco executariam os bytes VELHOS já traduzidos. O auto-patch real
+        // do jogo passa por `call`/`jmp` (que encerram o bloco e revalidam a
+        // época da página no próximo `try_run`), mas este teste estático
+        // cobre o padrão absoluto a custo zero em tempo de execução. Escritas
+        // por registrador/indiretas no código permanecem um risco residual
+        // documentado no design.
+        if writes_absolute_to_block_page(&insn, start_eip) {
             break;
         }
     }
@@ -225,11 +314,12 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     }
 
     let end_eip = final_eip.unwrap_or_else(|| start_eip.wrapping_add(pos as u32));
-    // O último acesso a memória (se houve) aponta para o início da *última*
-    // instrução do bloco, não para o fim: se o SIGSEGV vier no meio do bloco, o
-    // interpretador retoma exatamente na instrução que faltou.
-    asm.mov_imm_w(X10, end_eip);
-    asm.str_w(X10, X0, 8 * 4);
+    // Epílogo: EIP final (exceto quando ele já está no slot 8 por um alvo
+    // dinâmico — `call [mem]`/`jmp [mem]`/`ret` — ver `dynamic_eip`).
+    if !dynamic_eip {
+        asm.mov_imm_w(X10, end_eip);
+        asm.str_w(X10, X0, 8 * 4);
+    }
     // Caminho reto: todas as instruções do bloco executaram.
     asm.mov_imm_w(X10, count);
     asm.str_w(X10, X0, W_COUNT * 4);
@@ -332,9 +422,15 @@ fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
 /// de 32 bits** (o `mov_r_m`/`mov_m_r` domina o jogo). O acesso direto à
 /// memória é protegido pelo slot `W_FAULT_EIP` + handler de SIGSEGV: se o
 /// endereço não estiver mapeado, o host retoma no interpretador na instrução
-/// exata. Operações de 8/16 bits continuam no interpretador (evita flags e
-/// semânticas erradas), assim como `push`/`pop`/`leave`. `jmp`/`jcc` são
-/// tratados antes desta função (ver `translate`) e nunca chegam aqui.
+/// exata (precise resume). Operações de 8/16 bits continuam no interpretador
+/// (evita flags e semânticas erradas). `jmp`/`jcc`/`call`/`ret` são tratados
+/// antes desta função (ver `translate`) e nunca chegam aqui.
+///
+/// Nota: as operações de ALU (`add`/`sub`/...) exigem registrador/imediato
+/// nos DOIS operandos — **nenhuma instrução que mexe em flags toca memória**
+/// no JIT. Isso simplifica o precise resume: num fault, os metadados de
+/// flags no array são sempre os da última instrução que os completou (ver o
+/// design em `out/validate-render/jit-speed-findings.md` §2).
 fn supported(insn: &Insn) -> bool {
     let reg_or_imm = |o: &Operand| is_reg32(o) || imm(o).is_some();
     // Memória só com tamanho 4.
@@ -386,24 +482,94 @@ fn sets_flags_insn(insn: &Insn) -> bool {
     )
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32) {
-    // Grava o eip da instrução no slot de recuperação **antes** de qualquer
-    // acesso à memória. Se o acesso faltar, o handler retoma aqui.
-    let has_mem = match insn {
-        Insn::Mov { dst, src }
-        | Insn::Add { dst, src }
-        | Insn::Sub { dst, src }
-        | Insn::And { dst, src }
-        | Insn::Or { dst, src }
-        | Insn::Xor { dst, src }
-        | Insn::Cmp { dst, src }
-        | Insn::Test { dst, src } => is_mem(dst) || is_mem(src),
-        Insn::Inc(op) | Insn::Dec(op) => is_mem(op),
-        _ => false,
+/// Guarda de fault de um acesso à memória: grava o EIP da instrução que vai
+/// acessar e quantas instruções já foram completadas antes dela. Se o acesso
+/// faltar, `run_block` retoma exatamente nesta instrução (precise resume).
+fn emit_fault_guard(asm: &mut Asm, insn_eip: u32, count_before: u32) {
+    asm.mov_imm_w(X10, insn_eip);
+    asm.str_w(X10, X0, W_FAULT_EIP * 4);
+    asm.mov_imm_w(X10, count_before);
+    asm.str_w(X10, X0, W_COUNT * 4);
+}
+
+/// Empilha o valor em `X_VAL` (`push`/`call`): `[esp-4] = X_VAL; esp -= 4`.
+///
+/// A ordem é proposital: o `esp` do array só é atualizado DEPOIS do store.
+/// Se o store faltar, o estado sincronizado é o pré-`push` e o interpretador
+/// reexecuta a instrução (faltando dentro dela, com `esp` já decrementado),
+/// exatamente como sem JIT.
+fn emit_push_xval(asm: &mut Asm) {
+    asm.ldr_w(X3, X0, 4 * 4); // esp
+    asm.sub_imm_x_sp(X3, X3, 4);
+    // ponteiro do host = base do guest + esp
+    asm.add_x_xtw(X_EA, X1, X3);
+    asm.str_w(X_VAL, X_EA, 0);
+    asm.str_w(X3, X0, 4 * 4); // salva esp (só depois do store)
+}
+
+/// Desempilha para `X_VAL` (`pop`/`ret`): `X_VAL = [esp]; esp += 4 + extra`.
+///
+/// A leitura vem antes do avanço do `esp`: se ela faltar, o `esp`
+/// sincronizado é o pré-`pop` e o interpretador reexecuta a instrução
+/// (faltando na leitura, com `esp` inalterado), exatamente como sem JIT.
+/// `extra` é o imediato do `ret imm16` (0 para `pop`/`ret`).
+fn emit_pop_xval(asm: &mut Asm, extra: u32) {
+    asm.ldr_w(X3, X0, 4 * 4); // esp
+    asm.add_x_xtw(X_EA, X1, X3);
+    asm.ldr_w(X_VAL, X_EA, 0);
+    if extra == 0 {
+        asm.add_imm_x_sp(X3, X3, 4);
+    } else if 4 + extra <= 4095 {
+        // `add_imm_x_sp` mascara o imediato em 12 bits — só cabe aqui.
+        asm.add_imm_x_sp(X3, X3, 4 + extra);
+    } else {
+        asm.add_imm_x_sp(X3, X3, 4);
+        asm.mov_imm_w(X10, extra);
+        asm.add_reg_x(X3, X3, X10);
+    }
+    asm.str_w(X3, X0, 4 * 4);
+}
+
+/// `true` se `insn` escreve num endereço absoluto dentro da página do bloco
+/// (ou da próxima): auto-patch com fall-through executaria os bytes velhos
+/// já traduzidos. Ver o comentário no loop de `translate`.
+fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
+    let dst_mem = match insn {
+        Insn::Mov { dst, .. }
+        | Insn::Add { dst, .. }
+        | Insn::Sub { dst, .. }
+        | Insn::And { dst, .. }
+        | Insn::Or { dst, .. }
+        | Insn::Xor { dst, .. }
+        | Insn::Inc(dst)
+        | Insn::Dec(dst) => match dst {
+            Operand::Mem(m) => Some(m),
+            _ => None,
+        },
+        _ => None,
     };
-    if has_mem {
-        asm.mov_imm_w(X10, insn_eip);
-        asm.str_w(X10, X0, W_FAULT_EIP * 4);
+    let Some(m) = dst_mem else {
+        return false;
+    };
+    // Endereço absoluto: sem base nem índice (só `disp32`).
+    if m.base.is_some() || m.index.is_some() {
+        return false;
+    }
+    let target = m.disp as u32;
+    let page0 = start_eip & !0xFFF;
+    let page1 = page0.wrapping_add(0x1000);
+    let tp = target & !0xFFF;
+    tp == page0 || tp == page1
+}
+
+fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32, count_before: u32) {
+    // Guarda de fault: antes de qualquer acesso à memória do guest, grava
+    // o EIP desta instrução e quantas instruções já foram completadas.
+    // Se o acesso faltar, `run_block` retoma exatamente aqui, com o estado
+    // parcial já sincronizado (precise resume). Ver o design em
+    // `out/validate-render/jit-speed-findings.md` §2.
+    if insn_touches_mem(insn) {
+        emit_fault_guard(asm, insn_eip, count_before);
     }
     match insn {
         Insn::Nop => {}
@@ -480,19 +646,14 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32) {
         }
         Insn::Push(op) => {
             load_op(asm, op, X_VAL);
-            asm.ldr_w(X3, X0, 4 * 4); // esp
-            asm.sub_imm_x_sp(X3, X3, 4);
-            asm.str_w(X3, X0, 4 * 4); // salva esp
-            // ponteiro do host = base do guest + esp
-            asm.add_x_xtw(X_EA, X1, X3);
-            asm.str_w(X_VAL, X_EA, 0);
+            // O `esp` do array só é atualizado DEPOIS do store: se o store
+            // faltar, o estado sincronizado é o pré-`push` — o interpretador
+            // reexecuta a instrução e falta dentro dela (com `esp` já
+            // decrementado), exatamente como sem JIT. Ver §2 do design.
+            emit_push_xval(asm);
         }
         Insn::Pop(i) => {
-            asm.ldr_w(X3, X0, 4 * 4); // esp
-            asm.add_x_xtw(X_EA, X1, X3);
-            asm.ldr_w(X_VAL, X_EA, 0);
-            asm.add_imm_x_sp(X3, X3, 4);
-            asm.str_w(X3, X0, 4 * 4);
+            emit_pop_xval(asm, 0);
             store_op(asm, &Operand::Reg32(*i), X_VAL);
         }
         Insn::Leave => {
@@ -582,6 +743,10 @@ fn is_mem(op: &Operand) -> bool {
 }
 
 /// A instrução toca (lê ou escreve) memória do guest?
+///
+/// `call`/`ret`/`jmp` indireto tocam a pilha ou o alvo na memória; `push`/
+/// `pop`/`leave` tocam a pilha. Toda instrução que retorna `true` aqui
+/// recebe o guarda de fault (`W_FAULT_EIP` + `W_COUNT`) antes do acesso.
 fn insn_touches_mem(insn: &Insn) -> bool {
     match insn {
         Insn::Mov { dst, src }
@@ -595,6 +760,9 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         Insn::Inc(op) | Insn::Dec(op) => is_mem(op),
         Insn::Push(_) => true,
         Insn::Pop(_) | Insn::Leave => true,
+        Insn::CallRel(_) | Insn::CallRm(_) | Insn::JmpRm(_) | Insn::Ret | Insn::RetImm(_) => {
+            true
+        }
         _ => false,
     }
 }
@@ -612,6 +780,8 @@ fn insn_writes_mem(insn: &Insn) -> bool {
         | Insn::Inc(dst)
         | Insn::Dec(dst) => dst_mem(dst),
         Insn::Push(_) => true,
+        // `call` empilha o endereço de retorno.
+        Insn::CallRel(_) | Insn::CallRm(_) => true,
         _ => false,
     }
 }

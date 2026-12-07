@@ -1627,14 +1627,16 @@ impl Machine {
                 let bytes_ok = !need_bytes || self.mem.read(self.regs.eip, &mut code).is_ok();
                 if bytes_ok {
                     let base = self.mem.base() as *mut u8;
-                    let saved_regs = self.regs;
                     let mut covered = 0u32;
+                    // `bailout` é compartilhado pelos dois modos: no precise
+                    // resume o JIT sincroniza o estado parcial (regs.eip = a
+                    // instrução que faltou) e `covered` = o prefixo executado.
+                    let mut bailout = false;
                     // Modo de verificação: roda o bloco no JIT e no interpretador
                     // sobre cópias do estado e compara — para achar divergências.
                     // `covered` conta **instruções** x86 (não bytes).
                     if self.verify_jit {
                         let jit_before = self.regs;
-                        let mut bailout = false;
                         let mut jit = self.jit.take().unwrap();
                         let ran = unsafe {
                             jit.try_run(
@@ -1697,7 +1699,6 @@ impl Machine {
                             continue;
                         }
                     } else {
-                        let mut bailout = false;
                         let mut jit = self.jit.take().unwrap();
                         // SAFETY: `base` é a base da memória do guest e o JIT só
                         // fica armado após `probe_exec_support` dar certo.
@@ -1718,19 +1719,21 @@ impl Machine {
                             self.instructions += covered as u64;
                             continue;
                         }
-                        if bailout {
-                            // O código nativo acessou memória inválida. Restaura
-                            // o estado de entrada (o JIT não sincronizou nada em
-                            // caso de falha) e deixa o interpretador levantar o
-                            // `MemoryFault`/SEH exatamente como sem JIT.
-                            if std::env::var("EMU_JIT_DEBUG").is_ok() {
-                                eprintln!(
-                                    "[jit] bailout em eip={:#x} (memória inválida)",
-                                    saved_regs.eip
-                                );
-                            }
-                            self.regs = saved_regs;
+                    }
+                    // Precise resume: o JIT sincronizou o estado parcial e
+                    // `covered` = as instruções já executadas antes do fault.
+                    // Conta o prefixo uma vez; o interpretador retoma na
+                    // instrução que faltou e levanta o `MemoryFault`/SEH
+                    // exatamente como sem JIT (se ela mesma for inválida).
+                    if bailout {
+                        if std::env::var("EMU_JIT_DEBUG").is_ok() {
+                            eprintln!(
+                                "[jit] bailout em eip={:#x} (memória inválida, covered={})",
+                                self.regs.eip, covered
+                            );
                         }
+                        executed += covered as u64;
+                        self.instructions += covered as u64;
                     }
                 }
             }

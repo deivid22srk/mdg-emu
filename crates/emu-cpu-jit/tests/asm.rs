@@ -162,7 +162,7 @@ fn tradutor_bloco_longo_com_jcc_no_meio() {
     // Sequência típica de corpo de laço: sem o `jcc`, o bloco terminaria no
     // `jne` com 3 instruções; com ele, o caminho reto inteiro vira um bloco.
     // mov eax,[esp+0x10] ; add eax,1 ; cmp eax,ebx ; jne +2 ; mov ecx,eax ;
-    // add ecx,5 ; mov [esp+0x14],ecx (escrita encerra o bloco)
+    // add ecx,5 ; mov [esp+0x14],ecx (a escrita fica dentro do bloco)
     let code = [
         0x8Bu8, 0x44, 0x24, 0x10, // mov eax,[esp+0x10]
         0x83, 0xC0, 0x01, // add eax,1
@@ -192,4 +192,183 @@ fn tradutor_conta_instrucoes_nao_bytes() {
     let blk = translate(&code, 0x1000, &regs).unwrap();
     assert_eq!(blk.x86_len, 15, "bytes x86 cobertos");
     assert_eq!(blk.insn_count, 3, "instruções x86 cobertas");
+}
+
+// ---- Precise resume: push/pop/call/ret dentro do bloco ----
+
+#[test]
+fn tradutor_push_pop_nao_encerram_bloco() {
+    use emu_cpu_jit::block::translate;
+    // push eax ; pop ebx ; nop — antes cada um encerrava o bloco.
+    let code = [0x50u8, 0x5B, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 3, "push/pop devem ficar dentro do bloco");
+    assert_eq!(blk.x86_len, 3);
+}
+
+#[test]
+fn tradutor_escrita_no_meio_do_bloco() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,5 ; mov [esp+0x10],eax ; add eax,1 ; nop
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x89, 0x44, 0x24, 0x10, // mov [esp+0x10],eax
+        0x83, 0xC0, 0x01, // add eax,1
+        0x90, // nop
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 4, "a escrita não deve mais encerrar o bloco");
+    assert_eq!(blk.x86_len, 13);
+    assert!(blk.writes_mem);
+}
+
+#[test]
+fn tradutor_call_rel32_termina_no_alvo() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; call rel32 +0 -> alvo 0x100A
+    let code = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    // Epílogo grava o alvo (0x100A) como EIP final.
+    assert!(blk.code.contains(&(0x5280_0000 | (0x100A_u32 << 5) | 10)));
+    // O push do endereço de retorno: STR W6, [X5] (0xB900_00A6).
+    assert!(blk.code.contains(&0xB900_00A6));
+}
+
+#[test]
+fn tradutor_ret_usa_eip_dinamico() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; ret — o ret grava o EIP desempilhado no slot 8 e o
+    // epílogo NÃO deve sobrescrevê-lo.
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xC3];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    // STR W6, [X0, #32] (slot 8): o ret gravando o EIP.
+    assert!(blk.code.contains(&(0xB900_0000 | (8 << 10) | 6)));
+    // STR W10, [X0, #32] seria o epílogo gravando o EIP — não pode existir.
+    assert!(
+        !blk.code.contains(&0xB900_200A),
+        "o epílogo não deve gravar o EIP quando ele é dinâmico"
+    );
+}
+
+#[test]
+fn tradutor_call_indireto_e_jmp_indireto() {
+    use emu_cpu_jit::block::translate;
+    // call [eax] — 1 instrução, EIP dinâmico.
+    let code = [0xFFu8, 0x10];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(!blk.code.contains(&0xB900_200A));
+    // jmp [eax]
+    let code = [0xFFu8, 0x20];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(!blk.code.contains(&0xB900_200A));
+}
+
+#[test]
+fn tradutor_ret_imm16() {
+    use emu_cpu_jit::block::translate;
+    // ret 8 — esp += 4 + 8 num único ADD imediato (12 <= 4095).
+    let code = [0xC2u8, 0x08, 0x00];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(!blk.code.contains(&0xB900_200A));
+    // ADD X3, X3, X10 (0x8B0A_0063) só aparece no caminho de imediato grande.
+    assert!(!blk.code.contains(&0x8B0A_0063));
+    // ret 0xFFFF — 4 + 0xFFFF não cabe em 12 bits: ADD #4 + ADD X3,X3,X10.
+    let code = [0xC2u8, 0xFF, 0xFF];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.code.contains(&0x8B0A_0063));
+}
+
+#[test]
+fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,[esp+0x10] ; add eax,1 ; mov [esp+0x14],eax — 2 acessos.
+    let code = [
+        0x8Bu8, 0x44, 0x24, 0x10, // mov eax,[esp+0x10] (eip 0x1000)
+        0x83, 0xC0, 0x01, // add eax,1 (eip 0x1004)
+        0x89, 0x44, 0x24, 0x14, // mov [esp+0x14],eax (eip 0x1007)
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    // STR W10, [X0, #52] (slot 13 = W_FAULT_EIP): 2 ocorrências.
+    let str_slot13 = 0xB900_0000 | (13 << 10) | 10;
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == str_slot13).count(),
+        2,
+        "um guarda por acesso à memória"
+    );
+    // MOVZ W10 com o EIP de cada acesso.
+    assert!(blk.code.contains(&(0x5280_0000 | (0x1000_u32 << 5) | 10)));
+    assert!(blk.code.contains(&(0x5280_0000 | (0x1007_u32 << 5) | 10)));
+    // STR W10, [X0, #56] (slot 14 = W_COUNT): 2 guardas + epílogo = 3.
+    let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
+    assert_eq!(
+        blk.code.iter().filter(|&&w| w == str_slot14).count(),
+        3,
+        "dois guardas + epílogo gravam a contagem"
+    );
+    // MOVZ W10, #0 (1º acesso), #2 (2º acesso) e #3 (epílogo).
+    assert!(blk.code.contains(&(0x5280_0000 | (0 << 5) | 10)));
+    assert!(blk.code.contains(&(0x5280_0000 | (2 << 5) | 10)));
+    assert!(blk.code.contains(&(0x5280_0000 | (3 << 5) | 10)));
+}
+
+#[test]
+fn tradutor_push_grava_esp_depois_do_store() {
+    use emu_cpu_jit::block::translate;
+    // push eax — o store no guest deve vir ANTES do store do esp no array.
+    let code = [0x50u8];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    let pos_store = blk
+        .code
+        .iter()
+        .position(|&w| w == 0xB900_00A6) // STR W6, [X5]
+        .expect("o push deve guardar o valor na pilha");
+    let pos_esp = blk
+        .code
+        .iter()
+        .position(|&w| w == 0xB900_1003) // STR W3, [X0, #16] (esp)
+        .expect("o push deve guardar o esp");
+    assert!(
+        pos_store < pos_esp,
+        "o esp só pode ser gravado depois do store no guest"
+    );
+}
+
+#[test]
+fn tradutor_escrita_absoluta_na_propria_pagina_encerra_bloco() {
+    use emu_cpu_jit::block::translate;
+    // mov [0x1000],eax ; nop — a escrita mira a própria página do bloco.
+    let code = [0x89u8, 0x05, 0x00, 0x10, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(
+        blk.insn_count, 1,
+        "auto-patch com fall-through encerra o bloco"
+    );
+    assert_eq!(blk.x86_len, 6);
+    // mov [0x3000],eax ; nop — outra página (nem a do bloco nem a próxima).
+    let code = [0x89u8, 0x05, 0x00, 0x30, 0x00, 0x00, 0x90];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(
+        blk.insn_count, 2,
+        "escrita noutra página não encerra o bloco"
+    );
+    assert_eq!(blk.x86_len, 7);
 }

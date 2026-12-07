@@ -545,9 +545,23 @@ impl Jit {
             false
         };
         if faulted {
-            // O acesso faltou: não sincroniza registradores. O chamador usa
-            // `bailout_eip` para retomar no interpretador na instrução exata.
-            *covered = 0;
+            // Precise resume (§2 do design em
+            // `out/validate-render/jit-speed-findings.md`): o código gerado
+            // já gravou no array o estado parcial — os registradores das
+            // instruções anteriores ao acesso que faltou, `W_FAULT_EIP`
+            // (slot 13) com o EIP da instrução que faltou e `W_COUNT`
+            // (slot 14) com as instruções já completadas. Sincroniza tudo e
+            // devolve `bailout`; o chamador conta o prefixo e o interpretador
+            // retoma na instrução exata (levantando o `MemoryFault` se ela
+            // mesma for inválida). As flags vêm dos metadados do array
+            // (nunca do `NZCV`, perdido no `longjmp`); se nenhum flag-setter
+            // executou ainda, o tipo é 0 e a conversão é um no-op.
+            array_to_regs(&regarray, regs);
+            if sets_flags {
+                regs.eflags = flags_to_x86(&regarray, regs.eflags);
+            }
+            regs.eip = regarray[13]; // W_FAULT_EIP
+            *covered = regarray[14]; // W_COUNT
             *bailout = true;
             return Ok(false);
         }
