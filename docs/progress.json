@@ -1,0 +1,98 @@
+{
+  "generated_by": "tools/progress.py",
+  "generated_from": [
+    "crates/emu-d3d8/src/objects.rs",
+    "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, first 10 entries)"
+  ],
+  "color_scale": {
+    "0%": "#d73a49",
+    "50%": "#e3b341",
+    "100%": "#2ea043",
+    "meaning": "tile colour = % of methods implemented (done/total); partial methods are not counted in the %"
+  },
+  "interfaces": [
+    {
+      "name": "IDirect3DDevice8",
+      "total": 95,
+      "implemented": 26,
+      "partial": 15,
+      "stub": 54,
+      "percent": 27
+    },
+    {
+      "name": "IDirect3DCubeTexture8",
+      "total": 16,
+      "implemented": 5,
+      "partial": 1,
+      "stub": 10,
+      "percent": 31
+    },
+    {
+      "name": "IDirect3DTexture8",
+      "total": 16,
+      "implemented": 6,
+      "partial": 0,
+      "stub": 10,
+      "percent": 38
+    },
+    {
+      "name": "IDirect3DVolumeTexture8",
+      "total": 16,
+      "implemented": 4,
+      "partial": 2,
+      "stub": 10,
+      "percent": 25
+    },
+    {
+      "name": "IDirect3D8",
+      "total": 13,
+      "implemented": 5,
+      "partial": 2,
+      "stub": 6,
+      "percent": 38
+    },
+    {
+      "name": "IDirect3DSurface8",
+      "total": 8,
+      "implemented": 3,
+      "partial": 0,
+      "stub": 5,
+      "percent": 38
+    },
+    {
+      "name": "IDirect3DIndexBuffer8",
+      "total": 7,
+      "implemented": 3,
+      "partial": 0,
+      "stub": 4,
+      "percent": 43
+    },
+    {
+      "name": "IDirect3DVertexBuffer8",
+      "total": 7,
+      "implemented": 3,
+      "partial": 0,
+      "stub": 4,
+      "percent": 43
+    },
+    {
+      "name": "IDirect3DSwapChain8",
+      "total": 2,
+      "implemented": 2,
+      "partial": 0,
+      "stub": 0,
+      "percent": 100
+    }
+  ],
+  "total": {
+    "total": 180,
+    "implemented": 57,
+    "partial": 20,
+    "stub": 103,
+    "percent": 32
+  },
+  "notes": [
+    "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
+    "Win32 HLE entry points are not in this map: only registered totals exist, per-function implemented/stub classification is not audited yet. See the README's Win32 HLE table."
+  ]
+}
