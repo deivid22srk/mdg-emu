@@ -14,6 +14,19 @@ const CB_ADDR: u32 = SCRATCH;
 const CB_STOP_ADDR: u32 = SCRATCH + 0x40;
 const LAST_ADDR: u32 = SCRATCH + 0x100; // último lpddi visto pelo callback
 const COUNT_ADDR: u32 = SCRATCH + 0x104; // nº de chamadas ao callback
+const GUID_ADDR: u32 = SCRATCH + 0x200; // GUID de 16 bytes p/ CreateDevice
+const DEV_OUT_ADDR: u32 = SCRATCH + 0x210; // `this` devolvido
+const STATE_ADDR: u32 = SCRATCH + 0x300; // buffer do GetDeviceState (256B)
+
+const GUID_SYS_KEYBOARD: [u8; 16] = [
+    0x60, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_SYS_MOUSE: [u8; 16] = [
+    0x61, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_EMU_GAMEPAD: [u8; 16] = [
+    0x62, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
 
 /// Callback do guest (x86, stdcall, 2 args), devolve `DIENUM_CONTINUE` (1):
 ///   mov 0x4(%esp),%eax   ; eax = lpddi
@@ -188,4 +201,91 @@ fn enum_devices_stop_halts_enumeration() {
     // ALL pediria 3 dispositivos, mas o callback devolve DIENUM_STOP no
     // primeiro: só 1 chamada.
     assert_eq!(count(&m), 1);
+}
+
+/// Cria um dispositivo pelo GUID e devolve o `this`.
+fn create_device(m: &mut emu_core::Machine, guid: &[u8; 16]) -> u32 {
+    m.memory_write_buf(GUID_ADDR, guid).unwrap();
+    let args: [u32; 8] = [GUID_ADDR, DEV_OUT_ADDR, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInput8", 3, 0, &args).unwrap();
+    assert_eq!(ret, 0); // DI_OK
+    m.mem.read_u32(DEV_OUT_ADDR).unwrap()
+}
+
+/// Lê o estado de um dispositivo (`GetDeviceState`) e devolve os bytes.
+fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) -> Vec<u8> {
+    let args: [u32; 8] = [size, STATE_ADDR, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
+    assert_eq!(ret, 0); // DI_OK
+    let mut buf = vec![0u8; size as usize];
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = m.mem.read_u8(STATE_ADDR + i as u32).unwrap();
+    }
+    buf
+}
+
+/// `GetDeviceState`: sem `EMU_AUTOENTER` tudo devolve zeros; com a
+/// variável, a leitura de 256 bytes (o estado do teclado) pulsa TODAS as
+/// teclas (0x80 nos 256 bytes) em 8 de cada 256 leituras, e só ela.
+///
+/// O pulso é chaveado pelo TAMANHO, não pelo tipo do dispositivo: no
+/// Madagascar os slots do manager estão cruzados — o jogo lê o estado de
+/// 256 bytes no device criado com `GUID_SysMouse` e o de 20 bytes no criado
+/// com `GUID_SysKeyboard` (provado ao vivo; ver o comentário do índice 9 em
+/// `d3d8.rs`). Por isso o teste usa a fiação do jogo: mouse+256 pulsa,
+/// teclado+20 fica zero, gamepad+272 fica zero — e teclado+256 também pulsa
+/// (o caso semântico: um teclado de verdade lido com 256 bytes).
+///
+/// Tudo numa só função: a variável de ambiente é global do processo e os
+/// testes rodam em paralelo — mexer nela em mais de uma função criaria
+/// corrida entre elas.
+#[test]
+fn get_device_state_keyboard_autoenter() {
+    let mut m = setup();
+    let kbd = create_device(&mut m, &GUID_SYS_KEYBOARD);
+    let mouse = create_device(&mut m, &GUID_SYS_MOUSE);
+    let pad = create_device(&mut m, &GUID_EMU_GAMEPAD);
+    // Sem EMU_AUTOENTER: tudo devolve zeros.
+    assert!(get_device_state(&mut m, mouse, 256).iter().all(|&b| b == 0));
+    assert!(get_device_state(&mut m, kbd, 20).iter().all(|&b| b == 0));
+    assert!(get_device_state(&mut m, pad, 272).iter().all(|&b| b == 0));
+
+    // Com EMU_AUTOENTER: 300 leituras de 256 bytes cobrem um ciclo inteiro
+    // de 256 — exatamente 8 pressionadas por ciclo, mais no máximo 8 do
+    // resto (300 = 256 + 44). Quando pressionado, TODOS os 256 bytes são
+    // 0x80 (o pulso total — ver o comentário do índice 9 em `d3d8.rs`).
+    std::env::set_var("EMU_AUTOENTER", "1");
+    let mut pressed = 0;
+    for _ in 0..300 {
+        let state = get_device_state(&mut m, mouse, 256);
+        if state[0x1C] == 0x80 {
+            pressed += 1;
+            assert!(state.iter().all(|&b| b == 0x80));
+        } else {
+            assert!(state.iter().all(|&b| b == 0));
+        }
+    }
+    assert!((8..=16).contains(&pressed), "pressed={pressed}");
+    // A leitura de 20 bytes (mouse) e a de 272 bytes (gamepad) continuam
+    // zeradas mesmo com AUTOENTER — o pulso não vaza para elas.
+    for _ in 0..10 {
+        assert!(get_device_state(&mut m, kbd, 20).iter().all(|&b| b == 0));
+        assert!(get_device_state(&mut m, pad, 272).iter().all(|&b| b == 0));
+    }
+    // O caso semântico também pulsa: teclado de verdade lido com 256 bytes.
+    let mut pressed_kbd = 0;
+    for _ in 0..300 {
+        if get_device_state(&mut m, kbd, 256)[0x1C] == 0x80 {
+            pressed_kbd += 1;
+        }
+    }
+    assert!((8..=16).contains(&pressed_kbd), "pressed_kbd={pressed_kbd}");
+    std::env::remove_var("EMU_AUTOENTER");
+    // Sem a variável, a leitura de 256 bytes volta a zeros.
+    for _ in 0..10 {
+        assert!(get_device_state(&mut m, mouse, 256)
+            .iter()
+            .all(|&b| b == 0));
+    }
 }

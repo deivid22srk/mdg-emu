@@ -738,6 +738,38 @@ fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name
     buf
 }
 
+/// Tipo de dispositivo DirectInput, guardado em `data[0]` do objeto COM
+/// criado por `CreateDevice` (ver `idirect_input8`, índice 3). O
+/// `GetDeviceState` usa o tipo para saber que formato devolver (teclado:
+/// 256 bytes DIK; mouse: 20 bytes `DIMOUSESTATE2`; gamepad: `DIJOYSTATE`).
+const INPUT_DEV_UNKNOWN: u32 = 0;
+const INPUT_DEV_KEYBOARD: u32 = 1;
+const INPUT_DEV_MOUSE: u32 = 2;
+const INPUT_DEV_GAMEPAD: u32 = 3;
+
+/// Teclas plausíveis p/ "Start" no PC: `DIK_RETURN` = 0x1C,
+/// `DIK_SPACE` = 0x39, `DIK_NUMPADENTER` = 0x9C. O `DIK_RETURN` sozinho
+/// não chegou aos bindings no run de 1B e o trio (RETURN/SPACE/NUMPADENTER)
+/// só acendeu o botão 0 (raw) — nunca o botão 4 (Start) nem nenhum bit de
+/// "mudou" (`[dev0+0x4]` ficou 0). Por isso a validação atual pulsa TODAS
+/// as teclas: se algum DIK alimenta o botão 4 ou os bits de "mudou", ele
+/// aparece. Ver `getstate-findings.md`.
+
+/// Com `EMU_AUTOENTER`, o ENTER é reportado como pressionado em pulsos no
+/// `GetDeviceState` de 256 bytes (o estado do teclado), para o jogo sair do
+/// title pelo caminho DirectInput (o caminho principal — contorna os
+/// enables). Mesmo padrão de `auto_key_state` em `emu-win32-ui` (8 leituras
+/// pressionadas a cada 256): o contador conta só as leituras de 256 bytes.
+fn autoenter_key_pressed() -> bool {
+    if std::env::var("EMU_AUTOENTER").is_err() {
+        return false;
+    }
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PULSE: AtomicU32 = AtomicU32::new(0);
+    let n = PULSE.fetch_add(1, Ordering::Relaxed);
+    n % 256 < 8
+}
+
 /// `IDirectInput8`: cria dispositivos no-op (a entrada vem da plataforma).
 fn idirect_input8(
     m: &mut Machine,
@@ -750,12 +782,32 @@ fn idirect_input8(
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
         // CreateDevice(rguid, ppDevice, pUnkOuter)
+        //
+        // Registra o tipo do dispositivo (lido do GUID) em `data[0]`, para
+        // o `GetDeviceState` saber que formato devolver. Antes o GUID era
+        // ignorado e todo dispositivo era um objeto genérico (`vec![0; 4]`).
         3 => {
+            let rguid = args[0];
             let out = args[1];
+            let mut kind = INPUT_DEV_UNKNOWN;
+            if rguid != 0 {
+                let mut guid = [0u8; 16];
+                if m.memory_read_buf(rguid, &mut guid).is_ok() {
+                    kind = if guid == GUID_SYS_KEYBOARD {
+                        INPUT_DEV_KEYBOARD
+                    } else if guid == GUID_SYS_MOUSE {
+                        INPUT_DEV_MOUSE
+                    } else if guid == GUID_EMU_GAMEPAD {
+                        INPUT_DEV_GAMEPAD
+                    } else {
+                        INPUT_DEV_UNKNOWN
+                    };
+                }
+            }
             let dev = m.create_com_object(
                 "IDirectInputDevice8",
                 crate::IDIRECTINPUTDEVICE8,
-                vec![0; 4],
+                vec![kind, 0, 0, 0],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, dev)?;
@@ -854,13 +906,41 @@ fn idirect_input_device8(
         6 => Ok((0, 5)),
         // Acquire / Unacquire
         7 | 8 => Ok((0, 0)),
-        // GetDeviceState(cbData, pvData): zera o estado (nenhum botão).
+        // GetDeviceState(cbData, pvData): o estado devolvido é o formato que
+        // o jogo pediu pelo TAMANHO — 256 bytes = estado do teclado (um byte
+        // por scan-code DIK), 20 bytes = `DIMOUSESTATE2`, 272 bytes =
+        // `DIJOYSTATE`. O tipo (GUID) do dispositivo NÃO discrimina: no
+        // Madagascar os slots do manager estão cruzados — o `[manager+0x4]`
+        // guarda o device criado com `GUID_SysMouse` e o `[manager+0x8]` o
+        // criado com `GUID_SysKeyboard` (provado ao vivo: `CreateDevice`
+        // devolve `0x21304180` p/ `0x5d85bc` e `0x21304210` p/ `0x5d85cc`),
+        // mas o `0x51b450` lê o estado de 256 bytes do `[manager+0x4]` e o
+        // de 20 bytes do `[manager+0x8]`. Ou seja: a leitura de 256 bytes
+        // CAI no device do mouse — pulsar só quando
+        // `kind == TECLADO` nunca dispararia (verificado: 0 pulsos em 1B).
+        // Com `EMU_AUTOENTER`, TODAS as teclas são reportadas como
+        // pressionadas em pulsos (0x80 nos 256 bytes, 8 de cada 256 leituras
+        // de 256 bytes), para o jogo sair do title pelo caminho DirectInput
+        // — o `0x51b450` lê esse estado todo tick e o `0x51c590` o copia para
+        // os bindings, de onde o consumer tira o botão 4 (Start). Sem a
+        // variável, tudo devolve zeros.
         9 => {
             let size = args[0];
             let out = args[1];
             if out != 0 && size > 0 && size < 1024 {
-                let zeros = vec![0u8; size as usize];
-                let _ = m.memory_write_buf(out, &zeros);
+                let mut buf = vec![0u8; size as usize];
+                if size == 256 && autoenter_key_pressed() {
+                    // Pulsa TODAS as teclas (0x80 em todos os 256 bytes).
+                    // O trio RETURN/SPACE/NUMPADENTER só acendeu o botão 0
+                    // (raw) no run de 1B — nunca o botão 4 (Start) nem os
+                    // bits de "mudou". Se algum DIK alimenta o botão 4 ou
+                    // os "mudou", ele aparece aqui (ver
+                    // `getstate-findings.md`).
+                    for b in buf.iter_mut() {
+                        *b = 0x80;
+                    }
+                }
+                let _ = m.memory_write_buf(out, &buf);
             }
             Ok((0, 2))
         }
