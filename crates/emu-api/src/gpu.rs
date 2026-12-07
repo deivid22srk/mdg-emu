@@ -82,7 +82,7 @@ pub struct BufferDesc {
 }
 
 /// Grau de precisão de blending/alpha (espelha o que o D3D8 pede).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Blend {
     Zero,
     One,
@@ -163,9 +163,12 @@ pub enum GpuCommand {
     /// FVF do vertex buffer (`data[2]` do vb) e `stride` o stride do
     /// stream (`SetStreamSource`) — o backend precisa dos dois para
     /// montar o vertex input (o HLE nunca submete `SetPipeline`).
+    /// `texture` é a textura ligada no stage 0 (`SetTexture`); `None` =
+    /// sem textura (o draw usa só a cor difusa).
     Draw {
         vertex_buffer: GpuResource,
         index_buffer: Option<GpuResource>,
+        texture: Option<GpuResource>,
         vertex_count: u32,
         first_vertex: u32,
         first_index: u32,

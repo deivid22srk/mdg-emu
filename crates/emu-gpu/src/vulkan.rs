@@ -12,8 +12,8 @@ use std::ffi::CStr;
 
 use ash::{vk, Entry, Instance};
 use emu_api::gpu::{
-    BufferDesc, BufferUsage, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline,
-    GpuResource, PipelineKey, Primitive, TextureDesc, Viewport,
+    Blend, BufferDesc, BufferUsage, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline,
+    GpuResource, PipelineKey, Primitive, TextureDesc, TextureFormat, Viewport,
 };
 use emu_api::{EmuError, EmuResult};
 
@@ -26,11 +26,31 @@ struct VkBuffer {
     size: vk::DeviceSize,
 }
 
+/// Uma textura real no device: imagem + memória + view + descriptor set
+/// (sampler combinado, atualizado na criação e válido enquanto a imagem
+/// existir — o layout é sempre `SHADER_READ_ONLY_OPTIMAL` fora das
+/// cópias de upload).
+struct VkTexture {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    descriptor_set: vk::DescriptorSet,
+    /// Formato D3D original (para a conversão na CPU em `update_texture`).
+    format: TextureFormat,
+    /// Formato Vulkan da imagem (o da conversão, se houver).
+    vk_format: vk::Format,
+    extent: Extent2D,
+    /// Layout corrente (para as barreiras do upload).
+    layout: vk::ImageLayout,
+}
+
 /// Um draw enfileirado entre `BeginScene` e `Present`: o backend só
 /// grava o comando no frame do `Present` (ou do `readback`).
 struct PendingDraw {
     vb: GpuResource,
     ib: Option<GpuResource>,
+    texture: Option<GpuResource>,
+    blend: (bool, Blend, Blend),
     vertex_count: u32,
     first_vertex: u32,
     first_index: u32,
@@ -76,6 +96,19 @@ pub struct VulkanGpu {
 
     /// Buffers reais (`GpuResource` → `vk::Buffer` + memória).
     buffers: HashMap<GpuResource, VkBuffer>,
+    /// Texturas reais (`GpuResource` → imagem + view + descriptor set).
+    textures: HashMap<GpuResource, VkTexture>,
+    /// Layout de descriptor set das texturas (binding 0, sampler combinado).
+    descriptor_set_layout: Option<vk::DescriptorSetLayout>,
+    /// Pool dos descriptor sets das texturas (1024 sets).
+    descriptor_pool: Option<vk::DescriptorPool>,
+    /// Sampler compartilhado (LINEAR, WRAP, só mip 0 — as texturas têm 1 mip).
+    sampler: Option<vk::Sampler>,
+    /// Estado de blend corrente (`SetBlend`; fotografado por draw).
+    blend: (bool, Blend, Blend),
+    /// Formatos de textura sem equivalente Vulkan (placeholder branco),
+    /// logados uma vez cada.
+    unsupported_tex_logged: HashSet<String>,
     /// Draws enfileirados desde o último `Present`/`readback`.
     pending_draws: Vec<PendingDraw>,
     /// Viewport corrente (`SetViewport`; `None` = alvo inteiro).
@@ -98,6 +131,8 @@ pub struct VulkanGpu {
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
     fs_module: Option<vk::ShaderModule>,
+    /// Módulo do FS texturizado (`difusa * textura(uv)`).
+    fs_textured_module: Option<vk::ShaderModule>,
     /// Arena de vértices pré-transformados (tela→NDC, na CPU): o backend
     /// copia cada draw para cá já em NDC e amarra este buffer, sem mutar
     /// o buffer do jogo. O offset volta a 0 a cada frame (o frame anterior
@@ -108,8 +143,8 @@ pub struct VulkanGpu {
     /// draws já gravados ainda os referenciam, então só são destruídos
     /// no `Drop` (após `device_wait_idle`).
     retired_scratch: Vec<VkBuffer>,
-    /// Cache de pipelines: (FVF, topologia, stride) → pipeline.
-    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32), vk::Pipeline>,
+    /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend) → pipeline.
+    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32, bool, bool, Blend, Blend), vk::Pipeline>,
     /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
     draws_skipped_fvf: u64,
     skipped_fvf_logged: HashSet<u32>,
@@ -409,6 +444,12 @@ impl VulkanGpu {
             queue,
             queue_family,
             buffers: HashMap::new(),
+            textures: HashMap::new(),
+            descriptor_set_layout: None,
+            descriptor_pool: None,
+            sampler: None,
+            blend: (false, Blend::One, Blend::Zero),
+            unsupported_tex_logged: HashSet::new(),
             pending_draws: Vec::new(),
             viewport: None,
             rt_layout: vk::ImageLayout::UNDEFINED,
@@ -419,6 +460,7 @@ impl VulkanGpu {
             pipeline_layout: None,
             vs_module: None,
             fs_module: None,
+            fs_textured_module: None,
             scratch: None,
             scratch_offset: 0,
             retired_scratch: Vec::new(),
@@ -667,18 +709,275 @@ impl VulkanGpu {
         Ok(fb)
     }
 
-    /// Layout de pipeline vazio (sem descriptor sets nem push constants —
-    /// o VS carrega as constantes de escala embutidas por extent).
+    /// Layout de pipeline: inclui o descriptor set das texturas (binding 0,
+    /// sampler combinado). O FS difuso não o declara — um set declarado no
+    /// layout e não usado pelo shader é legal, e não amarrar o set também é.
     fn pipeline_layout(&mut self) -> EmuResult<vk::PipelineLayout> {
         if let Some(l) = self.pipeline_layout {
             return Ok(l);
         }
-        let ci = vk::PipelineLayoutCreateInfo::default();
-        // SAFETY: create_info válido (vazio).
+        let set_layout = self.descriptor_set_layout()?;
+        let ci = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(std::slice::from_ref(&set_layout));
+        // SAFETY: create_info válido (um set layout).
         let layout = unsafe { self.device.create_pipeline_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_pipeline_layout: {e}")))?;
         self.pipeline_layout = Some(layout);
         Ok(layout)
+    }
+
+    /// Layout do descriptor set das texturas: binding 0, sampler combinado,
+    /// visível no fragment shader.
+    fn descriptor_set_layout(&mut self) -> EmuResult<vk::DescriptorSetLayout> {
+        if let Some(l) = self.descriptor_set_layout {
+            return Ok(l);
+        }
+        let binding = vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT);
+        let ci = vk::DescriptorSetLayoutCreateInfo::default()
+            .bindings(std::slice::from_ref(&binding));
+        // SAFETY: create_info válido.
+        let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout: {e}")))?;
+        self.descriptor_set_layout = Some(layout);
+        Ok(layout)
+    }
+
+    /// Pool dos descriptor sets das texturas (1024 sets).
+    fn descriptor_pool(&mut self) -> EmuResult<vk::DescriptorPool> {
+        if let Some(p) = self.descriptor_pool {
+            return Ok(p);
+        }
+        let size = vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(1024);
+        let ci = vk::DescriptorPoolCreateInfo::default()
+            .pool_sizes(std::slice::from_ref(&size))
+            .max_sets(1024);
+        // SAFETY: create_info válido.
+        let pool = unsafe { self.device.create_descriptor_pool(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_descriptor_pool: {e}")))?;
+        self.descriptor_pool = Some(pool);
+        Ok(pool)
+    }
+
+    /// Sampler compartilhado das texturas: LINEAR, WRAP, só o mip 0 (as
+    /// imagens têm 1 nível — ver `create_texture`).
+    fn sampler(&mut self) -> EmuResult<vk::Sampler> {
+        if let Some(s) = self.sampler {
+            return Ok(s);
+        }
+        let ci = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(vk::SamplerAddressMode::REPEAT)
+            .address_mode_v(vk::SamplerAddressMode::REPEAT)
+            .address_mode_w(vk::SamplerAddressMode::REPEAT)
+            .mip_lod_bias(0.0)
+            .anisotropy_enable(false)
+            .min_lod(0.0)
+            .max_lod(0.0);
+        // SAFETY: create_info válido.
+        let sampler = unsafe { self.device.create_sampler(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_sampler: {e}")))?;
+        self.sampler = Some(sampler);
+        Ok(sampler)
+    }
+
+    /// Aloca um descriptor set para uma textura e o aponta para
+    /// (`view`, sampler compartilhado).
+    fn texture_descriptor_set(&mut self, view: vk::ImageView) -> EmuResult<vk::DescriptorSet> {
+        let layout = self.descriptor_set_layout()?;
+        let pool = self.descriptor_pool()?;
+        let sampler = self.sampler()?;
+        let ai = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool)
+            .set_layouts(std::slice::from_ref(&layout));
+        // SAFETY: pool/layout válidos.
+        let sets = unsafe { self.device.allocate_descriptor_sets(&ai) }
+            .map_err(|e| EmuError::Gpu(format!("allocate_descriptor_sets: {e}")))?;
+        let set = sets[0];
+        let image_info = vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image_view(view)
+            .sampler(sampler);
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .dst_array_element(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(std::slice::from_ref(&image_info));
+        // SAFETY: set/view/sampler válidos.
+        unsafe { self.device.update_descriptor_sets(&[write], &[]) };
+        Ok(set)
+    }
+
+    /// Grava um comando único no `self.cmd` e espera a fence. Usado pelos
+    /// uploads de textura (fora de qualquer render pass — o `submit` é
+    /// síncrono a partir do HLE, então o `cmd` está livre).
+    fn record_one_time<F>(&mut self, record: F) -> EmuResult<()>
+    where
+        F: FnOnce(&ash::Device, vk::CommandBuffer) -> EmuResult<()>,
+    {
+        let device = &self.device;
+        let cmd = self.cmd;
+        // SAFETY: command buffer com RESET_COMMAND_BUFFER; objetos válidos.
+        unsafe {
+            device
+                .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("reset_command_buffer: {e}")))?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device
+                .begin_command_buffer(cmd, &begin)
+                .map_err(|e| EmuError::Gpu(format!("begin_command_buffer: {e}")))?;
+        }
+        record(device, cmd)?;
+        // SAFETY: comando gravado.
+        unsafe {
+            device
+                .end_command_buffer(cmd)
+                .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+        }
+        self.submit_and_wait()
+    }
+
+    /// Copia bytes do guest para uma textura (mip 0): staging buffer +
+    /// transição de layout + `copy_buffer_to_image` + volta para
+    /// `SHADER_READ_ONLY_OPTIMAL`. Ignora uploads de mip > 0 (as imagens
+    /// têm 1 nível) e de texturas destruídas.
+    fn update_texture(
+        &mut self,
+        texture: GpuResource,
+        mip: u32,
+        offset: (u32, u32),
+        extent: Extent2D,
+        data: &[u8],
+        row_pitch: u32,
+    ) -> EmuResult<()> {
+        if mip != 0 || data.is_empty() {
+            return Ok(());
+        }
+        let Some(tex) = self.textures.get(&texture) else {
+            return Ok(());
+        };
+        let (format, vk_format, image, layout) =
+            (tex.format, tex.vk_format, tex.image, tex.layout);
+        let (bytes, eff_pitch) =
+            convert_texture_bytes(format, data, row_pitch, extent.width, extent.height);
+        let bpp = texel_bytes(vk_format);
+        if bpp == 0 || eff_pitch == 0 {
+            return Ok(());
+        }
+        let buffer_row_length = eff_pitch / bpp;
+        // Staging buffer host-visible (destruído após o submit — o comando
+        // já foi esperado, então nada mais o referencia).
+        let (staging, staging_mem) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            bytes.len() as u64,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+        )?;
+        // SAFETY: memória host-visible + coerente; intervalo verificado.
+        unsafe {
+            let ptr = self
+                .device
+                .map_memory(staging_mem, 0, bytes.len() as u64, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            self.device.unmap_memory(staging_mem);
+        }
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let old_layout = layout;
+        let res = self.record_one_time(|device, cmd| {
+            // SAFETY: objetos válidos; o comando é one-time e esperado.
+            unsafe {
+                let to_dst = vk::ImageMemoryBarrier::default()
+                    .old_layout(old_layout)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(range)
+                    .src_access_mask(vk::AccessFlags::SHADER_READ)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_dst],
+                );
+                let region = vk::BufferImageCopy::default()
+                    .buffer_offset(0)
+                    .buffer_row_length(buffer_row_length)
+                    .buffer_image_height(0)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_offset(vk::Offset3D {
+                        x: offset.0 as i32,
+                        y: offset.1 as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: extent.width,
+                        height: extent.height,
+                        depth: 1,
+                    });
+                device.cmd_copy_buffer_to_image(
+                    cmd,
+                    staging,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[region],
+                );
+                let to_read = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(range)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_read],
+                );
+            }
+            Ok(())
+        });
+        // SAFETY: staging válido; o comando já foi esperado.
+        unsafe {
+            self.device.destroy_buffer(staging, None);
+            self.device.free_memory(staging_mem, None);
+        }
+        res?;
+        if let Some(tex) = self.textures.get_mut(&texture) {
+            tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        }
+        Ok(())
     }
 
     /// Módulo do vertex shader passthrough (só load/store; independe do
@@ -807,24 +1106,44 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    /// Pipeline para (FVF, topologia, stride), criado sob demanda e
-    /// cacheado. Só o FVF 0x144 existe por enquanto; o chamador já
-    /// filtra outros FVFs no `submit` (ver `draws_skipped_fvf`).
+    /// Módulo do fragment shader texturizado (`difusa * textura(uv)`).
+    fn fs_textured_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_textured_module {
+            return Ok(m);
+        }
+        let words = spirv::textured_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS texturizado inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_textured_module = Some(module);
+        Ok(module)
+    }
+
+    /// Pipeline para (FVF, topologia, stride, texturizado, blend), criado
+    /// sob demanda e cacheado. Só o FVF 0x144 existe por enquanto; o
+    /// chamador já filtra outros FVFs no `submit` (ver `draws_skipped_fvf`).
     fn pipeline_for(
         &mut self,
         fvf: u32,
         primitive: Primitive,
         stride: u32,
+        textured: bool,
+        blend: (bool, Blend, Blend),
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
-        if let Some(p) = self.pipelines.get(&(fvf, topology, stride)) {
+        let key = (fvf, topology, stride, textured, blend.0, blend.1, blend.2);
+        if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         if fvf != FVF_XYZRHW_DIFFUSE_TEX1 {
             return Err(EmuError::Gpu(format!("FVF {fvf:#06x} sem pipeline")));
         }
         let vs = self.vs_module()?;
-        let fs = self.fs_module()?;
+        let fs = if textured {
+            self.fs_textured_module()?
+        } else {
+            self.fs_module()?
+        };
         let layout = self.pipeline_layout()?;
         let render_pass = self.render_pass(false)?;
         // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
@@ -885,8 +1204,17 @@ impl VulkanGpu {
         let ds = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(false)
             .depth_write_enable(false);
+        // Blend do D3D8 (`SetRenderState`): os fatores valem para cor e
+        // alfa (o D3D8 não separa os dois).
+        let (blend_enable, blend_src, blend_dst) = blend;
         let blend_attach = vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(false)
+            .blend_enable(blend_enable)
+            .src_color_blend_factor(blend_factor(blend_src))
+            .dst_color_blend_factor(blend_factor(blend_dst))
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(blend_factor(blend_src))
+            .dst_alpha_blend_factor(blend_factor(blend_dst))
+            .alpha_blend_op(vk::BlendOp::ADD)
             .color_write_mask(vk::ColorComponentFlags::RGBA);
         let cb = vk::PipelineColorBlendStateCreateInfo::default()
             .attachments(std::slice::from_ref(&blend_attach));
@@ -916,8 +1244,7 @@ impl VulkanGpu {
         }
         .map_err(|(_, e)| EmuError::Gpu(format!("create_graphics_pipelines: {e}")))?;
         let pipeline = pipelines[0];
-        self.pipelines
-            .insert((fvf, topology, stride), pipeline);
+        self.pipelines.insert(key, pipeline);
         Ok(pipeline)
     }
 
@@ -970,10 +1297,48 @@ impl VulkanGpu {
         // mutável); o registro depois só lê os valores resolvidos.
         // Cada draw tem seu vertex buffer pré-transformado (tela→NDC) na
         // arena de scratch — ver `prepara_vertices`.
-        let mut prepared: Vec<(PendingDraw, vk::Pipeline, vk::Buffer, vk::DeviceSize)> =
-            Vec::with_capacity(draws.len());
+        let mut prepared: Vec<(
+            PendingDraw,
+            vk::Pipeline,
+            vk::Buffer,
+            vk::DeviceSize,
+            Option<vk::DescriptorSet>,
+            // Passe 2 do MODULATE (`difusa × texel` via blend DST_COLOR):
+            // só para draws texturizados com o blend do jogo desligado.
+            Option<vk::Pipeline>,
+        )> = Vec::with_capacity(draws.len());
         for d in draws {
-            let p = match self.pipeline_for(d.fvf, d.primitive, d.stride) {
+            // A textura pode ter sido destruída depois do Draw: nesse caso
+            // o draw cai para o pipeline difuso (a textura some, o draw não).
+            let descriptor_set = d.texture.and_then(|t| {
+                self.textures.get(&t).map(|tex| tex.descriptor_set)
+            });
+            let textured = descriptor_set.is_some();
+            // MODULATE em dois passes: a aritmética float do FS devolve 0
+            // neste llvmpipe (medido), então o `difusa × texel` do stage 0
+            // é feito com blend de função fixa — passe 1 grava o texel
+            // (blend off), passe 2 grava a difusa com `src=DST_COLOR,
+            // dst=ZERO`. Só quando o blend do jogo está desligado; com o
+            // blend do jogo ligado, o passe único (texel + blend do jogo)
+            // é a aproximação (a difusa é ignorada — ver `textured_fs`).
+            let modulate = if textured && !d.blend.0 {
+                match self.pipeline_for(
+                    d.fvf,
+                    d.primitive,
+                    d.stride,
+                    false,
+                    (true, Blend::DstColor, Blend::Zero),
+                ) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("[vulkan] passe MODULATE ignorado: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let p = match self.pipeline_for(d.fvf, d.primitive, d.stride, textured, d.blend) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -992,7 +1357,7 @@ impl VulkanGpu {
                 size: vb.size,
             };
             match self.prepara_vertices(&vb_copy, d.stride) {
-                Ok((buf, off)) => prepared.push((d, p, buf, off)),
+                Ok((buf, off)) => prepared.push((d, p, buf, off, descriptor_set, modulate)),
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
@@ -1098,8 +1463,23 @@ impl VulkanGpu {
             };
             device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
 
-            for (d, pipeline, vb_buf, vb_off) in &prepared {
+            for (d, pipeline, vb_buf, vb_off, descriptor_set, modulate) in &prepared {
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
+                // Textura ligada: amarra o descriptor set dela (set 0) antes
+                // do draw — o FS texturizado amostra dele.
+                if let Some(set) = descriptor_set {
+                    let layout = self.pipeline_layout;
+                    if let Some(layout) = layout {
+                        device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            layout,
+                            0,
+                            std::slice::from_ref(set),
+                            &[],
+                        );
+                    }
+                }
                 // O buffer amarrado é o scratch pré-transformado (tela→NDC);
                 // `vb_off` é o offset da cópia deste draw na arena.
                 device.cmd_bind_vertex_buffers(
@@ -1128,6 +1508,45 @@ impl VulkanGpu {
                     );
                 } else {
                     device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
+                }
+                // Passe 2 do MODULATE: redesenha a mesma geometria com o
+                // pipeline difuso e blend `src=DST_COLOR, dst=ZERO` — o
+                // framebuffer já tem o texel do passe 1, então o resultado
+                // é `difusa × texel` (cor e alfa). Sem depth, o segundo
+                // passe cobre exatamente os mesmos pixels do primeiro.
+                if let Some(mod_pipeline) = modulate {
+                    device.cmd_bind_pipeline(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        *mod_pipeline,
+                    );
+                    device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        std::slice::from_ref(vb_buf),
+                        std::slice::from_ref(vb_off),
+                    );
+                    if let Some(ib_res) = d.ib {
+                        let Some(ib) = self.buffers.get(&ib_res) else {
+                            continue;
+                        };
+                        let ty = if d.index_format == 102 {
+                            vk::IndexType::UINT32
+                        } else {
+                            vk::IndexType::UINT16
+                        };
+                        device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                        device.cmd_draw_indexed(
+                            cmd,
+                            d.vertex_count,
+                            1,
+                            d.first_index,
+                            d.vertex_offset,
+                            0,
+                        );
+                    } else {
+                        device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
+                    }
                 }
             }
 
@@ -1162,6 +1581,22 @@ impl VulkanGpu {
     }
 }
 
+/// Mapeia um fator de blend do emulador para o fator Vulkan.
+fn blend_factor(b: Blend) -> vk::BlendFactor {
+    match b {
+        Blend::Zero => vk::BlendFactor::ZERO,
+        Blend::One => vk::BlendFactor::ONE,
+        Blend::SrcAlpha => vk::BlendFactor::SRC_ALPHA,
+        Blend::InvSrcAlpha => vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        Blend::SrcColor => vk::BlendFactor::SRC_COLOR,
+        Blend::InvSrcColor => vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+        Blend::DstAlpha => vk::BlendFactor::DST_ALPHA,
+        Blend::InvDstAlpha => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
+        Blend::DstColor => vk::BlendFactor::DST_COLOR,
+        Blend::InvDstColor => vk::BlendFactor::ONE_MINUS_DST_COLOR,
+    }
+}
+
 /// Mapeia a topologia D3D para a topologia Vulkan.
 fn primitive_topology(p: Primitive) -> vk::PrimitiveTopology {
     match p {
@@ -1171,6 +1606,120 @@ fn primitive_topology(p: Primitive) -> vk::PrimitiveTopology {
         Primitive::TriangleList => vk::PrimitiveTopology::TRIANGLE_LIST,
         Primitive::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
         Primitive::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
+    }
+}
+
+/// Bytes por texel de um formato Vulkan de textura (0 = desconhecido).
+fn texel_bytes(format: vk::Format) -> u32 {
+    match format {
+        vk::Format::B8G8R8A8_UNORM => 4,
+        vk::Format::R5G6B5_UNORM_PACK16
+        | vk::Format::A1R5G5B5_UNORM_PACK16
+        | vk::Format::A4R4G4B4_UNORM_PACK16 => 2,
+        _ => 0,
+    }
+}
+
+/// Mapeia o formato do emulador para o formato Vulkan da imagem.
+/// Devolve `(vk_format, converte_para_bgra8_na_cpu)`:
+/// - 32 bits BGRA vai direto (`B8G8R8A8_UNORM` — o layout de bytes do
+///   `A8R8G8B8` do D3D é idêntico ao BGRA8);
+/// - `A8`/`L8`/`A8L8` viram BGRA8 na CPU (o FS é agnóstico a formato e
+///   sempre amostra BGRA8);
+/// - 16 bits vão para os formatos packed correspondentes;
+/// - o resto (`P8`, DXT, `V8U8`, profundidade) não tem equivalente aqui:
+///   `None` — o chamador cria um placeholder branco e loga.
+fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
+    use TextureFormat::*;
+    match format {
+        A8R8G8B8 | X8R8G8B8 => (Some(vk::Format::B8G8R8A8_UNORM), false),
+        R5G6B5 => (Some(vk::Format::R5G6B5_UNORM_PACK16), false),
+        X1R5G5B5 | A1R5G5B5 => (Some(vk::Format::A1R5G5B5_UNORM_PACK16), false),
+        A4R4G4B4 => (Some(vk::Format::A4R4G4B4_UNORM_PACK16), false),
+        A8 | L8 | A8L8 => (Some(vk::Format::B8G8R8A8_UNORM), true),
+        _ => (None, false),
+    }
+}
+
+/// Converte os bytes do guest para o layout da imagem Vulkan.
+/// Devolve `(bytes, row_pitch)` — o pitch pode mudar (`A8`/`L8`/`A8L8`
+/// viram BGRA8, 4 bytes por pixel).
+/// - `X8R8G8B8`: o byte X (alfa) vai para 0xFF — sem alfa no D3D, e um 0x00
+///   ali deixaria a textura transparente com o blend ligado;
+/// - `X1R5G5B5`: o bit X (alfa) vai para 1, pelo mesmo motivo;
+/// - `A8` → BGRA8 branco com alfa = valor; `L8` → BGRA8 (L,L,L,255);
+///   `A8L8` → BGRA8 (L,L,L,A);
+/// - demais: os bytes vão como estão.
+fn convert_texture_bytes(
+    format: TextureFormat,
+    data: &[u8],
+    row_pitch: u32,
+    width: u32,
+    height: u32,
+) -> (Vec<u8>, u32) {
+    use TextureFormat::*;
+    match format {
+        X8R8G8B8 => {
+            let mut out = data.to_vec();
+            let stride = row_pitch as usize;
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = y * stride + x * 4 + 3;
+                    if i < out.len() {
+                        out[i] = 0xFF;
+                    }
+                }
+            }
+            (out, row_pitch)
+        }
+        X1R5G5B5 => {
+            let mut out = data.to_vec();
+            let stride = row_pitch as usize;
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = y * stride + x * 2;
+                    if i + 1 < out.len() {
+                        let v = u16::from_le_bytes([out[i], out[i + 1]]) | 0x8000;
+                        out[i..i + 2].copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+            (out, row_pitch)
+        }
+        A8 | L8 | A8L8 => {
+            let in_bpp = match format {
+                A8 | L8 => 1,
+                _ => 2,
+            };
+            let in_stride = row_pitch as usize;
+            let mut out = vec![0u8; (width as usize) * 4 * (height as usize)];
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = y * in_stride + x * in_bpp;
+                    if i + in_bpp > data.len() {
+                        break;
+                    }
+                    let o = (y * width as usize + x) * 4;
+                    match format {
+                        A8 => {
+                            let a = data[i];
+                            out[o..o + 4].copy_from_slice(&[0xFF, 0xFF, 0xFF, a]);
+                        }
+                        L8 => {
+                            let l = data[i];
+                            out[o..o + 4].copy_from_slice(&[l, l, l, 0xFF]);
+                        }
+                        _ => {
+                            let l = data[i];
+                            let a = data[i + 1];
+                            out[o..o + 4].copy_from_slice(&[l, l, l, a]);
+                        }
+                    }
+                }
+            }
+            (out, width * 4)
+        }
+        _ => (data.to_vec(), row_pitch),
     }
 }
 
@@ -1187,9 +1736,150 @@ impl GpuBackend for VulkanGpu {
         Ok(self.device_name.clone())
     }
 
-    fn create_texture(&mut self, _desc: TextureDesc) -> EmuResult<GpuResource> {
+    fn create_texture(&mut self, desc: TextureDesc) -> EmuResult<GpuResource> {
+        // As imagens têm 1 nível de mip (só o nível 0 é enviado; ver
+        // `update_texture`): o sampler usa `maxLod = 0`, então a amostragem
+        // nunca lê outro nível. Cubos (`faces = 6`) viram imagem 2D por
+        // enquanto (o jogo nunca cria cubos — ver `d3d8.rs`).
+        if desc.faces != 1 {
+            eprintln!(
+                "[vulkan] textura com faces={} tratada como 2D (sem cubemap)",
+                desc.faces
+            );
+        }
+        let (vk_format, _) = texture_vk_format(desc.format);
+        let vk_format = match vk_format {
+            Some(f) => f,
+            None => {
+                let name = format!("{:?}", desc.format);
+                if self.unsupported_tex_logged.insert(name.clone()) {
+                    eprintln!(
+                        "[vulkan] formato de textura sem equivalente Vulkan: {name} — placeholder branco"
+                    );
+                }
+                vk::Format::B8G8R8A8_UNORM
+            }
+        };
+        let extent = vk::Extent3D {
+            width: desc.extent.width.max(1),
+            height: desc.extent.height.max(1),
+            depth: 1,
+        };
+        let ci = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk_format)
+            .extent(extent)
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        // SAFETY: ci válido.
+        let image = unsafe { self.device.create_image(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_image (textura): {e}")))?;
+        // SAFETY: image válida.
+        let req = unsafe { self.device.get_image_memory_requirements(image) };
+        // Prefere DEVICE_LOCAL; cai para HOST_VISIBLE se o device não tiver.
+        let mem_type = find_memory_type(
+            &self.instance,
+            self.physical,
+            req.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )
+        .or_else(|_| {
+            find_memory_type(
+                &self.instance,
+                self.physical,
+                req.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+        })?;
+        let alloc = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(mem_type);
+        // SAFETY: alloc válido.
+        let memory = unsafe { self.device.allocate_memory(&alloc, None) }
+            .map_err(|e| EmuError::Gpu(format!("allocate_memory (textura): {e}")))?;
+        // SAFETY: image e memory válidos.
+        unsafe { self.device.bind_image_memory(image, memory, 0) }
+            .map_err(|e| EmuError::Gpu(format!("bind_image_memory (textura): {e}")))?;
+        let view = create_image_view(&self.device, image, vk_format, vk::ImageAspectFlags::COLOR)?;
+        let descriptor_set = self.texture_descriptor_set(view)?;
+        // Limpa a imagem para branco opaco e deixa em
+        // `SHADER_READ_ONLY_OPTIMAL`: draws antes de qualquer upload
+        // amostram branco (o visual difuso de antes é preservado).
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        self.record_one_time(|device, cmd| {
+            // SAFETY: objetos válidos; o comando é one-time e esperado.
+            unsafe {
+                let to_dst = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(range)
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_dst],
+                );
+                let clear = vk::ClearColorValue {
+                    float32: [1.0, 1.0, 1.0, 1.0],
+                };
+                device.cmd_clear_color_image(
+                    cmd,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &clear,
+                    &[range],
+                );
+                let to_read = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(range)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_read],
+                );
+            }
+            Ok(())
+        })?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
+        self.textures.insert(r, VkTexture {
+            image,
+            memory,
+            view,
+            descriptor_set,
+            format: desc.format,
+            vk_format,
+            extent: desc.extent,
+            layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        });
         Ok(r)
     }
 
@@ -1245,9 +1935,22 @@ impl GpuBackend for VulkanGpu {
                 offset,
                 data,
             } => self.update_buffer(buffer, offset, &data),
+            GpuCommand::UpdateTexture {
+                texture,
+                mip,
+                offset,
+                extent,
+                data,
+                row_pitch,
+            } => self.update_texture(texture, mip, offset, extent, &data, row_pitch),
+            GpuCommand::SetBlend { enable, src, dst } => {
+                self.blend = (enable, src, dst);
+                Ok(())
+            }
             GpuCommand::Draw {
                 vertex_buffer,
                 index_buffer,
+                texture,
                 vertex_count,
                 first_vertex,
                 first_index,
@@ -1271,9 +1974,14 @@ impl GpuBackend for VulkanGpu {
                 if vertex_count == 0 {
                     return Ok(());
                 }
+                // A textura pode ter sido destruída depois do Draw — o
+                // frame cai para o pipeline difuso (ver
+                // `record_and_submit_frame`).
                 self.pending_draws.push(PendingDraw {
                     vb: vertex_buffer,
                     ib: index_buffer,
+                    texture,
+                    blend: self.blend,
                     vertex_count,
                     first_vertex,
                     first_index,
@@ -1362,11 +2070,9 @@ impl GpuBackend for VulkanGpu {
                 }
                 Ok(())
             }
-            GpuCommand::Sync
-            | GpuCommand::SetRenderTarget(_)
-            | GpuCommand::SetPipeline(_)
-            | GpuCommand::UpdateTexture { .. }
-            | GpuCommand::SetBlend { .. } => Ok(()),
+            GpuCommand::Sync | GpuCommand::SetRenderTarget(_) | GpuCommand::SetPipeline(_) => {
+                Ok(())
+            }
         }
     }
 
@@ -1404,8 +2110,15 @@ impl GpuBackend for VulkanGpu {
                 a: 1.0,
             })?;
         } else {
-            // Garante que a limpeza já terminou antes de copiar.
-            self.submit_and_wait()?;
+            // Garante que o trabalho anterior terminou antes de copiar.
+            // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
+            // obsoletos de um upload de textura (o staging buffer já foi
+            // destruído — re-submeter é use-after-free e segfault; medido
+            // no run de 2B, que caía dentro de `readback`). O `flush()` do
+            // emu-cli já espera o device; isto é só uma garantia extra.
+            // SAFETY: device válido.
+            unsafe { self.device.device_wait_idle() }
+                .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
         }
         let device = &self.device;
         let cmd = self.cmd;
@@ -1479,6 +2192,16 @@ impl GpuBackend for VulkanGpu {
                 self.device.free_memory(vb.memory, None);
             }
         }
+        if let Some(tex) = self.textures.remove(&res) {
+            // SAFETY: imagem/view/memória válidos. O descriptor set fica
+            // no pool (liberado no `Drop`); draws pendentes com a textura
+            // caem para o pipeline difuso (ver `record_and_submit_frame`).
+            unsafe {
+                self.device.destroy_image_view(tex.view, None);
+                self.device.destroy_image(tex.image, None);
+                self.device.free_memory(tex.memory, None);
+            }
+        }
         Ok(())
     }
 
@@ -1497,11 +2220,25 @@ impl Drop for VulkanGpu {
                 self.device.destroy_buffer(vb.buffer, None);
                 self.device.free_memory(vb.memory, None);
             }
+            for (_, tex) in self.textures.drain() {
+                self.device.destroy_image_view(tex.view, None);
+                self.device.destroy_image(tex.image, None);
+                self.device.free_memory(tex.memory, None);
+            }
             for (_, p) in self.pipelines.drain() {
                 self.device.destroy_pipeline(p, None);
             }
             if let Some(l) = self.pipeline_layout.take() {
                 self.device.destroy_pipeline_layout(l, None);
+            }
+            if let Some(pool) = self.descriptor_pool.take() {
+                self.device.destroy_descriptor_pool(pool, None);
+            }
+            if let Some(l) = self.descriptor_set_layout.take() {
+                self.device.destroy_descriptor_set_layout(l, None);
+            }
+            if let Some(s) = self.sampler.take() {
+                self.device.destroy_sampler(s, None);
             }
             if let Some(fb) = self.framebuffer.take() {
                 self.device.destroy_framebuffer(fb, None);
@@ -1524,6 +2261,9 @@ impl Drop for VulkanGpu {
                 self.device.destroy_shader_module(m, None);
             }
             if let Some(m) = self.fs_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_textured_module.take() {
                 self.device.destroy_shader_module(m, None);
             }
             self.device.destroy_buffer(self.rt_buffer, None);
@@ -1746,6 +2486,7 @@ mod tests {
         gpu.submit(GpuCommand::Draw {
             vertex_buffer: vb,
             index_buffer: None,
+            texture: None,
             vertex_count: 3,
             first_vertex: 0,
             first_index: 0,
@@ -1767,4 +2508,290 @@ mod tests {
             "triângulo deveria pintar pixels, só {nonblack} não-pretos"
         );
     }
+
+    /// Triângulo com UVs (0,0),(1,0),(0,1) sobre uma textura 2×2
+    /// A8R8G8B8: o centro do triângulo amostra o texel inferior-esquerdo.
+    /// Confere que o FS texturizado amostra a textura e multiplica pela
+    /// difusa (branca) — sem textura o triângulo seria branco.
+    #[test]
+    fn draw_triangulo_texturizado_amostra_texels() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Textura 2×2: TL=vermelho, TR=verde, BL=azul, BR=branco (BGRA8 na
+        // memória: B,G,R,A — `A8R8G8B8` do D3D tem o mesmo layout).
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 2, height: 2 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+            })
+            .unwrap();
+        // Linhas: y=0 (topo): vermelho, verde; y=1: azul, branco.
+        let tex_data: Vec<u8> = vec![
+            0x00, 0x00, 0xFF, 0xFF, // vermelho (B=0,G=0,R=255)
+            0x00, 0xFF, 0x00, 0xFF, // verde
+            0xFF, 0x00, 0x00, 0xFF, // azul
+            0xFF, 0xFF, 0xFF, 0xFF, // branco
+        ];
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 2, height: 2 },
+            data: tex_data,
+            row_pitch: 8,
+        })
+        .unwrap();
+
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        // Triângulo grande, difusa branca, UVs (0,0),(1,0),(0.5,1): o
+        // centro (160,100) tem UV ≈ (0.5, 0.5) — entre os 4 texels.
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (10.0f32, 10.0f32, 0.0f32, 0.0f32),
+            (310.0, 10.0, 1.0, 0.0),
+            (160.0, 190.0, 0.5, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difuso
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        // O centro do triângulo (160,100) amostra UV≈(0.5,0.5): mistura dos
+        // 4 texels com filtro LINEAR — cinza médio, nem branco nem preto.
+        // Em BGRA8 na memória: [B, G, R, A].
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            (100..=160).contains(&r) && (100..=160).contains(&g) && (100..=160).contains(&b),
+            "centro deveria ser cinza médio da mistura dos 4 texels, saiu BGR=({b},{g},{r})"
+        );
+        // Os cantos do triângulo carregam as cores dos texels (não-brancos).
+        let nonwhite = px
+            .chunks_exact(4)
+            .filter(|p| !(p[0] == 255 && p[1] == 255 && p[2] == 255) && (p[0] != 0 || p[1] != 0 || p[2] != 0))
+            .count();
+        assert!(
+            nonwhite > 1000,
+            "triângulo texturizado deveria ter pixels coloridos, só {nonwhite}"
+        );
+    }
+
+    /// Textura branca com alfa 128 + blend SRC_ALPHA/INV_SRC_ALPHA sobre
+    /// preto: o triângulo sai cinza ≈ 127. Valida o pipeline de blend
+    /// (`SetBlend` → pipeline com blend) de ponta a ponta.
+    #[test]
+    fn draw_texturizado_com_blend_alpha() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![0xFF, 0xFF, 0xFF, 0x80], // branco, alfa 128
+            row_pitch: 4,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::SetBlend {
+            enable: true,
+            src: emu_api::gpu::Blend::SrcAlpha,
+            dst: emu_api::gpu::Blend::InvSrcAlpha,
+        })
+        .unwrap();
+
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes());
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        // Centro (160,100): FS devolve branco com alfa 128; o blend faz
+        // `255 × (128/255) + 0 × (127/255)` ≈ 128 em cada canal.
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            (115..=140).contains(&r) && (115..=140).contains(&g) && (115..=140).contains(&b),
+            "centro deveria ser cinza ≈ 128 (blend 128/255), saiu BGR=({b},{g},{r})"
+        );
+    }
+
+    /// MODULATE em dois passes: triângulo com difusa vermelha e textura
+    /// branca 1×1, blend do jogo desligado. Passe 1 grava o texel branco;
+    /// passe 2 multiplica pela difusa via `DST_COLOR`. O centro deve sair
+    /// vermelho — se o passe 2 faltasse, sairia branco (só o texel).
+    #[test]
+    fn draw_texturizado_modulate_difusa_vermelha() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco
+            row_pitch: 4,
+        })
+        .unwrap();
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes());
+            // Difusa vermelha (A8R8G8B8 0xFFFF0000; bytes B,G,R,A).
+            data.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            r > 200 && g < 50 && b < 50,
+            "centro deveria ser vermelho (difusa × texel branco), saiu BGR=({b},{g},{r})"
+        );
+    }
+
 }

@@ -384,6 +384,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
             GpuCommand::Draw {
                 vertex_buffer,
                 index_buffer,
+                texture,
                 vertex_count,
                 first_vertex,
                 first_index,
@@ -395,6 +396,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
             } => Some((
                 *vertex_buffer,
                 *index_buffer,
+                *texture,
                 *vertex_count,
                 *first_vertex,
                 *first_index,
@@ -408,10 +410,11 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
         })
         .collect();
     assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
-    let (v, idx, count, start, first_index, vertex_offset, index_format, prim, fvf, stride) =
+    let (v, idx, texture, count, start, first_index, vertex_offset, index_format, prim, fvf, stride) =
         draws[0];
     assert_eq!(v, GpuResource(gpu_id));
     assert_eq!(idx, None);
+    assert_eq!(texture, None, "sem SetTexture, nenhum texel ligado");
     assert_eq!(count, 6, "2 triângulos = 6 vértices");
     assert_eq!(start, 3);
     assert_eq!(first_index, 0);
@@ -472,6 +475,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
         GpuCommand::Draw {
             vertex_buffer,
             index_buffer,
+            texture,
             vertex_count,
             first_vertex,
             first_index,
@@ -483,6 +487,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
         } => Some((
             *vertex_buffer,
             *index_buffer,
+            *texture,
             *vertex_count,
             *first_vertex,
             *first_index,
@@ -494,10 +499,11 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
         )),
         _ => None,
     });
-    let (v, idx, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride) =
+    let (v, idx, texture, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride) =
         draw.expect("deve emitir Draw");
     assert_eq!(v, GpuResource(vb_gpu));
     assert_eq!(idx, Some(GpuResource(ib_gpu)));
+    assert_eq!(texture, None, "sem SetTexture, nenhum texel ligado");
     // 2 triângulos = 6 índices (a contagem sai de primCount, não de NumVertices).
     assert_eq!(count, 6);
     assert_eq!(first_vertex, 0);
@@ -628,11 +634,13 @@ fn d3d8_create_cube_e_volume_texture_preenchem_o_out_param() {
     assert_ne!(cube, 0, "CreateCubeTexture deve preencher ppCubeTexture");
     assert_eq!(m.com_kind(cube).as_deref(), Some("IDirect3DCubeTexture8"));
 
-    // GetCubeMapSurface(face, level, **surface) — 3 args, out em args[2] (não args[1]).
+    // GetCubeMapSurface(face, level, **surface) — slot 15 na vtable real
+    // (19 entradas; o slot 12 era da vtable antiga, errada) — 3 args,
+    // out em args[2].
     let out2 = out + 4;
     let gcm: [u32; 8] = [0, 0, out2, 0, 0, 0, 0, 0];
     let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 12, cube, &gcm).unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &gcm).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 3, "GetCubeMapSurface recebe três argumentos");
     assert_ne!(
@@ -656,10 +664,11 @@ fn d3d8_create_cube_e_volume_texture_preenchem_o_out_param() {
         Some("IDirect3DVolumeTexture8")
     );
 
-    // GetVolumeLevel(level, **volume) — 2 args, out em args[1].
+    // GetVolumeLevel(level, **volume) — slot 15 na vtable real (19
+    // entradas) — 2 args, out em args[1].
     let gvl: [u32; 8] = [0, out2, 0, 0, 0, 0, 0, 0];
     let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 12, vol, &gvl).unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 15, vol, &gvl).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 2, "GetVolumeLevel recebe dois argumentos");
     assert_ne!(
@@ -691,4 +700,153 @@ fn d3d8_set_indices_get_indices_roundtrip_e_limpa() {
     let off: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
     emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 85, 0, &off).unwrap();
     assert!(m.index_buffer.is_none());
+}
+
+/// Cria uma textura pelo slot 20 e devolve `(this, gpu_id)`.
+/// `fmt` é o `D3DFMT` (21 = `A8R8G8B8`, 22 = `X8R8G8B8`).
+fn create_texture(m: &mut emu_core::Machine, w: u32, h: u32, levels: u32, fmt: u32, out: u32) -> (u32, u32) {
+    let args: [u32; 8] = [w, h, levels, 0, fmt, 0, out, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 20, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 7);
+    let this = m.mem.read_u32(out).unwrap();
+    assert_ne!(this, 0, "CreateTexture deve preencher ppTexture");
+    let gpu_id = m.com_data(this, 4);
+    assert_ne!(gpu_id, 0, "CreateTexture deve criar o recurso no backend");
+    (this, gpu_id)
+}
+
+#[test]
+fn d3d8_create_texture_cria_recurso_gpu_e_guarda_dims() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (tex, gpu_id) = create_texture(&mut m, 64, 64, 1, 21, out);
+    assert_eq!(gpu_id, 1, "primeiro recurso do RecordingGpu");
+    assert_eq!(m.com_data(tex, 0), 64, "w");
+    assert_eq!(m.com_data(tex, 1), 64, "h");
+    assert_eq!(m.com_data(tex, 2), 1, "níveis efetivos");
+    assert_eq!(m.com_data(tex, 3), 21, "formato D3D");
+    assert_eq!(m.com_data(tex, 5), 1, "tem recurso GPU");
+    assert_ne!(m.com_data(tex, 6), 0, "buffer de pixels do guest");
+    assert_eq!(m.counters.tex_create, 1);
+}
+
+#[test]
+fn d3d8_create_texture_levels_zero_vira_cadeia_completa() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // levels=0 = cadeia completa: 64→32→16→8→4→2→1 = 7 níveis.
+    let (tex, _gpu_id) = create_texture(&mut m, 64, 64, 0, 21, out);
+    assert_eq!(m.com_data(tex, 2), 7, "levels=0 vira a cadeia completa");
+    // GetLevelCount (slot 13) devolve a contagem efetiva.
+    let args: [u32; 8] = [0; 8];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 13, tex, &args).unwrap();
+    assert_eq!(ret, 7);
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn d3d8_set_texture_draw_leva_textura() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (tex, gpu_id) = create_texture(&mut m, 64, 64, 1, 21, out);
+    // SetTexture(stage=0, tex)
+    let st: [u32; 8] = [0, tex, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 61, 0, &st).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    assert_eq!(m.counters.set_texture_nonnull, 1);
+
+    let (vb, _content, _vb_gpu) = create_vb(&mut m, 64, 0x112, out);
+    let ss: [u32; 8] = [0, vb, 32, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 83, 0, &ss).unwrap();
+    let dp: [u32; 8] = [4, 0, 1, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, 0, &dp).unwrap();
+
+    let log = log.lock().unwrap();
+    let draw = log.iter().find_map(|c| match c {
+        GpuCommand::Draw { texture, .. } => Some(*texture),
+        _ => None,
+    });
+    assert_eq!(
+        draw,
+        Some(Some(GpuResource(gpu_id))),
+        "o Draw deve carregar a textura ligada no stage 0"
+    );
+    assert_eq!(m.counters.draw_tex_bound, 1);
+}
+
+#[test]
+fn d3d8_surface_lock_unlock_envia_update_texture() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+    let locked = out + 0x100;
+    let surf_out = out + 0x200;
+
+    let (tex, gpu_id) = create_texture(&mut m, 32, 32, 1, 21, out);
+    // GetSurfaceLevel(level=0, ppSurface)
+    let gsl: [u32; 8] = [0, surf_out, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 15, tex, &gsl).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    let surf = m.mem.read_u32(surf_out).unwrap();
+    assert_ne!(surf, 0, "GetSurfaceLevel deve preencher ppSurface");
+    assert_eq!(m.counters.tex_get_surface_level, 1);
+
+    // LockRect(pLockedRect, pRect=0, flags=0) -> D3DLOCKED_RECT {pitch, pBits}
+    let lr: [u32; 8] = [locked, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 9, surf, &lr).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+    let pitch = m.mem.read_u32(locked).unwrap();
+    let bits = m.mem.read_u32(locked + 4).unwrap();
+    assert_eq!(pitch, 32 * 4, "pitch = w × bpp (A8R8G8B8)");
+    assert_ne!(bits, 0);
+    // Escreve um pixel vermelho (BGRA) no início do buffer.
+    m.mem.write_u32(bits, 0x00_00_FF_FF).unwrap();
+
+    // UnlockRect() -> envia os pixels à GPU.
+    let ur: [u32; 8] = [0; 8];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, surf, &ur).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 0);
+    assert_eq!(m.counters.surf_unlockrect, 1);
+    assert_eq!(m.counters.tex_uploads, 1, "UnlockRect envia um upload");
+
+    let log = log.lock().unwrap();
+    let up = log.iter().find_map(|c| match c {
+        GpuCommand::UpdateTexture {
+            texture,
+            mip,
+            offset,
+            extent,
+            data,
+            row_pitch,
+        } => Some((*texture, *mip, *offset, *extent, data.clone(), *row_pitch)),
+        _ => None,
+    });
+    let (t, mip, offset, extent, data, row_pitch) =
+        up.expect("UnlockRect deve enviar UpdateTexture");
+    assert_eq!(t, GpuResource(gpu_id));
+    assert_eq!(mip, 0);
+    assert_eq!(offset, (0, 0));
+    assert_eq!(extent, Extent2D { width: 32, height: 32 });
+    assert_eq!(row_pitch, 128);
+    assert_eq!(data.len(), 32 * 32 * 4);
+    assert_eq!(data[0..4], [0xFF, 0xFF, 0x00, 0x00], "pixel vermelho no início");
 }

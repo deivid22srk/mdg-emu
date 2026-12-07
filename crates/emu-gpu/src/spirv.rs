@@ -4,12 +4,12 @@
 //! dois módulos abaixo são montados palavra por palavra por um builder
 //! pequeno e determinístico, a partir das instruções SPIR-V 1.0. O vertex
 //! shader é um passthrough para vértices pré-transformados (FVF XYZRHW):
-//! ele só repassa posição (já em NDC) e cor difusa — a conversão de
+//! ele só repassa posição (já em NDC), cor difusa e UV — a conversão de
 //! espaço de tela para NDC é feita na CPU pelo backend, porque neste
 //! llvmpipe um VS que calcula `gl_Position` com aritmética float não
-//! produz fragmentos (ver `passthrough_vs`). O fragment shader só
-//! devolve a cor interpolada (sem textura — texturas vêm depois do
-//! primeiro frame).
+//! produz fragmentos (ver `passthrough_vs`). O fragment shader texturizado
+//! faz `difusa * textura(uv)` (o `MODULATE` do stage 0 do D3D8); o difuso
+//! puro fica para draws sem textura ligada.
 //!
 //! Quando o emissor de verdade (`emu-spirv`, M11) existir, estes dois
 //! shaders devem migrar para lá.
@@ -36,6 +36,8 @@ mod op {
     pub const TYPE_VOID: u16 = 19;
     pub const TYPE_FLOAT: u16 = 22;
     pub const TYPE_VECTOR: u16 = 23;
+    pub const TYPE_IMAGE: u16 = 25;
+    pub const TYPE_SAMPLED_IMAGE: u16 = 27;
     pub const TYPE_POINTER: u16 = 32;
     pub const TYPE_FUNCTION: u16 = 33;
     pub const CONSTANT: u16 = 43;
@@ -45,12 +47,14 @@ mod op {
     pub const LABEL: u16 = 248;
     pub const LOAD: u16 = 61;
     pub const STORE: u16 = 62;
+    pub const IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87;
     pub const RETURN: u16 = 253;
     pub const FUNCTION_END: u16 = 56;
 }
 
 /// Storage classes.
 mod storage {
+    pub const UNIFORM_CONSTANT: u32 = 0;
     pub const INPUT: u32 = 1;
     pub const OUTPUT: u32 = 3;
 }
@@ -58,6 +62,8 @@ mod storage {
 /// Decorations.
 mod decoration {
     pub const LOCATION: u32 = 30;
+    pub const BINDING: u32 = 33;
+    pub const DESCRIPTOR_SET: u32 = 34;
     pub const BUILT_IN: u32 = 11;
 }
 
@@ -129,10 +135,11 @@ impl Builder {
 ///
 /// Entradas: `location 0` = `vec4` posição, `location 1` = `vec4` cor
 /// difusa (atributo `B8G8R8A8_UNORM` — o formato já entrega RGBA na
-/// ordem certa). A coordenada de textura (`location 2`) existe no vertex
-/// input, mas o shader não a consome.
+/// ordem certa), `location 2` = `vec2` UV. A coordenada de textura é
+/// repassada ao FS (só load/store — ver o aviso sobre aritmética abaixo).
 ///
-/// Saídas: `gl_Position` e a cor difusa em `location 0`.
+/// Saídas: `gl_Position`, a cor difusa em `location 0` e o UV em
+/// `location 1`.
 ///
 /// O shader é só load/store, de propósito: a conversão de espaço de tela
 /// para NDC (`x * 2/w - 1`, `y * 2/h - 1`) é feita na CPU pelo backend
@@ -155,39 +162,51 @@ pub fn passthrough_vs() -> Vec<u32> {
     let void = b.id();
     let float = b.id();
     let vec4 = b.id();
+    let vec2 = b.id();
     let ptr_in_vec4 = b.id();
+    let ptr_in_vec2 = b.id();
     let ptr_out_vec4 = b.id();
+    let ptr_out_vec2 = b.id();
     let fn_ty = b.id();
     let in_pos = b.id();
     let in_col = b.id();
+    let in_uv = b.id();
     let out_pos = b.id();
     let out_col = b.id();
+    let out_uv = b.id();
     let main = b.id();
 
     let mut ep = vec![exec_model::VERTEX, main];
     ep.extend(Builder::string_words("main"));
-    ep.extend([in_pos, in_col, out_pos, out_col]);
+    ep.extend([in_pos, in_col, in_uv, out_pos, out_col, out_uv]);
     b.instr(op::ENTRY_POINT, &ep);
 
     b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
     b.instr(
         op::DECORATE,
         &[out_pos, decoration::BUILT_IN, built_in::POSITION],
     );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec2, storage::OUTPUT, vec2]);
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec2, out_uv, storage::OUTPUT]);
 
     b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
     let label = b.id();
@@ -196,9 +215,12 @@ pub fn passthrough_vs() -> Vec<u32> {
     b.instr(op::LOAD, &[vec4, pos, in_pos]);
     let col = b.id();
     b.instr(op::LOAD, &[vec4, col, in_col]);
+    let uv = b.id();
+    b.instr(op::LOAD, &[vec2, uv, in_uv]);
     // gl_Position = in_pos (já em NDC — pré-transformado na CPU).
     b.instr(op::STORE, &[out_pos, pos]);
     b.instr(op::STORE, &[out_col, col]);
+    b.instr(op::STORE, &[out_uv, uv]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 
@@ -255,6 +277,105 @@ pub fn diffuse_fs() -> Vec<u32> {
     b.finish()
 }
 
+/// Fragment shader texturizado: `out = difusa * textura(uv)`.
+///
+/// Fragment shader texturizado: devolve o texel amostrado em `uv`
+/// (`location 1`), sem multiplicar pela cor difusa.
+///
+/// Por quê sem o `MODULATE` (`difusa * textura`) aqui: neste llvmpipe
+/// (Mesa 25.2), aritmética float no FS (`OpFAdd`/`OpFMul`) devolve 0 —
+/// medido nos testes (o `col * texel` pintava preto, o `texel` sozinho
+/// pinta certo). É o mesmo defeito do VS que calcula `gl_Position` com
+/// aritmética (ver `passthrough_vs`). O MODULATE é feito no backend em
+/// dois passes com blend de função fixa (`DST_COLOR` — ver
+/// `vulkan.rs::record_and_submit_frame`): passe 1 grava o texel, passe 2
+/// grava a difusa com `src=DST_COLOR, dst=ZERO`. Quando a difusa é
+/// branca (o caso do texto do título), o passe 1 já é o resultado final.
+///
+/// Entradas: `location 0` = cor difusa, `location 1` = UV; o sampler
+/// combinado vive no set 0, binding 0.
+pub fn textured_fs() -> Vec<u32> {
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]); // Shader
+    b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
+
+    let void = b.id();
+    let float = b.id();
+    let vec4 = b.id();
+    let vec2 = b.id();
+    // OpTypeImage: Sampled Type=float, Dim=2D(1), Depth=0, Arrayed=0,
+    // MS=0, Sampled=1, Image Format=Unknown(0).
+    let image = b.id();
+    let sampled_image = b.id();
+    let ptr_in_vec4 = b.id();
+    let ptr_in_vec2 = b.id();
+    let ptr_out_vec4 = b.id();
+    let ptr_sampled_image = b.id();
+    let fn_ty = b.id();
+    let in_col = b.id();
+    let in_uv = b.id();
+    let tex = b.id();
+    let out_col = b.id();
+    let main = b.id();
+
+    let mut ep = vec![exec_model::FRAGMENT, main];
+    ep.extend(Builder::string_words("main"));
+    ep.extend([in_col, in_uv, tex, out_col]);
+    b.instr(op::ENTRY_POINT, &ep);
+    b.instr(op::EXECUTION_MODE, &[main, exec_mode::ORIGIN_UPPER_LEFT]);
+
+    b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[tex, decoration::DESCRIPTOR_SET, 0]);
+    b.instr(op::DECORATE, &[tex, decoration::BINDING, 0]);
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_IMAGE, &[image, float, 1, 0, 0, 0, 1, 0]);
+    b.instr(op::TYPE_SAMPLED_IMAGE, &[sampled_image, image]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_sampled_image, storage::UNIFORM_CONSTANT, sampled_image],
+    );
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
+    b.instr(
+        op::VARIABLE,
+        &[ptr_sampled_image, tex, storage::UNIFORM_CONSTANT],
+    );
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+    // `in_col` é declarado (e usado pelo passe 2, que usa o FS difuso),
+    // mas este FS só amostra a textura: o MODULATE é feito com blend.
+    let _col = b.id();
+    b.instr(op::LOAD, &[vec4, _col, in_col]);
+    let uv = b.id();
+    b.instr(op::LOAD, &[vec2, uv, in_uv]);
+    // O descriptor é `COMBINED_IMAGE_SAMPLER`: o load devolve a sampled
+    // image direto, sem `OpSampledImage` (que só combina image + sampler
+    // separados).
+    let sampled = b.id();
+    b.instr(op::LOAD, &[sampled_image, sampled, tex]);
+    let texel = b.id();
+    b.instr(op::IMAGE_SAMPLE_IMPLICIT_LOD, &[vec4, texel, sampled, uv]);
+    b.instr(op::STORE, &[out_col, texel]);
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+
+    b.finish()
+}
+
 /// Checagem estrutural de um módulo SPIR-V: magic, versão, bound e o
 /// fluxo de instruções (cada instrução consome exatamente sua contagem
 /// de palavras e o módulo termina junto com a última instrução).
@@ -301,6 +422,8 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
             op::TYPE_VOID
                 | op::TYPE_FLOAT
                 | op::TYPE_VECTOR
+                | op::TYPE_IMAGE
+                | op::TYPE_SAMPLED_IMAGE
                 | op::TYPE_POINTER
                 | op::TYPE_FUNCTION
                 | op::CONSTANT
@@ -341,6 +464,24 @@ mod tests {
     fn fs_difuso_e_estruturalmente_valido() {
         let words = diffuse_fs();
         validate_module(&words).unwrap();
+    }
+
+    #[test]
+    fn fs_texturizado_e_estruturalmente_valido() {
+        let words = textured_fs();
+        validate_module(&words).unwrap();
+        // O FS texturizado amostra a textura (ImplicitLod) e devolve o
+        // texel direto. NÃO há `OpFMul` aqui de propósito: neste llvmpipe
+        // a aritmética float do FS devolve 0 (o `MODULATE` difusa×textura
+        // é feito com blend de função fixa em dois passes — ver
+        // `vulkan.rs::record_and_submit_frame`). O opcode vive nos 16 bits
+        // baixos da primeira palavra de cada instrução.
+        let has = |op: u16| words.iter().any(|w| (*w & 0xffff) as u16 == op);
+        assert!(has(op::IMAGE_SAMPLE_IMPLICIT_LOD));
+        // OpFMul = 132 (o opcode foi removido do módulo `op`: nenhum shader
+        // o usa mais — a aritmética float do FS devolve 0 neste llvmpipe).
+        assert!(!has(132));
+        assert!(has(op::STORE));
     }
 
     #[test]

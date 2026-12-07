@@ -656,6 +656,18 @@ pub struct Machine {
     pub stream_source: Option<StreamSource>,
     /// Fonte de índices ativa (`SetIndices`, slot 85).
     pub index_buffer: Option<IndexSource>,
+    /// Textura ligada por stage (`SetTexture`, slot 61): `this` do
+    /// `IDirect3DTexture8` no espaço do guest (`None` = nenhuma).
+    pub bound_textures: [Option<Address>; 8],
+    /// Alpha blending ligado (`SetRenderState`, state 27).
+    pub blend_enable: bool,
+    /// Fatores de blend (`SetRenderState`, states 19/20).
+    pub blend_src: emu_api::gpu::Blend,
+    pub blend_dst: emu_api::gpu::Blend,
+    /// Último `LockRect` de textura (`texture8`, slot 16): `(tex, level,
+    /// pRect, pitch)` — o `UnlockRect` precisa do retângulo para enviar só
+    /// os pixels garantidos. `None` = nenhuma textura travada.
+    pub tex_lock: Option<(Address, u32, u32, u32)>,
 }
 
 /// Fonte de vértices ativa definida por `SetStreamSource`.
@@ -721,6 +733,38 @@ pub struct RenderCounters {
     pub draw_update_buf: u64,
     /// 1 se o primeiro draw submetido tinha algum byte não-zero no vertex buffer.
     pub draw_first_vb_nonzero: u64,
+    /// Chamadas a `CreateTexture` (device, slot 20).
+    pub tex_create: u64,
+    /// Chamadas a `UpdateTexture` (device, slot 29).
+    pub tex_update_texture: u64,
+    /// Chamadas a `LockRect` de textura (`texture8`, slot 13).
+    pub tex_lockrect: u64,
+    /// Chamadas a `UnlockRect` de textura (`texture8`, slot 14).
+    pub tex_unlockrect: u64,
+    /// Chamadas a `GetSurfaceLevel` (`texture8`, slot 12).
+    pub tex_get_surface_level: u64,
+    /// Chamadas a `GetLevelDesc` (`texture8`, slot 11).
+    pub tex_get_level_desc: u64,
+    /// Chamadas a `LockRect` de superfície (`surface8`, slot 9).
+    pub surf_lockrect: u64,
+    /// Chamadas a `UnlockRect` de superfície (`surface8`, slot 10).
+    pub surf_unlockrect: u64,
+    /// Chamadas a `SetTexture` (device, slot 61).
+    pub set_texture: u64,
+    /// Chamadas a `SetTexture` com textura não-nula.
+    pub set_texture_nonnull: u64,
+    /// Chamadas a `SetTextureStageState` (device, slot 63).
+    pub tex_stage_state: u64,
+    /// `SetRenderState(D3DRS_ALPHABLENDENABLE)` (state 27).
+    pub rs_blend_enable: u64,
+    /// `SetRenderState(D3DRS_SRCBLEND)` (state 19).
+    pub rs_srcblend: u64,
+    /// `SetRenderState(D3DRS_DESTBLEND)` (state 20).
+    pub rs_dstblend: u64,
+    /// Draws submetidos com uma textura ligada no stage 0.
+    pub draw_tex_bound: u64,
+    /// `GpuCommand::UpdateTexture` submetidos (uploads de `UnlockRect`).
+    pub tex_uploads: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -866,6 +910,11 @@ impl Machine {
             d3d8_audio_capacity: 0,
             stream_source: None,
             index_buffer: None,
+            bound_textures: [None; 8],
+            blend_enable: false,
+            blend_src: emu_api::gpu::Blend::One,
+            blend_dst: emu_api::gpu::Blend::Zero,
+            tex_lock: None,
         })
     }
 
@@ -2199,7 +2248,7 @@ impl Machine {
             .map(|t| (t, self.trap_hits))
             .unwrap_or((0, 0));
         eprintln!(
-            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={}",
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={}",
             self.cur_thread,
             t.regs.eip,
             t.regs.esp,
@@ -2224,6 +2273,17 @@ impl Machine {
             self.counters.draw_submit_no_ib,
             self.counters.draw_update_buf,
             self.counters.draw_first_vb_nonzero,
+            self.counters.tex_create,
+            self.counters.tex_lockrect,
+            self.counters.tex_unlockrect,
+            self.counters.tex_get_surface_level,
+            self.counters.surf_lockrect,
+            self.counters.surf_unlockrect,
+            self.counters.set_texture,
+            self.counters.tex_stage_state,
+            self.counters.rs_blend_enable,
+            self.counters.draw_tex_bound,
+            self.counters.tex_uploads,
         );
         let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
         let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);
