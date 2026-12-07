@@ -18,6 +18,9 @@ use emu_api::{Address, EmuError, EmuResult};
 
 use crate::{HleContext, Machine};
 
+/// Contador do log capado de `SetRenderTarget` (primeiras 3 chamadas).
+static SET_RT_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Aloca o buffer de guest que guarda o conteúdo real de um vertex/index buffer.
 ///
 /// Devolve `(endereço_no_guest, id_do_recurso_GPU, tem_GPU)`:
@@ -1351,6 +1354,23 @@ fn idirect3d8(
             let out = args[5];
             let device =
                 m.create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 16])?;
+            // Implicit swap chain: real D3D8 creates one with the device.
+            // The HLE never materialized it, so the renderer shadow
+            // record's swap-chain field [R+0x24] (written only by the
+            // ctor's `CreateAdditionalSwapChain`) could never hold a real
+            // object. Create it here, keep the address in the device
+            // data[1] (data[0] is the IDirect3D8), and log it so a
+            // diagnostic poke can target a real COM pointer.
+            let chain = m.create_com_object(
+                "IDirect3DSwapChain8",
+                emu_d3d8::IDIRECT3DSWAPCHAIN8,
+                vec![device, 0, 0, 0],
+            )?;
+            m.com_set_data(device, 1, chain);
+            eprintln!(
+                "[d3d8] CreateDevice insn={} device={device:#010x} implicit swapchain={chain:#010x}",
+                m.instructions
+            );
             if out != 0 {
                 m.memory_write_u32(out, device)?;
             }
@@ -1786,6 +1806,16 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // superfície (e limpamos 1 arg); senão é o `SetRenderTarget` real.
         31 => {
             let a0 = args[0];
+            // Log das primeiras chamadas: o caminho de fábrica do
+            // recreation fn (0x4e9189) chama este slot com ([R],
+            // [vtable+0x34]) — ver se a0 é um COM ou um out-param.
+            if SET_RT_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                eprintln!(
+                    "[d3d8] SetRenderTarget this={this:#010x} a0={a0:#010x} a1={:#010x} a0_is_com={}",
+                    args[1],
+                    m.com.by_this(a0).is_some()
+                );
+            }
             if a0 != 0 && m.com.by_this(a0).is_none() {
                 let surf = m.create_com_object(
                     "IDirect3DSurface8",
