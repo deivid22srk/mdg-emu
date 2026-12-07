@@ -77,10 +77,11 @@ const CACHE_SLOTS: usize = 16384;
 /// Valor sentinela "vazio" na tabela.
 const CACHE_EMPTY: u32 = u32::MAX;
 
-/// Contexto de retorno usado pelo handler de SIGSEGV: `sigsetjmp` grava aqui e
-/// o handler faz `siglongjmp` para cá. Só é válido durante `try_run`.
+/// Contexto de retorno usado pelo handler de SIGSEGV: `jmp_save` grava aqui e
+/// o handler faz `jmp_back` para cá. Só é válido durante `try_run`.
+/// 512 bytes: folga para o `jmp_buf` do bionic (o da glibc tem 192).
 #[cfg(target_arch = "aarch64")]
-static mut JMP_BUF: [u8; 256] = [0; 256];
+static mut JMP_BUF: [u8; 512] = [0; 512];
 /// Profundidade de execução JIT (o handler só age se > 0).
 #[cfg(target_arch = "aarch64")]
 static mut JIT_ACTIVE: u32 = 0;
@@ -91,9 +92,54 @@ unsafe extern "C" {
     // macro para `__sigsetjmp`, que é o símbolo real em libc.so.6. Sem o
     // link_name o link falha em AArch64 (só aparece lá, porque este bloco
     // é cfg(aarch64) — em x86_64 nem é compilado).
+    // No Android este caminho NÃO é usado (ver `jmp_save`/`jmp_back`): o
+    // bionic não exporta `__sigsetjmp` e a .so nem carrega no celular
+    // (dlopen: cannot locate symbol "__sigsetjmp").
+    #[cfg(not(target_os = "android"))]
     #[link_name = "__sigsetjmp"]
     fn sigsetjmp(env: *mut libc::c_void, savemask: libc::c_int) -> libc::c_int;
+    #[cfg(not(target_os = "android"))]
     fn siglongjmp(env: *mut libc::c_void, val: libc::c_int) -> !;
+    // Android: o bionic exporta `setjmp`/`longjmp` (símbolos simples), mas
+    // não `__sigsetjmp` — ver `jmp_save`. (O crate `libc` não expõe
+    // `setjmp`/`longjmp`, por isso são declarados aqui.)
+    #[cfg(target_os = "android")]
+    fn setjmp(env: *mut libc::c_void) -> libc::c_int;
+    #[cfg(target_os = "android")]
+    fn longjmp(env: *mut libc::c_void, val: libc::c_int) -> !;
+}
+
+/// Salva o contexto de retorno do handler de SIGSEGV (`sigsetjmp(jb, 0)`).
+/// No Android usa o `setjmp` puro: o bionic não exporta `__sigsetjmp`, e
+/// savemask=0 é exatamente a semântica do `setjmp` (não salva a máscara de
+/// sinais). O buffer é zerado, então `siglongjmp` também nunca restauraria
+/// máscara — `setjmp`/`longjmp` são semanticamente idênticos aqui.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn jmp_save(jb: *mut libc::c_void) -> libc::c_int {
+    #[cfg(target_os = "android")]
+    unsafe {
+        setjmp(jb)
+    }
+    #[cfg(not(target_os = "android"))]
+    unsafe {
+        sigsetjmp(jb, 0)
+    }
+}
+
+/// Retorna ao contexto salvo por `jmp_save` (`siglongjmp(jb, val)`; no
+/// Android, `longjmp` — ver `jmp_save`).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn jmp_back(jb: *mut libc::c_void, val: libc::c_int) -> ! {
+    #[cfg(target_os = "android")]
+    unsafe {
+        longjmp(jb, val)
+    }
+    #[cfg(not(target_os = "android"))]
+    unsafe {
+        siglongjmp(jb, val)
+    }
 }
 
 /// Handler de SIGSEGV/SIGBUS durante a execução JIT.
@@ -104,7 +150,7 @@ extern "C" fn jit_sigsegv(_sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: 
     unsafe {
         if JIT_ACTIVE > 0 {
             JIT_ACTIVE = 0;
-            siglongjmp(std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void, 1);
+            jmp_back(std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void, 1);
         }
     }
     // Fault fora do JIT: restaura o comportamento padrão (aborta).
@@ -482,10 +528,10 @@ impl Jit {
         // gerar SIGSEGV. Isso evita o custo do `sigsetjmp` no caminho quente.
         let faulted = if touches_mem {
             // SAFETY: o buffer é estático e só usado nesta thread; o handler faz
-            // `siglongjmp` para cá se o código gerado tocar memória inválida.
+            // `jmp_back` para cá se o código gerado tocar memória inválida.
             unsafe {
                 JIT_ACTIVE = 1;
-                if sigsetjmp(jb, 0) != 0 {
+                if jmp_save(jb) != 0 {
                     JIT_ACTIVE = 0;
                     true
                 } else {
