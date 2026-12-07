@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod null;
+pub mod spirv;
 pub mod vulkan;
 
 pub use null::NullGpu;

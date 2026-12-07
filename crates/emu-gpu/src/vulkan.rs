@@ -7,14 +7,44 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 
 use ash::{vk, Entry, Instance};
 use emu_api::gpu::{
-    BufferDesc, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline, GpuResource,
-    PipelineKey, TextureDesc,
+    BufferDesc, BufferUsage, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline,
+    GpuResource, PipelineKey, Primitive, TextureDesc, Viewport,
 };
 use emu_api::{EmuError, EmuResult};
+
+use crate::spirv;
+
+/// Um buffer real no device (host-visible, para `UpdateBuffer` copiar).
+struct VkBuffer {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    size: vk::DeviceSize,
+}
+
+/// Um draw enfileirado entre `BeginScene` e `Present`: o backend só
+/// grava o comando no frame do `Present` (ou do `readback`).
+struct PendingDraw {
+    vb: GpuResource,
+    ib: Option<GpuResource>,
+    vertex_count: u32,
+    first_vertex: u32,
+    first_index: u32,
+    vertex_offset: i32,
+    index_format: u32,
+    primitive: Primitive,
+    fvf: u32,
+    stride: u32,
+}
+
+/// FVF do primeiro formato suportado: XYZRHW + DIFFUSE + TEX1
+/// (16 + 4 + 8 = 28 bytes por vértice). Outros FVFs são ignorados com
+/// contador (ver `draws_skipped_fvf`).
+const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
 
 /// Como o backend se apresenta.
 #[derive(Debug, Clone, Copy)]
@@ -39,11 +69,40 @@ pub struct VulkanConfig {
 pub struct VulkanGpu {
     _entry: Entry,
     instance: Instance,
-    /// Guardado para recriar recursos/memória; usado nos marcos seguintes.
-    _physical: vk::PhysicalDevice,
+    physical: vk::PhysicalDevice,
     device: ash::Device,
     queue: vk::Queue,
     queue_family: u32,
+
+    /// Buffers reais (`GpuResource` → `vk::Buffer` + memória).
+    buffers: HashMap<GpuResource, VkBuffer>,
+    /// Draws enfileirados desde o último `Present`/`readback`.
+    pending_draws: Vec<PendingDraw>,
+    /// Viewport corrente (`SetViewport`; `None` = alvo inteiro).
+    viewport: Option<Viewport>,
+    /// Layout atual de `rt_image` (para as barreiras do frame).
+    rt_layout: vk::ImageLayout,
+
+    /// Render pass com `loadOp=CLEAR` (frame do `Present`) e com
+    /// `loadOp=LOAD` (flush do `readback`, preserva o último frame).
+    /// Só diferem no `loadOp`, então pipelines criados contra um valem
+    /// para o outro (compatibilidade de render pass não olha `loadOp`).
+    render_pass_clear: Option<vk::RenderPass>,
+    render_pass_load: Option<vk::RenderPass>,
+    /// Framebuffer sobre `rt_view`; recriado quando o extent muda.
+    framebuffer: Option<vk::Framebuffer>,
+    fb_extent: Option<Extent2D>,
+    /// Layout vazio (sem descriptor sets nem push constants).
+    pipeline_layout: Option<vk::PipelineLayout>,
+    /// Módulo VS (constantes de escala embutidas por extent).
+    vs_module: Option<(vk::ShaderModule, Extent2D)>,
+    fs_module: Option<vk::ShaderModule>,
+    /// Cache de pipelines: (FVF, topologia, stride) → pipeline.
+    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32), vk::Pipeline>,
+    /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
+    draws_skipped_fvf: u64,
+    skipped_fvf_logged: HashSet<u32>,
+    surface_draws_logged: bool,
 
     surface_loader: Option<ash::khr::surface::Instance>,
     swapchain_loader: Option<ash::khr::swapchain::Device>,
@@ -263,12 +322,28 @@ impl VulkanGpu {
             swapchain_loader = Some(swl);
         }
 
+        // O alvo de render precisa ser color attachment: usa tiling LINEAR
+        // quando o formato o suporta, senão OPTIMAL (nem todo driver
+        // aceita LINEAR como attachment — o caso comum em GPUs reais).
+        // SAFETY: physical válido.
+        let fmt_props = unsafe {
+            instance.get_physical_device_format_properties(physical, vk::Format::B8G8R8A8_UNORM)
+        };
+        let rt_tiling = if fmt_props
+            .linear_tiling_features
+            .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+        {
+            vk::ImageTiling::LINEAR
+        } else {
+            vk::ImageTiling::OPTIMAL
+        };
         let (rt_image, rt_memory) = create_rt_image(
             &instance,
             &device,
             physical,
             vk::Format::B8G8R8A8_UNORM,
             extent,
+            rt_tiling,
         )?;
         let rt_view = create_image_view(
             &device,
@@ -276,21 +351,19 @@ impl VulkanGpu {
             vk::Format::B8G8R8A8_UNORM,
             vk::ImageAspectFlags::COLOR,
         )?;
-        // SAFETY: device válido.
-        let layout = unsafe {
-            device.get_image_subresource_layout(
-                rt_image,
-                vk::ImageSubresource {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    array_layer: 0,
-                },
-            )
-        };
-        let rt_row_pitch = layout.row_pitch;
+        // O `readback` copia a imagem para `rt_buffer` com
+        // `buffer_row_length=0` (linhas justapostas), então o stride do
+        // buffer é sempre `largura * 4` — não o row pitch da imagem
+        // (que pode ter padding e, com tiling OPTIMAL, nem é definido).
+        let rt_row_pitch = extent.width as vk::DeviceSize * 4;
         let buf_size = rt_row_pitch * extent.height as vk::DeviceSize;
-        let (rt_buffer, rt_buffer_memory) =
-            create_host_buffer(&instance, &device, physical, buf_size)?;
+        let (rt_buffer, rt_buffer_memory) = create_host_buffer(
+            &instance,
+            &device,
+            physical,
+            buf_size,
+            vk::BufferUsageFlags::TRANSFER_DST,
+        )?;
 
         let pool_info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(queue_family)
@@ -320,10 +393,25 @@ impl VulkanGpu {
         Ok(Self {
             _entry: entry,
             instance,
-            _physical: physical,
+            physical,
             device,
             queue,
             queue_family,
+            buffers: HashMap::new(),
+            pending_draws: Vec::new(),
+            viewport: None,
+            rt_layout: vk::ImageLayout::UNDEFINED,
+            render_pass_clear: None,
+            render_pass_load: None,
+            framebuffer: None,
+            fb_extent: None,
+            pipeline_layout: None,
+            vs_module: None,
+            fs_module: None,
+            pipelines: HashMap::new(),
+            draws_skipped_fvf: 0,
+            skipped_fvf_logged: HashSet::new(),
+            surface_draws_logged: false,
             surface_loader,
             swapchain_loader,
             surface,
@@ -489,6 +577,484 @@ impl VulkanGpu {
         }
         Ok(())
     }
+
+    /// Render pass sobre `rt_image` (formato `B8G8R8A8_UNORM`).
+    /// `load=false` limpa o anexo (`Present`); `load=true` preserva o
+    /// conteúdo (`readback` de um frame em voo). Só o `loadOp` difere —
+    /// pipelines criados contra um valem para o outro.
+    fn render_pass(&mut self, load: bool) -> EmuResult<vk::RenderPass> {
+        let slot = if load {
+            &mut self.render_pass_load
+        } else {
+            &mut self.render_pass_clear
+        };
+        if let Some(rp) = *slot {
+            return Ok(rp);
+        }
+        let attachment = vk::AttachmentDescription::default()
+            .format(vk::Format::B8G8R8A8_UNORM)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(if load {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            })
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        let color_ref = vk::AttachmentReference::default()
+            .attachment(0)
+            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        let subpass = vk::SubpassDescription::default()
+            .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+            .color_attachments(std::slice::from_ref(&color_ref));
+        let dep = vk::SubpassDependency::default()
+            .src_subpass(vk::SUBPASS_EXTERNAL)
+            .dst_subpass(0)
+            .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .src_access_mask(vk::AccessFlags::empty())
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+        let ci = vk::RenderPassCreateInfo::default()
+            .attachments(std::slice::from_ref(&attachment))
+            .subpasses(std::slice::from_ref(&subpass))
+            .dependencies(std::slice::from_ref(&dep));
+        // SAFETY: create_info válido.
+        let rp = unsafe { self.device.create_render_pass(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_render_pass: {e}")))?;
+        *slot = Some(rp);
+        Ok(rp)
+    }
+
+    /// Framebuffer sobre `rt_view`, no extent corrente.
+    fn framebuffer(&mut self) -> EmuResult<vk::Framebuffer> {
+        if let Some(fb) = self.framebuffer {
+            if self.fb_extent == Some(self.rt_extent) {
+                return Ok(fb);
+            }
+            // SAFETY: framebuffer válido.
+            unsafe { self.device.destroy_framebuffer(fb, None) };
+            self.framebuffer = None;
+        }
+        let render_pass = self.render_pass(false)?;
+        let ci = vk::FramebufferCreateInfo::default()
+            .render_pass(render_pass)
+            .attachments(std::slice::from_ref(&self.rt_view))
+            .width(self.rt_extent.width)
+            .height(self.rt_extent.height)
+            .layers(1);
+        // SAFETY: create_info válido; `rt_view` e extent válidos.
+        let fb = unsafe { self.device.create_framebuffer(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_framebuffer: {e}")))?;
+        self.framebuffer = Some(fb);
+        self.fb_extent = Some(self.rt_extent);
+        Ok(fb)
+    }
+
+    /// Layout de pipeline vazio (sem descriptor sets nem push constants —
+    /// o VS carrega as constantes de escala embutidas por extent).
+    fn pipeline_layout(&mut self) -> EmuResult<vk::PipelineLayout> {
+        if let Some(l) = self.pipeline_layout {
+            return Ok(l);
+        }
+        let ci = vk::PipelineLayoutCreateInfo::default();
+        // SAFETY: create_info válido (vazio).
+        let layout = unsafe { self.device.create_pipeline_layout(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_pipeline_layout: {e}")))?;
+        self.pipeline_layout = Some(layout);
+        Ok(layout)
+    }
+
+    /// Módulo do vertex shader passthrough (constantes de escala do
+    /// extent corrente). Recria — e invalida os pipelines — se o extent
+    /// mudou desde a última criação.
+    fn vs_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some((m, e)) = self.vs_module {
+            if e == self.rt_extent {
+                return Ok(m);
+            }
+            // SAFETY: módulo válido; pipelines já criados não dependem
+            // dele para continuar existindo.
+            unsafe { self.device.destroy_shader_module(m, None) };
+            self.vs_module = None;
+            // Os pipelines foram criados com o VS antigo (escala embutida):
+            // têm que ser recriados com o novo.
+            for (_, p) in self.pipelines.drain() {
+                // SAFETY: pipeline válido.
+                unsafe { self.device.destroy_pipeline(p, None) };
+            }
+        }
+        let words = spirv::passthrough_vs(
+            self.rt_extent.width as f32,
+            self.rt_extent.height as f32,
+        );
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.vs_module = Some((module, self.rt_extent));
+        Ok(module)
+    }
+
+    /// Módulo do fragment shader (cor difusa; independe do extent).
+    fn fs_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_module {
+            return Ok(m);
+        }
+        let words = spirv::diffuse_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_module = Some(module);
+        Ok(module)
+    }
+
+    /// Pipeline para (FVF, topologia, stride), criado sob demanda e
+    /// cacheado. Só o FVF 0x144 existe por enquanto; o chamador já
+    /// filtra outros FVFs no `submit` (ver `draws_skipped_fvf`).
+    fn pipeline_for(
+        &mut self,
+        fvf: u32,
+        primitive: Primitive,
+        stride: u32,
+    ) -> EmuResult<vk::Pipeline> {
+        let topology = primitive_topology(primitive);
+        if let Some(p) = self.pipelines.get(&(fvf, topology, stride)) {
+            return Ok(*p);
+        }
+        if fvf != FVF_XYZRHW_DIFFUSE_TEX1 {
+            return Err(EmuError::Gpu(format!("FVF {fvf:#06x} sem pipeline")));
+        }
+        let vs = self.vs_module()?;
+        let fs = self.fs_module()?;
+        let layout = self.pipeline_layout()?;
+        let render_pass = self.render_pass(false)?;
+        // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
+        // (B8G8R8A8 — o formato já entrega RGBA na ordem certa) + TEX1
+        // (vec2 float, não consumido pelo shader por enquanto).
+        let binding = vk::VertexInputBindingDescription::default()
+            .binding(0)
+            .stride(stride)
+            .input_rate(vk::VertexInputRate::VERTEX);
+        let attrs = [
+            vk::VertexInputAttributeDescription::default()
+                .location(0)
+                .binding(0)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(0),
+            vk::VertexInputAttributeDescription::default()
+                .location(1)
+                .binding(0)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .offset(16),
+            vk::VertexInputAttributeDescription::default()
+                .location(2)
+                .binding(0)
+                .format(vk::Format::R32G32_SFLOAT)
+                .offset(20),
+        ];
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(vs)
+                .name(c"main"),
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(fs)
+                .name(c"main"),
+        ];
+        let vi = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(std::slice::from_ref(&binding))
+            .vertex_attribute_descriptions(&attrs);
+        let ia = vk::PipelineInputAssemblyStateCreateInfo::default()
+            .topology(topology)
+            .primitive_restart_enable(false);
+        let vp_state = vk::PipelineViewportStateCreateInfo::default()
+            .viewport_count(1)
+            .scissor_count(1);
+        // Sem culling no primeiro frame: a ordem dos vértices em espaço
+        // de tela ainda não foi validada contra o padrão D3D.
+        let rs = vk::PipelineRasterizationStateCreateInfo::default()
+            .polygon_mode(vk::PolygonMode::FILL)
+            .cull_mode(vk::CullModeFlags::NONE)
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+            .line_width(1.0);
+        let ms = vk::PipelineMultisampleStateCreateInfo::default()
+            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        // Sem depth buffer por enquanto (sem `CreateDepthStencilSurface`
+        // real no HLE); o jogo desenha geometria pré-transformada em
+        // ordem de pintor.
+        let ds = vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_test_enable(false)
+            .depth_write_enable(false);
+        let blend_attach = vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(false)
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let cb = vk::PipelineColorBlendStateCreateInfo::default()
+            .attachments(std::slice::from_ref(&blend_attach));
+        let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dyn_state =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
+        let ci = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vi)
+            .input_assembly_state(&ia)
+            .viewport_state(&vp_state)
+            .rasterization_state(&rs)
+            .multisample_state(&ms)
+            .depth_stencil_state(&ds)
+            .color_blend_state(&cb)
+            .dynamic_state(&dyn_state)
+            .layout(layout)
+            .render_pass(render_pass)
+            .subpass(0);
+        // SAFETY: create_info válido; módulos/layout/render pass válidos.
+        let pipelines = unsafe {
+            self.device.create_graphics_pipelines(
+                vk::PipelineCache::null(),
+                std::slice::from_ref(&ci),
+                None,
+            )
+        }
+        .map_err(|(_, e)| EmuError::Gpu(format!("create_graphics_pipelines: {e}")))?;
+        let pipeline = pipelines[0];
+        self.pipelines
+            .insert((fvf, topology, stride), pipeline);
+        Ok(pipeline)
+    }
+
+    /// Copia bytes do guest para um buffer real (memória host-visible).
+    fn update_buffer(
+        &mut self,
+        buffer: GpuResource,
+        offset: u64,
+        data: &[u8],
+    ) -> EmuResult<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let Some(vb) = self.buffers.get(&buffer) else {
+            return Ok(()); // recurso destruído ou de outro backend; ignora
+        };
+        let memory = vb.memory;
+        let end = offset.saturating_add(data.len() as u64);
+        if end > vb.size {
+            eprintln!(
+                "[vulkan] UpdateBuffer fora do buffer: offset={offset} len={} size={}",
+                data.len(),
+                vb.size
+            );
+            return Ok(());
+        }
+        // SAFETY: memória host-visible + coerente; intervalo verificado.
+        unsafe {
+            let ptr = self
+                .device
+                .map_memory(memory, offset, data.len() as u64, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            self.device.unmap_memory(memory);
+        }
+        Ok(())
+    }
+
+    /// Grava um frame (render pass + draws pendentes) e submete, esperando
+    /// a fence. `load=false` limpa o alvo com `clear` (frame do
+    /// `Present`); `load=true` preserva o conteúdo (flush do `readback`,
+    /// frame em voo). Ao fim, `rt_image` fica em `TRANSFER_SRC_OPTIMAL`
+    /// (pronta para o `readback` copiar).
+    fn record_and_submit_frame(&mut self, load: bool, clear: ClearColor) -> EmuResult<()> {
+        let draws = std::mem::take(&mut self.pending_draws);
+        // Resolve os pipelines antes de gravar (empréstimo mutável); o
+        // registro depois só lê `self.buffers`.
+        let mut prepared: Vec<(PendingDraw, vk::Pipeline)> = Vec::with_capacity(draws.len());
+        for d in draws {
+            match self.pipeline_for(d.fvf, d.primitive, d.stride) {
+                Ok(p) => prepared.push((d, p)),
+                Err(e) => {
+                    eprintln!("[vulkan] draw ignorado: {e}");
+                }
+            }
+        }
+        let render_pass = self.render_pass(load)?;
+        let framebuffer = self.framebuffer()?;
+        let extent = self.rt_extent;
+        let old_layout = self.rt_layout;
+        let vp = self.viewport.unwrap_or(Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: extent.width as f32,
+            height: extent.height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        });
+        let device = &self.device;
+        let cmd = self.cmd;
+        // SAFETY: command buffer com RESET_COMMAND_BUFFER; objetos válidos.
+        unsafe {
+            device
+                .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("reset_command_buffer: {e}")))?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device
+                .begin_command_buffer(cmd, &begin)
+                .map_err(|e| EmuError::Gpu(format!("begin_command_buffer: {e}")))?;
+
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+            let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
+                (
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::AccessFlags::empty(),
+                )
+            } else {
+                (
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::AccessFlags::TRANSFER_READ,
+                )
+            };
+            let to_attachment = vk::ImageMemoryBarrier::default()
+                .old_layout(old_layout)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(self.rt_image)
+                .subresource_range(range)
+                .src_access_mask(src_access)
+                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+            device.cmd_pipeline_barrier(
+                cmd,
+                src_stage,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_attachment],
+            );
+
+            let clear_value = vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: [clear.r, clear.g, clear.b, clear.a],
+                },
+            };
+            let rp_begin = vk::RenderPassBeginInfo::default()
+                .render_pass(render_pass)
+                .framebuffer(framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D {
+                        width: extent.width,
+                        height: extent.height,
+                    },
+                })
+                .clear_values(std::slice::from_ref(&clear_value));
+            device.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
+
+            let viewport = vk::Viewport {
+                x: vp.x,
+                y: vp.y,
+                width: vp.width,
+                height: vp.height,
+                min_depth: vp.min_depth,
+                max_depth: vp.max_depth,
+            };
+            device.cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
+            let scissor = vk::Rect2D {
+                offset: vk::Offset2D {
+                    x: vp.x.max(0.0) as i32,
+                    y: vp.y.max(0.0) as i32,
+                },
+                extent: vk::Extent2D {
+                    width: (vp.width.max(0.0) as u32).min(extent.width),
+                    height: (vp.height.max(0.0) as u32).min(extent.height),
+                },
+            };
+            device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
+
+            for (d, pipeline) in &prepared {
+                let Some(vb) = self.buffers.get(&d.vb) else {
+                    continue; // buffer destruído depois do Draw; ignora
+                };
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
+                device.cmd_bind_vertex_buffers(cmd, 0, std::slice::from_ref(&vb.buffer), &[0]);
+                if let Some(ib_res) = d.ib {
+                    let Some(ib) = self.buffers.get(&ib_res) else {
+                        continue;
+                    };
+                    let ty = if d.index_format == 102 {
+                        vk::IndexType::UINT32
+                    } else {
+                        vk::IndexType::UINT16
+                    };
+                    device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                    device.cmd_draw_indexed(
+                        cmd,
+                        d.vertex_count,
+                        1,
+                        d.first_index,
+                        d.vertex_offset,
+                        0,
+                    );
+                } else {
+                    device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
+                }
+            }
+
+            device.cmd_end_render_pass(cmd);
+
+            let to_src = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(self.rt_image)
+                .subresource_range(range)
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_src],
+            );
+
+            device
+                .end_command_buffer(cmd)
+                .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+        }
+        self.submit_and_wait()?;
+        self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        Ok(())
+    }
+}
+
+/// Mapeia a topologia D3D para a topologia Vulkan.
+fn primitive_topology(p: Primitive) -> vk::PrimitiveTopology {
+    match p {
+        Primitive::PointList => vk::PrimitiveTopology::POINT_LIST,
+        Primitive::LineList => vk::PrimitiveTopology::LINE_LIST,
+        Primitive::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
+        Primitive::TriangleList => vk::PrimitiveTopology::TRIANGLE_LIST,
+        Primitive::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
+        Primitive::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
+    }
+}
+
+/// Cria um módulo de shader a partir de palavras SPIR-V.
+fn create_shader_module(device: &ash::Device, words: &[u32]) -> EmuResult<vk::ShaderModule> {
+    let ci = vk::ShaderModuleCreateInfo::default().code(words);
+    // SAFETY: `words` é SPIR-V válido (verificado por `validate_module`).
+    unsafe { device.create_shader_module(&ci, None) }
+        .map_err(|e| EmuError::Gpu(format!("create_shader_module: {e}")))
 }
 
 impl GpuBackend for VulkanGpu {
@@ -502,9 +1068,29 @@ impl GpuBackend for VulkanGpu {
         Ok(r)
     }
 
-    fn create_buffer(&mut self, _desc: BufferDesc) -> EmuResult<GpuResource> {
+    fn create_buffer(&mut self, desc: BufferDesc) -> EmuResult<GpuResource> {
+        // Memória host-visible + coerente: `UpdateBuffer` copia direto
+        // (llvmpipe e GPUs reais aceitam vertex buffer host-visible).
+        let usage = match desc.usage {
+            BufferUsage::Vertex => vk::BufferUsageFlags::VERTEX_BUFFER,
+            BufferUsage::Index => vk::BufferUsageFlags::INDEX_BUFFER,
+            BufferUsage::Constant => vk::BufferUsageFlags::UNIFORM_BUFFER,
+        } | vk::BufferUsageFlags::TRANSFER_DST;
+        let size = desc.size.max(1);
+        let (buffer, memory) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            size,
+            usage,
+        )?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
+        self.buffers.insert(r, VkBuffer {
+            buffer,
+            memory,
+            size,
+        });
         Ok(r)
     }
 
@@ -517,7 +1103,61 @@ impl GpuBackend for VulkanGpu {
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()> {
         match cmd {
             GpuCommand::Clear { color, .. } => {
+                // Um Clear apaga o alvo: draws pendentes de antes dele
+                // seriam apagados pelo clear (o HLE sempre limpa a cor).
+                if !self.pending_draws.is_empty() {
+                    self.pending_draws.clear();
+                }
                 self.clear_pending = Some(color);
+                Ok(())
+            }
+            GpuCommand::SetViewport(vp) => {
+                self.viewport = Some(vp);
+                Ok(())
+            }
+            GpuCommand::UpdateBuffer {
+                buffer,
+                offset,
+                data,
+            } => self.update_buffer(buffer, offset, &data),
+            GpuCommand::Draw {
+                vertex_buffer,
+                index_buffer,
+                vertex_count,
+                first_vertex,
+                first_index,
+                vertex_offset,
+                index_format,
+                primitive,
+                fvf,
+                stride,
+            } => {
+                // Só o FVF 0x144 (XYZRHW+DIFFUSE+TEX1) tem pipeline; outros
+                // FVFs são ignorados com contador (não pintam nada).
+                if fvf != FVF_XYZRHW_DIFFUSE_TEX1 {
+                    self.draws_skipped_fvf += 1;
+                    if self.skipped_fvf_logged.insert(fvf) {
+                        eprintln!(
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144)"
+                        );
+                    }
+                    return Ok(());
+                }
+                if vertex_count == 0 {
+                    return Ok(());
+                }
+                self.pending_draws.push(PendingDraw {
+                    vb: vertex_buffer,
+                    ib: index_buffer,
+                    vertex_count,
+                    first_vertex,
+                    first_index,
+                    vertex_offset,
+                    index_format,
+                    primitive,
+                    fvf,
+                    stride,
+                });
                 Ok(())
             }
             GpuCommand::Present => {
@@ -528,6 +1168,17 @@ impl GpuBackend for VulkanGpu {
                     a: 1.0,
                 });
                 if self.has_surface {
+                    // Draws com superfície ainda não são renderizados
+                    // (só o caminho headless tem render pass); descarta.
+                    if !self.pending_draws.is_empty() {
+                        if !self.surface_draws_logged {
+                            self.surface_draws_logged = true;
+                            eprintln!(
+                                "[vulkan] draws descartados: Present com superfície ainda não renderiza draws (só headless)"
+                            );
+                        }
+                        self.pending_draws.clear();
+                    }
                     // Adquire a imagem (empréstimo curto).
                     let (index, image) = {
                         let swl = self.swapchain_loader.as_ref().unwrap();
@@ -573,21 +1224,24 @@ impl GpuBackend for VulkanGpu {
                         swl.queue_present(self.queue, &present)
                             .map_err(|e| EmuError::Gpu(format!("queue_present: {e}")))?;
                     }
-                } else {
+                } else if self.pending_draws.is_empty() {
+                    // Sem draws: só a limpeza, como antes.
                     let image = self.rt_image;
                     self.record_and_submit_clear(color, image, false)?;
                     self.submit_and_wait()?;
+                    self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+                } else {
+                    // Frame com draws: render pass + draws, terminando com
+                    // o alvo em TRANSFER_SRC_OPTIMAL para o readback.
+                    self.record_and_submit_frame(false, color)?;
                 }
                 Ok(())
             }
             GpuCommand::Sync
             | GpuCommand::SetRenderTarget(_)
-            | GpuCommand::SetViewport(_)
             | GpuCommand::SetPipeline(_)
             | GpuCommand::UpdateTexture { .. }
-            | GpuCommand::UpdateBuffer { .. }
-            | GpuCommand::SetBlend { .. }
-            | GpuCommand::Draw { .. } => Ok(()),
+            | GpuCommand::SetBlend { .. } => Ok(()),
         }
     }
 
@@ -598,13 +1252,43 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn resize(&mut self, extent: Extent2D) -> EmuResult<()> {
+        if extent == self.rt_extent {
+            return Ok(());
+        }
         self.rt_extent = extent;
+        // O framebuffer, o VS (constantes de escala) e os pipelines
+        // dependem do extent e são recriados sob demanda. `rt_image`
+        // não é recriado aqui (limitação pré-existente: o alvo mantém
+        // o tamanho do init).
+        self.fb_extent = None;
+        if let Some((m, _)) = self.vs_module.take() {
+            // SAFETY: módulo válido.
+            unsafe { self.device.destroy_shader_module(m, None) };
+        }
+        for (_, p) in self.pipelines.drain() {
+            // SAFETY: pipeline válido.
+            unsafe { self.device.destroy_pipeline(p, None) };
+        }
         Ok(())
     }
 
     fn readback(&mut self) -> EmuResult<Vec<u8>> {
-        // Garante que a limpeza já terminou antes de copiar.
-        self.submit_and_wait()?;
+        if !self.pending_draws.is_empty() {
+            // Frame em voo (draws depois do último Present, como no fim
+            // de um run por orçamento): desenha sobre o último frame
+            // apresentado, sem limpar. Se o alvo nunca foi apresentado
+            // (UNDEFINED), não há o que preservar — limpa antes.
+            let load = self.rt_layout != vk::ImageLayout::UNDEFINED;
+            self.record_and_submit_frame(load, ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            })?;
+        } else {
+            // Garante que a limpeza já terminou antes de copiar.
+            self.submit_and_wait()?;
+        }
         let device = &self.device;
         let cmd = self.cmd;
         // SAFETY: objetos válidos.
@@ -668,7 +1352,15 @@ impl GpuBackend for VulkanGpu {
         }
     }
 
-    fn destroy(&mut self, _res: GpuResource) -> EmuResult<()> {
+    fn destroy(&mut self, res: GpuResource) -> EmuResult<()> {
+        if let Some(vb) = self.buffers.remove(&res) {
+            // SAFETY: buffer e memória válidos. Draws pendentes que o
+            // referenciam são ignorados na gravação do frame.
+            unsafe {
+                self.device.destroy_buffer(vb.buffer, None);
+                self.device.free_memory(vb.memory, None);
+            }
+        }
         Ok(())
     }
 
@@ -683,6 +1375,31 @@ impl Drop for VulkanGpu {
         unsafe {
             let _ = self.device.device_wait_idle();
             let _ = self.queue_family;
+            for (_, vb) in self.buffers.drain() {
+                self.device.destroy_buffer(vb.buffer, None);
+                self.device.free_memory(vb.memory, None);
+            }
+            for (_, p) in self.pipelines.drain() {
+                self.device.destroy_pipeline(p, None);
+            }
+            if let Some(l) = self.pipeline_layout.take() {
+                self.device.destroy_pipeline_layout(l, None);
+            }
+            if let Some(fb) = self.framebuffer.take() {
+                self.device.destroy_framebuffer(fb, None);
+            }
+            if let Some(rp) = self.render_pass_clear.take() {
+                self.device.destroy_render_pass(rp, None);
+            }
+            if let Some(rp) = self.render_pass_load.take() {
+                self.device.destroy_render_pass(rp, None);
+            }
+            if let Some((m, _)) = self.vs_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
             self.device.destroy_buffer(self.rt_buffer, None);
             self.device.free_memory(self.rt_buffer_memory, None);
             self.device.destroy_image_view(self.rt_view, None);
@@ -773,6 +1490,7 @@ fn create_rt_image(
     physical: vk::PhysicalDevice,
     format: vk::Format,
     extent: Extent2D,
+    tiling: vk::ImageTiling,
 ) -> EmuResult<(vk::Image, vk::DeviceMemory)> {
     let ci = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
@@ -785,7 +1503,7 @@ fn create_rt_image(
         .mip_levels(1)
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
-        .tiling(vk::ImageTiling::LINEAR)
+        .tiling(tiling)
         .usage(
             vk::ImageUsageFlags::COLOR_ATTACHMENT
                 | vk::ImageUsageFlags::TRANSFER_SRC
@@ -821,10 +1539,11 @@ fn create_host_buffer(
     device: &ash::Device,
     physical: vk::PhysicalDevice,
     size: vk::DeviceSize,
+    usage: vk::BufferUsageFlags,
 ) -> EmuResult<(vk::Buffer, vk::DeviceMemory)> {
     let ci = vk::BufferCreateInfo::default()
         .size(size)
-        .usage(vk::BufferUsageFlags::TRANSFER_DST)
+        .usage(usage)
         .sharing_mode(vk::SharingMode::EXCLUSIVE);
     // SAFETY: ci válido.
     let buffer = unsafe { device.create_buffer(&ci, None) }
@@ -847,4 +1566,79 @@ fn create_host_buffer(
     unsafe { device.bind_buffer_memory(buffer, memory, 0) }
         .map_err(|e| EmuError::Gpu(format!("bind_buffer_memory: {e}")))?;
     Ok((buffer, memory))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emu_api::gpu::Primitive;
+
+    /// Stride do FVF 0x144 (XYZRHW 16 + DIFFUSE 4 + TEX1 8).
+    const FVF_144_STRIDE: u32 = 28;
+
+    /// Desenha um triângulo branco (FVF 0x144) e confere que o readback
+    /// tem pixels não-pretos. Só roda com `EMU_TEST_VULKAN=1` — sem
+    /// Vulkan na máquina o teste pula em silêncio (o pipeline é validado
+    /// de verdade pelos runs do jogo).
+    #[test]
+    fn draw_triangulo_fvf144_pinta_pixels() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        // Triângulo grande, difuso branco opaco (0xFFFFFFFF), u=v=0.
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difuso
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // u
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // v
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let nonblack = px
+            .chunks_exact(4)
+            .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+            .count();
+        assert!(
+            nonblack > 1000,
+            "triângulo deveria pintar pixels, só {nonblack} não-pretos"
+        );
+    }
 }

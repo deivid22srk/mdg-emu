@@ -1573,16 +1573,19 @@ fn resource_buffer8(
 /// Emite um [`GpuCommand::Draw`] se houver stream source válido.
 ///
 /// - `start_vertex`: primeiro vértice (draw não-indexado) ou `StartIndex`
-///   (indexado; o `BaseVertexIndex` do `SetIndices` é somado aqui).
-/// - `num_vertices`: em draw indexado usamos o `NumVertices` informado; em
-///   não-indexado derivamos de `prim_count` e do tipo.
+///   (indexado).
+/// - `prim_count`: número de primitivas — é daqui que sai a contagem de
+///   vértices/índices do draw, como o D3D8 define. O `NumVertices` do
+///   `DrawIndexedPrimitive` é só uma dica de faixa e não é usado.
+/// - `indexed`: `DrawIndexedPrimitive` — o `BaseVertexIndex` do
+///   `SetIndices` vai para `vertex_offset` (não é somado ao `StartIndex`).
 fn emit_draw(
     m: &mut Machine,
     prim_type: u32,
     start_vertex: u32,
     prim_count: u32,
     indexed: bool,
-    num_vertices: u32,
+    _num_vertices: u32,
 ) {
     m.counters.draw_emit += 1;
     let Some(primitive) = primitive_from_d3d(prim_type) else {
@@ -1604,27 +1607,32 @@ fn emit_draw(
         m.counters.draw_drop_no_gpu_res += 1;
         return;
     }
+    // FVF e stride: o backend precisa deles para montar o vertex input.
+    // `data[2]` do vb é o FVF do `CreateVertexBuffer`; o stride vem do
+    // `SetStreamSource` (o jogo usa 28 para FVF 0x144).
+    let fvf = m.com_data(ss.vb, 2);
+    let stride = ss.stride;
 
-    let mut base_vertex = 0;
     let mut index_res: Option<GpuResource> = None;
+    let mut index_format = 0u32;
+    let mut base_vertex = 0i32;
     if indexed {
         if let Some(is) = m.index_buffer.filter(|is| is.ib != 0) {
             if m.com_data(is.ib, 4) != 0 {
                 index_res = Some(GpuResource(m.com_data(is.ib, 3)));
             }
-            base_vertex = is.base_vertex;
+            // `data[2]` do ib é o formato do `CreateIndexBuffer`
+            // (101 = 16 bits, 102 = 32 bits).
+            index_format = m.com_data(is.ib, 2);
+            base_vertex = is.base_vertex as i32;
         }
     }
 
-    let vertex_count = if indexed {
-        num_vertices.max(1)
+    let vertex_count = vertex_count_for(primitive, prim_count).max(1);
+    let (first_vertex, first_index, vertex_offset) = if indexed {
+        (0, start_vertex, base_vertex)
     } else {
-        vertex_count_for(primitive, prim_count).max(1)
-    };
-    let start = if indexed {
-        start_vertex.saturating_add(base_vertex)
-    } else {
-        start_vertex
+        (start_vertex, 0, 0)
     };
 
     if indexed && index_res.is_none() {
@@ -1635,8 +1643,13 @@ fn emit_draw(
         vertex_buffer: GpuResource(vb_gpu),
         index_buffer: index_res,
         vertex_count,
-        start_vertex: start,
+        first_vertex,
+        first_index,
+        vertex_offset,
+        index_format,
         primitive,
+        fvf,
+        stride,
     };
     // Amostra única do conteúdo do vertex buffer no primeiro draw
     // submetido: responde se os dados são zeros ou vértices reais

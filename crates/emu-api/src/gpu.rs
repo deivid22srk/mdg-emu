@@ -153,12 +153,27 @@ pub enum GpuCommand {
         dst: Blend,
     },
     /// Faz um desenho.
+    ///
+    /// `vertex_count` é o número de vértices (draw não-indexado) ou de
+    /// índices (draw indexado) — derivado de `PrimitiveCount` e do tipo de
+    /// primitiva, como o D3D8 define. `first_vertex` só vale no draw
+    /// não-indexado; `first_index`/`vertex_offset` só no indexado
+    /// (`StartIndex`/`BaseVertexIndex` do `SetIndices`). `index_format` é
+    /// o formato D3D do índice (101 = 16 bits, 102 = 32 bits). `fvf` é o
+    /// FVF do vertex buffer (`data[2]` do vb) e `stride` o stride do
+    /// stream (`SetStreamSource`) — o backend precisa dos dois para
+    /// montar o vertex input (o HLE nunca submete `SetPipeline`).
     Draw {
         vertex_buffer: GpuResource,
         index_buffer: Option<GpuResource>,
         vertex_count: u32,
-        start_vertex: u32,
+        first_vertex: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        index_format: u32,
         primitive: Primitive,
+        fvf: u32,
+        stride: u32,
     },
     /// Apresenta o resultado no swapchain.
     Present,

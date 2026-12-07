@@ -385,19 +385,41 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 vertex_buffer,
                 index_buffer,
                 vertex_count,
-                start_vertex,
+                first_vertex,
+                first_index,
+                vertex_offset,
+                index_format,
                 primitive,
-            } => Some((*vertex_buffer, *index_buffer, *vertex_count, *start_vertex, *primitive)),
+                fvf,
+                stride,
+            } => Some((
+                *vertex_buffer,
+                *index_buffer,
+                *vertex_count,
+                *first_vertex,
+                *first_index,
+                *vertex_offset,
+                *index_format,
+                *primitive,
+                *fvf,
+                *stride,
+            )),
             _ => None,
         })
         .collect();
     assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
-    let (v, idx, count, start, prim) = draws[0];
+    let (v, idx, count, start, first_index, vertex_offset, index_format, prim, fvf, stride) =
+        draws[0];
     assert_eq!(v, GpuResource(gpu_id));
     assert_eq!(idx, None);
     assert_eq!(count, 6, "2 triângulos = 6 vértices");
     assert_eq!(start, 3);
+    assert_eq!(first_index, 0);
+    assert_eq!(vertex_offset, 0);
+    assert_eq!(index_format, 0);
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
+    assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
+    assert_eq!(stride, 32, "stride do SetStreamSource");
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -451,17 +473,40 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             vertex_buffer,
             index_buffer,
             vertex_count,
-            start_vertex,
+            first_vertex,
+            first_index,
+            vertex_offset,
+            index_format,
             primitive,
-        } => Some((*vertex_buffer, *index_buffer, *vertex_count, *start_vertex, *primitive)),
+            fvf,
+            stride,
+        } => Some((
+            *vertex_buffer,
+            *index_buffer,
+            *vertex_count,
+            *first_vertex,
+            *first_index,
+            *vertex_offset,
+            *index_format,
+            *primitive,
+            *fvf,
+            *stride,
+        )),
         _ => None,
     });
-    let (v, idx, count, start, prim) = draw.expect("deve emitir Draw");
+    let (v, idx, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride) =
+        draw.expect("deve emitir Draw");
     assert_eq!(v, GpuResource(vb_gpu));
     assert_eq!(idx, Some(GpuResource(ib_gpu)));
-    assert_eq!(count, 12);
-    assert_eq!(start, 5 + 10, "StartIndex + BaseVertexIndex");
+    // 2 triângulos = 6 índices (a contagem sai de primCount, não de NumVertices).
+    assert_eq!(count, 6);
+    assert_eq!(first_vertex, 0);
+    assert_eq!(first_index, 5, "StartIndex");
+    assert_eq!(vertex_offset, 10, "BaseVertexIndex");
+    assert_eq!(index_format, 101, "D3DFMT_INDEX16");
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
+    assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
+    assert_eq!(stride, 32, "stride do SetStreamSource");
 }
 
 #[test]
