@@ -668,6 +668,28 @@ pub struct Machine {
     /// pRect, pitch)` — o `UnlockRect` precisa do retângulo para enviar só
     /// os pixels garantidos. `None` = nenhuma textura travada.
     pub tex_lock: Option<(Address, u32, u32, u32)>,
+    /// FVF corrente (`SetVertexShader`, slot 76 do device): é ele que
+    /// descreve os vértices dos draws UP (slots 72/73), que não têm
+    /// vertex buffer com FVF próprio. 0 = nenhum setado ainda. Pode ser
+    /// um código FVF direto (ex.: 0x144) ou um handle de vertex shader
+    /// criado por `CreateVertexShader` (nesse caso o fallback por stride
+    /// do `emit_draw_up` tenta resolver).
+    pub current_fvf: u32,
+    /// Anel de vertex buffers temporários para os draws UP: cada draw UP
+    /// copia os vértices do ponteiro do guest para o próximo slot e
+    /// desenha a partir dele. O anel existe porque o backend só lê o
+    /// conteúdo do buffer no `Present` (`prepara_vertices` em
+    /// `record_and_submit_frame`): um único buffer compartilhado faria
+    /// todos os draws UP de um frame pintarem com os dados do último
+    /// upload. `(recurso, tamanho)`.
+    pub up_vb_ring: [(Option<emu_api::gpu::GpuResource>, u64); 4],
+    /// Próximo slot do anel de VBs temporários.
+    pub up_vb_next: usize,
+    /// Anel de index buffers temporários para `DrawIndexedPrimitiveUP`
+    /// (mesmo motivo do anel de VBs). `(recurso, tamanho)`.
+    pub up_ib_ring: [(Option<emu_api::gpu::GpuResource>, u64); 2],
+    /// Próximo slot do anel de IBs temporários.
+    pub up_ib_next: usize,
 }
 
 /// Fonte de vértices ativa definida por `SetStreamSource`.
@@ -765,6 +787,21 @@ pub struct RenderCounters {
     pub draw_tex_bound: u64,
     /// `GpuCommand::UpdateTexture` submetidos (uploads de `UnlockRect`).
     pub tex_uploads: u64,
+    /// Chamadas a `SetVertexShader` (device, slot 76).
+    pub set_vertex_shader: u64,
+    /// Draws UP (slots 72/73) submetidos ao backend (via buffer temporário).
+    pub draw_up_submitted: u64,
+    /// Draws UP descartados: sem FVF utilizável (nem `SetVertexShader`
+    /// nem o fallback por stride).
+    pub draw_up_no_fvf: u64,
+    /// Draws UP que usaram o fallback de FVF por stride (0x144 quando
+    /// stride == 28 e o `SetVertexShader` não deixou um FVF).
+    pub draw_up_fvf_fallback: u64,
+    /// Draws UP descartados: primitiva inválida ou leitura do ponteiro
+    /// do guest falhou.
+    pub draw_up_drop: u64,
+    /// Crescimentos (criação/substituição) dos buffers temporários de UP.
+    pub draw_up_vb_grow: u64,
 }
 
 /// Contexto de uma thread cooperativa.
@@ -915,6 +952,11 @@ impl Machine {
             blend_src: emu_api::gpu::Blend::One,
             blend_dst: emu_api::gpu::Blend::Zero,
             tex_lock: None,
+            current_fvf: 0,
+            up_vb_ring: [(None, 0); 4],
+            up_vb_next: 0,
+            up_ib_ring: [(None, 0); 2],
+            up_ib_next: 0,
         })
     }
 
@@ -2248,7 +2290,7 @@ impl Machine {
             .map(|t| (t, self.trap_hits))
             .unwrap_or((0, 0));
         eprintln!(
-            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={}",
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={} svs={} upsub={} upnofvf={} upfb={} updrop={} upgrow={}",
             self.cur_thread,
             t.regs.eip,
             t.regs.esp,
@@ -2284,6 +2326,12 @@ impl Machine {
             self.counters.rs_blend_enable,
             self.counters.draw_tex_bound,
             self.counters.tex_uploads,
+            self.counters.set_vertex_shader,
+            self.counters.draw_up_submitted,
+            self.counters.draw_up_no_fvf,
+            self.counters.draw_up_fvf_fallback,
+            self.counters.draw_up_drop,
+            self.counters.draw_up_vb_grow,
         );
         let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
         let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);

@@ -79,6 +79,79 @@ fn vertex_count_for(primitive: Primitive, prim_count: u32) -> u32 {
     }
 }
 
+/// FVF do único formato com pipeline no backend (XYZRHW + DIFFUSE +
+/// TEX1; mesmo valor de `FVF_XYZRHW_DIFFUSE_TEX1` em `vulkan.rs`).
+const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
+
+/// Resolve o FVF de um draw UP a partir do `SetVertexShader` corrente.
+///
+/// O D3D8 exige um vertex shader setado antes de `DrawPrimitiveUP`; o
+/// jogo normalmente passa o código FVF direto (`SetVertexShader(0x144)`).
+/// Se nada foi setado (0) ou o valor parece um handle de vertex shader
+/// criado por `CreateVertexShader` (valor pequeno, não é um FVF), o
+/// stride 28 é a assinatura do 0x144 (XYZRHW+DIFFUSE+TEX1 = 16+4+8) e
+/// vale como fallback. Qualquer outro FVF real não tem pipeline no
+/// backend e o draw é descartado (`None`).
+fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
+    if current_fvf == FVF_XYZRHW_DIFFUSE_TEX1 {
+        return Some(current_fvf);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 28 {
+        return Some(FVF_XYZRHW_DIFFUSE_TEX1);
+    }
+    None
+}
+
+/// Devolve o próximo buffer temporário do anel de UP (`vertex` = VB, senão
+/// IB) com pelo menos `nbytes` bytes, criando-o (ou substituindo o slot,
+/// se cresceu) quando preciso. O anel existe porque o backend só lê o
+/// conteúdo do buffer no `Present`: reutilizar um único buffer faria
+/// todos os draws UP de um frame pintarem com o último upload.
+/// Devolve `None` sem backend GPU. O slot antigo, quando substituído,
+/// vaza no mapa de buffers do backend (sem API de destruição) — só
+/// acontece no primeiro uso e em crescimentos, não por draw.
+fn up_temp_buffer(m: &mut Machine, vertex: bool, nbytes: u64) -> Option<GpuResource> {
+    let size = nbytes.max(4096).next_multiple_of(4096);
+    let (slot, cur) = if vertex {
+        (m.up_vb_next, m.up_vb_ring[m.up_vb_next])
+    } else {
+        (m.up_ib_next, m.up_ib_ring[m.up_ib_next])
+    };
+    if let (Some(res), have) = cur {
+        if have >= size {
+            if vertex {
+                m.up_vb_next = (slot + 1) % m.up_vb_ring.len();
+            } else {
+                m.up_ib_next = (slot + 1) % m.up_ib_ring.len();
+            }
+            return Some(res);
+        }
+    }
+    let usage = if vertex {
+        BufferUsage::Vertex
+    } else {
+        BufferUsage::Index
+    };
+    let res = m
+        .gpu
+        .as_mut()?
+        .create_buffer(BufferDesc {
+            size,
+            usage,
+            dynamic: true,
+        })
+        .ok()?;
+    if vertex {
+        m.up_vb_ring[slot] = (Some(res), size);
+        m.up_vb_next = (slot + 1) % m.up_vb_ring.len();
+    } else {
+        m.up_ib_ring[slot] = (Some(res), size);
+        m.up_ib_next = (slot + 1) % m.up_ib_ring.len();
+    }
+    m.counters.draw_up_vb_grow += 1;
+    Some(res)
+}
+
 /// Nome do `D3DFMT` (valores do `d3d8types.h`) para os logs de textura.
 fn d3d_fmt_name(fmt: u32) -> &'static str {
     match fmt {
@@ -1824,6 +1897,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.draw_slot72 += 1;
             m.counters.primitives += args[1] as u64;
+            emit_draw_up(m, args[0], args[1], args[2], args[3], false, 0, 0, None);
             Ok((0, 4))
         }
         // DrawIndexedPrimitiveUP(type, minVertexIndex, numVertices, primCount,
@@ -1832,6 +1906,17 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.draw_slot73 += 1;
             m.counters.primitives += args[3] as u64;
+            emit_draw_up(
+                m,
+                args[0],
+                args[3],
+                args[6],
+                args[7],
+                true,
+                args[4],
+                args[5],
+                Some(args[2]),
+            );
             Ok((0, 8))
         }
         // ProcessVertices
@@ -1844,8 +1929,18 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 4))
         }
-        // SetVertexShader(handle)
-        76 => Ok((0, 1)),
+        // SetVertexShader(handle): registra o FVF corrente — é ele que
+        // descreve os vértices dos draws UP (slots 72/73), que não têm
+        // vertex buffer com FVF próprio. O valor pode ser um código FVF
+        // direto (ex.: 0x144) ou um handle de `CreateVertexShader`.
+        76 => {
+            m.counters.set_vertex_shader += 1;
+            if m.counters.set_vertex_shader <= 5 {
+                eprintln!("[d3d8] SetVertexShader({:#06x})", args[0]);
+            }
+            m.current_fvf = args[0];
+            Ok((0, 1))
+        }
         // GetVertexShader(pHandle)
         77 => Ok((0, 1)),
         // DeleteVertexShader(handle)
@@ -2299,28 +2394,6 @@ fn emit_draw(
         m.counters.draw_submit_no_ib += 1;
     }
 
-    let cmd = GpuCommand::Draw {
-        vertex_buffer: GpuResource(vb_gpu),
-        index_buffer: index_res,
-        // Textura ligada no stage 0 (`SetTexture`): só vale se o recurso
-        // GPU existe (`data[5]`); textura criada sem backend (ou com formato
-        // sem equivalente) desenha sem textura, como antes.
-        texture: m.bound_textures[0].and_then(|t| {
-            if m.com_data(t, 5) != 0 {
-                Some(GpuResource(m.com_data(t, 4)))
-            } else {
-                None
-            }
-        }),
-        vertex_count,
-        first_vertex,
-        first_index,
-        vertex_offset,
-        index_format,
-        primitive,
-        fvf,
-        stride,
-    };
     // Amostra única do conteúdo do vertex buffer no primeiro draw
     // submetido: responde se os dados são zeros ou vértices reais
     // (o `Unlock` faz o upload via `UpdateBuffer`, mas o backend pode
@@ -2345,6 +2418,63 @@ fn emit_draw(
             "[drawpath] first submit: vb={vb:#010x} len={len} fvf={fvf:#06x} stride={stride} nonzero={nonzero} head={head:02x?}",
         );
     }
+    emit_draw_resolved(
+        m,
+        prim_type,
+        primitive,
+        vertex_count,
+        first_vertex,
+        first_index,
+        vertex_offset,
+        GpuResource(vb_gpu),
+        index_res,
+        index_format,
+        fvf,
+        stride,
+    );
+}
+
+/// Monta o `GpuCommand::Draw` já resolvido e submete ao backend.
+/// Devolve `true` se submeteu. É a cauda comum dos draws com buffer
+/// (`emit_draw`) e dos draws UP (`emit_draw_up`): o resto (amostra do
+/// primeiro draw, textura ligada) é igual nos dois caminhos.
+#[allow(clippy::too_many_arguments)]
+fn emit_draw_resolved(
+    m: &mut Machine,
+    prim_type: u32,
+    primitive: Primitive,
+    vertex_count: u32,
+    first_vertex: u32,
+    first_index: u32,
+    vertex_offset: i32,
+    vertex_buffer: GpuResource,
+    index_buffer: Option<GpuResource>,
+    index_format: u32,
+    fvf: u32,
+    stride: u32,
+) -> bool {
+    let cmd = GpuCommand::Draw {
+        vertex_buffer,
+        index_buffer,
+        // Textura ligada no stage 0 (`SetTexture`): só vale se o recurso
+        // GPU existe (`data[5]`); textura criada sem backend (ou com formato
+        // sem equivalente) desenha sem textura, como antes.
+        texture: m.bound_textures[0].and_then(|t| {
+            if m.com_data(t, 5) != 0 {
+                Some(GpuResource(m.com_data(t, 4)))
+            } else {
+                None
+            }
+        }),
+        vertex_count,
+        first_vertex,
+        first_index,
+        vertex_offset,
+        index_format,
+        primitive,
+        fvf,
+        stride,
+    };
     // Amostra das primeiras draws com textura ligada no stage 0: qual
     // textura o draw que pinta usa (formato/dimensões). Calculada antes
     // do empréstimo do backend.
@@ -2372,8 +2502,169 @@ fn emit_draw(
     if let Some(gpu) = m.gpu.as_mut() {
         m.counters.draw_submits += 1;
         let _ = gpu.submit(cmd);
+        true
     } else {
         m.counters.draw_drop_no_gpu += 1;
+        false
+    }
+}
+
+/// `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP` (slots 72/73): os
+/// vértices vêm de um ponteiro do usuário, não de um vertex buffer.
+///
+/// Lê os bytes do guest (sem mutar a memória do jogo), copia para o
+/// próximo buffer temporário do anel (o backend só lê o buffer no
+/// `Present`, então cada draw UP precisa do seu próprio buffer naquele
+/// frame) e roteia pelo `emit_draw_resolved`, com o mesmo tratamento dos
+/// draws com buffer (pré-transformação na CPU, `rhw'=1.0`,
+/// `z'=clamp(z*rhw,0,1)`, textura ligada de `bound_textures[0]`).
+/// `num_vertices` é `Some` só no indexado (o dado de vértice tem
+/// `numVertices` vértices, não o nº de índices); no não-indexado deriva
+/// de `prim_count`. No indexado os índices são relativos ao início de
+/// `pVertexData` (`minVertexIndex` é só uma dica do D3D8), então
+/// `first_index = 0` e `vertex_offset = 0`.
+#[allow(clippy::too_many_arguments)]
+fn emit_draw_up(
+    m: &mut Machine,
+    prim_type: u32,
+    prim_count: u32,
+    p_vertex_data: u32,
+    stride: u32,
+    indexed: bool,
+    p_index_data: u32,
+    index_format: u32,
+    num_vertices: Option<u32>,
+) {
+    let Some(primitive) = primitive_from_d3d(prim_type) else {
+        m.counters.draw_up_drop += 1;
+        return;
+    };
+    let vertex_count = vertex_count_for(primitive, prim_count).max(1);
+    let num_vertices = num_vertices.unwrap_or(vertex_count);
+    // FVF: vem do `SetVertexShader` corrente (ver `fvf_for_up`).
+    let fvf = match fvf_for_up(m.current_fvf, stride) {
+        Some(f) => {
+            if f != m.current_fvf {
+                m.counters.draw_up_fvf_fallback += 1;
+            }
+            f
+        }
+        None => {
+            m.counters.draw_up_no_fvf += 1;
+            if m.counters.draw_up_no_fvf <= 3 {
+                eprintln!(
+                    "[updraw] sem FVF: current_fvf={:#06x} stride={stride} prim={prim_type} count={prim_count}",
+                    m.current_fvf
+                );
+            }
+            return;
+        }
+    };
+    // Lê os vértices do ponteiro do usuário (limite de sanidade: 16 MiB).
+    let nbytes = (num_vertices as u64).saturating_mul(stride as u64);
+    if p_vertex_data == 0 || stride == 0 || nbytes == 0 || nbytes > 16 * 1024 * 1024 {
+        m.counters.draw_up_drop += 1;
+        return;
+    }
+    let mut data = vec![0u8; nbytes as usize];
+    if m.mem.read(p_vertex_data, &mut data).is_err() {
+        m.counters.draw_up_drop += 1;
+        return;
+    }
+    // Amostra dos primeiros draws UP: responde se são vértices reais e
+    // o que eles carregam (posição/difusa/UV do primeiro vértice quando
+    // o stride é 28, o layout do FVF 0x144).
+    if m.counters.draw_slot72 + m.counters.draw_slot73 <= 3 {
+        let v0 = if stride == 28 && data.len() >= 28 {
+            let f = |i: usize| {
+                f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+            };
+            format!(
+                " v0=({:.1},{:.1},{:.3},{:.3}) diff={:#010x} uv=({:.3},{:.3})",
+                f(0),
+                f(1),
+                f(2),
+                f(3),
+                u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4])),
+                f(5),
+                f(6),
+            )
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "[updraw] #{} prim={prim_type} primcount={prim_count} vcount={vertex_count} nverts={num_vertices} stride={stride} fvf={fvf:#06x} indexed={indexed}{v0}",
+            m.counters.draw_slot72 + m.counters.draw_slot73,
+        );
+    }
+    let Some(vb) = up_temp_buffer(m, true, nbytes) else {
+        m.counters.draw_up_drop += 1;
+        return;
+    };
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        });
+    } else {
+        m.counters.draw_drop_no_gpu += 1;
+        return;
+    }
+    let mut index_res: Option<GpuResource> = None;
+    let mut index_format_out = 0u32;
+    if indexed {
+        let elem = match index_format {
+            101 => 2u64, // D3DFMT_INDEX16
+            102 => 4u64, // D3DFMT_INDEX32
+            _ => {
+                m.counters.draw_up_drop += 1;
+                return;
+            }
+        };
+        let ibytes = (vertex_count as u64).saturating_mul(elem);
+        if p_index_data == 0 || ibytes == 0 || ibytes > 16 * 1024 * 1024 {
+            m.counters.draw_up_drop += 1;
+            return;
+        }
+        let mut idata = vec![0u8; ibytes as usize];
+        if m.mem.read(p_index_data, &mut idata).is_err() {
+            m.counters.draw_up_drop += 1;
+            return;
+        }
+        let Some(ib) = up_temp_buffer(m, false, ibytes) else {
+            m.counters.draw_up_drop += 1;
+            return;
+        };
+        if let Some(gpu) = m.gpu.as_mut() {
+            let _ = gpu.submit(GpuCommand::UpdateBuffer {
+                buffer: ib,
+                offset: 0,
+                data: idata,
+            });
+        } else {
+            m.counters.draw_drop_no_gpu += 1;
+            return;
+        }
+        index_res = Some(ib);
+        index_format_out = index_format;
+    }
+    let submitted = emit_draw_resolved(
+        m,
+        prim_type,
+        primitive,
+        vertex_count,
+        0,
+        0,
+        0,
+        vb,
+        index_res,
+        index_format_out,
+        fvf,
+        stride,
+    );
+    if submitted {
+        m.counters.draw_up_submitted += 1;
     }
 }
 

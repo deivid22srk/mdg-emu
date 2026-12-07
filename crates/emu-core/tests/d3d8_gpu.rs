@@ -850,3 +850,195 @@ fn d3d8_surface_lock_unlock_envia_update_texture() {
     assert_eq!(data.len(), 32 * 32 * 4);
     assert_eq!(data[0..4], [0xFF, 0xFF, 0x00, 0x00], "pixel vermelho no início");
 }
+
+/// Escreve um vértice FVF 0x144 (x, y, z, rhw, diffuse, u, v) no guest.
+fn write_vertex_144(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, diffuse: u32, u: f32, v: f32) {
+    let words = [
+        x.to_bits(),
+        y.to_bits(),
+        0.5f32.to_bits(),
+        1.0f32.to_bits(),
+        diffuse,
+        u.to_bits(),
+        v.to_bits(),
+    ];
+    for (i, w) in words.iter().enumerate() {
+        m.mem.write_u32(addr + i as u32 * 4, *w).unwrap();
+    }
+}
+
+fn up_draws(log: &std::sync::MutexGuard<Vec<GpuCommand>>) -> Vec<(GpuResource, u32, u32, u32, u32)> {
+    log.iter()
+        .filter_map(|c| match c {
+            GpuCommand::Draw {
+                vertex_buffer,
+                index_buffer,
+                vertex_count,
+                fvf,
+                stride,
+                ..
+            } => Some((
+                *vertex_buffer,
+                index_buffer.map(|r| r.0).unwrap_or(u32::MAX),
+                *vertex_count,
+                *fvf,
+                *stride,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn d3d8_draw_primitive_up_copia_ponteiro_e_emite_draw() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let verts = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // SetVertexShader(FVF 0x144) — é ele que descreve os vértices do UP.
+    let svs: [u32; 8] = [0x144, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 76, 0, &svs).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    assert_eq!(m.current_fvf, 0x144);
+    assert_eq!(m.counters.set_vertex_shader, 1);
+
+    // 4 vértices em triangle strip (2 prims): um quad 10x20 -> 30x40.
+    write_vertex_144(&mut m, verts, 10.0, 20.0, 0xFFFF_FFFF, 0.0, 1.0);
+    write_vertex_144(&mut m, verts + 28, 30.0, 20.0, 0xFFFF_FFFF, 1.0, 1.0);
+    write_vertex_144(&mut m, verts + 56, 10.0, 40.0, 0xFFFF_FFFF, 0.0, 0.0);
+    write_vertex_144(&mut m, verts + 84, 30.0, 40.0, 0xFFFF_FFFF, 1.0, 0.0);
+
+    // DrawPrimitiveUP(TRIANGLESTRIP=5, primCount=2, pVertexData, stride=28)
+    let dp: [u32; 8] = [5, 2, verts, 28, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
+    assert_eq!((ret, n), (0, 4));
+    assert_eq!(m.counters.draw_slot72, 1);
+    assert_eq!(m.counters.draw_up_submitted, 1, "UP submetido ao backend");
+    assert_eq!(m.counters.draw_up_no_fvf, 0);
+    assert_eq!(m.counters.draw_up_vb_grow, 1, "criou o buffer temporário");
+
+    let log = log.lock().unwrap();
+    // UpdateBuffer com os bytes exatos do ponteiro do guest.
+    let upd = log.iter().find_map(|c| match c {
+        GpuCommand::UpdateBuffer { data, .. } => Some(data.clone()),
+        _ => None,
+    });
+    let data = upd.expect("UP deve emitir UpdateBuffer");
+    assert_eq!(data.len(), 4 * 28, "4 vértices × stride 28");
+    assert_eq!(f32::from_le_bytes(data[0..4].try_into().unwrap()), 10.0);
+    assert_eq!(f32::from_le_bytes(data[28..32].try_into().unwrap()), 30.0);
+    // Draw com o FVF do SetVertexShader e o stride da chamada.
+    let draws = up_draws(&log);
+    assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
+    let (vb, ib, count, fvf, stride) = draws[0];
+    assert_ne!(vb.0, 0, "buffer temporário criado no backend");
+    assert_eq!(ib, u32::MAX, "sem índice no DrawPrimitiveUP");
+    assert_eq!(count, 4, "strip de 2 prims = 4 vértices");
+    assert_eq!(fvf, 0x144);
+    assert_eq!(stride, 28);
+}
+
+#[test]
+fn d3d8_draw_primitive_up_sem_fvf_usa_fallback_por_stride() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let verts = scratch(&mut m, 0x3000_0000, 0x1000);
+    write_vertex_144(&mut m, verts, 1.0, 2.0, 0xFFFF_FFFF, 0.0, 0.0);
+    write_vertex_144(&mut m, verts + 28, 3.0, 2.0, 0xFFFF_FFFF, 1.0, 0.0);
+    write_vertex_144(&mut m, verts + 56, 1.0, 4.0, 0xFFFF_FFFF, 0.0, 1.0);
+
+    // Sem SetVertexShader: stride 28 resolve o fallback para 0x144.
+    let dp: [u32; 8] = [4, 1, verts, 28, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
+    assert_eq!((ret, n), (0, 4));
+    assert_eq!(m.counters.draw_up_submitted, 1);
+    assert_eq!(m.counters.draw_up_fvf_fallback, 1);
+    assert_eq!(up_draws(&log.lock().unwrap()).len(), 1);
+}
+
+#[test]
+fn d3d8_draw_primitive_up_sem_fvf_e_stride_desconhecido_descarta() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let verts = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // Sem SetVertexShader e stride 20 (não é 0x144): não há como desenhar.
+    let dp: [u32; 8] = [4, 1, verts, 20, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
+    assert_eq!((ret, n), (0, 4));
+    assert_eq!(m.counters.draw_slot72, 1);
+    assert_eq!(m.counters.draw_up_submitted, 0);
+    assert_eq!(m.counters.draw_up_no_fvf, 1);
+    assert_eq!(up_draws(&log.lock().unwrap()).len(), 0);
+}
+
+#[test]
+fn d3d8_draw_indexed_primitive_up_copia_indices_e_vertices() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let verts = scratch(&mut m, 0x3000_0000, 0x1000);
+    let idx = scratch(&mut m, 0x3000_1000, 0x1000);
+
+    let svs: [u32; 8] = [0x144, 0, 0, 0, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 76, 0, &svs).unwrap();
+
+    for i in 0..4 {
+        write_vertex_144(&mut m, verts + i * 28, i as f32, 0.0, 0xFFFF_FFFF, 0.0, 0.0);
+    }
+    // 2 triângulos, índices 16 bits: (0,1,2) (0,2,3).
+    for (i, v) in [0u16, 1, 2, 0, 2, 3].iter().enumerate() {
+        m.mem.write_u32(idx + i as u32 * 2, *v as u32).unwrap();
+    }
+
+    // DrawIndexedPrimitiveUP(TRIANGLELIST=4, minVertex=0, numVertices=4,
+    // primCount=2, pIndexData, INDEX16=101, pVertexData, stride=28)
+    let dp: [u32; 8] = [4, 0, 4, 2, idx, 101, verts, 28];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 73, 0, &dp).unwrap();
+    assert_eq!((ret, n), (0, 8));
+    assert_eq!(m.counters.draw_slot73, 1);
+    assert_eq!(m.counters.draw_up_submitted, 1);
+
+    let log = log.lock().unwrap();
+    // Dois uploads: vértices (4×28) e índices (6×2).
+    let upds: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::UpdateBuffer { data, .. } => Some(data.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(upds.len(), 2, "upload de vértices + upload de índices");
+    assert_eq!(upds[0].len(), 4 * 28);
+    assert_eq!(upds[1].len(), 6 * 2);
+    assert_eq!(upds[1][0..2], [0, 0]);
+    assert_eq!(upds[1][2..4], [1, 0]);
+    let draws: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::Draw {
+                index_buffer,
+                index_format,
+                vertex_count,
+                first_index,
+                vertex_offset,
+                ..
+            } => Some((*index_buffer, *index_format, *vertex_count, *first_index, *vertex_offset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(draws.len(), 1);
+    let (ib, fmt, count, first_index, vertex_offset) = draws[0];
+    assert!(ib.is_some(), "índice ligado no Draw");
+    assert_eq!(fmt, 101, "formato INDEX16");
+    assert_eq!(count, 6, "2 triângulos = 6 índices");
+    assert_eq!(first_index, 0);
+    assert_eq!(vertex_offset, 0, "índices relativos ao pVertexData");
+}
