@@ -147,12 +147,20 @@ jobs:
             done
           done
 
+      # Se o Rust não foi pulado e a .so sumiu, o run FALHA: um APK sem o
+      # núcleo não pode sair como "sucesso" (o app mostra "Núcleo nativo
+      # ausente" e o usuário só descobre no celular).
       - name: Verificar libemu.so
         run: |
           ls -la android/app/src/main/jniLibs/*/ || true
-          test -f "android/app/src/main/jniLibs/${RUST_ABI}/libemu.so" \
-            && echo "libemu.so presente" \
-            || echo "AVISO: libemu.so ausente (APK só de UI)"
+          if [ -f "android/app/src/main/jniLibs/${RUST_ABI}/libemu.so" ]; then
+            echo "libemu.so presente"
+          elif [ "${{ github.event.inputs.skip_rust }}" = "true" ]; then
+            echo "AVISO: libemu.so ausente (APK só de UI, skip_rust=true)"
+          else
+            echo "ERRO: libemu.so ausente e skip_rust=false — o APK sairia sem o núcleo"
+            exit 1
+          fi
 
       # --- Gradle + qualidade + APK -------------------------------------------
       - name: Cache do Gradle
