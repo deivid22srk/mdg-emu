@@ -94,9 +94,20 @@ pub struct VulkanGpu {
     fb_extent: Option<Extent2D>,
     /// Layout vazio (sem descriptor sets nem push constants).
     pipeline_layout: Option<vk::PipelineLayout>,
-    /// Módulo VS (constantes de escala embutidas por extent).
-    vs_module: Option<(vk::ShaderModule, Extent2D)>,
+    /// Módulo VS (passthrough, independe do extent — a conversão
+    /// tela→NDC é feita na CPU; ver `prepara_vertices`).
+    vs_module: Option<vk::ShaderModule>,
     fs_module: Option<vk::ShaderModule>,
+    /// Arena de vértices pré-transformados (tela→NDC, na CPU): o backend
+    /// copia cada draw para cá já em NDC e amarra este buffer, sem mutar
+    /// o buffer do jogo. O offset volta a 0 a cada frame (o frame anterior
+    /// já foi submetido + esperado, então o reuso é seguro).
+    scratch: Option<VkBuffer>,
+    scratch_offset: vk::DeviceSize,
+    /// Buffers de scratch aposentados por crescimento no meio do frame:
+    /// draws já gravados ainda os referenciam, então só são destruídos
+    /// no `Drop` (após `device_wait_idle`).
+    retired_scratch: Vec<VkBuffer>,
     /// Cache de pipelines: (FVF, topologia, stride) → pipeline.
     pipelines: HashMap<(u32, vk::PrimitiveTopology, u32), vk::Pipeline>,
     /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
@@ -408,6 +419,9 @@ impl VulkanGpu {
             pipeline_layout: None,
             vs_module: None,
             fs_module: None,
+            scratch: None,
+            scratch_offset: 0,
+            retired_scratch: Vec::new(),
             pipelines: HashMap::new(),
             draws_skipped_fvf: 0,
             skipped_fvf_logged: HashSet::new(),
@@ -667,34 +681,117 @@ impl VulkanGpu {
         Ok(layout)
     }
 
-    /// Módulo do vertex shader passthrough (constantes de escala do
-    /// extent corrente). Recria — e invalida os pipelines — se o extent
-    /// mudou desde a última criação.
+    /// Módulo do vertex shader passthrough (só load/store; independe do
+    /// extent — a conversão tela→NDC é feita na CPU em `prepara_vertices`).
     fn vs_module(&mut self) -> EmuResult<vk::ShaderModule> {
-        if let Some((m, e)) = self.vs_module {
-            if e == self.rt_extent {
-                return Ok(m);
-            }
-            // SAFETY: módulo válido; pipelines já criados não dependem
-            // dele para continuar existindo.
-            unsafe { self.device.destroy_shader_module(m, None) };
-            self.vs_module = None;
-            // Os pipelines foram criados com o VS antigo (escala embutida):
-            // têm que ser recriados com o novo.
-            for (_, p) in self.pipelines.drain() {
-                // SAFETY: pipeline válido.
-                unsafe { self.device.destroy_pipeline(p, None) };
-            }
+        if let Some(m) = self.vs_module {
+            return Ok(m);
         }
-        let words = spirv::passthrough_vs(
-            self.rt_extent.width as f32,
-            self.rt_extent.height as f32,
-        );
+        let words = spirv::passthrough_vs();
         spirv::validate_module(&words)
             .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
-        self.vs_module = Some((module, self.rt_extent));
+        self.vs_module = Some(module);
         Ok(module)
+    }
+
+    /// Reserva `size` bytes na arena de vértices pré-transformados e
+    /// devolve `(buffer, memory, offset)`. Cresce a arena se preciso: o
+    /// buffer antigo é aposentado (não destruído — draws já gravados
+    /// neste frame ainda o referenciam; vai para `retired_scratch`,
+    /// destruído no `Drop` após `device_wait_idle`) e o offset recomeça
+    /// em 0 no buffer novo.
+    fn scratch_alloc(
+        &mut self,
+        size: vk::DeviceSize,
+    ) -> EmuResult<(vk::Buffer, vk::DeviceMemory, vk::DeviceSize)> {
+        let mut offset = self.scratch_offset.next_multiple_of(16);
+        let have = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        if offset + size > have {
+            if let Some(old) = self.scratch.take() {
+                self.retired_scratch.push(old);
+            }
+            let new_size = size.max(64 * 1024 * 1024).next_power_of_two();
+            let (buffer, memory) = create_host_buffer(
+                &self.instance,
+                &self.device,
+                self.physical,
+                new_size,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+            )?;
+            self.scratch = Some(VkBuffer {
+                buffer,
+                memory,
+                size: new_size,
+            });
+            offset = 0;
+        }
+        let s = self.scratch.as_ref().unwrap();
+        self.scratch_offset = offset + size;
+        Ok((s.buffer, s.memory, offset))
+    }
+
+    /// Copia o vertex buffer `src` para a arena de scratch já com as
+    /// posições convertidas de espaço de tela para NDC, e devolve
+    /// `(buffer, offset)` para amarrar no draw. O buffer do jogo não é
+    /// mutado. Só o FVF 0x144 (XYZRHW, stride 28, posição em `offset 0`)
+    /// é transformado — o chamador já filtrou outros FVFs. O `w`/`h` são
+    /// o extent corrente do alvo (o mesmo que o viewport padrão usa).
+    ///
+    /// Semântica D3D8 de XYZRHW vs. clip space Vulkan: no D3D, (x, y) já
+    /// são coordenadas de tela (usadas direto) e `rhw = 1/w` só serve
+    /// para interpolação perspectiva; no Vulkan, `gl_Position` é sempre
+    /// dividido por `w` pelo rasterizador. Se o VS repassasse o `rhw`
+    /// do jogo (ex.: 0.05 no primeiro vértice do Madagascar), a divisão
+    /// explodiria x/y por 20× (fora do clip) e o `z` (ex.: 20.2, em
+    /// espaço de vista) também cairia fora de [0, 1] — tudo clipado,
+    /// screenshot preto. Por isso o pré-transform força `rhw' = 1.0`
+    /// (a divisão vira no-op, preservando a posição de tela) e
+    /// `z' = clamp(z * rhw, 0, 1)` (a profundidade NDC, que preserva a
+    /// ordem de profundidade; o clamp impede o clip de vértices cujo
+    /// `z * rhw` passa de 1.0 por arredondamento).
+    fn prepara_vertices(
+        &mut self,
+        src: &VkBuffer,
+        stride: u32,
+    ) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
+        let size = src.size;
+        let (buffer, memory, offset) = self.scratch_alloc(size)?;
+        let w = self.rt_extent.width as f32;
+        let h = self.rt_extent.height as f32;
+        // SAFETY: buffers host-visible + coerentes; intervalos verificados
+        // (a arena tem `offset + size` bytes; `src` tem `size` bytes).
+        unsafe {
+            let src_ptr = self
+                .device
+                .map_memory(src.memory, 0, size, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            let dst_ptr = self
+                .device
+                .map_memory(memory, offset, size, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            std::ptr::copy_nonoverlapping(src_ptr as *const u8, dst_ptr as *mut u8, size as usize);
+            // Converte cada vértice in loco no scratch: (x, y) de tela
+            // para NDC, `rhw` para 1.0 e `z` para profundidade NDC.
+            let stride = stride as usize;
+            let count = size as usize / stride;
+            let base = dst_ptr as *mut u8;
+            for i in 0..count {
+                let v = base.add(i * stride) as *mut f32;
+                let x = v.read();
+                let y = v.add(1).read();
+                let z = v.add(2).read();
+                let rhw = v.add(3).read();
+                v.write(x * (2.0 / w) - 1.0);
+                v.add(1).write(y * (2.0 / h) - 1.0);
+                v.add(2).write((z * rhw).clamp(0.0, 1.0));
+                v.add(3).write(1.0);
+            }
+            self.device.unmap_memory(src.memory);
+            self.device.unmap_memory(memory);
+        }
+        // `scratch_alloc` já avançou `scratch_offset`.
+        Ok((buffer, offset))
     }
 
     /// Módulo do fragment shader (cor difusa; independe do extent).
@@ -865,13 +962,37 @@ impl VulkanGpu {
     /// frame em voo). Ao fim, `rt_image` fica em `TRANSFER_SRC_OPTIMAL`
     /// (pronta para o `readback` copiar).
     fn record_and_submit_frame(&mut self, load: bool, clear: ClearColor) -> EmuResult<()> {
+        // A arena de scratch é por frame: o frame anterior já foi
+        // submetido + esperado, então o reuso é seguro.
+        self.scratch_offset = 0;
         let draws = std::mem::take(&mut self.pending_draws);
-        // Resolve os pipelines antes de gravar (empréstimo mutável); o
-        // registro depois só lê `self.buffers`.
-        let mut prepared: Vec<(PendingDraw, vk::Pipeline)> = Vec::with_capacity(draws.len());
+        // Resolve pipelines e vertex buffers antes de gravar (empréstimo
+        // mutável); o registro depois só lê os valores resolvidos.
+        // Cada draw tem seu vertex buffer pré-transformado (tela→NDC) na
+        // arena de scratch — ver `prepara_vertices`.
+        let mut prepared: Vec<(PendingDraw, vk::Pipeline, vk::Buffer, vk::DeviceSize)> =
+            Vec::with_capacity(draws.len());
         for d in draws {
-            match self.pipeline_for(d.fvf, d.primitive, d.stride) {
-                Ok(p) => prepared.push((d, p)),
+            let p = match self.pipeline_for(d.fvf, d.primitive, d.stride) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[vulkan] draw ignorado: {e}");
+                    continue;
+                }
+            };
+            let Some(vb) = self.buffers.get(&d.vb) else {
+                continue; // buffer destruído depois do Draw; ignora
+            };
+            // Copia o buffer para uma variável local: `prepara_vertices`
+            // precisa de `&mut self` e não pode rodar com o empréstimo
+            // de `self.buffers` ativo.
+            let vb_copy = VkBuffer {
+                buffer: vb.buffer,
+                memory: vb.memory,
+                size: vb.size,
+            };
+            match self.prepara_vertices(&vb_copy, d.stride) {
+                Ok((buf, off)) => prepared.push((d, p, buf, off)),
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
@@ -977,12 +1098,16 @@ impl VulkanGpu {
             };
             device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
 
-            for (d, pipeline) in &prepared {
-                let Some(vb) = self.buffers.get(&d.vb) else {
-                    continue; // buffer destruído depois do Draw; ignora
-                };
+            for (d, pipeline, vb_buf, vb_off) in &prepared {
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
-                device.cmd_bind_vertex_buffers(cmd, 0, std::slice::from_ref(&vb.buffer), &[0]);
+                // O buffer amarrado é o scratch pré-transformado (tela→NDC);
+                // `vb_off` é o offset da cópia deste draw na arena.
+                device.cmd_bind_vertex_buffers(
+                    cmd,
+                    0,
+                    std::slice::from_ref(vb_buf),
+                    std::slice::from_ref(vb_off),
+                );
                 if let Some(ib_res) = d.ib {
                     let Some(ib) = self.buffers.get(&ib_res) else {
                         continue;
@@ -1256,19 +1381,12 @@ impl GpuBackend for VulkanGpu {
             return Ok(());
         }
         self.rt_extent = extent;
-        // O framebuffer, o VS (constantes de escala) e os pipelines
-        // dependem do extent e são recriados sob demanda. `rt_image`
-        // não é recriado aqui (limitação pré-existente: o alvo mantém
-        // o tamanho do init).
+        // Só o framebuffer depende do extent (recriado sob demanda).
+        // VS e pipelines são independentes dele (o VS é só load/store;
+        // a escala tela→NDC usa o extent corrente em `prepara_vertices`).
+        // `rt_image` não é recriado aqui (limitação pré-existente: o alvo
+        // mantém o tamanho do init).
         self.fb_extent = None;
-        if let Some((m, _)) = self.vs_module.take() {
-            // SAFETY: módulo válido.
-            unsafe { self.device.destroy_shader_module(m, None) };
-        }
-        for (_, p) in self.pipelines.drain() {
-            // SAFETY: pipeline válido.
-            unsafe { self.device.destroy_pipeline(p, None) };
-        }
         Ok(())
     }
 
@@ -1394,7 +1512,15 @@ impl Drop for VulkanGpu {
             if let Some(rp) = self.render_pass_load.take() {
                 self.device.destroy_render_pass(rp, None);
             }
-            if let Some((m, _)) = self.vs_module.take() {
+            if let Some(s) = self.scratch.take() {
+                self.device.destroy_buffer(s.buffer, None);
+                self.device.free_memory(s.memory, None);
+            }
+            for s in self.retired_scratch.drain(..) {
+                self.device.destroy_buffer(s.buffer, None);
+                self.device.free_memory(s.memory, None);
+            }
+            if let Some(m) = self.vs_module.take() {
                 self.device.destroy_shader_module(m, None);
             }
             if let Some(m) = self.fs_module.take() {

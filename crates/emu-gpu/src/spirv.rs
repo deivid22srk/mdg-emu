@@ -4,14 +4,15 @@
 //! dois módulos abaixo são montados palavra por palavra por um builder
 //! pequeno e determinístico, a partir das instruções SPIR-V 1.0. O vertex
 //! shader é um passthrough para vértices pré-transformados (FVF XYZRHW):
-//! ele só converte coordenadas de tela para NDC e repassa a cor difusa.
-//! O fragment shader só devolve a cor interpolada (sem textura — texturas
-//! vêm depois do primeiro frame).
+//! ele só repassa posição (já em NDC) e cor difusa — a conversão de
+//! espaço de tela para NDC é feita na CPU pelo backend, porque neste
+//! llvmpipe um VS que calcula `gl_Position` com aritmética float não
+//! produz fragmentos (ver `passthrough_vs`). O fragment shader só
+//! devolve a cor interpolada (sem textura — texturas vêm depois do
+//! primeiro frame).
 //!
-//! As constantes de escala do VS (`2/largura`, `2/altura`) são embutidas
-//! por extent: o pipeline é recriado quando o extent muda. Quando o
-//! emissor de verdade (`emu-spirv`, M11) existir, estes dois shaders
-//! devem migrar para lá.
+//! Quando o emissor de verdade (`emu-spirv`, M11) existir, estes dois
+//! shaders devem migrar para lá.
 //!
 //! Verificação: `validate_module` faz a checagem estrutural (magic,
 //! version, bound, fluxo de instruções) e é exercitada nos testes. A
@@ -44,11 +45,6 @@ mod op {
     pub const LABEL: u16 = 248;
     pub const LOAD: u16 = 61;
     pub const STORE: u16 = 62;
-    pub const COMPOSITE_EXTRACT: u16 = 81;
-    pub const COMPOSITE_CONSTRUCT: u16 = 80;
-    pub const VECTOR_SHUFFLE: u16 = 79;
-    pub const F_MUL: u16 = 130;
-    pub const F_SUB: u16 = 129;
     pub const RETURN: u16 = 253;
     pub const FUNCTION_END: u16 = 56;
 }
@@ -131,26 +127,33 @@ impl Builder {
 
 /// Vertex shader passthrough para FVF XYZRHW (ex.: 0x144).
 ///
-/// Entradas: `location 0` = `vec4` posição (x, y, z, rhw), `location 1` =
-/// `vec4` cor difusa (atributo `B8G8R8A8_UNORM` — o formato já entrega
-/// RGBA na ordem certa). A coordenada de textura (`location 2`) existe no
-/// vertex input, mas o shader não a consome.
+/// Entradas: `location 0` = `vec4` posição, `location 1` = `vec4` cor
+/// difusa (atributo `B8G8R8A8_UNORM` — o formato já entrega RGBA na
+/// ordem certa). A coordenada de textura (`location 2`) existe no vertex
+/// input, mas o shader não a consome.
 ///
 /// Saídas: `gl_Position` e a cor difusa em `location 0`.
 ///
-/// A posição já vem pré-transformada (espaço de tela, y para baixo), então
-/// `gl_Position = (x * 2/w - 1, y * 2/h - 1, z, 1.0)`: NDC do Vulkan tem
-/// y=-1 no topo do viewport com altura positiva. `w = 1.0` — sem divisão
-/// por `rhw` (os vértices já estão divididos) e interpolação linear em
-/// espaço de tela, que é o comportamento D3D para vértices RHW.
-pub fn passthrough_vs(width: f32, height: f32) -> Vec<u32> {
+/// O shader é só load/store, de propósito: a conversão de espaço de tela
+/// para NDC (`x * 2/w - 1`, `y * 2/h - 1`) é feita na CPU pelo backend
+/// (ver `VulkanGpu::prepara_vertices`), que entrega ao shader posições
+/// já em NDC. Motivo medido: neste llvmpipe (Mesa 25.2, LLVM 20.1.2),
+/// um VS que calcula `gl_Position` com aritmética float (`OpFAdd`/
+/// `OpFSub`/`OpFMul`, com ou sem constantes) compila (o pipeline cria)
+/// mas não produz nenhum fragmento — enquanto o mesmo VS só com
+/// load/store pinta corretamente, e aritmética idêntica na cor (VS) e
+/// no FS funciona. É um defeito do driver local, não do SPIR-V (os
+/// módulos foram verificados palavra por palavra); a pré-transformação
+/// na CPU contorna e é barata (poucos vértices por draw). Em GPUs reais
+/// o VS com matemática funcionaria, mas o caminho único (CPU + VS
+/// trivial) vale para todas.
+pub fn passthrough_vs() -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
 
     let void = b.id();
     let float = b.id();
-    let vec2 = b.id();
     let vec4 = b.id();
     let ptr_in_vec4 = b.id();
     let ptr_out_vec4 = b.id();
@@ -176,22 +179,10 @@ pub fn passthrough_vs(width: f32, height: f32) -> Vec<u32> {
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
-    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
-
-    let c1 = b.id();
-    b.instr(op::CONSTANT, &[float, c1, 1.0f32.to_bits()]);
-    let c_sx = b.id();
-    b.instr(op::CONSTANT, &[float, c_sx, (2.0 / width).to_bits()]);
-    let c_sy = b.id();
-    b.instr(op::CONSTANT, &[float, c_sy, (2.0 / height).to_bits()]);
-    let scale = b.id();
-    b.instr(op::CONSTANT_COMPOSITE, &[vec2, scale, c_sx, c_sy]);
-    let one2 = b.id();
-    b.instr(op::CONSTANT_COMPOSITE, &[vec2, one2, c1, c1]);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
@@ -205,22 +196,8 @@ pub fn passthrough_vs(width: f32, height: f32) -> Vec<u32> {
     b.instr(op::LOAD, &[vec4, pos, in_pos]);
     let col = b.id();
     b.instr(op::LOAD, &[vec4, col, in_col]);
-    // ndc.xy = pos.xy * (2/w, 2/h) - (1, 1)
-    let xy = b.id();
-    b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, pos, pos, 0, 1]);
-    let mul = b.id();
-    b.instr(op::F_MUL, &[vec2, mul, xy, scale]);
-    let ndc = b.id();
-    b.instr(op::F_SUB, &[vec2, ndc, mul, one2]);
-    let x = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[float, x, ndc, 0]);
-    let y = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[float, y, ndc, 1]);
-    let z = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[float, z, pos, 2]);
-    let glpos = b.id();
-    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, glpos, x, y, z, c1]);
-    b.instr(op::STORE, &[out_pos, glpos]);
+    // gl_Position = in_pos (já em NDC — pré-transformado na CPU).
+    b.instr(op::STORE, &[out_pos, pos]);
     b.instr(op::STORE, &[out_col, col]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
@@ -353,11 +330,11 @@ mod tests {
 
     #[test]
     fn vs_passthrough_e_estruturalmente_valido() {
-        let words = passthrough_vs(1024.0, 768.0);
+        let words = passthrough_vs();
         validate_module(&words).unwrap();
-        // O entry point é de vértice e a escala 2/1024 está embutida.
-        assert!(words.contains(&(2.0f32 / 1024.0).to_bits()));
-        assert!(words.contains(&(2.0f32 / 768.0).to_bits()));
+        // O entry point é de vértice e o VS não tem constantes de escala
+        // (a conversão tela→NDC é feita na CPU pelo backend).
+        assert!(!words.contains(&(2.0f32 / 1024.0).to_bits()));
     }
 
     #[test]
@@ -370,10 +347,10 @@ mod tests {
     fn validate_module_rejeita_lixo() {
         assert!(validate_module(&[]).is_err());
         assert!(validate_module(&[0x0723_0203, 0x0001_0000, 0, 1, 0]).is_err());
-        let mut bad = passthrough_vs(1024.0, 768.0);
+        let mut bad = passthrough_vs();
         bad[0] = 0xdead_beef;
         assert!(validate_module(&bad).is_err());
-        let mut truncated = passthrough_vs(1024.0, 768.0);
+        let mut truncated = passthrough_vs();
         truncated.truncate(truncated.len() - 3);
         assert!(validate_module(&truncated).is_err());
     }
