@@ -15,9 +15,12 @@
 # nunca entra no histórico do git.
 #
 # Disparo manual (workflow_dispatch) com orçamento configurável:
-# o padrão 2B cobre a fase de carregamento e mostra o veredito de
-# render (os contadores já são estáveis a partir de 300M no
-# interpretador; aqui o JIT nativo deve ser bem mais rápido).
+# o padrão 3B reproduz a tela de título completa (King of New York +
+# LOADING, 99,81% não-preto no run local): o loop sustentado só começa
+# em ~2,1–2,4B (com 2B o frame sai preto, frames=7) e o poke de modo
+# abaixo é necessário porque o jogo não avança sozinho do modo 0xf
+# (título, duração 0,0) para o modo 0 — ver EMU_POKE_AT no step de
+# validação. Sem o poke o jogo fica em NOT_RENDERED (frames=4).
 #
 # Custo: o repositório é privado — minutos ARM são cobrados
 # (US$ 0,005/min no Linux arm64, após os minutos incluídos).
@@ -32,7 +35,7 @@ on:
   # um workflow só de workflow_dispatch, que só existe numa branch que
   # não é a default e nunca rodou, não pode ser disparado pela API
   # (404). O push registra o workflow e já dispara o run com os inputs
-  # padrão (budget 2B, sem verify); depois disso o dispatch manual passa
+  # padrão (budget 3B, sem verify); depois disso o dispatch manual passa
   # a funcionar.
   push:
     branches: [work/first-render]
@@ -44,7 +47,7 @@ on:
         description: "Orçamento de instruções (ex.: 300000000, 2000000000)"
         type: string
         required: false
-        default: "2000000000"
+        default: "3000000000"
       verify_jit:
         description: "Verificação diferencial JIT (EMU_JIT_VERIFY=1) — mais lento, mais rigoroso"
         type: boolean
@@ -98,6 +101,14 @@ jobs:
       - name: Rodar Game.exe com JIT e validar o render
         env:
           EMU_JIT: "1"
+          # Poke de modo: escreve target [0x62a2f8] = 0x10 aos 800M,
+          # avançando o modo 0xf (título, duração 0,0 — o jogo espera
+          # para sempre) para o modo 0 (kingofny, duração 9,0). Sem
+          # ele o jogo nunca sai do título e o veredito é NOT_RENDERED
+          # (frames=4, tela preta). O poke só restaura o modo que o
+          # próprio jogo entraria; o render depois dele é todo do jogo
+          # (3B local: frames=2368, draws=37779, 99,81% não-preto).
+          EMU_POKE_AT: "800000000:0x62a2f8:0x10"
         run: |
           set -euo pipefail
           # Só exporta EMU_JIT_VERIFY quando verify_jit=true: o emu-cli
@@ -108,9 +119,11 @@ jobs:
             export EMU_JIT_VERIFY=1
           fi
           chmod +x tools/validate-render.sh
-          # Fallback 2B: em runs disparados por push não há inputs, então
+          # Fallback 3B: em runs disparados por push não há inputs, então
           # inputs.budget vem vazio e o script cairia no padrão de 300M.
-          tools/validate-render.sh "game/Game Files/Game/Game.exe" "${{ inputs.budget || '2000000000' }}"
+          # 3B é o mínimo para a tela de título (o loop sustentado só
+          # começa em ~2,1–2,4B; com 2B o frame sai preto).
+          tools/validate-render.sh "game/Game Files/Game/Game.exe" "${{ inputs.budget || '3000000000' }}"
 
       # O script sempre sai 0 quando o emu rodou; o veredito está no
       # relatório. Falha o job se o emu saiu com código inesperado
