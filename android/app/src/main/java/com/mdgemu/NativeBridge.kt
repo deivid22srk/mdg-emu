@@ -91,6 +91,9 @@ object NativeBridge {
 
     external fun nativeVersion(): String
 
+    /** Motivo da última falha de início ("" se nenhuma). */
+    external fun nativeLastError(): String
+
     /** `[instruções executadas, quadros, modo]` — para o overlay. */
     external fun nativeStats(): LongArray
 

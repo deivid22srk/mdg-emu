@@ -18,6 +18,14 @@ use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
+/// Último erro do núcleo, para a UI mostrar o motivo da falha de início
+/// (o `stderr` do Rust não chega ao logcat no Android).
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_last_error(msg: String) {
+    *LAST_ERROR.lock().unwrap() = Some(msg);
+}
+
 /// Estado global do emulador no app.
 struct EmuState {
     running: AtomicBool,
@@ -148,11 +156,17 @@ fn resolve_exe(path: &str) -> Option<String> {
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     let bytes = match std::fs::read(exe) {
         Ok(b) => b,
-        Err(_) => return false,
+        Err(e) => {
+            set_last_error(format!("não consegui ler o .exe {exe}: {e}"));
+            return false;
+        }
     };
     let mut machine = match emu_core::Machine::new() {
         Ok(m) => m,
-        Err(_) => return false,
+        Err(e) => {
+            set_last_error(format!("Machine::new falhou: {e}"));
+            return false;
+        }
     };
 
     // Resolução interna: `Machine::display` é lido por CreateDevice/backbuffer
@@ -212,7 +226,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     }
     let img = match machine.load_pe(&bytes) {
         Ok(i) => i,
-        Err(_) => return false,
+        Err(e) => {
+            set_last_error(format!("load_pe falhou: {e}"));
+            return false;
+        }
     };
     machine.start(img.entry_point, 0x0020_0000);
     // Loop principal: roda por fatias, respeitando pause/stop.
@@ -232,7 +249,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         match machine.run(5_000_000) {
             Ok(emu_api::cpu::StepResult::Exit(_)) => return true,
             Ok(_) => {}
-            Err(_) => return false,
+            Err(e) => {
+                set_last_error(format!("run falhou: {e}"));
+                return false;
+            }
         }
         STATE
             .instructions
@@ -376,6 +396,24 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInput(
     _pressed: jboolean,
 ) {
     // A entrada será encaminhada para `emu-input` em M14.
+}
+
+/// `nativeLastError() -> String`: motivo da última falha de início ("" se
+/// nenhuma). O diálogo de erro mostra esse texto como detalhe.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLastError(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    let msg = LAST_ERROR
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    match env.new_string(msg) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// `nativeVersion() -> String`.

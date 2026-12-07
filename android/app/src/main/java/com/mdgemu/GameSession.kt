@@ -325,8 +325,13 @@ class GameSession(private val appContext: android.content.Context) {
                     state = GameRuntimeState.Finished
                     LogStore.log("game", "jogo encerrou sozinho")
                 } else {
-                    state = GameRuntimeState.Error(GameErrorKind.START_FAILED)
-                    LogStore.log("game", "nativeStart retornou false")
+                    val reason = runCatching { NativeBridge.nativeLastError() }
+                        .getOrDefault("").ifBlank { null }
+                    state = GameRuntimeState.Error(GameErrorKind.START_FAILED, reason)
+                    LogStore.log(
+                        "game",
+                        "nativeStart retornou false${reason?.let { ": $it" } ?: ""}",
+                    )
                 }
             }
         }, "mdg-emu-loop").also { it.start() }
