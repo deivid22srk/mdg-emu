@@ -587,3 +587,100 @@ fn diferencial_push_pop_leave() {
     };
     compare_stack(&code, 5, regs, &[(0x1F00, 0xDEAD_BEEF)]);
 }
+
+/// Execução mista JIT+interpretador — o modelo do `Machine::run`: o JIT
+/// traduz o que suporta e o interpretador executa o resto (aqui o x87).
+/// Devolve (regs, interpretador, arena) para comparar também o estado da
+/// FPU e a memória escrita pelo `fstps`.
+fn run_mixed(
+    code: &[u8],
+    setup: &[(u32, f32)],
+) -> (Registers, emu_cpu::Interpreter, emu_mem::GuestArena) {
+    let mut arena = emu_mem::GuestArena::reserve().unwrap();
+    arena.map_region(0x1000, 0x2000, 7).unwrap();
+    arena.write(0x1000, code).unwrap();
+    for &(addr, v) in setup {
+        arena.write(addr, &v.to_le_bytes()).unwrap();
+    }
+    let mut regs = Registers::default();
+    regs.eip = 0x1000;
+    let mut interp = emu_cpu::Interpreter::new();
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let end = 0x1000 + code.len() as u32;
+    let mut steps = 0;
+    while regs.eip != end && steps < 200 {
+        let mut buf = [0u8; 64];
+        let _ = arena.read(regs.eip, &mut buf);
+        let base = arena.base() as *mut u8;
+        let mut cov = 0u32;
+        let mut bo = false;
+        let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+        if !ran || bo {
+            // JIT recusou (ex.: x87) ou o bloco sofreu fault: um passo no
+            // interpretador, que é o dono do estado da FPU.
+            match interp.step(&mut regs, &mut arena).unwrap() {
+                StepResult::Continue => {}
+                _ => break,
+            }
+        }
+        steps += 1;
+    }
+    (regs, interp, arena)
+}
+
+#[test]
+fn diferencial_fpatan_misto_jit_interp() {
+    // A sequência do jogo (0x420e50) com GPRs ao redor: o JIT traduz os
+    // `mov`/`add` e o interpretador executa `flds`/`fpatan`/`fmuls`/`fstps`.
+    // Se o `fpatan` ainda fosse Nop, o ângulo seria 829.38*57.295776 e o
+    // teste falharia; se o JIT engolisse o x87, divergiria do interpretador.
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    let code: &[u8] = &[
+        0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
+        0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, // flds [0x2000] (dX)
+        0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, // flds [0x2004] (dx)
+        0xD9, 0xF3, // fpatan
+        0xD8, 0x0D, 0x08, 0x20, 0x00, 0x00, // fmuls [0x2008] (57.295776)
+        0xD9, 0x1D, 0x0C, 0x20, 0x00, 0x00, // fstps [0x200c]
+        0x01, 0xD8, // add eax, ebx
+    ];
+    let setup = [(0x2000u32, 829.38f32), (0x2004, 829.38f32), (0x2008, 57.295776f32)];
+    // Esperado: interpretador puro.
+    let mut ia = emu_mem::GuestArena::reserve().unwrap();
+    ia.map_region(0x1000, 0x2000, 7).unwrap();
+    ia.write(0x1000, code).unwrap();
+    for &(addr, v) in &setup {
+        ia.write(addr, &v.to_le_bytes()).unwrap();
+    }
+    let mut ir = Registers::default();
+    ir.eip = 0x1000;
+    let mut interp = emu_cpu::Interpreter::new();
+    for _ in 0..8 {
+        if !matches!(interp.step(&mut ir, &mut ia).unwrap(), StepResult::Continue) {
+            break;
+        }
+    }
+    let mut ebuf = [0u8; 4];
+    ia.read(0x200c, &mut ebuf).unwrap();
+
+    // Misto: JIT nos movs/add, interpretador no x87.
+    let (mr, mit, mut ma) = run_mixed(code, &setup);
+    let mut mbuf = [0u8; 4];
+    ma.read(0x200c, &mut mbuf).unwrap();
+    assert_eq!(mr.eax, ir.eax, "eax divergiu (jit={} interp={})", mr.eax, ir.eax);
+    assert_eq!(mr.eip, ir.eip, "eip divergiu");
+    assert_eq!(mit.fpu.top, interp.fpu.top, "top da FPU divergiu");
+    assert_eq!(mbuf, ebuf, "ângulo divergiu (misto={:?} interp={:?})", mbuf, ebuf);
+    assert!(
+        (f32::from_le_bytes(ebuf) - 45.0f32).abs() < 1e-3,
+        "ângulo={} (esperado 45.0)",
+        f32::from_le_bytes(ebuf)
+    );
+}

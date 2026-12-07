@@ -104,6 +104,24 @@ pub enum X87 {
     Round,
     /// `fscale`.
     Scale,
+    /// `fpatan`: `st(1) = atan2(st(1), st(0))`, pop.
+    Atan2,
+    /// `fptan`: `st(0) = tan(st(0))`, push 1.0.
+    Tan,
+    /// `fsin`: `st(0) = sin(st(0))`.
+    Sin,
+    /// `fcos`: `st(0) = cos(st(0))`.
+    Cos,
+    /// `fsincos`: `st(0) = sin(st(0))`, push `cos(st(0))`.
+    SinCos,
+    /// `fyl2x`: `st(1) = st(1) * log2(st(0))`, pop.
+    Yl2x,
+    /// `f2xm1`: `st(0) = 2^st(0) - 1`.
+    F2xm1,
+    /// `fprem`: `st(0) = resto truncado de st(0)/st(1)`; C2=0, C0/C3/C1 = bits do quociente.
+    Prem,
+    /// `fprem1`: `st(0) = resto IEEE de st(0)/st(1)`; C2=0, C0/C3/C1 = bits do quociente.
+    Prem1,
     /// `ftst`.
     Test,
     /// `fxam`.
@@ -306,6 +324,24 @@ impl Fpu {
             self.set_cc(false, false, true);
         } else {
             self.set_cc(false, false, false);
+        }
+    }
+
+    /// Flags do `fprem`/`fprem1`: C0=Q0, C3=Q1, C1=Q2 (3 bits baixos do
+    /// quociente) e C2=0 — a redução é completa (o resto é calculado de uma
+    /// só vez em `f64`), então o laço `fstsw; sahf; jp` do CRT sai na 1ª
+    /// iteração. Sem zerar o C2, o lixo de um `fcom` anterior deixaria o
+    /// laço girando para sempre.
+    pub fn set_prem_flags(&mut self, q: i64) {
+        self.status &= !(C0 | C1 | C2 | C3);
+        if q & 1 != 0 {
+            self.status |= C0;
+        }
+        if (q >> 1) & 1 != 0 {
+            self.status |= C3;
+        }
+        if (q >> 2) & 1 != 0 {
+            self.status |= C1;
         }
     }
 

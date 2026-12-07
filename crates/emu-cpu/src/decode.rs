@@ -734,18 +734,27 @@ fn decode_x87(
                 _ => X87::Nop,
             },
             6 => match rm {
+                // D9 F0 (`f2xm1`), F1 (`fyl2x`), F2 (`fptan`), F3 (`fpatan`),
+                // F5 (`fprem1`). F4 (`fxtract`) não é usado pelo jogo.
+                0 => X87::F2xm1,
+                1 => X87::Yl2x,
+                2 => X87::Tan,
+                3 => X87::Atan2,
+                5 => X87::Prem1,
                 6 => X87::DecStp,
                 7 => X87::IncStp,
                 _ => X87::Nop,
             },
             7 => match rm {
-                // D9 FA = `fsqrt`, D9 FC = `frndint`, D9 FD = `fscale`.
-                // D9 FB (`fsincos`), FE (`fsin`) e FF (`fcos`) não têm
-                // variante ainda; `Nop` é menos errado que o `Scale` que
-                // estava no lugar do `fsincos`.
+                // D9 F8 (`fprem`), FA (`fsqrt`), FB (`fsincos`),
+                // FC (`frndint`), FD (`fscale`), FE (`fsin`), FF (`fcos`).
+                0 => X87::Prem,
                 2 => X87::Sqrt,
+                3 => X87::SinCos,
                 4 => X87::Round,
                 5 => X87::Scale,
+                6 => X87::Sin,
+                7 => X87::Cos,
                 _ => X87::Nop,
             },
             _ => X87::Nop,

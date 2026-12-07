@@ -91,6 +91,16 @@ fn store_pop_binary_rev(fpu: &mut crate::x87::Fpu, op: crate::x87::BinOp, i: u8)
     fpu.pop();
 }
 
+/// Bits baixos do quociente para as flags do `fprem`/`fprem1` (0 quando o
+/// quociente não cabe em `i64` — os bits seriam indefinidos no hardware).
+fn prem_quotient_bits(q: f64) -> i64 {
+    if q.is_finite() && q.abs() < 9.0e18 {
+        q as i64
+    } else {
+        0
+    }
+}
+
 fn set_flag(regs: &mut Registers, bit: EFlags, on: bool) {
     if on {
         regs.eflags |= bit.bits();
@@ -1090,10 +1100,71 @@ impl Interpreter {
                 fpu.set_st(0, v);
             }
             X87::Scale => {
-                let s = fpu.st(0).exp2();
-                let v = fpu.st(1) * s;
-                fpu.set_st(1, v);
+                // `fscale`: st(0) = st(0) * 2^trunc(st(1)), sem pop. O código
+                // anterior computava st(1) * 2^st(0) com pop — operandos
+                // trocados (a rotina de `exp` do CRT em 0x55e410 usa `f2xm1`
+                // + `fscale` juntas, então o erro contaminava o resultado).
+                let e = fpu.st(1).trunc();
+                let v = fpu.st(0) * e.exp2();
+                fpu.set_st(0, v);
+            }
+            X87::Atan2 => {
+                // `fpatan`: st(1) = atan2(st(1), st(0)); pop. `atan2(y, x)`
+                // do Rust é exatamente `atan2(st1, st0)` — o ângulo que o
+                // jogo usa em 0x420e50 (`atan2(dX, dx)`, com dX em st1).
+                let r = fpu.st(1).atan2(fpu.st(0));
+                fpu.set_st(1, r);
                 fpu.pop();
+            }
+            X87::Tan => {
+                // `fptan`: st(0) = tan(st(0)); push 1.0.
+                let v = fpu.st(0).tan();
+                fpu.set_st(0, v);
+                fpu.push(1.0);
+            }
+            X87::Sin => {
+                let v = fpu.st(0).sin();
+                fpu.set_st(0, v);
+            }
+            X87::Cos => {
+                let v = fpu.st(0).cos();
+                fpu.set_st(0, v);
+            }
+            X87::SinCos => {
+                // `fsincos`: st(0) = sin(st(0)); push cos(st(0)).
+                let (s, c) = (fpu.st(0).sin(), fpu.st(0).cos());
+                fpu.set_st(0, s);
+                fpu.push(c);
+            }
+            X87::Yl2x => {
+                // `fyl2x`: st(1) = st(1) * log2(st(0)); pop.
+                let r = fpu.st(1) * fpu.st(0).log2();
+                fpu.set_st(1, r);
+                fpu.pop();
+            }
+            X87::F2xm1 => {
+                // `f2xm1`: st(0) = 2^st(0) - 1.
+                let v = fpu.st(0).exp2() - 1.0;
+                fpu.set_st(0, v);
+            }
+            X87::Prem => {
+                // `fprem`: resto truncado (como o `%` do Rust / `fmod` do C);
+                // o laço `fstsw; sahf; jp` do CRT testa o C2, que é 0 porque
+                // a redução é completa de uma só vez.
+                let (x, y) = (fpu.st(0), fpu.st(1));
+                let q = (x / y).trunc();
+                let r = x % y;
+                fpu.set_st(0, r);
+                fpu.set_prem_flags(prem_quotient_bits(q));
+            }
+            X87::Prem1 => {
+                // `fprem1`: resto IEEE — quociente arredondado para o inteiro
+                // mais próximo (meio para par), `r = x - n*y`.
+                let (x, y) = (fpu.st(0), fpu.st(1));
+                let q = (x / y).round_ties_even();
+                let r = x - q * y;
+                fpu.set_st(0, r);
+                fpu.set_prem_flags(prem_quotient_bits(q));
             }
             X87::Test => fpu.test(),
             X87::Examine => fpu.examine(),

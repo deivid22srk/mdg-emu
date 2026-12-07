@@ -160,7 +160,10 @@ fn d9_fa_fsqrt_e_d9_fd_fscale() {
     };
     it.step(&mut regs, &mut arena).unwrap();
     assert_eq!(it.fpu.st(0), 4.0, "fsqrt(16) deve ser 4");
-    // fscale: st1 = st1 * 2^st0 = 3 * 2^2 = 12, com pop.
+    // fscale: st0 = st0 * 2^st(1) = 2 * 2^3 = 16, sem pop (Intel SDM). O teste
+    // antigo esperava 12.0, que é a semântica invertida do `Scale` anterior
+    // (st1 * 2^st0 com pop) — ela quebrava a rotina de `exp` do CRT
+    // (0x55e410: `f2xm1` + `fscale`).
     arena.write(0x1000, &[0xD9u8, 0xFD]).unwrap();
     let mut it = emu_cpu::Interpreter::new();
     it.fpu.push(3.0);
@@ -170,7 +173,8 @@ fn d9_fa_fsqrt_e_d9_fd_fscale() {
         ..Registers::default()
     };
     it.step(&mut regs, &mut arena).unwrap();
-    assert_eq!(it.fpu.st(0), 12.0, "fscale 3 * 2^2 deve ser 12");
+    assert_eq!(it.fpu.st(0), 16.0, "fscale 2 * 2^3 deve ser 16");
+    assert_eq!(it.fpu.st(1), 3.0, "fscale não dá pop");
 }
 
 /// O idioma exato do laço temporal do Madagascar (`0x424cf6`):
