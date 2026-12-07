@@ -223,9 +223,13 @@ object PeMetadata {
             val targetOff = rsrcOff + (target and 0x7FFFFFFFL).toInt()
             if (isDir) {
                 walkResourceDir(bytes, rsrcOff, targetOff, depth + 1, path + name, out)
-            } else if (depth == 3 && path.size == 3) {
+            } else if (path.size >= 2) {
                 // Folha: entrada de dados (RVA, tamanho, codepage, reservado).
-                // path = [tipo, id, idioma]; o primeiro idioma vence.
+                // path = [tipo, id, idioma] no layout padrão (4 níveis). PEs
+                // reais como o Game.exe colapsam o nível de idioma: a entrada
+                // do diretório de id aponta direto para a entrada de dados
+                // (o idioma é o nome da entrada) — path = [tipo, id]. O
+                // primeiro idioma vence.
                 if (targetOff + 16 > bytes.size) continue
                 val dataRva = u32(bytes, targetOff)
                 val dataSize = u32(bytes, targetOff + 4)
@@ -283,7 +287,8 @@ object PeMetadata {
                     val text = entry.value
                         .toString(Charsets.UTF_16LE)
                         .trimEnd('\u0000')
-                    out[entry.key] = text
+                    // A primeira tabela (primeiro idioma) vence.
+                    out.putIfAbsent(entry.key, text)
                 }
             }
         }
@@ -396,7 +401,10 @@ object PeMetadata {
         if (compression != 0L) return null
         if (width <= 0 || width > 512) return null
         val topDown = height2 < 0
-        val height = if (topDown) -height2 else height2
+        // Em ícones, biHeight é o dobro da altura da imagem (bitmap XOR +
+        // máscara AND); sem dividir por 2 o decoder lê linhas além dos
+        // dados e devolve null (ou pixels errados).
+        val height = if (topDown) (-height2) / 2 else height2 / 2
         if (height <= 0 || height > 512) return null
         if (bitCount != 1 && bitCount != 4 && bitCount != 8 &&
             bitCount != 24 && bitCount != 32

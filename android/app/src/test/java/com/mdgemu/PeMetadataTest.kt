@@ -54,6 +54,31 @@ class PeMetadataTest {
     }
 
     @Test
+    fun `extract handles a collapsed language level (real Game exe layout)`() {
+        // O Game.exe real (e PEs antigos em geral) colapsa o nível de
+        // idioma: a entrada do diretório de id aponta direto para a entrada
+        // de dados, em vez de passar por um diretório de idioma.
+        val version = buildVersionInfo(
+            mapOf("FileDescription" to "Collapsed Game"),
+        )
+        val icon32 = dib32(2, 2, intArrayOf(red, green, blue, halfWhite))
+        val group = groupIcon(listOf(IconEntry(2, 2, 32, 1)))
+        val pe = buildPe(
+            RsrcBuilder(collapsed = true)
+                .add(16, 1, version)
+                .add(14, 1, group)
+                .add(3, 1, icon32)
+                .build(),
+        )
+
+        val meta = PeMetadata.extract(pe)
+
+        assertEquals("Collapsed Game", meta.displayName)
+        val icon = meta.icon as PeMetadata.PeIconImage.Argb
+        assertArrayEquals(intArrayOf(red, green, blue, halfWhite), icon.argb)
+    }
+
+    @Test
     fun `extract prefers higher bit depth over larger area`() {
         val icon8 = dib8(4, 4, intArrayOf(0xFF0000), IntArray(16) { 0 })
         val icon32 = dib32(2, 2, intArrayOf(red, red, red, red))
@@ -408,7 +433,7 @@ class PeMetadataTest {
         return buf.array()
     }
 
-    private class RsrcBuilder {
+    private class RsrcBuilder(private val collapsed: Boolean = false) {
         private data class Leaf(val type: Int, val id: Int, val data: ByteArray)
         private val leaves = ArrayList<Leaf>()
         fun add(type: Int, id: Int, data: ByteArray): RsrcBuilder {
@@ -434,9 +459,11 @@ class PeMetadataTest {
                 idDirOff[leaf.type to leaf.id] = cursor
                 cursor += 16 + 8
             }
-            for (leaf in leaves) {
-                langDirOff[leaf.type to leaf.id] = cursor
-                cursor += 16 + 8
+            if (!collapsed) {
+                for (leaf in leaves) {
+                    langDirOff[leaf.type to leaf.id] = cursor
+                    cursor += 16 + 8
+                }
             }
             for (leaf in leaves) {
                 dataEntryOff[leaf.type to leaf.id] = cursor
@@ -467,13 +494,21 @@ class PeMetadataTest {
                 val key = leaf.type to leaf.id
                 val off = idDirOff.getValue(key)
                 writeDirHeader(buf, off, 1)
-                writeDirEntry(buf, off + 16, 0x409, langDirOff.getValue(key), true)
+                if (collapsed) {
+                    // Sem nível de idioma: a entrada aponta direto para a
+                    // entrada de dados (layout do Game.exe real).
+                    writeDirEntry(buf, off + 16, 0x409, dataEntryOff.getValue(key), false)
+                } else {
+                    writeDirEntry(buf, off + 16, 0x409, langDirOff.getValue(key), true)
+                }
             }
-            for (leaf in leaves) {
-                val key = leaf.type to leaf.id
-                val off = langDirOff.getValue(key)
-                writeDirHeader(buf, off, 1)
-                writeDirEntry(buf, off + 16, 0x409, dataEntryOff.getValue(key), false)
+            if (!collapsed) {
+                for (leaf in leaves) {
+                    val key = leaf.type to leaf.id
+                    val off = langDirOff.getValue(key)
+                    writeDirHeader(buf, off, 1)
+                    writeDirEntry(buf, off + 16, 0x409, dataEntryOff.getValue(key), false)
+                }
             }
             for (leaf in leaves) {
                 val key = leaf.type to leaf.id
