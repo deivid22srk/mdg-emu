@@ -197,6 +197,7 @@ fun GameScreen(
             GamepadOverlay(
                 settings = effective,
                 onInput = viewModel::sendTouchInput,
+                onAxis = viewModel::sendTouchAxis,
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.displayCutout),

@@ -105,7 +105,32 @@ class MainActivity : ComponentActivity() {
         val r = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
         viewModel.sendGamepadInput(EmuInput.SHOULDER_L, l > 0.5f)
         viewModel.sendGamepadInput(EmuInput.SHOULDER_R, r > 0.5f)
+        // Analógicos físicos: mesmos eixos/zona morta do virtual (ver EmuInput).
+        sendStickAxis(
+            EmuInput.STICK_LEFT,
+            event.getAxisValue(MotionEvent.AXIS_X),
+            event.getAxisValue(MotionEvent.AXIS_Y),
+        )
+        sendStickAxis(
+            EmuInput.STICK_RIGHT,
+            event.getAxisValue(MotionEvent.AXIS_Z),
+            event.getAxisValue(MotionEvent.AXIS_RZ),
+        )
         return true
+    }
+
+    // Último par emitido por analógico físico; só reenvia quando muda.
+    private var lastLeftAxis = 0f to 0f
+    private var lastRightAxis = 0f to 0f
+
+    private fun sendStickAxis(stick: Int, rawX: Float, rawY: Float) {
+        val (x, y) = EmuInput.axisWithDeadZone(rawX, rawY)
+        val quantized = EmuInput.quantizeAxis(x) to EmuInput.quantizeAxis(y)
+        val last = if (stick == EmuInput.STICK_LEFT) lastLeftAxis else lastRightAxis
+        if (quantized != last) {
+            if (stick == EmuInput.STICK_LEFT) lastLeftAxis = quantized else lastRightAxis = quantized
+            viewModel.sendGamepadAxis(stick, quantized.first, quantized.second)
+        }
     }
 
     /**

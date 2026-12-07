@@ -202,6 +202,13 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
                 checked = settings.haptics,
                 onCheckedChange = viewModel::setHaptics,
             )
+            SettingsDivider()
+            SwitchRow(
+                title = stringResource(R.string.settings_analog_sticks),
+                summary = stringResource(R.string.settings_analog_sticks_summary),
+                checked = settings.analogSticksEnabled,
+                onCheckedChange = viewModel::setAnalogSticksEnabled,
+            )
         }
         SectionCard(title = stringResource(R.string.settings_gamepad)) {
             if (gamepads.isEmpty()) {

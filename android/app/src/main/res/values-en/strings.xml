@@ -138,6 +138,8 @@
     <string name="settings_left_handed_summary">Swaps the D-pad and face buttons.</string>
     <string name="settings_haptics">Haptic feedback</string>
     <string name="settings_haptics_summary">Vibration when touching the on-screen controls.</string>
+    <string name="settings_analog_sticks">Analog sticks</string>
+    <string name="settings_analog_sticks_summary">Shows both virtual analog sticks during a game.</string>
     <string name="settings_gamepad">Physical gamepad</string>
     <string name="settings_gamepad_summary">Detects connected controllers and shows the button mapping.</string>
     <string name="settings_show_fps">Show FPS and stats</string>
@@ -259,6 +261,8 @@
     <string name="control_shoulder_r">Right shoulder</string>
     <string name="control_start">Start</string>
     <string name="control_select">Select</string>
+    <string name="control_stick_left">Left analog stick</string>
+    <string name="control_stick_right">Right analog stick</string>
     <plurals name="library_count">
         <item quantity="one">%1$d game</item>
         <item quantity="other">%1$d games</item>

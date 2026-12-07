@@ -25,6 +25,13 @@ import android.view.Surface
  *   jitSuportado]`. É a leitura de volta que comprova o que o núcleo aceitou.
  * - `nativeInput(control, pressed)`: entrada (o backend Android ainda não
  *   encaminha ao guest; ver docs/redesign/configuracoes-matriz.md).
+ * - `nativeAxis(stick, x, y)`: eixos do analógico (`stick` é
+ *   `EmuInput.STICK_LEFT` ou `STICK_RIGHT`; x/y em [-1, 1], com zona morta
+ *   já aplicada no lado Kotlin). Símbolo JNI pendente no núcleo
+ *   (`Java_com_mdgemu_NativeBridge_nativeAxis` em `emu-android-jni`):
+ *   enquanto ele não existir, a chamada lança `UnsatisfiedLinkError` e é
+ *   engolida pelo `runCatching` dos remetentes — mesmo status de
+ *   `nativeInput` hoje.
  * - `nativeVersion()`, `nativeStats()`, `nativeFrameTick()`.
  *
  * ## Carregamento seguro
@@ -92,6 +99,9 @@ object NativeBridge {
     // --- Entrada -------------------------------------------------------------
 
     external fun nativeInput(control: Int, pressed: Boolean)
+
+    /** Eixos do analógico; ver o contrato no KDoc da classe. */
+    external fun nativeAxis(stick: Int, x: Float, y: Float)
 
     // --- Diagnóstico ---------------------------------------------------------
 

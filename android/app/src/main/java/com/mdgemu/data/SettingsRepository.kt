@@ -97,6 +97,8 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHaptics(enabled: Boolean) = edit { it[KEY_HAPTICS] = enabled }
 
+    suspend fun setAnalogSticksEnabled(enabled: Boolean) = edit { it[KEY_ANALOG_STICKS] = enabled }
+
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true
@@ -155,6 +157,7 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_TOUCH_SCALE)
         prefs.remove(KEY_LEFT_HANDED)
         prefs.remove(KEY_HAPTICS)
+        prefs.remove(KEY_ANALOG_STICKS)
         prefs.remove(KEY_GAMEPAD)
         prefs.remove(KEY_OVERRIDES)
     }
@@ -178,6 +181,7 @@ class SettingsRepository(private val context: Context) {
         touchScale = prefs[KEY_TOUCH_SCALE] ?: 1f,
         leftHanded = prefs[KEY_LEFT_HANDED] ?: false,
         haptics = prefs[KEY_HAPTICS] ?: true,
+        analogSticksEnabled = prefs[KEY_ANALOG_STICKS] ?: true,
         gamepadEnabled = prefs[KEY_GAMEPAD] ?: true,
         gameFolderUri = prefs[KEY_GAME_FOLDER],
         lastExe = prefs[KEY_LAST_EXE],
@@ -210,6 +214,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_TOUCH_SCALE = floatPreferencesKey("touch_scale")
         private val KEY_LEFT_HANDED = booleanPreferencesKey("left_handed")
         private val KEY_HAPTICS = booleanPreferencesKey("haptics")
+        private val KEY_ANALOG_STICKS = booleanPreferencesKey("analog_sticks")
         private val KEY_GAMEPAD = booleanPreferencesKey("gamepad_enabled")
         private val KEY_GAME_FOLDER = stringPreferencesKey("game_folder_uri")
         private val KEY_LAST_EXE = stringPreferencesKey("last_exe")

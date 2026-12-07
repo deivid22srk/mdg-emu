@@ -201,6 +201,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setHaptics(enabled) }
     }
 
+    fun setAnalogSticksEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAnalogSticksEnabled(enabled) }
+    }
+
     fun toggleFavorite(game: GameEntry) {
         viewModelScope.launch {
             settingsRepo.toggleFavorite(game.key)
@@ -250,9 +254,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { NativeBridge.nativeInput(control, pressed) }
     }
 
+    fun sendTouchAxis(stick: Int, x: Float, y: Float) {
+        if (!settings.value.touchControlsEnabled) return
+        runCatching { NativeBridge.nativeAxis(stick, x, y) }
+    }
+
     fun sendGamepadInput(control: Int, pressed: Boolean) {
         if (!settings.value.gamepadEnabled) return
         runCatching { NativeBridge.nativeInput(control, pressed) }
+    }
+
+    fun sendGamepadAxis(stick: Int, x: Float, y: Float) {
+        if (!settings.value.gamepadEnabled) return
+        runCatching { NativeBridge.nativeAxis(stick, x, y) }
     }
 
     override fun onCleared() {

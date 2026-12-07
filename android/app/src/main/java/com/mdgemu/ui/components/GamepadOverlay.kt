@@ -1,7 +1,11 @@
 package com.mdgemu.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,13 +25,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.mdgemu.R
@@ -36,22 +48,30 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mdgemu.EmuInput
 import com.mdgemu.data.EffectiveSettings
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Overlay de controles touch. O visual é do app (M3E), a entrada vai para
- * `NativeBridge.nativeInput` — que no núcleo atual ainda é no-op
- * (documentado em configuracoes-matriz.md). O overlay em si é real: opacidade,
- * escala, lado canhoto, vibração e visibilidade funcionam de verdade.
+ * `NativeBridge.nativeInput` (botões) e `NativeBridge.nativeAxis`
+ * (analógicos) — que no núcleo atual ainda são no-op (documentado em
+ * configuracoes-matriz.md). O overlay em si é real: opacidade, escala, lado
+ * canhoto, vibração e visibilidade funcionam de verdade.
+ *
+ * [onAxis] recebe (stick, x, y) com x/y em [-1, 1] e zona morta aplicada;
+ * [onInput] recebe (controle, pressionado) para os botões.
  */
 @Composable
 fun GamepadOverlay(
     settings: EffectiveSettings,
     onInput: (Int, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onAxis: (Int, Float, Float) -> Unit = { _, _, _ -> },
 ) {
     val alpha = settings.touchOpacity
     val pad = Color.Black.copy(alpha = 0.30f)
@@ -120,6 +140,48 @@ fun GamepadOverlay(
             onInput = onInput,
             modifier = Modifier.align(faceAlignment),
         )
+
+        if (settings.analogSticks) {
+            // Analógicos acima dos clusters, deslocados para dentro (para não
+            // cobrir os gatilhos no topo nem o D-pad/botões embaixo). O
+            // tamanho respeita a altura livre para não sobrepor nada.
+            val stickSize = minOf(
+                padSize * 0.72f,
+                (maxHeight - padSize - 24.dp) * 0.9f,
+            ).coerceAtLeast(40.dp)
+            val stickBottom = padSize + 10.dp
+            val stickInset = padSize * 0.45f
+            AnalogStick(
+                stick = EmuInput.STICK_LEFT,
+                size = stickSize,
+                alpha = alpha,
+                pad = pad,
+                stroke = stroke,
+                haptics = settings.haptics,
+                onAxis = onAxis,
+                description = stringResource(R.string.control_stick_left),
+                modifier = Modifier.align(dpadAlignment).padding(
+                    start = if (settings.leftHanded) 0.dp else stickInset,
+                    end = if (settings.leftHanded) stickInset else 0.dp,
+                    bottom = stickBottom,
+                ),
+            )
+            AnalogStick(
+                stick = EmuInput.STICK_RIGHT,
+                size = stickSize,
+                alpha = alpha,
+                pad = pad,
+                stroke = stroke,
+                haptics = settings.haptics,
+                onAxis = onAxis,
+                description = stringResource(R.string.control_stick_right),
+                modifier = Modifier.align(faceAlignment).padding(
+                    start = if (settings.leftHanded) stickInset else 0.dp,
+                    end = if (settings.leftHanded) 0.dp else stickInset,
+                    bottom = stickBottom,
+                ),
+            )
+        }
 
         Row(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp),
@@ -317,5 +379,106 @@ private fun HoldControl(
                 style = MaterialTheme.typography.labelLarge,
             )
         }
+    }
+}
+
+/**
+ * Analógico virtual: o botão segue o dedo dentro da base, volta ao centro
+ * com mola ao soltar e emite os eixos em [-1, 1] (convenção MotionEvent:
+ * x para a direita, y para baixo) com a zona morta de [EmuInput] aplicada.
+ * Só reenvia quando o valor quantizado muda, para não inundar o JNI.
+ */
+@Composable
+private fun AnalogStick(
+    stick: Int,
+    size: Dp,
+    alpha: Float,
+    pad: Color,
+    stroke: Color,
+    haptics: Boolean,
+    onAxis: (Int, Float, Float) -> Unit,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    // Curso do botão: do centro até a borda interna da base.
+    val travelPx = with(density) { (size * 0.28f).toPx() }
+    val knobSize = size * 0.44f
+    val knob = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var lastEmitted by remember { mutableStateOf(0f to 0f) }
+    // O bloco pointerInput captura o callback da primeira composição; o
+    // rememberUpdatedState entrega sempre o onAxis mais recente sem
+    // reiniciar (e cancelar) o gesto em andamento.
+    val currentOnAxis by rememberUpdatedState(onAxis)
+
+    fun clampToTravel(offset: Offset): Offset {
+        val length = offset.getDistance()
+        return if (length <= travelPx || length == 0f) offset else offset * (travelPx / length)
+    }
+
+    fun emitFromOffset(offset: Offset) {
+        val rawX = (offset.x / travelPx).coerceIn(-1f, 1f)
+        val rawY = (offset.y / travelPx).coerceIn(-1f, 1f)
+        val (x, y) = EmuInput.axisWithDeadZone(rawX, rawY)
+        val quantized = EmuInput.quantizeAxis(x) to EmuInput.quantizeAxis(y)
+        if (quantized != lastEmitted) {
+            lastEmitted = quantized
+            currentOnAxis(stick, quantized.first, quantized.second)
+        }
+    }
+
+    fun springBack() {
+        // O eixo zera no instante em que o dedo solta (é o comportamento
+        // que o jogo espera); a mola do botão é só visual.
+        emitFromOffset(Offset.Zero)
+        scope.launch {
+            knob.animateTo(Offset.Zero, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .alpha(alpha)
+            .clip(CircleShape)
+            .background(pad)
+            .border(1.5.dp, stroke, CircleShape)
+            .semantics { contentDescription = description }
+            .pointerInput(stick, density, size) {
+                val centerPx = with(density) { size.toPx() / 2f }
+                val center = Offset(centerPx, centerPx)
+                detectDragGestures(
+                    onDragStart = { start ->
+                        if (haptics) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        val offset = clampToTravel(start - center)
+                        scope.launch { knob.snapTo(offset) }
+                        emitFromOffset(offset)
+                    },
+                    onDragEnd = { springBack() },
+                    onDragCancel = { springBack() },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val offset = clampToTravel(knob.value + dragAmount)
+                        scope.launch { knob.snapTo(offset) }
+                        emitFromOffset(offset)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(knobSize)
+                // Leitura adiada para a fase de layout: o botão se move sem
+                // recompor o overlay a cada pixel do arraste.
+                .offset { IntOffset(knob.value.x.roundToInt(), knob.value.y.roundToInt()) }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.35f))
+                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+        )
     }
 }

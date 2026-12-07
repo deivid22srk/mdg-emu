@@ -147,6 +147,8 @@
     <string name="settings_left_handed_summary">Troca o D-pad e os botões de face de lado.</string>
     <string name="settings_haptics">Vibração ao tocar</string>
     <string name="settings_haptics_summary">Feedback tátil nos controles touch.</string>
+    <string name="settings_analog_sticks">Analógicos</string>
+    <string name="settings_analog_sticks_summary">Mostra os dois analógicos virtuais durante o jogo.</string>
     <string name="settings_gamepad">Gamepad físico</string>
     <string name="settings_gamepad_summary">Detecta controles conectados e mostra o mapeamento de botões.</string>
     <string name="settings_show_fps">Mostrar FPS e estatísticas</string>
@@ -276,6 +278,8 @@
     <string name="control_shoulder_r">Gatilho R</string>
     <string name="control_start">Iniciar</string>
     <string name="control_select">Selecionar</string>
+    <string name="control_stick_left">Analógico esquerdo</string>
+    <string name="control_stick_right">Analógico direito</string>
     <plurals name="library_count">
         <item quantity="one">%1$d jogo</item>
         <item quantity="other">%1$d jogos</item>

@@ -24,6 +24,7 @@ data class AppSettings(
     val touchScale: Float = 1f,
     val leftHanded: Boolean = false,
     val haptics: Boolean = true,
+    val analogSticksEnabled: Boolean = true,
     val gamepadEnabled: Boolean = true,
     val gameFolderUri: String? = null,
     val lastExe: String? = null,
@@ -47,6 +48,7 @@ data class AppSettings(
             touchOpacity = touchOpacity,
             leftHanded = leftHanded,
             haptics = haptics,
+            analogSticks = analogSticksEnabled,
             showFps = showFps,
             gameFolderUri = gameFolderUri,
             // Driver Vulkan é global (não há override por jogo).
@@ -117,6 +119,7 @@ data class EffectiveSettings(
     val touchOpacity: Float,
     val leftHanded: Boolean,
     val haptics: Boolean,
+    val analogSticks: Boolean = true,
     val showFps: Boolean,
     /** Tree URI da pasta do jogo (SAF); usada para resolver o caminho real. */
     val gameFolderUri: String? = null,
