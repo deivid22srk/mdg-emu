@@ -44,7 +44,7 @@
     <string name="onboarding_folder_selected_label">Pasta escolhida</string>
     <string name="onboarding_no_folder">Nenhuma pasta escolhida ainda</string>
     <string name="onboarding_folder_hint">A permissão é durável: o app continua lendo a pasta depois de reiniciar.</string>
-    <string name="onboarding_permission_not_needed">Nenhuma permissão de armazenamento é obrigatória para usar o SAF.</string>
+    <string name="onboarding_permission_all_files">Para jogar, o app precisa de acesso a todos os arquivos — ele pede essa permissão ao escolher a pasta.</string>
     <string name="onboarding_theme_title">Do seu jeito</string>
     <string name="onboarding_theme_body">Escolha o tema agora; você pode mudar quando quiser nas configurações.</string>
     <string name="onboarding_theme_footer">No Android 12+ a cor dinâmica acompanha o papel de parede. Abaixo disso, usamos a cor-semente do app.</string>

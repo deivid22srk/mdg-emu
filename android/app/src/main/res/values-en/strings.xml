@@ -38,7 +38,7 @@
     <string name="onboarding_folder_selected_label">Selected folder</string>
     <string name="onboarding_no_folder">No folder selected yet</string>
     <string name="onboarding_folder_hint">The permission is durable: the app keeps reading the folder after a restart.</string>
-    <string name="onboarding_permission_not_needed">No storage permission is required when using SAF.</string>
+    <string name="onboarding_permission_all_files">To play, the app needs access to all files — it asks for this permission when you choose the folder.</string>
     <string name="onboarding_theme_title">Your way</string>
     <string name="onboarding_theme_body">Pick a theme now; you can change it later in settings.</string>
     <string name="onboarding_theme_footer">On Android 12+ dynamic color follows the wallpaper. Below that, the app uses its seed color.</string>

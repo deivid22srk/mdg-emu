@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.documentfile.provider.DocumentFile
+import com.mdgemu.data.LogStore
 import java.io.File
 
 /**
@@ -52,19 +53,26 @@ object GameFolder {
             Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                 Uri.parse("package:${context.packageName}"),
-            )
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } else {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                 .setData(Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
     /**
      * Garante o acesso a todos os arquivos (Android 11+), pedindo ao usuário se
      * necessário. Sem isso o núcleo não abre o jogo por caminho POSIX.
+     *
+     * O `FLAG_ACTIVITY_NEW_TASK` é obrigatório: sem ele, `startActivity` a
+     * partir de um contexto de Application lança `AndroidRuntimeException` —
+     * e o `runCatching` a engolia em silêncio, então o app "nunca pedia".
      */
     fun ensureAllFilesAccess(context: Context) {
         if (hasAllFilesAccess(context)) return
         runCatching { context.startActivity(allFilesAccessIntent(context)) }
+            .onSuccess { LogStore.log("folder", "pedi acesso a todos os arquivos") }
+            .onFailure { LogStore.log("folder", "não consegui pedir acesso: ${it.message}") }
     }
 
     /**
@@ -97,6 +105,50 @@ object GameFolder {
         val root = treeUriToPath(treeUri) ?: return null
         val exe = File(root, relativeExe.replace('/', File.separatorChar))
         return if (exe.isFile) exe.absolutePath else null
+    }
+
+    /**
+     * Caminho absoluto que seria usado para o `.exe`, mesmo que o arquivo não
+     * exista por ele (útil para diagnosticar o erro de início). `null` só se
+     * a pasta não mapear para um caminho POSIX.
+     */
+    fun resolveExeAttempt(treeUri: Uri, relativeExe: String): String? {
+        val root = treeUriToPath(treeUri) ?: return null
+        return File(root, relativeExe.replace('/', File.separatorChar)).absolutePath
+    }
+
+    /**
+     * Procura o `.exe` na árvore SAF seguindo os segmentos do `relativeExe`;
+     * se não achar no caminho exato, procura um `Game.exe` até 2 níveis.
+     * Devolve o caminho relativo encontrado, ou `null`. Serve para reparar
+     * uma entrada desatualizada e para distinguir "arquivo sumiu" de
+     * "caminho POSIX não enxerga o arquivo".
+     */
+    fun findExeViaSaf(context: Context, treeUri: Uri, relativeExe: String): String? {
+        val root = fromTree(context, treeUri) ?: return null
+        val segments = relativeExe.split('/').filter { it.isNotBlank() }
+        var dir: DocumentFile? = root
+        for (seg in segments.dropLast(1)) {
+            dir = dir?.findFile(seg)?.takeIf { it.isDirectory } ?: return null
+        }
+        val leaf = segments.lastOrNull() ?: return null
+        if (dir?.findFile(leaf)?.takeIf { it.isFile } != null) return relativeExe
+        return findGameExeRecursive(root, "", 0)
+    }
+
+    private fun findGameExeRecursive(dir: DocumentFile, prefix: String, depth: Int): String? {
+        if (depth > 2) return null
+        for (child in dir.listFiles()) {
+            val name = child.name ?: continue
+            if (child.isDirectory) {
+                if (name.startsWith(".")) continue
+                val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
+                findGameExeRecursive(child, childPrefix, depth + 1)?.let { return it }
+            } else if (name.equals("game.exe", ignoreCase = true)) {
+                return if (prefix.isEmpty()) name else "$prefix/$name"
+            }
+        }
+        return null
     }
 
     /** Nome amigável da pasta: o último segmento da tree URI. */

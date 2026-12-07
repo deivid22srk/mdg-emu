@@ -59,6 +59,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { settingsRepo.migrateLegacyIfNeeded() }
                 .onFailure { LogStore.log("settings", "migração falhou: ${it.message}") }
             val current = settings.first()
+            if (current.gameFolderUri != null &&
+                !GameFolder.hasAllFilesAccess(getApplication())
+            ) {
+                // Pasta já configurada sem o acesso: o núcleo não abre o jogo
+                // por caminho POSIX sem ele — pede ao abrir (o usuário atual
+                // nunca mais passaria pelo onFolderChosen).
+                GameFolder.ensureAllFilesAccess(getApplication())
+            }
             current.gameFolderUri?.let { uri ->
                 LogStore.log("library", "varrendo pasta inicial")
                 libraryRepo.refresh(Uri.parse(uri))

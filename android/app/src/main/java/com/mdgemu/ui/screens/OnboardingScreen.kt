@@ -274,7 +274,7 @@ private fun FolderPage(folderUri: String?) {
         )
         Spacer(Modifier.height(12.dp))
         Text(
-            text = stringResource(R.string.onboarding_permission_not_needed),
+            text = stringResource(R.string.onboarding_permission_all_files),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

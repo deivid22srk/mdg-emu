@@ -247,7 +247,25 @@ class GameSession(private val appContext: android.content.Context) {
         // o overlay fica em `inst 0 • Interp`.
         val context = appContext
         val folderUri = settings.gameFolderUri?.let(Uri::parse)
-        val exePathResolved = folderUri?.let { GameFolder.resolveExePath(it, game.relativeExe) }
+        var exePathResolved = folderUri?.let { GameFolder.resolveExePath(it, game.relativeExe) }
+        var detail: String? = null
+        if (exePathResolved == null && folderUri != null) {
+            // A entrada pode estar desatualizada (pasta movida/renomeada):
+            // procura o .exe de novo na árvore SAF e tenta o caminho fresco.
+            val freshRel = GameFolder.findExeViaSaf(context, folderUri, game.relativeExe)
+            if (freshRel != null && freshRel != game.relativeExe) {
+                exePathResolved = GameFolder.resolveExePath(folderUri, freshRel)
+                detail = "relativeExe desatualizado (era ${game.relativeExe}, achei $freshRel)"
+            }
+            if (exePathResolved == null) {
+                val attempt = GameFolder.resolveExeAttempt(folderUri, game.relativeExe)
+                detail = (detail?.let { "$it; " } ?: "") + when {
+                    attempt == null -> "não mapeei a pasta para um caminho ($folderUri)"
+                    freshRel == null -> "Game.exe não está na pasta; tentado: $attempt"
+                    else -> "existe via SAF mas File().isFile=false; tentado: $attempt"
+                }
+            }
+        }
         if (exePathResolved == null) {
             state = GameRuntimeState.Error(
                 if (folderUri == null || !GameFolder.hasAllFilesAccess(context)) {
@@ -255,11 +273,11 @@ class GameSession(private val appContext: android.content.Context) {
                 } else {
                     GameErrorKind.START_FAILED
                 },
-                null,
+                detail ?: if (folderUri == null) "sem pasta configurada" else null,
             )
             LogStore.log(
                 "game",
-                "não resolvi o caminho do exe (uri=$folderUri allFiles=${GameFolder.hasAllFilesAccess(context)})",
+                "não resolvi o caminho do exe (uri=$folderUri allFiles=${GameFolder.hasAllFilesAccess(context)}; $detail)",
             )
             return
         }
