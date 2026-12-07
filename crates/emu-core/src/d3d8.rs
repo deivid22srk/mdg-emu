@@ -694,6 +694,50 @@ fn eax_property_set(
     }
 }
 
+/// Tamanho de `DIDEVICEINSTANCEA` (DirectInput 8, ANSI):
+/// `dwSize`(4) + `guidInstance`(16) + `guidProduct`(16) + `dwDevType`(4) +
+/// `tszInstanceName[260]` + `tszProductName[260]` + `guidFFDriver`(16) +
+/// `wUsagePage`(2) + `wUsage`(2) = 580 bytes.
+const DIDEVICEINSTANCE_SIZE: u32 = 580;
+
+/// GUIDs dos dispositivos do sistema (bytes na ordem em memória, little-endian
+/// em Data1/Data2/Data3). Os dois primeiros são os GUIDs reais do DirectInput
+/// e batem com os que o Madagascar guarda em `.rdata` (teclado em `0x5d85cc`,
+/// mouse em `0x5d85bc`); o terceiro é um GUID sintético do gamepad do
+/// emulador (a plataforma não tem hardware real — ver `idirect_input8`).
+const GUID_SYS_KEYBOARD: [u8; 16] = [
+    0x60, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_SYS_MOUSE: [u8; 16] = [
+    0x61, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_EMU_GAMEPAD: [u8; 16] = [
+    0x62, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+
+/// `DI8DEVTYPE_*` (byte alto = classe, byte baixo = subtipo).
+const DI8DEVTYPE_KEYBOARD: u32 = 0x13;
+const DI8DEVTYPE_MOUSE: u32 = 0x12;
+const DI8DEVTYPE_GAMEPAD: u32 = 0x15;
+
+/// Monta um `DIDEVICEINSTANCEA` (580 bytes) para um dispositivo.
+fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name: &str) -> [u8; 580] {
+    let mut buf = [0u8; 580];
+    buf[0..4].copy_from_slice(&DIDEVICEINSTANCE_SIZE.to_le_bytes());
+    buf[4..20].copy_from_slice(&guid);
+    buf[20..36].copy_from_slice(&guid); // guidProduct = guidInstance
+    buf[36..40].copy_from_slice(&dev_type.to_le_bytes());
+    let inst = instance_name.as_bytes();
+    let n = inst.len().min(259);
+    buf[40..40 + n].copy_from_slice(&inst[..n]);
+    let prod = product_name.as_bytes();
+    let n = prod.len().min(259);
+    buf[300..300 + n].copy_from_slice(&prod[..n]);
+    // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
+    // (0x240/0x242) ficam zero.
+    buf
+}
+
 /// `IDirectInput8`: cria dispositivos no-op (a entrada vem da plataforma).
 fn idirect_input8(
     m: &mut Machine,
@@ -719,8 +763,54 @@ fn idirect_input8(
             Ok((0, 3))
         }
         // EnumDevices(dwDevType, callback, pvRef, dwFlags)
+        //
+        // Enumera os dispositivos da plataforma chamando o callback do jogo
+        // (`LPDIENUMDEVICESCALLBACK`, stdcall, 2 args: `lpddi`, `pvRef`) uma
+        // vez por dispositivo, com um `DIDEVICEINSTANCEA` alocado na memória
+        // do guest. Para se o callback devolver `DIENUM_STOP` (0); continua
+        // com `DIENUM_CONTINUE` (1).
+        //
+        // O filtro `dwDevType` é a classe (`DI8DEVCLASS_*`): ALL=0, DEVICE=1,
+        // POINTER=2, KEYBOARD=3, GAMECTRL=4. O Madagascar pede só GAMECTRL
+        // (uma vez no boot) — o callback do jogo (`0x51b900`) só lê o
+        // `guidInstance` (16 bytes em `lpddi+4`) e chama `CreateDevice` com
+        // ele; teclado e mouse o jogo cria direto por GUID (`0x51bc23` /
+        // `0x51bc75`), sem passar pela enumeração. O gamepad enumerado aqui
+        // é o dispositivo sintético da plataforma (ver `GUID_EMU_GAMEPAD`).
         4 => {
-            // Sem dispositivos enumerados; devolve sucesso.
+            let dev_class = args[0];
+            let callback = args[1];
+            let pv_ref = args[2];
+            // dwFlags (args[3], ex. DIEDFL_ATTACHEDONLY): todos os nossos
+            // dispositivos são "attached", então não há nada a filtrar.
+            let want_keyboard = matches!(dev_class, 0 | 1 | 3);
+            let want_mouse = matches!(dev_class, 0 | 1 | 2);
+            let want_gamepad = matches!(dev_class, 0 | 1 | 4);
+            if callback != 0 {
+                let mut devices: Vec<([u8; 16], u32, &str, &str)> = Vec::new();
+                if want_keyboard {
+                    devices.push((GUID_SYS_KEYBOARD, DI8DEVTYPE_KEYBOARD, "Keyboard", "Keyboard"));
+                }
+                if want_mouse {
+                    devices.push((GUID_SYS_MOUSE, DI8DEVTYPE_MOUSE, "Mouse", "Mouse"));
+                }
+                if want_gamepad {
+                    devices.push((GUID_EMU_GAMEPAD, DI8DEVTYPE_GAMEPAD, "Gamepad", "Gamepad"));
+                }
+                for (guid, dev_type, inst_name, prod_name) in devices {
+                    let buf = did_instance(guid, dev_type, inst_name, prod_name);
+                    let addr = m.guest_alloc(DIDEVICEINSTANCE_SIZE, 4);
+                    if addr == 0 {
+                        break;
+                    }
+                    m.memory_write_buf(addr, &buf)?;
+                    let r = m.call_guest(callback, &[addr, pv_ref])?;
+                    if r == 0 {
+                        // DIENUM_STOP
+                        break;
+                    }
+                }
+            }
             Ok((0, 4))
         }
         // GetDeviceStatus(rguidInstance)
