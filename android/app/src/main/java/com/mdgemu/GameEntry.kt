@@ -11,12 +11,14 @@ import android.net.Uri
  * @param name        nome amigável mostrado na lista.
  * @param relativeExe caminho do `.exe` relativo à raiz da tree (ex.: "Game/Game.exe").
  * @param coverUri    URI da capa encontrada ao lado do exe, ou `null`.
+ * @param iconUri     URI do ícone extraído do PE (PNG no cache do app), ou `null`.
  * @param folderLabel rótulo da pasta (para a capa gerada).
  */
 data class GameEntry(
     val name: String,
     val relativeExe: String,
     val coverUri: Uri? = null,
+    val iconUri: Uri? = null,
     val folderLabel: String = "",
 ) {
     /** Chave estável para persistir a seleção. */

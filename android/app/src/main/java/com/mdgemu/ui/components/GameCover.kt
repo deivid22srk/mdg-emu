@@ -34,8 +34,9 @@ import kotlinx.coroutines.withContext
  * Capa do jogo com carregamento assíncrono via SAF. Sem Coil: uma capa é um
  * bitmap local pequeno e o app não precisa de outra dependência.
  *
- * Enquanto carrega (ou se não houver capa), mostra um gradiente determinístico
- * + iniciais, que também é o fallback visual da biblioteca.
+ * Fonte da imagem, em ordem: capa encontrada ao lado do `.exe` (preenche o
+ * tile) → ícone extraído do PE (centralizado sobre o gradiente, sem cortar)
+ * → gradiente determinístico + iniciais, que também é o fallback visual.
  */
 @Composable
 fun GameCover(
@@ -45,8 +46,10 @@ fun GameCover(
     cornerRadius: Int = 24,
 ) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = game.coverUri) {
-        val uri = game.coverUri
+    val imageUri = game.coverUri ?: game.iconUri
+    val isIcon = game.coverUri == null && game.iconUri != null
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imageUri) {
+        val uri = imageUri
         value = if (uri == null) {
             null
         } else {
@@ -77,8 +80,8 @@ fun GameCover(
             Image(
                 bitmap = bitmap!!,
                 contentDescription = game.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(if (isIcon) 0.72f else 1f),
+                contentScale = if (isIcon) ContentScale.Fit else ContentScale.Crop,
             )
         } else {
             Text(

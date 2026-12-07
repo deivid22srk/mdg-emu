@@ -3,6 +3,7 @@ package com.mdgemu
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
 
 /**
  * Varre a pasta escolhida (SAF) e monta a lista de jogos.
@@ -14,6 +15,9 @@ import androidx.documentfile.provider.DocumentFile
  *     - uma imagem com o mesmo nome base (`Game.jpg`);
  *     - `cover.png/jpg`, `folder.png/jpg`, `boxart.*` na mesma pasta;
  *     - a primeira imagem "solta" da pasta (se houver só uma).
+ *  4. extrai nome e ícone do próprio `.exe` (recursos PE: `RT_VERSION` e
+ *     `RT_GROUP_ICON`/`RT_ICON`), com cache persistido por jogo — o PE é
+ *     lido uma única vez; scans seguintes reutilizam o cache.
  *
  * A leitura é síncrona; chame de uma thread de trabalho.
  */
@@ -26,11 +30,16 @@ object GameScanner {
         "graphicsetup",
     )
 
+    /** Tamanho máximo de `.exe` lido para extrair metadados (32 MiB). */
+    private const val MAX_EXE_BYTES = 32 * 1024 * 1024
+
     /** Varre a árvore e devolve os jogos candidatos, ordenados por nome. */
     fun scan(context: Context, treeUri: Uri): List<GameEntry> {
         val root = GameFolder.fromTree(context, treeUri) ?: return emptyList()
         val out = ArrayList<GameEntry>()
-        walk(root, "", 0, out)
+        val iconCache = GameIconCache(context)
+        val treeRootName = GameFolder.displayName(treeUri)
+        walk(root, "", 0, out, context, treeUri, iconCache, treeRootName)
         return out.sortedBy { it.name.lowercase() }
     }
 
@@ -39,6 +48,10 @@ object GameScanner {
         prefix: String,
         depth: Int,
         out: MutableList<GameEntry>,
+        context: Context,
+        treeUri: Uri,
+        iconCache: GameIconCache,
+        treeRootName: String,
     ) {
         if (depth > 2) return
         val children = dir.listFiles()
@@ -65,11 +78,15 @@ object GameScanner {
             val rel = if (prefix.isEmpty()) fileName else "$prefix/$fileName"
             val cover = findCover(exe, fileName, images)
             val label = fileName.substringBeforeLast('.')
+            val (name, iconUri) = resolveGameArt(
+                context, iconCache, treeUri, exe, rel, prefix, treeRootName, fileName,
+            )
             out.add(
                 GameEntry(
-                    name = prettyName(fileName),
+                    name = name,
                     relativeExe = rel,
                     coverUri = cover,
+                    iconUri = iconUri,
                     folderLabel = label,
                 ),
             )
@@ -79,7 +96,69 @@ object GameScanner {
             val name = sub.name ?: continue
             if (name.startsWith(".")) continue
             val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
-            walk(sub, childPrefix, depth + 1, out)
+            walk(sub, childPrefix, depth + 1, out, context, treeUri, iconCache, treeRootName)
+        }
+    }
+
+    /**
+     * Nome e ícone do jogo, do cache quando possível; senão, lendo o `.exe`
+     * uma vez e guardando o resultado. Sem versão no PE, o nome cai para a
+     * pasta significativa mais próxima (ou o nome do arquivo); sem ícone no
+     * PE, o ícone fica `null` e a UI usa as iniciais.
+     */
+    private fun resolveGameArt(
+        context: Context,
+        iconCache: GameIconCache,
+        treeUri: Uri,
+        exe: DocumentFile,
+        relativeExe: String,
+        folderPrefix: String,
+        treeRootName: String,
+        fileName: String,
+    ): Pair<String, Uri?> {
+        val pretty = prettyName(fileName)
+        val key = iconCache.keyFor(treeUri, relativeExe, exe.length(), exe.lastModified())
+        iconCache.lookup(key)?.let { cached ->
+            return (cached.displayName ?: pretty) to cached.iconUri
+        }
+        var name = pretty
+        var iconUri: Uri? = null
+        runCatching {
+            readExeBytes(context, exe)?.let { bytes ->
+                val meta = PeMetadata.extract(bytes)
+                val segments = folderPrefix.split('/').filter { it.isNotBlank() }
+                name = PeMetadata.resolveDisplayName(
+                    meta.displayName, segments, treeRootName, pretty,
+                )
+                val png = meta.icon?.let { iconCache.iconPngBytes(it) }
+                iconUri = iconCache.store(key, name, png)
+            }
+        }
+        return name to iconUri
+    }
+
+    /** Lê o `.exe` via SAF, até [MAX_EXE_BYTES]; `null` se não der para ler. */
+    private fun readExeBytes(context: Context, exe: DocumentFile): ByteArray? {
+        return try {
+            context.contentResolver.openInputStream(exe.uri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                var tooBig = false
+                while (!tooBig) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_EXE_BYTES) {
+                        tooBig = true
+                    } else {
+                        out.write(buf, 0, read)
+                    }
+                }
+                if (tooBig) null else out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
