@@ -26,6 +26,16 @@ fn set_last_error(msg: String) {
     *LAST_ERROR.lock().unwrap() = Some(msg);
 }
 
+/// `true` se o erro é o fim normal do orçamento da fatia: `Machine::run`
+/// usa `Err(Internal("orçamento de instruções esgotado"))` como sinal de
+/// "fatia completa" (o `emu-cli` mapeia isso para o código de saída 5).
+/// Não é uma falha — o loop deve chamar `run()` de novo com outra fatia.
+/// Sem isto o jogo morria após a primeira fatia de 5M instruções (~2s),
+/// com o diálogo de "falha ao iniciar" — o bug visto no celular.
+fn is_budget_exhausted(e: &emu_api::EmuError) -> bool {
+    matches!(e, emu_api::EmuError::Internal(msg) if msg.contains("orçamento"))
+}
+
 /// Estado global do emulador no app.
 struct EmuState {
     running: AtomicBool,
@@ -254,6 +264,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         match machine.run(5_000_000) {
             Ok(emu_api::cpu::StepResult::Exit(_)) => return true,
             Ok(_) => {}
+            Err(ref e) if is_budget_exhausted(e) => {}
             Err(e) => {
                 set_last_error(format!("run falhou: {e}"));
                 return false;
