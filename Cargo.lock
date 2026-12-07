@@ -52,6 +52,7 @@ dependencies = [
  "emu-api",
  "emu-core",
  "emu-gpu",
+ "emu-input",
  "jni",
  "libc",
 ]

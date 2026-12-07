@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jboolean, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jfloat, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 /// Último erro do núcleo, para a UI mostrar o motivo da falha de início
@@ -432,10 +432,28 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGetConfig(
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInput(
     _env: JNIEnv,
     _this: JClass,
-    _control: jint,
-    _pressed: jboolean,
+    control: jint,
+    pressed: jboolean,
 ) {
-    // A entrada será encaminhada para `emu-input` em M14.
+    // O botão vai para o estado compartilhado de `emu-input` — o mesmo
+    // caminho de `nativeAxis`. O encaminhamento ao guest é M14.
+    emu_input::set_button(control as u32, pressed == JNI_TRUE);
+}
+
+/// `nativeAxis(stick, x, y)`: eixos do analógico virtual (`stick` é
+/// `EmuInput.STICK_LEFT`/`STICK_RIGHT`; x/y em [-1, 1], convenção do
+/// `MotionEvent`). Os valores vão para o estado compartilhado de
+/// `emu-input` — o mesmo caminho de `nativeInput`. O encaminhamento ao
+/// guest é M14.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAxis(
+    _env: JNIEnv,
+    _this: JClass,
+    stick: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    emu_input::set_axis(stick as u32, x, y);
 }
 
 /// `nativeLastError() -> String`: motivo da última falha de início ("" se

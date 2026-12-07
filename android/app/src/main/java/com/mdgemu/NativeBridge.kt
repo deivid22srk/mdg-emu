@@ -23,15 +23,14 @@ import android.view.Surface
  *   Deve ser chamada antes de `nativeStart`; vale no próximo início.
  * - `nativeGetConfig() -> IntArray`: `[cpuPedido, cpuEfetivo, w, h, fps,
  *   jitSuportado]`. É a leitura de volta que comprova o que o núcleo aceitou.
- * - `nativeInput(control, pressed)`: entrada (o backend Android ainda não
- *   encaminha ao guest; ver docs/redesign/configuracoes-matriz.md).
+ * - `nativeInput(control, pressed)`: entrada — o estado vai para o estado
+ *   compartilhado de `emu-input` (botões); o encaminhamento ao guest é M14
+ *   (ver docs/redesign/configuracoes-matriz.md).
  * - `nativeAxis(stick, x, y)`: eixos do analógico (`stick` é
  *   `EmuInput.STICK_LEFT` ou `STICK_RIGHT`; x/y em [-1, 1], com zona morta
- *   já aplicada no lado Kotlin). Símbolo JNI pendente no núcleo
- *   (`Java_com_mdgemu_NativeBridge_nativeAxis` em `emu-android-jni`):
- *   enquanto ele não existir, a chamada lança `UnsatisfiedLinkError` e é
- *   engolida pelo `runCatching` dos remetentes — mesmo status de
- *   `nativeInput` hoje.
+ *   já aplicada no lado Kotlin). O símbolo existe em `emu-android-jni` e
+ *   grava no estado compartilhado de `emu-input`; o encaminhamento ao guest
+ *   é M14 — mesmo status de `nativeInput` hoje.
  * - `nativeVersion()`, `nativeStats()`, `nativeFrameTick()`.
  *
  * ## Carregamento seguro
