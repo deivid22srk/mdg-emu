@@ -125,3 +125,45 @@ fn fdivrp_em_registrador_desempilha_com_ordem_certa() {
     let (it, _) = run(&[0xDE, 0xF1], &[10.0, 2.0]);
     assert!((it.fpu.st(0) - 0.2).abs() < 1e-9, "st0={}", it.fpu.st(0));
 }
+
+/// Roda `fild qword [0x2000]` (DF /5) e devolve st(0).
+fn fild_m64(memval: i64) -> f64 {
+    // `DF /5 qword [0x2000]` (mod=00, rm=101 => disp32).
+    let bytes = [0xDFu8, 0x2D, 0x00, 0x20, 0x00, 0x00];
+    let mut arena = emu_mem::GuestArena::reserve().unwrap();
+    arena
+        .map_region(
+            0x1000,
+            0x1000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    arena
+        .map_region(
+            0x2000,
+            0x1000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    arena.write(0x1000, &bytes).unwrap();
+    arena.write(0x2000, &memval.to_le_bytes()).unwrap();
+    let mut it = emu_cpu::Interpreter::new();
+    let mut regs = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    it.step(&mut regs, &mut arena).unwrap();
+    it.fpu.st(0)
+}
+
+#[test]
+fn fild_m64_carrega_inteiro_64_bits() {
+    // Regressão (Antz, 2026-12-08): DF /5 era decodificado como FLD m64
+    // (F64) em vez de FILD m64 (I64). O inteiro 46.000.000 lido como float
+    // virava um denormal ~0, zerando o delta de tempo do jogo e travando o
+    // título no loop de fade para sempre.
+    assert_eq!(fild_m64(46_000_000), 46_000_000.0);
+    assert_eq!(fild_m64(1_234_567_890_123), 1_234_567_890_123.0);
+    assert_eq!(fild_m64(-9_876_543_210), -9_876_543_210.0);
+    assert_eq!(fild_m64(0), 0.0);
+}

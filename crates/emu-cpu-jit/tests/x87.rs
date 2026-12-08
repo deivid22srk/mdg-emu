@@ -10,8 +10,8 @@
 //! Encodings conferidos contra `crates/emu-cpu/src/decode.rs`:
 //! `fld m64` = DD /0, `fstp m64` = DD /3, `fld m32` = D9 /0,
 //! `fild m32` = DB /0, `fistp m32` = DB /3, `fild m16` = DF /0,
-//! `fistp m16` = DF /3, `fistp m64` = DF /7, `fldcw` = D9 /5,
-//! `fstcw` = D9 /6, `fnstsw ax` = DF E0.
+//! `fistp m16` = DF /3, `fild m64` = DF /5, `fistp m64` = DF /7,
+//! `fldcw` = D9 /5, `fstcw` = D9 /6, `fnstsw ax` = DF E0.
 
 use emu_api::cpu::{CpuBackend, Registers, StepResult};
 use emu_api::memory::GuestMemory;
@@ -39,8 +39,16 @@ fn put_i16(data: &mut [u8], off: usize, v: i16) {
     data[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
 
+fn put_i64(data: &mut [u8], off: usize, v: i64) {
+    data[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+
 fn get_f64(data: &[u8], off: usize) -> f64 {
     f64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+}
+
+fn get_i64(data: &[u8], off: usize) -> i64 {
+    i64::from_le_bytes(data[off..off + 8].try_into().unwrap())
 }
 
 fn get_i32(data: &[u8], off: usize) -> i32 {
@@ -217,6 +225,34 @@ fn x87_fistp_i64() {
     let code = [0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDF, 0x3D, 0x08, 0x18, 0x00, 0x00];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_f64(&out, 8).to_bits(), 1_234_567_890_123i64 as u64);
+}
+
+/// Regressão (Antz, 2026-12-08): `fild m64` (DF /5) era decodificado como
+/// `fld m64` (F64). O inteiro de 64 bits era lido como float (denormal ~0),
+/// o que zerava o delta de tempo do jogo ([0xb6c534]) e travava o título no
+/// loop de fade para sempre. O valor 46.000.000 é da escala do timestamp QPC
+/// do Antz; o valor grande testa o alcance de 64 bits.
+#[test]
+fn x87_fild_i64() {
+    let mut data = [0u8; DATA_LEN];
+    put_i64(&mut data, 0, 46_000_000);
+    put_i64(&mut data, 16, 1_234_567_890_123);
+    put_i64(&mut data, 32, -9_876_543_210);
+    // fild qword [0x1800] ; fistp qword [0x1808]
+    // fild qword [0x1810] ; fistp qword [0x1818]
+    // fild qword [0x1820] ; fistp qword [0x1828]
+    let code = [
+        0xDFu8, 0x2D, 0x00, 0x18, 0x00, 0x00, // fild qword [0x1800]
+        0xDF, 0x3D, 0x08, 0x18, 0x00, 0x00, // fistp qword [0x1808]
+        0xDF, 0x2D, 0x10, 0x18, 0x00, 0x00, // fild qword [0x1810]
+        0xDF, 0x3D, 0x18, 0x18, 0x00, 0x00, // fistp qword [0x1818]
+        0xDF, 0x2D, 0x20, 0x18, 0x00, 0x00, // fild qword [0x1820]
+        0xDF, 0x3D, 0x28, 0x18, 0x00, 0x00, // fistp qword [0x1828]
+    ];
+    let (_, out) = compare(&code, 6, &data);
+    assert_eq!(get_i64(&out, 8), 46_000_000);
+    assert_eq!(get_i64(&out, 24), 1_234_567_890_123);
+    assert_eq!(get_i64(&out, 40), -9_876_543_210);
 }
 
 #[test]

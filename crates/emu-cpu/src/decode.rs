@@ -506,6 +506,12 @@ fn decode_x87(
                     kind: X87MemKind::I32,
                     integer: true,
                 },
+                // DB /2 = FIST m32int (store sem pop). Antes caía em Nop.
+                2 => X87::Store {
+                    mem,
+                    kind: X87MemKind::I32,
+                    integer: true,
+                },
                 3 => X87::StorePop {
                     mem,
                     kind: X87MemKind::I32,
@@ -646,14 +652,24 @@ fn decode_x87(
                     kind: X87MemKind::I16,
                     integer: true,
                 },
+                // DF /2 = FIST m16int (store sem pop). Antes caía em Nop.
+                2 => X87::Store {
+                    mem,
+                    kind: X87MemKind::I16,
+                    integer: true,
+                },
                 3 => X87::StorePop {
                     mem,
                     kind: X87MemKind::I16,
                     integer: true,
                 },
+                // DF /5 = FILD m64int (não FLD m64real!). Antes era F64:
+                // o inteiro de 64 bits era lido como float (denormal ~0),
+                // o que zerava o delta de tempo do Antz ([0xb6c534]) e
+                // travava o jogo no loop de fade do título para sempre.
                 5 => X87::Load {
                     mem,
-                    kind: X87MemKind::F64,
+                    kind: X87MemKind::I64,
                 },
                 6 => X87::StorePop {
                     mem,
