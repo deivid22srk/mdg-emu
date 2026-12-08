@@ -125,13 +125,13 @@ fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         mode_num as usize
     };
+    // Fora da lista: não há mais modos — devolver 0. Antes caía no modo
+    // nativo como "último recurso" e devolvia 1 para QUALQUER índice, então
+    // o Batman enumerava modos para sempre (~2M chamadas de
+    // EnumDisplaySettingsA num loop sem fim).
     let (w, h, hz) = match modes.get(idx) {
         Some(m) => *m,
-        None => {
-            // Oferece o modo nativo da tela como último recurso.
-            let (dw, dh) = ctx.display_size();
-            (dw, dh, 60)
-        }
+        None => return Ok(0),
     };
     // DEVMODEA: dmBitsPerPel=0x68, dmPelsWidth=0x6c, dmPelsHeight=0x70,
     // dmDisplayFrequency=0x78.
@@ -256,6 +256,12 @@ fn pt_in_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn set_window_pos(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `MoveWindow(hwnd, x, y, w, h, repaint)`: move/redimensiona a janela.
+/// O Batman chama na inicialização da janela; devolve TRUE (1).
+fn move_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
@@ -795,6 +801,7 @@ pub fn module() -> HleModule {
             f("SystemParametersInfoA", 4, system_parameters_info_a),
             f("PtInRect", 2, pt_in_rect),
             f("SetWindowPos", 7, set_window_pos),
+            f("MoveWindow", 6, move_window),
             f("IsIconic", 1, is_iconic),
             f("LoadIconA", 2, load_icon_a),
             f("LoadCursorA", 2, load_cursor_a),
@@ -865,8 +872,66 @@ pub fn gdi_module() -> HleModule {
                 stack_args: 2,
                 handler: get_device_caps,
             },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "DescribePixelFormat",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: describe_pixel_format,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "ChoosePixelFormat",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: choose_pixel_format,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "SetPixelFormat",
+                convention: CallingConvention::Stdcall,
+                stack_args: 3,
+                handler: set_pixel_format,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "SwapBuffers",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: swap_buffers,
+            },
         ],
     }
+}
+
+/// `DescribePixelFormat(hdc, ipfd, nbytes, ppfd)`: preenche um
+/// PIXELFORMATDESCRIPTOR mínimo (32bpp, double-buffer, OpenGL) e devolve
+/// o número de formatos (1). O Batman usa na inicialização OpenGL.
+fn describe_pixel_format(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let nbytes = ctx.arg32(2)?;
+    let ppfd = ctx.arg32(3)?;
+    if ppfd != 0 && nbytes >= 40 {
+        let mut pfd = [0u8; 40];
+        pfd[0] = 40;
+        pfd[1] = 1;
+        pfd[4] = 0x25; // DRAW_TO_WINDOW | SUPPORT_OPENGL | DOUBLEBUFFER
+        pfd[9] = 32; // cColorBits
+        pfd[24] = 24; // cDepthBits
+        ctx.memory_write_buf(ppfd, &pfd)?;
+    }
+    Ok(1)
+}
+
+fn choose_pixel_format(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn set_pixel_format(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+fn swap_buffers(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
 }
 
 fn get_device_caps(_ctx: &mut dyn HleContext) -> EmuResult<u32> {

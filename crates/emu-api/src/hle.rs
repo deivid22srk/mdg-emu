@@ -58,6 +58,15 @@ pub trait HleContext {
     /// Lê um argumento de 32 bits da pilha do guest (`stdcall`).
     fn arg32(&self, index: u32) -> EmuResult<u32>;
 
+    /// Empilha um `f64` no topo da pilha x87 (retorno `double` de HLE,
+    /// ex. `floor`/`sqrt`). Implementação padrão: não faz nada.
+    fn fpu_push_f64(&mut self, _v: f64) {}
+
+    /// Desempilha e devolve `st(0)` (ex. `_ftol`). Implementação padrão: 0.0.
+    fn fpu_pop_f64(&mut self) -> f64 {
+        0.0
+    }
+
     /// Registradores atuais.
     fn regs(&self) -> &Registers;
 
@@ -424,10 +433,15 @@ impl HleRegistry {
                 .to_ascii_lowercase()
         };
         let want = norm(dll);
+        // Uma DLL pode estar dividida em vários módulos (ex.: kernel32 no
+        // `module()` e no `kernel32_extra_module()`): procura em TODOS os
+        // módulos com esse nome, não só no primeiro. Antes, `SetPriorityClass`
+        // (só no extra) nunca resolvia porque o `find` parava no módulo
+        // principal — e o Batman morria com UnimplementedImport.
         self.modules
             .iter()
-            .find(|m| norm(m.dll) == want)
-            .and_then(|m| {
+            .filter(|m| norm(m.dll) == want)
+            .find_map(|m| {
                 m.functions
                     .iter()
                     .find(|f| f.name.eq_ignore_ascii_case(name))

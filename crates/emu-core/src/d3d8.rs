@@ -1582,7 +1582,7 @@ pub fn dispatch(
         | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
             crate::directshow::dispatch(m, kind, index, this, args)
         }
-        "IDirectInput8" => idirect_input8(m, index, this, args),
+        "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),
         "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
         _ => Ok((0, 0)),
     }

@@ -617,6 +617,21 @@ pub const IDIRECTSOUND3DLISTENER8: &[&str] = &[
     "CommitDeferredSettings",
 ];
 
+/// Métodos de `IDirectInput` (v7, `dinput.dll`): os 9 primeiros de
+/// `IDirectInput8` (a v8 só acrescenta `EnumDevicesBySemantics` e
+/// `ConfigureDevices`). O Batman usa `DirectInputCreateA`.
+pub const IDIRECTINPUT: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateDevice",
+    "EnumDevices",
+    "GetDeviceStatus",
+    "RunControlPanel",
+    "Initialize",
+    "FindDevice",
+];
+
 /// Métodos de `IDirectInput8`.
 pub const IDIRECTINPUT8: &[&str] = &[
     "QueryInterface",
@@ -667,6 +682,40 @@ pub const IDIRECTINPUTDEVICE8: &[&str] = &[
     "SetActionMap",
     "GetImageInfo",
 ];
+
+/// Módulo HLE mínimo de `dinput.dll` (DirectInput 7).
+///
+/// O Batman (via `input_vf.dll`) chama `DirectInputCreateA`; sem o módulo
+/// o ponteiro fica null. O objeto `IDirectInput` (v7) tem os mesmos 9
+/// primeiros métodos da v8, então o dispatch reutiliza `idirect_input8`.
+pub fn dinput_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // DirectInputCreateA(hinst, version, ppDirectInput, pUnkOuter)
+    fn direct_input_create_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(2)?;
+        let obj = ctx.create_com("IDirectInput", IDIRECTINPUT, &[0; 4]);
+        if out != 0 {
+            ctx.memory_write_u32(out, obj)?;
+        }
+        Ok(0) // DI_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "dinput.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "dinput.dll",
+        functions: vec![
+            f("DirectInputCreateA", 4, direct_input_create_a),
+            f("DirectInputCreateW", 4, direct_input_create_a),
+        ],
+    }
+}
 
 /// Módulo HLE mínimo de `dinput8.dll` (DirectInput 8).
 ///
@@ -764,6 +813,97 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
     HleModule {
         dll: "shell32.dll",
         functions: vec![f("SHGetFolderPathA", 5, sh_get_folder_path_a)],
+    }
+}
+
+/// Módulo HLE de `opengl32.dll` (mínimo, só o `wgl*`).
+///
+/// O Batman (osr_opengl_vf.dll) resolve as funções `wgl*` por
+/// `GetProcAddress` e as chama na inicialização do renderer OpenGL. O
+/// emulador não tem backend OpenGL (só D3D8→Vulkan), então estas são
+/// stubs que devolvem valores plausíveis para o jogo prosseguir (e, se
+/// ele insistir no caminho OpenGL, falhar de forma visível mais tarde
+/// em vez de abortar no primeiro import). `wglGetProcAddress` devolve
+/// NULL — não há funções `gl*` reais para servir.
+pub fn opengl32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn wgl_choose_pixel_format(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1) // índice de pixel format válido
+    }
+    fn wgl_describe_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // (hdc, ipfd, nbytes, ppfd): preenche um PIXELFORMATDESCRIPTOR
+        // mínimo (32bpp, double-buffer, OpenGL) se houver buffer.
+        let nbytes = ctx.arg32(2)?;
+        let ppfd = ctx.arg32(3)?;
+        if ppfd != 0 && nbytes >= 40 {
+            // PFD: nSize=40, nVersion=1, dwFlags=0x25 (DRAW_TO_WINDOW |
+            // SUPPORT_OPENGL | DOUBLEBUFFER), iPixelType=0 (RGBA),
+            // cColorBits=32, cDepthBits=24.
+            let mut pfd = [0u8; 40];
+            pfd[0] = 40;
+            pfd[1] = 1;
+            pfd[4] = 0x25;
+            pfd[9] = 32;
+            pfd[24] = 24;
+            ctx.memory_write_buf(ppfd, &pfd)?;
+        }
+        Ok(1)
+    }
+    fn wgl_create_context(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Sem backend OpenGL no emulador: a criação do contexto FALHA
+        // (NULL) para o engine cair para o renderer D3D8 (osr_dx8_vf.dll),
+        // que é o único que o emulador implementa (D3D8→Vulkan).
+        Ok(0)
+    }
+    fn wgl_make_current(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Sem contexto válido, MakeCurrent falha.
+        let hglrc = ctx.arg32(1)?;
+        if hglrc == 0 {
+            return Ok(0);
+        }
+        Ok(1) // TRUE
+    }
+    fn wgl_delete_context(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1)
+    }
+    fn wgl_get_proc_address(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0) // nenhuma função gl* real
+    }
+    fn wgl_swap_buffers(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1)
+    }
+    fn wgl_get_current_context(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn wgl_get_current_dc(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn wgl_set_pixel_format(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1)
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "opengl32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "opengl32.dll",
+        functions: vec![
+            f("wglChoosePixelFormat", 2, wgl_choose_pixel_format),
+            f("wglDescribePixelFormat", 4, wgl_describe_pixel_format),
+            f("wglSetPixelFormat", 3, wgl_set_pixel_format),
+            f("wglCreateContext", 1, wgl_create_context),
+            f("wglMakeCurrent", 2, wgl_make_current),
+            f("wglDeleteContext", 1, wgl_delete_context),
+            f("wglGetProcAddress", 1, wgl_get_proc_address),
+            f("wglSwapBuffers", 1, wgl_swap_buffers),
+            f("wglGetCurrentContext", 0, wgl_get_current_context),
+            f("wglGetCurrentDC", 0, wgl_get_current_dc),
+        ],
     }
 }
 
@@ -1213,6 +1353,8 @@ pub struct GuestModule {
     pub name: String,
     pub base: Address,
     pub size_of_image: u32,
+    /// Ponto de entrada (DllMain) absoluto no guest, 0 se não houver.
+    pub entry_point: Address,
     /// Exportações: nome -> endereço absoluto no guest.
     pub exports: std::collections::HashMap<String, Address>,
 }
@@ -1236,7 +1378,9 @@ impl Machine {
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());
+                r.add_module(dinput_module());
                 r.add_module(dinput8_module());
+                r.add_module(opengl32_module());
                 r.add_module(shell32_module());
                 r
             },
@@ -1358,12 +1502,17 @@ impl Machine {
     ///
     /// Resolve recursivamente os imports dela e registra as exportações.
     pub fn load_guest_dll(&mut self, win_name: &str) -> EmuResult<Address> {
-        let short = std::path::Path::new(&win_name.replace('/', "\\"))
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| win_name.to_string());
+        // Nome curto (basename): divide por '/' E '\\'. ATENÇÃO: no host
+        // Linux, '\\' NÃO é separador de caminho — `Path::file_name` depois
+        // de `replace('/', "\\")` devolvia o caminho INTEIRO ("dll\cinDLL_vf.dll")
+        // como se fosse o nome, e `read_guest_dll_bytes` nunca achava a DLL.
+        let short = win_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(win_name)
+            .to_string();
         let key = short.to_ascii_lowercase();
-        if std::env::var("EMU_TRACE").is_ok() {
+        if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_DLL_TRACE").is_ok() {
             eprintln!("[dll] carregando {short} (depth {})", self.load_depth);
         }
         if let Some(m) = self.guest_modules.iter().find(|m| m.name == key) {
@@ -1389,7 +1538,7 @@ impl Machine {
         };
         let img = loader.map(&pe, base)?;
         let total = pe.size_of_image as usize;
-        if std::env::var("EMU_TRACE").is_ok() {
+        if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_DLL_TRACE").is_ok() {
             eprintln!(
                 "[dll] {short}: base={base:#x} size={total} exports={}",
                 pe.exports.len()
@@ -1411,6 +1560,7 @@ impl Machine {
             name: key.clone(),
             base,
             size_of_image: pe.size_of_image,
+            entry_point: img.entry_point,
             exports,
         });
         // Resolve os imports da DLL (recursivo) ANTES de restringir permissões,
@@ -1428,14 +1578,58 @@ impl Machine {
                 self.mem.map_region(addr, *size as usize, *perm)?;
             }
         }
+        // Registra base -> nome para o GetProcAddress: sem isso,
+        // `library_name(base)` devolvia None e o GetProcAddress caía no
+        // default "kernel32.dll", criando um thunk inexistente
+        // (o Batman morria com `kernel32.dll!DLG_SetDicoPathname`).
+        // Aqui (e não só no LoadLibraryA) porque DLLs de import estático
+        // também chegam por `load_guest_dll` e o jogo pode fazer
+        // GetProcAddress com a base delas.
+        self.loaded_libs.insert(base, key.clone());
+        // Chama o DllMain (DLL_PROCESS_ATTACH) para o CRT da DLL rodar os
+        // construtores estáticos (_initterm). Sem isso, objetos globais C++
+        // ficam com a vtable zerada: o Batman falhava em
+        // osr_opengl_vf.dll!0x234ed (`call *(%eax)`, eax=0) porque
+        // `theTexManager` (TextureLib_vf.dll) nunca foi construído.
+        // Só quando a máquina já está rodando (esp != 0); as DLLs do boot
+        // têm o DllMain chamado em `start()`, depois que a pilha existe.
+        if self.regs.esp != 0 {
+            self.call_dllmain(base, img.entry_point);
+        }
         Ok(base)
+    }
+
+    /// Chama `DllMain(hinst, DLL_PROCESS_ATTACH=1, NULL)` de uma DLL do guest.
+    /// Ignora o resultado (o Windows falharia o load, mas aqui a leniência
+    /// evita que um DllMain problemático trave o jogo inteiro).
+    fn call_dllmain(&mut self, base: Address, entry: Address) {
+        if entry == 0 {
+            return;
+        }
+        if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_DLL_TRACE").is_ok() {
+            eprintln!("[dll] DllMain {base:#010x} entry={entry:#010x}");
+        }
+        if let Err(e) = self.call_guest(entry, &[base, 1, 0]) {
+            if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_DLL_TRACE").is_ok() {
+                eprintln!("[dll] DllMain {base:#010x} falhou: {e}");
+            }
+        }
     }
 
     fn read_guest_dll_bytes(&self, short: &str) -> Option<Vec<u8>> {
         let root = self.files.game_root.clone()?;
         // Procura na raiz, em `Data/` e em `Data/dll/`.
+        //
+        // ATENÇÃO: `game_root` é o diretório do EXE (para o Batman,
+        // `.../Data/`), não a raiz do jogo. As DLLs do jogo ficam em
+        // `Data/` (direto) e em `Data/dll/` — e o jogo carrega as de
+        // `dll/` com o caminho relativo (`LoadLibraryA("dll/cinDLL_vf.dll")`).
+        // Antes só existia `root/Data/dll/` (= `Data/Data/dll/`, inexistente),
+        // então `cinDLL_vf.dll` nunca era encontrada: o LoadLibraryA caía no
+        // handle sintético e todo GetProcAddress dela virava thunk.
         let candidates = [
             root.join(short),
+            root.join("dll").join(short),
             root.join("Data").join(short),
             root.join("Data").join("dll").join(short),
             root.join("Data").join("bin").join(short),
@@ -1445,12 +1639,14 @@ impl Machine {
                 return Some(b);
             }
         }
-        // Busca sem diferenciar caixa no diretório do jogo.
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().eq_ignore_ascii_case(short) {
-                    if let Ok(b) = std::fs::read(e.path()) {
-                        return Some(b);
+        // Busca sem diferenciar caixa no diretório do jogo e em `dll/`.
+        for dir in [root.clone(), root.join("dll")] {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.file_name().to_string_lossy().eq_ignore_ascii_case(short) {
+                        if let Ok(b) = std::fs::read(e.path()) {
+                            return Some(b);
+                        }
                     }
                 }
             }
@@ -1494,10 +1690,12 @@ impl Machine {
 
     /// Endereço de uma exportação de uma DLL do guest (carrega se preciso).
     pub fn export_address(&mut self, dll: &str, func: &str) -> EmuResult<Address> {
-        let key = std::path::Path::new(&dll.replace('/', "\\"))
-            .file_name()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_else(|| dll.to_ascii_lowercase());
+        // (basename por '/' e '\\' — ver `load_guest_dll`.)
+        let key = dll
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(dll)
+            .to_ascii_lowercase();
         self.load_guest_dll(&key)?;
         let m = self
             .guest_modules
@@ -1512,15 +1710,35 @@ impl Machine {
 
     fn pick_free_base(&mut self, size: u32) -> Address {
         // Usa a faixa de DLLs (0x10000000+) e sobe até achar espaço livre.
+        // ATENÇÃO: `is_mapped(base, size)` retorna true só se TODAS as páginas
+        // da faixa estão mapeadas — NÃO serve para detectar sobreposição
+        // parcial. Com ele, uma DLL grande (enginecore, 0x80000) fazia a
+        // próxima DLL cair DENTRO dela: base_vf em 0x10050000 e
+        // SNDDsoundDLL_VBR.dll em 0x10060000, ambas dentro do enginecore.
+        // A última carregada sobrescrevia o código das outras, e o Batman
+        // chamava 0x1006fed0 (um `ret` do Base_vf.dll) mas executava o
+        // epílogo do SND (`mov eax,0x10000; mov esp,ebp; pop ebp; ret`),
+        // que desenrolhava a pilha até o WinMain e saía com código 0x10000.
+        // Por isso verifica página a página: basta UMA página mapeada para
+        // haver sobreposição.
         let mut base = 0x1000_0000u32;
-        while self.mem.is_mapped(base, size as usize) {
+        let pages = ((size as usize) + 0xFFF) / 0x1000;
+        loop {
+            let mut overlap = false;
+            for i in 0..pages {
+                if self.mem.is_mapped(base.wrapping_add((i * 0x1000) as u32), 1) {
+                    overlap = true;
+                    break;
+                }
+            }
+            if !overlap {
+                return base;
+            }
             base = base.wrapping_add((size + 0xFFFF) & !0xFFFF);
             if base >= 0x6000_0000 {
-                base = 0x6000_0000;
-                break;
+                return 0x6000_0000;
             }
         }
-        base
     }
     pub fn load_pe(&mut self, bytes: &[u8]) -> EmuResult<emu_pe::LoadedImage> {
         let pe = emu_pe::parse(bytes).map_err(|e| EmuError::Pe(e.to_string()))?;
@@ -1763,6 +1981,23 @@ impl Machine {
         });
         self.cur_thread = 0;
         self.thread_yield = false;
+        // DllMain das DLLs do boot (DLL_PROCESS_ATTACH): as DLLs carregadas
+        // antes de `start()` não tiveram o DllMain chamado em
+        // `load_guest_dll` (esp == 0 na época). Sem isso, o enginecore nunca
+        // roda o dispatcher que resolve as funções osr* (osrMTL*), e o
+        // ponteiro 0x101d0c74 fica 0 -> `call *0x67cd0c74` pula para 0.
+        // (A remoção anterior deste loop — fix25 — foi por suspeita de
+        // corromper o CGameApplication; a corrupção era na verdade o
+        // `call_guest` destruindo o `ebp` (fix27), já corrigido.)
+        let boot_modules: Vec<(Address, Address)> = self
+            .guest_modules
+            .iter()
+            .filter(|m| m.entry_point != 0)
+            .map(|m| (m.base, m.entry_point))
+            .collect();
+        for (base, entry) in boot_modules {
+            self.call_dllmain(base, entry);
+        }
     }
 
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
@@ -3073,6 +3308,14 @@ impl HleContext for Machine {
         self.mem.read_u32(addr)
     }
 
+    fn fpu_push_f64(&mut self, v: f64) {
+        self.interp.fpu.push(v);
+    }
+
+    fn fpu_pop_f64(&mut self) -> f64 {
+        self.interp.fpu.pop()
+    }
+
     fn regs(&self) -> &Registers {
         &self.regs
     }
@@ -3397,6 +3640,15 @@ impl HleContext for Machine {
         self.guest_call_depth += 1;
         let result = (|| -> EmuResult<u32> {
             let saved_esp = self.regs.esp;
+            // Registros preservados pelo chamado (callee-saved): o callback
+            // pode não preservá-los (provado pelo Batman: um callback via
+            // `call_guest` trocava o ebp de 0x1fff44 para 0x1ffeb0, e o
+            // chamador lia o objeto pelo ebp errado e falhava). Como a
+            // chamada foi iniciada pelo host, restauramos todos.
+            let saved_ebp = self.regs.ebp;
+            let saved_ebx = self.regs.ebx;
+            let saved_esi = self.regs.esi;
+            let saved_edi = self.regs.edi;
             // Empilha os argumentos em ordem reversa (stdcall).
             for &a in args.iter().rev() {
                 self.regs.esp = self.regs.esp.wrapping_sub(4);
@@ -3437,6 +3689,10 @@ impl HleContext for Machine {
                     Ok(other) => {
                         self.regs.eip = saved_eip;
                         self.regs.esp = saved_esp;
+                        self.regs.ebp = saved_ebp;
+                        self.regs.ebx = saved_ebx;
+                        self.regs.esi = saved_esi;
+                        self.regs.edi = saved_edi;
                         return Err(EmuError::Internal(format!(
                             "call_guest parou inesperadamente: {other:?}"
                         )));
@@ -3457,6 +3713,10 @@ impl HleContext for Machine {
                         }
                         self.regs.eip = saved_eip;
                         self.regs.esp = saved_esp;
+                        self.regs.ebp = saved_ebp;
+                        self.regs.ebx = saved_ebx;
+                        self.regs.esi = saved_esi;
+                        self.regs.edi = saved_edi;
                         return Err(e);
                     }
                 }
@@ -3464,9 +3724,13 @@ impl HleContext for Machine {
             let r = self.regs.eax;
             // A rotina pode limpar os argumentos (stdcall `ret imm`) ou não;
             // como a chamada foi iniciada pelo host, restauramos o `esp`
-            // original incondicionalmente.
+            // original incondicionalmente (e os callee-saved).
             self.regs.esp = saved_esp;
             self.regs.eip = saved_eip;
+            self.regs.ebp = saved_ebp;
+            self.regs.ebx = saved_ebx;
+            self.regs.esi = saved_esi;
+            self.regs.edi = saved_edi;
             Ok(r)
         })();
         self.guest_call_depth -= 1;
@@ -3629,9 +3893,8 @@ impl HleContext for Machine {
 
     fn load_guest_module(&mut self, name: &str) -> Option<u32> {
         // Só tenta carregar se o arquivo existir no diretório do jogo.
-        let short = std::path::Path::new(&name.replace('/', "\\"))
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())?;
+        // (basename por '/' e '\\' — ver `load_guest_dll`.)
+        let short = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
         self.read_guest_dll_bytes(&short)?;
         self.load_guest_dll(&short).ok()
     }

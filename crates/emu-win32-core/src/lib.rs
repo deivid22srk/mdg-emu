@@ -623,13 +623,27 @@ fn is_processor_feature_present(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(present)
 }
 
-fn get_drive_type(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn get_drive_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DRIVE_FIXED=3, DRIVE_CDROM=5. O Batman procura o CD-ROM (drive D:)
+    // para validar o disco ("PLAATS DE CD VAN BATMAN: VENGEANCE."): sem um
+    // drive CD-ROM visível ele fica parado na tela da Ubisoft. O VFS tira
+    // o drive do caminho, então D:\... resolve para os arquivos do jogo.
+    let root = ctx.arg32(0)?;
+    if root != 0 {
+        if let Ok(s) = ctx.memory_read_cstr(root, 8) {
+            if let Some(&b) = s.first() {
+                if b == b'D' || b == b'd' {
+                    return Ok(5); // DRIVE_CDROM
+                }
+            }
+        }
+    }
     Ok(3) // DRIVE_FIXED
 }
 
 fn get_logical_drives(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Bit 0 = A:, ... Bit 2 = C: presente.
-    Ok(1 << 2)
+    // Bit 0 = A:, ... Bit 2 = C:, Bit 3 = D: (CD-ROM, ver get_drive_type).
+    Ok((1 << 2) | (1 << 3))
 }
 
 fn get_disk_free_space_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -651,12 +665,98 @@ fn get_disk_free_space_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetVolumeInformationA(root, volName, volNameSize, serial, maxCompLen,
+    // fsFlags, fsName, fsNameSize). O Batman confere o volume do CD-ROM.
+    let root = ctx.arg32(0)?;
+    let vol_name = ctx.arg32(1)?;
+    let vol_name_size = ctx.arg32(2)?;
+    let serial = ctx.arg32(3)?;
+    let max_comp = ctx.arg32(4)?;
+    let fs_flags = ctx.arg32(5)?;
+    let fs_name = ctx.arg32(6)?;
+    let fs_name_size = ctx.arg32(7)?;
+    let is_cd = if root != 0 {
+        ctx.memory_read_cstr(root, 8)
+            .map(|s| s.first().copied() == Some(b'D') || s.first().copied() == Some(b'd'))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let (name, fs) = if is_cd {
+        ("BATMAN", "CDFS")
+    } else {
+        ("GAME", "NTFS")
+    };
+    if vol_name != 0 && vol_name_size > 0 {
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(vol_name_size.saturating_sub(1) as usize);
+        ctx.memory_write_buf(vol_name, &bytes[..n])?;
+        ctx.memory_write_buf(vol_name + n as u32, &[0])?;
+    }
+    if serial != 0 {
+        ctx.memory_write_u32(serial, 0x424D414E)?; // "BMAN"
+    }
+    if max_comp != 0 {
+        ctx.memory_write_u32(max_comp, 255)?;
+    }
+    if fs_flags != 0 {
+        ctx.memory_write_u32(fs_flags, 0)?;
+    }
+    if fs_name != 0 && fs_name_size > 0 {
+        let bytes = fs.as_bytes();
+        let n = bytes.len().min(fs_name_size.saturating_sub(1) as usize);
+        ctx.memory_write_buf(fs_name, &bytes[..n])?;
+        ctx.memory_write_buf(fs_name + n as u32, &[0])?;
+    }
+    Ok(1)
+}
+
 fn set_handle_count(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn get_environment_variable(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_environment_variable(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetEnvironmentVariableA(nome, out, n): nº de chars copiados (sem o NUL),
+    // ou o tamanho necessário se n for pequeno demais; 0 se não existir.
+    let name_ptr = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    if name_ptr == 0 {
+        return Ok(0);
+    }
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    match crt_env_get(&name) {
+        Some(v) => {
+            if out != 0 && n > 0 {
+                let m = v.len().min(n - 1);
+                ctx.memory_write_buf(out, &v.as_bytes()[..m])?;
+                ctx.memory_write_buf(out.wrapping_add(m as u32), &[0])?;
+                if v.len() >= n {
+                    return Ok(v.len() as u32 + 1);
+                }
+            }
+            Ok(v.len() as u32)
+        }
+        None => Ok(0),
+    }
+}
+
+fn set_environment_variable_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetEnvironmentVariableA(nome, valor): valor NULL apaga.
+    let name_ptr = ctx.arg32(0)?;
+    let val_ptr = ctx.arg32(1)?;
+    if name_ptr == 0 {
+        return Ok(0);
+    }
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    if val_ptr == 0 {
+        crt_env_set(&name, None);
+    } else {
+        let v = String::from_utf8_lossy(&ctx.memory_read_cstr(val_ptr, 4096)?).into_owned();
+        crt_env_set(&name, Some(&v));
+    }
+    Ok(1)
 }
 
 fn fls_alloc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1837,13 +1937,14 @@ pub fn module() -> HleModule {
             f("GetEnvironmentStrings", 0, get_environment_strings),
             f("FreeEnvironmentStringsW", 1, free_environment_strings),
             f("FreeEnvironmentStringsA", 1, free_environment_strings),
-            f("SetEnvironmentVariableA", 2, unimplemented_stub),
+            f("SetEnvironmentVariableA", 2, set_environment_variable_a),
             f("GetEnvironmentVariableA", 3, get_environment_variable),
             f("IsProcessorFeaturePresent", 1, is_processor_feature_present), // sistema/arquivos (stubs com valores plausíveis)
             f("GetSystemMetrics", 1, unimplemented_stub),
             f("GetDriveTypeA", 1, get_drive_type),
             f("GetLogicalDrives", 0, get_logical_drives),
             f("GetDiskFreeSpaceExA", 4, get_disk_free_space_ex),
+            f("GetVolumeInformationA", 8, get_volume_information_a),
             f("SetHandleCount", 1, set_handle_count),
             f("GetSystemDirectoryA", 2, get_system_directory_a),
             f("GetWindowsDirectoryA", 2, get_windows_directory_a),
@@ -1893,6 +1994,10 @@ pub fn module() -> HleModule {
             f("SetUnhandledExceptionFilter", 1, unimplemented_stub),
             f("UnhandledExceptionFilter", 1, unimplemented_stub),
             f("RaiseException", 4, raise_exception),
+            // DebugBreak: ponto de parada do depurador. Sem depurador, no
+            // Windows sem debugger o processo morre; aqui é no-op para o
+            // jogo continuar (o Batman o chama após a checagem do CD).
+            f("DebugBreak", 0, unimplemented_stub),
             f("RtlUnwind", 4, rtl_unwind),
         ],
     }
@@ -1938,6 +2043,122 @@ fn crt_acmdln(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // _acmdln: ponteiro para o endereço da linha de comando.
     let p = ctx.command_line_ptr();
     Ok(p)
+}
+
+fn crt_dllonexit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __dllonexit(func, pbegin, pend): registra `func` para rodar no
+    // descarregamento da DLL (destrutor de estático C++). O emulador não
+    // descarrega DLLs, então só devolve `func` (sucesso). Sem isso, os
+    // construtores estáticos do enginecore falhavam (UnimplementedImport)
+    // e o DllMain morria antes de resolver as funções osr*.
+    let f = ctx.arg32(0)?;
+    Ok(f)
+}
+
+/// Lê um argumento `double` (8 bytes) da pilha do guest (cdecl): dois
+/// `u32` little-endian (low em `index`, high em `index+1`).
+fn crt_arg_f64(ctx: &dyn HleContext, index: u32) -> EmuResult<f64> {
+    let lo = ctx.arg32(index)? as u64;
+    let hi = ctx.arg32(index + 1)? as u64;
+    Ok(f64::from_bits((hi << 32) | lo))
+}
+
+/// Devolve um `double` via x87 ST(0) (convenção MSVC para retorno `double`).
+/// O `u32` devolvido (eax) é irrelevante para o chamador.
+fn crt_ret_f64(ctx: &mut dyn HleContext, v: f64) -> EmuResult<u32> {
+    ctx.fpu_push_f64(v);
+    Ok(0)
+}
+
+fn crt_floor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.floor())
+}
+
+fn crt_ceil(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.ceil())
+}
+
+fn crt_sqrt(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.sqrt())
+}
+
+fn crt_fabs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.abs())
+}
+
+fn crt_sin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.sin())
+}
+
+fn crt_cos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.cos())
+}
+
+fn crt_tan(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.tan())
+}
+
+fn crt_atan(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.atan())
+}
+
+fn crt_atan2(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let y = crt_arg_f64(ctx, 0)?;
+    let x = crt_arg_f64(ctx, 2)?;
+    crt_ret_f64(ctx, y.atan2(x))
+}
+
+fn crt_pow(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    let y = crt_arg_f64(ctx, 2)?;
+    crt_ret_f64(ctx, x.powf(y))
+}
+
+fn crt_exp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.exp())
+}
+
+fn crt_log(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.ln())
+}
+
+fn crt_log10(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    crt_ret_f64(ctx, x.log10())
+}
+
+fn crt_fmod(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    let y = crt_arg_f64(ctx, 2)?;
+    crt_ret_f64(ctx, x % y)
+}
+
+/// `_ftol`: converte o `double` em ST(0) para `long` (truncamento),
+/// devolve em EAX e desempilha ST(0). Helper do compilador MSVC para
+/// `(long)double`.
+fn crt_ftol(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = ctx.fpu_pop_f64();
+    // Trunca para zero; fora do alcance de i32, satura (o CRT real é UB).
+    let v = if x.is_nan() {
+        0i32
+    } else if x >= 2147483647.0 {
+        i32::MAX
+    } else if x <= -2147483648.0 {
+        i32::MIN
+    } else {
+        x as i32
+    };
+    Ok(v as u32)
 }
 
 fn crt_initterm(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2035,13 +2256,19 @@ fn crt_memmove(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn crt_sprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // sprintf mínimo: copia o formato sem expandir (suficiente para o boot).
+    // sprintf com expansão real do formato (o Batman formata caminhos e
+    // mensagens com %s/%d; copiar o formato literal quebra tudo).
     let dst = ctx.arg32(0)?;
     let fmt = ctx.arg32(1)?;
-    let s = ctx.memory_read_cstr(fmt, 4096)?;
+    if dst == 0 || fmt == 0 {
+        return Ok(0);
+    }
+    let f = ctx.memory_read_cstr(fmt, 4096)?;
+    let mut s = crt_format(ctx, &f, FmtSrc::Stack, 2)?;
+    s.push(0);
+    let n = (s.len() - 1) as u32;
     ctx.memory_write_buf(dst, &s)?;
-    ctx.memory_write_buf(dst.wrapping_add(s.len() as u32), &[0])?;
-    Ok(s.len() as u32)
+    Ok(n)
 }
 
 fn crt_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2062,26 +2289,1718 @@ fn crt_atoi(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(n as u32)
 }
 
+// --- stdio (FILE*) ---
+//
+// O Batman abre `oserror.log` ("wt") no BASE_InitModule e usa a família
+// stdio para log/config. O FILE* é um `_iobuf` do MSVC (32 bytes) alocado
+// no heap do guest; o handle do VFS fica em `_file` (+16) e as outras
+// funções stdio o recuperam de lá — sem estado no host, o FILE* é opaco e
+// autocontido. `_flag` (+12): _IOREAD=0x1, _IOWRT=0x2, _IOEOF=0x10,
+// _IOERR=0x20. O arquivo `oserror.log` é criado na raiz do jogo (é a saída
+// do próprio jogo, como no Windows real — não é um arquivo extraído).
+
+const CRT_IOREAD: u32 = 0x0001;
+const CRT_IOWRT: u32 = 0x0002;
+const CRT_IOEOF: u32 = 0x0010;
+const CRT_IOERR: u32 = 0x0020;
+const CRT_FILE_SIZE: u32 = 32;
+
+fn crt_file_handle(ctx: &mut dyn HleContext, fp: u32) -> EmuResult<u32> {
+    if fp == 0 {
+        return Ok(0);
+    }
+    ctx.memory_read_u32(fp + 16)
+}
+
+fn crt_file_set_flag(ctx: &mut dyn HleContext, fp: u32, set: u32, clear: u32) {
+    if fp == 0 {
+        return;
+    }
+    let f = ctx.memory_read_u32(fp + 12).unwrap_or(0);
+    let _ = ctx.memory_write_u32(fp + 12, (f & !clear) | set);
+}
+
+fn crt_fopen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let path_ptr = ctx.arg32(0)?;
+    let mode_ptr = ctx.arg32(1)?;
+    if path_ptr == 0 || mode_ptr == 0 {
+        return Ok(0);
+    }
+    let path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+    let mode = String::from_utf8_lossy(&ctx.memory_read_cstr(mode_ptr, 16)?).into_owned();
+    let plus = mode.contains('+');
+    let (mut read, mut write) = (false, false);
+    let (mut open_create, mut open_truncate, mut append) = (false, false, false);
+    match mode.chars().next().unwrap_or('\0') {
+        'r' => {
+            read = true;
+            if plus {
+                write = true;
+                // "r+": o arquivo precisa existir; file_open(create=true)
+                // criaria. Prova a existência e reabre leitura+escrita.
+                let probe = ctx.file_open(&path, false, false);
+                if probe == 0 {
+                    return Ok(0);
+                }
+                let _ = ctx.file_close(probe);
+                open_create = true;
+            }
+        }
+        'w' => {
+            write = true;
+            open_create = true;
+            open_truncate = true;
+            if plus {
+                read = true;
+            }
+        }
+        'a' => {
+            write = true;
+            open_create = true;
+            append = true;
+            if plus {
+                read = true;
+            }
+        }
+        _ => return Ok(0),
+    }
+    let h = ctx.file_open(&path, open_create, open_truncate);
+    if h == 0 {
+        return Ok(0);
+    }
+    if append {
+        let _ = ctx.file_seek(h, 0, 2);
+    }
+    let fp = ctx.guest_alloc(CRT_FILE_SIZE, 8);
+    if fp == 0 {
+        let _ = ctx.file_close(h);
+        return Ok(0);
+    }
+    ctx.memory_write_buf(fp, &[0u8; 32])?;
+    let mut flag = 0u32;
+    if read {
+        flag |= CRT_IOREAD;
+    }
+    if write {
+        flag |= CRT_IOWRT;
+    }
+    ctx.memory_write_u32(fp + 12, flag)?;
+    ctx.memory_write_u32(fp + 16, h)?;
+    Ok(fp)
+}
+
+fn crt_fclose(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    if fp == 0 {
+        return Ok(0xFFFF_FFFF); // EOF
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let _ = ctx.file_close(h);
+    ctx.memory_write_u32(fp + 16, 0)?;
+    Ok(0)
+}
+
+fn crt_fread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let size = ctx.arg32(1)? as usize;
+    let count = ctx.arg32(2)? as usize;
+    let fp = ctx.arg32(3)?;
+    if size == 0 || count == 0 || dst == 0 {
+        return Ok(0);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0);
+    }
+    let total = size.saturating_mul(count);
+    match ctx.file_read(h, total) {
+        Some(data) => {
+            let n = data.len();
+            if !data.is_empty() {
+                ctx.memory_write_buf(dst, &data)?;
+            }
+            if n < total {
+                crt_file_set_flag(ctx, fp, CRT_IOEOF, 0);
+            }
+            Ok((n / size) as u32)
+        }
+        None => {
+            crt_file_set_flag(ctx, fp, CRT_IOERR, 0);
+            Ok(0)
+        }
+    }
+}
+
+fn crt_fwrite(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let src = ctx.arg32(0)?;
+    let size = ctx.arg32(1)? as usize;
+    let count = ctx.arg32(2)? as usize;
+    let fp = ctx.arg32(3)?;
+    if size == 0 || count == 0 || src == 0 {
+        return Ok(0);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0);
+    }
+    let total = size.saturating_mul(count);
+    let mut buf = vec![0u8; total];
+    ctx.memory_read_buf(src, &mut buf)?;
+    let n = ctx.file_write(h, &buf);
+    Ok((n / size) as u32)
+}
+
+fn crt_fseek(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let offset = ctx.arg32(1)? as i32 as i64;
+    let whence = ctx.arg32(2)?;
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    match ctx.file_seek(h, offset, whence) {
+        Some(_) => {
+            crt_file_set_flag(ctx, fp, 0, CRT_IOEOF);
+            Ok(0)
+        }
+        None => Ok(0xFFFF_FFFF),
+    }
+}
+
+fn crt_ftell(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    Ok(ctx.file_tell(h).map(|p| p as u32).unwrap_or(0xFFFF_FFFF))
+}
+
+fn crt_rewind(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let h = crt_file_handle(ctx, fp)?;
+    if h != 0 {
+        let _ = ctx.file_seek(h, 0, 0);
+        crt_file_set_flag(ctx, fp, 0, CRT_IOEOF | CRT_IOERR);
+    }
+    Ok(0)
+}
+
+fn crt_feof(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    if fp == 0 {
+        return Ok(1);
+    }
+    if crt_file_flag(ctx, fp) & CRT_IOEOF != 0 {
+        return Ok(1);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(1);
+    }
+    match (ctx.file_tell(h), ctx.file_size(h)) {
+        (Some(t), Some(s)) => Ok(u32::from(t >= s)),
+        _ => Ok(0),
+    }
+}
+
+fn crt_ferror(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    if fp == 0 {
+        return Ok(1);
+    }
+    Ok(u32::from(crt_file_flag(ctx, fp) & CRT_IOERR != 0))
+}
+
+fn crt_fflush(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    if fp == 0 {
+        return Ok(0);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    Ok(u32::from(!ctx.file_flush(h)) * 0xFFFF_FFFF)
+}
+
+fn crt_fgetc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    match ctx.file_read(h, 1) {
+        Some(d) if !d.is_empty() => Ok(d[0] as u32),
+        Some(_) => {
+            crt_file_set_flag(ctx, fp, CRT_IOEOF, 0);
+            Ok(0xFFFF_FFFF)
+        }
+        None => {
+            crt_file_set_flag(ctx, fp, CRT_IOERR, 0);
+            Ok(0xFFFF_FFFF)
+        }
+    }
+}
+
+fn crt_fputc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let c = ctx.arg32(0)? as u8;
+    let fp = ctx.arg32(1)?;
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    if ctx.file_write(h, &[c]) == 1 {
+        Ok(c as u32)
+    } else {
+        Ok(0xFFFF_FFFF)
+    }
+}
+
+fn crt_fgets(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let n = ctx.arg32(1)? as usize;
+    let fp = ctx.arg32(2)?;
+    if dst == 0 || n == 0 {
+        return Ok(0);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0);
+    }
+    let mut buf = Vec::new();
+    while buf.len() + 1 < n {
+        match ctx.file_read(h, 1) {
+            Some(d) if !d.is_empty() => {
+                let b = d[0];
+                buf.push(b);
+                if b == b'\n' {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    if buf.is_empty() {
+        crt_file_set_flag(ctx, fp, CRT_IOEOF, 0);
+        return Ok(0);
+    }
+    buf.push(0);
+    ctx.memory_write_buf(dst, &buf)?;
+    Ok(dst)
+}
+
+fn crt_fputs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    let fp = ctx.arg32(1)?;
+    if s == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let text = ctx.memory_read_cstr(s, 1 << 20)?;
+    if ctx.file_write(h, &text) == text.len() {
+        Ok(0)
+    } else {
+        Ok(0xFFFF_FFFF)
+    }
+}
+
+fn crt_fileno(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    crt_file_handle(ctx, fp)
+}
+
+/// Fonte dos varargs de um printf: na pilha do chamador (`arg32`) ou
+/// num `va_list` (ponteiro para os slots na pilha do chamador original).
+enum FmtSrc {
+    Stack,
+    VaList(u32),
+}
+
+/// Expande um formato printf. `first_arg` é o índice do primeiro vararg
+/// (arg32) quando `src` é `Stack`. `%f` lê o double como 2 slots
+/// (little-endian).
+fn crt_format(ctx: &mut dyn HleContext, fmt: &[u8], src: FmtSrc, first_arg: u32) -> EmuResult<Vec<u8>> {
+    // Lê o próximo slot de 32 bits (arg da pilha ou slot do va_list).
+    let mut ai = first_arg;
+    macro_rules! next_arg {
+        () => {{
+            let v = match src {
+                FmtSrc::Stack => {
+                    let v = ctx.arg32(ai)?;
+                    ai += 1;
+                    v
+                }
+                FmtSrc::VaList(p) => {
+                    let v = ctx.memory_read_u32(p.wrapping_add(ai * 4))?;
+                    ai += 1;
+                    v
+                }
+            };
+            v
+        }};
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < fmt.len() {
+        let c = fmt[i];
+        if c != b'%' {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= fmt.len() {
+            break;
+        }
+        if fmt[i] == b'%' {
+            out.push(b'%');
+            i += 1;
+            continue;
+        }
+        let mut flag_minus = false;
+        let mut flag_plus = false;
+        let mut flag_space = false;
+        let mut flag_zero = false;
+        let mut flag_hash = false;
+        while i < fmt.len() {
+            match fmt[i] {
+                b'-' => flag_minus = true,
+                b'+' => flag_plus = true,
+                b' ' => flag_space = true,
+                b'0' => flag_zero = true,
+                b'#' => flag_hash = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        let mut width: Option<usize> = None;
+        if i < fmt.len() && fmt[i] == b'*' {
+            width = Some(next_arg!() as usize);
+            i += 1;
+        } else {
+            let mut w = 0usize;
+            let mut has = false;
+            while i < fmt.len() && fmt[i].is_ascii_digit() {
+                w = w * 10 + (fmt[i] - b'0') as usize;
+                has = true;
+                i += 1;
+            }
+            if has {
+                width = Some(w);
+            }
+        }
+        let mut prec: Option<usize> = None;
+        if i < fmt.len() && fmt[i] == b'.' {
+            i += 1;
+            if i < fmt.len() && fmt[i] == b'*' {
+                prec = Some(next_arg!() as usize);
+                i += 1;
+            } else {
+                let mut p = 0usize;
+                let mut has = false;
+                while i < fmt.len() && fmt[i].is_ascii_digit() {
+                    p = p * 10 + (fmt[i] - b'0') as usize;
+                    has = true;
+                    i += 1;
+                }
+                prec = Some(if has { p } else { 0 });
+            }
+        }
+        while i < fmt.len() && matches!(fmt[i], b'h' | b'l' | b'L' | b'j' | b't' | b'z') {
+            i += 1;
+        }
+        if i >= fmt.len() {
+            break;
+        }
+        let spec = fmt[i];
+        i += 1;
+        let mut piece: Vec<u8> = Vec::new();
+        let mut is_number = false;
+        match spec {
+            b'd' | b'i' => {
+                let v = next_arg!() as i32;
+                is_number = true;
+                let mut s = format!("{v}");
+                if v >= 0 {
+                    if flag_plus {
+                        s = format!("+{s}");
+                    } else if flag_space {
+                        s = format!(" {s}");
+                    }
+                }
+                piece = s.into_bytes();
+            }
+            b'u' => {
+                let v = next_arg!();
+                is_number = true;
+                piece = format!("{v}").into_bytes();
+            }
+            b'x' | b'X' => {
+                let v = next_arg!();
+                is_number = true;
+                let mut s = if spec == b'x' {
+                    format!("{v:x}")
+                } else {
+                    format!("{v:X}")
+                };
+                if flag_hash && v != 0 {
+                    s = if spec == b'x' {
+                        format!("0x{s}")
+                    } else {
+                        format!("0X{s}")
+                    };
+                }
+                piece = s.into_bytes();
+            }
+            b'o' => {
+                let v = next_arg!();
+                is_number = true;
+                piece = format!("{v:o}").into_bytes();
+            }
+            b'c' => {
+                let v = next_arg!() as u8;
+                piece = vec![v];
+            }
+            b's' => {
+                let p = next_arg!();
+                let mut s = if p == 0 {
+                    b"(null)".to_vec()
+                } else {
+                    ctx.memory_read_cstr(p, 1 << 20).unwrap_or_default()
+                };
+                if let Some(pr) = prec {
+                    s.truncate(pr);
+                }
+                piece = s;
+            }
+            b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => {
+                let lo = next_arg!() as u64;
+                let hi = next_arg!() as u64;
+
+                is_number = true;
+                let v = f64::from_bits(lo | (hi << 32));
+                let p = prec.unwrap_or(6);
+                let s = match spec {
+                    b'e' | b'E' => format!("{v:.p$e}"),
+                    b'g' | b'G' => format!("{v:.p$}"),
+                    _ => format!("{v:.p$}"),
+                };
+                piece = s.into_bytes();
+            }
+            b'p' => {
+                let v = next_arg!();
+                is_number = true;
+                piece = format!("{v:08X}").into_bytes();
+            }
+            b'n' => {
+                let p = next_arg!();
+                if p != 0 {
+                    let _ = ctx.memory_write_u32(p, out.len() as u32);
+                }
+                continue;
+            }
+            _ => {
+                piece = vec![b'%', spec];
+            }
+        }
+        if let Some(w) = width {
+            if piece.len() < w {
+                let pad = w - piece.len();
+                let padch = if flag_zero && !flag_minus && is_number {
+                    b'0'
+                } else {
+                    b' '
+                };
+                if flag_minus {
+                    piece.extend(std::iter::repeat_n(b' ', pad));
+                } else if padch == b'0'
+                    && (piece.first() == Some(&b'-')
+                        || piece.first() == Some(&b'+')
+                        || piece.first() == Some(&b' '))
+                {
+                    // Zero-padding depois do sinal.
+                    let mut padded = vec![piece[0]];
+                    padded.extend(std::iter::repeat_n(b'0', pad));
+                    padded.extend_from_slice(&piece[1..]);
+                    piece = padded;
+                } else {
+                    let mut padded = vec![padch; pad];
+                    padded.extend_from_slice(&piece);
+                    piece = padded;
+                }
+            }
+        }
+        out.extend_from_slice(&piece);
+    }
+    Ok(out)
+}
+
+fn crt_fprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    if fp == 0 || fmt_ptr == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let text = crt_format(ctx, &fmt, FmtSrc::Stack, 2)?;
+    let n = ctx.file_write(h, &text);
+    Ok(n as u32)
+}
+
+fn crt_vsnprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _vsnprintf(buf, count, fmt, va): no MSVC 6 (o do jogo) devolve -1 se
+    // não couber; senão o nº de chars (sem o NUL).
+    let dst = ctx.arg32(0)?;
+    let count = ctx.arg32(1)? as usize;
+    let fmt_ptr = ctx.arg32(2)?;
+    let va = ctx.arg32(3)?;
+    if dst == 0 || fmt_ptr == 0 || count == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let mut s = crt_format(ctx, &fmt, FmtSrc::VaList(va), 0)?;
+    if s.len() >= count {
+        // Não cabe: trunca e devolve -1 (MSVC 6).
+        s.truncate(count - 1);
+        s.push(0);
+        ctx.memory_write_buf(dst, &s)?;
+        return Ok(0xFFFF_FFFF);
+    }
+    s.push(0);
+    let n = (s.len() - 1) as u32;
+    ctx.memory_write_buf(dst, &s)?;
+    Ok(n)
+}
+
+fn crt_vsprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    let va = ctx.arg32(2)?;
+    if dst == 0 || fmt_ptr == 0 {
+        return Ok(0);
+    }
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let mut s = crt_format(ctx, &fmt, FmtSrc::VaList(va), 0)?;
+    s.push(0);
+    let n = (s.len() - 1) as u32;
+    ctx.memory_write_buf(dst, &s)?;
+    Ok(n)
+}
+
+fn crt_snprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _snprintf(buf, count, fmt, ...): como _vsnprintf com varargs na pilha.
+    let dst = ctx.arg32(0)?;
+    let count = ctx.arg32(1)? as usize;
+    let fmt_ptr = ctx.arg32(2)?;
+    if dst == 0 || fmt_ptr == 0 || count == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let mut s = crt_format(ctx, &fmt, FmtSrc::Stack, 3)?;
+    if s.len() >= count {
+        s.truncate(count - 1);
+        s.push(0);
+        ctx.memory_write_buf(dst, &s)?;
+        return Ok(0xFFFF_FFFF);
+    }
+    s.push(0);
+    let n = (s.len() - 1) as u32;
+    ctx.memory_write_buf(dst, &s)?;
+    Ok(n)
+}
+
+fn crt_file_flag(ctx: &mut dyn HleContext, fp: u32) -> u32 {
+    if fp == 0 {
+        return 0;
+    }
+    ctx.memory_read_u32(fp + 12).unwrap_or(0)
+}
+
+// --- tempo e aleatórios ---
+
+fn crt_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(0)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
+    if out != 0 {
+        let _ = ctx.memory_write_u32(out, secs);
+    }
+    Ok(secs)
+}
+
+fn crt_time64(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(0)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if out != 0 {
+        let _ = ctx.memory_write_u32(out, secs as u32);
+        let _ = ctx.memory_write_u32(out + 4, (secs >> 32) as u32);
+    }
+    ctx.regs_mut().edx = (secs >> 32) as u32;
+    Ok(secs as u32)
+}
+
+fn crt_clock(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // clock(): ms desde o início do processo (CLOCKS_PER_SEC=1000 no MSVC).
+    Ok(ctx.tick_count())
+}
+
+// rand/srand do MSVC: LCG seed = seed*214013 + 2531011; retorno
+// (seed>>16) & 0x7FFF. Semente global (o jogo é single-thread).
+static CRT_RAND_SEED: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1);
+
+fn crt_srand(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let seed = ctx.arg32(0)?;
+    CRT_RAND_SEED.store(seed, std::sync::atomic::Ordering::Relaxed);
+    Ok(0)
+}
+
+fn crt_rand(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = CRT_RAND_SEED
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .wrapping_mul(214013)
+        .wrapping_add(2531011);
+    CRT_RAND_SEED.store(s, std::sync::atomic::Ordering::Relaxed);
+    Ok((s >> 16) & 0x7FFF)
+}
+
+// --- heap (malloc/free) ---
+//
+// malloc/calloc/realloc usam o heap do guest (`guest_alloc`, bump). Cada
+// bloco tem um header de 8 bytes com o tamanho (para o realloc saber
+// quanto copiar); o ponteiro devolvido é base+8 (ainda alinhado a 8).
+// `free` é no-op (o bump allocator não reutiliza), como já era.
+
+fn crt_malloc_size(ctx: &mut dyn HleContext, size: u32) -> EmuResult<u32> {
+    let total = size.wrapping_add(8);
+    let p = ctx.guest_alloc(total, 8);
+    if p == 0 {
+        return Ok(0);
+    }
+    ctx.memory_write_u32(p, size)?;
+    ctx.memory_write_u32(p + 4, 0)?;
+    Ok(p + 8)
+}
+
+fn crt_malloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let size = ctx.arg32(0)?;
+    crt_malloc_size(ctx, size)
+}
+
+fn crt_calloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let num = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let total = num.saturating_mul(size);
+    let p = crt_malloc_size(ctx, total)?;
+    if p != 0 && total > 0 {
+        ctx.memory_write_buf(p, &vec![0u8; total as usize])?;
+    }
+    Ok(p)
+}
+
+fn crt_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    if ptr == 0 {
+        return crt_malloc_size(ctx, size);
+    }
+    if size == 0 {
+        return Ok(0);
+    }
+    let old_size = ctx.memory_read_u32(ptr.wrapping_sub(8)).unwrap_or(0) as usize;
+    let new_p = crt_malloc_size(ctx, size)?;
+    if new_p == 0 {
+        return Ok(0);
+    }
+    // Copia o mínimo entre o tamanho antigo e o novo (com teto defensivo
+    // caso o ponteiro não venha do malloc e o header seja lixo).
+    let copy = old_size.min(size as usize).min(1 << 26);
+    if copy > 0 {
+        let mut buf = vec![0u8; copy];
+        if ctx.memory_read_buf(ptr, &mut buf).is_ok() {
+            let _ = ctx.memory_write_buf(new_p, &buf);
+        }
+    }
+    Ok(new_p)
+}
+
+fn crt_msize(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        return Ok(0);
+    }
+    Ok(ctx.memory_read_u32(ptr.wrapping_sub(8)).unwrap_or(0))
+}
+
+// --- ctype e strings ---
+
+fn crt_tolower(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let c = ctx.arg32(0)? as u8;
+    Ok(if c.is_ascii_uppercase() { (c + 32) as u32 } else { c as u32 })
+}
+
+fn crt_toupper(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let c = ctx.arg32(0)? as u8;
+    Ok(if c.is_ascii_lowercase() { (c - 32) as u32 } else { c as u32 })
+}
+
+macro_rules! crt_is {
+    ($name:ident, $pred:expr) => {
+        fn $name(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+            let c = ctx.arg32(0)? as u8;
+            let p: fn(u8) -> bool = $pred;
+            Ok(u32::from(p(c)))
+        }
+    };
+}
+
+crt_is!(crt_isalpha, |c: u8| c.is_ascii_alphabetic());
+crt_is!(crt_isdigit, |c: u8| c.is_ascii_digit());
+crt_is!(crt_isalnum, |c: u8| c.is_ascii_alphanumeric());
+crt_is!(crt_isspace, |c: u8| c.is_ascii_whitespace());
+crt_is!(crt_isupper, |c: u8| c.is_ascii_uppercase());
+crt_is!(crt_islower, |c: u8| c.is_ascii_lowercase());
+crt_is!(crt_isprint, |c: u8| (0x20..=0x7e).contains(&c));
+crt_is!(crt_isxdigit, |c: u8| c.is_ascii_hexdigit());
+crt_is!(crt_isgraph, |c: u8| (0x21..=0x7e).contains(&c));
+crt_is!(crt_ispunct, |c: u8| c.is_ascii_punctuation());
+crt_is!(crt_iscntrl, |c: u8| c.is_ascii_control());
+
+fn crt_strcmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
+    let sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    Ok(crt_strcmp_bytes(&sa, &sb))
+}
+
+fn crt_strcmp_bytes(a: &[u8], b: &[u8]) -> u32 {
+    let n = a.len().min(b.len());
+    for i in 0..n {
+        if a[i] != b[i] {
+            return (a[i] as i32 - b[i] as i32) as u32;
+        }
+    }
+    (a.len() as i32 - b.len() as i32) as u32
+}
+
+fn crt_strncmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    let mut sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
+    let mut sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    sa.truncate(n);
+    sb.truncate(n);
+    Ok(crt_strcmp_bytes(&sa, &sb))
+}
+
+fn crt_stricmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let mut sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
+    let mut sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    sa.make_ascii_lowercase();
+    sb.make_ascii_lowercase();
+    Ok(crt_strcmp_bytes(&sa, &sb))
+}
+
+fn crt_strcpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    if dst == 0 || src == 0 {
+        return Ok(dst);
+    }
+    let mut s = ctx.memory_read_cstr(src, 1 << 20)?;
+    s.push(0);
+    ctx.memory_write_buf(dst, &s)?;
+    Ok(dst)
+}
+
+fn crt_strncpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    if dst == 0 || src == 0 || n == 0 {
+        return Ok(dst);
+    }
+    let s = ctx.memory_read_cstr(src, 1 << 20)?;
+    let mut out = vec![0u8; n];
+    let m = s.len().min(n);
+    out[..m].copy_from_slice(&s[..m]);
+    ctx.memory_write_buf(dst, &out)?;
+    Ok(dst)
+}
+
+fn crt_strchr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    let c = ctx.arg32(1)? as u8;
+    if s == 0 {
+        return Ok(0);
+    }
+    let text = ctx.memory_read_cstr(s, 1 << 20)?;
+    for (i, &b) in text.iter().enumerate() {
+        if b == c {
+            return Ok(s + i as u32);
+        }
+    }
+    if c == 0 {
+        return Ok(s + text.len() as u32);
+    }
+    Ok(0)
+}
+
+fn crt_strrchr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    let c = ctx.arg32(1)? as u8;
+    if s == 0 {
+        return Ok(0);
+    }
+    let text = ctx.memory_read_cstr(s, 1 << 20)?;
+    let mut found = 0u32;
+    for (i, &b) in text.iter().enumerate() {
+        if b == c {
+            found = s + i as u32;
+        }
+    }
+    if c == 0 {
+        return Ok(s + text.len() as u32);
+    }
+    Ok(found)
+}
+
+fn crt_strstr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    let n = ctx.arg32(1)?;
+    if h == 0 || n == 0 {
+        return Ok(0);
+    }
+    let hay = ctx.memory_read_cstr(h, 1 << 20)?;
+    let nee = ctx.memory_read_cstr(n, 1 << 20)?;
+    if nee.is_empty() {
+        return Ok(h);
+    }
+    if hay.len() < nee.len() {
+        return Ok(0);
+    }
+    for i in 0..=(hay.len() - nee.len()) {
+        if hay[i..i + nee.len()] == nee[..] {
+            return Ok(h + i as u32);
+        }
+    }
+    Ok(0)
+}
+
+fn crt_strdup(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    if s == 0 {
+        return Ok(0);
+    }
+    let mut text = ctx.memory_read_cstr(s, 1 << 20)?;
+    text.push(0);
+    let p = crt_malloc_size(ctx, text.len() as u32)?;
+    if p != 0 {
+        ctx.memory_write_buf(p, &text)?;
+    }
+    Ok(p)
+}
+
+fn crt_memchr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    let c = ctx.arg32(1)? as u8;
+    let n = ctx.arg32(2)? as usize;
+    if p == 0 || n == 0 {
+        return Ok(0);
+    }
+    let mut buf = vec![0u8; n];
+    ctx.memory_read_buf(p, &mut buf)?;
+    for (i, &b) in buf.iter().enumerate() {
+        if b == c {
+            return Ok(p + i as u32);
+        }
+    }
+    Ok(0)
+}
+
+fn crt_memcmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    if n == 0 {
+        return Ok(0);
+    }
+    let mut ba = vec![0u8; n];
+    let mut bb = vec![0u8; n];
+    ctx.memory_read_buf(a, &mut ba)?;
+    ctx.memory_read_buf(b, &mut bb)?;
+    for i in 0..n {
+        if ba[i] != bb[i] {
+            return Ok((ba[i] as i32 - bb[i] as i32) as u32);
+        }
+    }
+    Ok(0)
+}
+
+// strtok: estado global (próximo ponteiro), como o CRT single-thread.
+static CRT_STRTOK_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn crt_strtok(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    let delim_ptr = ctx.arg32(1)?;
+    let delims = if delim_ptr == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(delim_ptr, 256)?
+    };
+    let mut cur = if s != 0 {
+        s
+    } else {
+        CRT_STRTOK_NEXT.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    if cur == 0 {
+        return Ok(0);
+    }
+    // Pula delimitadores.
+    loop {
+        let b = ctx.memory_read_u8(cur).unwrap_or(0);
+        if b == 0 {
+            CRT_STRTOK_NEXT.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Ok(0);
+        }
+        if !delims.contains(&b) {
+            break;
+        }
+        cur += 1;
+    }
+    let start = cur;
+    loop {
+        let b = ctx.memory_read_u8(cur).unwrap_or(0);
+        if b == 0 {
+            CRT_STRTOK_NEXT.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Ok(start);
+        }
+        if delims.contains(&b) {
+            ctx.memory_write_buf(cur, &[0])?;
+            CRT_STRTOK_NEXT.store(cur + 1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(start);
+        }
+        cur += 1;
+    }
+}
+
+fn crt_atol(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    let s = ctx.memory_read_cstr(p, 64)?;
+    let text = String::from_utf8_lossy(&s);
+    let n: i32 = text.trim().parse().unwrap_or(0);
+    Ok(n as u32)
+}
+
+fn crt_strlwr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    let mut s = ctx.memory_read_cstr(p, 1 << 20)?;
+    s.make_ascii_lowercase();
+    s.push(0);
+    ctx.memory_write_buf(p, &s)?;
+    Ok(p)
+}
+
+fn crt_strupr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    let mut s = ctx.memory_read_cstr(p, 1 << 20)?;
+    s.make_ascii_uppercase();
+    s.push(0);
+    ctx.memory_write_buf(p, &s)?;
+    Ok(p)
+}
+
+// Variáveis de ambiente do CRT (compartilhadas com
+// Get/SetEnvironmentVariableA do kernel32).
+static CRT_ENV: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn crt_env_get(name: &str) -> Option<String> {
+    let g = CRT_ENV.lock().ok()?;
+    g.as_ref()?.get(name).cloned()
+}
+
+fn crt_env_set(name: &str, value: Option<&str>) {
+    if let Ok(mut g) = CRT_ENV.lock() {
+        let m = g.get_or_insert_with(std::collections::HashMap::new);
+        match value {
+            Some(v) => {
+                m.insert(name.to_string(), v.to_string());
+            }
+            None => {
+                m.remove(name);
+            }
+        }
+    }
+}
+
+fn crt_putenv(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _putenv("NOME=VALOR") / _putenv("NOME=") apaga. Devolve 0 ou -1.
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let s = String::from_utf8_lossy(&ctx.memory_read_cstr(p, 1024)?).into_owned();
+    match s.find('=') {
+        Some(eq) => {
+            let name = &s[..eq];
+            let value = &s[eq + 1..];
+            if value.is_empty() {
+                crt_env_set(name, None);
+            } else {
+                crt_env_set(name, Some(value));
+            }
+            Ok(0)
+        }
+        None => Ok(0xFFFF_FFFF),
+    }
+}
+
+static CRT_ENV_BUF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn crt_getenv(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _getenv(nome): ponteiro para o valor (buffer estático do CRT) ou NULL.
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(p, 260)?).into_owned();
+    match crt_env_get(&name) {
+        Some(v) => {
+            let mut buf = CRT_ENV_BUF.load(std::sync::atomic::Ordering::Relaxed);
+            if buf == 0 {
+                buf = ctx.guest_alloc(4096, 4);
+                CRT_ENV_BUF.store(buf, std::sync::atomic::Ordering::Relaxed);
+            }
+            if buf == 0 {
+                return Ok(0);
+            }
+            let mut b = v.into_bytes();
+            b.push(0);
+            ctx.memory_write_buf(buf, &b)?;
+            Ok(buf)
+        }
+        None => Ok(0),
+    }
+}
+
+fn crt_getpid(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _getpid: mesmo PID de GetCurrentProcessId.
+    Ok(0x1234)
+}
+
+// _chkesp/_chkstk/__security_check_cookie: verificações de pilha/buffer do
+// MSVC. No emulador a pilha já é uma região mapeada e o ESP é gerenciado
+// pelo interpretador — não há nada para sondar ou verificar.
+fn crt_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+// --- scanf ---
+//
+// sscanf/fscanf: analisa a entrada conforme o formato e grava nos
+// ponteiros dos varargs. Suporta %d %i %u %x %o %f %lf %s %c %[...] %n %%,
+// largura, supressão (%*) e espaços. Devolve o nº de itens atribuídos
+// (EOF=-1 se a entrada acabar antes de qualquer conversão).
+
+struct Scanf<'a> {
+    input: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Scanf<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.input.len() && self.input[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_int(&mut self, base: u32) -> Option<i64> {
+        let start = self.pos;
+        let mut neg = false;
+        if self.pos < self.input.len() && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+') {
+            neg = self.input[self.pos] == b'-';
+            self.pos += 1;
+        }
+        let mut b = base;
+        if b == 0 {
+            // %i: detecta a base.
+            if self.pos + 1 < self.input.len()
+                && self.input[self.pos] == b'0'
+                && (self.input[self.pos + 1] == b'x' || self.input[self.pos + 1] == b'X')
+            {
+                b = 16;
+                self.pos += 2;
+            } else if self.pos < self.input.len() && self.input[self.pos] == b'0' {
+                b = 8;
+            } else {
+                b = 10;
+            }
+        } else if b == 16
+            && self.pos + 1 < self.input.len()
+            && self.input[self.pos] == b'0'
+            && (self.input[self.pos + 1] == b'x' || self.input[self.pos + 1] == b'X')
+        {
+            self.pos += 2;
+        }
+        let digits = self.pos;
+        while self.pos < self.input.len() {
+            let c = self.input[self.pos];
+            let d = match c {
+                b'0'..=b'9' => (c - b'0') as u32,
+                b'a'..=b'f' => (c - b'a' + 10) as u32,
+                b'A'..=b'F' => (c - b'A' + 10) as u32,
+                _ => break,
+            };
+            if d >= b {
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.pos == digits {
+            self.pos = start;
+            return None;
+        }
+        let text = std::str::from_utf8(&self.input[digits..self.pos]).ok()?;
+        let v = i64::from_str_radix(text, b).ok()?;
+        Some(if neg { -v } else { v })
+    }
+
+    fn parse_float(&mut self) -> Option<f64> {
+        let start = self.pos;
+        if self.pos < self.input.len() && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+') {
+            self.pos += 1;
+        }
+        let mut seen = false;
+        while self.pos < self.input.len()
+            && (self.input[self.pos].is_ascii_digit() || self.input[self.pos] == b'.')
+        {
+            seen = true;
+            self.pos += 1;
+        }
+        if self.pos < self.input.len() && (self.input[self.pos] == b'e' || self.input[self.pos] == b'E') {
+            let mut j = self.pos + 1;
+            if j < self.input.len() && (self.input[j] == b'-' || self.input[j] == b'+') {
+                j += 1;
+            }
+            if j < self.input.len() && self.input[j].is_ascii_digit() {
+                self.pos = j;
+                while self.pos < self.input.len() && self.input[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                seen = true;
+            }
+        }
+        if !seen {
+            self.pos = start;
+            return None;
+        }
+        std::str::from_utf8(&self.input[start..self.pos])
+            .ok()?
+            .parse::<f64>()
+            .ok()
+    }
+}
+
+fn crt_scanf_parse(
+    ctx: &mut dyn HleContext,
+    input: &[u8],
+    fmt: &[u8],
+    first_out: u32,
+) -> EmuResult<(u32, usize)> {
+    let mut sc = Scanf { input, pos: 0 };
+    let mut fi = 0usize;
+    let mut ai = first_out;
+    let mut assigned: u32 = 0;
+    let mut eof = false;
+    while fi < fmt.len() {
+        let c = fmt[fi];
+        if c.is_ascii_whitespace() {
+            sc.skip_ws();
+            fi += 1;
+            continue;
+        }
+        if c != b'%' {
+            if sc.pos >= input.len() {
+                eof = true;
+                break;
+            }
+            if input[sc.pos] != c {
+                break;
+            }
+            sc.pos += 1;
+            fi += 1;
+            continue;
+        }
+        fi += 1;
+        if fi >= fmt.len() {
+            break;
+        }
+        if fmt[fi] == b'%' {
+            if sc.pos >= input.len() || input[sc.pos] != b'%' {
+                break;
+            }
+            sc.pos += 1;
+            fi += 1;
+            continue;
+        }
+        let mut suppress = false;
+        if fmt[fi] == b'*' {
+            suppress = true;
+            fi += 1;
+        }
+        let mut width: Option<usize> = None;
+        {
+            let mut w = 0usize;
+            let mut has = false;
+            while fi < fmt.len() && fmt[fi].is_ascii_digit() {
+                w = w * 10 + (fmt[fi] - b'0') as usize;
+                has = true;
+                fi += 1;
+            }
+            if has {
+                width = Some(w);
+            }
+        }
+        let mut is_long = false;
+        let mut is_short = false;
+        if fi < fmt.len() && (fmt[fi] == b'l' || fmt[fi] == b'h') {
+            is_long = fmt[fi] == b'l';
+            is_short = fmt[fi] == b'h';
+            fi += 1;
+            if fi < fmt.len() && fmt[fi] == b'l' {
+                fi += 1;
+            }
+        }
+        if fi >= fmt.len() {
+            break;
+        }
+        let spec = fmt[fi];
+        fi += 1;
+        let out_ptr = if suppress {
+            0
+        } else {
+            let p = ctx.arg32(ai)?;
+            ai += 1;
+            p
+        };
+        let limit = |sc: &Scanf| -> usize {
+            match width {
+                Some(w) => (sc.pos + w).min(input.len()),
+                None => input.len(),
+            }
+        };
+        match spec {
+            b'd' | b'i' | b'u' | b'x' | b'X' | b'o' => {
+                sc.skip_ws();
+                let base = match spec {
+                    b'd' | b'u' => 10,
+                    b'x' | b'X' => 16,
+                    b'o' => 8,
+                    _ => 0,
+                };
+                let end = limit(&sc);
+                let mut sub = Scanf { input: &input[..end], pos: sc.pos };
+                match sub.parse_int(base) {
+                    Some(v) => {
+                        sc.pos = sub.pos;
+                        if !suppress && out_ptr != 0 {
+                            if is_short {
+                                ctx.memory_write_buf(out_ptr, &(v as i16).to_le_bytes())?;
+                            } else if is_long {
+                                ctx.memory_write_buf(out_ptr, &(v as i32).to_le_bytes())?;
+                            } else {
+                                ctx.memory_write_buf(out_ptr, &(v as u32).to_le_bytes())?;
+                            }
+                            assigned += 1;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            b'f' | b'e' | b'E' | b'g' | b'G' => {
+                sc.skip_ws();
+                let end = limit(&sc);
+                let mut sub = Scanf { input: &input[..end], pos: sc.pos };
+                match sub.parse_float() {
+                    Some(v) => {
+                        sc.pos = sub.pos;
+                        if !suppress && out_ptr != 0 {
+                            if is_long {
+                                ctx.memory_write_buf(out_ptr, &v.to_le_bytes())?;
+                            } else {
+                                ctx.memory_write_buf(out_ptr, &(v as f32).to_le_bytes())?;
+                            }
+                            assigned += 1;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            b's' => {
+                sc.skip_ws();
+                let end = limit(&sc);
+                let start = sc.pos;
+                while sc.pos < end && !input[sc.pos].is_ascii_whitespace() {
+                    sc.pos += 1;
+                }
+                if sc.pos == start {
+                    break;
+                }
+                if !suppress && out_ptr != 0 {
+                    ctx.memory_write_buf(out_ptr, &input[start..sc.pos])?;
+                    ctx.memory_write_buf(out_ptr + (sc.pos - start) as u32, &[0])?;
+                    assigned += 1;
+                }
+            }
+            b'c' => {
+                let n = width.unwrap_or(1);
+                let end = (sc.pos + n).min(input.len());
+                if sc.pos >= end {
+                    break;
+                }
+                if !suppress && out_ptr != 0 {
+                    ctx.memory_write_buf(out_ptr, &input[sc.pos..end])?;
+                    assigned += 1;
+                }
+                sc.pos = end;
+            }
+            b'[' => {
+                // Conjunto de caracteres: [abc], [^abc], [a-z].
+                let mut negate = false;
+                if fi < fmt.len() && fmt[fi] == b'^' {
+                    negate = true;
+                    fi += 1;
+                }
+                let mut set = [false; 256];
+                let mut first = true;
+                while fi < fmt.len() && (fmt[fi] != b']' || first) {
+                    first = false;
+                    if fi + 2 < fmt.len() && fmt[fi + 1] == b'-' && fmt[fi + 2] != b']' {
+                        let lo = fmt[fi];
+                        let hi = fmt[fi + 2];
+                        for ch in lo..=hi {
+                            set[ch as usize] = true;
+                        }
+                        fi += 3;
+                    } else {
+                        set[fmt[fi] as usize] = true;
+                        fi += 1;
+                    }
+                }
+                if fi < fmt.len() {
+                    fi += 1; // o ']'
+                }
+                let end = limit(&sc);
+                let start = sc.pos;
+                while sc.pos < end && (set[input[sc.pos] as usize] != negate) {
+                    sc.pos += 1;
+                }
+                if sc.pos == start {
+                    break;
+                }
+                if !suppress && out_ptr != 0 {
+                    ctx.memory_write_buf(out_ptr, &input[start..sc.pos])?;
+                    ctx.memory_write_buf(out_ptr + (sc.pos - start) as u32, &[0])?;
+                    assigned += 1;
+                }
+            }
+            b'n' => {
+                if !suppress && out_ptr != 0 {
+                    ctx.memory_write_buf(out_ptr, &(sc.pos as u32).to_le_bytes())?;
+                }
+            }
+            _ => break,
+        }
+        if sc.pos >= input.len() && fi < fmt.len() {
+            eof = true;
+        }
+    }
+    if assigned == 0 && (eof || sc.pos >= input.len()) {
+        return Ok((0xFFFF_FFFF, sc.pos));
+    }
+    Ok((assigned, sc.pos))
+}
+
+fn crt_sscanf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let s = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    if s == 0 || fmt_ptr == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let input = ctx.memory_read_cstr(s, 1 << 20)?;
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let (n, _) = crt_scanf_parse(ctx, &input, &fmt, 2)?;
+    Ok(n)
+}
+
+fn crt_fscanf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let fp = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    if fp == 0 || fmt_ptr == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let h = crt_file_handle(ctx, fp)?;
+    if h == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let start = ctx.file_tell(h).unwrap_or(0);
+    let size = ctx.file_size(h).unwrap_or(0);
+    let rest = size.saturating_sub(start) as usize;
+    let chunk = rest.min(1 << 20);
+    let data = ctx.file_read(h, chunk).unwrap_or_default();
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let (n, consumed) = crt_scanf_parse(ctx, &data, &fmt, 2)?;
+    // Reposiciona no ponto consumido (a leitura avançou o chunk todo).
+    let _ = ctx.file_seek(h, (start as u64 + consumed as u64) as i64, 0);
+    Ok(n)
+}
+
+fn crt_unlink(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let path_ptr = ctx.arg32(0)?;
+    if path_ptr == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+    if ctx.file_remove(&path) {
+        Ok(0)
+    } else {
+        Ok(0xFFFF_FFFF)
+    }
+}
+
+fn crt_access(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _access(path, mode): 0=existência, 2=escrita, 4=leitura, 6=leitura+escrita.
+    let path_ptr = ctx.arg32(0)?;
+    if path_ptr == 0 {
+        return Ok(0xFFFF_FFFF);
+    }
+    let path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+    let attrs = ctx.file_attributes(&path);
+    if attrs == 0xFFFF_FFFF {
+        return Ok(0xFFFF_FFFF);
+    }
+    Ok(0)
+}
+
+// localtime/gmtime: devolvem um `struct tm` do MSVC (9 ints, 36 bytes) num
+// buffer estático no guest (mesmo ponteiro a cada chamada, como o CRT).
+// Os 9 primeiros ints do `struct tm` da glibc têm o mesmo layout; usa a
+// `localtime_r`/`gmtime_r` do host, que respeita o fuso horário do sistema.
+static CRT_TM_BUF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn crt_tm_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let cur = CRT_TM_BUF.load(std::sync::atomic::Ordering::Relaxed);
+    if cur != 0 {
+        return Ok(cur);
+    }
+    let p = ctx.guest_alloc(36, 4);
+    if p != 0 {
+        CRT_TM_BUF.store(p, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(p)
+}
+
+fn crt_tm_write(ctx: &mut dyn HleContext, dst: u32, t: &libc::tm) -> EmuResult<()> {
+    let vals = [
+        t.tm_sec,
+        t.tm_min,
+        t.tm_hour,
+        t.tm_mday,
+        t.tm_mon,
+        t.tm_year,
+        t.tm_wday,
+        t.tm_yday,
+        t.tm_isdst,
+    ];
+    for (i, v) in vals.iter().enumerate() {
+        ctx.memory_write_u32(dst + (i as u32) * 4, *v as u32)?;
+    }
+    Ok(())
+}
+
+fn crt_localtime(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    let t: libc::time_t = if p == 0 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as libc::time_t)
+            .unwrap_or(0)
+    } else {
+        ctx.memory_read_u32(p)? as i32 as libc::time_t
+    };
+    let dst = crt_tm_alloc(ctx)?;
+    if dst == 0 {
+        return Ok(0);
+    }
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::localtime_r(&t, &mut tm) };
+    if r.is_null() {
+        return Ok(0);
+    }
+    crt_tm_write(ctx, dst, &tm)?;
+    Ok(dst)
+}
+
+fn crt_gmtime(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    let t: libc::time_t = if p == 0 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as libc::time_t)
+            .unwrap_or(0)
+    } else {
+        ctx.memory_read_u32(p)? as i32 as libc::time_t
+    };
+    let dst = crt_tm_alloc(ctx)?;
+    if dst == 0 {
+        return Ok(0);
+    }
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::gmtime_r(&t, &mut tm) };
+    if r.is_null() {
+        return Ok(0);
+    }
+    crt_tm_write(ctx, dst, &tm)?;
+    Ok(dst)
+}
+
+/// Lê um INI (via VFS) e devolve o valor de `seção/chave`, ou None.
+///
+/// O jogo lê `config.ini` (`Data/config.ini`) com
+/// `GetPrivateProfileStringA/IntA` (resolução, som, teclas...). Antes o
+/// StringA só devolvia o default; o IntA nem existia.
+fn ini_get_value(ctx: &mut dyn HleContext, file: &str, app: &str, key: &str) -> Option<String> {
+    let h = ctx.file_open(file, false, false);
+    if h == 0 {
+        return None;
+    }
+    let data = ctx.file_read_all(h).unwrap_or_default();
+    let _ = ctx.file_close(h);
+    let text = String::from_utf8_lossy(&data);
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some(end) = line.find(']') {
+                section = line[1..end].trim().to_string();
+            }
+            continue;
+        }
+        if let Some(eq) = line.find('=') {
+            let k = line[..eq].trim();
+            if section.eq_ignore_ascii_case(app) && k.eq_ignore_ascii_case(key) {
+                let mut v = line[eq + 1..].trim().to_string();
+                // Comentário inline (; ou #) depois do valor.
+                if let Some(c) = v.find([';', '#']) {
+                    v = v[..c].trim().to_string();
+                }
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
 fn get_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // GetPrivateProfileStringA(app, key, def, out, n, file): devolve o default.
+    // GetPrivateProfileStringA(app, key, def, out, n, file).
+    let app_ptr = ctx.arg32(0)?;
+    let key_ptr = ctx.arg32(1)?;
     let def = ctx.arg32(2)?;
     let out = ctx.arg32(3)?;
     let n = ctx.arg32(4)? as usize;
+    let file_ptr = ctx.arg32(5)?;
     if out == 0 || n == 0 {
         return Ok(0);
     }
-    let s = if def != 0 {
-        ctx.memory_read_cstr(def, n)?
-    } else {
-        Vec::new()
-    };
+    let mut s: Vec<u8> = Vec::new();
+    if app_ptr != 0 && key_ptr != 0 && file_ptr != 0 {
+        let app = String::from_utf8_lossy(&ctx.memory_read_cstr(app_ptr, 260)?).into_owned();
+        let key = String::from_utf8_lossy(&ctx.memory_read_cstr(key_ptr, 260)?).into_owned();
+        let file = String::from_utf8_lossy(&ctx.memory_read_cstr(file_ptr, 260)?).into_owned();
+        if let Some(v) = ini_get_value(ctx, &file, &app, &key) {
+            s = v.into_bytes();
+        }
+    }
+    if s.is_empty() && def != 0 {
+        s = ctx.memory_read_cstr(def, n)?;
+    }
     let m = s.len().min(n.saturating_sub(1));
     ctx.memory_write_buf(out, &s[..m])?;
     ctx.memory_write_buf(out.wrapping_add(m as u32), &[0])?;
     Ok(m as u32)
 }
 
+fn get_private_profile_int_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetPrivateProfileIntA(app, key, def, file): inteiro ou o default.
+    let app_ptr = ctx.arg32(0)?;
+    let key_ptr = ctx.arg32(1)?;
+    let def = ctx.arg32(2)? as i32;
+    let file_ptr = ctx.arg32(3)?;
+    if app_ptr != 0 && key_ptr != 0 && file_ptr != 0 {
+        let app = String::from_utf8_lossy(&ctx.memory_read_cstr(app_ptr, 260)?).into_owned();
+        let key = String::from_utf8_lossy(&ctx.memory_read_cstr(key_ptr, 260)?).into_owned();
+        let file = String::from_utf8_lossy(&ctx.memory_read_cstr(file_ptr, 260)?).into_owned();
+        if let Some(v) = ini_get_value(ctx, &file, &app, &key) {
+            let t = v.trim();
+            let n = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                i32::from_str_radix(h, 16).unwrap_or(def)
+            } else {
+                t.parse::<i32>().unwrap_or(def)
+            };
+            return Ok(n as u32);
+        }
+    }
+    Ok(def as u32)
+}
+
 fn set_priority_class(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+static CRT_ERROR_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn set_error_mode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetErrorMode(mode): devolve o modo anterior.
+    let mode = ctx.arg32(0)?;
+    Ok(CRT_ERROR_MODE.swap(mode, std::sync::atomic::Ordering::Relaxed))
+}
+
+fn disable_thread_library_calls(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DisableThreadLibraryCalls(hModule): o DllMain não recebe mais
+    // notificações de thread. Devolve TRUE.
     Ok(1)
 }
 
@@ -2163,6 +4082,22 @@ pub fn msvcrt_module() -> HleModule {
             g("_adjust_fdiv", 0, crt_adjust_fdiv),
             g("__setusermatherr", 1, crt_setusermatherr),
             g("_initterm", 2, crt_initterm),
+            g("__dllonexit", 3, crt_dllonexit),
+            g("floor", 2, crt_floor),
+            g("ceil", 2, crt_ceil),
+            g("sqrt", 2, crt_sqrt),
+            g("fabs", 2, crt_fabs),
+            g("sin", 2, crt_sin),
+            g("cos", 2, crt_cos),
+            g("tan", 2, crt_tan),
+            g("atan", 2, crt_atan),
+            g("atan2", 4, crt_atan2),
+            g("pow", 4, crt_pow),
+            g("exp", 2, crt_exp),
+            g("log", 2, crt_log),
+            g("log10", 2, crt_log10),
+            g("fmod", 4, crt_fmod),
+            g("_ftol", 0, crt_ftol),
             g("__getmainargs", 5, crt_getmainargs),
             g("_acmdln", 0, crt_acmdln),
             g("__set_app_type", 1, crt_set_app_type),
@@ -2173,6 +4108,82 @@ pub fn msvcrt_module() -> HleModule {
             g("exit", 1, crt_exit),
             g("free", 1, crt_free),
             g("sprintf", 2, crt_sprintf),
+            g("fopen", 2, crt_fopen),
+            g("fclose", 1, crt_fclose),
+            g("fread", 4, crt_fread),
+            g("fwrite", 4, crt_fwrite),
+            g("fseek", 3, crt_fseek),
+            g("ftell", 1, crt_ftell),
+            g("rewind", 1, crt_rewind),
+            g("feof", 1, crt_feof),
+            g("ferror", 1, crt_ferror),
+            g("fflush", 1, crt_fflush),
+            g("fgetc", 1, crt_fgetc),
+            g("fputc", 2, crt_fputc),
+            g("fgets", 3, crt_fgets),
+            g("fputs", 2, crt_fputs),
+            g("fprintf", 2, crt_fprintf),
+            g("_vsnprintf", 4, crt_vsnprintf),
+            g("vsnprintf", 4, crt_vsnprintf),
+            g("vsprintf", 3, crt_vsprintf),
+            g("_snprintf", 3, crt_snprintf),
+            g("snprintf", 3, crt_snprintf),
+            g("_fileno", 1, crt_fileno),
+            g("time", 1, crt_time),
+            g("_time64", 1, crt_time64),
+            g("clock", 0, crt_clock),
+            g("srand", 1, crt_srand),
+            g("rand", 0, crt_rand),
+            g("localtime", 1, crt_localtime),
+            g("gmtime", 1, crt_gmtime),
+            g("malloc", 1, crt_malloc),
+            g("calloc", 2, crt_calloc),
+            g("realloc", 2, crt_realloc),
+            g("_msize", 1, crt_msize),
+            g("_unlink", 1, crt_unlink),
+            g("remove", 1, crt_unlink),
+            g("_access", 2, crt_access),
+            g("tolower", 1, crt_tolower),
+            g("toupper", 1, crt_toupper),
+            g("isalpha", 1, crt_isalpha),
+            g("isdigit", 1, crt_isdigit),
+            g("isalnum", 1, crt_isalnum),
+            g("isspace", 1, crt_isspace),
+            g("isupper", 1, crt_isupper),
+            g("islower", 1, crt_islower),
+            g("isprint", 1, crt_isprint),
+            g("isxdigit", 1, crt_isxdigit),
+            g("isgraph", 1, crt_isgraph),
+            g("ispunct", 1, crt_ispunct),
+            g("iscntrl", 1, crt_iscntrl),
+            g("strcmp", 2, crt_strcmp),
+            g("strncmp", 3, crt_strncmp),
+            g("_stricmp", 2, crt_stricmp),
+            g("stricmp", 2, crt_stricmp),
+            g("strcmpi", 2, crt_stricmp),
+            g("_strcmpi", 2, crt_stricmp),
+            g("strcpy", 2, crt_strcpy),
+            g("strncpy", 3, crt_strncpy),
+            g("strchr", 2, crt_strchr),
+            g("strrchr", 2, crt_strrchr),
+            g("strstr", 2, crt_strstr),
+            g("_strdup", 1, crt_strdup),
+            g("strdup", 1, crt_strdup),
+            g("memchr", 3, crt_memchr),
+            g("memcmp", 3, crt_memcmp),
+            g("strtok", 2, crt_strtok),
+            g("atol", 1, crt_atol),
+            g("_strlwr", 1, crt_strlwr),
+            g("_strupr", 1, crt_strupr),
+            g("_putenv", 1, crt_putenv),
+            g("_getenv", 1, crt_getenv),
+            g("_getpid", 0, crt_getpid),
+            g("getpid", 0, crt_getpid),
+            g("sscanf", 2, crt_sscanf),
+            g("fscanf", 2, crt_fscanf),
+            g("_chkesp", 0, crt_noop),
+            g("_chkstk", 0, crt_noop),
+            g("__security_check_cookie", 0, crt_noop),
             g("??2@YAPAXI@Z", 1, crt_new),
             g("memset", 3, crt_memset),
             g("memmove", 3, crt_memmove),
@@ -2196,10 +4207,13 @@ pub fn kernel32_extra_module() -> HleModule {
         dll: "kernel32.dll",
         functions: vec![
             g("GetPrivateProfileStringA", 6, get_private_profile_string_a),
+            g("GetPrivateProfileIntA", 4, get_private_profile_int_a),
             g("SetPriorityClass", 2, set_priority_class),
             g("CreateSemaphoreA", 4, create_semaphore),
             g("CreateMutexA", 3, create_mutex),
             g("GetCurrentDirectoryA", 2, get_current_directory_a_real),
+            g("SetErrorMode", 1, set_error_mode),
+            g("DisableThreadLibraryCalls", 1, disable_thread_library_calls),
         ],
     }
 }

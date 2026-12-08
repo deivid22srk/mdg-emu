@@ -273,8 +273,13 @@ impl FileTable {
         // sufixo completo não casa, mas `sfx\pc\global\wavs\button1.wav`
         // casa exatamente um arquivo. Um sufixo mais curto só é tentado
         // quando o mais longo casa zero arquivos; se casar dois ou mais,
-        // é ambíguo e encurtar só piora, então desiste.
-        for len in (2..=comps.len()).rev() {
+        // é ambíguo e encurtar só piora, então desiste. O sufixo de
+        // comprimento 1 (só o basename) fecha o caso do Batman: o jogo
+        // pede `C:\game\osr.ini` (diretório de instalação) mas o arquivo
+        // está na raiz do jogo como `osr.ini` — `fallback_bare_name` não
+        // cobre (só aceita caminho de um componente) e o sufixo `game\osr.ini`
+        // não casa; o basename único resolve.
+        for len in (1..=comps.len()).rev() {
             let suffix = &comps[comps.len() - len..];
             let mut matches = Vec::new();
             for cand in hits {
@@ -283,6 +288,16 @@ impl FileTable {
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
                     .collect();
+                // Sufixo de comprimento 1 (só o basename) só vale quando o
+                // arquivo está na RAIZ do jogo: é o caso do Batman
+                // (`C:\game\osr.ini` -> `osr.ini` na raiz). Sem isso, um
+                // pedido com diretório errado (`outro/x.txt`) casaria
+                // `sub/x.txt` pelo basename — os testes
+                // `fallback_nao_aplica_com_diretorio` e
+                // `fallback_sufixo_parcial_nao_casa` proíbem isso.
+                if len == 1 && rel_comps.len() != 1 {
+                    continue;
+                }
                 if rel_comps.len() >= len && rel_comps[rel_comps.len() - len..] == suffix[..] {
                     matches.push(cand.clone());
                 }

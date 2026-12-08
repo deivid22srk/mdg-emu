@@ -170,6 +170,10 @@ pub enum Insn {
         src: Operand,
     },
     Nop,
+    /// `EMMS` (0F 77): esvazia o estado MMX (marca os 8 regs x87 como vazios).
+    /// O Batman executa EMMS após MMX antes de voltar ao x87; sem ele o
+    /// decoder rejeita a instrução e o jogo morre.
+    Emms,
     /// Instrução `int3`/`int n`: no guest vira ponto de parada/HLE.
     Int(u8),
     Hlt,
@@ -1845,6 +1849,8 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 0xA2 => Insn::Cpuid,
                 0x31 => Insn::Rdtsc,
                 0x0B => Insn::Ud2,
+                // EMMS (0F 77)
+                0x77 => Insn::Emms,
                 _ => return Err(DecodeError::Unknown),
             }
         }

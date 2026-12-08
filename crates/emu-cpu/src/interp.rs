@@ -267,6 +267,12 @@ impl Interpreter {
         let next_eip_after = regs.eip; // já foi avançado pelo chamador
         match insn {
             Insn::Nop => {}
+            Insn::Emms => {
+                // Esvazia o estado MMX: todos os 8 regs x87 ficam vazios.
+                for i in 0..8u8 {
+                    self.fpu.free(i);
+                }
+            }
             Insn::Mov { dst, src } => {
                 let size = operand_size(&dst).min(operand_size(&src));
                 let v = Self::read_op(&src, size, mem, regs)?;
