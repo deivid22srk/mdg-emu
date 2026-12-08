@@ -17,6 +17,7 @@
 use emu_api::cpu::Registers;
 use emu_cpu::decode::{decode, Insn, MemOperand, Operand, ShiftCount};
 use emu_cpu::flags::Cond;
+use emu_cpu::x87::{BinOp, X87, X87MemKind};
 
 use crate::aarch64::*;
 
@@ -77,6 +78,9 @@ pub struct Block {
     /// posterior usaria as mesmas flags obsoletas). Ver
     /// `jit-speed3-findings.md` §3.
     pub first_flag_kind: u32,
+    /// `true` se alguma instrução traduzida é x87. O `Jit` só executa um
+    /// bloco assim com o estado da FPU (via `try_run_fpu`).
+    pub has_x87: bool,
     /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
     /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
@@ -153,6 +157,27 @@ const W_COUNT: u32 = 14;
 /// remendado para `b` salta direto sem passar pelo resolvedor.
 const W_CHAIN_WROTE_MEM: u32 = 20;
 
+/// Slots da FPU x87 no array (devem bater com `jit.rs`):
+/// 22..=37 = os 8 registradores físicos (`f64` em 2 slots little-endian:
+/// baixo em `22+2p`, alto em `23+2p`); 38 = `top`; 39 = máscara de tags
+/// (bit `p` = 1 se o físico `p` está vazio); 40 = control word; 41 =
+/// status word.
+const W_FPU_REGS: u32 = 22;
+const W_FPU_TOP: u32 = 38;
+const W_FPU_TAGS: u32 = 39;
+const W_FPU_CONTROL: u32 = 40;
+const W_FPU_STATUS: u32 = 41;
+
+/// Bits C0/C2/C3 do status word x87 (ver `emu-cpu/src/x87.rs`).
+const FPU_C0: u32 = 1 << 8;
+const FPU_C2: u32 = 1 << 10;
+const FPU_C3: u32 = 1 << 14;
+
+/// Registradores FP temporários (rascunho morto entre instruções x87 — o
+/// estado da FPU vive no array, nunca em `D0..D2` através de um salto).
+const D_VAL: u32 = 0;
+const D_VAL2: u32 = 1;
+
 /// Slot do LR salvo (64 bits, slots 16..=17 do array): a sequência de
 /// encadeamento guarda aqui o `X30` (retorno para `run_block`) antes de
 /// chamar o resolvedor, e o restaura depois. NÃO dá para usar um
@@ -197,13 +222,25 @@ const X_VAL: u32 = X6;
 const X_VAL2: u32 = X7;
 
 /// Traduz um bloco x86 a partir de `start_eip`.
-pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block, BlockError> {
+///
+/// `has_fpu = true` permite traduzir instruções x87 (o chamador garante
+/// que o estado da FPU está no array — via `try_run_fpu`); `false` termina
+/// o bloco antes de qualquer x87, como antes.
+pub fn translate(
+    code: &[u8],
+    start_eip: u32,
+    regs: &Registers,
+    has_fpu: bool,
+) -> Result<Block, BlockError> {
     let mut asm = Asm::new();
     let mut pos = 0usize;
     let mut count = 0u32;
     let mut sets_flags = false;
     let mut writes_mem = false;
     let mut touches_mem = false;
+    // `true` se alguma instrução traduzida é x87 (para o `Jit` recusar o
+    // bloco sem FPU).
+    let mut has_x87 = false;
     // Tipo da última operação do bloco que deixou `NZCV` consistente com as
     // flags x86 (necessário para decidir um `jcc` nativamente).
     let mut last_flag: Option<FlagOp> = None;
@@ -366,7 +403,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             }
             _ => {}
         }
-        if !supported(&insn) {
+        if !supported(&insn, has_fpu) {
             break;
         }
         // `inc`/`dec` preservam o CF: se já houve flags no bloco, termina aqui
@@ -389,6 +426,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             break;
         }
         emit_insn(&mut asm, &insn, pos as u32, count);
+        if matches!(insn, Insn::X87(_)) {
+            has_x87 = true;
+        }
         if sets_flags_insn(&insn) {
             sets_flags = true;
             last_flag_kind = Some(flag_kind(&insn));
@@ -435,6 +475,10 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             }
             // `imul` usa `MUL` (sem `S`): NZCV fica obsoleto.
             Insn::Imul { .. } => last_flag = None,
+            // x87 que compara (`fcom`/`fcomp`/`fucom`/`ftst`/`fxam`) usa
+            // `FCMP` e destrói o NZCV — um `jcc` seguinte não pode usar as
+            // flags do bloco. As outras x87 não tocam em NZCV.
+            Insn::X87(x) if x87_uses_fcmp(x) => last_flag = None,
             _ => {}
         }
         let touch = insn_touches_mem(&insn);
@@ -528,6 +572,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         sets_flags,
         last_flag_kind: last_flag_kind.unwrap_or(0),
         first_flag_kind: first_flag_kind.unwrap_or(0),
+        has_x87,
         chain_links,
     })
 }
@@ -624,7 +669,7 @@ fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
 /// não por `%cl`), `imul` de 2/3 operandos (o de 1 operando, que escreve
 /// `EDX:EAX`/`DX:AX`/`AX`, fica no interpretador) e `lea` (só calcula o
 /// endereço; FS é suportado via `X2 - X1`, GS não é).
-fn supported(insn: &Insn) -> bool {
+fn supported(insn: &Insn, has_fpu: bool) -> bool {
     let reg_or_imm = |o: &Operand| is_reg32(o) || imm(o).is_some();
     // Memória só com tamanho 4.
     let mem32 = |o: &Operand| match o {
@@ -675,8 +720,59 @@ fn supported(insn: &Insn) -> bool {
                 && (matches!(src, Operand::Reg8(_) | Operand::Reg16(_))
                     || matches!(src, Operand::Mem(m) if m.size == 1 || m.size == 2))
         }
+        Insn::X87(x) => has_fpu && x87_supported(x),
         _ => false,
     }
+}
+
+/// `true` se a variante x87 é traduzível.
+///
+/// Traduzimos tudo que mapeia para 1 instrução FP do AArch64 (ou uma
+/// sequência curta bit-idêntica ao interpretador `f64`): loads/stores,
+/// aritmética `fadd/fsub/fmul/fdiv`, comparações (`fcom`/`fucom` — status
+/// word, não EFLAGS), `fld st(i)`/`fxch`/`fst`, constantes, `fchs`/`fabs`/
+/// `fsqrt`/`frndint`, `ftst`/`fxam`, `fnstsw`/`fnstcw`/`fldcw`,
+/// `fincstp`/`fdecstp`, `fcompp`, `faddp/fsubp/fmulp/fdivp`.
+///
+/// NÃO traduzimos (o bloco termina e o interpretador assume):
+/// * `fcomi`/`fucomi` (`CompareInt`): mexem em EFLAGS e precisariam de um
+///   kind novo de metadados de flags. Raros (7 ocorrências estáticas).
+/// * Transcendentais (`fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/
+///   `f2xm1`/`fscale`/`fprem`/`fprem1`): não há instrução única no host.
+///   `fprem`/`fprem1` são especialmente sensíveis (Box64 PR #3505:
+///   `fmod` + quociente `trunc(x/y)` / `remquo` — o interpretador já
+///   implementa exatamente isso; deixar no interpretador é o seguro).
+///   Raros e fora do laço quente.
+fn x87_supported(x: &X87) -> bool {
+    use X87::*;
+    !matches!(
+        x,
+        CompareInt { .. }
+            | Sin
+            | Cos
+            | Tan
+            | Atan2
+            | SinCos
+            | Yl2x
+            | F2xm1
+            | Scale
+            | Prem
+            | Prem1
+    )
+}
+
+/// `true` se a variante x87 usa `FCMP` (destrói o NZCV do host).
+fn x87_uses_fcmp(x: &X87) -> bool {
+    use X87::*;
+    matches!(
+        x,
+        CompareMem { .. }
+            | CompareSt { .. }
+            | UCompareSt { .. }
+            | ComparePop2
+            | Test
+            | Examine
+    )
 }
 
 /// A instrução escreve flags?
@@ -880,6 +976,14 @@ fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
             Operand::Mem(m) => Some(m),
             _ => None,
         },
+        // Stores x87 (`fst`/`fstp`/`fnstsw`/`fnstcw`): mesmo risco residual.
+        Insn::X87(x) => match x {
+            X87::Store { mem, .. }
+            | X87::StorePop { mem, .. }
+            | X87::StoreStatusMem(mem)
+            | X87::StoreControlMem(mem) => Some(mem),
+            _ => None,
+        },
         _ => None,
     };
     let Some(m) = dst_mem else {
@@ -894,6 +998,481 @@ fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
     let page1 = page0.wrapping_add(0x1000);
     let tp = target & !0xFFF;
     tp == page0 || tp == page1
+}
+
+/// Registrador temporário extra (para o `fmov` de 0.0 e a conversão f32).
+const D_TMP: u32 = 2;
+/// Registrador temporário `X14` (não há constante em `aarch64.rs`).
+const X14: u32 = 14;
+
+// ---- x87 ----
+//
+// O estado da FPU vive nos slots 22..=44 do array e é lido/escrito a cada
+// instrução (sem cache em registradores — diferente do Box64, que mantém
+// os ST em NEON e dá purge no fim do bloco; aqui o array está sempre
+// atualizado, então o precise resume e o encadeamento não precisam de
+// purge). O `top` é lido do array a cada acesso (ele muda com push/pop
+// dentro do bloco).
+
+/// Calcula em `W11` o índice físico de `st(i)`: `(top + i) & 7`.
+/// Destrói `W11`.
+fn emit_fpu_phys(asm: &mut Asm, i: u32) {
+    asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+    if i != 0 {
+        asm.add_imm_w(X11, X11, i);
+    }
+    asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+}
+
+/// Carrega `st(i)` em `Dd`. Destrói `X11`/`X12`.
+fn emit_fpu_load(asm: &mut Asm, i: u32, d: u32) {
+    emit_fpu_phys(asm, i);
+    asm.lsl_imm_w(X12, X11, 3);
+    asm.add_imm_w(X12, X12, W_FPU_REGS * 4);
+    asm.ldr_d_reg(d, X0, X12);
+}
+
+/// Guarda `Dd` em `st(i)` e limpa a tag (o registrador passa a ter valor).
+/// Destrói `X11`/`X12`/`X13`.
+fn emit_fpu_store(asm: &mut Asm, i: u32, d: u32) {
+    emit_fpu_phys(asm, i);
+    asm.lsl_imm_w(X12, X11, 3);
+    asm.add_imm_w(X12, X12, W_FPU_REGS * 4);
+    asm.str_d_reg(d, X0, X12);
+    emit_fpu_tag_clear(asm);
+}
+
+/// Marca a tag do físico em `W11` como vazio (bit = 1). Destrói `X12`/`X13`.
+fn emit_fpu_tag_set(asm: &mut Asm) {
+    asm.mov_imm_w(X13, 1);
+    asm.lsl_reg_w(X13, X13, X11);
+    asm.ldr_w(X12, X0, W_FPU_TAGS * 4);
+    asm.orr_reg_w(X12, X12, X13);
+    asm.str_w(X12, X0, W_FPU_TAGS * 4);
+}
+
+/// Limpa a tag do físico em `W11` (bit = 0, tem valor). Destrói `X12`/`X13`.
+fn emit_fpu_tag_clear(asm: &mut Asm) {
+    asm.mov_imm_w(X13, 1);
+    asm.lsl_reg_w(X13, X13, X11);
+    asm.ldr_w(X12, X0, W_FPU_TAGS * 4);
+    asm.bic_reg_w(X12, X12, X13);
+    asm.str_w(X12, X0, W_FPU_TAGS * 4);
+}
+
+/// Zera o valor do físico em `W11` no array (o interpretador zera no
+/// `pop`/`free`, então um registrador vazio sempre vale 0.0).
+/// Destrói `X12` e `D_TMP`.
+fn emit_fpu_zero_phys(asm: &mut Asm) {
+    asm.lsl_imm_w(X12, X11, 3);
+    asm.add_imm_w(X12, X12, W_FPU_REGS * 4);
+    asm.fmov_d_x(D_TMP, XZR); // D_TMP = 0.0 (bits zero)
+    asm.str_d_reg(D_TMP, X0, X12);
+}
+
+/// Empilha `Dd` como novo `st(0)`: `top = (top-1)&7`, escreve o valor e
+/// limpa a tag. Destrói `X11`/`X12`/`X13`.
+fn emit_fpu_push(asm: &mut Asm, d: u32) {
+    asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+    asm.sub_imm_w(X11, X11, 1);
+    asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+    asm.str_w(X11, X0, W_FPU_TOP * 4);
+    asm.lsl_imm_w(X12, X11, 3);
+    asm.add_imm_w(X12, X12, W_FPU_REGS * 4);
+    asm.str_d_reg(d, X0, X12);
+    emit_fpu_tag_clear(asm);
+}
+
+/// Desempilha `st(0)`: zera o valor, marca a tag e `top = (top+1)&7`.
+/// Destrói `X11`/`X12`/`X13` e `D_TMP`.
+fn emit_fpu_pop(asm: &mut Asm) {
+    asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+    emit_fpu_zero_phys(asm);
+    emit_fpu_tag_set(asm);
+    asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+    asm.add_imm_w(X11, X11, 1);
+    asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+    asm.str_w(X11, X0, W_FPU_TOP * 4);
+}
+
+/// `Rd = Rn op Rm` em double (`SubRev`/`DivRev` invertem os operandos,
+/// como o `apply` do interpretador).
+fn emit_fpu_binop(asm: &mut Asm, op: BinOp, rd: u32, rn: u32, rm: u32) {
+    match op {
+        BinOp::Add => asm.fadd_d(rd, rn, rm),
+        BinOp::Sub => asm.fsub_d(rd, rn, rm),
+        BinOp::Mul => asm.fmul_d(rd, rn, rm),
+        BinOp::Div => asm.fdiv_d(rd, rn, rm),
+        BinOp::SubRev => asm.fsub_d(rd, rm, rn),
+        BinOp::DivRev => asm.fdiv_d(rd, rm, rn),
+    }
+}
+
+/// Atualiza C0/C2/C3 do status word a partir do NZCV deixado por um `FCMP`.
+///
+/// `less`/`eq`/`unord` são os valores dos bits C para cada caso (0 = não
+/// muda do padrão "maior"). O `CSEL` usa o NZCV vivo (nada o tocou desde
+/// o `FCMP`). Destrói `X10`/`X11`/`X13`.
+fn emit_fpu_set_cc(asm: &mut Asm, less: u32, eq: u32, unord: u32) {
+    use crate::aarch64::cond::*;
+    // W13 = bits C novos (padrão: maior → 0).
+    asm.mov_imm_w(X13, 0);
+    if less != 0 {
+        asm.mov_imm_w(X10, less);
+        asm.csel_w(X13, X10, X13, MI); // N=1 → menor
+    }
+    if eq != 0 {
+        asm.mov_imm_w(X10, eq);
+        asm.csel_w(X13, X10, X13, EQ); // Z=1 → igual
+    }
+    if unord != 0 {
+        asm.mov_imm_w(X10, unord);
+        asm.csel_w(X13, X10, X13, VS); // V=1 → não-ordenado (NaN)
+    }
+    // status = (status & ~0x4500) | W13
+    asm.ldr_w(X11, X0, W_FPU_STATUS * 4);
+    asm.mov_imm_w(X10, 0xBAFF); // ~(C0|C2|C3) & 0xFFFF
+    asm.and_reg_w(X11, X11, X10);
+    asm.orr_reg_w(X11, X11, X13);
+    asm.str_w(X11, X0, W_FPU_STATUS * 4);
+}
+
+/// Lê um valor x87 da memória (`m`) para `Dd`, conforme `kind`.
+/// O endereço efetivo vai para `X_EA` (via `emit_ea`); o guarda de fault
+/// já foi emitido pelo `emit_insn`. Destrói `X3`/`X4` (EA) e `X_VAL`.
+fn emit_fpu_load_mem(asm: &mut Asm, m: &MemOperand, kind: X87MemKind, d: u32) {
+    emit_ea(asm, m);
+    match kind {
+        X87MemKind::F32 => {
+            asm.ldr_s(d, X_EA, 0);
+            asm.fcvt_d_s(d, d);
+        }
+        X87MemKind::F64 => {
+            asm.ldr_d(d, X_EA, 0);
+        }
+        X87MemKind::I16 => {
+            asm.ldrh_w(X_VAL, X_EA, 0);
+            asm.sbfm_w(X_VAL, X_VAL, 0, 15);
+            asm.scvtf_d_w(d, X_VAL);
+        }
+        X87MemKind::I32 => {
+            asm.ldr_w(X_VAL, X_EA, 0);
+            asm.scvtf_d_w(d, X_VAL);
+        }
+        X87MemKind::I64 => {
+            asm.ldr_x(X_VAL, X_EA, 0);
+            asm.scvtf_d_x(d, X_VAL);
+        }
+    }
+}
+
+/// Escreve `Dd` na memória (`m`), conforme `kind`. Destrói `X3`/`X4` (EA)
+/// e `X_VAL` (e `D_TMP` para F32).
+fn emit_fpu_store_mem(asm: &mut Asm, m: &MemOperand, kind: X87MemKind, d: u32) {
+    emit_ea(asm, m);
+    match kind {
+        X87MemKind::F32 => {
+            asm.fcvt_s_d(D_TMP, d);
+            asm.str_s(D_TMP, X_EA, 0);
+        }
+        X87MemKind::F64 => {
+            asm.str_d(d, X_EA, 0);
+        }
+        X87MemKind::I16 => {
+            asm.fcvtzs_w_d(X_VAL, d);
+            asm.strh_w(X_VAL, X_EA, 0);
+        }
+        X87MemKind::I32 => {
+            asm.fcvtzs_w_d(X_VAL, d);
+            asm.str_w(X_VAL, X_EA, 0);
+        }
+        X87MemKind::I64 => {
+            asm.fcvtzs_x_d(X_VAL, d);
+            asm.str_x(X_VAL, X_EA, 0);
+        }
+    }
+}
+
+/// `fxch st(i)`: troca st(0) e st(i) — valores E tags. Destrói
+/// `X10`..`X14` e `D0`/`D1`.
+fn emit_fpu_exchange(asm: &mut Asm, i: u32) {
+    // phys(0) em W11, phys(i) em W12.
+    asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+    asm.mov_reg_w(X12, X11);
+    if i != 0 {
+        asm.add_imm_w(X12, X12, i);
+    }
+    asm.ubfm_w(X12, X12, 0, 2); // (top+i) & 7
+    asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+    // Carrega os valores e guarda trocado.
+    asm.lsl_imm_w(X13, X11, 3);
+    asm.add_imm_w(X13, X13, W_FPU_REGS * 4);
+    asm.ldr_d_reg(D_VAL, X0, X13);
+    asm.lsl_imm_w(X14, X12, 3);
+    asm.add_imm_w(X14, X14, W_FPU_REGS * 4);
+    asm.ldr_d_reg(D_VAL2, X0, X14);
+    asm.str_d_reg(D_VAL2, X0, X13);
+    asm.str_d_reg(D_VAL, X0, X14);
+    // Troca as tags (bits phys0 e physi) via XOR:
+    // x = ((tags>>a) ^ (tags>>b)) & 1; tags ^= (x<<a) | (x<<b).
+    // Se os bits são iguais, x=0 e nada muda (trocar bits iguais é no-op).
+    asm.ldr_w(X13, X0, W_FPU_TAGS * 4);
+    asm.lsr_reg_w(X10, X13, X11);
+    asm.lsr_reg_w(X14, X13, X12);
+    asm.eor_reg_w(X10, X10, X14);
+    asm.ubfm_w(X10, X10, 0, 0); // & 1
+    asm.lsl_reg_w(X14, X10, X11);
+    asm.eor_reg_w(X13, X13, X14);
+    asm.lsl_reg_w(X14, X10, X12);
+    asm.eor_reg_w(X13, X13, X14);
+    asm.str_w(X13, X0, W_FPU_TAGS * 4);
+}
+
+/// Emite uma instrução x87. Pré-condição: `x87_supported(x)` (o tradutor
+/// garante). O guarda de fault (se a instrução toca memória) já foi
+/// emitido pelo `emit_insn`. A ordem das operações espelha o interpretador
+/// (ler a memória antes de empilhar; escrever antes de desempilhar), para
+/// o precise resume ser exato.
+fn emit_x87(asm: &mut Asm, x: &X87) {
+    use X87::*;
+    match x {
+        Load { mem, kind } => {
+            emit_fpu_load_mem(asm, mem, *kind, D_VAL);
+            emit_fpu_push(asm, D_VAL);
+        }
+        Store { mem, kind, .. } => {
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_store_mem(asm, mem, *kind, D_VAL);
+        }
+        StorePop { mem, kind, .. } => {
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_store_mem(asm, mem, *kind, D_VAL);
+            emit_fpu_pop(asm);
+        }
+        BinaryMem { op, mem, kind, pop } => {
+            emit_fpu_load_mem(asm, mem, *kind, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_binop(asm, *op, D_VAL, D_VAL, D_VAL2);
+            emit_fpu_store(asm, 0, D_VAL);
+            if *pop {
+                emit_fpu_pop(asm);
+            }
+        }
+        CompareMem { mem, kind, pop } => {
+            emit_fpu_load_mem(asm, mem, *kind, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmp_d(D_VAL, D_VAL2);
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, FPU_C0 | FPU_C2);
+            if *pop {
+                emit_fpu_pop(asm);
+            }
+        }
+        BinarySt { op, i, pop } => {
+            emit_fpu_load(asm, *i as u32, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_binop(asm, *op, D_VAL, D_VAL, D_VAL2);
+            emit_fpu_store(asm, 0, D_VAL);
+            if *pop {
+                emit_fpu_pop(asm);
+            }
+        }
+        BinaryStDest { op, i, rev } => {
+            // st(i) = st(i) op st(0), ou st(i) = st(0) op st(i) se `rev`.
+            emit_fpu_load(asm, *i as u32, D_VAL);
+            emit_fpu_load(asm, 0, D_VAL2);
+            if *rev {
+                emit_fpu_binop(asm, *op, D_VAL2, D_VAL2, D_VAL);
+                emit_fpu_store(asm, *i as u32, D_VAL2);
+            } else {
+                emit_fpu_binop(asm, *op, D_VAL, D_VAL, D_VAL2);
+                emit_fpu_store(asm, *i as u32, D_VAL);
+            }
+        }
+        BinaryStRev { op, i, pop } => {
+            // st(0) = st(i) op st(0); com `pop` o resultado vai para
+            // st(1) e desempilha (fsubp/fdivp).
+            emit_fpu_load(asm, *i as u32, D_VAL);
+            emit_fpu_load(asm, 0, D_VAL2);
+            emit_fpu_binop(asm, *op, D_VAL, D_VAL, D_VAL2);
+            if *pop {
+                emit_fpu_store(asm, 1, D_VAL);
+                emit_fpu_pop(asm);
+            } else {
+                emit_fpu_store(asm, 0, D_VAL);
+            }
+        }
+        CompareSt { i, pops } => {
+            emit_fpu_load(asm, *i as u32, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmp_d(D_VAL, D_VAL2);
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, FPU_C0 | FPU_C2);
+            for _ in 0..*pops {
+                emit_fpu_pop(asm);
+            }
+        }
+        UCompareSt { i, pops } => {
+            // `fucom`: mesma comparação que `fcom` (o interpretador usa
+            // `compare` para ambos — a diferença real só aparece em #IA
+            // com NaN SNaN, que o interpretador não distingue).
+            emit_fpu_load(asm, *i as u32, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmp_d(D_VAL, D_VAL2);
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, FPU_C0 | FPU_C2);
+            for _ in 0..*pops {
+                emit_fpu_pop(asm);
+            }
+        }
+        ComparePop2 => {
+            emit_fpu_load(asm, 1, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmp_d(D_VAL, D_VAL2);
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, FPU_C0 | FPU_C2);
+            emit_fpu_pop(asm);
+            emit_fpu_pop(asm);
+        }
+        LoadSt(i) => {
+            emit_fpu_load(asm, *i as u32, D_VAL);
+            emit_fpu_push(asm, D_VAL);
+        }
+        Exchange(i) => emit_fpu_exchange(asm, *i as u32),
+        StoreSt { i, pop } => {
+            emit_fpu_load(asm, 0, D_VAL);
+            if *i != 0 {
+                emit_fpu_store(asm, *i as u32, D_VAL);
+            }
+            if *pop {
+                emit_fpu_pop(asm);
+            }
+        }
+        Free(i) => {
+            emit_fpu_phys(asm, *i as u32);
+            emit_fpu_zero_phys(asm);
+            emit_fpu_tag_set(asm);
+        }
+        LoadConst(k) => {
+            let bits = match k {
+                1 => 1.0f64.to_bits(),
+                2 => std::f64::consts::LOG2_10.to_bits(),
+                3 => std::f64::consts::LOG2_E.to_bits(),
+                4 => std::f64::consts::PI.to_bits(),
+                5 => std::f64::consts::LOG10_2.to_bits(),
+                6 => std::f64::consts::LN_2.to_bits(),
+                _ => 0.0f64.to_bits(),
+            };
+            asm.mov_imm_x64(X10, bits);
+            asm.fmov_d_x(D_VAL, X10);
+            emit_fpu_push(asm, D_VAL);
+        }
+        Neg => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fneg_d(D_VAL, D_VAL);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Abs => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fabs_d(D_VAL, D_VAL);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Sqrt => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fsqrt_d(D_VAL, D_VAL);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Round => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.frinta_d(D_VAL, D_VAL);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Test => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmpz_d(D_VAL);
+            // ftst: NaN → nenhum bit (o interpretador mapeia NaN para
+            // "nenhum" em `test()`).
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, 0);
+        }
+        Examine => {
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmpz_d(D_VAL);
+            emit_fpu_set_cc(asm, FPU_C0, FPU_C3, FPU_C0 | FPU_C2);
+        }
+        StoreStatusAx => {
+            // eax = (eax & 0xFFFF0000) | status (o status bruto, sem TOP
+            // nos bits 11–13 — o interpretador nunca escreve o TOP lá).
+            asm.ldr_w(X10, X0, 0);
+            asm.lsr_imm_w(X10, X10, 16);
+            asm.lsl_imm_w(X10, X10, 16);
+            asm.ldr_w(X11, X0, W_FPU_STATUS * 4);
+            asm.orr_reg_w(X10, X10, X11);
+            asm.str_w(X10, X0, 0);
+        }
+        StoreStatusMem(m) => {
+            emit_ea(asm, m);
+            asm.ldr_w(X10, X0, W_FPU_STATUS * 4);
+            asm.strh_w(X10, X_EA, 0);
+        }
+        StoreControlMem(m) => {
+            emit_ea(asm, m);
+            asm.ldr_w(X10, X0, W_FPU_CONTROL * 4);
+            asm.strh_w(X10, X_EA, 0);
+        }
+        LoadControlMem(m) => {
+            emit_ea(asm, m);
+            asm.ldrh_w(X10, X_EA, 0);
+            asm.str_w(X10, X0, W_FPU_CONTROL * 4);
+        }
+        IncStp => {
+            asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+            asm.add_imm_w(X11, X11, 1);
+            asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+            asm.str_w(X11, X0, W_FPU_TOP * 4);
+        }
+        DecStp => {
+            asm.ldr_w(X11, X0, W_FPU_TOP * 4);
+            asm.sub_imm_w(X11, X11, 1);
+            asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
+            asm.str_w(X11, X0, W_FPU_TOP * 4);
+        }
+        Nop => {}
+        // Formas `faddp/fsubp/fmulp/fdivp` (e as `r`): st(i) =
+        // st(0) op st(i) (ou st(i) op st(0)), depois pop.
+        BinaryPAdd(i) | BinaryPMul(i) | BinaryPSubR(i) | BinaryPSub(i)
+        | BinaryPDivR(i) | BinaryPDiv(i) => {
+            let (op, rev) = match x {
+                BinaryPAdd(_) => (BinOp::Add, false),
+                BinaryPMul(_) => (BinOp::Mul, false),
+                BinaryPSubR(_) => (BinOp::Sub, false),
+                BinaryPSub(_) => (BinOp::Sub, true),
+                BinaryPDivR(_) => (BinOp::Div, false),
+                BinaryPDiv(_) => (BinOp::Div, true),
+                _ => unreachable!(),
+            };
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_load(asm, *i as u32, D_VAL2);
+            if rev {
+                emit_fpu_binop(asm, op, D_VAL2, D_VAL2, D_VAL);
+                emit_fpu_store(asm, *i as u32, D_VAL2);
+            } else {
+                emit_fpu_binop(asm, op, D_VAL, D_VAL, D_VAL2);
+                emit_fpu_store(asm, *i as u32, D_VAL);
+            }
+            emit_fpu_pop(asm);
+        }
+        // Não traduzidas em v1 (o `supported` já as exclui — o bloco
+        // termina e o interpretador assume).
+        CompareInt { .. }
+        | Sin
+        | Cos
+        | Tan
+        | Atan2
+        | SinCos
+        | Yl2x
+        | F2xm1
+        | Scale
+        | Prem
+        | Prem1 => {
+            debug_assert!(false, "x87 não suportado chegou ao emit_x87: {:?}", x);
+        }
+    }
 }
 
 fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
@@ -1132,6 +1711,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.add_imm_x_sp(X3, X3, 4);
             asm.str_w(X3, X0, 4 * 4);
         }
+        Insn::X87(x) => emit_x87(asm, x),
         _ => {}
     }
 }
@@ -1271,6 +1851,19 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         Insn::CallRel(_) | Insn::CallRm(_) | Insn::JmpRm(_) | Insn::Ret | Insn::RetImm(_) => {
             true
         }
+        // x87 com operando de memória (load, store, binário, compare,
+        // `fnstsw`/`fnstcw`/`fldcw`).
+        Insn::X87(x) => matches!(
+            x,
+            X87::Load { .. }
+                | X87::Store { .. }
+                | X87::StorePop { .. }
+                | X87::BinaryMem { .. }
+                | X87::CompareMem { .. }
+                | X87::StoreStatusMem(_)
+                | X87::StoreControlMem(_)
+                | X87::LoadControlMem(_)
+        ),
         _ => false,
     }
 }
@@ -1293,6 +1886,14 @@ fn insn_writes_mem(insn: &Insn) -> bool {
         Insn::Push(_) => true,
         // `call` empilha o endereço de retorno.
         Insn::CallRel(_) | Insn::CallRm(_) => true,
+        // Stores x87 (`fst`/`fstp`/`fnstsw`/`fnstcw`).
+        Insn::X87(x) => matches!(
+            x,
+            X87::Store { .. }
+                | X87::StorePop { .. }
+                | X87::StoreStatusMem(_)
+                | X87::StoreControlMem(_)
+        ),
         _ => false,
     }
 }

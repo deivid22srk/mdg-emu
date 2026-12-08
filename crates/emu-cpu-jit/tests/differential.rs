@@ -97,7 +97,7 @@ fn tradutor_cobre_e_termina_com_ret() {
         0xB8u8, 0x05, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x03, 0x89, 0xC1, 0x41,
     ];
     let regs = Registers::default();
-    let blk = translate(&code, 0x1000, &regs).unwrap();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.x86_len, 10); // para antes do `inc`
     assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // termina em `ret` (X30)
 }
@@ -133,7 +133,7 @@ fn tradutor_jmp_rel8_termina_no_alvo() {
     // mov eax,5 ; jmp +1 -> 0x1008 (next_eip 0x1007 + 1)
     let code = [0xB8u8, 0x05, 0x00, 0x00, 0x00, 0xEB, 0x01];
     let regs = Registers::default();
-    let blk = translate(&code, 0x1000, &regs).unwrap();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 2);
     // O epílogo grava o EIP-alvo (0x1008) no slot 8, não o EIP de fall-through.
     // Procura o `MOVZ X10` com o imediato 0x1007 antes do `STR`/`RET`.
@@ -150,7 +150,7 @@ fn tradutor_jcc_apos_cmp_entra_no_bloco() {
     // (as flags de `cmp` estão vivas em NZCV), e o bloco segue pelo caminho reto.
     let code = [0x39u8, 0xD8, 0x75, 0xF0, 0x90];
     let regs = Registers::default();
-    let blk = translate(&code, 0x1000, &regs).unwrap();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
     // cmp + jne + nop (a instrução após o jcc continua no bloco).
     assert_eq!(blk.insn_count, 3, "cmp, jne e nop devem ser traduzidos");
 }
@@ -162,7 +162,7 @@ fn tradutor_jcc_sem_flags_termina_antes() {
     // interpretador resolve.
     let code = [0x75u8, 0x01];
     let regs = Registers::default();
-    assert!(translate(&code, 0x1000, &regs).is_err());
+    assert!(translate(&code, 0x1000, &regs, false).is_err());
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn jit_traduz_memoria_32bits() {
     use emu_cpu_jit::block::translate;
     let code = [0x8Bu8, 0x44, 0x24, 0x10];
     let regs = Registers::default();
-    let blk = translate(&code, 0x1000, &regs).expect("memória 32 bits deve ser traduzida");
+    let blk = translate(&code, 0x1000, &regs, false).expect("memória 32 bits deve ser traduzida");
     assert_eq!(blk.x86_len, 4);
     assert!(!blk.writes_mem, "mov r,[m] só lê");
 }
@@ -411,7 +411,7 @@ fn jit_recusa_16_bits() {
     use emu_cpu_jit::block::translate;
     let code = [0x66u8, 0x83, 0xF8, 0x01]; // cmp ax, 1
     let regs = Registers::default();
-    assert!(translate(&code, 0x1000, &regs).is_err());
+    assert!(translate(&code, 0x1000, &regs, false).is_err());
 }
 
 /// Executa um bloco pelo JIT e pelo interpretador sobre **arenas separadas**

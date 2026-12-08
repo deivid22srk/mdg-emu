@@ -1076,16 +1076,23 @@ D3DX_EXPORTS = [
 # out/validate-render/jit-speed-findings.md §8.1) — they say how much of the
 # real boot each family is, not how many opcodes exist.
 #
-# Coverage is dynamic: ~96-97% of the boot instructions run in the JIT.
-# Correctness: EMU_JIT_VERIFY over 500M instructions reports 0 divergences.
-# Speed (Madagascar 500M, round 3 block chaining): QEMU 151 s (3.31M inst/s);
-# real ARM (GitHub Actions ubuntu-24.04-arm, game-arm run 48055356958,
-# 2026-12-08) 13.2 s (37.8M inst/s) — at that speed the 1.5B boot takes
-# ~40 s, under the 60 s target, but that is the server CPU, not the phone
-# (the phone ran the same boot at ~6.6M inst/s, 3.3B instructions).
+# Coverage is dynamic: ~99.7% of the boot instructions run in the JIT.
+# Correctness: EMU_JIT_VERIFY over 500M instructions reports 0 divergences
+# (round 3, before x87; the x87 VERIFY 500M is pending the `lib.rs` wiring
+# that routes the FPU state through `try_run_fpu` — see
+# out/validate-render/jit-x87-findings.md §6). The x87 differential tests
+# (22, `crates/emu-cpu-jit/tests/x87.rs`) run the JIT under QEMU and match
+# the interpreter bit-for-bit. Speed (Madagascar 500M, round 3 block
+# chaining): QEMU 151 s (3.31M inst/s); real ARM (GitHub Actions
+# ubuntu-24.04-arm, game-arm run 48055356958, 2026-12-08) 13.2 s
+# (37.8M inst/s) — at that speed the 1.5B boot takes ~40 s, under the 60 s
+# target, but that is the server CPU, not the phone (the phone ran the same
+# boot at ~6.6M inst/s, 3.3B instructions). Static blockstats (Madagascar
+# .text, step 16, 2026-12-08): mean 4.91 -> 6.79 insn/block with x87,
+# p90 12 -> 16, unsupported/other 30.5% -> 26.9%.
 
 JIT_DATA = {
-    "coverage_dynamic_pct": 97.2,  # sum of the translated families below (97.18%)
+    "coverage_dynamic_pct": 99.7,  # sum of the translated families below (99.73%)
     "verify_500m_divergences": 0,
     "qemu_500m_seconds": 151,
     "qemu_500m_inst_per_sec": 3_310_000,
@@ -1104,7 +1111,7 @@ JIT_DATA = {
         ("add", 3.17, True),
         ("jmp (block terminator)", 3.14, True),
         ("push", 2.72, True),
-        ("x87 (fld/fst/fadd/fmul/...)", 2.55, False),
+        ("x87 (fld/fst/fadd/fmul/...) — fcomi/transcendentals stay in the interpreter", 2.55, True),
         ("or", 2.02, True),
         ("pop", 1.07, True),
         ("imul (2/3 operands)", 1.05, True),

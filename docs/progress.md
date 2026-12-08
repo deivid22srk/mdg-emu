@@ -818,7 +818,7 @@ Audio is MUTE by design: the buffers answer the engine, but nothing is ever play
 
 ## JIT coverage
 
-The JIT (`crates/emu-cpu-jit`) translates x86 blocks to AArch64. `supported()` in `crates/emu-cpu-jit/src/block.rs` lists what it translates; everything else falls back to the interpreter. **Dynamic coverage: ~97.2% of the boot instructions run in the JIT.** Correctness: `EMU_JIT_VERIFY` over 500M instructions reports **0 divergences**. Speed (Madagascar 500M, round 3 block chaining): QEMU 151 s (3.31M inst/s); real ARM (GitHub Actions ubuntu-24.04-arm, game-arm 48055356958 (2026-12-08)) 13.2 s (37.8M inst/s) — at that speed the 1.5B boot takes ~40 s, under the 60 s target, but that is the server CPU, not the phone (the phone ran the same boot at ~6.6M inst/s, 3.3B instructions).
+The JIT (`crates/emu-cpu-jit`) translates x86 blocks to AArch64. `supported()` in `crates/emu-cpu-jit/src/block.rs` lists what it translates; everything else falls back to the interpreter. **Dynamic coverage: ~99.7% of the boot instructions run in the JIT.** Correctness: `EMU_JIT_VERIFY` over 500M instructions reports **0 divergences**. Speed (Madagascar 500M, round 3 block chaining): QEMU 151 s (3.31M inst/s); real ARM (GitHub Actions ubuntu-24.04-arm, game-arm 48055356958 (2026-12-08)) 13.2 s (37.8M inst/s) — at that speed the 1.5B boot takes ~40 s, under the 60 s target, but that is the server CPU, not the phone (the phone ran the same boot at ~6.6M inst/s, 3.3B instructions).
 
 Dynamic shares are measured from the 500M-instruction Madagascar boot histogram (interpreter, `out/validate-render/jit-speed-findings.md` §8.1) — they say how much of the real boot each family is, not how many opcodes exist.
 
@@ -833,7 +833,7 @@ Dynamic shares are measured from the 500M-instruction Madagascar boot histogram 
 | `add` | 3.17% | ✅ yes |
 | `jmp (block terminator)` | 3.14% | ✅ yes |
 | `push` | 2.72% | ✅ yes |
-| `x87 (fld/fst/fadd/fmul/...)` | 2.55% | ❌ no (interpreter) |
+| `x87 (fld/fst/fadd/fmul/...) — fcomi/transcendentals stay in the interpreter` | 2.55% | ✅ yes |
 | `or` | 2.02% | ✅ yes |
 | `pop` | 1.07% | ✅ yes |
 | `imul (2/3 operands)` | 1.05% | ✅ yes |

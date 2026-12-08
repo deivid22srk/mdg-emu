@@ -274,11 +274,6 @@ impl Asm {
         self.emit(0x8B00_0000 | (rm << 16) | (rn << 5) | rd);
     }
 
-    /// `AND Wd, Wn, #imm12`.
-    pub fn and_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
-        self.emit(0x1200_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
-    }
-
     /// `MOV Xd, Xn` (alias `ORR Xd, XZR, Xn`).
     pub fn mov_reg_x(&mut self, rd: u32, rn: u32) {
         self.emit(0xAA00_03E0 | (rn << 16) | rd);
@@ -386,6 +381,199 @@ impl Asm {
     /// `CSEL Xd, Xn, Xm, cond`.
     pub fn csel_x(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
         self.emit(0x9A80_0000 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+    }
+
+    /// `CSEL Wd, Wn, Wm, cond` (32 bits).
+    pub fn csel_w(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
+        self.emit(0x1A80_0000 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+    }
+
+    /// `AND Wd, Wn, Wm` (sem tocar em NZCV).
+    ///
+    /// Não há `and_imm_w`: o imediato lógico do AArch64 usa a codificação
+    /// (N, immr, imms), NÃO um imediato de 12 bits — a versão anterior
+    /// (`0x12000000 | (imm<<10)`) colocava o valor no campo `imms` e
+    /// `& 7` virava máscara `0xFF` (o `top` da FPU ia para 255 e saía do
+    /// array; ver `jit-x87-findings.md` §5). Para `& 7`/`& 1` use
+    /// `ubfm_w(rd, rn, 0, 2)` / `ubfm_w(rd, rn, 0, 0)`.
+    pub fn and_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x0A00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `BIC Wd, Wn, Wm` (`Rd = Rn & ~Rm`, sem tocar em NZCV).
+    pub fn bic_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x0A20_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// Carrega um `u64` imediato num X (movz + até 3 movk).
+    pub fn mov_imm_x64(&mut self, rd: u32, v: u64) {
+        self.movz_x(rd, (v & 0xFFFF) as u16, 0);
+        if (v >> 16) & 0xFFFF != 0 {
+            self.movk_x(rd, ((v >> 16) & 0xFFFF) as u16, 16);
+        }
+        if (v >> 32) & 0xFFFF != 0 {
+            self.movk_x(rd, ((v >> 32) & 0xFFFF) as u16, 32);
+        }
+        if (v >> 48) & 0xFFFF != 0 {
+            self.movk_x(rd, ((v >> 48) & 0xFFFF) as u16, 48);
+        }
+    }
+
+    // ---- Ponto flutuante (double, 64 bits) ----
+    //
+    // Codificações verificadas contra o LLVM (`rustc --target
+    // aarch64-unknown-linux-gnu` com `asm!`, ver
+    // `out/validate-render/jit-x87-findings.md` §2). A aritmética é IEEE 754
+    // double, bit-idêntica à do interpretador (que já usa `f64` — os 80 bits
+    // do x87 são aproximados para `f64` lá também).
+
+    /// `FMOV Dd, Xn` — move 64 bits de GPR para FP.
+    pub fn fmov_d_x(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E67_0000 | (rn << 5) | rd);
+    }
+
+    /// `FMOV Xd, Dn` — move FP para GPR de 64 bits.
+    pub fn fmov_x_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E66_0000 | (rn << 5) | rd);
+    }
+
+    /// `FADD Dd, Dn, Dm` (double).
+    pub fn fadd_d(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1E60_2800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `FSUB Dd, Dn, Dm` (double).
+    pub fn fsub_d(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1E60_3800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `FMUL Dd, Dn, Dm` (double).
+    pub fn fmul_d(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1E60_0800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `FDIV Dd, Dn, Dm` (double).
+    pub fn fdiv_d(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1E60_1800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `FSQRT Dd, Dn` (double).
+    pub fn fsqrt_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E61_C000 | (rn << 5) | rd);
+    }
+
+    /// `FNEG Dd, Dn` (double).
+    pub fn fneg_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E61_4000 | (rn << 5) | rd);
+    }
+
+    /// `FABS Dd, Dn` (double).
+    pub fn fabs_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E60_C000 | (rn << 5) | rd);
+    }
+
+    /// `FRINTA Dd, Dn` — arredonda para o inteiro mais próximo, meio para
+    /// longe de zero. É exatamente o `f64::round` do Rust (usado pelo
+    /// interpretador no `frndint`).
+    pub fn frinta_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E66_4000 | (rn << 5) | rd);
+    }
+
+    /// `FCMP Dn, Dm` — compara doubles e grava NZCV.
+    pub fn fcmp_d(&mut self, rn: u32, rm: u32) {
+        self.emit(0x1E60_2000 | (rm << 16) | (rn << 5));
+    }
+
+    /// `FCMP Dn, #0.0`.
+    pub fn fcmpz_d(&mut self, rn: u32) {
+        self.emit(0x1E60_2008 | (rn << 5));
+    }
+
+    /// `FCVT Dd, Sn` — float32 para double.
+    pub fn fcvt_d_s(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E22_C000 | (rn << 5) | rd);
+    }
+
+    /// `FCVT Sd, Dn` — double para float32.
+    pub fn fcvt_s_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E62_4000 | (rn << 5) | rd);
+    }
+
+    /// `SCVTF Dd, Wn` — int32 para double.
+    pub fn scvtf_d_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E62_0000 | (rn << 5) | rd);
+    }
+
+    /// `SCVTF Dd, Xn` — int64 para double.
+    pub fn scvtf_d_x(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E62_0000 | (rn << 5) | rd);
+    }
+
+    /// `FCVTZS Wd, Dn` — double para int32 (trunca para zero, satura).
+    /// Igual ao `as i32` do Rust (trunca + satura).
+    pub fn fcvtzs_w_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E78_0000 | (rn << 5) | rd);
+    }
+
+    /// `FCVTZS Xd, Dn` — double para int64 (trunca para zero, satura).
+    pub fn fcvtzs_x_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E78_0000 | (rn << 5) | rd);
+    }
+
+    /// `LDR Dt, [Xn, Xm]` (double, offset por registrador, em bytes).
+    pub fn ldr_d_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xFC60_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STR Dt, [Xn, Xm]` (double, offset por registrador, em bytes).
+    pub fn str_d_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xFC20_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `LDR St, [Xn, Xm]` (float, offset por registrador, em bytes).
+    pub fn ldr_s_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xBC60_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STR St, [Xn, Xm]` (float, offset por registrador, em bytes).
+    pub fn str_s_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xBC20_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `LDR Dt, [Xn, #imm]` (double, offset imediato, múltiplo de 8, 0..=2040).
+    pub fn ldr_d(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 8 == 0 && imm <= 2040);
+        self.emit(0xFD40_0000 | ((imm / 8) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STR Dt, [Xn, #imm]` (double, offset imediato, múltiplo de 8, 0..=2040).
+    pub fn str_d(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 8 == 0 && imm <= 2040);
+        self.emit(0xFD00_0000 | ((imm / 8) << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDR St, [Xn, #imm]` (float, offset imediato, múltiplo de 4, 0..=1020).
+    pub fn ldr_s(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 4 == 0 && imm <= 1020);
+        self.emit(0xBD40_0000 | ((imm / 4) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STR St, [Xn, #imm]` (float, offset imediato, múltiplo de 4, 0..=1020).
+    pub fn str_s(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 4 == 0 && imm <= 1020);
+        self.emit(0xBD00_0000 | ((imm / 4) << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDR Ht, [Xn, #imm]` (half, offset imediato, múltiplo de 2, 0..=510).
+    pub fn ldr_h(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 2 == 0 && imm <= 510);
+        self.emit(0x7D40_0000 | ((imm / 2) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STR Ht, [Xn, #imm]` (half, offset imediato, múltiplo de 2, 0..=510).
+    pub fn str_h(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 2 == 0 && imm <= 510);
+        self.emit(0x7D00_0000 | ((imm / 2) << 10) | (rn << 5) | rt);
     }
 
     /// `CBZ Wt, #off` (off em instruções, relativo a esta instrução).

@@ -57,7 +57,7 @@ fn main() {
     let mut offset = 0usize;
     while offset < bytes.len() {
         let eip = base.wrapping_add(offset as u32);
-        match emu_cpu_jit::block::translate(&bytes[offset..], eip, &regs) {
+        match emu_cpu_jit::block::translate(&bytes[offset..], eip, &regs, true) {
             Ok(blk) => {
                 n_blocks += 1;
                 counts.push(blk.insn_count);

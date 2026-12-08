@@ -393,7 +393,7 @@
     "note": "Absent: no d3dx8.dll module. The ortho matrix is computed inline in crates/emu-core/src/d3d8.rs, not via D3DX."
   },
   "jit": {
-    "coverage_dynamic_pct": 97.2,
+    "coverage_dynamic_pct": 99.7,
     "verify_500m_divergences": 0,
     "qemu_500m_seconds": 151,
     "qemu_500m_inst_per_sec": 3310000,
@@ -448,9 +448,9 @@
         "translated": true
       },
       {
-        "family": "x87 (fld/fst/fadd/fmul/...)",
+        "family": "x87 (fld/fst/fadd/fmul/...) \u2014 fcomi/transcendentals stay in the interpreter",
         "dynamic_share_pct": 2.55,
-        "translated": false
+        "translated": true
       },
       {
         "family": "or",

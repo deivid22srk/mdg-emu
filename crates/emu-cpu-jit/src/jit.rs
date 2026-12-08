@@ -51,6 +51,10 @@ struct Compiled {
     /// (0 = nenhuma). O resolvedor de encadeamento recusa como alvo um
     /// bloco cujo primeiro flag-setter preserva flags (`imul`/`inc`/`dec`).
     first_flag_kind: u32,
+    /// `true` se o bloco traduz alguma instrução x87. Um bloco assim só pode
+    /// ser executado com o estado da FPU (via `try_run_fpu`): o `try_run`
+    /// sem FPU recusa executá-lo (devolve `false` e o interpretador assume).
+    has_x87: bool,
 }
 
 /// Cache de blocos + execução.
@@ -118,6 +122,29 @@ const W_RESOLVER: usize = 18;
 /// que o epílogo/stub de cada bloco da cadeia grava quando o bloco escreve
 /// na memória do guest. `run_block` lê depois da cadeia.
 const W_CHAIN_WROTE_MEM: usize = 20;
+
+/// Tamanho do array de estado que o código gerado recebe (`X0`).
+///
+/// Slots 0..=21: como antes (GPRs, eip, eflags, área de trabalho de flags,
+/// LR salvo, endereço do resolvedor, flag de escrita da cadeia).
+/// Slots 22..=44: estado da FPU x87 (ver `fpu_to_array`/`array_to_fpu`).
+const REGARRAY_LEN: usize = 45;
+/// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
+/// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
+const W_FPU_REGS: usize = 22;
+/// Slot 38: `top` da pilha x87 (0..=7).
+const W_FPU_TOP: usize = 38;
+/// Slot 39: máscara de tags — bit `p` = 1 se o registrador físico `p` está
+/// vazio.
+const W_FPU_TAGS: usize = 39;
+/// Slot 40: control word. Slot 41: status word.
+const W_FPU_CONTROL: usize = 40;
+const W_FPU_STATUS: usize = 41;
+/// Slots 42..=44: `data_ptr`, `ip`, `opcode` (para `fstenv`/`fldenv`; o
+/// interpretador nunca os escreve hoje, mas o round-trip é completo).
+const W_FPU_DATA_PTR: usize = 42;
+const W_FPU_IP: usize = 43;
+const W_FPU_OPCODE: usize = 44;
 
 /// Tamanho do trampolim de encadeamento no início de cada chunk (2
 /// instruções, alinhado a 16): os primeiros 16 bytes de cada chunk são
@@ -635,6 +662,60 @@ impl Jit {
         bailout: &mut bool,
         page_epoch: u32,
     ) -> Result<bool, JitError> {
+        // SAFETY: mesma do `try_run_inner`.
+        unsafe { self.try_run_inner(regs, mem_base, bytes, covered, bailout, page_epoch, None) }
+    }
+
+    /// Como `try_run`, mas com o estado da FPU x87: os blocos podem traduzir
+    /// instruções x87 (o estado é sincronizado para dentro/fora do array a
+    /// cada despacho — ver `fpu_to_array`/`array_to_fpu`).
+    ///
+    /// É o ponto de entrada que o `Machine` deve usar quando a FPU está
+    /// disponível (o estado vive em `Interpreter.fpu`, fora de `Registers`).
+    /// # Safety
+    /// Igual à do `try_run`; `fpu` deve ser o estado vivo da FPU do guest.
+    #[cfg(target_arch = "aarch64")]
+    pub unsafe fn try_run_fpu(
+        &mut self,
+        regs: &mut Registers,
+        mem_base: *mut u8,
+        bytes: &[u8],
+        covered: &mut u32,
+        bailout: &mut bool,
+        page_epoch: u32,
+        fpu: &mut emu_cpu::x87::Fpu,
+    ) -> Result<bool, JitError> {
+        // SAFETY: mesma do `try_run_inner`.
+        unsafe {
+            self.try_run_inner(
+                regs,
+                mem_base,
+                bytes,
+                covered,
+                bailout,
+                page_epoch,
+                Some(fpu),
+            )
+        }
+    }
+
+    /// Corpo comum de `try_run`/`try_run_fpu`.
+    ///
+    /// `fpu = None` desliga o x87 (o tradutor termina o bloco antes de
+    /// qualquer instrução x87, como antes); `Some` liga (o tradutor pode
+    /// incluí-las e o estado é sincronizado).
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn try_run_inner(
+        &mut self,
+        regs: &mut Registers,
+        mem_base: *mut u8,
+        bytes: &[u8],
+        covered: &mut u32,
+        bailout: &mut bool,
+        page_epoch: u32,
+        mut fpu: Option<&mut emu_cpu::x87::Fpu>,
+    ) -> Result<bool, JitError> {
         *bailout = false;
         if !self.enabled {
             return Ok(false);
@@ -662,6 +743,14 @@ impl Jit {
                 // O contador é barato (uma leitura por acerto de cache) e só
                 // invalida quando a página realmente recebeu escrita.
                 if c.page_epoch == page_epoch {
+                    // Bloco com x87 sem FPU disponível: não executa (o
+                    // código gerado leria os slots da FPU, zerados) — o
+                    // interpretador assume. Só acontece se o bloco foi
+                    // compilado via `try_run_fpu` e a chamada atual é o
+                    // `try_run` sem FPU.
+                    if c.has_x87 && fpu.is_none() {
+                        return Ok(false);
+                    }
                     let ptr = c.ptr;
                     let insn_count = c.insn_count;
                     let sets_flags = c.sets_flags;
@@ -678,6 +767,7 @@ impl Jit {
                             mem_base,
                             covered,
                             bailout,
+                            fpu.as_deref_mut(),
                         )
                     };
                 }
@@ -690,7 +780,7 @@ impl Jit {
             }
         }
         // Erro na tradução → interpretador.
-        let blk = match translate(bytes, regs.eip, regs) {
+        let blk = match translate(bytes, regs.eip, regs, fpu.is_some()) {
             Ok(b) => b,
             Err(_) => return Ok(false),
         };
@@ -708,6 +798,7 @@ impl Jit {
             blk.sets_flags,
             blk.last_flag_kind,
             blk.first_flag_kind,
+            blk.has_x87,
             &blk.chain_links,
         )?;
         self.table[s] = idx as u32;
@@ -732,6 +823,7 @@ impl Jit {
                 mem_base,
                 covered,
                 bailout,
+                fpu.as_deref_mut(),
             )
         }
     }
@@ -750,6 +842,7 @@ impl Jit {
         mem_base: *mut u8,
         covered: &mut u32,
         bailout: &mut bool,
+        mut fpu: Option<&mut emu_cpu::x87::Fpu>,
     ) -> Result<bool, JitError> {
         // Cada chamada aqui é UM despacho ao código gerado — e executa uma
         // cadeia inteira. Contar despachos (não blocos) é o que mede o
@@ -761,6 +854,11 @@ impl Jit {
         // bloco e daria falso positivo quando a cadeia escreve memória.
         self.chain_wrote_mem.set(writes_mem);
         let mut regarray = regs_to_array(regs);
+        // Estado da FPU (só quando o chamador o fornece — `try_run_fpu`):
+        // o código gerado lê/escreve os slots 22..=44 do array.
+        if let Some(f) = fpu.as_deref_mut() {
+            fpu_to_array(f, &mut regarray);
+        }
         // Endereço do resolvedor de encadeamento (slots 18..=19, 64 bits):
         // o trampolim de cada chunk o lê daqui (`ldr x9, [x0, #72]`).
         // `regs_to_array` zera o array, então grava aqui, a cada despacho.
@@ -828,6 +926,9 @@ impl Jit {
             // do valor empacotado. `covered` = soma dos dois. Sem cadeia o
             // slot 14 é 0 no fault, então o resultado é o mesmo de antes.
             array_to_regs(&regarray, regs);
+            if let Some(f) = fpu.as_deref_mut() {
+                array_to_fpu(&regarray, f);
+            }
             if sets_flags || regarray[10] != 0 {
                 regs.eflags = flags_to_x86(&regarray, regs.eflags);
             }
@@ -847,6 +948,9 @@ impl Jit {
             return Ok(false);
         }
         array_to_regs(&regarray, regs);
+        if let Some(f) = fpu.as_deref_mut() {
+            array_to_fpu(&regarray, f);
+        }
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
         // `sets_flags` é do PRIMEIRO bloco da cadeia; `W_KIND != 0` diz se
         // ALGUM bloco da cadeia mexeu em flags (o slot 10 só é escrito por
@@ -885,6 +989,21 @@ impl Jit {
         _covered: &mut u32,
         _bailout: &mut bool,
         _page_epoch: u32,
+    ) -> Result<bool, JitError> {
+        Ok(false)
+    }
+
+    /// Stub em outras arquiteturas: sempre *bailout* para o interpretador.
+    #[cfg(not(target_arch = "aarch64"))]
+    pub fn try_run_fpu(
+        &mut self,
+        _regs: &mut Registers,
+        _mem_base: *mut u8,
+        _bytes: &[u8],
+        _covered: &mut u32,
+        _bailout: &mut bool,
+        _page_epoch: u32,
+        _fpu: &mut emu_cpu::x87::Fpu,
     ) -> Result<bool, JitError> {
         Ok(false)
     }
@@ -1052,6 +1171,7 @@ impl Jit {
         sets_flags: bool,
         last_flag_kind: u32,
         first_flag_kind: u32,
+        has_x87: bool,
         chain_links: &[(usize, usize)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
@@ -1112,6 +1232,7 @@ impl Jit {
             sets_flags,
             last_flag_kind,
             first_flag_kind,
+            has_x87,
         });
         Ok(self.blocks.len() - 1)
     }
@@ -1139,8 +1260,8 @@ impl Drop for Jit {
 /// (`ldr x9, [x0, #72]`), porque o endereço do resolvedor (no `.text` do
 /// binário) pode estar a mais de ±128 MiB dos chunks — fora do alcance de
 /// um `bl` direto (ver o trampolim em `alloc_code`/`compile`).
-fn regs_to_array(regs: &Registers) -> [u32; 22] {
-    let mut a = [0u32; 22];
+fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
+    let mut a = [0u32; REGARRAY_LEN];
     a[0] = regs.eax;
     a[1] = regs.ecx;
     a[2] = regs.edx;
@@ -1155,7 +1276,7 @@ fn regs_to_array(regs: &Registers) -> [u32; 22] {
 }
 
 /// Devolve o array para os registradores x86.
-fn array_to_regs(a: &[u32; 22], regs: &mut Registers) {
+fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers) {
     regs.eax = a[0];
     regs.ecx = a[1];
     regs.edx = a[2];
@@ -1168,6 +1289,59 @@ fn array_to_regs(a: &[u32; 22], regs: &mut Registers) {
     regs.eflags = a[9];
 }
 
+/// Copia o estado da FPU (`Interpreter.fpu`) para os slots 22..=44 do array.
+///
+/// Usa só a API pública de `Fpu`: `top`/`control`/`status`/`data_ptr`/`ip`/
+/// `opcode` são campos públicos; os 8 registradores e as tags são lidos via
+/// `st(i)`/`is_empty(i)` (índice lógico `i`, físico `(top+i)&7`).
+/// Um registrador vazio sempre vale 0.0 no interpretador (`pop`/`free`
+/// zeram), então o round-trip preserva o invariante.
+fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
+    let top = fpu.top as usize;
+    let mut tags = 0u32;
+    for i in 0..8usize {
+        let p = (top + i) & 7;
+        let bits = fpu.st(i as u8).to_bits();
+        a[W_FPU_REGS + 2 * p] = bits as u32;
+        a[W_FPU_REGS + 2 * p + 1] = (bits >> 32) as u32;
+        if fpu.is_empty(i as u8) {
+            tags |= 1 << p;
+        }
+    }
+    a[W_FPU_TOP] = fpu.top as u32;
+    a[W_FPU_TAGS] = tags;
+    a[W_FPU_CONTROL] = fpu.control as u32;
+    a[W_FPU_STATUS] = fpu.status as u32;
+    a[W_FPU_DATA_PTR] = fpu.data_ptr;
+    a[W_FPU_IP] = fpu.ip;
+    a[W_FPU_OPCODE] = fpu.opcode as u32;
+}
+
+/// Devolve os slots 22..=44 do array para o estado da FPU.
+///
+/// O `top` é restaurado primeiro; depois cada registrador físico `p` é
+/// escrito via `set_st`/`free` com o índice lógico `i = (p - top) mod 8`
+/// (o `free` zera o valor, como no interpretador — um registrador vazio
+/// sempre vale 0.0).
+fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
+    fpu.top = (a[W_FPU_TOP] & 7) as u8;
+    for p in 0..8usize {
+        let i = (p + 8 - fpu.top as usize) & 7;
+        let bits =
+            (a[W_FPU_REGS + 2 * p] as u64) | ((a[W_FPU_REGS + 2 * p + 1] as u64) << 32);
+        if (a[W_FPU_TAGS] >> p) & 1 != 0 {
+            fpu.free(i as u8);
+        } else {
+            fpu.set_st(i as u8, f64::from_bits(bits));
+        }
+    }
+    fpu.control = a[W_FPU_CONTROL] as u16;
+    fpu.status = a[W_FPU_STATUS] as u16;
+    fpu.data_ptr = a[W_FPU_DATA_PTR];
+    fpu.ip = a[W_FPU_IP];
+    fpu.opcode = a[W_FPU_OPCODE] as u16;
+}
+
 /// Calcula as flags x86 a partir do que o bloco devolveu, usando **as mesmas
 /// funções do interpretador** (garante igualdade exata).
 ///
@@ -1175,7 +1349,7 @@ fn array_to_regs(a: &[u32; 22], regs: &mut Registers) {
 ///   4 inc, 5 dec.
 /// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
 #[cfg(target_arch = "aarch64")]
-fn flags_to_x86(a: &[u32; 22], old_flags: u32) -> u32 {
+fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
     use emu_api::cpu::EFlags;
     use emu_cpu::flags::{set_add_sub_flags, set_imul_flags, set_logic_flags, set_shift_flags};
     let mut f = old_flags;

@@ -146,3 +146,47 @@ fn resume_add_mem_somente_leitura_falta_com_flags_novas() {
     assert_ne!(regs.eflags & 0x40, 0, "ZF deve estar setada (0+0)");
     assert_eq!(regs.eflags & 0x1, 0, "CF deve estar limpo");
 }
+
+#[test]
+fn resume_fld_mem_invalida_nao_empilha() {
+    // fld qword [0x90000000] (não mapeado): a leitura falta ANTES do push.
+    // O precise resume do JIT depende disso — se o interpretador empilhasse
+    // antes de ler, a reexecução empilharia duas vezes.
+    let code = [0xDDu8, 0x05, 0x00, 0x00, 0x00, 0x90];
+    let mut arena = arena_with(&code);
+    let mut regs = Registers::default();
+    regs.eip = CODE;
+    let mut interp = emu_cpu::Interpreter::new();
+    let err = interp.step(&mut regs, &mut arena).is_err();
+    assert!(err, "o fld de memória inválida deve faltar");
+    assert_eq!(interp.fpu.top, 0, "o push não aconteceu no fault");
+    assert!(interp.fpu.is_empty(0), "st(0) continua vazio");
+}
+
+#[test]
+fn resume_fstp_mem_invalida_nao_desempilha() {
+    // fld qword [0x4000] (=1.5) ; fstp qword [0x90000000] (não mapeado):
+    // a escrita falta ANTES do pop — o valor continua na pilha para a
+    // reexecução.
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x40, 0x00, 0x00, // fld qword [0x4000]
+        0xDD, 0x1D, 0x00, 0x00, 0x00, 0x90, // fstp qword [0x90000000]
+    ];
+    let mut arena = arena_with(&code);
+    arena
+        .map_region(0x4000, 0x1000, perms::READ | perms::WRITE)
+        .unwrap();
+    arena.write(0x4000, &1.5f64.to_le_bytes()).unwrap();
+    let mut regs = Registers::default();
+    regs.eip = CODE;
+    let mut interp = emu_cpu::Interpreter::new();
+    // Passo 1: fld (ok).
+    assert!(interp.step(&mut regs, &mut arena).is_ok());
+    assert_eq!(interp.fpu.top, 7, "um push: top 0 -> 7");
+    assert_eq!(interp.fpu.st(0), 1.5);
+    // Passo 2: fstp para memória inválida (falta).
+    let err = interp.step(&mut regs, &mut arena).is_err();
+    assert!(err, "o fstp para memória inválida deve faltar");
+    assert_eq!(interp.fpu.top, 7, "o pop não aconteceu no fault");
+    assert_eq!(interp.fpu.st(0), 1.5, "o valor continua na pilha");
+}
