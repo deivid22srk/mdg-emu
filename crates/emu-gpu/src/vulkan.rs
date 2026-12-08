@@ -78,6 +78,13 @@ const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
 /// branca + UV) e usa o pipeline 0x144.
 const FVF_XYZ_TEX1: u32 = 0x102;
 
+/// FVF XYZ + DIFFUSE + TEX1 (12 + 4 + 8 = 24 bytes por vértice),
+/// vértices não-transformados com cor difusa real (geometria 3D do
+/// Antz). Como o 0x102, não tem pipeline próprio: o backend expande
+/// cada vértice para o layout 0x144 em `prepara_vertices` (posição
+/// transformada pela matriz + difusa preservada + UV).
+const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
+
 /// Como o backend se apresenta.
 #[derive(Debug, Clone, Copy)]
 pub enum SurfaceKind {
@@ -1090,14 +1097,15 @@ impl VulkanGpu {
     /// cada vértice in loco — (x, y) de tela para NDC, `rhw` para 1.0 e
     /// `z` para profundidade NDC.
     ///
-    /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20): cada vértice é
-    /// expandido para o layout 0x144 (28 bytes): `clip = M × (x, y, z,
-    /// 1)` (vetores-linha, M row-major), NDC = xyz/w com y invertido (o
-    /// NDC do D3D tem y para cima, o do Vulkan para baixo; z do D3D já
-    /// é [0,1] como o do Vulkan), difusa branca opaca (não há difusa no
-    /// 0x102) e a UV original. Vértices com w ≈ 0 (ponto no infinito)
-    /// colapsam para (0, 0, 1) — o triângulo degenera e não pinta. O
-    /// pipeline usado é o 0x144 (ver `record_and_submit_frame`).
+    /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20, ou FVF 0x142,
+    /// XYZ+DIFFUSE+TEX1, stride 24): cada vértice é expandido para o
+    /// layout 0x144 (28 bytes): `clip = M × (x, y, z, 1)` (vetores-linha,
+    /// M row-major), NDC = xyz/w com y invertido (o NDC do D3D tem y
+    /// para cima, o do Vulkan para baixo; z do D3D já é [0,1] como o do
+    /// Vulkan), difusa branca opaca no 0x102 (não há difusa) ou a difusa
+    /// real no 0x142, e a UV original. Vértices com w ≈ 0 (ponto no
+    /// infinito) colapsam para (0, 0, 1) — o triângulo degenera e não
+    /// pinta. O pipeline usado é o 0x144 (ver `record_and_submit_frame`).
     /// O tamanho convertido é o buffer inteiro (`src.size / stride`
     /// vértices, como no caminho 0x144): o draw só lê `vertex_count`
     /// vértices, o resto nunca é desenhado.
@@ -1139,8 +1147,18 @@ impl VulkanGpu {
                     let x = v.read();
                     let y = v.add(1).read();
                     let z = v.add(2).read();
-                    let u = v.add(3).read();
-                    let vv = v.add(4).read();
+                    // Layout de entrada: 0x102 (20 bytes: x,y,z,u,v) ou
+                    // 0x142 (24 bytes: x,y,z,difusa,u,v). A difusa do
+                    // 0x142 é real (preservada); a do 0x102 não existe
+                    // (branca opaca).
+                    let (diffuse, u, vv) = if stride_in == 24 {
+                        let d = (base_in.add(i * stride_in) as *const u32)
+                            .add(3)
+                            .read();
+                        (d, v.add(4).read(), v.add(5).read())
+                    } else {
+                        (0xffff_ffff, v.add(3).read(), v.add(4).read())
+                    };
                     // clip = (x, y, z, 1) · M (vetor-linha, M row-major).
                     let cx = x * m[0] + y * m[4] + z * m[8] + m[12];
                     let cy = x * m[1] + y * m[5] + z * m[9] + m[13];
@@ -1158,10 +1176,10 @@ impl VulkanGpu {
                         o.add(2).write((cz / cw).clamp(0.0, 1.0));
                         o.add(3).write(1.0);
                     }
-                    // Difusa branca opaca + UV original.
+                    // Difusa (real no 0x142, branca opaca no 0x102) + UV.
                     (base_out.add(i * out_stride) as *mut u32)
                         .add(4)
-                        .write(0xffff_ffff);
+                        .write(diffuse);
                     o.add(5).write(u);
                     o.add(6).write(vv);
                 }
@@ -1222,10 +1240,11 @@ impl VulkanGpu {
     }
 
     /// Pipeline para (FVF, topologia, stride, texturizado, blend), criado
-    /// sob demanda e cacheado. Só o FVF 0x144 existe por enquanto (o
-    /// 0x102 é normalizado para 0x144/28 no `record_and_submit_frame`,
-    /// porque o `prepara_vertices` expande os vértices); o chamador já
-    /// filtra outros FVFs no `submit` (ver `draws_skipped_fvf`).
+    /// sob demanda e cacheado. Só o FVF 0x144 existe por enquanto (os
+    /// 0x102 e 0x142 são normalizados para 0x144/28 no
+    /// `record_and_submit_frame`, porque o `prepara_vertices` expande os
+    /// vértices); o chamador já filtra outros FVFs no `submit` (ver
+    /// `draws_skipped_fvf`).
     fn pipeline_for(
         &mut self,
         fvf: u32,
@@ -1418,6 +1437,15 @@ impl VulkanGpu {
                 self.textures.get(&t).map(|tex| tex.descriptor_set)
             });
             let textured = descriptor_set.is_some();
+            // Os FVFs 0x102 e 0x142 usam o pipeline 0x144 (o
+            // `prepara_vertices` expande os vértices para o layout
+            // 0x144): mesma chave de cache, sem pipeline novo. Vale
+            // também para o passe MODULATE (que lê o mesmo buffer
+            // preparado, já com a difusa real do 0x142).
+            let (pipeline_fvf, pipeline_stride) = match d.fvf {
+                FVF_XYZ_TEX1 | FVF_XYZ_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, 28),
+                _ => (d.fvf, d.stride),
+            };
             // MODULATE em dois passes: a aritmética float do FS devolve 0
             // neste llvmpipe (medido), então o `difusa × texel` do stage 0
             // é feito com blend de função fixa — passe 1 grava o texel
@@ -1427,12 +1455,13 @@ impl VulkanGpu {
             // é a aproximação (a difusa é ignorada — ver `textured_fs`).
             // O FVF 0x102 não tem difusa (o `prepara_vertices` escreve
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
-            // já é o resultado final.
+            // já é o resultado final. O 0x142 TEM difusa real, então o
+            // passe 2 roda para ele (como para o 0x144).
             let modulate = if textured && !d.blend.0 && d.fvf != FVF_XYZ_TEX1 {
                 match self.pipeline_for(
-                    d.fvf,
+                    pipeline_fvf,
                     d.primitive,
-                    d.stride,
+                    pipeline_stride,
                     false,
                     (true, Blend::DstColor, Blend::Zero),
                 ) {
@@ -1444,14 +1473,6 @@ impl VulkanGpu {
                 }
             } else {
                 None
-            };
-            // O FVF 0x102 usa o pipeline 0x144 (o `prepara_vertices`
-            // expande os vértices para o layout 0x144): mesma chave de
-            // cache, sem pipeline novo.
-            let (pipeline_fvf, pipeline_stride) = if d.fvf == FVF_XYZ_TEX1 {
-                (FVF_XYZRHW_DIFFUSE_TEX1, 28)
-            } else {
-                (d.fvf, d.stride)
             };
             let p = match self.pipeline_for(
                 pipeline_fvf,
@@ -2082,15 +2103,18 @@ impl GpuBackend for VulkanGpu {
                 stride,
                 transform,
             } => {
-                // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1) e 0x102
-                // (XYZ+TEX1, expandido para o layout 0x144 em
-                // `prepara_vertices`) têm pipeline; outros FVFs são
-                // ignorados com contador (não pintam nada).
-                if fvf != FVF_XYZRHW_DIFFUSE_TEX1 && fvf != FVF_XYZ_TEX1 {
+                // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
+                // (XYZ+TEX1) e 0x142 (XYZ+DIFFUSE+TEX1, expandidos para
+                // o layout 0x144 em `prepara_vertices`) têm pipeline;
+                // outros FVFs são ignorados com contador (não pintam nada).
+                if fvf != FVF_XYZRHW_DIFFUSE_TEX1
+                    && fvf != FVF_XYZ_TEX1
+                    && fvf != FVF_XYZ_DIFFUSE_TEX1
+                {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
                         eprintln!(
-                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102)"
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142)"
                         );
                     }
                     return Ok(());
@@ -2934,6 +2958,123 @@ mod tests {
         assert!(
             nonblack > 1000,
             "quad 0x102 deveria pintar pixels, só {nonblack} não-pretos"
+        );
+    }
+
+    /// Quad FVF 0x142 (XYZ+DIFFUSE+TEX1, stride 24) com matriz identidade,
+    /// textura 1×1 branca e difusa verde: o centro do quad é verde
+    /// (difusa × texel). Valida o caminho 0x142 de ponta a ponta —
+    /// expansão 24→28 bytes em `prepara_vertices` (posição transformada
+    /// + difusa REAL preservada + UV), pipeline 0x144 reutilizado e o
+    /// passe 2 do MODULATE (a difusa do 0x142 é real, ao contrário da
+    /// do 0x102, então o passe 2 roda). Regressão do Antz: os draws
+    /// 0x142 (geometria 3D) eram descartados com "FVF 0x0000" porque o
+    /// `emit_draw` usava o FVF de criação do VB (0) em vez do shader
+    /// corrente, e o backend nem aceitava o 0x142.
+    #[test]
+    fn draw_quad_fvf142_texturizado_pinta_difusa_vezes_texel() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Textura 1×1 branca (A8R8G8B8, BGRA8 na memória).
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco
+            row_pitch: 4,
+        })
+        .unwrap();
+
+        // Quad em NDC (matriz identidade): x,y ∈ [-0.5, 0.5] cobrem o
+        // centro do alvo 320×200; z=0; difusa verde (D3DCOLOR
+        // 0xFF00FF00); UVs nos cantos da textura.
+        const FVF_142_STRIDE: u32 = 24;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_142_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (-0.5f32, -0.5f32, 0.0f32, 0.0f32),
+            (0.5, -0.5, 1.0, 0.0),
+            (0.5, 0.5, 1.0, 1.0),
+            (-0.5, 0.5, 0.0, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&0xFF00FF00u32.to_le_bytes()); // difusa verde
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_DIFFUSE_TEX1,
+            stride: FVF_142_STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        // O centro do quad (160,100) amostra a textura 1×1 (branca) e a
+        // difusa verde: verde. Em BGRA8 na memória: [B, G, R, A].
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert_eq!(
+            (b, g, r, a),
+            (0, 255, 0, 255),
+            "centro do quad 0x142 deveria ser verde (difusa × texel branco), saiu BGRA=({b},{g},{r},{a})"
+        );
+        let nonblack = px
+            .chunks_exact(4)
+            .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+            .count();
+        assert!(
+            nonblack > 1000,
+            "quad 0x142 deveria pintar pixels, só {nonblack} não-pretos"
         );
     }
 

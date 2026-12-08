@@ -91,6 +91,43 @@ const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
 /// world × view × projection (ver `resolve_transform`).
 const FVF_XYZ_TEX1: u32 = 0x102;
 
+/// FVF XYZ+DIFFUSE+TEX1 (24 bytes: posição, cor difusa, UV) — geometria
+/// 3D do Antz (RenderWare); vértices não-transformados, como o 0x102,
+/// mas com cor difusa real. O backend expande para o layout 0x144.
+const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
+
+/// FVFs com pipeline no backend (0x144 direto; 0x102 e 0x142 expandidos
+/// para o layout 0x144 pelo `prepara_vertices`).
+fn fvf_supported(fvf: u32) -> bool {
+    fvf == FVF_XYZRHW_DIFFUSE_TEX1 || fvf == FVF_XYZ_TEX1 || fvf == FVF_XYZ_DIFFUSE_TEX1
+}
+
+/// Resolve o FVF de um draw com buffer (slots 70/71).
+///
+/// No D3D8 real o FVF vem do vertex shader corrente (`SetVertexShader`),
+/// não do FVF de criação do vertex buffer. O Antz cria os VBs com
+/// fvf=0 e seta o shader por draw (0x144/0x142); o Madagascar cria os
+/// VBs com o FVF (0x102) e seta o mesmo valor. Preferir o FVF do VB
+/// quando ele é válido preserva o Madagascar exatamente; senão (Antz),
+/// resolver pelo shader corrente (com o fallback por stride do
+/// `fvf_for_up`, estendido para o stride 24 → 0x142). `None` = sem
+/// FVF utilizável (o backend descarta o draw, como antes).
+fn resolve_draw_fvf(vb_fvf: u32, current_fvf: u32, stride: u32) -> Option<u32> {
+    if fvf_supported(vb_fvf) {
+        return Some(vb_fvf);
+    }
+    if fvf_supported(current_fvf) {
+        return Some(current_fvf);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 28 {
+        return Some(FVF_XYZRHW_DIFFUSE_TEX1);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 24 {
+        return Some(FVF_XYZ_DIFFUSE_TEX1);
+    }
+    None
+}
+
 /// Resolve o FVF de um draw UP a partir do `SetVertexShader` corrente.
 ///
 /// O D3D8 exige um vertex shader setado antes de `DrawPrimitiveUP`; o
@@ -98,14 +135,18 @@ const FVF_XYZ_TEX1: u32 = 0x102;
 /// ou `SetVertexShader(0x102)`). Se nada foi setado (0) ou o valor
 /// parece um handle de vertex shader criado por `CreateVertexShader`
 /// (valor pequeno, não é um FVF), o stride 28 é a assinatura do 0x144
-/// (XYZRHW+DIFFUSE+TEX1 = 16+4+8) e vale como fallback. Qualquer outro
+/// (XYZRHW+DIFFUSE+TEX1 = 16+4+8) e o stride 24 é a do 0x142
+/// (XYZ+DIFFUSE+TEX1 = 12+4+8), e valem como fallback. Qualquer outro
 /// FVF real não tem pipeline no backend e o draw é descartado (`None`).
 fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
-    if current_fvf == FVF_XYZRHW_DIFFUSE_TEX1 || current_fvf == FVF_XYZ_TEX1 {
+    if fvf_supported(current_fvf) {
         return Some(current_fvf);
     }
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 28 {
         return Some(FVF_XYZRHW_DIFFUSE_TEX1);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 24 {
+        return Some(FVF_XYZ_DIFFUSE_TEX1);
     }
     None
 }
@@ -2882,9 +2923,14 @@ fn emit_draw(
     }
     // FVF e stride: o backend precisa deles para montar o vertex input.
     // `data[2]` do vb é o FVF do `CreateVertexBuffer`; o stride vem do
-    // `SetStreamSource` (o jogo usa 28 para FVF 0x144).
-    let fvf = m.com_data(ss.vb, 2);
+    // `SetStreamSource` (o jogo usa 28 para FVF 0x144). O FVF do draw
+    // vem do vertex shader corrente (ver `resolve_draw_fvf`) — o Antz
+    // cria os VBs com fvf=0 e o shader é 0x144/0x142 por draw; sem
+    // FVF resolvível, cai no FVF do VB (0) e o backend descarta, como
+    // antes.
     let stride = ss.stride;
+    let vb_fvf = m.com_data(ss.vb, 2);
+    let fvf = resolve_draw_fvf(vb_fvf, m.current_fvf, stride).unwrap_or(vb_fvf);
 
     let mut index_res: Option<GpuResource> = None;
     let mut index_format = 0u32;
@@ -2972,11 +3018,11 @@ fn emit_draw_resolved(
     stride: u32,
 ) -> bool {
     // Matriz de transformação (só para vértices não-transformados, FVF
-    // 0x102): a combinada world × view × projection em vigor — ou o
-    // fallback ortográfico tela→NDC quando ela é não-finita (ver
+    // 0x102 e 0x142): a combinada world × view × projection em vigor —
+    // ou o fallback ortográfico tela→NDC quando ela é não-finita (ver
     // `resolve_transform`). Vértices pré-transformados (0x144) não
     // levam matriz (`None`).
-    let transform = if fvf == FVF_XYZ_TEX1 {
+    let transform = if fvf == FVF_XYZ_TEX1 || fvf == FVF_XYZ_DIFFUSE_TEX1 {
         Some(resolve_transform(m))
     } else {
         None
@@ -3567,5 +3613,36 @@ fn volume_texture8(
         // AddDirtyBox(pDirtyBox)
         18 => Ok((0, 1)),
         _ => texture8(m, index, this, args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_draw_fvf_usa_shader_corrente_quando_vb_nao_tem_fvf() {
+        // Antz: VB criado com fvf=0, shader 0x144/0x142 por draw.
+        assert_eq!(resolve_draw_fvf(0, 0x144, 28), Some(0x144));
+        assert_eq!(resolve_draw_fvf(0, 0x142, 24), Some(0x142));
+        // Fallback por stride quando o shader não é um FVF.
+        assert_eq!(resolve_draw_fvf(0, 0, 28), Some(0x144));
+        assert_eq!(resolve_draw_fvf(0, 0, 24), Some(0x142));
+        assert_eq!(resolve_draw_fvf(0, 1, 28), Some(0x144)); // handle
+        assert_eq!(resolve_draw_fvf(0, 0, 20), None);
+        // Madagascar: VB com FVF válido preserva o comportamento antigo
+        // (o FVF do VB vence — lá ele sempre concorda com o shader).
+        assert_eq!(resolve_draw_fvf(0x102, 0x144, 20), Some(0x102));
+        assert_eq!(resolve_draw_fvf(0x144, 0x102, 28), Some(0x144));
+    }
+
+    #[test]
+    fn fvf_for_up_aceita_0x142() {
+        assert_eq!(fvf_for_up(0x142, 24), Some(0x142));
+        assert_eq!(fvf_for_up(0x144, 28), Some(0x144));
+        assert_eq!(fvf_for_up(0x102, 20), Some(0x102));
+        assert_eq!(fvf_for_up(0, 24), Some(0x142));
+        assert_eq!(fvf_for_up(0, 28), Some(0x144));
+        assert_eq!(fvf_for_up(0, 20), None);
     }
 }
