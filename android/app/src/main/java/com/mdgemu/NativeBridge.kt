@@ -21,6 +21,10 @@ import android.view.Surface
  * - `nativeSetDriverPath(path)`: caminho do driver Vulkan personalizado
  *   (Turnip/AdrenoTools, `.so` extraído); `null`/vazio = driver do sistema.
  *   Deve ser chamada antes de `nativeStart`; vale no próximo início.
+ * - `nativeSetCmdlineArgs(args)`: argumentos de linha de comando do jogo
+ *   (ex.: `"-C2"` para o Antz, que exige `-C<n>` e sai com 123 sem ele);
+ *   `null`/vazio = nenhum. Deve ser chamada antes de `nativeStart`; vale
+ *   no próximo início (vira `Machine::cmdline_args`, como o `EMU_CMDLINE`).
  * - `nativeGetConfig() -> IntArray`: `[cpuPedido, cpuEfetivo, w, h, fps,
  *   jitSuportado]`. É a leitura de volta que comprova o que o núcleo aceitou.
  * - `nativeInput(control, pressed)`: entrada — o estado vai para o estado
@@ -91,6 +95,9 @@ object NativeBridge {
 
     /** Caminho do driver Vulkan personalizado (`.so` Turnip); `null` = sistema. */
     external fun nativeSetDriverPath(path: String?)
+
+    /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `null` = nenhum. */
+    external fun nativeSetCmdlineArgs(args: String?)
 
     /** `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`. */
     external fun nativeGetConfig(): IntArray

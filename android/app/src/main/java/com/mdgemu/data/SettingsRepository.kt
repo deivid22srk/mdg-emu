@@ -248,6 +248,7 @@ class SettingsRepository(private val context: Context) {
                 value.fpsLimit?.let { item.put("fps", it) }
                 value.resolution?.let { item.put("res", it.id) }
                 value.touchScale?.let { item.put("touch", it.toDouble()) }
+                value.cmdlineArgs?.let { item.put("args", it) }
                 root.put(key, item)
             }
             return root.toString()
@@ -275,6 +276,8 @@ class SettingsRepository(private val context: Context) {
                                 } else {
                                     null
                                 },
+                                cmdlineArgs = item.optString("args")
+                                    .takeIf { it.isNotBlank() },
                             ),
                         )
                     }

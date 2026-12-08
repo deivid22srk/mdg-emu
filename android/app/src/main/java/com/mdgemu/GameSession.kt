@@ -151,6 +151,7 @@ class GameSession(private val appContext: android.content.Context) {
             NativeBridge.nativeSetCpuMode(settings.cpuMode.wire)
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
             NativeBridge.nativeSetDriverPath(settings.customDriverPath)
+            NativeBridge.nativeSetCmdlineArgs(settings.cmdlineArgs.ifBlank { null })
             if (settings.resolution != Resolution.NATIVE) {
                 NativeBridge.nativeResize(settings.resolution.width, settings.resolution.height)
             } else {
@@ -296,12 +297,14 @@ class GameSession(private val appContext: android.content.Context) {
             NativeBridge.nativeResize(config.first, config.second)
             NativeBridge.nativeSetFpsLimit(settings.fpsLimit)
             NativeBridge.nativeSetDriverPath(settings.customDriverPath)
+            NativeBridge.nativeSetCmdlineArgs(settings.cmdlineArgs.ifBlank { null })
         }
         refreshConfig()
         LogStore.log(
             "game",
             "start path=$exePath cpu=${settings.cpuMode.id} " +
-                "fps=${settings.fpsLimit} display=${config.first}x${config.second}",
+                "fps=${settings.fpsLimit} display=${config.first}x${config.second} " +
+                "args=${settings.cmdlineArgs.ifBlank { "(nenhum)" }}",
         )
         LogStore.log(
             "native",

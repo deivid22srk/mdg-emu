@@ -48,6 +48,27 @@ class SettingsTest {
     fun `empty override is empty`() {
         assertTrue(GameOverrides().isEmpty)
         assertFalse(GameOverrides(cpuMode = CpuMode.JIT).isEmpty)
+        assertTrue(GameOverrides(cmdlineArgs = "  ").isEmpty)
+        assertFalse(GameOverrides(cmdlineArgs = "-C2").isEmpty)
+    }
+
+    @Test
+    fun `cmdline override wins only for its key`() {
+        val settings = AppSettings(
+            gameOverrides = mapOf(
+                "Antz/antzextremeracing.exe" to GameOverrides(cmdlineArgs = "-C2"),
+            ),
+        )
+
+        val antz = settings.effectiveFor("Antz/antzextremeracing.exe")
+        assertEquals("-C2", antz.cmdlineArgs)
+
+        // Outro jogo (ex.: Madagascar) não herda os args: vazio = sem args.
+        val other = settings.effectiveFor("Game/Game.exe")
+        assertEquals("", other.cmdlineArgs)
+
+        // Sem override, o default também é vazio.
+        assertEquals("", AppSettings().effectiveFor("Antz/antzextremeracing.exe").cmdlineArgs)
     }
 
     @Test

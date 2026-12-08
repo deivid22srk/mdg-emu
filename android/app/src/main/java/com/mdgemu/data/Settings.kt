@@ -3,11 +3,11 @@ package com.mdgemu.data
 /**
  * Preferências do app. Tudo é persistido em DataStore (ver SettingsRepository).
  *
- * `onboardingDone`, tema e idioma são de UI. `cpuMode`, `fpsLimit` e
- * `resolution` são as únicas opções de emulação que o núcleo atual expõe de
- * verdade (ver docs/redesign/configuracoes-matriz.md). O restante é UI real:
- * tamanho/opacidade dos controles e vibração afetam o overlay; favoritos e
- * recentes afetam a biblioteca.
+ * `onboardingDone`, tema e idioma são de UI. `cpuMode`, `fpsLimit`,
+ * `resolution` e `cmdlineArgs` (por jogo) são as opções de emulação que o
+ * núcleo atual expõe de verdade (ver docs/redesign/configuracoes-matriz.md).
+ * O restante é UI real: tamanho/opacidade dos controles e vibração afetam o
+ * overlay; favoritos e recentes afetam a biblioteca.
  */
 data class AppSettings(
     val loaded: Boolean = false,
@@ -53,6 +53,9 @@ data class AppSettings(
             gameFolderUri = gameFolderUri,
             // Driver Vulkan é global (não há override por jogo).
             customDriverPath = customDriverPath,
+            // Args de linha de comando só existem por jogo (não há global);
+            // vazio = nenhum (o Madagascar não precisa de args).
+            cmdlineArgs = gameOverride?.cmdlineArgs ?: "",
         )
     }
 
@@ -105,9 +108,12 @@ data class GameOverrides(
     val fpsLimit: Int? = null,
     val resolution: Resolution? = null,
     val touchScale: Float? = null,
+    /** Argumentos de linha de comando só deste jogo (ex.: `"-C2"`); `null` = nenhum. */
+    val cmdlineArgs: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = cpuMode == null && fpsLimit == null && resolution == null && touchScale == null
+        get() = cpuMode == null && fpsLimit == null && resolution == null &&
+            touchScale == null && cmdlineArgs.isNullOrBlank()
 }
 
 /** Configuração já resolvida, usada pelo GameSession e pela UI. */
@@ -125,6 +131,8 @@ data class EffectiveSettings(
     val gameFolderUri: String? = null,
     /** `.so` do driver Vulkan personalizado; `null` = driver do sistema. */
     val customDriverPath: String? = null,
+    /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `""` = nenhum. */
+    val cmdlineArgs: String = "",
 )
 
 /** Opções de resolução para exibição, com labels resolvidos na UI. */

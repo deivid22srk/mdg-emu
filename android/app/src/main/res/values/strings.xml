@@ -177,6 +177,10 @@
     <string name="game_settings_effective">Efetivo: CPU %1$s · %2$s · %3$s</string>
     <string name="game_settings_reset">Usar só o global</string>
     <string name="game_settings_autosave">Salvo automaticamente.</string>
+    <string name="game_settings_cmdline">Linha de comando</string>
+    <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
+    <string name="game_settings_cmdline_label">Argumentos</string>
+    <string name="game_settings_cmdline_hint">-C2</string>
 
     <!-- Pastas -->
     <string name="folders_title">Pastas</string>

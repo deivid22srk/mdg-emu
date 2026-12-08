@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.RestartAlt
@@ -22,6 +24,7 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -34,7 +37,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
@@ -72,6 +77,12 @@ fun GameSettingsScreen(
     var touchScale by remember(game.key, stored.touchScale) {
         mutableFloatStateOf(stored.touchScale ?: settings.touchScale)
     }
+    // Texto dos args fica em estado local (não salva a cada tecla): só vai
+    // para o DataStore no Done do teclado, ao perder o foco ou ao sair da
+    // tela. O `remember` depende só de `game.key` para uma recomposição
+    // (ex.: o `stored` mudar após outro save) não apagar o texto digitado.
+    var argsText by remember(game.key) { mutableStateOf(stored.cmdlineArgs ?: "") }
+    var argsDirty by remember(game.key) { mutableStateOf(false) }
     val effective = settings.effectiveFor(game.key)
 
     fun save(updated: GameOverrides) {
@@ -79,12 +90,24 @@ fun GameSettingsScreen(
         viewModel.setGameOverride(game, updated)
     }
 
+    fun saveArgs() {
+        if (!argsDirty) return
+        argsDirty = false
+        val clean = argsText.trim()
+        save(currentOverride.copy(cmdlineArgs = clean.ifBlank { null }))
+    }
+
+    fun backSaving() {
+        saveArgs()
+        onBack()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.game_settings_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { backSaving() }) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
@@ -258,6 +281,37 @@ fun GameSettingsScreen(
                     }
                 }
             }
+            item(key = "game_settings_cmdline") {
+                SectionCard(title = stringResource(R.string.game_settings_cmdline)) {
+                    Column(Modifier.padding(20.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.game_settings_cmdline_summary),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            RestartBadge()
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = argsText,
+                            onValueChange = { argsText = it; argsDirty = true },
+                            label = { Text(stringResource(R.string.game_settings_cmdline_label)) },
+                            placeholder = { Text(stringResource(R.string.game_settings_cmdline_hint)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { saveArgs() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { if (!it.isFocused) saveArgs() },
+                        )
+                    }
+                }
+            }
             item(key = "game_settings_footer") {
                 Column {
                     Text(
@@ -273,7 +327,7 @@ fun GameSettingsScreen(
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
-                            onClick = onBack,
+                            onClick = { backSaving() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(stringResource(R.string.action_done))
@@ -282,6 +336,8 @@ fun GameSettingsScreen(
                             onClick = {
                                 currentOverride = GameOverrides()
                                 touchScale = settings.touchScale
+                                argsText = ""
+                                argsDirty = false
                                 viewModel.clearGameOverride(game)
                             },
                         ) {

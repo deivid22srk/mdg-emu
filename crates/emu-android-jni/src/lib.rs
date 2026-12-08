@@ -55,6 +55,10 @@ struct EmuState {
     /// Caminho do driver Vulkan personalizado (Turnip/AdrenoTools, `.so`
     /// extraído para o armazenamento interno); `None` = driver do sistema.
     driver_path: Mutex<Option<String>>,
+    /// Argumentos de linha de comando do jogo (ex.: `"-C2"` para o Antz);
+    /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
+    /// vai para `Machine::cmdline_args` antes do `load_pe`.
+    cmdline_args: Mutex<Option<String>>,
     /// Instruções executadas (lidas pelo overlay de estatísticas).
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
@@ -72,6 +76,7 @@ static STATE: EmuState = EmuState {
     window: Mutex::new(0),
     game_exe: Mutex::new(None),
     driver_path: Mutex::new(None),
+    cmdline_args: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
 };
@@ -182,6 +187,14 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             return false;
         }
     };
+
+    // Argumentos de linha de comando do jogo (o mesmo `EMU_CMDLINE` do
+    // `emu run`): vão para a linha de comando do guest
+    // (`"<exe>" <args>`), montada no `Machine::start`. Sem eles o Antz sai
+    // com 123 (exige `-C<n>`); vazio = sem mudança de comportamento.
+    if let Some(args) = STATE.cmdline_args.lock().unwrap().clone() {
+        machine.cmdline_args = args;
+    }
 
     // Resolução interna: `Machine::display` é lido por CreateDevice/backbuffer
     // do D3D8. 0x0 significa "nativa" (o Kotlin já manda o tamanho da Surface).
@@ -400,6 +413,40 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
     *STATE.driver_path.lock().unwrap() = stored;
 }
 
+/// Normaliza os args de linha de comando: apara e vazio vira `None`
+/// (nenhum arg). Mesma regra do `nativeSetDriverPath`.
+fn normalize_cmdline_args(value: &str) -> Option<String> {
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// `nativeSetCmdlineArgs(args)` — argumentos de linha de comando do jogo
+/// (ex.: `"-C2"` para o Antz Extreme Racing, que exige `-C<n>` e sai com
+/// 123 sem ele). `null`/vazio = nenhum. Aplica no próximo início: o valor
+/// é guardado aqui e `run_game` o entrega a `Machine::cmdline_args` antes
+/// do `load_pe` — mesma semântica do `EMU_CMDLINE` do `emu run`.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs(
+    mut env: JNIEnv,
+    _this: JClass,
+    args: JString,
+) {
+    let value: String = env
+        .get_string(&args)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let stored = normalize_cmdline_args(&value);
+    eprintln!(
+        "[mdg-emu] args de linha de comando: {}",
+        stored.as_deref().unwrap_or("(nenhum)")
+    );
+    *STATE.cmdline_args.lock().unwrap() = stored;
+}
+
 /// `nativeGetConfig() -> int[6]`:
 /// `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`.
 ///
@@ -512,5 +559,32 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv, _this: JClass) {
     if STATE.running.load(Ordering::SeqCst) {
         STATE.frames.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_cmdline_args;
+
+    #[test]
+    fn cmdline_args_vazio_vira_nenhum() {
+        assert_eq!(normalize_cmdline_args(""), None);
+        assert_eq!(normalize_cmdline_args("   "), None);
+    }
+
+    #[test]
+    fn cmdline_args_preserva_e_apara() {
+        assert_eq!(
+            normalize_cmdline_args("-C2"),
+            Some("-C2".to_string())
+        );
+        assert_eq!(
+            normalize_cmdline_args("  -C2  "),
+            Some("-C2".to_string())
+        );
+        assert_eq!(
+            normalize_cmdline_args("-C2 -windowed"),
+            Some("-C2 -windowed".to_string())
+        );
     }
 }
