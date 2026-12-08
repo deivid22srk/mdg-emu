@@ -48,6 +48,12 @@ struct VkTexture {
 /// grava o comando no frame do `Present` (ou do `readback`).
 struct PendingDraw {
     vb: GpuResource,
+    /// Snapshot dos bytes do VB no momento do Draw (o jogo — RenderWare
+    /// — reutiliza/sobrescreve o VB dinâmico entre o Draw e o Present;
+    /// o backend transformava os vértices só no Present, lendo o VB já
+    /// sobrescrito, e todos os draws 2D usavam os vértices do último
+    /// write. O snapshot congela o conteúdo do Draw, como o D3D8 real).
+    vb_snapshot: Vec<u8>,
     ib: Option<GpuResource>,
     texture: Option<GpuResource>,
     blend: (bool, Blend, Blend),
@@ -1111,37 +1117,35 @@ impl VulkanGpu {
     /// vértices, o resto nunca é desenhado.
     fn prepara_vertices(
         &mut self,
-        src: &VkBuffer,
+        src_bytes: &[u8],
         stride: u32,
         transform: Option<&[f32; 16]>,
     ) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let stride_in = stride as usize;
         let (size, out_stride) = if transform.is_some() {
             (
-                (src.size as usize / stride_in * 28) as vk::DeviceSize,
+                (src_bytes.len() / stride_in * 28) as vk::DeviceSize,
                 28usize,
             )
         } else {
-            (src.size, stride_in)
+            (src_bytes.len() as vk::DeviceSize, stride_in)
         };
         let (buffer, memory, offset) = self.scratch_alloc(size)?;
         let w = self.rt_extent.width as f32;
         let h = self.rt_extent.height as f32;
         // SAFETY: buffers host-visible + coerentes; intervalos verificados
-        // (a arena tem `offset + size` bytes; `src` tem `src.size` bytes).
+        // (a arena tem `offset + size` bytes; `src_bytes` é o snapshot do
+        // VB no momento do Draw).
         unsafe {
-            let src_ptr = self
-                .device
-                .map_memory(src.memory, 0, src.size, vk::MemoryMapFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            let src_ptr = src_bytes.as_ptr();
             let dst_ptr = self
                 .device
                 .map_memory(memory, offset, size, vk::MemoryMapFlags::empty())
                 .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
             if let Some(m) = transform {
-                let base_in = src_ptr as *const u8;
+                let base_in = src_ptr;
                 let base_out = dst_ptr as *mut u8;
-                let count = src.size as usize / stride_in;
+                let count = src_bytes.len() / stride_in;
                 for i in 0..count {
                     let v = base_in.add(i * stride_in) as *const f32;
                     let x = v.read();
@@ -1185,14 +1189,14 @@ impl VulkanGpu {
                 }
             } else {
                 std::ptr::copy_nonoverlapping(
-                    src_ptr as *const u8,
+                    src_ptr,
                     dst_ptr as *mut u8,
-                    src.size as usize,
+                    src_bytes.len(),
                 );
                 // Converte cada vértice in loco no scratch: (x, y) de tela
                 // para NDC, `rhw` para 1.0 e `z` para profundidade NDC.
                 let stride = stride as usize;
-                let count = src.size as usize / stride;
+                let count = src_bytes.len() / stride;
                 let base = dst_ptr as *mut u8;
                 for i in 0..count {
                     let v = base.add(i * stride) as *mut f32;
@@ -1206,7 +1210,6 @@ impl VulkanGpu {
                     v.add(3).write(1.0);
                 }
             }
-            self.device.unmap_memory(src.memory);
             self.device.unmap_memory(memory);
         }
         // `scratch_alloc` já avançou `scratch_offset`.
@@ -1487,18 +1490,47 @@ impl VulkanGpu {
                     continue;
                 }
             };
-            let Some(vb) = self.buffers.get(&d.vb) else {
-                continue; // buffer destruído depois do Draw; ignora
+            // O draw usa o snapshot do VB no momento do Draw (ver
+            // `PendingDraw::vb_snapshot`); sem snapshot (não deve
+            // acontecer), lê o VB vivo como antes.
+            let vb_bytes: Vec<u8>;
+            let src_bytes: &[u8] = if !d.vb_snapshot.is_empty() {
+                &d.vb_snapshot
+            } else {
+                match self.buffers.get(&d.vb) {
+                    Some(vb) => {
+                        let mem = vb.memory;
+                        let size = vb.size;
+                        if size == 0 || size > 64 * 1024 * 1024 {
+                            continue;
+                        }
+                        // SAFETY: memória host-visible + coerente.
+                        let bytes = unsafe {
+                            let ptr = match self.device.map_memory(
+                                mem,
+                                0,
+                                size,
+                                vk::MemoryMapFlags::empty(),
+                            ) {
+                                Ok(p) => p,
+                                Err(_) => continue,
+                            };
+                            let mut b = vec![0u8; size as usize];
+                            std::ptr::copy_nonoverlapping(
+                                ptr as *const u8,
+                                b.as_mut_ptr(),
+                                size as usize,
+                            );
+                            self.device.unmap_memory(mem);
+                            b
+                        };
+                        vb_bytes = bytes;
+                        &vb_bytes
+                    }
+                    None => continue, // buffer destruído depois do Draw; ignora
+                }
             };
-            // Copia o buffer para uma variável local: `prepara_vertices`
-            // precisa de `&mut self` e não pode rodar com o empréstimo
-            // de `self.buffers` ativo.
-            let vb_copy = VkBuffer {
-                buffer: vb.buffer,
-                memory: vb.memory,
-                size: vb.size,
-            };
-            match self.prepara_vertices(&vb_copy, d.stride, d.transform.as_ref()) {
+            match self.prepara_vertices(src_bytes, d.stride, d.transform.as_ref()) {
                 Ok((buf, off)) => prepared.push((d, p, buf, off, descriptor_set, modulate)),
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -2125,8 +2157,47 @@ impl GpuBackend for VulkanGpu {
                 // A textura pode ter sido destruída depois do Draw — o
                 // frame cai para o pipeline difuso (ver
                 // `record_and_submit_frame`).
+                // Snapshot do VB no momento do Draw: o jogo pode
+                // sobrescrever o VB (dinâmico) entre este Draw e o
+                // Present; o `prepara_vertices` roda só no Present, então
+                // sem o snapshot ele leria o conteúdo já sobrescrito.
+                // O `UpdateBuffer` do `Unlock` já foi aplicado (o submit
+                // é síncrono e ordenado), então o VB tem o conteúdo
+                // deste Draw agora.
+                let vb_snapshot = self
+                    .buffers
+                    .get(&vertex_buffer)
+                    .and_then(|vb| {
+                        let mem = vb.memory;
+                        let size = vb.size;
+                        if size == 0 || size > 64 * 1024 * 1024 {
+                            return None;
+                        }
+                        // SAFETY: memória host-visible + coerente.
+                        unsafe {
+                            let ptr = self
+                                .device
+                                .map_memory(
+                                    mem,
+                                    0,
+                                    size,
+                                    vk::MemoryMapFlags::empty(),
+                                )
+                                .ok()?;
+                            let mut bytes = vec![0u8; size as usize];
+                            std::ptr::copy_nonoverlapping(
+                                ptr as *const u8,
+                                bytes.as_mut_ptr(),
+                                size as usize,
+                            );
+                            self.device.unmap_memory(mem);
+                            Some(bytes)
+                        }
+                    })
+                    .unwrap_or_default();
                 self.pending_draws.push(PendingDraw {
                     vb: vertex_buffer,
+                    vb_snapshot,
                     ib: index_buffer,
                     texture,
                     blend: self.blend,
@@ -3253,6 +3324,113 @@ mod tests {
         assert!(
             r > 200 && g < 50 && b < 50,
             "centro deveria ser vermelho (difusa × texel branco), saiu BGR=({b},{g},{r})"
+        );
+    }
+
+    /// Regressão (Antz, texto do copyright): um Draw usa os vértices do
+    /// VB **no momento do Draw**. O jogo (RenderWare) reutiliza o mesmo
+    /// VB dinâmico: escreve a linha N, dá o Draw, escreve a linha N+1
+    /// por cima e dá o Draw — o backend transformava os vértices só no
+    /// Present, lendo o VB já sobrescrito, e TODOS os draws 2D saíam
+    /// com os vértices (UVs) da última escrita: as 6 linhas do copyright
+    /// mostravam o conteúdo das linhas 4/5/6 repetido, e os riscos
+    /// triangulares brancos eram triângulos com vértices errados. O fix
+    /// é o snapshot do VB no `submit(Draw)` (`PendingDraw::vb_snapshot`).
+    /// O teste desenha o triângulo A (canto superior esquerdo), SOBRESCREVE
+    /// o VB com o triângulo B (canto inferior direito) e dá o Present:
+    /// sem o fix, o draw usa B (canto inferior direito pintado, superior
+    /// preto); com o fix, usa A (superior pintado, inferior preto).
+    #[test]
+    fn draw_usa_vertices_do_momento_do_draw_apos_sobrescrever_vb() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: true,
+            })
+            .unwrap();
+        // Triângulo A (canto superior esquerdo) e B (canto inferior
+        // direito); FVF 0x144, difusa branca opaca, u=v=0.
+        let tri = |verts: [(f32, f32); 3]| {
+            let mut data = Vec::new();
+            for (x, y) in verts {
+                data.extend_from_slice(&x.to_le_bytes());
+                data.extend_from_slice(&y.to_le_bytes());
+                data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+                data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+                data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difusa
+                data.extend_from_slice(&0.0f32.to_le_bytes()); // u
+                data.extend_from_slice(&0.0f32.to_le_bytes()); // v
+            }
+            data
+        };
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data: tri([(10.0, 10.0), (100.0, 10.0), (10.0, 100.0)]),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: None,
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+            transform: None,
+        })
+        .unwrap();
+        // O jogo sobrescreve o VB dinâmico DEPOIS do Draw e ANTES do
+        // Present (padrão Lock(DISCARD) do RenderWare).
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data: tri([(220.0, 110.0), (310.0, 110.0), (220.0, 190.0)]),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let h = 200usize;
+        let nonblack = |x0: usize, y0: usize, x1: usize, y1: usize| {
+            let mut n = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * w + x) * 4;
+                    if px[i] != 0 || px[i + 1] != 0 || px[i + 2] != 0 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let _ = h;
+        let top_left = nonblack(0, 0, 160, 100);
+        let bottom_right = nonblack(160, 100, 320, 200);
+        assert!(
+            top_left > 1000,
+            "o draw deveria usar o triângulo A (superior esquerdo), só {top_left} px não-pretos lá"
+        );
+        assert_eq!(
+            bottom_right, 0,
+            "o triângulo B (sobrescrito após o Draw) não deveria ser desenhado, mas {bottom_right} px não-pretos no canto inferior direito"
         );
     }
 
