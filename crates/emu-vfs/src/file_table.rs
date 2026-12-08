@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,13 @@ pub struct FileTable {
     files: Vec<OpenFile>,
     finds: Vec<FindState>,
     next_handle: u32,
+    /// Índice preguiçoso `basename (minúsculo) -> caminhos` de TODOS os
+    /// arquivos sob a raiz do jogo. Usado só pelo fallback de abertura por
+    /// nome simples (ver `open`): o jogo pede um arquivo pelo nome puro
+    /// (ex.: "/effectstextures.txd", porque a base `-T` do lançador está
+    /// vazia) e o arquivo existe num subdiretório. Construído na primeira
+    /// falha de resolução; invalidado quando a raiz muda.
+    basename_index: Option<HashMap<String, Vec<PathBuf>>>,
 }
 
 impl Default for FileTable {
@@ -57,6 +65,7 @@ impl FileTable {
             files: Vec::new(),
             finds: Vec::new(),
             next_handle: 0x2000,
+            basename_index: None,
         }
     }
 
@@ -64,6 +73,7 @@ impl FileTable {
     pub fn set_root(&mut self, root: PathBuf) {
         self.cwd = "C:\\".to_string();
         self.game_root = Some(root);
+        self.basename_index = None;
     }
 
     /// Resolve um caminho Windows para um caminho do host (sem caixa).
@@ -102,7 +112,24 @@ impl FileTable {
                     // Caminho relativo sem resolução: usa a raiz + caminho limpo.
                     return self.create_new(win_path);
                 }
-                return 0;
+                // Fallback por nome simples (só leitura): o jogo pede o
+                // arquivo pelo nome puro (ex.: "/effectstextures.txd",
+                // porque a base `-T` do lançador está vazia) e ele existe
+                // num subdiretório da raiz. Só usa quando há EXATAMENTE UM
+                // arquivo com esse nome na árvore (ausente ou ambíguo
+                // mantém o comportamento antigo: falha).
+                if !write {
+                    if let Some(p) = self.fallback_bare_name(win_path) {
+                        if trace {
+                            eprintln!("[file] open fallback {win_path:?} -> {}", p.display());
+                        }
+                        p
+                    } else {
+                        return 0;
+                    }
+                } else {
+                    return 0;
+                }
             }
         };
         if trace {
@@ -183,6 +210,36 @@ impl FileTable {
             };
         }
         Some(cur)
+    }
+
+    /// Fallback para abertura por nome simples: devolve o caminho do host
+    /// quando `win_path` é um nome puro (um único componente, ex.
+    /// "/effectstextures.txd") e existe EXATAMENTE UM arquivo com esse nome
+    /// (sem diferenciar caixa) em toda a árvore sob a raiz do jogo.
+    /// Devolve `None` para caminhos com diretório, nomes ausentes ou
+    /// ambíguos (dois ou mais arquivos com o mesmo nome).
+    fn fallback_bare_name(&mut self, win_path: &str) -> Option<PathBuf> {
+        let name = bare_name(win_path)?;
+        let key = name.to_ascii_lowercase();
+        let hits = self.ensure_basename_index().get(&key)?;
+        if hits.len() == 1 {
+            Some(hits[0].clone())
+        } else {
+            None
+        }
+    }
+
+    /// Índice `basename minúsculo -> caminhos`, construído uma vez
+    /// (preguiçoso) na primeira falha de resolução por nome simples.
+    fn ensure_basename_index(&mut self) -> &HashMap<String, Vec<PathBuf>> {
+        if self.basename_index.is_none() {
+            let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
+            if let Some(root) = self.game_root.clone() {
+                collect_files(&root, &mut index);
+            }
+            self.basename_index = Some(index);
+        }
+        self.basename_index.as_ref().unwrap()
     }
 
     fn alloc(&mut self) -> u32 {
@@ -432,6 +489,49 @@ fn resolve_case_insensitive(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Devolve o nome puro quando `win_path` normalizado (mesma normalização
+/// de `resolve`: troca `/` por `\`, tira o drive, tira as barras iniciais)
+/// tem um único componente (ex.: "/effectstextures.txd" ->
+/// "effectstextures.txd"). `None` quando tem diretório, é vazio ou é só a
+/// raiz.
+fn bare_name(win_path: &str) -> Option<String> {
+    let mut p = win_path.replace('/', "\\");
+    if p.len() >= 2 && p.as_bytes()[1] == b':' {
+        p = p[2..].to_string();
+    }
+    let p = p.trim_start_matches('\\');
+    let comps: Vec<&str> = p
+        .split('\\')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if comps.len() == 1 {
+        Some(comps[0].to_string())
+    } else {
+        None
+    }
+}
+
+/// Coleta recursivamente todos os arquivos sob `dir` no índice por basename
+/// (minúsculo). Não segue links simbólicos; ignora erros de leitura.
+fn collect_files(dir: &Path, index: &mut HashMap<String, Vec<PathBuf>>) {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    for entry in rd.flatten() {
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if ft.is_dir() {
+            collect_files(&entry.path(), index);
+        } else if ft.is_file() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            index.entry(name).or_default().push(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +543,101 @@ mod tests {
         assert!(wildcard_match("*.exe", "Game.exe"));
         assert!(wildcard_match("g?me.exe", "game.exe"));
         assert!(!wildcard_match("*.dll", "Game.exe"));
+    }
+
+    /// Raiz temporária de teste (removida no início e no fim).
+    fn tmp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir()
+            .join(format!("emu-vfs-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// Nome simples único num subdiretório: o fallback acha e abre.
+    /// (Caso do Antz: "/effectstextures.txd" só existe em
+    /// Graphics/antztexdic/.)
+    #[test]
+    fn fallback_nome_simples_unico() {
+        let root = tmp_root("unico");
+        write_file(
+            &root.join("Graphics/antztexdic/effectstextures.txd"),
+            "TXD!",
+        );
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        let h = table.open("/effectstextures.txd", false, false, false);
+        assert_ne!(h, 0, "fallback deveria abrir o .txd do subdiretório");
+        let data = table.read(h, 16).unwrap();
+        assert_eq!(data, b"TXD!");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nome simples sem diferenciar caixa: o índice é minúsculo.
+    #[test]
+    fn fallback_nome_simples_case_insensitive() {
+        let root = tmp_root("case");
+        write_file(&root.join("sub/EffectSTextures.TXD"), "TXD!");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        let h = table.open("/effectstextures.txd", false, false, false);
+        assert_ne!(h, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nome simples em DOIS subdiretórios: ambíguo, não abre (não adivinha).
+    #[test]
+    fn fallback_nome_simples_ambiguo() {
+        let root = tmp_root("ambiguo");
+        write_file(&root.join("a/same.txt"), "A");
+        write_file(&root.join("b/same.txt"), "B");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(table.open("/same.txt", false, false, false), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nome simples ausente em toda a árvore: falha como antes.
+    #[test]
+    fn fallback_nome_simples_ausente() {
+        let root = tmp_root("ausente");
+        write_file(&root.join("sub/outro.txt"), "x");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(table.open("/naoexiste.txt", false, false, false), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Caminho com diretório que não resolve: NÃO cai no fallback, mesmo
+    /// que o nome exista noutro diretório.
+    #[test]
+    fn fallback_nao_aplica_com_diretorio() {
+        let root = tmp_root("dir");
+        write_file(&root.join("sub/x.txt"), "x");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(table.open("outro/x.txt", false, false, false), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Abertura para escrita não usa o fallback (não escreve num arquivo
+    /// achado noutro diretório).
+    #[test]
+    fn fallback_nao_aplica_escrita() {
+        let root = tmp_root("escrita");
+        write_file(&root.join("sub/x.txt"), "x");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(table.open("/x.txt", true, false, false), 0);
+        // e nada foi criado na raiz:
+        assert!(!root.join("x.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
