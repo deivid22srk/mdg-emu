@@ -1276,3 +1276,365 @@ fn d3d8_set_viewport_guarda_e_get_viewport_devolve() {
     }
     assert_eq!(back, words, "GetViewport devolve o que SetViewport guardou");
 }
+
+/// Cria uma volume texture pelo slot 21 e devolve `this`.
+/// `fmt` é o `D3DFMT` (21 = `A8R8G8B8`).
+fn create_volume_texture(
+    m: &mut emu_core::Machine,
+    w: u32,
+    h: u32,
+    depth: u32,
+    levels: u32,
+    fmt: u32,
+    pool: u32,
+    out: u32,
+) -> u32 {
+    // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex).
+    let args: [u32; 8] = [w, h, depth, levels, 0, fmt, pool, out];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 21, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 8);
+    let this = m.mem.read_u32(out).unwrap();
+    assert_ne!(this, 0, "CreateVolumeTexture deve preencher ppVolumeTexture");
+    assert_eq!(
+        m.com_kind(this).as_deref(),
+        Some("IDirect3DVolumeTexture8")
+    );
+    this
+}
+
+const D3DERR_INVALIDCALL: u32 = 0x8876_086C;
+const D3DERR_NOTFOUND: u32 = 0x8876_0866;
+const D3DERR_MOREDATA: u32 = 0x8876_0867;
+
+#[test]
+fn d3d8_volume_texture_guarda_fmt_depth_pool_e_get_level_desc_e_volume_desc() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // 64x64x16, 1 nível, A8R8G8B8 (21), pool MANAGED (1).
+    let vol = create_volume_texture(&mut m, 64, 64, 16, 1, 21, 1, out);
+    // O bug do `fmt=args[4]` (usage) deixava o formato em 0 e o buffer
+    // sem tamanho; agora o formato é o de `args[5]` e a profundidade,
+    // o pool e o usage ficam guardados.
+    assert_eq!(m.com_data(vol, 3), 21, "formato D3D");
+    assert_eq!(m.com_data(vol, 9), 16, "depth guardada");
+    assert_eq!(m.com_data(vol, 13), 1, "pool MANAGED");
+    assert_eq!(m.com_data(vol, 14), 0, "usage");
+    assert_eq!(
+        m.com_data(vol, 7),
+        64 * 64 * 16 * 4,
+        "buffer da cadeia 3D completa"
+    );
+    assert_ne!(m.com_data(vol, 6), 0, "buffer de pixels do guest");
+
+    // GetType (slot 10) = D3DRTYPE_VOLUMETEXTURE (4), não TEXTURE (3).
+    let args: [u32; 8] = [0; 8];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 10, vol, &args).unwrap();
+    assert_eq!(ret, 4, "GetType da volume texture");
+    assert_eq!(n, 0);
+
+    // GetLevelDesc(0, pDesc) — slot 14 — escreve `D3DVOLUME_DESC`:
+    // Format@0, Type@4=4, Size@16, Width@20, Height@24, Depth@28.
+    let desc = out + 0x100;
+    let gld: [u32; 8] = [0, desc, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &gld).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    assert_eq!(m.mem.read_u32(desc).unwrap(), 21, "D3DVOLUME_DESC.Format");
+    assert_eq!(m.mem.read_u32(desc + 4).unwrap(), 4, "D3DVOLUME_DESC.Type");
+    assert_eq!(
+        m.mem.read_u32(desc + 16).unwrap(),
+        64 * 64 * 16 * 4,
+        "D3DVOLUME_DESC.Size"
+    );
+    assert_eq!(m.mem.read_u32(desc + 20).unwrap(), 64, "Width");
+    assert_eq!(m.mem.read_u32(desc + 24).unwrap(), 64, "Height");
+    assert_eq!(m.mem.read_u32(desc + 28).unwrap(), 16, "Depth");
+
+    // Nível fora da cadeia -> INVALIDCALL; pDesc NULL -> INVALIDCALL.
+    let bad_level: [u32; 8] = [1, desc, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &bad_level)
+            .unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "GetLevelDesc nível inválido");
+    let null_desc: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &null_desc)
+            .unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "GetLevelDesc pDesc NULL");
+}
+
+#[test]
+fn d3d8_volume_texture_get_volume_level_lockbox_unlockbox() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let vol = create_volume_texture(&mut m, 64, 64, 16, 1, 21, 1, out);
+    let bits = m.com_data(vol, 6);
+
+    // GetVolumeLevel(0, **volume) — slot 15 — devolve um IDirect3DVolume8.
+    let out2 = out + 4;
+    let gvl: [u32; 8] = [0, out2, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 15, vol, &gvl).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    let volume = m.mem.read_u32(out2).unwrap();
+    assert_ne!(volume, 0, "GetVolumeLevel deve devolver um volume");
+    assert_eq!(
+        m.com_kind(volume).as_deref(),
+        Some("IDirect3DVolume8"),
+        "GetVolumeLevel devolve IDirect3DVolume8 (não Surface8)"
+    );
+    // GetVolumeLevel fora da cadeia -> INVALIDCALL.
+    let bad: [u32; 8] = [1, out2, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 15, vol, &bad).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+
+    // GetDesc (slot 8) do volume: `D3DVOLUME_DESC` com Type=2 (VOLUME).
+    let desc = out + 0x100;
+    let gd: [u32; 8] = [desc, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 8, volume, &gd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 1);
+    assert_eq!(m.mem.read_u32(desc).unwrap(), 21, "Format");
+    assert_eq!(m.mem.read_u32(desc + 4).unwrap(), 2, "Type = VOLUME");
+    assert_eq!(m.mem.read_u32(desc + 20).unwrap(), 64, "Width");
+    assert_eq!(m.mem.read_u32(desc + 24).unwrap(), 64, "Height");
+    assert_eq!(m.mem.read_u32(desc + 28).unwrap(), 16, "Depth");
+    // GetDesc NULL -> INVALIDCALL.
+    let gd_null: [u32; 8] = [0; 8];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 8, volume, &gd_null).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+
+    // LockBox(pLockedBox, pBox=NULL, flags) — slot 9 — nível inteiro:
+    // RowPitch = 64*4, SlicePitch = 64*64*4, pBits = início do nível.
+    let locked = out + 0x200;
+    let lb: [u32; 8] = [locked, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+    assert_eq!(m.mem.read_u32(locked).unwrap(), 256, "RowPitch");
+    assert_eq!(m.mem.read_u32(locked + 4).unwrap(), 16384, "SlicePitch");
+    assert_eq!(m.mem.read_u32(locked + 8).unwrap(), bits, "pBits = início do nível");
+
+    // UnlockBox (slot 10) — S_OK.
+    let ub: [u32; 8] = [0; 8];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 0);
+
+    // LockBox com D3DBOX (Left=8, Top=4, Right=16, Bottom=12, Front=2,
+    // Back=4): pBits aponta para o início da caixa
+    // (bits + 2*16384 + 4*256 + 8*4); pitches são os do nível inteiro.
+    let box_addr = out + 0x300;
+    for (i, v) in [8u32, 4, 16, 12, 2, 4].iter().enumerate() {
+        m.mem.write_u32(box_addr + i as u32 * 4, *v).unwrap();
+    }
+    let lb2: [u32; 8] = [locked, box_addr, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(m.mem.read_u32(locked).unwrap(), 256, "RowPitch com caixa");
+    assert_eq!(m.mem.read_u32(locked + 4).unwrap(), 16384, "SlicePitch com caixa");
+    assert_eq!(
+        m.mem.read_u32(locked + 8).unwrap(),
+        bits + 2 * 16384 + 4 * 256 + 8 * 4,
+        "pBits = início da caixa"
+    );
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
+    assert_eq!(ret, 0);
+
+    // LockBox com caixa fora do nível (Right=65 > 64) -> INVALIDCALL.
+    m.mem.write_u32(box_addr + 8, 65).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "LockBox caixa fora do nível");
+    // LockBox com pLockedBox NULL -> INVALIDCALL.
+    let lb_null: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb_null).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "LockBox pLockedBox NULL");
+}
+
+#[test]
+fn d3d8_surface_getdesc_e_private_data_roundtrip() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let (tex, _gpu_id) = create_texture(&mut m, 64, 64, 1, 21, out);
+    // GetSurfaceLevel(0, **surface) — slot 15.
+    let surf_out = out + 4;
+    let gsl: [u32; 8] = [0, surf_out, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 15, tex, &gsl).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 2);
+    let surf = m.mem.read_u32(surf_out).unwrap();
+    assert_ne!(surf, 0);
+
+    // GetDesc (slot 8): `D3DSURFACE_DESC` — Format@0, Type@4=1 (SURFACE),
+    // Width@24, Height@28.
+    let desc = out + 0x100;
+    let gd: [u32; 8] = [desc, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 8, surf, &gd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 1);
+    assert_eq!(m.mem.read_u32(desc).unwrap(), 21, "Format");
+    assert_eq!(m.mem.read_u32(desc + 4).unwrap(), 1, "Type = SURFACE");
+    assert_eq!(m.mem.read_u32(desc + 24).unwrap(), 64, "Width");
+    assert_eq!(m.mem.read_u32(desc + 28).unwrap(), 64, "Height");
+    // GetDesc NULL -> INVALIDCALL.
+    let gd_null: [u32; 8] = [0; 8];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 8, surf, &gd_null).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+    // LockRect NULL -> INVALIDCALL.
+    let lr_null: [u32; 8] = [0; 8];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 9, surf, &lr_null).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+
+    // Private data: GUID de 16 bytes + 4 bytes "ABCD".
+    let guid = out + 0x200;
+    for (i, v) in [0x1111_2222u32, 0x3333_4444, 0x5555_6666, 0x7777_8888]
+        .iter()
+        .enumerate()
+    {
+        m.mem.write_u32(guid + i as u32 * 4, *v).unwrap();
+    }
+    let data = out + 0x220;
+    m.mem.write_u32(data, 0x4443_4241).unwrap(); // "ABCD" little-endian
+    // SetPrivateData(refguid, pData, size, flags) — slot 4.
+    let spd: [u32; 8] = [guid, data, 4, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 4, surf, &spd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 4);
+    // GetPrivateData(refguid, pData, pSize) — slot 5 — roundtrip.
+    let buf = out + 0x240;
+    let size_ptr = out + 0x260;
+    m.mem.write_u32(size_ptr, 4).unwrap();
+    let gpd: [u32; 8] = [guid, buf, size_ptr, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 5, surf, &gpd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 3);
+    assert_eq!(m.mem.read_u32(buf).unwrap(), 0x4443_4241, "bytes guardados");
+    assert_eq!(m.mem.read_u32(size_ptr).unwrap(), 4, "tamanho devolvido");
+    // Buffer pequeno demais -> MOREDATA e o tamanho necessário.
+    m.mem.write_u32(size_ptr, 2).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 5, surf, &gpd).unwrap();
+    assert_eq!(ret, D3DERR_MOREDATA);
+    assert_eq!(m.mem.read_u32(size_ptr).unwrap(), 4, "tamanho necessário");
+    // GUID desconhecido -> NOTFOUND.
+    let other_guid = out + 0x280;
+    m.mem.write_u32(other_guid, 0x9999_9999).unwrap();
+    let gpd_other: [u32; 8] = [other_guid, buf, size_ptr, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 5, surf, &gpd_other).unwrap();
+    assert_eq!(ret, D3DERR_NOTFOUND);
+    // FreePrivateData (slot 6) apaga; o Get seguinte dá NOTFOUND.
+    let fpd: [u32; 8] = [guid, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 6, surf, &fpd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 1);
+    m.mem.write_u32(size_ptr, 4).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 5, surf, &gpd).unwrap();
+    assert_eq!(ret, D3DERR_NOTFOUND, "depois do FreePrivateData");
+}
+
+#[test]
+fn d3d8_texture_priority_lod_gettype_e_private_data() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // CreateTexture(64, 64, levels=0, usage=0, fmt=21, pool=MANAGED=1, **tex):
+    // levels=0 = cadeia completa (7 níveis); pool MANAGED permite prioridade.
+    let args: [u32; 8] = [64, 64, 0, 0, 21, 1, out, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 20, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 7);
+    let tex = m.mem.read_u32(out).unwrap();
+    assert_eq!(m.com_data(tex, 2), 7, "cadeia completa");
+    assert_eq!(m.com_data(tex, 13), 1, "pool MANAGED guardado");
+
+    // GetType (slot 10) = D3DRTYPE_TEXTURE (3).
+    let z: [u32; 8] = [0; 8];
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 10, tex, &z).unwrap();
+    assert_eq!(ret, 3, "GetType da textura 2D");
+    // SetPriority(5) — slot 7 — devolve a prioridade antiga (0);
+    // GetPriority (slot 8) devolve 5.
+    let sp: [u32; 8] = [5, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 7, tex, &sp).unwrap();
+    assert_eq!(ret, 0, "SetPriority devolve a antiga");
+    assert_eq!(n, 1);
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 8, tex, &z).unwrap();
+    assert_eq!(ret, 5, "GetPriority");
+    // SetLOD(3) — slot 11 — devolve o novo LOD; GetLOD (slot 12) = 3.
+    let sl: [u32; 8] = [3, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 11, tex, &sl).unwrap();
+    assert_eq!(ret, 3, "SetLOD devolve o novo LOD");
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 12, tex, &z).unwrap();
+    assert_eq!(ret, 3, "GetLOD");
+    // SetLOD(99) limita a levels-1 = 6.
+    let sl_big: [u32; 8] = [99, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 11, tex, &sl_big).unwrap();
+    assert_eq!(ret, 6, "SetLOD limita a levels-1");
+    // GetLevelDesc(0) da textura 2D continua sendo `D3DSURFACE_DESC`
+    // (Type=3, Width@24, Height@28).
+    let desc = out + 0x100;
+    let gld: [u32; 8] = [0, desc, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 14, tex, &gld).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(m.mem.read_u32(desc + 4).unwrap(), 3, "Type = TEXTURE");
+    assert_eq!(m.mem.read_u32(desc + 24).unwrap(), 64, "Width");
+    assert_eq!(m.mem.read_u32(desc + 28).unwrap(), 64, "Height");
+
+    // Private data na textura: mesmo roundtrip da superfície.
+    let guid = out + 0x200;
+    for (i, v) in [0xAAAA_BBBBu32, 0xCCCC_DDDD, 0xEEEE_FFFF, 0x0123_4567]
+        .iter()
+        .enumerate()
+    {
+        m.mem.write_u32(guid + i as u32 * 4, *v).unwrap();
+    }
+    let data = out + 0x220;
+    m.mem.write_u32(data, 0xDEAD_BEEF).unwrap();
+    let spd: [u32; 8] = [guid, data, 4, 0, 0, 0, 0, 0];
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 4, tex, &spd).unwrap();
+    assert_eq!(ret, 0);
+    let buf = out + 0x240;
+    let size_ptr = out + 0x260;
+    m.mem.write_u32(size_ptr, 4).unwrap();
+    let gpd: [u32; 8] = [guid, buf, size_ptr, 0, 0, 0, 0, 0];
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 5, tex, &gpd).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(m.mem.read_u32(buf).unwrap(), 0xDEAD_BEEF);
+
+    // Cube texture: GetType (slot 10) = D3DRTYPE_CUBETEXTURE (5), e o
+    // formato agora vem de `args[3]` (antes lia `args[2]`, o usage).
+    let cube_out = out + 0x400;
+    let cc: [u32; 8] = [64, 1, 0, 21, 1, cube_out, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 22, 0, &cc).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 6);
+    let cube = m.mem.read_u32(cube_out).unwrap();
+    assert_eq!(m.com_data(cube, 3), 21, "formato do cubo");
+    assert_eq!(m.com_data(cube, 13), 1, "pool do cubo");
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 10, cube, &z).unwrap();
+    assert_eq!(ret, 5, "GetType do cubo");
+}

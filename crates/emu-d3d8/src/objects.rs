@@ -209,6 +209,28 @@ pub const IDIRECT3DVOLUMETEXTURE8: &[&str] = &[
     "AddDirtyBox",
 ];
 
+/// `IDirect3DVolume8` (sub-recurso de `IDirect3DVolumeTexture8`).
+///
+/// Layout real do `d3d8.h`: `QueryInterface`/`AddRef`/`Release` +
+/// `GetDevice`, `SetPrivateData`, `GetPrivateData`, `FreePrivateData`,
+/// `GetContainer`, `GetDesc`, `LockBox`, `UnlockBox` (11 entradas).
+/// É uma interface distinta de `IDirect3DSurface8` (mesmo tamanho, mas
+/// `GetDesc` devolve `D3DVOLUME_DESC` e os slots 9–10 são
+/// `LockBox`/`UnlockBox`, não `LockRect`/`UnlockRect`).
+pub const IDIRECT3DVOLUME8: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetDevice",
+    "SetPrivateData",
+    "GetPrivateData",
+    "FreePrivateData",
+    "GetContainer",
+    "GetDesc",
+    "LockBox",
+    "UnlockBox",
+];
+
 /// `IDirect3DTexture8`.
 ///
 /// Layout real do `d3d8.h` (19 entradas): `IDirect3DBaseTexture8` (0–13)
@@ -240,7 +262,7 @@ pub const IDIRECT3DTEXTURE8: &[&str] = &[
 mod tests {
     use super::{
         IDIRECT3DDEVICE8, IDIRECT3DSWAPCHAIN8, IDIRECT3DCUBETEXTURE8, IDIRECT3DTEXTURE8,
-        IDIRECT3DVOLUMETEXTURE8,
+        IDIRECT3DVOLUME8, IDIRECT3DVOLUMETEXTURE8,
     };
 
     #[test]
@@ -276,5 +298,11 @@ mod tests {
         assert_eq!(IDIRECT3DVOLUMETEXTURE8[15], "GetVolumeLevel");
         assert_eq!(IDIRECT3DVOLUMETEXTURE8[16], "LockBox");
         assert_eq!(IDIRECT3DVOLUMETEXTURE8.len(), 19);
+        // Volume (sub-recurso): GetDesc no slot 8, LockBox/UnlockBox em 9–10.
+        assert_eq!(IDIRECT3DVOLUME8[7], "GetContainer");
+        assert_eq!(IDIRECT3DVOLUME8[8], "GetDesc");
+        assert_eq!(IDIRECT3DVOLUME8[9], "LockBox");
+        assert_eq!(IDIRECT3DVOLUME8[10], "UnlockBox");
+        assert_eq!(IDIRECT3DVOLUME8.len(), 11);
     }
 }
