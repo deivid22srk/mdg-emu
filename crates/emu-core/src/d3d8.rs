@@ -1828,11 +1828,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             // `[0]`=w, `[1]`=h, `[2]`=níveis efetivos, `[3]`=formato D3D,
             // `[4]`=`GpuResource` no backend, `[5]`=1 se o recurso é
             // válido, `[6]`=endereço do buffer de pixels do guest,
-            // `[7]`=tamanho desse buffer.
+            // `[7]`=tamanho desse buffer, `[8]`=device
+            // (`IDirect3DDevice8`) que criou a textura (para o `GetDevice`
+            // da textura e das superfícies de `GetSurfaceLevel`).
             let tex = m.create_com_object(
                 "IDirect3DTexture8",
                 emu_d3d8::IDIRECT3DTEXTURE8,
-                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size],
+                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, this],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
@@ -1860,11 +1862,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     // `[0]`=w, `[1]`=h, `[2]`=textura pai, `[3]`=nível,
                     // `[4]`=formato D3D, `[5]`=buffer de pixels,
                     // `[6]`=pRect do último `LockRect` (0 = inteiro),
-                    // `[7]`=pitch do último `LockRect`.
+                    // `[7]`=pitch do último `LockRect`, `[8]`=device que
+                    // criou a textura pai (para o `GetDevice`).
                     let surface = m.create_com_object(
                         "IDirect3DSurface8",
                         emu_d3d8::IDIRECT3DSURFACE8,
-                        vec![width, height, tex, 0, fmt, surf_bits, 0, 0],
+                        vec![width, height, tex, 0, fmt, surf_bits, 0, 0, this],
                     )?;
                     m.memory_write_u32(out + 0x0c, surface)?;
                 }
@@ -1914,7 +1917,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let tex = m.create_com_object(
                 "IDirect3DVolumeTexture8",
                 emu_d3d8::IDIRECT3DVOLUMETEXTURE8,
-                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size],
+                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, this],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
@@ -1962,7 +1965,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let tex = m.create_com_object(
                 "IDirect3DCubeTexture8",
                 emu_d3d8::IDIRECT3DCUBETEXTURE8,
-                vec![edge, edge, levels, fmt, gpu, has_gpu, bits, bits_size],
+                vec![edge, edge, levels, fmt, gpu, has_gpu, bits, bits_size, this],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
@@ -1981,7 +1984,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let res = m.create_com_object(
                 "IDirect3DVertexBuffer8",
                 RESOURCE_BUFFER8_METHODS,
-                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }],
+                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -1997,7 +2000,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let res = m.create_com_object(
                 "IDirect3DIndexBuffer8",
                 RESOURCE_BUFFER8_METHODS,
-                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }],
+                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -2007,8 +2010,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // CreateRenderTarget(w, h, format, multisample, **surface)
         25 => {
             let out = args[4];
-            let surf =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let surf = new_device_surface(m, this)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -2017,8 +2019,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // CreateDepthStencilSurface(w, h, format, multisample, **surface)
         26 => {
             let out = args[4];
-            let surf =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let surf = new_device_surface(m, this)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -2027,8 +2028,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // CreateImageSurface(w, h, format, **surface)
         27 => {
             let out = args[3];
-            let surf =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let surf = new_device_surface(m, this)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -2079,11 +2079,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 if m.com.by_this(out).is_some() {
                     // `out` já é uma superfície: copiaria o front buffer nela.
                 } else {
-                    let surf = m.create_com_object(
-                        "IDirect3DSurface8",
-                        emu_d3d8::IDIRECT3DSURFACE8,
-                        vec![0; 4],
-                    )?;
+                    let surf = new_device_surface(m, this)?;
                     m.memory_write_u32(out, surf)?;
                 }
             }
@@ -2107,11 +2103,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 );
             }
             if a0 != 0 && m.com.by_this(a0).is_none() {
-                let surf = m.create_com_object(
-                    "IDirect3DSurface8",
-                    emu_d3d8::IDIRECT3DSURFACE8,
-                    vec![0; 4],
-                )?;
+                let surf = new_device_surface(m, this)?;
                 m.memory_write_u32(a0, surf)?;
                 Ok((0, 1))
             } else {
@@ -2121,8 +2113,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // GetRenderTarget(ppRenderTarget)
         32 => {
             let out = args[0];
-            let surface =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let surface = new_device_surface(m, this)?;
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
             }
@@ -2131,8 +2122,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // GetDepthStencilSurface(ppZStencil)
         33 => {
             let out = args[0];
-            let surface =
-                m.create_com_object("IDirect3DSurface8", emu_d3d8::IDIRECT3DSURFACE8, vec![0; 4])?;
+            let surface = new_device_surface(m, this)?;
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
             }
@@ -2595,6 +2585,22 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
     }
 }
 
+/// Cria uma `IDirect3DSurface8` "vazia" ligada a um device — usada pelos
+/// `Create*Surface`/`Get*Surface` do device (`CreateRenderTarget`,
+/// `CreateDepthStencilSurface`, `CreateImageSurface`, `GetFrontBuffer`,
+/// `GetRenderTarget`, `GetDepthStencilSurface` e o getter de
+/// `SetRenderTarget`). O layout é o das superfícies de textura, com
+/// `[8]`=device (para o `GetDevice`); `[0..8]` ficam 0 — sem dimensões
+/// (o `GetDesc` não escreve nada) nem pai (o `GetContainer` devolve
+/// NULL), como antes.
+fn new_device_surface(m: &mut Machine, device: Address) -> EmuResult<Address> {
+    m.create_com_object(
+        "IDirect3DSurface8",
+        emu_d3d8::IDIRECT3DSURFACE8,
+        vec![0, 0, 0, 0, 0, 0, 0, 0, device],
+    )
+}
+
 fn surface8(
     m: &mut Machine,
     index: usize,
@@ -2605,16 +2611,36 @@ fn surface8(
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
         2 => Ok((0, 0)),                     // Release
-        // GetDevice(**ppDevice)
-        3 => Ok((0, 1)),
+        // GetDevice(**ppDevice): devolve o device que criou a superfície
+        // (guardado em `data[8]` — ver `CreateTexture`/`GetSurfaceLevel`
+        // e os `Create*Surface` do device). Sem ele o jogo lia lixo/0 no
+        // out-param e falhava ao chamar um método do device (Madagascar
+        // 0x52d208: `mov (%eax),%ecx` com eax=0, após o `GetDevice` da
+        // função 0x52d08b).
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 8))?;
+            }
+            Ok((0, 1))
+        }
         // SetPrivateData(refguid, pData, size, flags)
         4 => Ok((0, 4)),
         // GetPrivateData(refguid, pData, pSize)
         5 => Ok((0, 3)),
         // FreePrivateData(refguid)
         6 => Ok((0, 1)),
-        // GetContainer(riid, ppContainer)
-        7 => Ok((0, 2)),
+        // GetContainer(riid, ppContainer): para superfícies de textura o
+        // container é a textura pai (`data[2]` — o jogo pede o
+        // `IID_IDirect3DBaseTexture8` em 0x52d177); superfícies sem pai
+        // devolvem NULL (o jogo tolera NULL e pula o `Release`).
+        7 => {
+            let out = args[1];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 2))?;
+            }
+            Ok((0, 2))
+        }
         // GetDesc(pDesc): escreve o `D3DSURFACE_DESC` real quando a
         // superfície tem dimensões conhecidas (Format@0, Type@4=1, Size@16,
         // Width@24, Height@28). Sem dimensões, não escreve nada (comporta-
@@ -2829,7 +2855,8 @@ const RESOURCE_BUFFER8_METHODS: &[&str] = &[
 /// - `[1]` = tamanho em bytes;
 /// - `[2]` = FVF (vertex) ou formato de índice (index);
 /// - `[3]` = `GpuResource` no backend (0 = sem backend);
-/// - `[4]` = 1 se o `GpuResource` é válido.
+/// - `[4]` = 1 se o `GpuResource` é válido;
+/// - `[5]` = device (`IDirect3DDevice8`) que criou o buffer (para o `GetDevice`).
 fn resource_buffer8(
     m: &mut Machine,
     kind: &str,
@@ -2841,8 +2868,17 @@ fn resource_buffer8(
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
         2 => Ok((0, 0)),                     // Release
-        // GetDevice(**ppDevice) — não rastreamos o device por buffer.
-        3 => Ok((0, 1)),
+        // GetDevice(**ppDevice): devolve o device que criou o buffer
+        // (guardado em `data[5]` — ver `CreateVertexBuffer`/
+        // `CreateIndexBuffer`). Mesmo bug do `GetDevice` das superfícies
+        // e texturas (Madagascar 0x52d208).
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 5))?;
+            }
+            Ok((0, 1))
+        }
         // SetPrivateData / GetPrivateData / FreePrivateData
         4..=6 => Ok((0, 1)),
         // GetType -> D3DRTYPE_VERTEXBUFFER (6) / D3DRTYPE_INDEXBUFFER (7).
@@ -3303,7 +3339,8 @@ fn emit_draw_up(
 /// Layout de `data` da textura (definido no `CreateTexture`):
 /// `[0]`=w, `[1]`=h, `[2]`=níveis efetivos, `[3]`=formato D3D,
 /// `[4]`=`GpuResource`, `[5]`=1 se o recurso é válido, `[6]`=buffer de
-/// pixels do guest, `[7]`=tamanho do buffer.
+/// pixels do guest, `[7]`=tamanho do buffer, `[8]`=device
+/// (`IDirect3DDevice8`) que criou a textura (para o `GetDevice`).
 fn texture8(
     m: &mut Machine,
     index: usize,
@@ -3314,8 +3351,16 @@ fn texture8(
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
         2 => Ok((0, 0)),                     // Release
-        // GetDevice(**ppDevice)
-        3 => Ok((0, 1)),
+        // GetDevice(**ppDevice): devolve o device que criou a textura
+        // (guardado em `data[8]` — ver `CreateTexture`). Mesmo bug do
+        // `GetDevice` das superfícies (Madagascar 0x52d208).
+        3 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 8))?;
+            }
+            Ok((0, 1))
+        }
         // SetPrivateData(refguid, pData, size, flags)
         4 => Ok((0, 4)),
         // GetPrivateData(refguid, pData, pSize)
@@ -3389,11 +3434,13 @@ fn texture8(
                 0
             };
             // Layout de `data` da superfície de textura: ver o comentário
-            // do `CreateTexture` (registro RenderWare).
+            // do `CreateTexture` (registro RenderWare). `[8]` é o device
+            // da textura pai (`data[8]` dela) — é o que o `GetDevice` da
+            // superfície devolve (Madagascar 0x52d08b pede o device aqui).
             let surf = m.create_com_object(
                 "IDirect3DSurface8",
                 emu_d3d8::IDIRECT3DSURFACE8,
-                vec![mw, mh, this, level, fmt, surf_bits, 0, 0],
+                vec![mw, mh, this, level, fmt, surf_bits, 0, 0, m.com_data(this, 8)],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;

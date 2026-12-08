@@ -834,3 +834,220 @@ fn create_device_guarda_o_factory_em_data0_para_o_get_direct3d() {
         "GetDirect3D devolveu 0 em vez do factory"
     );
 }
+
+#[test]
+fn surface_get_device_devolve_o_device_que_criou_a_textura() {
+    // Regressão (Madagascar, após o fix do GetDeviceCaps): a função
+    // 0x52d08b chama `IDirect3DSurface8:3` (`GetDevice`) na superfície
+    // do nível 0 de uma textura e usa o device para criar uma
+    // `ImageSurface` — `mov (%esi),%eax` / `mov (%eax),%ecx` (0x52d208,
+    // `falha de memória em 0x00000000`). O handler do `GetDevice`
+    // (surface8/texture8/resource_buffer8, slot 3) devolvia S_OK sem
+    // escrever o out-param: nenhum recurso guardava o device que o
+    // criou. Sem o fix os out-params ficam 0; com o fix devolvem o
+    // device, e o `GetContainer` da superfície devolve a textura pai
+    // (o jogo pede o `IID_IDirect3DBaseTexture8` em 0x52d177).
+    let mut m = emu_core::Machine::new().unwrap();
+    let factory = m
+        .create_com_object("IDirect3D8", emu_d3d8::IDIRECT3D8, vec![0; 4])
+        .unwrap();
+
+    let device_out = 0x0030_1000u32;
+    let tex_out = 0x0030_1004u32;
+    let surf_out = 0x0030_1008u32;
+    let dev1_out = 0x0030_100cu32;
+    let dev2_out = 0x0030_1010u32;
+    let cont_out = 0x0030_1014u32;
+    let rt_out = 0x0030_1018u32;
+    let dev3_out = 0x0030_101cu32;
+    let vb_out = 0x0030_1020u32;
+    let dev4_out = 0x0030_1024u32;
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebp ; mov ebp,esp
+    //                CreateDevice -> [device_out]
+    //                CreateTexture(64,64,1,0,0x15,1) -> [tex_out]
+    //                tex->GetSurfaceLevel(0) -> [surf_out]
+    //                surf->GetDevice -> [dev1_out]
+    //                tex->GetDevice -> [dev2_out]
+    //                surf->GetContainer(0) -> [cont_out]
+    //                CreateRenderTarget(64,64,0x15,0) -> [rt_out]
+    //                rt->GetDevice -> [dev3_out]
+    //                CreateVertexBuffer(64,0,0x144,1) -> [vb_out]
+    //                vb->GetDevice -> [dev4_out]
+    //                pop ebp ; ret
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[0x55, 0x89, 0xE5]);
+    // CreateDevice(adapter=0, type=1, hwnd=0, flags=0, params=0, &device)
+    code.push(0xB8);
+    code.extend_from_slice(&factory.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (params)
+        0x6A, 0x00, // push 0 (flags)
+        0x6A, 0x00, // push 0 (hwnd)
+        0x6A, 0x01, // push 1 (type=HAL)
+        0x6A, 0x00, // push 0 (adapter)
+        0x50, // push eax (this=factory)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x3C, 0x00, 0x00, 0x00, // call [edx+0x3c] (CreateDevice)
+    ]);
+    // CreateTexture(64, 64, 1, 0, 0x15, 1, &tex)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&tex_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x01, // push 1 (pool)
+        0x6A, 0x15, // push 0x15 (fmt=A8R8G8B8)
+        0x6A, 0x00, // push 0 (usage)
+        0x6A, 0x01, // push 1 (levels)
+        0x6A, 0x40, // push 64 (h)
+        0x6A, 0x40, // push 64 (w)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x50, 0x00, 0x00, 0x00, // call [edx+0x50] (CreateTexture)
+    ]);
+    // tex->GetSurfaceLevel(0, &surf)
+    code.push(0xA1);
+    code.extend_from_slice(&tex_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&surf_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (level)
+        0x50, // push eax (this=tex)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x3C, 0x00, 0x00, 0x00, // call [edx+0x3c] (GetSurfaceLevel)
+    ]);
+    // surf->GetDevice(&dev1)
+    code.push(0xA1);
+    code.extend_from_slice(&surf_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&dev1_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=surf)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x0C, 0x00, 0x00, 0x00, // call [edx+0xc] (GetDevice)
+    ]);
+    // tex->GetDevice(&dev2)
+    code.push(0xA1);
+    code.extend_from_slice(&tex_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&dev2_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=tex)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x0C, 0x00, 0x00, 0x00, // call [edx+0xc] (GetDevice)
+    ]);
+    // surf->GetContainer(0, &cont)
+    code.push(0xA1);
+    code.extend_from_slice(&surf_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&cont_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (riid)
+        0x50, // push eax (this=surf)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x1C, 0x00, 0x00, 0x00, // call [edx+0x1c] (GetContainer)
+    ]);
+    // CreateRenderTarget(64, 64, 0x15, 0, &rt)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&rt_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (multisample)
+        0x6A, 0x15, // push 0x15 (fmt)
+        0x6A, 0x40, // push 64 (h)
+        0x6A, 0x40, // push 64 (w)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x64, 0x00, 0x00, 0x00, // call [edx+0x64] (CreateRenderTarget)
+    ]);
+    // rt->GetDevice(&dev3)
+    code.push(0xA1);
+    code.extend_from_slice(&rt_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&dev3_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=rt)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x0C, 0x00, 0x00, 0x00, // call [edx+0xc] (GetDevice)
+    ]);
+    // CreateVertexBuffer(64, 0, 0x144, 1, &vb)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&vb_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x01, // push 1 (pool)
+        0x68, 0x44, 0x01, 0x00, 0x00, // push 0x144 (fvf)
+        0x6A, 0x00, // push 0 (usage)
+        0x6A, 0x40, // push 64 (len)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x5C, 0x00, 0x00, 0x00, // call [edx+0x5c] (CreateVertexBuffer)
+    ]);
+    // vb->GetDevice(&dev4)
+    code.push(0xA1);
+    code.extend_from_slice(&vb_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&dev4_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=vb)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x0C, 0x00, 0x00, 0x00, // call [edx+0xc] (GetDevice)
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    let device = m.mem.read_u32(device_out).unwrap();
+    let tex = m.mem.read_u32(tex_out).unwrap();
+    let surf = m.mem.read_u32(surf_out).unwrap();
+    let rt = m.mem.read_u32(rt_out).unwrap();
+    let vb = m.mem.read_u32(vb_out).unwrap();
+    assert_ne!(device, 0, "CreateDevice não devolveu o device");
+    assert_ne!(tex, 0, "CreateTexture não devolveu a textura");
+    assert_ne!(surf, 0, "GetSurfaceLevel não devolveu a superfície");
+    assert_ne!(rt, 0, "CreateRenderTarget não devolveu a superfície");
+    assert_ne!(vb, 0, "CreateVertexBuffer não devolveu o buffer");
+    assert_eq!(
+        m.mem.read_u32(dev1_out).unwrap(),
+        device,
+        "surface GetDevice devolveu 0 em vez do device"
+    );
+    assert_eq!(
+        m.mem.read_u32(dev2_out).unwrap(),
+        device,
+        "texture GetDevice devolveu 0 em vez do device"
+    );
+    assert_eq!(
+        m.mem.read_u32(cont_out).unwrap(),
+        tex,
+        "surface GetContainer devolveu 0 em vez da textura pai"
+    );
+    assert_eq!(
+        m.mem.read_u32(dev3_out).unwrap(),
+        device,
+        "render-target GetDevice devolveu 0 em vez do device"
+    );
+    assert_eq!(
+        m.mem.read_u32(dev4_out).unwrap(),
+        device,
+        "vertex-buffer GetDevice devolveu 0 em vez do device"
+    );
+}
