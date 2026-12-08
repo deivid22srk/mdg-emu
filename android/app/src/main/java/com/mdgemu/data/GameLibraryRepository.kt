@@ -35,7 +35,7 @@ enum class LibraryError {
 /**
  * Varre a pasta SAF fora da main thread. Não guarda os jogos no DataStore:
  * a pasta é a fonte da verdade; favoritos/recentes são chaves estáveis
- * (`relativeExe`).
+ * (a pasta do jogo, [GameEntry.groupKey]).
  */
 class GameLibraryRepository(private val context: Context) {
 
@@ -44,7 +44,12 @@ class GameLibraryRepository(private val context: Context) {
 
     private var lastFolder: Uri? = null
 
-    suspend fun refresh(folder: Uri?) {
+    /**
+     * Re-varre a biblioteca. [exeOverrides] (pasta do jogo → `.exe`
+     * escolhido) é aplicado sobre o resultado do scanner: se o `.exe`
+     * escolhido ainda existe no jogo, ele vira o selecionado.
+     */
+    suspend fun refresh(folder: Uri?, exeOverrides: Map<String, String> = emptyMap()) {
         val target = folder ?: lastFolder
         if (target == null) {
             _state.value = LibraryState.Error(LibraryError.NO_FOLDER)
@@ -59,12 +64,20 @@ class GameLibraryRepository(private val context: Context) {
                     LibraryState.Error(LibraryError.PERMISSION_LOST)
                 } else {
                     val result = GameScanner.scan(context, target)
-                    if (result.games.isEmpty() && result.installables.isEmpty()) {
+                    val games = result.games.map { game ->
+                        val selected = exeOverrides[game.groupKey]
+                        if (selected != null && selected in game.allExecutables) {
+                            game.withExecutable(selected)
+                        } else {
+                            game
+                        }
+                    }
+                    if (games.isEmpty() && result.installables.isEmpty()) {
                         LibraryState.Empty(GameFolder.displayName(target))
                     } else {
                         // Só instaláveis (nenhum .exe ainda): também é Ready,
                         // para a seção "Para instalar" aparecer.
-                        LibraryState.Ready(result.games, result.installables)
+                        LibraryState.Ready(games, result.installables)
                     }
                 }
             } catch (error: SecurityException) {

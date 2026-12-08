@@ -202,6 +202,8 @@
     <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
     <string name="game_settings_cmdline_label">Argumentos</string>
     <string name="game_settings_cmdline_hint">-C2</string>
+    <string name="game_settings_executable">Executável</string>
+    <string name="game_settings_executable_summary">Qual .exe deste jogo vai rodar. A pasta tem mais de um executável — o padrão é o principal; toque para trocar.</string>
 
     <!-- Pastas -->
     <string name="folders_title">Pastas</string>

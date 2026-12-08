@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -36,8 +37,16 @@ import kotlinx.coroutines.withContext
  * bitmap local pequeno e o app não precisa de outra dependência.
  *
  * Fonte da imagem, em ordem: capa encontrada ao lado do `.exe` (preenche o
- * tile) → ícone extraído do PE (centralizado sobre o gradiente, sem cortar)
- * → gradiente determinístico + iniciais, que também é o fallback visual.
+ * tile) → ícone extraído do PE (quadrado grande, centralizado sobre o
+ * gradiente, sem cortar) → gradiente determinístico + iniciais, que também
+ * é o fallback visual.
+ *
+ * O ícone ocupa 88% da largura do card como um quadrado: antes ele era
+ * `fillMaxSize(0.72f)` dentro de um card 3:4 — 72% da largura mas só ~54%
+ * da altura — e ficava um quadradinho perdido no meio de um card vazio,
+ * ainda mais borrado porque o ícone extraído era pequeno (ver PeMetadata).
+ * Com o quadrado de 88% o ícone fica o maior que o card permite, sem
+ * distorção (Fit preserva a proporção) e sem encostar nas bordas.
  */
 @Composable
 fun GameCover(
@@ -80,12 +89,23 @@ fun GameCover(
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!,
-                contentDescription = game.name,
-                modifier = Modifier.fillMaxSize(if (isIcon) 0.72f else 1f),
-                contentScale = if (isIcon) ContentScale.Fit else ContentScale.Crop,
-            )
+            if (isIcon) {
+                // Ícone: quadrado com 88% da largura do card, sem cortar.
+                Image(
+                    bitmap = bitmap!!,
+                    contentDescription = game.name,
+                    modifier = Modifier.fillMaxWidth(0.88f).aspectRatio(1f),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                // Capa: preenche o card (corta o que sobrar).
+                Image(
+                    bitmap = bitmap!!,
+                    contentDescription = game.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
         } else {
             Text(
                 text = game.initials,

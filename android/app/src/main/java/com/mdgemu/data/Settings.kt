@@ -36,6 +36,12 @@ data class AppSettings(
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
+    /**
+     * Executável escolhido por jogo: chave = pasta do jogo ([GameEntry.groupKey]),
+     * valor = caminho relativo do `.exe` selecionado. Sem entrada = o padrão
+     * do scanner (o `.exe` principal da pasta).
+     */
+    val exeOverrides: Map<String, String> = emptyMap(),
 ) {
     /** Configuração efetiva de um jogo: global + override. */
     fun effectiveFor(gameKey: String?): EffectiveSettings {
@@ -73,11 +79,44 @@ data class AppSettings(
          * Args padrão para jogos conhecidos (quando o usuário não definiu
          * nada). Antz Extreme Racing precisa de -C2; sem ele sai sozinho
          * (código 123). A chave é o caminho do .exe (ex.:
-         * "Cfn Antz/antzextremeracing.exe").
+         * "Cfn Antz/antzextremeracing.exe") ou a pasta do jogo
+         * ("Cfn Antz") — ambas contêm "antz".
          */
         fun defaultCmdlineArgs(gameKey: String?): String {
             val key = gameKey?.lowercase() ?: return ""
             return if ("antz" in key) "-C2" else ""
+        }
+
+        /**
+         * Migração das chaves por jogo: antes a chave era o caminho do
+         * `.exe` ("Cfn Antz/antzextremeracing.exe"); agora é a pasta do jogo
+         * ("Cfn Antz"), que não muda quando o usuário troca o executável.
+         * Favoritos, recentes, overrides e último jogo são reescritos para
+         * a pasta; colisões (dois `.exe` da mesma pasta) ficam com a primeira
+         * entrada. Idempotente: rodar de novo não muda nada.
+         */
+        fun migrateToGroupKeys(settings: AppSettings): AppSettings {
+            fun group(key: String): String = com.mdgemu.GameGrouping.groupKeyOf(key)
+            val favorites = settings.favorites.map(::group).toSet()
+            val recentGames = settings.recentGames.map(::group).distinct()
+            val gameOverrides = buildMap {
+                for ((key, value) in settings.gameOverrides) {
+                    putIfAbsent(group(key), value)
+                }
+            }
+            val exeOverrides = buildMap {
+                for ((key, value) in settings.exeOverrides) {
+                    putIfAbsent(group(key), value)
+                }
+            }
+            val lastExe = settings.lastExe?.let(::group)
+            return settings.copy(
+                favorites = favorites,
+                recentGames = recentGames,
+                gameOverrides = gameOverrides,
+                exeOverrides = exeOverrides,
+                lastExe = lastExe,
+            )
         }
     }
 }

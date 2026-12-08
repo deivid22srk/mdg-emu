@@ -79,6 +79,46 @@ class SettingsTest {
         assertEquals("-C2", AppSettings.defaultCmdlineArgs("Antz/antzextremeracing.exe"))
         assertEquals("", AppSettings.defaultCmdlineArgs("Game Files/Game/Game.exe"))
         assertEquals("", AppSettings.defaultCmdlineArgs(null))
+        // A chave agora é a pasta do jogo ("Cfn Antz") — o padrão -C2
+        // continua valendo, porque "antz" está no nome da pasta.
+        assertEquals("-C2", AppSettings.defaultCmdlineArgs("Cfn Antz"))
+        assertEquals("", AppSettings.defaultCmdlineArgs("Game Files"))
+    }
+
+    @Test
+    fun `migrateToGroupKeys reescreve chaves exe para pasta do jogo`() {
+        val settings = AppSettings(
+            favorites = setOf("BATMAN/batman.exe", "Cfn Antz/antzextremeracing.exe"),
+            recentGames = listOf("BATMAN/DATA/batman.exe", "Cfn Antz/antzextremeracing.exe"),
+            gameOverrides = mapOf(
+                "Cfn Antz/antzextremeracing.exe" to GameOverrides(cmdlineArgs = "-C2"),
+            ),
+            exeOverrides = mapOf("BATMAN/batman.exe" to "BATMAN/DATA/batman.exe"),
+            lastExe = "Cfn Antz/antzextremeracing.exe",
+        )
+
+        val migrated = AppSettings.migrateToGroupKeys(settings)
+
+        assertEquals(setOf("BATMAN", "Cfn Antz"), migrated.favorites)
+        assertEquals(listOf("BATMAN", "Cfn Antz"), migrated.recentGames)
+        assertEquals("-C2", migrated.gameOverrides["Cfn Antz"]?.cmdlineArgs)
+        assertEquals("BATMAN/DATA/batman.exe", migrated.exeOverrides["BATMAN"])
+        assertEquals("Cfn Antz", migrated.lastExe)
+        // Idempotente: rodar de novo não muda nada.
+        assertEquals(migrated, AppSettings.migrateToGroupKeys(migrated))
+    }
+
+    @Test
+    fun `migrateToGroupKeys mantem primeira entrada em colisao`() {
+        val settings = AppSettings(
+            gameOverrides = mapOf(
+                "BATMAN/batman.exe" to GameOverrides(fpsLimit = 30),
+                "BATMAN/DATA/batman.exe" to GameOverrides(fpsLimit = 60),
+            ),
+        )
+        val migrated = AppSettings.migrateToGroupKeys(settings)
+        assertEquals(1, migrated.gameOverrides.size)
+        assertEquals(30, migrated.gameOverrides["BATMAN"]?.fpsLimit)
     }
 
     @Test

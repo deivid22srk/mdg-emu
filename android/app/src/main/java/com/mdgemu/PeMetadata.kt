@@ -7,8 +7,8 @@ package com.mdgemu
  *
  * Fontes, em ordem de preferência:
  *  - nome: `RT_VERSION` → `FileDescription`, `ProductName`, `InternalName`;
- *  - ícone: `RT_GROUP_ICON`/`RT_ICON` — o melhor (maior profundidade de cor,
- *    depois maior área); imagens DIB são decodificadas para ARGB e imagens
+ *  - ícone: `RT_GROUP_ICON`/`RT_ICON` — o maior (maior área, depois maior
+ *    profundidade de cor); imagens DIB são decodificadas para ARGB e imagens
  *    PNG (ícones Vista+) passam intactas.
  *
  * Tudo aqui é Kotlin puro (sem APIs Android) para poder ser testado na JVM.
@@ -376,12 +376,18 @@ object PeMetadata {
         val bitCount: Int,
         val iconId: Int,
     ) {
-        /** Maior profundidade de cor primeiro, depois maior área. */
+        /**
+         * Maior área primeiro, depois maior profundidade de cor: o ícone de
+         * 256x256 (Vista+, geralmente PNG) vence o de 48x48, que vence o de
+         * 32x32 — mesmo que o menor tenha mais bits por pixel. Antes a
+         * profundidade dominava e um 16x16 32bpp vencia um 48x48 8bpp, o que
+         * deixava o ícone borrado ao ampliar no card da biblioteca.
+         */
         val score: Long
             get() {
                 val w = if (width == 0) 256 else width
                 val h = if (height == 0) 256 else height
-                return (bitCount.toLong() shl 32) + (w * h)
+                return ((w * h).toLong() shl 32) + bitCount
             }
     }
 

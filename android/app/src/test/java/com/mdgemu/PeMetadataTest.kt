@@ -79,7 +79,7 @@ class PeMetadataTest {
     }
 
     @Test
-    fun `extract prefers higher bit depth over larger area`() {
+    fun `extract prefers larger area over higher bit depth`() {
         val icon8 = dib8(4, 4, intArrayOf(0xFF0000), IntArray(16) { 0 })
         val icon32 = dib32(2, 2, intArrayOf(red, red, red, red))
         val group = groupIcon(
@@ -93,10 +93,38 @@ class PeMetadataTest {
                 .build(),
         )
 
+        // O maior (4x4 8bpp) vence o menor (2x2 32bpp): na biblioteca o
+        // ícone é ampliado, e área importa mais que profundidade de cor.
         val icon = PeMetadata.extract(pe).icon as PeMetadata.PeIconImage.Argb
-        assertEquals(2, icon.width)
-        assertEquals(2, icon.height)
-        assertEquals(red, icon.argb[0])
+        assertEquals(4, icon.width)
+        assertEquals(4, icon.height)
+    }
+
+    @Test
+    fun `extract prefers 256 over 48 over 32`() {
+        // Largura 0 no GRPICONDIR = 256 (convenção do formato).
+        val icon256 = dib8(16, 16, intArrayOf(0xFF0000), IntArray(256) { 0 })
+        val icon48 = dib32(4, 4, IntArray(16) { green })
+        val icon32 = dib32(2, 2, IntArray(4) { blue })
+        val group = groupIcon(
+            listOf(
+                IconEntry(0, 0, 8, 1),
+                IconEntry(4, 4, 32, 2),
+                IconEntry(2, 2, 32, 3),
+            ),
+        )
+        val pe = buildPe(
+            RsrcBuilder()
+                .add(14, 1, group)
+                .add(3, 1, icon256)
+                .add(3, 2, icon48)
+                .add(3, 3, icon32)
+                .build(),
+        )
+
+        val icon = PeMetadata.extract(pe).icon as PeMetadata.PeIconImage.Argb
+        assertEquals(16, icon.width)
+        assertEquals(16, icon.height)
     }
 
     @Test

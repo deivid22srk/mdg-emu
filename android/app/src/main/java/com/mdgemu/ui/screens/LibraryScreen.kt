@@ -151,7 +151,8 @@ fun LibraryScreen(
             .filter { game ->
                 query.isBlank() ||
                     game.name.contains(query, ignoreCase = true) ||
-                    game.relativeExe.contains(query, ignoreCase = true)
+                    game.relativeExe.contains(query, ignoreCase = true) ||
+                    game.allExecutables.any { it.contains(query, ignoreCase = true) }
             }
         when (sortMode) {
             SortMode.NAME -> base.sortedBy { it.name.lowercase() }

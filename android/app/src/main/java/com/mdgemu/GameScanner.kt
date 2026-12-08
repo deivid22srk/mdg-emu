@@ -12,8 +12,9 @@ import java.io.ByteArrayOutputStream
  *
  * Estratégia:
  *  1. procura `.exe` na raiz e até 2 níveis de subpastas;
- *  2. descarta instaladores/desinstaladores por nome;
- *  3. para cada `.exe`, tenta achar uma capa:
+ *  2. descarta instaladores/desinstaladores por nome ou por pasta;
+ *  3. agrupa os `.exe` por jogo (uma pasta = um jogo) e escolhe o
+ *     executável padrão; nome, capa e ícone vêm do `.exe` padrão:
  *     - uma imagem com o mesmo nome base (`Game.jpg`);
  *     - `cover.png/jpg`, `folder.png/jpg`, `boxart.*` na mesma pasta;
  *     - a primeira imagem "solta" da pasta (se houver só uma).
@@ -35,14 +36,6 @@ object GameScanner {
     )
 
     private val IMPAGE_EXT = listOf("png", "jpg", "jpeg", "webp", "bmp")
-    private val EXCLUDE = listOf(
-        "setup", "install", "unins", "uninstall", "vcredist", "dxsetup",
-        "dxweb", "directx", "redist", "autorun", "launcher", "launch", "config",
-        "graphicsetup",
-        // Instaladores temporários do DirectX que vêm dentro dos CABs
-        // InstallShield (ex.: dx80eng.exe) — não são jogos.
-        "dx80",
-    )
 
     /** Extensões de arquivos instaláveis (ZIP / imagem de CD). */
     private val INSTALLABLE_EXT = setOf("zip", "iso", "bin", "cue")
@@ -50,25 +43,62 @@ object GameScanner {
     /** Tamanho máximo de `.exe` lido para extrair metadados (32 MiB). */
     private const val MAX_EXE_BYTES = 32 * 1024 * 1024
 
+    /** Um `.exe` encontrado na varredura, com o que o agrupamento precisa. */
+    private data class ExeCandidate(
+        val exe: DocumentFile,
+        val fileName: String,
+        val relativePath: String,
+        val sizeBytes: Long,
+        /** Pasta do `.exe`, relativa à raiz ("" na raiz). */
+        val folderPrefix: String,
+        /** Imagens da pasta do `.exe` (para procurar a capa). */
+        val images: List<DocumentFile>,
+    ) {
+        fun toInfo() = GameGrouping.ExeInfo(relativePath, fileName, sizeBytes)
+    }
+
     /** Varre a árvore e devolve os jogos e os instaláveis, ordenados por nome. */
     fun scan(context: Context, treeUri: Uri): ScanResult {
         val root = GameFolder.fromTree(context, treeUri) ?: return ScanResult(emptyList(), emptyList())
-        val out = ArrayList<GameEntry>()
-        val candidates = ArrayList<InstallableDetector.ScannedFile>()
+        val candidates = ArrayList<ExeCandidate>()
+        val installableCandidates = ArrayList<InstallableDetector.ScannedFile>()
         val iconCache = GameIconCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
-        walk(root, "", 0, out, candidates, context, treeUri, iconCache, treeRootName)
-        val games = out.sortedBy { it.name.lowercase() }
+        walk(root, "", 0, candidates, installableCandidates)
+        // Um jogo por pasta: todos os `.exe` de uma mesma pasta viram uma
+        // única entrada, com o executável padrão selecionado. Nome, capa e
+        // ícone vêm do `.exe` padrão.
+        val games = GameGrouping.groupExecutables(candidates.map { it.toInfo() })
+            .mapNotNull { group ->
+                val default = group.first()
+                val candidate = candidates.firstOrNull { it.relativePath == default.relativePath }
+                    ?: return@mapNotNull null
+                val cover = findCover(candidate.exe, candidate.fileName, candidate.images)
+                val label = candidate.fileName.substringBeforeLast('.')
+                val (name, iconUri) = resolveGameArt(
+                    context, iconCache, treeUri, candidate.exe, candidate.relativePath,
+                    candidate.folderPrefix, treeRootName, candidate.fileName,
+                )
+                GameEntry(
+                    name = name,
+                    relativeExe = candidate.relativePath,
+                    coverUri = cover,
+                    iconUri = iconUri,
+                    folderLabel = label,
+                    executables = group.map { it.relativePath },
+                )
+            }
+            .sortedBy { it.name.lowercase() }
         // Jogos já instalados não aparecem para instalar: o arquivo de
         // origem é mantido por padrão após instalar, então sem este filtro
         // ele seria redetectado como instalável a cada varredura.
         val installedFolders = games.mapNotNull { game ->
-            game.relativeExe.substringBefore('/').takeIf { '/' in game.relativeExe }
+            game.groupKey.takeIf { '/' in game.relativeExe }
         }
         return ScanResult(
             games = games,
             installables = InstallableDetector.filterInstalled(
-                InstallableDetector.detect(candidates),
+                InstallableDetector.detect(installableCandidates),
                 installedFolders,
             ),
         )
@@ -78,12 +108,8 @@ object GameScanner {
         dir: DocumentFile,
         prefix: String,
         depth: Int,
-        out: MutableList<GameEntry>,
+        out: MutableList<ExeCandidate>,
         candidates: MutableList<InstallableDetector.ScannedFile>,
-        context: Context,
-        treeUri: Uri,
-        iconCache: GameIconCache,
-        treeRootName: String,
     ) {
         if (depth > 2) return
         val children = dir.listFiles()
@@ -110,21 +136,20 @@ object GameScanner {
             }
         }
 
+        val folderSegments = prefix.split('/').filter { it.isNotBlank() }
         for ((exe, fileName) in exes) {
-            if (isExcluded(fileName)) continue
+            // Instaladores/desinstaladores e utilitários (DirectX, setup...)
+            // não são jogos — nem entram no grupo (ver GameGrouping).
+            if (GameGrouping.isExcludedExe(fileName, folderSegments)) continue
             val rel = if (prefix.isEmpty()) fileName else "$prefix/$fileName"
-            val cover = findCover(exe, fileName, images)
-            val label = fileName.substringBeforeLast('.')
-            val (name, iconUri) = resolveGameArt(
-                context, iconCache, treeUri, exe, rel, prefix, treeRootName, fileName,
-            )
             out.add(
-                GameEntry(
-                    name = name,
-                    relativeExe = rel,
-                    coverUri = cover,
-                    iconUri = iconUri,
-                    folderLabel = label,
+                ExeCandidate(
+                    exe = exe,
+                    fileName = fileName,
+                    relativePath = rel,
+                    sizeBytes = exe.length(),
+                    folderPrefix = prefix,
+                    images = images.toList(),
                 ),
             )
         }
@@ -133,7 +158,7 @@ object GameScanner {
             val name = sub.name ?: continue
             if (name.startsWith(".")) continue
             val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
-            walk(sub, childPrefix, depth + 1, out, candidates, context, treeUri, iconCache, treeRootName)
+            walk(sub, childPrefix, depth + 1, out, candidates)
         }
     }
 
@@ -197,11 +222,6 @@ object GameScanner {
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun isExcluded(fileName: String): Boolean {
-        val base = fileName.substringBeforeLast('.').lowercase()
-        return EXCLUDE.any { base.contains(it) }
     }
 
     private fun isIcon(name: String): Boolean {

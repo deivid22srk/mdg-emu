@@ -17,12 +17,31 @@ import java.security.MessageDigest
  * pequenos sob `cacheDir/pe_icons/`; a lista em memória (StateFlow) já carrega
  * o resultado, então a UI nunca re-parseia nada.
  *
+ * Versão do cache ([CACHE_VERSION]): quando a regra de extração muda (ex.:
+ * passar a escolher o MAIOR ícone em vez do de maior profundidade de cor),
+ * a versão sobe e o diretório é limpo uma vez — os ícones são re-extraídos
+ * no próximo scan com a regra nova, em vez de ficarem presos ao ícone
+ * antigo e pequeno.
+ *
  * Tudo é best-effort: qualquer falha de leitura/escrita só desabilita o cache
  * daquele jogo (o scan continua com o nome do arquivo e as iniciais).
  */
 class GameIconCache(context: Context) {
 
     private val dir = File(context.cacheDir, "pe_icons").apply { mkdirs() }
+
+    init {
+        // Versão do cache: mudou a regra de extração, limpa tudo uma vez.
+        runCatching {
+            val marker = File(dir, VERSION_FILE)
+            val current = marker.takeIf { it.exists() }
+                ?.readText(Charsets.UTF_8)?.trim()
+            if (current != CACHE_VERSION.toString()) {
+                dir.listFiles()?.forEach { it.delete() }
+                marker.writeText(CACHE_VERSION.toString(), Charsets.UTF_8)
+            }
+        }
+    }
 
     data class CachedArt(val displayName: String?, val iconUri: Uri?)
 
@@ -125,5 +144,13 @@ class GameIconCache(context: Context) {
 
     companion object {
         private const val MAX_ICONS = 64
+
+        /**
+         * Versão da regra de extração do ícone. Subir quando a escolha do
+         * ícone mudar (v1 = maior profundidade de cor; v2 = maior área) —
+         * o cache é limpo uma vez e os ícones são re-extraídos.
+         */
+        private const val CACHE_VERSION = 2
+        private const val VERSION_FILE = "version.txt"
     }
 }

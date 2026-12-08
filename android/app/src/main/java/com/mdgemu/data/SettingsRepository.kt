@@ -143,6 +143,41 @@ class SettingsRepository(private val context: Context) {
         prefs[KEY_OVERRIDES] = encodeOverrides(all)
     }
 
+    /**
+     * Executável escolhido de um jogo (chave = pasta do jogo). `null` =
+     * voltar ao padrão do scanner. A UI só oferece os executáveis do jogo;
+     * o ViewModel também recusa valores fora da lista.
+     */
+    suspend fun setExecutableOverride(groupKey: String, relativeExe: String?) = edit { prefs ->
+        val all = decodeStringMap(prefs[KEY_EXE_OVERRIDES]).toMutableMap()
+        if (relativeExe.isNullOrBlank()) all.remove(groupKey) else all[groupKey] = relativeExe
+        prefs[KEY_EXE_OVERRIDES] = encodeStringMap(all)
+    }
+
+    suspend fun clearExecutableOverride(groupKey: String) =
+        setExecutableOverride(groupKey, null)
+
+    /**
+     * Migração única das chaves por jogo (caminho do `.exe` → pasta do
+     * jogo). Sem ela, favoritos/recentes/overrides guardados com o caminho
+     * antigo virariam órfãos quando a chave passasse a ser a pasta.
+     */
+    suspend fun migrateGameKeysIfNeeded() = withContext(Dispatchers.IO) {
+        val snapshot = context.settingsDataStore.data.first()
+        if (snapshot[KEY_GROUP_KEYS_MIGRATED] == true) return@withContext
+        val current = toSettings(snapshot)
+        val migrated = AppSettings.migrateToGroupKeys(current)
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_FAVORITES] = migrated.favorites
+            prefs[KEY_RECENT_GAMES] = encodeList(migrated.recentGames)
+            prefs[KEY_OVERRIDES] = encodeOverrides(migrated.gameOverrides)
+            prefs[KEY_EXE_OVERRIDES] = encodeStringMap(migrated.exeOverrides)
+            if (migrated.lastExe == null) prefs.remove(KEY_LAST_EXE)
+            else prefs[KEY_LAST_EXE] = migrated.lastExe
+            prefs[KEY_GROUP_KEYS_MIGRATED] = true
+        }
+    }
+
     /** Restaura só as preferências de comportamento; preserva biblioteca/favoritos. */
     suspend fun resetBehaviorToDefaults() = edit { prefs ->
         prefs.remove(KEY_THEME)
@@ -160,6 +195,7 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_ANALOG_STICKS)
         prefs.remove(KEY_GAMEPAD)
         prefs.remove(KEY_OVERRIDES)
+        prefs.remove(KEY_EXE_OVERRIDES)
     }
 
     private suspend fun edit(block: (MutablePreferences) -> Unit) {
@@ -191,6 +227,7 @@ class SettingsRepository(private val context: Context) {
         recentGames = decodeList(prefs[KEY_RECENT_GAMES]),
         recentFolders = decodeList(prefs[KEY_RECENT_FOLDERS]),
         gameOverrides = decodeOverrides(prefs[KEY_OVERRIDES]),
+        exeOverrides = decodeStringMap(prefs[KEY_EXE_OVERRIDES]),
     )
 
     companion object {
@@ -224,9 +261,33 @@ class SettingsRepository(private val context: Context) {
         private val KEY_RECENT_GAMES = stringPreferencesKey("recent_games")
         private val KEY_RECENT_FOLDERS = stringPreferencesKey("recent_folders")
         private val KEY_OVERRIDES = stringPreferencesKey("game_overrides")
+        private val KEY_EXE_OVERRIDES = stringPreferencesKey("game_executables")
+        private val KEY_GROUP_KEYS_MIGRATED = booleanPreferencesKey("group_keys_migrated")
 
         private fun encodeList(values: List<String>): String =
             JSONArray(values).toString()
+
+        /** Mapa string→string como JSON (usado nos executáveis por jogo). */
+        private fun encodeStringMap(values: Map<String, String>): String {
+            val root = JSONObject()
+            values.forEach { (key, value) -> root.put(key, value) }
+            return root.toString()
+        }
+
+        private fun decodeStringMap(raw: String?): Map<String, String> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val root = JSONObject(raw)
+                buildMap {
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        root.optString(key).takeIf { it.isNotBlank() }
+                            ?.let { put(key, it) }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
 
         private fun decodeList(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()

@@ -139,6 +139,35 @@ fun GameSettingsScreen(
                     )
                 }
             }
+            if (game.allExecutables.size > 1) {
+                item(key = "game_settings_executable") {
+                    SectionCard(title = stringResource(R.string.game_settings_executable)) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text(
+                                text = stringResource(R.string.game_settings_executable_summary),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            val labels = game.allExecutables.map { it.substringAfterLast('/') }
+                            OptionPillRow(
+                                options = labels,
+                                selectedIndex = game.allExecutables
+                                    .indexOf(game.relativeExe).coerceAtLeast(0),
+                                onSelected = { index ->
+                                    viewModel.setGameExecutable(game, game.allExecutables[index])
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = game.relativeExe,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             item(key = "game_settings_performance") {
                 SectionCard(title = stringResource(R.string.settings_performance)) {
                     Column(Modifier.padding(20.dp)) {

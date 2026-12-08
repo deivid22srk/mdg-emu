@@ -81,6 +81,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { settingsRepo.migrateLegacyIfNeeded() }
                 .onFailure { LogStore.log("settings", "migração falhou: ${it.message}") }
+            runCatching { settingsRepo.migrateGameKeysIfNeeded() }
+                .onFailure { LogStore.log("settings", "migração de chaves falhou: ${it.message}") }
             val current = settings.first()
             if (current.gameFolderUri != null &&
                 !GameFolder.hasAllFilesAccess(getApplication())
@@ -92,7 +94,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             current.gameFolderUri?.let { uri ->
                 LogStore.log("library", "varrendo pasta inicial")
-                libraryRepo.refresh(Uri.parse(uri))
+                libraryRepo.refresh(Uri.parse(uri), current.exeOverrides)
             }
         }
     }
@@ -107,7 +109,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val uri = current.gameFolderUri?.let(Uri::parse)
             LogStore.log("library", "refresh folder=${uri != null}")
-            libraryRepo.refresh(uri)
+            libraryRepo.refresh(uri, current.exeOverrides)
+        }
+    }
+
+    /**
+     * Troca o executável que roda para um jogo (a pasta tem mais de um
+     * `.exe`): persiste a escolha por jogo e re-varre a biblioteca para a
+     * entrada passar a usar o `.exe` escolhido. O resto do jogo (nome,
+     * capa, favoritos, overrides) não muda — a chave é a pasta do jogo.
+     */
+    fun setGameExecutable(game: GameEntry, relativeExe: String) {
+        if (game.allExecutables.isNotEmpty() && relativeExe !in game.allExecutables) return
+        viewModelScope.launch {
+            settingsRepo.setExecutableOverride(game.groupKey, relativeExe)
+            selectedGame = game.withExecutable(relativeExe)
+            LogStore.log("library", "executável ${game.groupKey} -> $relativeExe")
+            refreshLibrary()
         }
     }
 
@@ -118,7 +136,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setFolder(uri.toString())
             LogStore.log("library", "pasta escolhida: ${uri.lastPathSegment}")
-            libraryRepo.refresh(uri)
+            libraryRepo.refresh(uri, settings.value.exeOverrides)
         }
     }
 
