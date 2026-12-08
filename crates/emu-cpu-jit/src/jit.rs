@@ -7,6 +7,10 @@
 use emu_api::cpu::Registers;
 
 use crate::block::translate;
+use crate::block::{
+    KIND_ADD, KIND_DEC, KIND_IMUL, KIND_INC, KIND_LOGIC, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
+    KIND_SHIFT_SHR, KIND_SUB,
+};
 
 /// Erro do JIT.
 #[derive(Debug)]
@@ -761,27 +765,36 @@ fn array_to_regs(a: &[u32; 16], regs: &mut Registers) {
 #[cfg(target_arch = "aarch64")]
 fn flags_to_x86(a: &[u32; 16], old_flags: u32) -> u32 {
     use emu_api::cpu::EFlags;
-    use emu_cpu::flags::{set_add_sub_flags, set_logic_flags};
+    use emu_cpu::flags::{set_add_sub_flags, set_imul_flags, set_logic_flags, set_shift_flags};
     let mut f = old_flags;
     let kind = a[10];
     let aa = a[11];
     let bb = a[12];
     let r = a[15];
     match kind {
-        1 => {
+        KIND_ADD => {
             set_add_sub_flags(&mut f, aa, bb, r, 4, false);
         }
-        2 => {
+        KIND_SUB => {
             set_add_sub_flags(&mut f, aa, bb, r, 4, true);
         }
-        3 => {
+        KIND_LOGIC => {
             set_logic_flags(&mut f, r, 4);
         }
-        4 | 5 => {
+        KIND_INC | KIND_DEC => {
             // inc/dec preservam CF.
             let cf = f & EFlags::CF.bits();
-            set_add_sub_flags(&mut f, aa, bb, r, 4, kind == 5);
+            set_add_sub_flags(&mut f, aa, bb, r, 4, kind == KIND_DEC);
             f = (f & !EFlags::CF.bits()) | cf;
+        }
+        KIND_SHIFT_SHL | KIND_SHIFT_SHR | KIND_SHIFT_SAR => {
+            // shift: `aa` = valor original, `bb` = contagem, `r` = resultado.
+            let dir = (kind - KIND_SHIFT_SHL) as u8; // 0=shl, 1=shr, 2=sar
+            set_shift_flags(&mut f, aa, bb, r, 4, dir);
+        }
+        KIND_IMUL => {
+            // imul: `aa`/`bb` = operandos; só CF/OF mudam.
+            set_imul_flags(&mut f, aa, bb);
         }
         _ => {}
     }

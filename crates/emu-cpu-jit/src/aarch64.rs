@@ -144,6 +144,33 @@ impl Asm {
         self.emit(0x6B00_0000 | (rm << 16) | (rn << 5) | rd);
     }
 
+    /// `SUB Xd, Xn, Xm` (64 bits, sem flags).
+    pub fn sub_reg_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0xCB00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `MUL Wd, Wn, Wm` (alias de `MADD Wd, Wn, Wm, WZR`): 32 bits baixos do
+    /// produto. Para `imul` x86 os 32 bits baixos são os mesmos com ou sem
+    /// sinal; o overflow (CF/OF) é recalculado no host a partir dos
+    /// operandos (ver `flags_to_x86`, kind `KIND_IMUL`).
+    pub fn mul_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1B00_7C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `UBFM Wd, Wn, #immr, #imms` (bitfield move sem sinal).
+    /// `ubfm_w(d, s, 0, 7)` = `UXTB` (zero-extend byte);
+    /// `ubfm_w(d, s, 0, 15)` = `UXTH` (zero-extend half).
+    pub fn ubfm_w(&mut self, rd: u32, rn: u32, immr: u32, imms: u32) {
+        self.emit(0x5300_0000 | ((immr & 0x3F) << 16) | ((imms & 0x3F) << 10) | (rn << 5) | rd);
+    }
+
+    /// `SBFM Wd, Wn, #immr, #imms` (bitfield move com sinal).
+    /// `sbfm_w(d, s, 0, 7)` = `SXTB` (sign-extend byte);
+    /// `sbfm_w(d, s, 0, 15)` = `SXTH` (sign-extend half).
+    pub fn sbfm_w(&mut self, rd: u32, rn: u32, immr: u32, imms: u32) {
+        self.emit(0x1300_0000 | ((immr & 0x3F) << 16) | ((imms & 0x3F) << 10) | (rn << 5) | rd);
+    }
+
     /// `SUBS Wd, Wn, #imm12`.
     pub fn subs_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
         self.emit(0x7100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);

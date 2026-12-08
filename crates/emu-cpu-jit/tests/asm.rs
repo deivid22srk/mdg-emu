@@ -430,3 +430,197 @@ fn tradutor_escrita_absoluta_na_propria_pagina_encerra_bloco() {
     );
     assert_eq!(blk.x86_len, 7);
 }
+
+#[test]
+fn emissor_mul_w_codifica_madd_wzr() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.mul_w(0, 1, 2);
+    // MUL W0, W1, W2 = MADD W0, W1, W2, WZR
+    assert_eq!(a.code[0], 0x1B02_7C20);
+}
+
+#[test]
+fn emissor_sub_reg_x_codifica() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.sub_reg_x(0, 1, 2);
+    // SUB X0, X1, X2
+    assert_eq!(a.code[0], 0xCB02_0020);
+}
+
+#[test]
+fn tradutor_shift_por_1_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // shl eax,1 ; shr ebx,1 ; sar ecx,1 ; nop
+    let code = [0xD1u8, 0xE0, 0xD1, 0xEB, 0xD1, 0xF9, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    assert_eq!(blk.x86_len, 7);
+}
+
+#[test]
+fn tradutor_shift_por_imm_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // shl eax,2 ; shr ebx,3 ; sar ecx,4 ; nop
+    let code = [0xC1u8, 0xE0, 0x02, 0xC1, 0xEB, 0x03, 0xC1, 0xF9, 0x04, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    assert_eq!(blk.x86_len, 10);
+}
+
+#[test]
+fn tradutor_shift_por_cl_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; shl eax,cl ; nop — shift por %cl não é traduzido.
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xD3, 0xE0, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 5);
+}
+
+#[test]
+fn tradutor_imul_2_operandos_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // imul eax,ebx ; nop
+    let code = [0x0Fu8, 0xAF, 0xC3, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 4);
+}
+
+#[test]
+fn tradutor_imul_3_operandos_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // imul eax,ebx,3 ; nop
+    let code = [0x6Bu8, 0xC3, 0x03, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 4);
+}
+
+#[test]
+fn tradutor_imul_1_operando_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; imul ebx ; nop — 1 operando (EDX:EAX) não é traduzido.
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xF7, 0xEB, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 5);
+}
+
+#[test]
+fn tradutor_lea_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // lea eax,[ebx+ecx*4+0x10] ; nop
+    let code = [0x8Du8, 0x44, 0x8B, 0x10, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 5);
+}
+
+#[test]
+fn tradutor_alu_mem_fonte_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // and eax,[0x1100] ; nop
+    let code = [0x23u8, 0x05, 0x00, 0x11, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 7);
+}
+
+#[test]
+fn tradutor_alu_mem_destino_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add [0x3000],eax ; nop — destino em memória noutra página.
+    let code = [0x01u8, 0x05, 0x00, 0x30, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 7);
+}
+
+#[test]
+fn tradutor_alu_mem_destino_grava_flags_antes_do_store() {
+    use emu_cpu_jit::block::translate;
+    // add [0x3000],eax : o store (STR no guest) tem de vir DEPOIS da gravação
+    // dos metadados de flags (W_KIND no slot 10, STR W10, [X0, #40]).
+    let code = [0x01u8, 0x05, 0x00, 0x30, 0x00, 0x00];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    let pos_kind = blk
+        .code
+        .iter()
+        .position(|&w| w == 0xB900_280A) // STR W10, [X0, #40] (W_KIND)
+        .expect("o kind de flags deve ser gravado");
+    // O store do resultado usa X_EA (X5) como endereço: STR W6, [X5].
+    let pos_store = blk
+        .code
+        .iter()
+        .position(|&w| w == 0xB900_00A6) // STR W6, [X5]
+        .expect("o store do resultado deve existir");
+    assert!(
+        pos_kind < pos_store,
+        "metadados de flags antes do store (fault preciso)"
+    );
+}
+
+#[test]
+fn emissor_ubfm_w_codifica_uxtb() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.ubfm_w(0, 1, 0, 7);
+    // UXTB W0, W1
+    assert_eq!(a.code[0], 0x5300_1C20);
+}
+
+#[test]
+fn emissor_sbfm_w_codifica_sxtb() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.sbfm_w(0, 1, 0, 7);
+    // SXTB W0, W1
+    assert_eq!(a.code[0], 0x1300_1C20);
+}
+
+#[test]
+fn tradutor_movzx_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // movzx eax,al ; nop
+    let code = [0x0Fu8, 0xB6, 0xC0, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 4);
+}
+
+#[test]
+fn tradutor_movsx_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // movsx eax,ax ; nop
+    let code = [0x0Fu8, 0xBF, 0xC0, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 4);
+}
+
+#[test]
+fn tradutor_movzx_mem_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // movzx eax,byte [0x1100] ; nop
+    let code = [0x0Fu8, 0xB6, 0x05, 0x00, 0x11, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 8);
+}

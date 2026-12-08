@@ -684,3 +684,258 @@ fn diferencial_fpatan_misto_jit_interp() {
         f32::from_le_bytes(ebuf)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Shifts, imul, lea e ALU com memória (JIT efficiency, 2026-12-08).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn diferencial_shift_shl_1_flags() {
+    // mov eax,0x80000001 ; shl eax,1  -> eax=2, CF=1, OF=1
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x80, 0xD1, 0xE0];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_shift_shr_1_flags() {
+    // mov eax,0x80000003 ; shr eax,1  -> eax=0x40000001, CF=1, OF=1
+    let code = [0xB8u8, 0x03, 0x00, 0x00, 0x80, 0xD1, 0xE8];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_shift_sar_imm_flags() {
+    // mov eax,0x80000000 ; sar eax,4  -> eax=0xF8000000, CF=0, OF=0, SF=1
+    let code = [0xB8u8, 0x00, 0x00, 0x00, 0x80, 0xC1, 0xF8, 0x04];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_shift_shl_imm_overflow() {
+    // mov eax,0x40000000 ; shl eax,2  -> eax=0, CF=1, OF=1, ZF=1
+    let code = [0xB8u8, 0x00, 0x00, 0x00, 0x40, 0xC1, 0xE0, 0x02];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_shift_mem_destino() {
+    // shl dword [0x1100],1 ; mov eax,[0x1100]  ([0x1100]=0x40000000 -> 0x80000000)
+    let code = [
+        0xD1u8, 0x25, 0x00, 0x11, 0x00, 0x00, // shl dword [0x1100],1
+        0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x4000_0000)], Registers::default());
+}
+
+#[test]
+fn diferencial_imul_2_operandos_overflow() {
+    // mov eax,0x7FFFFFFF ; mov ebx,2 ; imul eax,ebx  -> eax=0xFFFFFFFE, CF=OF=1
+    let code = [
+        0xB8u8, 0xFF, 0xFF, 0xFF, 0x7F, // mov eax,0x7FFFFFFF
+        0xBB, 0x02, 0x00, 0x00, 0x00, // mov ebx,2
+        0x0F, 0xAF, 0xC3, // imul eax,ebx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_imul_2_operandos_negativo() {
+    // mov eax,-1 ; mov ebx,-1 ; imul eax,ebx  -> eax=1, CF=OF=0
+    let code = [
+        0xB8u8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax,-1
+        0xBB, 0xFF, 0xFF, 0xFF, 0xFF, // mov ebx,-1
+        0x0F, 0xAF, 0xC3, // imul eax,ebx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_imul_3_operandos() {
+    // mov ebx,100 ; imul eax,ebx,3  -> eax=300, CF=OF=0
+    let code = [
+        0xBBu8, 0x64, 0x00, 0x00, 0x00, // mov ebx,100
+        0x6B, 0xC3, 0x03, // imul eax,ebx,3
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_imul_3_operandos_overflow() {
+    // mov ebx,0x40000000 ; imul eax,ebx,4  -> eax=0, CF=OF=1
+    let code = [
+        0xBBu8, 0x00, 0x00, 0x00, 0x40, // mov ebx,0x40000000
+        0x6B, 0xC3, 0x04, // imul eax,ebx,4
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_lea_base_index_scale_disp() {
+    // mov ebx,0x1000 ; mov ecx,3 ; lea eax,[ebx+ecx*4+0x10]  -> eax=0x101C
+    let code = [
+        0xBBu8, 0x00, 0x10, 0x00, 0x00, // mov ebx,0x1000
+        0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx,3
+        0x8D, 0x44, 0x8B, 0x10, // lea eax,[ebx+ecx*4+0x10]
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_lea_disp8() {
+    // mov ebx,0x1000 ; lea eax,[ebx+0x20]  -> eax=0x1020
+    let code = [
+        0xBBu8, 0x00, 0x10, 0x00, 0x00, // mov ebx,0x1000
+        0x8D, 0x43, 0x20, // lea eax,[ebx+0x20]
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_alu_mem_fonte_and() {
+    // mov eax,0xFF00FF00 ; and eax,[0x1100]  ([0x1100]=0x0F0F0F0F -> eax=0x0F000F00)
+    let code = [
+        0xB8u8, 0x00, 0xFF, 0x00, 0xFF, // mov eax,0xFF00FF00
+        0x23, 0x05, 0x00, 0x11, 0x00, 0x00, // and eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x0F0F_0F0F)], Registers::default());
+}
+
+#[test]
+fn diferencial_cmp_mem_fonte() {
+    // mov eax,5 ; cmp eax,[0x1100]  ([0x1100]=5 -> ZF=1)
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x3B, 0x05, 0x00, 0x11, 0x00, 0x00, // cmp eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 5)], Registers::default());
+}
+
+#[test]
+fn diferencial_add_mem_destino() {
+    // mov eax,0x20 ; add [0x1100],eax ; mov ebx,[0x1100]
+    // ([0x1100]=0x100 -> 0x120, ebx=0x120)
+    let code = [
+        0xB8u8, 0x20, 0x00, 0x00, 0x00, // mov eax,0x20
+        0x01, 0x05, 0x00, 0x11, 0x00, 0x00, // add [0x1100],eax
+        0x8B, 0x1D, 0x00, 0x11, 0x00, 0x00, // mov ebx,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 3, &[(0x1100, 0x100)], Registers::default());
+}
+
+#[test]
+fn diferencial_jcc_apos_shl_1() {
+    // mov eax,0x80000000 ; shl eax,1 ; jc +1 ; inc ecx
+    // shl deixa CF=1, então o jc é tomado e o inc ecx é pulado (ecx=0).
+    let code = [
+        0xB8u8, 0x00, 0x00, 0x00, 0x80, // mov eax,0x80000000
+        0xD1, 0xE0, // shl eax,1
+        0x72, 0x01, // jc +1
+        0x41, // inc ecx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_morton_shape_mem_and_jcc() {
+    // Forma do loop interno da Morton: load, and com reg, jcc nativo.
+    // mov eax,0xFF ; mov edx,[0x1100] ; and edx,eax ; je +1 ; inc ebx ; nop
+    // ([0x1100]=0x100 -> and dá 0, ZF=1, je tomado, ebx=0; o alvo do je é o
+    // nop, para o código não escorrer para os zeros do arena.)
+    let code = [
+        0xB8u8, 0xFF, 0x00, 0x00, 0x00, // mov eax,0xFF
+        0x8B, 0x15, 0x00, 0x11, 0x00, 0x00, // mov edx,[0x1100]
+        0x23, 0xD0, // and edx,eax
+        0x74, 0x01, // je +1
+        0x43, // inc ebx
+        0x90, // nop (alvo do je)
+    ];
+    compare_with_mem(&code, 0x1000, 5, &[(0x1100, 0x100)], Registers::default());
+}
+
+#[test]
+fn diferencial_movzx_al() {
+    // mov eax,0x12345680 ; movzx ecx,al  -> ecx=0x80
+    let code = [
+        0xB8u8, 0x80, 0x56, 0x34, 0x12, // mov eax,0x12345680
+        0x0F, 0xB6, 0xC8, // movzx ecx,al
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movzx_ah() {
+    // mov eax,0x12348000 ; movzx ecx,ah  -> ecx=0x80 (ah = bits [15:8])
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x0F, 0xB6, 0xCC, // movzx ecx,ah
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movsx_al_negativo() {
+    // mov eax,0x12345680 ; movsx ecx,al  -> ecx=0xFFFFFF80
+    let code = [
+        0xB8u8, 0x80, 0x56, 0x34, 0x12, // mov eax,0x12345680
+        0x0F, 0xBE, 0xC8, // movsx ecx,al
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movsx_ah_negativo() {
+    // mov eax,0x12348000 ; movsx ecx,ah  -> ecx=0xFFFFFF80
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x0F, 0xBE, 0xCC, // movsx ecx,ah
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movzx_ax() {
+    // mov eax,0x12348000 ; movzx ecx,ax  -> ecx=0x8000
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x0F, 0xB7, 0xC8, // movzx ecx,ax
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movsx_ax_negativo() {
+    // mov eax,0x12348000 ; movsx ecx,ax  -> ecx=0xFFFF8000
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x0F, 0xBF, 0xC8, // movsx ecx,ax
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_movzx_mem_byte() {
+    // movzx eax,byte [0x1100]  ([0x1100]=0x80 -> eax=0x80)
+    let code = [0x0Fu8, 0xB6, 0x05, 0x00, 0x11, 0x00, 0x00];
+    compare_with_mem(&code, 0x1000, 1, &[(0x1100, 0x80)], Registers::default());
+}
+
+#[test]
+fn diferencial_movsx_mem_byte() {
+    // movsx eax,byte [0x1100]  ([0x1100]=0x80 -> eax=0xFFFFFF80)
+    let code = [0x0Fu8, 0xBE, 0x05, 0x00, 0x11, 0x00, 0x00];
+    compare_with_mem(&code, 0x1000, 1, &[(0x1100, 0x80)], Registers::default());
+}
+
+#[test]
+fn diferencial_movzx_mem_word() {
+    // movzx eax,word [0x1100]  ([0x1100]=0x8000 -> eax=0x8000)
+    let code = [0x0Fu8, 0xB7, 0x05, 0x00, 0x11, 0x00, 0x00];
+    compare_with_mem(&code, 0x1000, 1, &[(0x1100, 0x8000)], Registers::default());
+}
+
+#[test]
+fn diferencial_movsx_mem_word() {
+    // movsx eax,word [0x1100]  ([0x1100]=0x8000 -> eax=0xFFFF8000)
+    let code = [0x0Fu8, 0xBF, 0x05, 0x00, 0x11, 0x00, 0x00];
+    compare_with_mem(&code, 0x1000, 1, &[(0x1100, 0x8000)], Registers::default());
+}

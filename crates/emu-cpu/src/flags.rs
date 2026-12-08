@@ -137,6 +137,52 @@ pub fn set_logic_flags(flags: &mut u32, result: u32, size: u8) -> u32 {
     r
 }
 
+/// Flags de um shift (SHL/SHR/SAR) com contagem efetiva `n`.
+///
+/// Segue o interpretador: `set_logic_flags` no resultado, depois CF e OF.
+/// `dir`: 0 = SHL, 1 = SHR, 2 = SAR. Com `n == 0` nada muda (o hardware
+/// também não toca nas flags) — o chamador garante `1 <= n <= 31`, mas o
+/// guarda existe por defesa.
+pub fn set_shift_flags(flags: &mut u32, a: u32, n: u32, result: u32, size: u8, dir: u8) -> u32 {
+    if n == 0 {
+        return result & width_mask(size);
+    }
+    let bits = size as u32 * 8;
+    let (cf, of) = match dir {
+        0 => {
+            // SHL: CF = último bit deslocado para fora = bit (bits-n).
+            let cf = n <= bits && (a >> (bits - n)) & 1 != 0;
+            let of = ((result >> (bits - 1)) & 1) != (cf as u32);
+            (cf, of)
+        }
+        1 => {
+            // SHR: CF = bit (n-1); OF = MSB do original.
+            let cf = (a >> (n - 1)) & 1 != 0;
+            let of = (a >> (bits - 1)) & 1 != 0;
+            (cf, of)
+        }
+        _ => {
+            // SAR: CF = bit (n-1); OF = 0.
+            let cf = (a >> (n - 1)) & 1 != 0;
+            (cf, false)
+        }
+    };
+    let r = set_logic_flags(flags, result, size);
+    set(flags, EFlags::CF, cf);
+    set(flags, EFlags::OF, of);
+    r
+}
+
+/// Flags de um `imul` de 2/3 operandos: só CF e OF mudam (overflow do produto
+/// com sinal). SF/ZF/AF/PF ficam como estavam (o interpretador usa
+/// `set_of_cf`, que só toca CF/OF).
+pub fn set_imul_flags(flags: &mut u32, a: u32, b: u32) {
+    let prod = (a as i32 as i64) * (b as i32 as i64);
+    let ovf = prod != (prod as i32 as i64);
+    set(flags, EFlags::CF, ovf);
+    set(flags, EFlags::OF, ovf);
+}
+
 fn apply(flags: &mut u32, cf: bool, pf: bool, af: bool, zf: bool, sf: bool, of: bool) {
     set(flags, EFlags::CF, cf);
     set(flags, EFlags::PF, pf);
