@@ -197,7 +197,19 @@ fn debug_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 // ---- Lote do CRT/`KERNEL32` ----
 
-fn get_version(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn get_version(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `GetVersion()` NÃO recebe argumentos: devolve o DWORD da versão
+    // direto em eax — byte baixo = major, byte seguinte = minor, word
+    // alta = build (NT). "5.1.2600" (Windows XP SP3) = 0x0A28_0105.
+    // (Antes este handler era compartilhado com `GetVersionExA` e lia
+    // arg0 como ponteiro de OSVERSIONINFOA — com arg0 = 0 no caso do
+    // `GetVersion` sem argumentos, a leitura em 0x00000000 abortava o run
+    // na primeira chamada; foi o que travou o Antz no entry point.)
+    Ok(0x0A28_0105)
+}
+
+fn get_version_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `GetVersionExA(LPOSVERSIONINFOA)`: preenche a struct, devolve != 0.
     // OSVERSIONINFOA: largura=1, "5.1.2600" (Windows XP), platform 2.
     let ptr = ctx.arg32(0)?;
     let size = ctx.memory_read_u32(ptr)?;
@@ -277,6 +289,13 @@ fn heap_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // HeapSize(hHeap, flags, lpMem): devolve o tamanho real da alocação.
     let mem = ctx.arg32(2)?;
     Ok(ctx.heap_size(mem))
+}
+
+fn heap_validate(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapValidate(hHeap, dwFlags, lpMem): o heap do emulador é sempre
+    // válido — devolve TRUE. (Antz chama no boot; sem isso abortava em
+    // `UnimplementedImport`.)
+    Ok(1)
 }
 
 fn virtual_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1588,8 +1607,8 @@ pub fn module() -> HleModule {
             f("GetStartupInfoA", 1, get_startup_info_a),
             f("GetStartupInfoW", 1, get_startup_info_w),
             f("OutputDebugStringA", 1, debug_string_a),
-            f("GetVersion", 1, get_version),
-            f("GetVersionExA", 1, get_version),
+            f("GetVersion", 0, get_version),
+            f("GetVersionExA", 1, get_version_ex_a),
             f("GetVersionExW", 1, get_version_ex_w),
             // heap
             f("HeapCreate", 3, heap_create),
@@ -1599,6 +1618,7 @@ pub fn module() -> HleModule {
             f("HeapFree", 3, heap_free),
             f("HeapReAlloc", 4, heap_realloc),
             f("HeapSize", 3, heap_size),
+            f("HeapValidate", 3, heap_validate),
             // memória virtual
             f("VirtualAlloc", 4, virtual_alloc),
             f("VirtualFree", 3, virtual_free),

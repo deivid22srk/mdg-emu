@@ -869,10 +869,11 @@ fn idirect_input8(
         5 => Ok((0x8007_0000, 1)), // DIERR_NOTFOUND
         // RunControlPanel / Initialize
         6 | 7 => Ok((0, 2)),
-        // FindDevice
-        8 => Ok((0x8007_0000, 2)), // DIERR_NOTFOUND
-        // EnumDevicesBySemantics
-        9 => Ok((0, 4)),
+        // FindDevice(rguid, pszName, pguidInstance) — 3 args (era 2).
+        8 => Ok((0x8007_0000, 3)), // DIERR_NOTFOUND
+        // EnumDevicesBySemantics(pvUserData, callback, lpdiActionFormat,
+        // lpszActionMap, dwFlags) — 5 args (era 4).
+        9 => Ok((0, 5)),
         // ConfigureDevices
         10 => Ok((0, 4)),
         _ => Ok((0, 0)),
@@ -898,12 +899,14 @@ fn idirect_input_device8(
             }
             Ok((0, 1))
         }
-        // EnumObjects
-        4 => Ok((0, 4)),
-        // GetProperty(, , pPropData, , )
-        5 => Ok((0, 4)),
-        // SetProperty
-        6 => Ok((0, 5)),
+        // EnumObjects(callback, pvRef, dwFlags) — 3 args. (Era 4: o
+        // `call_com` limpava 1 dword a mais e o chkesp do CRT do Antz
+        // disparava "ESP was not properly saved" no `call *0x10(%ecx)`.)
+        4 => Ok((0, 3)),
+        // GetProperty(rguidProp, pdiph, pPropData) — 3 args (era 4).
+        5 => Ok((0, 3)),
+        // SetProperty(rguidProp, pdiph) — 2 args (era 5).
+        6 => Ok((0, 2)),
         // Acquire / Unacquire
         7 | 8 => Ok((0, 0)),
         // GetDeviceState(cbData, pvData): o estado devolvido é o formato que
@@ -952,9 +955,14 @@ fn idirect_input_device8(
         12 => Ok((0, 1)),
         // SetCooperativeLevel(hwnd, dwFlags) — 2 args.
         13 => Ok((0, 2)),
-        // GetObjectInfo / GetDeviceInfo
-        14 | 15 => Ok((0x8007_0001, 4)), // DIERR_OBJECTNOTFOUND
-        16 | 17 => Ok((0, 2)),
+        // GetObjectInfo(pdidoi, dwObj, dwHow) — 3 args.
+        14 => Ok((0x8007_0001, 3)), // DIERR_OBJECTNOTFOUND
+        // GetDeviceInfo(pdidi) — 1 arg.
+        15 => Ok((0x8007_0001, 1)), // DIERR_OBJECTNOTFOUND
+        // RunControlPanel(hwndOwner, dwFlags) — 2 args.
+        16 => Ok((0, 2)),
+        // Initialize(hinst, dwVersion, rguid) — 3 args.
+        17 => Ok((0, 3)),
         // CreateEffect(rguid, pEffect, ppEffect, pUnkOuter) — 4 args.
         18 => Ok((0x8000_4005, 4)), // E_NOTIMPL
         // EnumEffects(callback, pvRef, dwEffType) — 3 args.

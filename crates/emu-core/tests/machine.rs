@@ -42,6 +42,299 @@ fn soma_e_sai() {
 }
 
 #[test]
+fn get_version_returns_xp_dword() {
+    // `GetVersion()` não recebe argumentos: devolve o DWORD 0x0A28_0105
+    // (XP 5.1.2600) em eax e só desempilha o endereço de retorno.
+    // Regressão: o handler era compartilhado com `GetVersionExA` e lia
+    // arg0 como ponteiro de struct — com arg0 = 0, a leitura em
+    // 0x00000000 abortava o run na primeira chamada (Antz travava no
+    // entry point; o `insn` impresso era o teto do budget, não o real).
+    let mut m = emu_core::Machine::new().unwrap();
+    let thunk = m.thunks.register("kernel32.dll", "GetVersion");
+    // call thunk ; hlt
+    let rel = (thunk as i64 - (0x1000 + 5) as i64) as i32;
+    let mut code = vec![0xE8u8];
+    code.extend_from_slice(&rel.to_le_bytes());
+    code.push(0xF4);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.eax, 0x0A28_0105);
+    // stdcall com 0 args: só o endereço de retorno foi desempilhado.
+    assert_eq!(m.regs.esp, 0x0030_0800);
+}
+
+#[test]
+fn get_version_ex_a_fills_struct() {
+    // `GetVersionExA(&OSVERSIONINFOA)`: devolve != 0 e preenche major 5,
+    // minor 1, build 2600, platform 2 (NT).
+    let mut m = emu_core::Machine::new().unwrap();
+    let thunk = m.thunks.register("kernel32.dll", "GetVersionExA");
+    // push 0x00301000 ; call thunk ; hlt
+    let rel = (thunk as i64 - (0x1000 + 10) as i64) as i32;
+    let mut code = vec![0x68u8, 0x00, 0x10, 0x30, 0x00, 0xE8];
+    code.extend_from_slice(&rel.to_le_bytes());
+    code.push(0xF4);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    // OSVERSIONINFOA com dwOSVersionInfoSize = 276.
+    m.mem.write_u32(0x0030_1000, 276).unwrap();
+    m.start(0x1000, 0x0030_0800);
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.eax, 1);
+    assert_eq!(m.mem.read_u32(0x0030_1004).unwrap(), 5); // major
+    assert_eq!(m.mem.read_u32(0x0030_1008).unwrap(), 1); // minor
+    assert_eq!(m.mem.read_u32(0x0030_100c).unwrap(), 2600); // build
+    assert_eq!(m.mem.read_u32(0x0030_1010).unwrap(), 2); // platform NT
+    assert_eq!(m.regs.esp, 0x0030_0800);
+}
+
+#[test]
+fn cmdline_args_appended_to_guest_command_line() {
+    // `EMU_CMDLINE` (campo `cmdline_args`): os argumentos vão para a linha
+    // de comando do guest após o caminho do exe, entre aspas. Jogos como o
+    // Antz exigem um `-C<n>` e saem com 123 sem ele.
+    let mut m = emu_core::Machine::new().unwrap();
+    m.cmdline_args = "-C3".to_string();
+    let code = [0xF4u8]; // hlt
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    let mut bytes = Vec::new();
+    let mut p = m.cmd_line_ptr;
+    loop {
+        let b = m.mem.read_u8(p).unwrap();
+        if b == 0 {
+            break;
+        }
+        bytes.push(b);
+        p += 1;
+    }
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "\"C:\\game\\game.exe\" -C3"
+    );
+}
+
+#[test]
+fn set_windows_hook_ex_a_returns_fake_handle() {
+    // O Antz instala WH_KEYBOARD_LL (13) ou WH_KEYBOARD (2) no WinMain;
+    // sem o handler o run abortava em `UnimplementedImport`. O emulador
+    // não tem loop de hooks — devolve um HHOOK falso não-nulo.
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("user32.dll", "SetWindowsHookExA")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 0x0000_C001);
+    let f = m
+        .hle
+        .resolve("user32.dll", "UnhookWindowsHookEx")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 1);
+    let f = m
+        .hle
+        .resolve("user32.dll", "CallNextHookEx")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 0);
+}
+
+#[test]
+fn wsprintf_a_formats() {
+    // wsprintfA(out, fmt, ...) formata %d %s %c %u %x %% com largura.
+    let mut m = emu_core::Machine::new().unwrap();
+    let code = [0x90u8]; // nop
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.mem.write(0x0030_1000, b"hi\0").unwrap();
+    m.mem
+        .write(0x0030_1100, b"x=%d s=%s c=%c u=%u h=%08x %% done\0")
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
+    // Pilha: [ret][out][fmt][42]["hi"]['A'][7][0xAB]
+    let mut sp = 0x0030_0000u32;
+    for v in [0xABu32, 7, b'A' as u32, 0x0030_1000, 42, 0x0030_1100, 0x0030_2000] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve("user32.dll", "wsprintfA").unwrap().handler;
+    let ret = f(&mut m).unwrap();
+    let mut bytes = Vec::new();
+    let mut p = 0x0030_2000u32;
+    loop {
+        let b = m.mem.read_u8(p).unwrap();
+        if b == 0 {
+            break;
+        }
+        bytes.push(b);
+        p += 1;
+    }
+    let s = String::from_utf8(bytes).unwrap();
+    assert_eq!(s, "x=42 s=hi c=A u=7 h=000000ab % done");
+    assert_eq!(ret, s.len() as u32);
+}
+
+#[test]
+fn dialog_box_param_a_headless() {
+    // Diálogo modal headless: o proc guest é chamado com WM_INITDIALOG e
+    // depois WM_COMMAND/IDOK; sem EndDialog o resultado é 1 (IDOK).
+    let mut m = emu_core::Machine::new().unwrap();
+    // proc: grava `msg` em 0x0030_2f00, devolve 1, ret 16 (stdcall, 4 args).
+    let proc: [u8; 17] = [
+        0x8B, 0x44, 0x24, 0x08, // mov eax,[esp+8]
+        0xA3, 0x00, 0x2F, 0x30, 0x00, // mov [0x00302f00],eax
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xC2, 0x10, 0x00, // ret 16
+    ];
+    write_code(&mut m, 0x2000, &proc);
+    let code = [0xF4u8]; // hlt
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x4000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
+    // Pilha: [ret][hInstance][template=101][parent][proc=0x2000][init=0]
+    let mut sp = 0x0030_0000u32;
+    for v in [0u32, 0x2000, 0, 101, 0x0040_0000] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m
+        .hle
+        .resolve("user32.dll", "DialogBoxParamA")
+        .unwrap()
+        .handler;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 1);
+    assert_eq!(m.mem.read_u32(0x0030_2F00).unwrap(), 0x111); // último = WM_COMMAND
+    // EndDialog registra o resultado para DialogBoxParamA devolver.
+    let mut sp = 0x0030_0000u32;
+    for v in [7u32, 0x0000_C002] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve("user32.dll", "EndDialog").unwrap().handler;
+    assert_eq!(f(&mut m).unwrap(), 1);
+    assert_eq!(m.dialog_result, Some(7));
+    // SendDlgItemMessageA: valores plausíveis dos combos do diálogo.
+    let f = m
+        .hle
+        .resolve("user32.dll", "SendDlgItemMessageA")
+        .unwrap()
+        .handler;
+    for (msg, expected) in [(0x147u32, 0u32), (0x146, 1), (0x143, 0)] {
+        let mut sp = 0x0030_0000u32;
+        for v in [0u32, 0, msg, 1000, 0x0000_C002] {
+            sp -= 4;
+            m.mem.write_u32(sp, v).unwrap();
+        }
+        sp -= 4;
+        m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+        m.regs.esp = sp;
+        assert_eq!(f(&mut m).unwrap(), expected, "msg={msg:#x}");
+    }
+}
+
+#[test]
+fn heap_validate_returns_true() {
+    // HeapValidate(hHeap, dwFlags, lpMem) = TRUE (heap sempre válido).
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("kernel32.dll", "HeapValidate")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 1);
+}
+
+#[test]
+fn load_bitmap_a_returns_fake_handle() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("user32.dll", "LoadBitmapA")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 0x0001_0003);
+}
+
+#[test]
+fn enable_window_returns_true() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("user32.dll", "EnableWindow")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 1);
+}
+
+#[test]
+fn set_active_window_returns_main_hwnd() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("user32.dll", "SetActiveWindow")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 0);
+}
+
+#[test]
+fn get_focus_returns_main_hwnd() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let f = m
+        .hle
+        .resolve("user32.dll", "GetFocus")
+        .unwrap()
+        .handler;
+    assert_eq!(f(&mut m).unwrap(), 0);
+}
+
+#[test]
 fn call_hle_write_file() {
     let mut m = emu_core::Machine::new().unwrap();
     // Programa: WriteFile(stdout=0xF0000011, msg, 5, &written) e ret.

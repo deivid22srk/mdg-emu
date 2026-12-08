@@ -289,3 +289,59 @@ fn get_device_state_keyboard_autoenter() {
             .all(|&b| b == 0));
     }
 }
+
+/// Contagem de argumentos dos métodos COM DirectInput.
+///
+/// O `call_com` avança o ESP por `4 + 4*(1+n)` (stdcall, `this` na pilha),
+/// onde `n` é o 2º elemento do tuple do dispatch. Um `n` errado desloca a
+/// pilha do guest e o CRT debug do jogo dispara "The value of ESP was not
+/// properly saved" (`chkesp.c`, visto no Antz no `EnumObjects`: era 4, o
+/// real são 3 args — `callback, pvRef, dwFlags`). Os valores aqui são as
+/// assinaturas do `dinput.h`.
+#[test]
+fn com_arg_counts_match_dinput_signatures() {
+    let mut m = setup();
+    let zero_args = [0u32; 8];
+    let cases: &[(usize, &str, u32)] = &[
+        // (índice, interface, args reais)
+        (3, "IDirectInputDevice8", 1),  // GetCapabilities(pCaps)
+        (4, "IDirectInputDevice8", 3),  // EnumObjects(callback, pvRef, flags)
+        (5, "IDirectInputDevice8", 3),  // GetProperty(rguid, pdiph, pData)
+        (6, "IDirectInputDevice8", 2),  // SetProperty(rguid, pdiph)
+        (9, "IDirectInputDevice8", 2),  // GetDeviceState(cbData, pvData)
+        (10, "IDirectInputDevice8", 4), // GetDeviceData(cb, rgdod, pInOut, fl)
+        (11, "IDirectInputDevice8", 1), // SetDataFormat(lpdf)
+        (13, "IDirectInputDevice8", 2), // SetCooperativeLevel(hwnd, flags)
+        (14, "IDirectInputDevice8", 3), // GetObjectInfo(pdidoi, dwObj, dwHow)
+        (15, "IDirectInputDevice8", 1), // GetDeviceInfo(pdidi)
+        (16, "IDirectInputDevice8", 2), // RunControlPanel(hwndOwner, flags)
+        (17, "IDirectInputDevice8", 3), // Initialize(hinst, dwVersion, rguid)
+        (18, "IDirectInputDevice8", 4), // CreateEffect(rguid, pEff, ppEff, pUnk)
+        (19, "IDirectInputDevice8", 3), // EnumEffects(callback, pvRef, type)
+        (20, "IDirectInputDevice8", 2), // GetEffectInfo(pdei, rguid)
+        (21, "IDirectInputDevice8", 1), // GetForceFeedbackState(pdwOut)
+        (22, "IDirectInputDevice8", 1), // SendForceFeedbackCommand(flags)
+        (23, "IDirectInputDevice8", 3), // EnumCreatedEffectObjects(cb, pv, fl)
+        (24, "IDirectInputDevice8", 1), // Escape(pesc)
+        (25, "IDirectInputDevice8", 0), // Poll()
+        (26, "IDirectInputDevice8", 4), // SendDeviceData(cb, rgdod, pInOut, fl)
+        (3, "IDirectInput8", 3),        // CreateDevice(rguid, ppDev, pUnk)
+        (4, "IDirectInput8", 4),        // EnumDevices(type, cb, pvRef, flags)
+        (5, "IDirectInput8", 1),        // GetDeviceStatus(rguid)
+        (6, "IDirectInput8", 2),        // RunControlPanel(hwndOwner, flags)
+        (7, "IDirectInput8", 2),        // Initialize(hinst, dwVersion)
+        (8, "IDirectInput8", 3),        // FindDevice(rguid, name, pguid)
+        (9, "IDirectInput8", 5),        // EnumDevicesBySemantics(5 args)
+        (10, "IDirectInput8", 4),       // ConfigureDevices(cb, fmt, fl, pv)
+    ];
+    let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
+    for &(index, kind, expected) in cases {
+        let this = if kind == "IDirectInput8" { 0 } else { dev };
+        let (_ret, n) =
+            emu_core::d3d8::dispatch(&mut m, kind, index, this, &zero_args).unwrap();
+        assert_eq!(
+            n, expected as u32,
+            "{kind}:{index} limpa {n} args, o real são {expected}"
+        );
+    }
+}

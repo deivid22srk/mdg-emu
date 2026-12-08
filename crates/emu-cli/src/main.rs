@@ -161,6 +161,11 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     let bytes = std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?;
 
     let mut machine = emu_core::Machine::new()?;
+    // Argumentos extras da linha de comando do guest (ex.: EMU_CMDLINE="-C3"
+    // para o Antz Extreme Racing, que exige um `-C<n>` e sai com 123 sem ele).
+    if let Ok(args) = std::env::var("EMU_CMDLINE") {
+        machine.cmdline_args = args;
+    }
     // A pasta do jogo vira `C:\` no guest.
     if let Some(dir) = std::path::Path::new(path).parent() {
         machine.files.set_root(dir.to_path_buf());

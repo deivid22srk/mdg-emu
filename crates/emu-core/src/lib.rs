@@ -579,10 +579,17 @@ pub struct Machine {
     pub verify_jit: bool,
     /// Ponteiro para a linha de comando em memória do guest.
     pub cmd_line_ptr: u32,
+    /// Argumentos extras da linha de comando do guest (após o caminho do
+    /// exe, ex.: "-C3"). Vem de `EMU_CMDLINE` no emu-cli. Jogos como o
+    /// Antz Extreme Racing exigem um `-C<n>` (nível de detalhe) e saem
+    /// com código 123 sem ele — o parser retorna -1 quando não há switch.
+    pub cmdline_args: String,
     /// HWND da janela principal (0 = ainda não criada).
     pub main_hwnd: Address,
     /// `WndProc` do guest (capturado em `RegisterClassExA`), se registrado.
     pub wndproc: Address,
+    /// Resultado do último `EndDialog` (para `DialogBoxParamA` devolver).
+    pub dialog_result: Option<u32>,
     /// Fila de mensagens sintéticas pendentes: `(hwnd, message, wparam, lparam)`.
     pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
     /// HWND aguardando a injeção de ativação (feita após abrir o `.stream`).
@@ -950,8 +957,10 @@ impl Machine {
             op_stats: std::collections::HashMap::new(),
             verify_jit: false,
             cmd_line_ptr: 0,
+            cmdline_args: String::new(),
             main_hwnd: 0,
             wndproc: 0,
+            dialog_result: None,
             msg_queue: std::collections::VecDeque::new(),
             pending_activate_hwnd: None,
             pending_activate_done: false,
@@ -1391,7 +1400,11 @@ impl Machine {
             .ok();
         let _ = self.mem.write_u32(stack_top, 0);
         // Linha de comando real em memória do guest.
-        let cmd = format!("\"{}\"", self.module_path);
+        let cmd = if self.cmdline_args.is_empty() {
+            format!("\"{}\"", self.module_path)
+        } else {
+            format!("\"{}\" {}", self.module_path, self.cmdline_args)
+        };
         let bytes = cmd.as_bytes();
         let cmd_addr = self.heap_cursor;
         let page_start = cmd_addr & !0xFFF;
@@ -2744,6 +2757,14 @@ impl HleContext for Machine {
 
     fn set_main_hwnd(&mut self, hwnd: Address) {
         self.main_hwnd = hwnd;
+    }
+
+    fn dialog_result(&self) -> Option<u32> {
+        self.dialog_result
+    }
+
+    fn set_dialog_result(&mut self, result: u32) {
+        self.dialog_result = Some(result);
     }
 
     fn dispatch_exception(&mut self, code: u32) -> bool {

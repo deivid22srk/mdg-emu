@@ -271,6 +271,12 @@ fn load_cursor_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0001_0002)
 }
 
+/// `LoadBitmapA(hInstance, lpBitmapName)`: devolve um HBITMAP falso
+/// (o bitmap nunca é desenhado — o diálogo é headless).
+fn load_bitmap_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0001_0003)
+}
+
 fn get_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0002_0000)
 }
@@ -294,6 +300,200 @@ fn get_stock_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn wsprintf_w(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // Não formatamos; devolve 0 (o jogo raramente depende disso no menu).
     Ok(0)
+}
+
+/// `wsprintfA(lpOut, lpFmt, ...)`: formata como sprintf e devolve o número
+/// de caracteres (sem o NUL). Variádico (__cdecl): o chamador limpa a
+/// pilha; o HLE só desempilha o endereço de retorno (registrado com 0
+/// args). Suporta %s %c %d %i %u %x %X %% com largura/preenchimento.
+/// (Antz Extreme Racing usa para montar strings como "Processing
+/// Textures"; sem isso o run abortava em `UnimplementedImport`.)
+fn wsprintf_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let fmt = String::from_utf8_lossy(&fmt);
+    let mut result = String::new();
+    let mut arg_idx = 2u32;
+    let mut it = fmt.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            result.push(c);
+            continue;
+        }
+        if it.peek() == Some(&'%') {
+            it.next();
+            result.push('%');
+            continue;
+        }
+        let mut left = false;
+        let mut zero = false;
+        loop {
+            match it.peek() {
+                Some('-') => {
+                    left = true;
+                    it.next();
+                }
+                Some('0') => {
+                    zero = true;
+                    it.next();
+                }
+                Some('+') | Some(' ') | Some('#') => {
+                    it.next();
+                }
+                _ => break,
+            }
+        }
+        let mut width = String::new();
+        while let Some(&d) = it.peek() {
+            if d.is_ascii_digit() {
+                width.push(d);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        let width: usize = width.parse().unwrap_or(0);
+        let mut prec: Option<usize> = None;
+        if it.peek() == Some(&'.') {
+            it.next();
+            let mut p = String::new();
+            while let Some(&d) = it.peek() {
+                if d.is_ascii_digit() {
+                    p.push(d);
+                    it.next();
+                } else {
+                    break;
+                }
+            }
+            prec = p.parse().ok();
+        }
+        let spec = it.next().unwrap_or('\0');
+        let arg = ctx.arg32(arg_idx)?;
+        arg_idx += 1;
+        let mut piece = match spec {
+            's' => {
+                let s = ctx.memory_read_cstr(arg, 8192)?;
+                let s = String::from_utf8_lossy(&s).into_owned();
+                match prec {
+                    Some(p) => s.chars().take(p).collect(),
+                    None => s,
+                }
+            }
+            'c' => ((arg as u8) as char).to_string(),
+            'd' | 'i' => (arg as i32).to_string(),
+            'u' => arg.to_string(),
+            'x' => format!("{arg:x}"),
+            'X' => format!("{arg:X}"),
+            _ => format!("%{spec}"),
+        };
+        if piece.len() < width {
+            let pad = width - piece.len();
+            let padch = if zero && !left { '0' } else { ' ' };
+            if left {
+                piece.push_str(&padch.to_string().repeat(pad));
+            } else {
+                let mut p = padch.to_string().repeat(pad);
+                p.push_str(&piece);
+                piece = p;
+            }
+        }
+        result.push_str(&piece);
+    }
+    ctx.memory_write_buf(out, result.as_bytes())?;
+    ctx.memory_write_buf(out.wrapping_add(result.len() as u32), &[0])?;
+    Ok(result.len() as u32)
+}
+
+/// HWND falso do diálogo modal headless (distinto do hook `0xC001`).
+const DIALOG_HWND: u32 = 0x0000_C002;
+
+/// `DialogBoxParamA(hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam)`:
+/// diálogo modal SEM UI (o emulador é headless). Chama o proc do jogo com
+/// WM_INITDIALOG e depois simula o usuário pressionando "Start Game"
+/// (WM_COMMAND/IDOK). O proc chama `EndDialog`, que registra o resultado;
+/// devolvemos esse resultado (1 = IDOK se o proc não terminou o diálogo).
+/// (Antz Extreme Racing: diálogo 101 "Supersonic Presents:" — escolha de
+/// placa/modo de vídeo; sem isso o boot parava em `UnimplementedImport`.)
+fn dialog_box_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let proc = ctx.arg32(3)?;
+    let init_param = ctx.arg32(4)?;
+    const WM_INITDIALOG: u32 = 0x110;
+    const WM_COMMAND: u32 = 0x111;
+    const IDOK: u32 = 1;
+    if proc != 0 {
+        ctx.call_guest(proc, &[DIALOG_HWND, WM_INITDIALOG, 0, init_param])?;
+        ctx.call_guest(proc, &[DIALOG_HWND, WM_COMMAND, IDOK, 0])?;
+    }
+    Ok(ctx.dialog_result().unwrap_or(IDOK))
+}
+
+/// `EndDialog(hDlg, nResult)`: encerra o diálogo modal; o resultado fica
+/// guardado para `DialogBoxParamA` devolver. Devolve TRUE.
+fn end_dialog(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let result = ctx.arg32(1)?;
+    ctx.set_dialog_result(result);
+    Ok(1)
+}
+
+/// `SendDlgItemMessageA(hDlg, nIDDlgItem, Msg, wParam, lParam)`: controles
+/// de diálogo não são janelas reais aqui — devolve valores plausíveis para
+/// os combos do diálogo de setup (CB_GETCURSEL=0 = primeiro item,
+/// CB_GETCOUNT=1, CB_ADDSTRING=0).
+fn send_dlg_item_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let msg = ctx.arg32(2)?;
+    let wparam = ctx.arg32(3)?;
+    let lparam = ctx.arg32(4)?;
+    const CB_ADDSTRING: u32 = 0x143;
+    const CB_GETCOUNT: u32 = 0x146;
+    const CB_GETCURSEL: u32 = 0x147;
+    const CB_GETLBTEXT: u32 = 0x148;
+    const CB_SETCURSEL: u32 = 0x14E;
+    const CB_RESETCONTENT: u32 = 0x14B;
+    const BM_GETCHECK: u32 = 0xF0;
+    const BM_SETCHECK: u32 = 0xF1;
+    const WM_GETTEXT: u32 = 0x0D;
+    const WM_SETTEXT: u32 = 0x0C;
+    Ok(match msg {
+        CB_GETCURSEL => 0,
+        CB_GETCOUNT => 1,
+        CB_ADDSTRING | CB_SETCURSEL | CB_RESETCONTENT | BM_GETCHECK | BM_SETCHECK => 0,
+        CB_GETLBTEXT => {
+            if lparam != 0 {
+                ctx.memory_write_buf(lparam, &[0])?;
+            }
+            0
+        }
+        WM_GETTEXT => {
+            if lparam != 0 && wparam > 0 {
+                ctx.memory_write_buf(lparam, &[0])?;
+            }
+            0
+        }
+        WM_SETTEXT => 1,
+        _ => 0,
+    })
+}
+
+/// `SetFocus(hWnd)`: devolve o próprio HWND (não há foco real).
+fn set_focus(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.arg32(0)?)
+}
+
+/// `EnableWindow(hWnd, bEnable)`: devolve TRUE (não há janela real).
+fn enable_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `SetActiveWindow(hWnd)`: devolve o HWND ativo anterior (a janela
+/// principal, ou 0 se ainda não criada).
+fn set_active_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.main_hwnd())
+}
+
+/// `GetFocus()`: devolve o HWND com foco (a janela principal, ou 0).
+fn get_focus(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.main_hwnd())
 }
 
 fn get_last_active_popup(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -334,6 +534,28 @@ fn get_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(auto_key_state(ctx.arg32(0)?))
+}
+
+/// `SetWindowsHookExA(idHook, lpfn, hmod, dwThreadId)`: instala um hook de
+/// teclado/mouse. O emulador não tem um loop de hooks do Windows — o
+/// teclado chega via DirectInput/WM_KEYDOWN — então devolvemos um HHOOK
+/// falso não-nulo para o jogo seguir como se o hook estivesse instalado.
+/// O proc do jogo nunca é chamado pelo emulador.
+/// (Antz Extreme Racing instala WH_KEYBOARD_LL (13) ou WH_KEYBOARD (2)
+/// no WinMain; sem isso o run abortava em `UnimplementedImport`.)
+fn set_windows_hook_ex_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0000_C001)
+}
+
+/// `UnhookWindowsHookEx(hhk)`: remove o hook. Aceita o handle falso.
+fn unhook_windows_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `CallNextHookEx(hhk, nCode, wParam, lParam)`: passa o evento ao próximo
+/// hook da cadeia. O proc do jogo nunca roda aqui; devolve 0.
+fn call_next_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
 }
 
 /// Estado de tecla para `GetKeyState`/`GetAsyncKeyState`.
@@ -537,6 +759,7 @@ pub fn module() -> HleModule {
             f("IsIconic", 1, is_iconic),
             f("LoadIconA", 2, load_icon_a),
             f("LoadCursorA", 2, load_cursor_a),
+            f("LoadBitmapA", 2, load_bitmap_a),
             // GDI mínimo
             f("GetDC", 1, get_dc),
             f("ReleaseDC", 2, release_dc),
@@ -544,6 +767,7 @@ pub fn module() -> HleModule {
             f("SetRect", 5, set_rect),
             f("GetStockObject", 1, get_stock_object),
             f("wsprintfW", 0, wsprintf_w),
+            f("wsprintfA", 0, wsprintf_a),
             f("GetLastActivePopup", 1, get_last_active_popup),
             f("GetWindowTextA", 3, get_window_text_a),
             f("SetWindowTextA", 2, set_window_text_a),
@@ -554,6 +778,16 @@ pub fn module() -> HleModule {
             f("BringWindowToTop", 1, bring_window_to_top),
             f("GetKeyState", 1, get_key_state),
             f("GetAsyncKeyState", 1, get_async_key_state),
+            f("SetWindowsHookExA", 4, set_windows_hook_ex_a),
+            f("UnhookWindowsHookEx", 1, unhook_windows_hook_ex),
+            f("CallNextHookEx", 4, call_next_hook_ex),
+            f("DialogBoxParamA", 5, dialog_box_param_a),
+            f("EndDialog", 2, end_dialog),
+            f("SendDlgItemMessageA", 5, send_dlg_item_message_a),
+            f("SetFocus", 1, set_focus),
+            f("EnableWindow", 2, enable_window),
+            f("SetActiveWindow", 1, set_active_window),
+            f("GetFocus", 0, get_focus),
             f("ScreenToClient", 2, screen_to_client),
             f("GetSysColor", 1, get_sys_color),
             f("SetCursor", 1, set_cursor),

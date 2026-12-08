@@ -139,6 +139,13 @@ pub trait HleContext {
     /// Define o HWND da janela principal.
     fn set_main_hwnd(&mut self, hwnd: Address);
 
+    /// Resultado do último `EndDialog` (o valor com que o diálogo modal
+    /// foi encerrado), se algum diálogo já terminou.
+    fn dialog_result(&self) -> Option<u32>;
+
+    /// Registra o resultado de `EndDialog`.
+    fn set_dialog_result(&mut self, result: u32);
+
     /// `WndProc` do guest (capturado em `RegisterClassExA`/`CreateWindowExA`).
     fn wndproc(&self) -> Address;
 
