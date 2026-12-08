@@ -74,6 +74,30 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
     }
 }
 
+/// Módulo HLE de `d3d8d.dll` (versão debug do D3D8 — só `DebugSetMute`).
+///
+/// O helper lazy-init do jogo (0x5279de) resolve o `DebugSetMute` das DUAS
+/// DLLs (`d3d8.dll` e `d3d8d.dll`) e chama as duas em sequência (a segunda
+/// por tail-call); sem este módulo o run abortava no segundo call com
+/// `UnimplementedImport d3d8d.dll!DebugSetMute`.
+pub fn d3d8d_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn debug_set_mute(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _mute = ctx.arg32(0)?;
+        Ok(0) // S_OK
+    }
+    HleModule {
+        dll: "d3d8d.dll",
+        functions: vec![HleFunction {
+            dll: "d3d8d.dll",
+            name: "DebugSetMute",
+            convention: CallingConvention::Stdcall,
+            stack_args: 1,
+            handler: debug_set_mute,
+        }],
+    }
+}
+
 /// Módulo HLE mínimo de `ole32.dll` (COM básico).
 pub fn ole32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
@@ -928,6 +952,7 @@ impl Machine {
                 r.add_module(emu_win32_ui::module());
                 r.add_module(emu_win32_ui::gdi_module());
                 r.add_module(d3d8_module());
+                r.add_module(d3d8d_module());
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());
@@ -2519,7 +2544,45 @@ impl Machine {
         // `stdcall` (D3D8 real): o `this` foi empilhado como 1º argumento. O
         // compilador às vezes também deixa o mesmo `this` em `ecx`, então tratar
         // `ecx == [esp+4]` como `stdcall` evita falso `thiscall`.
-        let this_on_stack = first_is_obj && (!ecx_is_obj || first == self.regs.ecx);
+        //
+        // Mas "é objeto COM?" não basta para decidir: o `ecx` pode conter
+        // OUTRO objeto COM (ex.: a textura passada como argumento de
+        // `SetTexture`), e aí o heurístico antigo classificava um `stdcall`
+        // como `thiscall` — usava o `this` errado e limpava 1 argumento a
+        // menos, deixando a pilha 4 bytes deslocada e fazendo o `ret` do
+        // chamador pular para 0 (Antz após o logo, helper 0x4fc6f0).
+        // Decisão pelo slot da vtable: o thunk executado (`eip` atual) veio
+        // do slot `index` da vtable do `this` real, então `[this]` aponta
+        // para uma vtable cujo slot `index` É este thunk. Testa os dois
+        // candidatos e só cai no heurístico antigo se nenhum bater.
+        let thunk_eip = self.regs.eip;
+        let slot_matches = |obj: u32| -> bool {
+            self.com.by_this(obj).is_some()
+                && self
+                    .mem
+                    .read_u32(obj)
+                    .map(|vt| {
+                        self.mem
+                            .read_u32(vt.wrapping_add(index as u32 * 4))
+                            .map(|slot| slot == thunk_eip)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+        };
+        let first_matches = slot_matches(first);
+        let ecx_matches = slot_matches(self.regs.ecx);
+        let this_on_stack = if first_matches && ecx_matches {
+            // Ambos batem (dois objetos do mesmo tipo): ambíguo. O D3D8 —
+            // o maior usuário de COM aqui — é `stdcall`, então prefere a
+            // pilha. Quando é o mesmo objeto (`first == ecx`) dá no mesmo.
+            true
+        } else if first_matches {
+            true
+        } else if ecx_matches {
+            false
+        } else {
+            first_is_obj && (!ecx_is_obj || first == self.regs.ecx)
+        };
         let (this, arg_base) = if this_on_stack {
             (first, self.regs.esp.wrapping_add(8))
         } else {
