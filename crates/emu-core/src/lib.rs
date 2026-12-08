@@ -2931,6 +2931,12 @@ impl HleContext for Machine {
         self.msg_queue.pop_front()
     }
 
+    /// Peek não-destrutivo O(1) (o default do trait drena e re-enfileira,
+    /// O(n) por Peek — o loop do RenderWare dá Peek a cada frame).
+    fn peek_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
+        self.msg_queue.front().copied()
+    }
+
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
         let proc = self.wndproc;
         if self.hle_trace {
