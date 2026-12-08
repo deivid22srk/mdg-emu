@@ -36,7 +36,7 @@ pub const THREAD_SLICE: u64 = 20_000;
 /// Tamanho da pilha de cada thread de guest (256 KiB).
 pub const THREAD_STACK_SIZE: u32 = 256 * 1024;
 
-/// Módulo HLE de `d3d8.dll` (só `Direct3DCreate8`; o resto é COM).
+/// Módulo HLE de `d3d8.dll` (`Direct3DCreate8` + `DebugSetMute`; o resto é COM).
 pub fn d3d8_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     fn direct3d_create8(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
@@ -44,15 +44,33 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
         let obj = ctx.create_com("IDirect3D8", emu_d3d8::IDIRECT3D8, &[0; 8]);
         Ok(obj)
     }
+    // DebugSetMute(BOOL bMute) -> HRESULT: silencia a saída de debug do
+    // D3D8. No-op: o jogo (Madagascar) resolve via GetProcAddress num
+    // helper lazy-init (0x5279de) depois do load e chama com mute=1; sem
+    // handler o run abortava com UnimplementedImport (o binário com o
+    // imul correto — 8087ada — toma esse caminho, como no hardware real).
+    fn debug_set_mute(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _mute = ctx.arg32(0)?;
+        Ok(0) // S_OK
+    }
     HleModule {
         dll: "d3d8.dll",
-        functions: vec![HleFunction {
-            dll: "d3d8.dll",
-            name: "Direct3DCreate8",
-            convention: CallingConvention::Stdcall,
-            stack_args: 1,
-            handler: direct3d_create8,
-        }],
+        functions: vec![
+            HleFunction {
+                dll: "d3d8.dll",
+                name: "Direct3DCreate8",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: direct3d_create8,
+            },
+            HleFunction {
+                dll: "d3d8.dll",
+                name: "DebugSetMute",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: debug_set_mute,
+            },
+        ],
     }
 }
 
