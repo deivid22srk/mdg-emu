@@ -49,6 +49,11 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
     // helper lazy-init (0x5279de) depois do load e chama com mute=1; sem
     // handler o run abortava com UnimplementedImport (o binário com o
     // imul correto — 8087ada — toma esse caminho, como no hardware real).
+    // CONVENÇÃO: Cdecl, não Stdcall — o código do jogo faz caller-cleanup:
+    // o helper dá `pop %ecx` após o call (0x527a5d) e o chamador do helper
+    // também dá `pop %ecx` após o call (0x5262a8). Com Stdcall o HLE
+    // limpava o arg E o `pop` comia o endereço de retorno — o tail-call
+    // para o segundo DebugSetMute lia ret=[esp]=1 e pulava para 0x00000001.
     fn debug_set_mute(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let _mute = ctx.arg32(0)?;
         Ok(0) // S_OK
@@ -66,7 +71,7 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
             HleFunction {
                 dll: "d3d8.dll",
                 name: "DebugSetMute",
-                convention: CallingConvention::Stdcall,
+                convention: CallingConvention::Cdecl,
                 stack_args: 1,
                 handler: debug_set_mute,
             },
@@ -80,6 +85,8 @@ pub fn d3d8_module() -> emu_api::hle::HleModule {
 /// DLLs (`d3d8.dll` e `d3d8d.dll`) e chama as duas em sequência (a segunda
 /// por tail-call); sem este módulo o run abortava no segundo call com
 /// `UnimplementedImport d3d8d.dll!DebugSetMute`.
+/// Convenção Cdecl (ver o comentário no `d3d8_module`): o jogo faz
+/// caller-cleanup (`pop %ecx` após cada call).
 pub fn d3d8d_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     fn debug_set_mute(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
@@ -91,7 +98,7 @@ pub fn d3d8d_module() -> emu_api::hle::HleModule {
         functions: vec![HleFunction {
             dll: "d3d8d.dll",
             name: "DebugSetMute",
-            convention: CallingConvention::Stdcall,
+            convention: CallingConvention::Cdecl,
             stack_args: 1,
             handler: debug_set_mute,
         }],
