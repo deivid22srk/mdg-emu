@@ -156,9 +156,18 @@ pub struct VulkanGpu {
     /// `loadOp=LOAD` (flush do `readback`, preserva o último frame).
     /// Só diferem no `loadOp`, então pipelines criados contra um valem
     /// para o outro (compatibilidade de render pass não olha `loadOp`).
+    /// Ambas têm anexo de profundidade (o jogo cria depth-stencil e
+    /// depende do teste Z; sem ele a grama cobre a pista).
     render_pass_clear: Option<vk::RenderPass>,
     render_pass_load: Option<vk::RenderPass>,
-    /// Framebuffer sobre `rt_view`; recriado quando o extent muda.
+    /// Imagem de profundidade (D32_SFLOAT) + view, no extent do alvo.
+    /// Recriada quando o extent muda; o framebuffer é invalidado junto.
+    depth_image: Option<vk::Image>,
+    depth_memory: Option<vk::DeviceMemory>,
+    depth_view: Option<vk::ImageView>,
+    depth_extent: Option<Extent2D>,
+    /// Framebuffer sobre `rt_view` + `depth_view`; recriado quando o
+    /// extent muda.
     framebuffer: Option<vk::Framebuffer>,
     fb_extent: Option<Extent2D>,
     /// Layout vazio (sem descriptor sets nem push constants).
@@ -180,7 +189,7 @@ pub struct VulkanGpu {
     /// no `Drop` (após `device_wait_idle`).
     retired_scratch: Vec<VkBuffer>,
     /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend) → pipeline.
-    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32, bool, bool, Blend, Blend), vk::Pipeline>,
+    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32, bool, bool, Blend, Blend, bool), vk::Pipeline>,
     /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
     draws_skipped_fvf: u64,
     skipped_fvf_logged: HashSet<u32>,
@@ -579,6 +588,10 @@ impl VulkanGpu {
             rt_layout: vk::ImageLayout::UNDEFINED,
             render_pass_clear: None,
             render_pass_load: None,
+            depth_image: None,
+            depth_memory: None,
+            depth_view: None,
+            depth_extent: None,
             framebuffer: None,
             fb_extent: None,
             pipeline_layout: None,
@@ -1176,6 +1189,86 @@ impl VulkanGpu {
         Ok(())
     }
 
+
+    /// Garante a imagem de profundidade (D32_SFLOAT) no extent do alvo.
+    /// Recria quando o extent muda (e invalida o framebuffer). O jogo
+    /// cria depth-stencil e depende do teste Z; sem ele a grama (desenhada
+    /// por último) cobre a pista de terra que está por cima dela.
+    fn ensure_depth(&mut self) -> EmuResult<()> {
+        if self.depth_extent == Some(self.rt_extent) && self.depth_view.is_some() {
+            return Ok(());
+        }
+        if let Some(view) = self.depth_view.take() {
+            unsafe { self.device.destroy_image_view(view, None) };
+        }
+        if let Some(image) = self.depth_image.take() {
+            unsafe { self.device.destroy_image(image, None) };
+        }
+        if let Some(mem) = self.depth_memory.take() {
+            unsafe { self.device.free_memory(mem, None) };
+        }
+        if let Some(fb) = self.framebuffer.take() {
+            unsafe { self.device.destroy_framebuffer(fb, None) };
+        }
+        self.depth_extent = None;
+        let extent = vk::Extent3D {
+            width: self.rt_extent.width,
+            height: self.rt_extent.height,
+            depth: 1,
+        };
+        let ci = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::D32_SFLOAT)
+            .extent(extent)
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        // SAFETY: ci válido.
+        let image = unsafe { self.device.create_image(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_image (depth): {e}")))?;
+        // SAFETY: image válida.
+        let req = unsafe { self.device.get_image_memory_requirements(image) };
+        let mem_type = find_memory_type(
+            &self.instance,
+            self.physical,
+            req.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )
+        .or_else(|_| {
+            find_memory_type(
+                &self.instance,
+                self.physical,
+                req.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+        })?;
+        let alloc = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(mem_type);
+        // SAFETY: alloc válido.
+        let memory = unsafe { self.device.allocate_memory(&alloc, None) }
+            .map_err(|e| EmuError::Gpu(format!("allocate_memory (depth): {e}")))?;
+        // SAFETY: image e memory válidos.
+        unsafe { self.device.bind_image_memory(image, memory, 0) }
+            .map_err(|e| EmuError::Gpu(format!("bind_image_memory (depth): {e}")))?;
+        let view = create_image_view(
+            &self.device,
+            image,
+            vk::Format::D32_SFLOAT,
+            vk::ImageAspectFlags::DEPTH,
+        )?;
+        self.depth_image = Some(image);
+        self.depth_memory = Some(memory);
+        self.depth_view = Some(view);
+        self.depth_extent = Some(self.rt_extent);
+        Ok(())
+    }
+
     /// Render pass sobre `rt_image` (formato `B8G8R8A8_UNORM`).
     /// `load=false` limpa o anexo (`Present`); `load=true` preserva o
     /// conteúdo (`readback` de um frame em voo). Só o `loadOp` difere —
@@ -1202,21 +1295,50 @@ impl VulkanGpu {
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        // Anexo de profundidade: limpo a cada `Present` (1.0 = longe),
+        // preservado no `readback` (o flush redesenha por cima do frame).
+        let depth_attachment = vk::AttachmentDescription::default()
+            .format(vk::Format::D32_SFLOAT)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(if load {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            })
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+            .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         let color_ref = vk::AttachmentReference::default()
             .attachment(0)
             .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        let depth_ref = vk::AttachmentReference::default()
+            .attachment(1)
+            .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         let subpass = vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-            .color_attachments(std::slice::from_ref(&color_ref));
+            .color_attachments(std::slice::from_ref(&color_ref))
+            .depth_stencil_attachment(&depth_ref);
         let dep = vk::SubpassDependency::default()
             .src_subpass(vk::SUBPASS_EXTERNAL)
             .dst_subpass(0)
-            .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-            .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .src_stage_mask(
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+            )
+            .dst_stage_mask(
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+            )
             .src_access_mask(vk::AccessFlags::empty())
-            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+            .dst_access_mask(
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            );
+        let attachments = [attachment, depth_attachment];
         let ci = vk::RenderPassCreateInfo::default()
-            .attachments(std::slice::from_ref(&attachment))
+            .attachments(&attachments)
             .subpasses(std::slice::from_ref(&subpass))
             .dependencies(std::slice::from_ref(&dep));
         // SAFETY: create_info válido.
@@ -1226,8 +1348,9 @@ impl VulkanGpu {
         Ok(rp)
     }
 
-    /// Framebuffer sobre `rt_view`, no extent corrente.
+    /// Framebuffer sobre `rt_view` + `depth_view`, no extent corrente.
     fn framebuffer(&mut self) -> EmuResult<vk::Framebuffer> {
+        self.ensure_depth()?;
         if let Some(fb) = self.framebuffer {
             if self.fb_extent == Some(self.rt_extent) {
                 return Ok(fb);
@@ -1237,9 +1360,13 @@ impl VulkanGpu {
             self.framebuffer = None;
         }
         let render_pass = self.render_pass(false)?;
+        let depth_view = self.depth_view.ok_or_else(|| {
+            EmuError::Gpu("framebuffer sem depth_view".to_string())
+        })?;
+        let attachments = [self.rt_view, depth_view];
         let ci = vk::FramebufferCreateInfo::default()
             .render_pass(render_pass)
-            .attachments(std::slice::from_ref(&self.rt_view))
+            .attachments(&attachments)
             .width(self.rt_extent.width)
             .height(self.rt_extent.height)
             .layers(1);
@@ -1759,9 +1886,19 @@ impl VulkanGpu {
         stride: u32,
         textured: bool,
         blend: (bool, Blend, Blend),
+        depth_test: bool,
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
-        let key = (fvf, topology, stride, textured, blend.0, blend.1, blend.2);
+        let key = (
+            fvf,
+            topology,
+            stride,
+            textured,
+            blend.0,
+            blend.1,
+            blend.2,
+            depth_test,
+        );
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
@@ -1828,12 +1965,14 @@ impl VulkanGpu {
             .line_width(1.0);
         let ms = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        // Sem depth buffer por enquanto (sem `CreateDepthStencilSurface`
-        // real no HLE); o jogo desenha geometria pré-transformada em
-        // ordem de pintor.
+        // Teste Z (só para geometria 3D — os draws 2D pré-transformados
+        // 0x144 usam a ordem de pintor, como antes; o `depth_test` vem
+        // do chamador). O jogo cria depth-stencil e a pista de terra
+        // (mais alta) depende dele para aparecer sobre a grama.
         let ds = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false);
+            .depth_test_enable(depth_test)
+            .depth_write_enable(depth_test)
+            .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         // Blend do D3D8 (`SetRenderState`): os fatores valem para cor e
         // alfa (o D3D8 não separa os dois).
         let (blend_enable, blend_src, blend_dst) = blend;
@@ -1966,6 +2105,11 @@ impl VulkanGpu {
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
             // já é o resultado final. O 0x142 e o 0x152 TÊM difusa real,
             // então o passe 2 roda para eles (como para o 0x144).
+            // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152 — o
+            // `pipeline_fvf` já foi normalizado para 0x144, então usa o
+            // `d.fvf` original). Os draws 2D 0x144 seguem a ordem de
+            // pintor, como antes.
+            let depth_test = d.fvf != FVF_XYZRHW_DIFFUSE_TEX1;
             let modulate = if textured && !d.blend.0 && d.fvf != FVF_XYZ_TEX1 {
                 match self.pipeline_for(
                     pipeline_fvf,
@@ -1973,6 +2117,7 @@ impl VulkanGpu {
                     pipeline_stride,
                     false,
                     (true, Blend::DstColor, Blend::Zero),
+                    depth_test,
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -1989,6 +2134,7 @@ impl VulkanGpu {
                 pipeline_stride,
                 textured,
                 d.blend,
+                depth_test,
             ) {
                 Ok(p) => p,
                 Err(e) => {
@@ -2104,11 +2250,19 @@ impl VulkanGpu {
                 &[to_attachment],
             );
 
-            let clear_value = vk::ClearValue {
-                color: vk::ClearColorValue {
-                    float32: [clear.r, clear.g, clear.b, clear.a],
+            let clear_values = [
+                vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [clear.r, clear.g, clear.b, clear.a],
+                    },
                 },
-            };
+                vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 1.0,
+                        stencil: 0,
+                    },
+                },
+            ];
             let rp_begin = vk::RenderPassBeginInfo::default()
                 .render_pass(render_pass)
                 .framebuffer(framebuffer)
@@ -2119,7 +2273,7 @@ impl VulkanGpu {
                         height: extent.height,
                     },
                 })
-                .clear_values(std::slice::from_ref(&clear_value));
+                .clear_values(&clear_values);
             device.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
 
             let viewport = vk::Viewport {
@@ -3042,6 +3196,15 @@ impl Drop for VulkanGpu {
             }
             if let Some(fb) = self.framebuffer.take() {
                 self.device.destroy_framebuffer(fb, None);
+            }
+            if let Some(v) = self.depth_view.take() {
+                self.device.destroy_image_view(v, None);
+            }
+            if let Some(i) = self.depth_image.take() {
+                self.device.destroy_image(i, None);
+            }
+            if let Some(m) = self.depth_memory.take() {
+                self.device.free_memory(m, None);
             }
             if let Some(rp) = self.render_pass_clear.take() {
                 self.device.destroy_render_pass(rp, None);
