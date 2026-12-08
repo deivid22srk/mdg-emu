@@ -437,7 +437,7 @@ class InstallTest {
     }
 
     @Test
-    fun `instala Antz sem controller.ini no topo grava o embutido com Video=1`() {
+    fun `instala Antz sem controller ini no topo grava o embutido com Video=1`() {
         val root = tmp.newFolder("lib-antz1")
         val zipFile = writeZipTo(
             File(root, "antz.zip"),
@@ -465,7 +465,7 @@ class InstallTest {
     }
 
     @Test
-    fun `instala Antz com controller.ini no topo Video=6 patcha para 1`() {
+    fun `instala Antz com controller ini no topo Video=6 patcha para 1`() {
         val root = tmp.newFolder("lib-antz2")
         val zipFile = writeZipTo(
             File(root, "antz.zip"),
@@ -480,7 +480,7 @@ class InstallTest {
     }
 
     @Test
-    fun `instala jogo sem antz nao cria controller.ini no topo`() {
+    fun `instala jogo sem antz nao cria controller ini no topo`() {
         val root = tmp.newFolder("lib-antz3")
         val zipFile = writeZipTo(
             File(root, "game.zip"),
