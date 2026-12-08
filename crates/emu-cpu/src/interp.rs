@@ -818,6 +818,76 @@ impl Interpreter {
                 }
             }
             Sse::Movq { .. } => {}
+            Sse::MovssLoad {
+                dst,
+                src_xmm,
+                mem: m,
+            } => {
+                if let Some(sx) = src_xmm {
+                    // reg-reg: só a lane 0 muda; lanes 1..3 preservadas.
+                    regs.xmm[dst as usize][0] = regs.xmm[sx as usize][0];
+                } else if let Some(m) = m {
+                    // de memória: lane 0 = m32, lanes 1..3 zeradas.
+                    let addr = effective_address_seg(&m, regs);
+                    regs.xmm[dst as usize] = [mem.read_u32(addr)?, 0, 0, 0];
+                }
+            }
+            Sse::MovssStore { src, mem: m } => {
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u32(addr, regs.xmm[src as usize][0])?;
+            }
+            Sse::Shufps {
+                dst,
+                src,
+                mem: m,
+                imm,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let sel = |v: [u32; 4], sh: u8| v[((imm >> sh) & 3) as usize];
+                regs.xmm[dst as usize] = [sel(a, 0), sel(a, 2), sel(b, 4), sel(b, 6)];
+            }
+            Sse::Addps { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let mut out = [0u32; 4];
+                for i in 0..4 {
+                    out[i] = (f32::from_bits(a[i]) + f32::from_bits(b[i])).to_bits();
+                }
+                regs.xmm[dst as usize] = out;
+            }
+            Sse::Mulps { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let mut out = [0u32; 4];
+                for i in 0..4 {
+                    out[i] = (f32::from_bits(a[i]) * f32::from_bits(b[i])).to_bits();
+                }
+                regs.xmm[dst as usize] = out;
+            }
+            Sse::Subps { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let mut out = [0u32; 4];
+                for i in 0..4 {
+                    out[i] = (f32::from_bits(a[i]) - f32::from_bits(b[i])).to_bits();
+                }
+                regs.xmm[dst as usize] = out;
+            }
+            Sse::Divps { dst, src, mem: m } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let mut out = [0u32; 4];
+                for i in 0..4 {
+                    out[i] = (f32::from_bits(a[i]) / f32::from_bits(b[i])).to_bits();
+                }
+                regs.xmm[dst as usize] = out;
+            }
+            Sse::Movhlps { dst, src } => {
+                let s = regs.xmm[src as usize];
+                regs.xmm[dst as usize][0] = s[2];
+                regs.xmm[dst as usize][1] = s[3];
+            }
             Sse::Pxor { dst, src, mem: m } => {
                 let b = xmm_src(regs, mem, src, &m)?;
                 for i in 0..4 {

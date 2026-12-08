@@ -38,6 +38,54 @@ pub enum Sse {
         src_xmm: Option<u8>,
         mem: Option<MemOperand>,
     },
+    /// `movss` load escalar (`F3 0F 10`): de memória zera as lanes altas;
+    /// reg-reg preserva as lanes altas do destino.
+    MovssLoad {
+        dst: u8,
+        src_xmm: Option<u8>,
+        mem: Option<MemOperand>,
+    },
+    /// `movss` store escalar (`F3 0F 11`).
+    MovssStore {
+        src: u8,
+        mem: MemOperand,
+    },
+    /// `shufps` imm8 (`0F C6`).
+    Shufps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        imm: u8,
+    },
+    /// `addps` (`0F 58`).
+    Addps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+    },
+    /// `mulps` (`0F 59`).
+    Mulps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+    },
+    /// `subps` (`0F 5C`).
+    Subps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+    },
+    /// `divps` (`0F 5E`).
+    Divps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+    },
+    /// `movhlps` (`0F 12`): dst[0..1] = src[2..3], dst[2..3] preservado.
+    Movhlps {
+        dst: u8,
+        src: u8,
+    },
     /// `pxor`/`xorps`/`xorpd`.
     Pxor {
         dst: u8,

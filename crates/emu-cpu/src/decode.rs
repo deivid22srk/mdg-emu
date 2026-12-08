@@ -900,7 +900,49 @@ fn decode_sse(
     // Lê o ModRM sem consumir quando não for SSE.
     let start = d.pos;
     let sse = match op2 {
-        0x10 | 0x28 => {
+        0x10 => {
+            // `F3 0F 10` = `movss` (escalar); sem prefixo = `movups` (128 bits).
+            if d.rep == 0xF3 {
+                let m = d.u8()?;
+                let dst = (m >> 3) & 7;
+                if m >> 6 == 3 {
+                    Sse::MovssLoad {
+                        dst,
+                        src_xmm: Some(m & 7),
+                        mem: None,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::MovssLoad {
+                        dst,
+                        src_xmm: None,
+                        mem: Some(mem),
+                    }
+                }
+            } else {
+                let m = d.u8()?;
+                if m >> 6 == 3 {
+                    Sse::MovReg {
+                        dst: (m >> 3) & 7,
+                        src: m & 7,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::Load {
+                        dst: (m >> 3) & 7,
+                        mem,
+                        prefix: 0,
+                    }
+                }
+            }
+        }
+        0x28 => {
             let m = d.u8()?;
             if m >> 6 == 3 {
                 Sse::MovReg {
@@ -919,7 +961,46 @@ fn decode_sse(
                 }
             }
         }
-        0x11 | 0x29 => {
+        0x11 => {
+            // `F3 0F 11` = `movss` store escalar; sem prefixo = `movups` store.
+            if d.rep == 0xF3 {
+                let m = d.u8()?;
+                let src = (m >> 3) & 7;
+                if m >> 6 == 3 {
+                    // reg-reg: `movss xmm_rm, xmm_reg` (dst[0] = src[0]).
+                    Sse::MovssLoad {
+                        dst: m & 7,
+                        src_xmm: Some(src),
+                        mem: None,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::MovssStore { src, mem }
+                }
+            } else {
+                let m = d.u8()?;
+                if m >> 6 == 3 {
+                    Sse::MovReg {
+                        dst: m & 7,
+                        src: (m >> 3) & 7,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::Store {
+                        src: (m >> 3) & 7,
+                        mem,
+                        prefix: 0,
+                    }
+                }
+            }
+        }
+        0x29 => {
             let m = d.u8()?;
             if m >> 6 == 3 {
                 Sse::MovReg {
@@ -936,6 +1017,51 @@ fn decode_sse(
                     mem,
                     prefix: 0,
                 }
+            }
+        }
+        // `movhlps xmm1, xmm2` (só reg-reg): dst[0..1] = src[2..3].
+        0x12 => {
+            let m = d.u8()?;
+            if m >> 6 != 3 {
+                return Ok(None);
+            }
+            Sse::Movhlps {
+                dst: (m >> 3) & 7,
+                src: m & 7,
+            }
+        }
+        // Aritmética packed single (`addps`/`mulps`/`subps`/`divps`).
+        0x58 => {
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Addps { dst, src, mem })?
+        }
+        0x59 => {
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Mulps { dst, src, mem })?
+        }
+        0x5C => {
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Subps { dst, src, mem })?
+        }
+        0x5E => {
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Divps { dst, src, mem })?
+        }
+        // `shufps xmm1, xmm2/m128, imm8`.
+        0xC6 => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            let (src, mem) = if m >> 6 == 3 {
+                (m & 7, None)
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                (0, Some(mem))
+            };
+            let imm = d.u8()?;
+            Sse::Shufps {
+                dst,
+                src,
+                mem,
+                imm,
             }
         }
         0x6E if p66 => {

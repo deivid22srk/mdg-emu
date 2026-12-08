@@ -266,24 +266,35 @@ impl FileTable {
         }
         let root = self.game_root.clone()?;
         let hits = self.ensure_basename_index().get(&comps[comps.len() - 1])?;
-        let mut matches = Vec::new();
-        for cand in hits {
-            let rel = cand.strip_prefix(&root).ok()?;
-            let rel_comps: Vec<String> = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-                .collect();
-            if rel_comps.len() >= comps.len()
-                && rel_comps[rel_comps.len() - comps.len()..] == comps[..]
-            {
-                matches.push(cand.clone());
+        // Tenta o sufixo completo e, se não casar, sufixos cada vez mais
+        // curtos (descartando componentes à esquerda). É o caso do Antz:
+        // o jogo pede `\ANTZ_AUDIO\SFX\PC\GLOBAL\WAVS\button1.wav`, mas
+        // o diretório instalado chama-se `Audio`, não `ANTZ_AUDIO` — o
+        // sufixo completo não casa, mas `sfx\pc\global\wavs\button1.wav`
+        // casa exatamente um arquivo. Um sufixo mais curto só é tentado
+        // quando o mais longo casa zero arquivos; se casar dois ou mais,
+        // é ambíguo e encurtar só piora, então desiste.
+        for len in (2..=comps.len()).rev() {
+            let suffix = &comps[comps.len() - len..];
+            let mut matches = Vec::new();
+            for cand in hits {
+                let rel = cand.strip_prefix(&root).ok()?;
+                let rel_comps: Vec<String> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                    .collect();
+                if rel_comps.len() >= len && rel_comps[rel_comps.len() - len..] == suffix[..] {
+                    matches.push(cand.clone());
+                }
+            }
+            if matches.len() == 1 {
+                return Some(matches[0].clone());
+            }
+            if matches.len() > 1 {
+                return None;
             }
         }
-        if matches.len() == 1 {
-            Some(matches[0].clone())
-        } else {
-            None
-        }
+        None
     }
 
     /// Índice `basename minúsculo -> caminhos`, construído uma vez

@@ -191,6 +191,26 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             }
             return Ok(hr);
         }
+        // CLSID_DirectSound = {47D4D946-62E8-11CF-93BC-444553540000}.
+        //
+        // O Antz cria o objeto DirectSound via CoCreateInstance (não via
+        // DirectSoundCreate8) para os sons do menu. Sem ele [0xabe6ec] fica
+        // NULL, o loader de buffers (0x4bb411) desiste e a tabela de buffers
+        // (0xabe0e0) fica vazia — o menu fault em 0x4bc0c6 ao chamar
+        // SetVolume no buffer NULL. Devolvemos um IDirectSound8 válido; os
+        // métodos são no-op (áudio mudo) — ver `idirect_sound8` /
+        // `idirect_sound_buffer8` em crates/emu-core/src/d3d8.rs.
+        const CLSID_DIRECTSOUND: [u8; 16] = [
+            0x46, 0xD9, 0xD4, 0x47, 0xE8, 0x62, 0xCF, 0x11, 0x93, 0xBC, 0x44, 0x45, 0x53, 0x54,
+            0x00, 0x00,
+        ];
+        if rclsid == CLSID_DIRECTSOUND {
+            let obj = ctx.create_com("IDirectSound8", crate::IDIRECTSOUND8, &[0; 8]);
+            if out != 0 {
+                ctx.memory_write_u32(out, obj)?;
+            }
+            return Ok(0); // S_OK
+        }
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
         }
@@ -243,6 +263,227 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         }
         Ok(0) // TIMERR_NOERROR
     }
+    // ---- mmio* (WAV/RIFF) ----
+    //
+    // O Antz carrega os sons do menu via mmioOpenA/mmioDescend/mmioRead
+    // (loader 0x4bce60): abre o .wav, desce no chunk RIFF ('WAVE'), acha
+    // o chunk 'fmt ', lê o WAVEFORMATEX (tem que ser PCM, tag 1) e depois
+    // o chunk 'data'. O HMMIO é o handle do VFS (`file_open`); o MMCKINFO
+    // fica na memória do guest. Sem isso o loader retorna erro 0xe100 e o
+    // buffer de som do menu nunca é criado (fault em 0x4bc0c6).
+    //
+    // MMCKINFO (20 bytes): ckid +0, cksize +4, fccType +8, dwDataOffset
+    // +12, dwFlags +16. FourCCs little-endian: 'RIFF'=0x46464952,
+    // 'WAVE'=0x45564157, 'fmt '=0x20746d66, 'data'=0x61746164.
+    // mmioDescend devolve 0 em sucesso, != 0 em erro.
+    fn mmio_open_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let name_ptr = ctx.arg32(0)?;
+        if name_ptr == 0 {
+            return Ok(0);
+        }
+        let raw = ctx.memory_read_cstr(name_ptr, 260)?;
+        let path = String::from_utf8_lossy(&raw).into_owned();
+        Ok(ctx.file_open(&path, false, false))
+    }
+    fn mmio_descend(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let lpck = ctx.arg32(1)?;
+        let parent = ctx.arg32(2)?;
+        let flags = ctx.arg32(3)?;
+        if h == 0 || lpck == 0 {
+            return Ok(1);
+        }
+        const MMIO_FINDCHUNK: u32 = 0x10;
+        if parent == 0 {
+            // Desce no RIFF: lê 'RIFF' + tamanho + 'WAVE'.
+            if ctx.file_seek(h, 0, 0).is_none() {
+                return Ok(1);
+            }
+            let Some(hdr) = ctx.file_read(h, 12) else {
+                return Ok(1);
+            };
+            if hdr.len() < 12 || &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
+                return Ok(1);
+            }
+            let cksize = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            ctx.memory_write_u32(lpck, 0x46464952)?; // 'RIFF'
+            ctx.memory_write_u32(lpck + 4, cksize)?;
+            ctx.memory_write_u32(lpck + 8, 0x45564157)?; // 'WAVE'
+            // dwDataOffset = 8 (offset do fccType 'WAVE'): o jogo soma +4
+            // para achar o 1º subchunk (12). Com 12, o seek ia para 16 e
+            // a busca do 'data' dessincronizava (lia o tamanho do 'fmt '
+            // como ckid). Ver 0x4bd0e0: mmioSeek(dwDataOffset+4).
+            ctx.memory_write_u32(lpck + 12, 8)?; // dwDataOffset
+            ctx.memory_write_u32(lpck + 16, 0)?; // dwFlags
+            return Ok(0);
+        }
+        if flags & MMIO_FINDCHUNK == 0 {
+            return Ok(1);
+        }
+        // Acha o chunk com o ckid pedido, varrendo a partir da posição
+        // atual, limitado ao fim do chunk pai.
+        let target = ctx.memory_read_u32(lpck)?;
+        let p_off = ctx.memory_read_u32(parent + 12).unwrap_or(0);
+        let p_size = ctx.memory_read_u32(parent + 4).unwrap_or(0);
+        let end = if p_off != 0 || p_size != 0 {
+            p_off.wrapping_add(p_size)
+        } else {
+            ctx.file_size(h).unwrap_or(0)
+        };
+        loop {
+            let pos = ctx.file_tell(h).unwrap_or(0);
+            if pos.checked_add(8).map(|e| e > end).unwrap_or(true) {
+                return Ok(1);
+            }
+            let Some(hdr) = ctx.file_read(h, 8) else {
+                return Ok(1);
+            };
+            if hdr.len() < 8 {
+                return Ok(1);
+            }
+            let ckid = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            let cksize = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            let data_off = ctx.file_tell(h).unwrap_or(0);
+            if ckid == target {
+                ctx.memory_write_u32(lpck, ckid)?;
+                ctx.memory_write_u32(lpck + 4, cksize)?;
+                ctx.memory_write_u32(lpck + 8, 0)?;
+                ctx.memory_write_u32(lpck + 12, data_off)?;
+                ctx.memory_write_u32(lpck + 16, 0)?;
+                return Ok(0);
+            }
+            // Pula o chunk (tamanho par: arredonda para cima).
+            let skip = cksize.wrapping_add(cksize & 1) as i64;
+            let next = data_off as i64 + skip;
+            if ctx.file_seek(h, next, 0).is_none() {
+                return Ok(1);
+            }
+        }
+    }
+    fn mmio_read(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let pch = ctx.arg32(1)?;
+        let cch = ctx.arg32(2)?;
+        if h == 0 || pch == 0 || cch == 0 {
+            return Ok(0);
+        }
+        let Some(data) = ctx.file_read(h, cch as usize) else {
+            return Ok(0);
+        };
+        if data.is_empty() {
+            return Ok(0);
+        }
+        ctx.memory_write_buf(pch, &data)?;
+        Ok(data.len() as u32)
+    }
+    fn mmio_ascend(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let lpck = ctx.arg32(1)?;
+        if h == 0 || lpck == 0 {
+            return Ok(1);
+        }
+        let data_off = ctx.memory_read_u32(lpck + 12)?;
+        let cksize = ctx.memory_read_u32(lpck + 4)?;
+        let mut end = data_off.wrapping_add(cksize);
+        if end & 1 == 1 {
+            end = end.wrapping_add(1);
+        }
+        if ctx.file_seek(h, end as i64, 0).is_none() {
+            return Ok(1);
+        }
+        Ok(0)
+    }
+    fn mmio_close(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        if h != 0 {
+            ctx.file_close(h);
+        }
+        Ok(0)
+    }
+    fn mmio_seek(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let off = ctx.arg32(1)? as i32 as i64;
+        let origin = ctx.arg32(2)?;
+        match ctx.file_seek(h, off, origin) {
+            Some(pos) => Ok(pos),
+            None => Ok(0xFFFF_FFFF),
+        }
+    }
+    // mmioGetInfo(hmmio, lpmmioinfo, fuInfo): preenche MMIOINFO e lê um
+    // bloco do arquivo para o buffer (I/O com buffer). O jogo (0x4bd15b)
+    // lê pchNext/pchEndRead e chama mmioAdvance quando o buffer esvazia.
+    // MMIOINFO (72 bytes): dwFlags+0, fccIOProc+4, pIOProc+8, wErrorRet+12,
+    // htask+16, cchBuffer+20, pchBuffer+24, pchNext+28, pchEndRead+32,
+    // pchEndWrite+36, lBufOffset+40, lDiskOffset+44, adwInfo+48/52/56,
+    // dwReserved1+60, dwReserved2+64, hmmio+68.
+    fn mmio_get_info(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let info = ctx.arg32(1)?;
+        if h == 0 || info == 0 {
+            return Ok(1);
+        }
+        const BUF_SIZE: u32 = 0x4000; // 16 KiB
+        let buf = ctx.guest_alloc(BUF_SIZE, 8);
+        if buf == 0 {
+            return Ok(1);
+        }
+        let pos = ctx.file_tell(h).unwrap_or(0);
+        let data = ctx.file_read(h, BUF_SIZE as usize).unwrap_or_default();
+        let n = data.len() as u32;
+        if n > 0 {
+            ctx.memory_write_buf(buf, &data)?;
+        }
+        for off in [0u32, 4, 8, 12, 16] {
+            ctx.memory_write_u32(info + off, 0)?;
+        }
+        ctx.memory_write_u32(info + 20, BUF_SIZE)?; // cchBuffer
+        ctx.memory_write_u32(info + 24, buf)?; // pchBuffer
+        ctx.memory_write_u32(info + 28, buf)?; // pchNext
+        ctx.memory_write_u32(info + 32, buf.wrapping_add(n))?; // pchEndRead
+        ctx.memory_write_u32(info + 36, buf.wrapping_add(BUF_SIZE))?; // pchEndWrite
+        ctx.memory_write_u32(info + 40, 0)?; // lBufOffset
+        ctx.memory_write_u32(info + 44, pos)?; // lDiskOffset
+        for off in [48u32, 52, 56, 60, 64] {
+            ctx.memory_write_u32(info + off, 0)?;
+        }
+        ctx.memory_write_u32(info + 68, h)?; // hmmio
+        Ok(0)
+    }
+    // mmioAdvance(hmmio, lpmmioinfo, fuAdvance): o buffer esvaziou
+    // (pchNext == pchEndRead); lê o próximo bloco do arquivo.
+    fn mmio_advance(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let info = ctx.arg32(1)?;
+        if h == 0 || info == 0 {
+            return Ok(1);
+        }
+        let pch_buffer = ctx.memory_read_u32(info + 24)?;
+        let cch_buffer = ctx.memory_read_u32(info + 20)?;
+        let l_disk_offset = ctx.memory_read_u32(info + 44)?;
+        let pch_end_read = ctx.memory_read_u32(info + 32)?;
+        if pch_buffer == 0 || cch_buffer == 0 {
+            return Ok(1);
+        }
+        let data = ctx.file_read(h, cch_buffer as usize).unwrap_or_default();
+        let n = data.len() as u32;
+        if n == 0 {
+            return Ok(1); // EOF
+        }
+        ctx.memory_write_buf(pch_buffer, &data)?;
+        ctx.memory_write_u32(info + 28, pch_buffer)?; // pchNext
+        ctx.memory_write_u32(info + 32, pch_buffer.wrapping_add(n))?; // pchEndRead
+        let consumed = pch_end_read.wrapping_sub(pch_buffer);
+        let new_disk = l_disk_offset.wrapping_add(consumed);
+        ctx.memory_write_u32(info + 44, new_disk)?; // lDiskOffset
+        ctx.memory_write_u32(info + 40, new_disk)?; // lBufOffset
+        Ok(0)
+    }
+    // mmioSetInfo(hmmio, lpmmioinfo, fuInfo): no-op (o jogo só o usa
+    // para ajustar flags; o buffer já está consistente).
+    fn mmio_set_info(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _ = ctx.arg32(0)?;
+        Ok(0)
+    }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
         dll: "winmm.dll",
         name,
@@ -257,6 +498,15 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             f("timeBeginPeriod", 1, time_begin_period),
             f("timeEndPeriod", 1, time_end_period),
             f("timeGetDevCaps", 2, time_get_dev_caps),
+            f("mmioOpenA", 3, mmio_open_a),
+            f("mmioDescend", 4, mmio_descend),
+            f("mmioRead", 3, mmio_read),
+            f("mmioAscend", 3, mmio_ascend),
+            f("mmioClose", 2, mmio_close),
+            f("mmioSeek", 3, mmio_seek),
+            f("mmioGetInfo", 3, mmio_get_info),
+            f("mmioAdvance", 3, mmio_advance),
+            f("mmioSetInfo", 3, mmio_set_info),
         ],
     }
 }

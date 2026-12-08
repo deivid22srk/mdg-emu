@@ -298,6 +298,63 @@ fn heap_validate(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+// ---- GlobalAlloc family (GMEM) ----
+//
+// O Antz (loader de WAV 0x4bce60) aloca o WAVEFORMATEX com GlobalAlloc.
+// O handle devolvido É o ponteiro (o jogo usa GMEM_FIXED); GlobalLock
+// devolve o próprio handle. Sem isso o loader abortava em
+// `UnimplementedImport` assim que o mmio passou a abrir os .wav.
+fn global_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalAlloc(uFlags, dwBytes). GMEM_ZEROINIT = 0x40.
+    let flags = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let p = ctx.guest_alloc(size, 8);
+    if flags & 0x40 != 0 && p != 0 && size > 0 {
+        let zeros = vec![0u8; size as usize];
+        let _ = ctx.memory_write_buf(p, &zeros);
+    }
+    Ok(p)
+}
+
+fn global_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0) // NULL = sucesso
+}
+
+fn global_lock(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.arg32(0)?) // o handle É o ponteiro
+}
+
+fn global_unlock(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1) // TRUE = destravado
+}
+
+fn global_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let mem = ctx.arg32(0)?;
+    Ok(ctx.heap_size(mem))
+}
+
+fn global_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalReAlloc(hMem, dwBytes, uFlags): aloca novo e copia o antigo.
+    let old = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let flags = ctx.arg32(2)?;
+    let new = ctx.guest_alloc(size, 8);
+    if new != 0 && old != 0 {
+        let old_size = ctx.heap_size(old);
+        let copy = old_size.min(size);
+        if copy > 0 {
+            let mut buf = vec![0u8; copy as usize];
+            ctx.memory_read_buf(old, &mut buf)?;
+            ctx.memory_write_buf(new, &buf)?;
+        }
+    }
+    if flags & 0x40 != 0 && new != 0 && size > 0 {
+        let zeros = vec![0u8; size as usize];
+        let _ = ctx.memory_write_buf(new, &zeros);
+    }
+    Ok(new)
+}
+
 fn virtual_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let addr = ctx.arg32(0)?;
     let size = ctx.arg32(1)?;
@@ -1698,6 +1755,13 @@ pub fn module() -> HleModule {
             f("HeapReAlloc", 4, heap_realloc),
             f("HeapSize", 3, heap_size),
             f("HeapValidate", 3, heap_validate),
+            // GlobalAlloc family (GMEM)
+            f("GlobalAlloc", 2, global_alloc),
+            f("GlobalFree", 1, global_free),
+            f("GlobalLock", 1, global_lock),
+            f("GlobalUnlock", 1, global_unlock),
+            f("GlobalSize", 1, global_size),
+            f("GlobalReAlloc", 3, global_realloc),
             // memória virtual
             f("VirtualAlloc", 4, virtual_alloc),
             f("VirtualFree", 3, virtual_free),
