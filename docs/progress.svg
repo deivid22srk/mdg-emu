@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 398" width="1000" height="398" role="img" aria-label="D3D8 progress map: 57 of 180 methods implemented (32%)">
-<rect x="0" y="0" width="1000" height="398" fill="#0d1117"/>
-<text x="4" y="21" font-family="sans-serif" font-size="16" fill="#ffffff">D3D8 interfaces: 32% (57/180)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 858" width="1000" height="858" role="img" aria-label="Progress map: D3D8 interfaces: 96/188 (51%); Win32 HLE (by DLL): 144/267 (54%); DirectInput / DirectSound: 8/104 (8%)">
+<rect x="0" y="0" width="1000" height="858" fill="#0d1117"/>
 <defs>
 <linearGradient id="scale" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#d73a49"/>
@@ -8,54 +7,143 @@
 <stop offset="100%" stop-color="#2ea043"/>
 </linearGradient>
 </defs>
+<text x="4" y="21" font-family="sans-serif" font-size="16" fill="#ffffff">D3D8 interfaces: 51% (96/188)</text>
 <g><title>IDirect3DDevice8: 26/95 (27%) — 15 partial, 54 stub</title>
-<rect x="0.00" y="30.00" width="527.78" height="300.00" fill="#dd7b45" stroke="#0d1117" stroke-width="2"/>
+<rect x="0.00" y="30.00" width="505.32" height="300.00" fill="#dd7b45" stroke="#0d1117" stroke-width="2"/>
 <text x="5.00" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">Device8: 26/95 (27%)</text>
 <text x="5.00" y="62.00" font-family="sans-serif" font-size="11" fill="#ffffff">15 partial · 54 stub</text>
 </g>
-<g><title>IDirect3DCubeTexture8: 5/16 (31%) — 1 partial, 10 stub</title>
-<rect x="527.78" y="30.00" width="177.78" height="150.00" fill="#de8544" stroke="#0d1117" stroke-width="2"/>
-<text x="532.78" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">CubeTexture8</text>
-<text x="532.78" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">5/16 (31%)</text>
-<text x="532.78" y="78.00" font-family="sans-serif" font-size="11" fill="#ffffff">1 partial · 10 stub</text>
+<g><title>IDirect3DCubeTexture8: 13/16 (81%) — 1 partial, 2 stub</title>
+<rect x="505.32" y="30.00" width="170.21" height="150.00" fill="#73a742" stroke="#0d1117" stroke-width="2"/>
+<text x="510.32" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">CubeTexture8</text>
+<text x="510.32" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">13/16 (81%)</text>
+<text x="510.32" y="78.00" font-family="sans-serif" font-size="11" fill="#ffffff">1 partial · 2 stub</text>
 </g>
-<g><title>IDirect3DTexture8: 6/16 (38%) — 0 partial, 10 stub</title>
-<rect x="527.78" y="180.00" width="177.78" height="150.00" fill="#e09643" stroke="#0d1117" stroke-width="2"/>
-<text x="532.78" y="196.00" font-family="sans-serif" font-size="12" fill="#0d1117">Texture8: 6/16 (38%)</text>
-<text x="532.78" y="212.00" font-family="sans-serif" font-size="11" fill="#0d1117">0 partial · 10 stub</text>
+<g><title>IDirect3DTexture8: 14/16 (88%) — 0 partial, 2 stub</title>
+<rect x="505.32" y="180.00" width="170.21" height="150.00" fill="#59a543" stroke="#0d1117" stroke-width="2"/>
+<text x="510.32" y="196.00" font-family="sans-serif" font-size="12" fill="#ffffff">Texture8: 14/16 (88%)</text>
+<text x="510.32" y="212.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 2 stub</text>
 </g>
-<g><title>IDirect3DVolumeTexture8: 4/16 (25%) — 2 partial, 10 stub</title>
-<rect x="705.56" y="30.00" width="162.45" height="164.15" fill="#dd7645" stroke="#0d1117" stroke-width="2"/>
-<text x="710.56" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">VolumeTexture8</text>
-<text x="710.56" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">4/16 (25%)</text>
-<text x="710.56" y="78.00" font-family="sans-serif" font-size="11" fill="#ffffff">2 partial · 10 stub</text>
+<g><title>IDirect3DVolumeTexture8: 14/16 (88%) — 0 partial, 2 stub</title>
+<rect x="675.53" y="30.00" width="154.26" height="165.52" fill="#59a543" stroke="#0d1117" stroke-width="2"/>
+<text x="680.53" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">VolumeTexture8</text>
+<text x="680.53" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">14/16 (88%)</text>
+<text x="680.53" y="78.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 2 stub</text>
 </g>
 <g><title>IDirect3D8: 5/13 (38%) — 2 partial, 6 stub</title>
-<rect x="868.01" y="30.00" width="131.99" height="164.15" fill="#e09643" stroke="#0d1117" stroke-width="2"/>
-<text x="873.01" y="46.00" font-family="sans-serif" font-size="12" fill="#0d1117">D3D8: 5/13 (38%)</text>
+<rect x="675.53" y="195.52" width="154.26" height="134.48" fill="#e09643" stroke="#0d1117" stroke-width="2"/>
+<text x="680.53" y="211.52" font-family="sans-serif" font-size="12" fill="#0d1117">D3D8: 5/13 (38%)</text>
+<text x="680.53" y="227.52" font-family="sans-serif" font-size="11" fill="#0d1117">2 partial · 6 stub</text>
 </g>
-<g><title>IDirect3DSurface8: 3/8 (38%) — 0 partial, 5 stub</title>
-<rect x="705.56" y="194.15" width="98.15" height="135.85" fill="#e09643" stroke="#0d1117" stroke-width="2"/>
-<text x="710.56" y="210.15" font-family="sans-serif" font-size="12" fill="#0d1117">Surface8</text>
-<text x="710.56" y="226.15" font-family="sans-serif" font-size="12" fill="#0d1117">3/8 (38%)</text>
+<g><title>IDirect3DSurface8: 8/8 (100%) — 0 partial, 0 stub</title>
+<rect x="829.79" y="30.00" width="85.11" height="150.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="834.79" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">8/8</text>
+</g>
+<g><title>IDirect3DVolume8: 8/8 (100%) — 0 partial, 0 stub</title>
+<rect x="914.89" y="30.00" width="85.11" height="150.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="919.89" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">8/8</text>
 </g>
 <g><title>IDirect3DIndexBuffer8: 3/7 (43%) — 0 partial, 4 stub</title>
-<rect x="803.70" y="194.15" width="85.88" height="135.85" fill="#e1a242" stroke="#0d1117" stroke-width="2"/>
-<text x="808.70" y="210.15" font-family="sans-serif" font-size="12" fill="#0d1117">IB8</text>
-<text x="808.70" y="226.15" font-family="sans-serif" font-size="12" fill="#0d1117">3/7 (43%)</text>
+<rect x="829.79" y="180.00" width="148.94" height="75.00" fill="#e1a242" stroke="#0d1117" stroke-width="2"/>
+<text x="834.79" y="196.00" font-family="sans-serif" font-size="12" fill="#0d1117">IndexBuffer8</text>
+<text x="834.79" y="212.00" font-family="sans-serif" font-size="12" fill="#0d1117">3/7 (43%)</text>
+<text x="834.79" y="228.00" font-family="sans-serif" font-size="11" fill="#0d1117">0 partial · 4 stub</text>
 </g>
 <g><title>IDirect3DVertexBuffer8: 3/7 (43%) — 0 partial, 4 stub</title>
-<rect x="889.58" y="194.15" width="110.42" height="105.66" fill="#e1a242" stroke="#0d1117" stroke-width="2"/>
-<text x="894.58" y="210.15" font-family="sans-serif" font-size="12" fill="#0d1117">VertexBuffer8</text>
-<text x="894.58" y="226.15" font-family="sans-serif" font-size="12" fill="#0d1117">3/7 (43%)</text>
+<rect x="829.79" y="255.00" width="148.94" height="75.00" fill="#e1a242" stroke="#0d1117" stroke-width="2"/>
+<text x="834.79" y="271.00" font-family="sans-serif" font-size="12" fill="#0d1117">VertexBuffer8</text>
+<text x="834.79" y="287.00" font-family="sans-serif" font-size="12" fill="#0d1117">3/7 (43%)</text>
+<text x="834.79" y="303.00" font-family="sans-serif" font-size="11" fill="#0d1117">0 partial · 4 stub</text>
 </g>
 <g><title>IDirect3DSwapChain8: 2/2 (100%) — 0 partial, 0 stub</title>
-<rect x="889.58" y="299.81" width="110.42" height="30.19" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="894.58" y="315.81" font-family="sans-serif" font-size="12" fill="#ffffff">2/2 (100%)</text>
+<rect x="978.72" y="180.00" width="21.28" height="150.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
 </g>
-<rect x="4" y="344" width="180" height="14" fill="url(#scale)"/>
-<text x="4" y="370" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
-<text x="89" y="370" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
-<text x="184" y="370" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
-<text x="200" y="355" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface · Colour = % implemented · Partial methods are not counted in the %</text>
+<text x="4" y="351" font-family="sans-serif" font-size="16" fill="#ffffff">Win32 HLE (by DLL): 54% (144/267)</text>
+<g><title>kernel32: 96/147 (65%) — 23 partial, 28 stub</title>
+<rect x="0.00" y="360.00" width="550.56" height="220.00" fill="#adad42" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="376.00" font-family="sans-serif" font-size="12" fill="#0d1117">kernel32: 96/147 (65%)</text>
+<text x="5.00" y="392.00" font-family="sans-serif" font-size="11" fill="#0d1117">23 partial · 28 stub</text>
+</g>
+<g><title>user32: 23/79 (29%) — 17 partial, 39 stub</title>
+<rect x="550.56" y="360.00" width="295.88" height="220.00" fill="#de8044" stroke="#0d1117" stroke-width="2"/>
+<text x="555.56" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">user32: 23/79 (29%)</text>
+<text x="555.56" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">17 partial · 39 stub</text>
+</g>
+<g><title>msvcrt: 14/22 (64%) — 4 partial, 4 stub</title>
+<rect x="846.44" y="360.00" width="153.56" height="118.05" fill="#b0ae42" stroke="#0d1117" stroke-width="2"/>
+<text x="851.44" y="376.00" font-family="sans-serif" font-size="12" fill="#0d1117">msvcrt: 14/22 (64%)</text>
+<text x="851.44" y="392.00" font-family="sans-serif" font-size="11" fill="#0d1117">4 partial · 4 stub</text>
+</g>
+<g><title>advapi32: 7/7 (100%) — 0 partial, 0 stub</title>
+<rect x="846.44" y="478.05" width="56.57" height="101.95" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="851.44" y="494.05" font-family="sans-serif" font-size="12" fill="#ffffff">7/7</text>
+</g>
+<g><title>ole32: 1/5 (20%) — 2 partial, 2 stub</title>
+<rect x="903.02" y="478.05" width="53.88" height="76.46" fill="#dc6a46" stroke="#0d1117" stroke-width="2"/>
+<text x="908.02" y="494.05" font-family="sans-serif" font-size="12" fill="#ffffff">1/5</text>
+</g>
+<g><title>winmm: 2/4 (50%) — 2 partial, 0 stub</title>
+<rect x="956.90" y="478.05" width="43.10" height="76.46" fill="#e3b341" stroke="#0d1117" stroke-width="2"/>
+<text x="961.90" y="494.05" font-family="sans-serif" font-size="12" fill="#0d1117">2/4</text>
+</g>
+<g><title>gdi32: 0/2 (0%) — 1 partial, 1 stub</title>
+<rect x="903.02" y="554.51" width="64.66" height="25.49" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>shell32: 1/1 (100%) — 0 partial, 0 stub</title>
+<rect x="967.67" y="554.51" width="32.33" height="25.49" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+</g>
+<text x="4" y="601" font-family="sans-serif" font-size="16" fill="#ffffff">DirectInput / DirectSound: 8% (8/104)</text>
+<g><title>IDirectInputDevice8: 0/29 (0%) — 3 partial, 26 stub</title>
+<rect x="0.00" y="610.00" width="278.85" height="180.00" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">IDirectInputDevice8: 0/29 (0%)</text>
+<text x="5.00" y="642.00" font-family="sans-serif" font-size="11" fill="#ffffff">3 partial · 26 stub</text>
+</g>
+<g><title>IDirectSound3DBuffer8: 0/18 (0%) — 0 partial, 18 stub</title>
+<rect x="278.85" y="610.00" width="173.08" height="180.00" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="283.85" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">IDirectSound3DBuffer8</text>
+<text x="283.85" y="642.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/18 (0%)</text>
+<text x="283.85" y="658.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 18 stub</text>
+</g>
+<g><title>IDirectSoundBuffer8: 1/18 (6%) — 7 partial, 10 stub</title>
+<rect x="451.92" y="610.00" width="173.08" height="180.00" fill="#d84948" stroke="#0d1117" stroke-width="2"/>
+<text x="456.92" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">IDirectSoundBuffer8</text>
+<text x="456.92" y="642.00" font-family="sans-serif" font-size="12" fill="#ffffff">1/18 (6%)</text>
+<text x="456.92" y="658.00" font-family="sans-serif" font-size="11" fill="#ffffff">7 partial · 10 stub</text>
+</g>
+<g><title>IDirectSound3DListener8: 0/15 (0%) — 0 partial, 15 stub</title>
+<rect x="625.00" y="610.00" width="144.23" height="180.00" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="630.00" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/15 (0%)</text>
+<text x="630.00" y="642.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 15 stub</text>
+</g>
+<g><title>IDirectSound8: 2/9 (22%) — 2 partial, 5 stub</title>
+<rect x="769.23" y="610.00" width="163.46" height="95.29" fill="#dc6f45" stroke="#0d1117" stroke-width="2"/>
+<text x="774.23" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">IDirectSound8</text>
+<text x="774.23" y="642.00" font-family="sans-serif" font-size="12" fill="#ffffff">2/9 (22%)</text>
+<text x="774.23" y="658.00" font-family="sans-serif" font-size="11" fill="#ffffff">2 partial · 5 stub</text>
+</g>
+<g><title>IDirectInput8: 2/8 (25%) — 0 partial, 6 stub</title>
+<rect x="769.23" y="705.29" width="163.46" height="84.71" fill="#dd7645" stroke="#0d1117" stroke-width="2"/>
+<text x="774.23" y="721.29" font-family="sans-serif" font-size="12" fill="#ffffff">IDirectInput8</text>
+<text x="774.23" y="737.29" font-family="sans-serif" font-size="12" fill="#ffffff">2/8 (25%)</text>
+<text x="774.23" y="753.29" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 6 stub</text>
+</g>
+<g><title>IKsPropertySet: 0/3 (0%) — 0 partial, 3 stub</title>
+<rect x="932.69" y="610.00" width="67.31" height="77.14" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="937.69" y="626.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/3</text>
+</g>
+<g><title>dsound.dll: 2/2 (100%) — 0 partial, 0 stub</title>
+<rect x="932.69" y="687.14" width="67.31" height="51.43" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="937.69" y="703.14" font-family="sans-serif" font-size="12" fill="#ffffff">2/2</text>
+</g>
+<g><title>IDirectSoundNotify8: 0/1 (0%) — 0 partial, 1 stub</title>
+<rect x="932.69" y="738.57" width="33.65" height="51.43" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>dinput8.dll: 1/1 (100%) — 0 partial, 0 stub</title>
+<rect x="966.35" y="738.57" width="33.65" height="51.43" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+</g>
+<rect x="4" y="804" width="180" height="14" fill="url(#scale)"/>
+<text x="4" y="830" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
+<text x="89" y="830" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
+<text x="184" y="830" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
+<text x="200" y="815" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface (or functions in the DLL) · Colour = % implemented · Partial methods are not counted in the %</text>
 </svg>

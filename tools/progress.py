@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Generate the mdg-emu D3D8 progress map.
+"""Generate the mdg-emu progress map.
 
-Reads the D3D8 COM vtable tables from the code, combines them with the
-per-method implementation status in DATA below, and writes:
+Reads the D3D8 COM vtable tables, the Win32 HLE module registrations, and
+the DirectInput/DirectSound vtable tables from the code, combines them with
+the per-method/per-function implementation status in the DATA tables below,
+and writes:
 
-  docs/progress.svg   treemap image (embedded in README.md)
+  docs/progress.svg   treemap image (embedded in README.md): D3D8, Win32 HLE
+                      and DirectInput/DirectSound panels
   docs/progress.json  raw numbers behind the map
-  docs/progress.md    full per-method table (like AnyPS5's progress.html)
+  docs/progress.md    full per-method/per-function tables
 
 Usage (from the repo root):
 
@@ -24,20 +27,38 @@ The three ``IUnknown`` methods (``QueryInterface``/``AddRef``/``Release``)
 are subtracted from every interface, so the totals match ``d3d8.h`` method
 counts, not vtable slots.
 
-The per-method status (``done`` / ``partial`` / ``stub``) lives in DATA
-below. It was transcribed from the per-method tables that used to live in
-README.md and re-verified against the dispatch in
+The Win32 HLE totals are parsed out of the ``HleModule { dll, functions }``
+literals in ``crates/emu-core/src/lib.rs``,
+``crates/emu-win32-core/src/lib.rs`` and ``crates/emu-win32-ui/src/lib.rs``
+(``f(...)``/``g(...)`` registrations and verbose ``HleFunction`` structs;
+duplicates — a function registered in two modules — are deduped).
+DirectInput/DirectSound use the same pattern: their vtable tables live in
+``crates/emu-core/src/lib.rs`` and their DLL entry points
+(``DirectInput8Create``, ``DirectSoundCreate8``) come from the HLE parse.
+
+The per-method status (``done`` / ``partial`` / ``stub``) lives in the
+DATA tables below. The D3D8 one was transcribed from the per-method tables
+that used to live in README.md and re-verified against the dispatch in
 ``crates/emu-core/src/d3d8.rs`` (``device8()``, ``texture8()``,
 ``cube_texture8()``/``volume_texture8()`` which delegate slots 0-14 to
-``texture8()``, and ``resource_buffer8()``). The script refuses to run if
-any method in the parsed tables has no entry in DATA, or if DATA names a
-method that is not in the tables — so the map cannot silently go stale
-when a vtable table gains a method.
+``texture8()``, and ``resource_buffer8()``). The Win32/DirectInput/
+DirectSound ones were audited from the handler bodies and the dispatch
+functions in ``crates/emu-core/src/d3d8.rs``. The script refuses to run if
+any method in the parsed tables has no entry in the data tables, or if a
+data table names a method that is not in the tables — so the map cannot
+silently go stale when a vtable table gains a method.
+
+DirectShow and D3DX8 have no code at all (no module, no COM table), so
+they are documented as absent areas (0 implemented) with the interfaces /
+exports a minimal implementation would need. The JIT section is not a
+method count: it lists the translated instruction families with their
+dynamic share of the 500M-instruction boot histogram
+(``out/validate-render/jit-speed-findings.md`` §8.1).
 
 To update the map when a method is implemented: move that method's entry
-in DATA to ``"done"`` (or ``"partial"``), adjust its ``note`` if the
-behaviour changed, and run ``python3 tools/progress.py`` again. Do not edit
-the generated files by hand.
+in the data tables to ``"done"`` (or ``"partial"``), adjust its ``note`` if
+the behaviour changed, and run ``python3 tools/progress.py`` again. Do not
+edit the generated files by hand.
 
 Colour scale (documented in the SVG legend and in docs/progress.md)
 --------------------------------------------------------------------
@@ -80,6 +101,7 @@ TABLES = [
     ("IDIRECT3DTEXTURE8", "IDirect3DTexture8"),
     ("IDIRECT3DCUBETEXTURE8", "IDirect3DCubeTexture8"),
     ("IDIRECT3DVOLUMETEXTURE8", "IDirect3DVolumeTexture8"),
+    ("IDIRECT3DVOLUME8", "IDirect3DVolume8"),
 ]
 BUFFER_INTERFACES = ("IDirect3DVertexBuffer8", "IDirect3DIndexBuffer8")
 
@@ -95,6 +117,7 @@ SHORT = {
     "IDirect3DTexture8": "Texture8",
     "IDirect3DCubeTexture8": "CubeTexture8",
     "IDirect3DVolumeTexture8": "VolumeTexture8",
+    "IDirect3DVolume8": "Volume8",
     "IDirect3DVertexBuffer8": "VertexBuffer8",
     "IDirect3DIndexBuffer8": "IndexBuffer8",
 }
@@ -128,15 +151,13 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                 'CheckDeviceType': {'note': 'Always succeeds', 'status': 'stub'},
                 'CreateDevice': {'note': 'Creates the device and its implicit swap chain',
                                  'status': 'done'},
-                'EnumAdapterModes': {'note': 'Writes the display mode (1024×768, 60 Hz, '
-                                             '`X8R8G8B8`)',
-                                     'status': 'done'},
+                'EnumAdapterModes': {'note': 'Writes the indexed mode from D3D8_MODES (8 modes; index 0 is 1024x768, 60 Hz, X8R8G8B8)', 'status': 'done'},
                 'GetAdapterCount': {'note': 'Returns 1 (single adapter)', 'status': 'done'},
                 'GetAdapterDisplayMode': {'note': 'Writes the display mode', 'status': 'done'},
                 'GetAdapterIdentifier': {'note': 'Writes only the `Description` string (`"mdg-emu '
                                                  'Display"`); rest is zero',
                                          'status': 'partial'},
-                'GetAdapterModeCount': {'note': 'Returns 1 (single mode)', 'status': 'done'},
+                'GetAdapterModeCount': {'note': 'Returns 8 (D3D8_MODES; index 0 is 1024x768 so Video=1 still selects it)', 'status': 'done'},
                 'GetAdapterMonitor': {'note': 'Returns a constant handle', 'status': 'stub'},
                 'GetDeviceCaps': {'note': 'Mostly-zero caps with the fields the engine checks '
                                           '(`HAL`, `CANRENDERWINDOWED`, max texture 4096)',
@@ -144,47 +165,26 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                 'RegisterSoftwareDevice': {'note': 'Returns `S_OK`, no software device is '
                                                    'registered',
                                            'status': 'stub'}},
- 'IDirect3DCubeTexture8': {'AddDirtyRect': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                    'everywhere, so COM objects only accumulate)',
-                                            'status': 'stub'},
-                           'FreePrivateData': {'note': 'Stubs (no refcounting: `Release` is a '
-                                                       'no-op everywhere, so COM objects only '
-                                                       'accumulate)',
-                                               'status': 'stub'},
+ 'IDirect3DCubeTexture8': {'AddDirtyRect': {'note': 'No-op by design — UnlockRect already uploads the locked face/level', 'status': 'stub'},
+                           'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
                            'GetCubeMapSurface': {'note': 'Returns a per-face surface; faces are 2D '
                                                          'slices, not a real cubemap',
                                                  'status': 'partial'},
-                           'GetDevice': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                 'everywhere, so COM objects only accumulate)',
-                                         'status': 'stub'},
-                           'GetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                              'everywhere, so COM objects only accumulate)',
-                                      'status': 'stub'},
+                           'GetDevice': {'note': 'Returns the creating device (data[8])', 'status': 'done'},
+                           'GetLOD': {'note': 'Returns the stored LOD (0 by default)', 'status': 'done'},
                            'GetLevelCount': {'note': 'Real; mip dimensions are computed per level',
                                              'status': 'done'},
                            'GetLevelDesc': {'note': 'Real; mip dimensions are computed per level',
                                             'status': 'done'},
-                           'GetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                   'everywhere, so COM objects only accumulate)',
-                                           'status': 'stub'},
-                           'GetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                      'everywhere, so COM objects only accumulate)',
-                                              'status': 'stub'},
+                           'GetPriority': {'note': 'Returns the stored priority (0 by default)', 'status': 'done'},
+                           'GetPrivateData': {'note': 'Reads the GUID-keyed private-data list', 'status': 'done'},
                            'GetType': {'note': 'Real; mip dimensions are computed per level',
                                        'status': 'done'},
                            'LockRect': {'note': 'Real, per face', 'status': 'done'},
-                           'PreLoad': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                               'everywhere, so COM objects only accumulate)',
-                                       'status': 'stub'},
-                           'SetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                              'everywhere, so COM objects only accumulate)',
-                                      'status': 'stub'},
-                           'SetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                   'everywhere, so COM objects only accumulate)',
-                                           'status': 'stub'},
-                           'SetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                      'everywhere, so COM objects only accumulate)',
-                                              'status': 'stub'},
+                           'PreLoad': {'note': 'No-op by design — the resource is uploaded to the GPU on UnlockRect, so there is nothing to pre-load', 'status': 'stub'},
+                           'SetLOD': {'note': 'Stores the LOD (clamped to levels-1); only MANAGED textures honour it', 'status': 'done'},
+                           'SetPriority': {'note': 'Returns the old priority; only MANAGED resources change it (D8VK rule)', 'status': 'done'},
+                           'SetPrivateData': {'note': 'Stores bytes/IUnknown in the GUID-keyed private-data list (D8VK ComPrivateData)', 'status': 'done'},
                            'UnlockRect': {'note': 'Real, per face', 'status': 'done'}},
  'IDirect3DDevice8': {'ApplyStateBlock': {'note': 'State blocks are not recorded',
                                           'status': 'stub'},
@@ -378,19 +378,19 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                                               'buffer; `Unlock` syncs it to the GPU '
                                               '(`UpdateBuffer`)',
                                       'status': 'done'}},
- 'IDirect3DSurface8': {'FreePrivateData': {'note': 'Stubs', 'status': 'stub'},
-                       'GetContainer': {'note': 'Stubs', 'status': 'stub'},
+ 'IDirect3DSurface8': {'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
+                       'GetContainer': {'note': 'Returns the parent texture (data[2]); surfaces without a parent return NULL', 'status': 'done'},
                        'GetDesc': {'note': 'Real dimensions (back-buffer size is carried from the '
                                            'present parameters)',
                                    'status': 'done'},
-                       'GetDevice': {'note': 'Stubs', 'status': 'stub'},
-                       'GetPrivateData': {'note': 'Stubs', 'status': 'stub'},
+                       'GetDevice': {'note': 'Returns the creating device (data[8])', 'status': 'done'},
+                       'GetPrivateData': {'note': 'Reads the GUID-keyed private-data list', 'status': 'done'},
                        'LockRect': {'note': 'Real upload path: the game writes pixels through '
                                             '`LockRect` and `UnlockRect` uploads them to the GPU '
                                             '(the RenderWare path; the game never uses device '
                                             '`UpdateTexture`)',
                                     'status': 'done'},
-                       'SetPrivateData': {'note': 'Stubs', 'status': 'stub'},
+                       'SetPrivateData': {'note': 'Stores bytes/IUnknown in the GUID-keyed private-data list (D8VK ComPrivateData)', 'status': 'done'},
                        'UnlockRect': {'note': 'Real upload path: the game writes pixels through '
                                               '`LockRect` and `UnlockRect` uploads them to the GPU '
                                               '(the RenderWare path; the game never uses device '
@@ -398,46 +398,26 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                                       'status': 'done'}},
  'IDirect3DSwapChain8': {'GetBackBuffer': {'note': 'Real', 'status': 'done'},
                          'Present': {'note': 'Real', 'status': 'done'}},
- 'IDirect3DTexture8': {'AddDirtyRect': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                'everywhere, so COM objects only accumulate)',
-                                        'status': 'stub'},
-                       'FreePrivateData': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                   'everywhere, so COM objects only accumulate)',
-                                           'status': 'stub'},
-                       'GetDevice': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                             'everywhere, so COM objects only accumulate)',
-                                     'status': 'stub'},
-                       'GetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op everywhere, '
-                                          'so COM objects only accumulate)',
-                                  'status': 'stub'},
+ 'IDirect3DTexture8': {'AddDirtyRect': {'note': 'No-op by design — UnlockRect already uploads the locked region', 'status': 'stub'},
+                       'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
+                       'GetDevice': {'note': 'Returns the creating device (data[8])', 'status': 'done'},
+                       'GetLOD': {'note': 'Returns the stored LOD (0 by default)', 'status': 'done'},
                        'GetLevelCount': {'note': 'Real; mip dimensions are computed per level',
                                          'status': 'done'},
                        'GetLevelDesc': {'note': 'Real; mip dimensions are computed per level',
                                         'status': 'done'},
-                       'GetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                               'everywhere, so COM objects only accumulate)',
-                                       'status': 'stub'},
-                       'GetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                  'everywhere, so COM objects only accumulate)',
-                                          'status': 'stub'},
+                       'GetPriority': {'note': 'Returns the stored priority (0 by default)', 'status': 'done'},
+                       'GetPrivateData': {'note': 'Reads the GUID-keyed private-data list', 'status': 'done'},
                        'GetSurfaceLevel': {'note': 'Real; mip dimensions are computed per level',
                                            'status': 'done'},
                        'GetType': {'note': 'Real; mip dimensions are computed per level',
                                    'status': 'done'},
                        'LockRect': {'note': 'Real; mip dimensions are computed per level',
                                     'status': 'done'},
-                       'PreLoad': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                           'everywhere, so COM objects only accumulate)',
-                                   'status': 'stub'},
-                       'SetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op everywhere, '
-                                          'so COM objects only accumulate)',
-                                  'status': 'stub'},
-                       'SetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                               'everywhere, so COM objects only accumulate)',
-                                       'status': 'stub'},
-                       'SetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                  'everywhere, so COM objects only accumulate)',
-                                          'status': 'stub'},
+                       'PreLoad': {'note': 'No-op by design — the resource is uploaded to the GPU on UnlockRect/UnlockBox, so there is nothing to pre-load', 'status': 'stub'},
+                       'SetLOD': {'note': 'Stores the LOD (clamped to levels-1); only MANAGED textures honour it', 'status': 'done'},
+                       'SetPriority': {'note': 'Returns the old priority; only MANAGED resources change it (D8VK rule)', 'status': 'done'},
+                       'SetPrivateData': {'note': 'Stores bytes/IUnknown in the GUID-keyed private-data list (D8VK ComPrivateData)', 'status': 'done'},
                        'UnlockRect': {'note': 'Real; mip dimensions are computed per level',
                                       'status': 'done'}},
  'IDirect3DVertexBuffer8': {'FreePrivateData': {'note': 'Returns a fixed value; no work is done',
@@ -457,53 +437,700 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                                                'buffer; `Unlock` syncs it to the GPU '
                                                '(`UpdateBuffer`)',
                                        'status': 'done'}},
- 'IDirect3DVolumeTexture8': {'AddDirtyBox': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                     'everywhere, so COM objects only accumulate)',
-                                             'status': 'stub'},
-                             'FreePrivateData': {'note': 'Stubs (no refcounting: `Release` is a '
-                                                         'no-op everywhere, so COM objects only '
-                                                         'accumulate)',
-                                                 'status': 'stub'},
-                             'GetDevice': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                   'everywhere, so COM objects only accumulate)',
-                                           'status': 'stub'},
-                             'GetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                'everywhere, so COM objects only accumulate)',
-                                        'status': 'stub'},
+ 'IDirect3DVolumeTexture8': {'AddDirtyBox': {'note': 'No-op by design — UnlockBox already uploads the locked region, so the dirty mark is honoured without extra state', 'status': 'stub'},
+                             'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
+                             'GetDevice': {'note': 'Returns the creating device (data[8])', 'status': 'done'},
+                             'GetLOD': {'note': 'Returns the stored LOD (0 by default)', 'status': 'done'},
                              'GetLevelCount': {'note': 'Real; mip dimensions are computed per '
                                                        'level',
                                                'status': 'done'},
                              'GetLevelDesc': {'note': 'Real; mip dimensions are computed per level',
                                               'status': 'done'},
-                             'GetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                     'everywhere, so COM objects only accumulate)',
-                                             'status': 'stub'},
-                             'GetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a '
-                                                        'no-op everywhere, so COM objects only '
-                                                        'accumulate)',
-                                                'status': 'stub'},
+                             'GetPriority': {'note': 'Returns the stored priority (0 by default)', 'status': 'done'},
+                             'GetPrivateData': {'note': 'Reads the GUID-keyed private-data list', 'status': 'done'},
                              'GetType': {'note': 'Real; mip dimensions are computed per level',
                                          'status': 'done'},
-                             'GetVolumeLevel': {'note': 'Returns a surface; the volume is '
-                                                        'approximated as 2D',
-                                                'status': 'partial'},
-                             'LockBox': {'note': 'Writes `RowPitch`/`SlicePitch`/`pBits` for a 2D '
-                                                 'slice',
-                                         'status': 'partial'},
-                             'PreLoad': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                 'everywhere, so COM objects only accumulate)',
-                                         'status': 'stub'},
-                             'SetLOD': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                'everywhere, so COM objects only accumulate)',
-                                        'status': 'stub'},
-                             'SetPriority': {'note': 'Stubs (no refcounting: `Release` is a no-op '
-                                                     'everywhere, so COM objects only accumulate)',
-                                             'status': 'stub'},
-                             'SetPrivateData': {'note': 'Stubs (no refcounting: `Release` is a '
-                                                        'no-op everywhere, so COM objects only '
-                                                        'accumulate)',
-                                                'status': 'stub'},
-                             'UnlockBox': {'note': 'Uploads', 'status': 'done'}}}
+                             'GetVolumeLevel': {'note': 'Returns the real IDirect3DVolume8 of the level (3D mip dims, 3D offsets)', 'status': 'done'},
+                             'LockBox': {'note': 'Real D3DLOCKED_BOX (RowPitch/SlicePitch/pBits) with box validation; box outside the level -> INVALIDCALL', 'status': 'done'},
+                             'PreLoad': {'note': 'No-op by design — the resource is uploaded to the GPU on UnlockBox, so there is nothing to pre-load', 'status': 'stub'},
+                             'SetLOD': {'note': 'Stores the LOD (clamped to levels-1); only MANAGED textures honour it', 'status': 'done'},
+                             'SetPriority': {'note': 'Returns the old priority; only MANAGED resources change it (D8VK rule)', 'status': 'done'},
+                             'SetPrivateData': {'note': 'Stores bytes/IUnknown in the GUID-keyed private-data list (D8VK ComPrivateData)', 'status': 'done'},
+                             'UnlockBox': {'note': 'Uploads the locked region to the GPU (2D projection of the box Front slice)', 'status': 'done'}},
+ 'IDirect3DVolume8': {'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
+                     'GetContainer': {'note': 'Returns the parent texture (data[2])', 'status': 'done'},
+                     'GetDesc': {'note': 'Writes the real D3DVOLUME_DESC (Format/Type/Usage/Pool/Size/W/H/D)', 'status': 'done'},
+                     'GetDevice': {'note': 'Returns the creating device (data[8])', 'status': 'done'},
+                     'GetPrivateData': {'note': 'Reads the GUID-keyed private-data list', 'status': 'done'},
+                     'LockBox': {'note': 'Real D3DLOCKED_BOX with box validation; box outside the level -> INVALIDCALL', 'status': 'done'},
+                     'SetPrivateData': {'note': 'Stores bytes/IUnknown in the GUID-keyed private-data list (D8VK ComPrivateData)', 'status': 'done'},
+                     'UnlockBox': {'note': 'Uploads the locked region to the GPU', 'status': 'done'}},
+}
+
+
+# ---------------------------------------------------------------------------
+# Win32 HLE
+# ---------------------------------------------------------------------------
+# The Win32 API is emulated by the HLE module system: each DLL registers its
+# exported functions in an `HleModule { dll, functions: vec![...] }` literal,
+# either as `f("Name", stack_args, handler)` / `g("Name", stack_args, handler)`
+# calls or as verbose `HleFunction { dll, name, ... }` structs.
+# parse_hle() reads those registrations from the three source files, so the
+# totals below come from the code, not from a hand list. The classification
+# (done/partial/stub) is hand-audited from the handler bodies: having a
+# handler is NOT the same as doing the real work — a handler that returns a
+# fixed value is partial, and one that returns success without effect is a
+# stub.
+#
+# Status meanings (same as the D3D8 map):
+#   done    — the handler does the real work (reads/writes real state), or
+#             returns a value that is genuinely correct for this emulator
+#             (a fixed handle/ID/code page that is the right answer here:
+#             the emulator's locale IS en-US, its code page IS 1252, its
+#             double-click time IS the 500 ms default).
+#   partial — the handler does part of the work, or returns a fixed /
+#             approximate value that is usable but not the real answer
+#             (fixed date, fixed disk space, default-only INI read, a
+#             fixed cursor position, a message queue that ignores
+#             PM_NOREMOVE).
+#   stub    — the handler returns a value without doing the work, in a way
+#             that loses information or could mislead the game (HeapFree
+#             never frees, ResetEvent never resets, GetWindowLongA always
+#             returns 0, DefWindowProcA returns 0 for every message).
+
+
+def _w(status, note):
+    """One classification entry: {"status": ..., "note": ...}."""
+    return {"status": status, "note": note}
+
+
+HLE_FILES = [
+    ROOT / "crates/emu-core/src/lib.rs",
+    ROOT / "crates/emu-win32-core/src/lib.rs",
+    ROOT / "crates/emu-win32-ui/src/lib.rs",
+]
+
+# d3d8.dll / d3d8d.dll exports are covered by the D3D8 section (the DLL
+# entry points Direct3DCreate8/DebugSetMute), not by the Win32 HLE section —
+# compute_win32_stats() excludes them; compute_d3d8_entry_points() uses them.
+
+
+def _hle_module_blocks(src):
+    """Yield the source span of each `HleModule { ... }` literal.
+
+    Brace-matched, so handler functions defined before the literal are not
+    mistaken for registrations. Only the struct literal is matched (at the
+    start of a line) — not the `-> HleModule {` that opens the module
+    function's body.
+    """
+    for m in re.finditer(r"^(\s*)HleModule\s*\{", src, re.M):
+        i = m.end() - 1  # the opening '{'
+        depth = 0
+        j = i
+        while j < len(src):
+            c = src[j]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    yield src[i : j + 1]
+                    break
+            j += 1
+
+
+def parse_hle():
+    """Parse {(dll, function)} pairs from the HLE module definitions.
+
+    Returns a dict: dll (short name, e.g. "kernel32") -> set of function
+    names. Duplicates (the same function registered in two modules, e.g.
+    kernel32's GetCurrentDirectoryA in both module() and
+    kernel32_extra_module()) are deduped; the duplicates are reported in
+    the JSON notes.
+    """
+    by_dll = {}
+    dups = []
+    for path in HLE_FILES:
+        src = path.read_text(encoding="utf-8")
+        for block in _hle_module_blocks(src):
+            m = re.search(r'dll:\s*"([^"]+)"', block)
+            if m is None:
+                continue
+            dll = m.group(1)
+            short = dll.removesuffix(".dll")
+            names = set()
+            names.update(re.findall(r'[fg]\("([^"]+)",\s*\d+', block))
+            for d2, name in re.findall(
+                r'HleFunction\s*\{\s*dll:\s*"([^"]+)",\s*name:\s*"([^"]+)"', block
+            ):
+                if d2 == dll:
+                    names.add(name)
+            for name in names:
+                if name in by_dll.setdefault(short, set()):
+                    dups.append((short, name))
+                by_dll[short].add(name)
+    return by_dll, dups
+
+
+# Win32 HLE classification, by DLL (short name) and function. Audited from
+# the handler bodies in crates/emu-core/src/lib.rs,
+# crates/emu-win32-core/src/lib.rs and crates/emu-win32-ui/src/lib.rs.
+WIN32_DATA = {
+    "kernel32": {
+        "CancelIo": _w("stub", "Returns 1 — cancels nothing; a pending overlapped read still completes"),
+        "CloseHandle": _w("done", "Closes the handle (file_close)"),
+        "CompareStringA": _w("done", "Real byte-wise comparison (1/2/3); locale collation differences are edge cases"),
+        "CompareStringW": _w("stub", "Handler is unimplemented_stub — always 0 (error); the A version works"),
+        "CreateDirectoryA": _w("done", "Creates the directory via the VFS"),
+        "CreateEventA": _w("done", "Creates a real sync object (manual-reset flag honoured)"),
+        "CreateFileA": _w("done", "Opens the file via the VFS (create/truncate flags honoured)"),
+        "CreateFileMappingA": _w("done", "Creates a real file-mapping object"),
+        "CreateFileW": _w("done", "Same handler as CreateFileA (create_file_a)"),
+        "CreateMutexA": _w("done", "Real named mutex; second create sets ERROR_ALREADY_EXISTS (0xB7)"),
+        "CreateSemaphoreA": _w("done", "Creates a real semaphore with initial/max count"),
+        "CreateThread": _w("done", "Spawns a real cooperative thread; writes the TID (0x1238)"),
+        "DecodePointer": _w("stub", "Always 0 — the 'decoded' pointer is NULL"),
+        "DeleteCriticalSection": _w("done", "No-op — correct: the emulator is single-threaded, there is nothing to lock"),
+        "DeleteFileA": _w("done", "Removes the file via the VFS"),
+        "EncodePointer": _w("stub", "Always 0 — the 'encoded' pointer is NULL"),
+        "EnterCriticalSection": _w("done", "No-op — correct: single-threaded, no contention is possible"),
+        "ExitProcess": _w("done", "Requests the emulator exit with the game's code"),
+        "ExitThread": _w("done", "Requests the emulator exit with the thread's code"),
+        "FindClose": _w("done", "Closes the find handle"),
+        "FindFirstFileA": _w("done", "Real directory search (file_find_first); fills WIN32_FIND_DATAA"),
+        "FindNextFileA": _w("done", "Real directory search continuation"),
+        "FlsAlloc": _w("stub", "Always 0 (failure) — FLS can never allocate an index"),
+        "FlsFree": _w("partial", "Frees the TLS slot it was given — but FLS rides on TLS storage, not real FLS"),
+        "FlsGetValue": _w("partial", "Reads TLS storage — works, but FLS is not TLS (different index space)"),
+        "FlsSetValue": _w("partial", "Writes TLS storage — works, but FLS is not TLS (different index space)"),
+        "FlushFileBuffers": _w("done", "Flushes the file (file_flush)"),
+        "FreeEnvironmentStringsA": _w("stub", "Returns 1 — the block is never freed (leak, invisible to the game)"),
+        "FreeEnvironmentStringsW": _w("stub", "Returns 1 — the block is never freed (leak, invisible to the game)"),
+        "FreeLibrary": _w("stub", "Returns 1 — the module is never actually unloaded"),
+        "GetACP": _w("done", "Returns 1252 — the emulator's ANSI code page is 1252"),
+        "GetCPInfo": _w("done", "Writes a real CPINFO (MaxCharSize=1)"),
+        "GetCommandLineA": _w("done", "Returns the emulator's command-line pointer (EMU_CMDLINE)"),
+        "GetCurrentDirectoryA": _w("partial", "Always returns the fixed string 'C:' — ignores the real current directory"),
+        "GetCurrentProcess": _w("done", "Returns 0xFFFFFFFF — the correct Windows pseudo-handle"),
+        "GetCurrentProcessId": _w("done", "Returns a fixed but valid/stable PID (0x1234)"),
+        "GetCurrentThreadId": _w("done", "Returns a fixed but valid/stable TID (0x1238)"),
+        "GetDiskFreeSpaceExA": _w("partial", "Writes fixed values (free 0x1000_00000000, total 0x2000_00000000) — not the real disk"),
+        "GetDoubleClickTime": _w("done", "Returns 500 — the standard Windows default"),
+        "GetDriveTypeA": _w("done", "Returns 3 (DRIVE_FIXED) — the game files live on a fixed drive"),
+        "GetEnvironmentStrings": _w("partial", "Returns a fixed ANSI block ('=C:=C:\\\\game') — not the real environment"),
+        "GetEnvironmentStringsW": _w("partial", "Returns a fixed wide block ('=C:=C:\\\\game') — not the real environment"),
+        "GetEnvironmentVariableA": _w("partial", "Always 0 (not found) — the emulator keeps no environment block to query"),
+        "GetExitCodeProcess": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "GetExitCodeThread": _w("stub", "Always 1 — never reads the thread's real exit code"),
+        "GetFileAttributesA": _w("done", "Real attributes from the VFS"),
+        "GetFileAttributesExA": _w("done", "Real attributes + file size; timestamps are fixed"),
+        "GetFileSize": _w("done", "Real file size (0xFFFFFFFF on error)"),
+        "GetFileType": _w("partial", "Always 1 (FILE_TYPE_DISK) — console handles would be CHAR"),
+        "GetFullPathNameA": _w("stub", "Always 0 (failure) — never resolves the path"),
+        "GetLastError": _w("done", "Returns the stored last-error value"),
+        "GetLocalTime": _w("partial", "Fixed date 2024-01-01 00:00:00 (same handler as GetSystemTime)"),
+        "GetLocaleInfoA": _w("partial", "Fixed en-US table for known LCType values; unknown types return empty"),
+        "GetLogicalDrives": _w("partial", "Fixed bitmask — only C: is reported"),
+        "GetModuleFileNameA": _w("done", "Writes the real module path"),
+        "GetModuleHandleA": _w("done", "Resolves the module base (mscoree special-cased to 0 so the CRT takes the right path)"),
+        "GetOEMCP": _w("done", "Returns 437 — the emulator's OEM code page"),
+        "GetOverlappedResult": _w("done", "Reads InternalHigh from the OVERLAPPED struct"),
+        "GetPrivateProfileStringA": _w("partial", "Returns the DEFAULT value only — never reads the .ini file"),
+        "GetProcAddress": _w("done", "Resolves the import (by name or ord#N) to the HLE/com address"),
+        "GetProcessHeap": _w("done", "Returns the fixed heap handle 0x00A0_0000 — it works with HeapAlloc"),
+        "GetStartupInfoA": _w("partial", "Writes 17 dwords of 0 — a valid but empty STARTUPINFOA"),
+        "GetStartupInfoW": _w("partial", "Writes 17 dwords of 0 — a valid but empty STARTUPINFOW"),
+        "GetStdHandle": _w("done", "Returns the emulator's console handles (0xF000_0010/11/12)"),
+        "GetStringTypeA": _w("done", "Real ctype classification per byte"),
+        "GetStringTypeW": _w("done", "Real ctype classification per wide char"),
+        "GetSystemDirectoryA": _w("done", "Writes 'C:\\\\WINDOWS\\\\SYSTEM32' — the emulated Windows path"),
+        "GetSystemInfo": _w("done", "Writes a full SYSTEM_INFO (x86, 4096-byte pages, 1 processor)"),
+        "GetSystemMetrics": _w("stub", "Handler is unimplemented_stub — always 0 (the user32 one works)"),
+        "GetSystemTime": _w("partial", "Fixed date 2024-01-01 00:00:00 — not the real clock"),
+        "GetSystemTimeAsFileTime": _w("partial", "Fixed FILETIME (0x01C00000D0000000) — not the real clock"),
+        "GetThreadLocale": _w("partial", "Always 0x0409 (en-US) — SetThreadLocale never changes it"),
+        "GetTickCount": _w("done", "Real virtual clock (advances with instructions and Sleep)"),
+        "GetTimeZoneInformation": _w("partial", "Writes 11 dwords of 0 and returns 0 (TIME_ZONE_ID_UNKNOWN)"),
+        "GetUserDefaultLCID": _w("done", "Returns 0x0409 — the emulator's locale is en-US"),
+        "GetUserDefaultUILanguage": _w("done", "Returns 0x0409 — the emulator's UI language is en-US"),
+        "GetVersion": _w("done", "Returns 0x0A28_0105 — Windows XP 5.1.2600"),
+        "GetVersionExA": _w("done", "Fills OSVERSIONINFOA with XP 5.1.2600, platform NT"),
+        "GetVersionExW": _w("done", "Fills OSVERSIONINFOW with XP 5.1.2600, platform NT"),
+        "GetWindowsDirectoryA": _w("done", "Writes 'C:\\\\WINDOWS' — the emulated Windows path"),
+        "HeapAlloc": _w("done", "Real allocation (guest_alloc); HEAP_ZERO_MEMORY honoured"),
+        "HeapCreate": _w("done", "Returns the fixed heap handle 0x00A0_0000 — it works with HeapAlloc"),
+        "HeapDestroy": _w("stub", "Returns 1 — the heap is never actually destroyed"),
+        "HeapFree": _w("stub", "Returns 1 — the memory is never freed (bump allocator leak)"),
+        "HeapReAlloc": _w("done", "Allocates a new block and copies the old contents (real Windows behaviour)"),
+        "HeapSize": _w("done", "Returns the real size of the allocation"),
+        "HeapValidate": _w("partial", "Always TRUE — never validates the pointer (the bump heap is always 'valid')"),
+        "InitializeCriticalSection": _w("done", "Zeroes the 24-byte CRITICAL_SECTION — correct init for a single-threaded emulator"),
+        "InitializeCriticalSectionEx": _w("done", "Zeroes the 24-byte CRITICAL_SECTION (spin count ignored)"),
+        "InterlockedDecrement": _w("done", "Real atomic decrement in guest memory"),
+        "InterlockedExchange": _w("done", "Real atomic exchange in guest memory"),
+        "InterlockedIncrement": _w("done", "Real atomic increment in guest memory"),
+        "IsBadCodePtr": _w("stub", "Always 0 — never checks the pointer"),
+        "IsBadReadPtr": _w("done", "Checks whether the range is mapped"),
+        "IsBadWritePtr": _w("done", "Checks whether the range is mapped"),
+        "IsProcessorFeaturePresent": _w("done", "Reports the features the emulator actually has (FPU yes; SSE/MMX/SSE2/SSE3 no)"),
+        "LCMapStringA": _w("done", "Real upper/lower mapping (ASCII only)"),
+        "LCMapStringW": _w("done", "Real upper/lower mapping (ASCII only)"),
+        "LeaveCriticalSection": _w("done", "No-op — correct: single-threaded, no contention is possible"),
+        "LoadLibraryA": _w("done", "Loads a guest PE as a real module, or returns a synthetic handle"),
+        "MapViewOfFile": _w("done", "Maps the file-mapping view into guest memory"),
+        "MultiByteToWideChar": _w("done", "Real ASCII/latin1 to UTF-16 conversion"),
+        "OpenEventA": _w("partial", "Returns a fixed handle 0x0000_C000 — never looks up the named event"),
+        "OutputDebugStringA": _w("done", "Logs the string to the emulator's stderr"),
+        "QueryPerformanceCounter": _w("done", "Real counter (microseconds x 10, 10 MHz frequency)"),
+        "QueryPerformanceFrequency": _w("done", "Writes 10,000,000 Hz"),
+        "RaiseException": _w("done", "Dispatches the real SEH chain (the game uses __try/__except)"),
+        "ReadFile": _w("done", "Real read, including the OVERLAPPED offset the RenderWare engine uses for .stream files"),
+        "ReadFileEx": _w("done", "Real read + OVERLAPPED update + completion routine (APC)"),
+        "ReleaseMutex": _w("done", "Releases the sync object"),
+        "ReleaseSemaphore": _w("done", "Releases the semaphore and writes the previous count"),
+        "ResetEvent": _w("stub", "Returns 1 but does NOT reset the event — it stays signalled forever"),
+        "ResumeThread": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "RtlUnwind": _w("done", "Real SEH unwind (restores fs:[0] to the target frame, sets eip/eax)"),
+        "SetCurrentDirectoryA": _w("stub", "Returns 1 — ignores the argument, the directory never changes"),
+        "SetEndOfFile": _w("done", "Truncates the file at the current position"),
+        "SetEnvironmentVariableA": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "SetEvent": _w("done", "Signals the event (release_sync)"),
+        "SetFileAttributesA": _w("stub", "Returns 1 — ignores the arguments, the attributes never change"),
+        "SetFilePointer": _w("done", "Real seek (file_seek); 0xFFFFFFFF on error"),
+        "SetHandleCount": _w("stub", "Returns 1 — does nothing"),
+        "SetLastError": _w("done", "Stores the last-error value"),
+        "SetPriorityClass": _w("stub", "Returns 1 — the priority never changes"),
+        "SetThreadLocale": _w("partial", "Returns 0x0409 — never stores the new locale"),
+        "SetThreadPriority": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "SetUnhandledExceptionFilter": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "Sleep": _w("done", "Advances the virtual clock by ms and yields the thread"),
+        "SuspendThread": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "TerminateProcess": _w("done", "Requests the emulator exit (same handler as ExitProcess)"),
+        "TlsAlloc": _w("done", "Allocates a real TLS slot"),
+        "TlsFree": _w("done", "Frees the TLS slot"),
+        "TlsGetValue": _w("done", "Reads the TLS slot"),
+        "TlsSetValue": _w("done", "Writes the TLS slot"),
+        "UnhandledExceptionFilter": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "UnmapViewOfFile": _w("done", "Unmaps the view"),
+        "VirtualAlloc": _w("done", "Real allocation / commit of a reserved region"),
+        "VirtualFree": _w("stub", "Returns 1 — the region is never actually freed"),
+        "VirtualProtect": _w("partial", "Returns 1 and writes the old protection (PAGE_READWRITE) — but never changes the protection"),
+        "VirtualQuery": _w("stub", "Handler is unimplemented_stub — always 0"),
+        "WaitForSingleObject": _w("done", "Real wait: timeout-0 poll, blocking on threads/sync objects, WAIT_TIMEOUT/WAIT_OBJECT_0"),
+        "WideCharToMultiByte": _w("done", "Real UTF-16 to ASCII/latin1 conversion (non-latin1 becomes '?')"),
+        "WriteFile": _w("done", "Real write (console goes to stdout/stderr, files to the VFS); reports bytes written"),
+        "WriteFileEx": _w("done", "Real write + OVERLAPPED update + completion routine (APC)"),
+        "lstrcatA": _w("done", "Real in-place concatenation"),
+        "lstrcatW": _w("done", "Real in-place concatenation (UTF-16)"),
+        "lstrcpyA": _w("done", "Real copy with NUL terminator"),
+        "lstrcpyW": _w("done", "Real copy with NUL terminator (UTF-16)"),
+    },
+    "user32": {
+        "AdjustWindowRect": _w("stub", "Returns 1 — never adjusts the rect"),
+        "AdjustWindowRectEx": _w("stub", "Returns 1 — never adjusts the rect"),
+        "BringWindowToTop": _w("stub", "Returns 1 — the Z-order never changes"),
+        "CallNextHookEx": _w("stub", "Always 0 — no hook chain exists (SetWindowsHookExA never installs one)"),
+        "ChangeDisplaySettingsA": _w("partial", "Returns DISP_CHANGE_SUCCESSFUL (0) — no display mode is actually changed"),
+        "CharUpperA": _w("done", "Uppercases the string (or the single char) in place"),
+        "ClientToScreen": _w("done", "No-op — correct: the window is fullscreen at (0,0), so client == screen coordinates"),
+        "CreateWindowExA": _w("done", "Creates the main window (MAIN_HWND) and schedules WM_ACTIVATE/WM_SETFOCUS/WM_PAINT"),
+        "DefWindowProcA": _w("stub", "Always 0 — no message is processed (WM_PAINT/WM_CLOSE/WM_SIZE all fall through)"),
+        "DestroyWindow": _w("done", "Clears the main window handle"),
+        "DialogBoxParamA": _w("done", "Calls the dialog proc with WM_INITDIALOG then WM_COMMAND/IDOK; returns the dialog result"),
+        "DispatchMessageA": _w("done", "Reads the MSG struct and calls the WndProc with it"),
+        "EnableWindow": _w("stub", "Returns 1 — the window is never actually enabled/disabled"),
+        "EndDialog": _w("done", "Stores the dialog result"),
+        "EndPaint": _w("stub", "Returns 1 — no paint cycle is tracked"),
+        "EnumDisplaySettingsA": _w("done", "Writes a real DEVMODE from a list of 7 common modes (640x480..1920x1080)"),
+        "FillRect": _w("stub", "Returns 1 — nothing is drawn (the DC is a synthetic handle)"),
+        "FindWindowA": _w("stub", "Always 0 — no window is ever found"),
+        "GetActiveWindow": _w("done", "Returns the main window handle"),
+        "GetAsyncKeyState": _w("done", "Returns the auto-key state (EMU_AUTOENTER pulses); 0 otherwise"),
+        "GetClientRect": _w("done", "Writes the client rect (0,0,display_w,display_h)"),
+        "GetCursorPos": _w("partial", "Writes a fixed point — the centre of the screen; no real cursor tracking"),
+        "GetDC": _w("partial", "Returns a fixed DC handle 0x0002_0000 — no real device context"),
+        "GetDesktopWindow": _w("done", "Returns 0x0000_0001 — the conventional desktop-window handle"),
+        "GetDlgItem": _w("stub", "Always 0 — no dialog controls exist"),
+        "GetFocus": _w("done", "Returns the main window — it is the only window, so it has focus"),
+        "GetForegroundWindow": _w("done", "Returns the main window handle"),
+        "GetKeyState": _w("done", "Returns the auto-key state (EMU_AUTOENTER pulses); 0 otherwise"),
+        "GetLastActivePopup": _w("done", "Returns the main window — there are no popups, so it is the active window"),
+        "GetMenu": _w("stub", "Always 0 — no menu exists"),
+        "GetMessageA": _w("partial", "BLOCKER (Antz menu): returns a fake WM_NULL and yields — it NEVER reads the real queue, so a message PeekMessage already consumed is lost"),
+        "GetMessageW": _w("partial", "Same handler as GetMessageA — fake WM_NULL, never reads the queue"),
+        "GetParent": _w("stub", "Always 0 — the window never has a parent"),
+        "GetStockObject": _w("partial", "Returns a fixed handle 0x0003_0000 — no real stock object"),
+        "GetSysColor": _w("stub", "Always 0 (black) for every colour index — most system colours are not black"),
+        "GetSystemMetrics": _w("done", "Real screen size (SM_CXSCREEN/SM_CYSCREEN) + fixed caption/border/mouse values"),
+        "GetWindowLongA": _w("stub", "Always 0 — never returns the value SetWindowLongA was given (the game stores `this`/WndProc there)"),
+        "GetWindowRect": _w("done", "Writes the window rect (0,0,display_w,display_h)"),
+        "GetWindowTextA": _w("stub", "Always 0 — writes no text"),
+        "InvalidateRect": _w("stub", "Returns 1 — nothing is invalidated, no WM_PAINT is generated"),
+        "IsIconic": _w("stub", "Always 0 — the window is never reported as minimised"),
+        "IsWindow": _w("partial", "Always 1 — never validates the handle"),
+        "LoadBitmapA": _w("partial", "Returns a fixed handle 0x0001_0003 — no bitmap is loaded"),
+        "LoadCursorA": _w("partial", "Returns a fixed handle 0x0001_0002 — no cursor is loaded"),
+        "LoadIconA": _w("partial", "Returns a fixed handle 0x0001_0001 — no icon is loaded"),
+        "MapVirtualKeyA": _w("stub", "Always 0 — no key mapping is performed"),
+        "MessageBoxA": _w("partial", "Logs the text and returns IDOK (1) — no dialog is shown, the game proceeds as if OK was clicked"),
+        "PeekMessageA": _w("partial", "BLOCKER (Antz menu): pops the real queue — but IGNORES wRemoveMsg and always removes, even with PM_NOREMOVE, so GetMessageA can never see the message"),
+        "PeekMessageW": _w("partial", "Same handler as PeekMessageA — ignores wRemoveMsg, always removes"),
+        "PostMessageA": _w("done", "Enqueues the message for PeekMessageA/DispatchMessageA"),
+        "PostQuitMessage": _w("stub", "Returns 0 — no WM_QUIT is ever posted"),
+        "PtInRect": _w("stub", "Always 1 ('inside') — never tests the point"),
+        "RegisterClassA": _w("partial", "Returns a synthetic atom 0xC001 — the class is never stored"),
+        "RegisterClassExA": _w("done", "Reads the WNDCLASSEX, stores the WndProc, returns the atom 0xC001"),
+        "ReleaseCapture": _w("stub", "Returns 1 — no capture is tracked (handler is release_dc)"),
+        "ReleaseDC": _w("stub", "Returns 1 — the DC handle is synthetic, so there is nothing to release"),
+        "ScreenToClient": _w("done", "No-op — correct: the window is fullscreen at (0,0), so screen == client coordinates"),
+        "SendDlgItemMessageA": _w("partial", "Returns canned values per message (CB_GETCOUNT=1, CB_GETCURSEL=0, ...) — no real dialog state"),
+        "SendMessageA": _w("done", "Delivers the message synchronously to the WndProc (HWND_BROADCAST included)"),
+        "SetActiveWindow": _w("partial", "Returns the main window — the active window is never actually changed"),
+        "SetCapture": _w("stub", "Always 0 — mouse capture is never set"),
+        "SetCursor": _w("stub", "Always 0 — the cursor never changes"),
+        "SetCursorPos": _w("stub", "Returns 1 — the cursor never moves"),
+        "SetFocus": _w("partial", "Returns the hwnd argument — keyboard focus is never actually tracked"),
+        "SetForegroundWindow": _w("stub", "Returns 1 — the foreground window never changes"),
+        "SetRect": _w("stub", "Returns 1 — never writes the RECT"),
+        "SetWindowLongA": _w("stub", "Returns 0 — never stores the value (the game writes `this`/WndProc here and GetWindowLongA reads 0 back)"),
+        "SetWindowPos": _w("stub", "Returns 1 — the window is never moved, sized or reordered"),
+        "SetWindowTextA": _w("stub", "Returns 1 — the title is never stored"),
+        "SetWindowsHookExA": _w("stub", "Returns a fake hook handle 0x0000_C001 — no hook is ever installed"),
+        "ShowCursor": _w("stub", "Always 0 — the cursor visibility never changes"),
+        "ShowWindow": _w("stub", "Always 0 — the window is never shown/hidden"),
+        "SystemParametersInfoA": _w("stub", "Returns 1 — no system parameter is read or written"),
+        "TranslateMessage": _w("stub", "Returns 1 — WM_KEYDOWN is never translated to WM_CHAR"),
+        "UnhookWindowsHookEx": _w("stub", "Returns 1 — no hook was ever installed"),
+        "UpdateWindow": _w("stub", "Returns 1 — no WM_PAINT is sent"),
+        "ValidateRect": _w("stub", "Returns 1 — nothing is validated"),
+        "wsprintfA": _w("done", "Real formatting (%s/%c/%d/%u/%x/%X, width, precision, padding) — byte-by-byte, no UTF-8 expansion"),
+        "wsprintfW": _w("stub", "Always 0 — never formats anything"),
+    },
+    "gdi32": {
+        "GetDeviceCaps": _w("stub", "Returns 32 for ANY index — no device capability is actually reported"),
+        "GetStockObject": _w("partial", "Returns a fixed handle 0x0003_0000 — no real stock object"),
+    },
+    "advapi32": {
+        "RegCloseKey": _w("done", "Closes the key in the in-memory registry"),
+        "RegCreateKeyA": _w("done", "Creates the key in the in-memory registry; writes the handle"),
+        "RegCreateKeyExA": _w("done", "Same handler as RegCreateKeyA (reg_create_key_a)"),
+        "RegOpenKeyA": _w("done", "Opens the key in the in-memory registry (ERROR_FILE_NOT_FOUND if absent)"),
+        "RegOpenKeyExA": _w("done", "Same handler as RegOpenKeyA (reg_open_key_a)"),
+        "RegQueryValueExA": _w("done", "Reads the value from the in-memory registry (type + bytes; ERROR_MORE_DATA if the buffer is too small)"),
+        "RegSetValueExA": _w("done", "Writes the value into the in-memory registry"),
+    },
+    "msvcrt": {
+        "??2@YAPAXI@Z": _w("done", "operator new — real allocation (guest_alloc)"),
+        "_XcptFilter": _w("partial", "Returns 1 ('continue search') — the real SEH dispatch is in RaiseException/RtlUnwind"),
+        "__getmainargs": _w("done", "Writes argc=1, argv=[module path], envp=[]"),
+        "__p__commode": _w("done", "Returns a real pointer to a zeroed int (commode)"),
+        "__p__fmode": _w("done", "Returns a real pointer to a zeroed int (fmode)"),
+        "__set_app_type": _w("stub", "Returns 0 — does nothing"),
+        "__setusermatherr": _w("stub", "Returns 0 — no user math-error handler is installed"),
+        "_acmdln": _w("done", "Returns the command-line pointer"),
+        "_adjust_fdiv": _w("stub", "Returns 0 — the FPU divide adjustment is never performed"),
+        "_controlfp": _w("partial", "Returns the fixed mask 0x0008_001F — the FPU control word is never actually set"),
+        "_except_handler3": _w("partial", "Returns 1 ('continue search') — the real SEH dispatch is in RaiseException/RtlUnwind"),
+        "_exit": _w("done", "Requests the emulator exit with the code"),
+        "_initterm": _w("done", "Calls every non-null function pointer in the [begin, end) range (C++ initialisers)"),
+        "abort": _w("done", "Requests the emulator exit with code 3"),
+        "atoi": _w("done", "Real string-to-int parse (0 on failure)"),
+        "exit": _w("done", "Requests the emulator exit with the code (same handler as _exit)"),
+        "free": _w("stub", "Returns 0 — the memory is never freed (same bump-allocator leak as HeapFree)"),
+        "memmove": _w("done", "Real copy (handles overlap via a temp buffer)"),
+        "memset": _w("done", "Real fill"),
+        "sprintf": _w("partial", "Copies the format string WITHOUT expanding % specifiers — enough for boot, wrong for real formatting"),
+        "strcat": _w("done", "Real concatenation"),
+        "strlen": _w("done", "Real length"),
+    },
+    "winmm": {
+        "timeBeginPeriod": _w("partial", "Returns TIMERR_NOERROR (0) — the timer resolution is never actually changed"),
+        "timeEndPeriod": _w("partial", "Returns 0 — the timer resolution is never actually restored"),
+        "timeGetDevCaps": _w("done", "Writes min period 1 ms / max period 1000 ms"),
+        "timeGetTime": _w("done", "Returns the real virtual tick count (ms)"),
+    },
+    "shell32": {
+        "SHGetFolderPathA": _w("done", "Writes a real path per CSIDL (Application Data / My Documents)"),
+    },
+    "ole32": {
+        "CoCreateInstance": _w("partial", "Real only for CLSID_EAX (returns an IKsPropertySet object); EVERYTHING else gets E_NOINTERFACE (0x80000402) — including CLSID_FilterGraph, the Antz cutscene blocker"),
+        "CoInitialize": _w("partial", "Returns S_OK — no COM apartment is actually initialised"),
+        "CoTaskMemAlloc": _w("done", "Real allocation (guest_alloc)"),
+        "CoTaskMemFree": _w("stub", "Returns 0 — the memory is never freed"),
+        "CoUninitialize": _w("stub", "Returns 0 — nothing is uninitialised"),
+    },
+}
+
+# ---------------------------------------------------------------------------
+# DirectInput / DirectSound (COM interfaces in crates/emu-core/src/lib.rs)
+# ---------------------------------------------------------------------------
+# These are audited exactly like the D3D8 interfaces: the vtable tables are
+# parsed from the source and each method is classified from its dispatch
+# function in crates/emu-core/src/d3d8.rs (idirect_input8,
+# idirect_input_device8, idirect_sound8, idirect_sound_buffer8,
+# idirect_sound_notify8, iks_property_set, idirect_sound_3d_buffer8,
+# idirect_sound_3d_listener8). The DLL entry points (DirectInput8Create,
+# DirectSoundCreate8) come from the HLE parse above.
+
+DI_TABLES = [
+    ("IDIRECTINPUT8", "IDirectInput8"),
+    ("IDIRECTINPUTDEVICE8", "IDirectInputDevice8"),
+]
+DS_TABLES = [
+    ("IDIRECTSOUND8", "IDirectSound8"),
+    ("IDIRECTSOUNDBUFFER8", "IDirectSoundBuffer8"),
+    ("IDIRECTSOUNDNOTIFY8", "IDirectSoundNotify8"),
+    ("IKSPROPERTYSET", "IKsPropertySet"),
+    ("IDIRECTSOUND3DBUFFER8", "IDirectSound3DBuffer8"),
+    ("IDIRECTSOUND3DLISTENER8", "IDirectSound3DListener8"),
+]
+COM_TABLES_RS = ROOT / "crates/emu-core/src/lib.rs"
+
+
+def parse_com_tables(tables):
+    """Parse vtable tables from crates/emu-core/src/lib.rs.
+
+    Returns {display name: [method names]} including the 3 IUnknown slots.
+    """
+    src = COM_TABLES_RS.read_text(encoding="utf-8")
+    methods = {}
+    for const, display in tables:
+        m = re.search(
+            r"pub const " + const + r": &\[&str\] = &\[(.*?)\];", src, re.S
+        )
+        if m is None:
+            raise SystemExit(f"vtable table {const} not found in {COM_TABLES_RS}")
+        methods[display] = re.findall(r'"([^"]+)"', m.group(1))
+    return methods
+
+
+# DirectInput classification. The input path of both games (Madagascar and
+# Antz) goes through GetDeviceState. There is NO host input delivery yet
+# (M14): the device state is all zeros unless EMU_AUTOENTER pulses, and the
+# analog sticks (emu-input, Android) never reach the game.
+DI_DATA = {
+    "dinput8.dll": {
+        "DirectInput8Create": _w("done", "Creates the IDirectInput8 COM object; returns DI_OK"),
+    },
+    "IDirectInput8": {
+        "ConfigureDevices": _w("stub", "Returns success — no device is ever configured"),
+        "CreateDevice": _w("done", "Creates the device COM object; the kind (keyboard/mouse/gamepad) comes from the GUID"),
+        "EnumDevices": _w("done", "Calls the game's callback once per device with a real DIDEVICEINSTANCEA (stops on DIENUM_STOP)"),
+        "EnumDevicesBySemantics": _w("stub", "Returns success — the callback is never called"),
+        "FindDevice": _w("stub", "Returns DIERR_NOTFOUND — no device is ever found"),
+        "GetDeviceStatus": _w("stub", "Returns DIERR_NOTFOUND"),
+        "Initialize": _w("stub", "Returns success — nothing is initialised"),
+        "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
+    },
+    "IDirectInputDevice8": {
+        "Acquire": _w("stub", "Returns success — the device is never actually acquired"),
+        "BuildActionMap": _w("stub", "Returns success — no action map is built"),
+        "CreateEffect": _w("stub", "Returns E_NOTIMPL — no force-feedback effect is ever created"),
+        "EnumCreatedEffectObjects": _w("stub", "Returns success — the callback is never called"),
+        "EnumEffects": _w("stub", "Returns success — the callback is never called"),
+        "EnumEffectsInFile": _w("stub", "Returns success — no file is read"),
+        "EnumObjects": _w("stub", "Returns success — the callback is never called (the CRT chkesp fix only corrected the arg count)"),
+        "Escape": _w("stub", "Returns success — no escape command is sent"),
+        "GetCapabilities": _w("partial", "Writes 44 zero bytes — the capability struct has no real values (no axes/buttons/force-feedback flags)"),
+        "GetDeviceData": _w("stub", "Returns success — no buffered input data is ever returned"),
+        "GetDeviceInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
+        "GetDeviceState": _w("partial", "THE input path: returns the state keyed by SIZE (256 = keyboard, 20 = DIMOUSESTATE2, 272 = DIJOYSTATE) — but all zeros unless EMU_AUTOENTER pulses all keys; no host/gamepad input ever reaches the game (M14)"),
+        "GetEffectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
+        "GetForceFeedbackState": _w("partial", "Writes 0 — no force-feedback state exists"),
+        "GetImageInfo": _w("stub", "Returns success — no image info is returned"),
+        "GetObjectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
+        "GetProperty": _w("stub", "Returns success — no property is read"),
+        "Initialize": _w("stub", "Returns success — nothing is initialised"),
+        "Poll": _w("stub", "Returns success (0 args — the stack fix) — no device is ever polled"),
+        "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
+        "SendDeviceData": _w("stub", "Returns success — no data is sent to the device"),
+        "SendForceFeedbackCommand": _w("stub", "Returns success — no command is sent"),
+        "SetActionMap": _w("stub", "Returns success — no action map is stored"),
+        "SetCooperativeLevel": _w("stub", "Returns success — the cooperative level is never stored"),
+        "SetDataFormat": _w("stub", "Returns success — the data format is never stored (GetDeviceState is size-keyed instead)"),
+        "SetEventNotification": _w("stub", "Returns success — no event is ever signalled"),
+        "SetProperty": _w("stub", "Returns success — no property is stored"),
+        "Unacquire": _w("stub", "Returns success — the device is never actually unacquired"),
+        "WriteEffectToFile": _w("stub", "Returns success — nothing is written"),
+    },
+}
+
+# DirectSound classification. Audio is MUTE by design: the buffers answer
+# the engine, but nothing is ever played. emu-audio/src/lib.rs is a 5-line
+# skeleton (re-exports emu_api).
+DS_DATA = {
+    "dsound.dll": {
+        "DirectSoundCreate8": _w("done", "Creates the IDirectSound8 COM object; returns DS_OK"),
+        "ord#11": _w("done", "Alias of DirectSoundCreate8 (same handler)"),
+    },
+    "IDirectSound8": {
+        "Compact": _w("stub", "Returns success — nothing is compacted"),
+        "CreateSoundBuffer": _w("done", "Creates a real IDirectSoundBuffer8 COM object"),
+        "DuplicateSoundBuffer": _w("done", "Creates a real IDirectSoundBuffer8 COM object (a copy, not shared state)"),
+        "GetCaps": _w("partial", "Writes 96 zero bytes — the capability struct has no real values"),
+        "GetSpeakerConfig": _w("partial", "Writes 0 — a fixed speaker config"),
+        "Initialize": _w("stub", "Returns success — nothing is initialised"),
+        "SetCooperativeLevel": _w("stub", "Returns success — the cooperative level is never stored"),
+        "SetSpeakerConfig": _w("stub", "Returns success — the speaker config is never stored"),
+        "VerifyCertification": _w("stub", "Returns success — no certification is verified"),
+    },
+    "IDirectSoundBuffer8": {
+        "GetCaps": _w("partial", "Writes 20 zero bytes — the capability struct has no real values"),
+        "GetCurrentPosition": _w("partial", "Fixed 0/0 (mute by design — advancing the position faults the game's audio decoder, so it stays 0)"),
+        "GetFormat": _w("partial", "Writes 18 zero bytes — the format struct has no real values"),
+        "GetFrequency": _w("partial", "Writes 0 — no real frequency"),
+        "GetPan": _w("partial", "Writes 0 (centre) — no real pan"),
+        "GetStatus": _w("partial", "Writes 0 (not playing) — the buffer never plays, so 0 is the honest answer"),
+        "GetVolume": _w("partial", "Writes 0 — no real volume"),
+        "Initialize": _w("stub", "Returns success — nothing is initialised"),
+        "Lock": _w("done", "Returns a real, reusable guest buffer (one buffer, grown as needed — the old per-Lock 4 KiB allocation exhausted the heap)"),
+        "Play": _w("stub", "Returns success — nothing is ever played (mute)"),
+        "Restore": _w("stub", "Returns success — nothing is restored"),
+        "SetCurrentPosition": _w("stub", "Returns success — the position never changes (GetCurrentPosition stays 0)"),
+        "SetFormat": _w("stub", "Returns success — the format is never stored"),
+        "SetFrequency": _w("stub", "Returns success — the frequency never changes"),
+        "SetPan": _w("stub", "Returns success — the pan never changes"),
+        "SetVolume": _w("stub", "Returns success — the volume never changes"),
+        "Stop": _w("stub", "Returns success — nothing is playing to stop"),
+        "Unlock": _w("stub", "Returns success — the locked bytes are never uploaded anywhere (mute)"),
+    },
+    "IDirectSoundNotify8": {
+        "SetNotificationPositions": _w("stub", "Returns success — no notification is ever delivered"),
+    },
+    "IKsPropertySet": {
+        "Get": _w("stub", "Returns E_NOTIMPL"),
+        "QuerySupport": _w("stub", "Returns 0 — nothing is supported"),
+        "Set": _w("stub", "Returns E_NOTIMPL"),
+    },
+    "IDirectSound3DBuffer8": {
+        "GetAllParameters": _w("stub", "No-op — returns success, writes nothing"),
+        "GetConeAngles": _w("stub", "No-op — returns success, writes nothing"),
+        "GetConeOrientation": _w("stub", "No-op — returns success, writes nothing"),
+        "GetConeOutsideVolume": _w("stub", "No-op — returns success, writes nothing"),
+        "GetMaxDistance": _w("stub", "No-op — returns success, writes nothing"),
+        "GetMinDistance": _w("stub", "No-op — returns success, writes nothing"),
+        "GetMode": _w("stub", "No-op — returns success, writes nothing"),
+        "GetPosition": _w("stub", "No-op — returns success, writes nothing"),
+        "GetVelocity": _w("stub", "No-op — returns success, writes nothing"),
+        "SetAllParameters": _w("stub", "No-op — returns success, stores nothing"),
+        "SetConeAngles": _w("stub", "No-op — returns success, stores nothing"),
+        "SetConeOrientation": _w("stub", "No-op — returns success, stores nothing"),
+        "SetConeOutsideVolume": _w("stub", "No-op — returns success, stores nothing"),
+        "SetMaxDistance": _w("stub", "No-op — returns success, stores nothing"),
+        "SetMinDistance": _w("stub", "No-op — returns success, stores nothing"),
+        "SetMode": _w("stub", "No-op — returns success, stores nothing"),
+        "SetPosition": _w("stub", "No-op — returns success, stores nothing"),
+        "SetVelocity": _w("stub", "No-op — returns success, stores nothing"),
+    },
+    "IDirectSound3DListener8": {
+        "CommitDeferredSettings": _w("stub", "No-op — returns success, applies nothing"),
+        "GetAllParameters": _w("stub", "No-op — returns success, writes nothing"),
+        "GetDistanceFactor": _w("stub", "No-op — returns success, writes nothing"),
+        "GetDopplerFactor": _w("stub", "No-op — returns success, writes nothing"),
+        "GetOrientation": _w("stub", "No-op — returns success, writes nothing"),
+        "GetPosition": _w("stub", "No-op — returns success, writes nothing"),
+        "GetRolloffFactor": _w("stub", "No-op — returns success, writes nothing"),
+        "GetVelocity": _w("stub", "No-op — returns success, writes nothing"),
+        "SetAllParameters": _w("stub", "No-op — returns success, stores nothing"),
+        "SetDistanceFactor": _w("stub", "No-op — returns success, stores nothing"),
+        "SetDopplerFactor": _w("stub", "No-op — returns success, stores nothing"),
+        "SetOrientation": _w("stub", "No-op — returns success, stores nothing"),
+        "SetPosition": _w("stub", "No-op — returns success, stores nothing"),
+        "SetRolloffFactor": _w("stub", "No-op — returns success, stores nothing"),
+        "SetVelocity": _w("stub", "No-op — returns success, stores nothing"),
+    },
+}
+
+# ---------------------------------------------------------------------------
+# DirectShow / D3DX8 — absent areas (0 implemented)
+# ---------------------------------------------------------------------------
+# Neither has a module, a COM table, or a single implemented method. They
+# are listed here so the gap is visible instead of silently missing.
+# DirectShow is the Antz cutscene blocker: CoCreateInstance(CLSID_FilterGraph)
+# returns E_NOINTERFACE (0x80000402), the game shows "PlayCutscene Error /
+# FAILED(hr=0x80000402)" and then dereferences the null FilterGraph.
+# D3DX8 has no d3dx8.dll module at all; the only D3DX reference in the code
+# is a comment — the ortho matrix is computed inline in d3d8.rs.
+
+DSHOW_INTERFACES = [
+    ("IGraphBuilder", "Builds the filter graph; RenderFile plays the cutscene file"),
+    ("IMediaControl", "Run/Pause/Stop the graph"),
+    ("IMediaEvent", "Waits for the cutscene to finish (EC_COMPLETE)"),
+    ("IMediaEventEx", "IMediaEvent + SetNotifyWindow (event window)"),
+    ("IVideoWindow", "Positions the video window on the game window"),
+    ("IBasicVideo", "Video size / source/destination rectangles"),
+    ("IBasicAudio", "Volume / balance of the cutscene audio"),
+    ("IMediaSeeking", "Seeks inside the cutscene"),
+    ("IMediaPosition", "Reads the cutscene duration / current position"),
+]
+
+D3DX_EXPORTS = [
+    ("D3DXCreateTexture", "Creates a texture from a description"),
+    ("D3DXCreateTextureFromFile", "Loads a texture from a file (dds/bmp)"),
+    ("D3DXCreateTextureFromFileInMemory", "Loads a texture from a memory buffer"),
+    ("D3DXMatrixOrthoOffCenterLH", "Ortho projection — computed INLINE in d3d8.rs, not via D3DX"),
+    ("D3DXMatrixPerspectiveFovLH", "Perspective projection"),
+    ("D3DXMatrixLookAtLH", "View matrix"),
+    ("D3DXMatrixMultiply", "Matrix multiply"),
+    ("D3DXMatrixIdentity", "Identity matrix"),
+    ("D3DXVec3Normalize", "Normalises a 3-vector"),
+    ("D3DXVec3TransformCoord", "Transforms a 3-vector by a matrix"),
+    ("D3DXCreateBuffer", "Creates a data buffer"),
+    ("D3DXLoadSurfaceFromFile", "Loads a surface from a file"),
+]
+
+# ---------------------------------------------------------------------------
+# JIT coverage
+# ---------------------------------------------------------------------------
+# The JIT (crates/emu-cpu-jit) translates x86 blocks to AArch64. supported()
+# in crates/emu-cpu-jit/src/block.rs lists what it translates; everything
+# else falls back to the interpreter. The dynamic shares below are measured
+# from the 500M-instruction Madagascar boot histogram (interpreter,
+# out/validate-render/jit-speed-findings.md §8.1) — they say how much of the
+# real boot each family is, not how many opcodes exist.
+#
+# Coverage is dynamic: ~96-97% of the boot instructions run in the JIT.
+# Correctness: EMU_JIT_VERIFY over 500M instructions reports 0 divergences.
+# Speed (Madagascar 500M, round 3 block chaining): QEMU 151 s (3.31M inst/s);
+# real ARM (GitHub Actions ubuntu-24.04-arm, game-arm run 48055356958,
+# 2026-12-08) 13.2 s (37.8M inst/s) — at that speed the 1.5B boot takes
+# ~40 s, under the 60 s target, but that is the server CPU, not the phone
+# (the phone ran the same boot at ~6.6M inst/s, 3.3B instructions).
+
+JIT_DATA = {
+    "coverage_dynamic_pct": 97.2,  # sum of the translated families below (97.18%)
+    "verify_500m_divergences": 0,
+    "qemu_500m_seconds": 151,
+    "qemu_500m_inst_per_sec": 3_310_000,
+    "real_arm_500m_seconds": 13.2,
+    "real_arm_500m_inst_per_sec": 37_800_000,
+    "real_arm_run": "game-arm 48055356958 (2026-12-08)",
+    "phone_inst_per_sec": 6_600_000,
+    # (family, dynamic share of the 500M boot %, translated?)
+    "families": [
+        ("mov (reg/imm/mem32)", 44.41, True),
+        ("jcc (block terminator, native NZCV)", 12.13, True),
+        ("cmp", 7.67, True),
+        ("shl $1", 7.47, True),
+        ("shr $1", 4.24, True),
+        ("and", 4.10, True),
+        ("add", 3.17, True),
+        ("jmp (block terminator)", 3.14, True),
+        ("push", 2.72, True),
+        ("x87 (fld/fst/fadd/fmul/...)", 2.55, False),
+        ("or", 2.02, True),
+        ("pop", 1.07, True),
+        ("imul (2/3 operands)", 1.05, True),
+        ("movzx", 0.67, True),
+        ("call/ret (block terminators)", 1.11, True),
+        ("test", 0.52, True),
+        ("lea", 0.48, True),
+        ("shr/sar/shl $imm", 0.64, True),
+        ("sub/xor", 0.49, True),
+        ("movsx", 0.08, True),
+        ("setcc / sbb / div / string ops / shifts by %cl / 1-operand mul / SSE", 0.30, False),
+    ],
+}
 
 
 def parse_vtables():
@@ -534,35 +1161,42 @@ def parse_vtables():
     return methods
 
 
-def compute_stats():
-    """Count implemented/partial/stub per interface; validate DATA.
+def compute_stats_for(methods, data, short, label, strip_iunknown=True):
+    """Count implemented/partial/stub per group; validate the classification.
 
-    Returns a list of dicts sorted by total descending, plus the totals.
+    methods: {display name: [names]} (the 3 IUnknown slots included for COM
+    tables, stripped when strip_iunknown is True). data: {display name:
+    {name: {"status": ..., "note": ...}}}. short: {display name: short label
+    for the treemap} (defaults to the display name). label: section name for
+    error messages. Returns a list of dicts sorted by total descending,
+    plus the totals.
     """
-    if not DATA:
-        raise SystemExit("DATA table is empty — the classification was not embedded")
-    methods = parse_vtables()
+    if not data:
+        raise SystemExit(f"{label}: classification table is empty")
     stats = []
     for display, names in methods.items():
-        if tuple(names[:3]) != IUnknown:
-            raise SystemExit(f"{display}: first 3 vtable slots are not IUnknown: {names[:3]}")
-        own = names[3:]
-        classified = DATA.get(display)
+        if strip_iunknown:
+            if tuple(names[:3]) != IUnknown:
+                raise SystemExit(f"{label} {display}: first 3 vtable slots are not IUnknown: {names[:3]}")
+            own = names[3:]
+        else:
+            own = list(names)
+        classified = data.get(display)
         if classified is None:
-            raise SystemExit(f"{display}: no classification in DATA")
+            raise SystemExit(f"{label} {display}: no classification in the data table")
         missing = [m for m in own if m not in classified]
         extra = [m for m in classified if m not in own]
         if missing:
-            raise SystemExit(f"{display}: methods without classification: {missing}")
+            raise SystemExit(f"{label} {display}: methods without classification: {missing}")
         if extra:
-            raise SystemExit(f"{display}: classified methods not in the vtable: {extra}")
+            raise SystemExit(f"{label} {display}: classified methods not in the source: {extra}")
         counts = {"done": 0, "partial": 0, "stub": 0}
         for m in own:
             counts[classified[m]["status"]] += 1
         total = len(own)
         stats.append({
             "name": display,
-            "short": SHORT[display],
+            "short": (short or {}).get(display, display),
             "methods": own,
             "total": total,
             "implemented": counts["done"],
@@ -577,8 +1211,115 @@ def compute_stats():
         "partial": sum(s["partial"] for s in stats),
         "stub": sum(s["stub"] for s in stats),
     }
-    totals["percent"] = round(100 * totals["implemented"] / totals["total"])
+    totals["percent"] = round(100 * totals["implemented"] / totals["total"]) if totals["total"] else 0
     return stats, totals
+
+
+def compute_stats():
+    """D3D8 section: count implemented/partial/stub per interface."""
+    if not DATA:
+        raise SystemExit("DATA table is empty — the classification was not embedded")
+    return compute_stats_for(parse_vtables(), DATA, SHORT, "D3D8")
+
+
+def compute_win32_stats():
+    """Win32 HLE section: count implemented/partial/stub per DLL.
+
+    dinput8/dsound belong to the DirectInput/DirectSound sections, and
+    d3d8/d3d8d to the D3D8 section, so they are excluded here.
+    """
+    by_dll, dups = parse_hle()
+    methods = {
+        dll: sorted(names)
+        for dll, names in by_dll.items()
+        if dll not in ("dinput8", "dsound", "d3d8", "d3d8d")
+    }
+    return compute_stats_for(methods, WIN32_DATA, None, "Win32 HLE", strip_iunknown=False), dups
+
+
+def _entry_point_stats(display, names, data):
+    """Stats for a DLL entry-point group (no IUnknown to strip)."""
+    counts = {"done": 0, "partial": 0, "stub": 0}
+    for m in names:
+        counts[data[m]["status"]] += 1
+    total = len(names)
+    return {
+        "name": display,
+        "short": display,
+        "methods": list(names),
+        "total": total,
+        "implemented": counts["done"],
+        "partial": counts["partial"],
+        "stub": counts["stub"],
+        "percent": round(100 * counts["done"] / total) if total else 0,
+    }
+
+
+def _merge_stats(stats_list):
+    """Merge several stats lists into one sorted list + totals."""
+    merged = sorted(stats_list, key=lambda s: (-s["total"], s["name"]))
+    totals = {
+        "total": sum(s["total"] for s in merged),
+        "implemented": sum(s["implemented"] for s in merged),
+        "partial": sum(s["partial"] for s in merged),
+        "stub": sum(s["stub"] for s in merged),
+    }
+    totals["percent"] = round(100 * totals["implemented"] / totals["total"]) if totals["total"] else 0
+    return merged, totals
+
+
+def compute_dinput_stats():
+    """DirectInput section: COM tables + the dinput8.dll entry point."""
+    stats, _ = compute_stats_for(parse_com_tables(DI_TABLES), DI_DATA, None, "DirectInput")
+    by_dll, _ = parse_hle()
+    entry_names = sorted(by_dll.get("dinput8", []))
+    missing = [m for m in entry_names if m not in DI_DATA["dinput8.dll"]]
+    extra = [m for m in DI_DATA["dinput8.dll"] if m not in entry_names]
+    if missing:
+        raise SystemExit(f"DirectInput dinput8.dll: entry points without classification: {missing}")
+    if extra:
+        raise SystemExit(f"DirectInput dinput8.dll: classified entry points not in the HLE: {extra}")
+    entry = _entry_point_stats("dinput8.dll", entry_names, DI_DATA["dinput8.dll"])
+    return _merge_stats(stats + [entry])
+
+
+def compute_dsound_stats():
+    """DirectSound section: COM tables + the dsound.dll entry points."""
+    stats, _ = compute_stats_for(parse_com_tables(DS_TABLES), DS_DATA, None, "DirectSound")
+    by_dll, _ = parse_hle()
+    entry_names = sorted(by_dll.get("dsound", []))
+    missing = [m for m in entry_names if m not in DS_DATA["dsound.dll"]]
+    extra = [m for m in DS_DATA["dsound.dll"] if m not in entry_names]
+    if missing:
+        raise SystemExit(f"DirectSound dsound.dll: entry points without classification: {missing}")
+    if extra:
+        raise SystemExit(f"DirectSound dsound.dll: classified entry points not in the HLE: {extra}")
+    entry = _entry_point_stats("dsound.dll", entry_names, DS_DATA["dsound.dll"])
+    return _merge_stats(stats + [entry])
+
+
+def compute_d3d8_entry_points():
+    """d3d8.dll / d3d8d.dll exports (Direct3DCreate8, DebugSetMute).
+
+    These are DLL entry points, not COM methods, so they are not in the
+    D3D8 treemap totals — they are listed separately in the MD/JSON.
+    """
+    by_dll, _ = parse_hle()
+    out = {}
+    for dll in ("d3d8", "d3d8d"):
+        for name in sorted(by_dll.get(dll, [])):
+            out[f"{dll}.dll!{name}"] = D3D8_ENTRY_POINTS[name]
+    return out
+
+
+# d3d8.dll / d3d8d.dll entry points (from the HLE registrations in
+# crates/emu-core/src/lib.rs). Direct3DCreate8 builds the IDirect3D8 object;
+# DebugSetMute is a no-op by design — the emulator has no D3D8 debug output
+# to silence, so returning S_OK without effect IS the correct behaviour.
+D3D8_ENTRY_POINTS = {
+    "Direct3DCreate8": _w("done", "Creates the IDirect3D8 COM object (real)"),
+    "DebugSetMute": _w("done", "No-op by design — the emulator produces no D3D8 debug output, so there is nothing to mute; returns S_OK"),
+}
 
 
 def color_for(pct):
@@ -689,17 +1430,26 @@ def _label_lines(short, s, w, h):
     return []
 
 
-def render_svg(stats, totals):
+def render_svg(panels):
+    """Render the treemap SVG with one panel per section.
+
+    panels: [(title, stats, totals, map_height)]. The D3D8 panel keeps the
+    original layout; the Win32 and DirectInput/DirectSound panels are
+    stacked below it. DirectShow, D3DX8 and the JIT do not fit a treemap
+    (0 methods / a different metric) and are documented in progress.md.
+    """
     width = 1000
-    title_h, map_h, legend_h = 30, 300, 68
-    height = title_h + map_h + legend_h
+    title_h, legend_h = 30, 68
+    height = sum(title_h + mh for _, _, _, mh in panels) + legend_h
+    aria = "; ".join(
+        f"{title}: {totals['implemented']}/{totals['total']} ({totals['percent']}%)"
+        for title, _, totals, _ in panels
+    )
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="{width}" height="{height}" role="img" '
-        f'aria-label="D3D8 progress map: {totals["implemented"]} of {totals["total"]} methods implemented ({totals["percent"]}%)">',
+        f'aria-label="Progress map: {aria}">',
         f'<rect x="0" y="0" width="{width}" height="{height}" fill="{BG}"/>',
-        f'<text x="4" y="21" font-family="sans-serif" font-size="16" fill="{WHITE}">'
-        f'D3D8 interfaces: {totals["percent"]}% ({totals["implemented"]}/{totals["total"]})</text>',
         "<defs>",
         '<linearGradient id="scale" x1="0" y1="0" x2="1" y2="0">',
         '<stop offset="0%" stop-color="#d73a49"/>',
@@ -708,30 +1458,37 @@ def render_svg(stats, totals):
         "</linearGradient>",
         "</defs>",
     ]
-    rects = squarify([s["total"] for s in stats], 0, title_h, width, map_h)
-    for s, (x, y, w, h) in zip(stats, rects):
-        fill, rgb = color_for(s["percent"])
-        fg = text_color_for(rgb)
-        title = (
-            f"{s['name']}: {s['implemented']}/{s['total']} ({s['percent']}%) — "
-            f"{s['partial']} partial, {s['stub']} stub"
-        )
-        parts.append(f'<g><title>{escape(title)}</title>')
+    y = 0
+    for title, stats, totals, map_h in panels:
         parts.append(
-            f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}" '
-            f'fill="{fill}" stroke="{BG}" stroke-width="2"/>'
+            f'<text x="4" y="{y + 21}" font-family="sans-serif" font-size="16" fill="{WHITE}">'
+            f'{escape(title)}: {totals["percent"]}% ({totals["implemented"]}/{totals["total"]})</text>'
         )
-        lines = _label_lines(s["short"], s, w - 4, h - 4)
-        ty = y + 16
-        for text, size in lines:
-            parts.append(
-                f'<text x="{x + 5:.2f}" y="{ty:.2f}" font-family="sans-serif" '
-                f'font-size="{size}" fill="{fg}">{escape(text)}</text>'
+        rects = squarify([s["total"] for s in stats], 0, y + title_h, width, map_h)
+        for s, (x, ry, w, h) in zip(stats, rects):
+            fill, rgb = color_for(s["percent"])
+            fg = text_color_for(rgb)
+            t = (
+                f"{s['name']}: {s['implemented']}/{s['total']} ({s['percent']}%) — "
+                f"{s['partial']} partial, {s['stub']} stub"
             )
-            ty += size + 4
-        parts.append("</g>")
+            parts.append(f'<g><title>{escape(t)}</title>')
+            parts.append(
+                f'<rect x="{x:.2f}" y="{ry:.2f}" width="{w:.2f}" height="{h:.2f}" '
+                f'fill="{fill}" stroke="{BG}" stroke-width="2"/>'
+            )
+            lines = _label_lines(s["short"], s, w - 4, h - 4)
+            ty = ry + 16
+            for text, size in lines:
+                parts.append(
+                    f'<text x="{x + 5:.2f}" y="{ty:.2f}" font-family="sans-serif" '
+                    f'font-size="{size}" fill="{fg}">{escape(text)}</text>'
+                )
+                ty += size + 4
+            parts.append("</g>")
+        y += title_h + map_h
     # Legend: colour scale + what size and colour mean.
-    ly = title_h + map_h + 14
+    ly = y + 14
     parts.append(
         f'<rect x="4" y="{ly}" width="180" height="14" fill="url(#scale)"/>'
     )
@@ -746,27 +1503,15 @@ def render_svg(stats, totals):
     )
     parts.append(
         f'<text x="200" y="{ly + 11}" font-family="sans-serif" font-size="11" fill="{WHITE}">'
-        f'Rectangle size = methods in the interface · Colour = % implemented · '
-        f'Partial methods are not counted in the %</text>'
+        f'Rectangle size = methods in the interface (or functions in the DLL) · '
+        f'Colour = % implemented · Partial methods are not counted in the %</text>'
     )
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
 
-def render_json(stats, totals):
-    doc = {
-        "generated_by": "tools/progress.py",
-        "generated_from": [
-            "crates/emu-d3d8/src/objects.rs",
-            "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, first 10 entries)",
-        ],
-        "color_scale": {
-            "0%": "#d73a49",
-            "50%": "#e3b341",
-            "100%": "#2ea043",
-            "meaning": "tile colour = % of methods implemented (done/total); "
-            "partial methods are not counted in the %",
-        },
+def _section_json(stats, totals):
+    return {
         "interfaces": [
             {
                 "name": s["name"],
@@ -779,40 +1524,92 @@ def render_json(stats, totals):
             for s in stats
         ],
         "total": totals,
+    }
+
+
+def render_json(sections):
+    d3d8 = sections["d3d8"]
+    doc = {
+        "generated_by": "tools/progress.py",
+        "generated_from": [
+            "crates/emu-d3d8/src/objects.rs",
+            "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, first 10 entries)",
+            "crates/emu-core/src/lib.rs, crates/emu-win32-core/src/lib.rs, crates/emu-win32-ui/src/lib.rs (HLE modules + DirectInput/DirectSound vtable tables)",
+            "out/validate-render/jit-speed-findings.md (JIT dynamic histogram, 500M boot)",
+        ],
+        "color_scale": {
+            "0%": "#d73a49",
+            "50%": "#e3b341",
+            "100%": "#2ea043",
+            "meaning": "tile colour = % of methods implemented (done/total); "
+            "partial methods are not counted in the %",
+        },
+        # Kept for backward compatibility: the top-level "interfaces"/"total"
+        # are the D3D8 section.
+        "interfaces": _section_json(d3d8["stats"], d3d8["totals"])["interfaces"],
+        "total": d3d8["totals"],
+        "win32": _section_json(sections["win32"]["stats"], sections["win32"]["totals"]),
+        "directinput": _section_json(
+            sections["directinput"]["stats"], sections["directinput"]["totals"]
+        ),
+        "directsound": _section_json(
+            sections["directsound"]["stats"], sections["directsound"]["totals"]
+        ),
+        "d3d8_entry_points": {
+            name: {"status": e["status"], "note": e["note"]}
+            for name, e in sections["d3d8_entry_points"].items()
+        },
+        "directshow": {
+            "implemented": 0,
+            "interfaces": [
+                {"name": name, "note": note} for name, note in DSHOW_INTERFACES
+            ],
+            "note": "Absent: no module, no COM table, no implemented method. "
+            "CoCreateInstance(CLSID_FilterGraph) returns E_NOINTERFACE "
+            "(0x80000402) — the Antz cutscene blocker.",
+        },
+        "d3dx8": {
+            "implemented": 0,
+            "exports": [
+                {"name": name, "note": note} for name, note in D3DX_EXPORTS
+            ],
+            "note": "Absent: no d3dx8.dll module. The ortho matrix is computed "
+            "inline in crates/emu-core/src/d3d8.rs, not via D3DX.",
+        },
+        "jit": {
+            "coverage_dynamic_pct": JIT_DATA["coverage_dynamic_pct"],
+            "verify_500m_divergences": JIT_DATA["verify_500m_divergences"],
+            "qemu_500m_seconds": JIT_DATA["qemu_500m_seconds"],
+            "qemu_500m_inst_per_sec": JIT_DATA["qemu_500m_inst_per_sec"],
+            "real_arm_500m_seconds": JIT_DATA["real_arm_500m_seconds"],
+            "real_arm_500m_inst_per_sec": JIT_DATA["real_arm_500m_inst_per_sec"],
+            "real_arm_run": JIT_DATA["real_arm_run"],
+            "phone_inst_per_sec": JIT_DATA["phone_inst_per_sec"],
+            "families": [
+                {
+                    "family": fam,
+                    "dynamic_share_pct": share,
+                    "translated": translated,
+                }
+                for fam, share, translated in JIT_DATA["families"]
+            ],
+        },
         "notes": [
             "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-            "Win32 HLE entry points are not in this map: only registered totals exist, "
-            "per-function implemented/stub classification is not audited yet. "
-            "See the README's Win32 HLE table.",
+            "Win32 HLE: 267 unique functions across 8 DLLs (kernel32 has 3 "
+            "functions registered twice — GetCurrentDirectoryA, CreateMutexA, "
+            "CreateSemaphoreA — deduped). dinput8/dsound are in the "
+            "DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+            "DirectInput/DirectSound totals include the DLL entry points "
+            "(DirectInput8Create, DirectSoundCreate8, ord#11).",
         ],
     }
     return json.dumps(doc, indent=2) + "\n"
 
 
-def render_md(stats, totals):
-    lines = [
-        "# D3D8 progress map",
-        "",
-        "![progress map](progress.svg)",
-        "",
-        "Generated by [`tools/progress.py`](../tools/progress.py) from the COM "
-        "vtable tables in [`crates/emu-d3d8/src/objects.rs`](../crates/emu-d3d8/src/objects.rs) "
-        "(plus `RESOURCE_BUFFER8_METHODS` in `crates/emu-core/src/d3d8.rs` for "
-        "the vertex/index buffers). Run `python3 tools/progress.py` from the "
-        "repo root to regenerate this file, `progress.svg` and `progress.json`.",
-        "",
-        "> How to read the map: each rectangle is one D3D8 interface. "
-        "Rectangle size = number of methods in the interface; colour = % "
-        "implemented — red (0%) → yellow (50%) → green (100%). Partial "
-        "methods are not counted in the %. ✅ Implemented means the method "
-        "does its real work; 🟡 Partial means it does part of it (or an "
-        "approximation); ❌ Stub means it returns `S_OK` without effect.",
-        "",
-        "## Summary",
-        "",
-        "| Interface | Methods | ✅ Implemented | 🟡 Partial | ❌ Stub | % implemented |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
+def _md_summary(lines, stats, totals, group_label, unit):
+    lines.append(f"| {group_label} | {unit} | ✅ Implemented | 🟡 Partial | ❌ Stub | % implemented |")
+    lines.append("|---|---:|---:|---:|---:|---:|")
     for s in stats:
         lines.append(
             f"| `{s['name']}` | {s['total']} | {s['implemented']} | "
@@ -823,31 +1620,170 @@ def render_md(stats, totals):
         f"**{totals['partial']}** | **{totals['stub']}** | **{totals['percent']}%** |"
     )
     lines.append("")
-    lines.append("## Methods")
-    lines.append("")
+
+
+def _md_methods(lines, stats, data, unit):
     for s in stats:
+        unit_word = unit if s["total"] == 1 else unit + "s"
+        stub_word = "stub" if s["stub"] == 1 else "stubs"
         lines.append(
-            f"### `{s['name']}` ({s['total']} methods — {s['implemented']} "
-            f"implemented, {s['partial']} partial, {s['stub']} stubs)"
+            f"### `{s['name']}` ({s['total']} {unit_word} — {s['implemented']} "
+            f"implemented, {s['partial']} partial, {s['stub']} {stub_word})"
         )
         lines.append("")
-        lines.append("| Method | Status | Note |")
+        lines.append(f"| {unit.capitalize()} | Status | Note |")
         lines.append("|---|---|---|")
         for m in s["methods"]:
-            entry = DATA[s["name"]][m]
+            entry = data[s["name"]][m]
             lines.append(
                 f"| `{m}` | {STATUS_LABEL[entry['status']]} | {entry['note']} |"
             )
         lines.append("")
+
+
+def render_md(sections):
+    d3d8 = sections["d3d8"]
+    win32 = sections["win32"]
+    di = sections["directinput"]
+    ds = sections["directsound"]
+    lines = [
+        "# Progress map",
+        "",
+        "![progress map](progress.svg)",
+        "",
+        "Generated by [`tools/progress.py`](../tools/progress.py) from the COM "
+        "vtable tables in [`crates/emu-d3d8/src/objects.rs`](../crates/emu-d3d8/src/objects.rs) "
+        "(plus `RESOURCE_BUFFER8_METHODS` in `crates/emu-core/src/d3d8.rs` for "
+        "the vertex/index buffers), the HLE module registrations and the "
+        "DirectInput/DirectSound vtable tables in `crates/emu-core/src/lib.rs`, "
+        "`crates/emu-win32-core/src/lib.rs` and `crates/emu-win32-ui/src/lib.rs`, "
+        "and the JIT dynamic histogram in "
+        "`out/validate-render/jit-speed-findings.md`. Run `python3 tools/progress.py` "
+        "from the repo root to regenerate this file, `progress.svg` and `progress.json`.",
+        "",
+        "> How to read the map: each rectangle is one D3D8 interface, one "
+        "Win32 DLL, or one DirectInput/DirectSound interface. Rectangle size "
+        "= number of methods (or functions) in it; colour = % implemented — "
+        "red (0%) → yellow (50%) → green (100%). Partial methods are not "
+        "counted in the %. ✅ Implemented means the method does its real work; "
+        "🟡 Partial means it does part of it (or an approximation); ❌ Stub "
+        "means it returns `S_OK` without effect. Having a handler is NOT the "
+        "same as doing the real work — a handler that returns a fixed value "
+        "is partial, and one that returns success without effect is a stub.",
+        "",
+        "## D3D8",
+        "",
+    ]
+    _md_summary(lines, d3d8["stats"], d3d8["totals"], "Interface", "methods")
+    _md_methods(lines, d3d8["stats"], DATA, "method")
+    lines.append("### d3d8.dll / d3d8d.dll entry points")
+    lines.append("")
+    lines.append("| Export | Status | Note |")
+    lines.append("|---|---|---|")
+    for name, e in sections["d3d8_entry_points"].items():
+        lines.append(f"| `{name}` | {STATUS_LABEL[e['status']]} | {e['note']} |")
+    lines.append("")
     lines.append("## Win32 HLE")
     lines.append("")
     lines.append(
-        "Win32 entry points are not in the SVG yet: only registered totals "
-        "exist (see the README's \"Progress map — Win32 HLE\" table) and "
-        "per-function implemented/stub classification is not audited — "
-        "having a handler is not the same as doing the real work (e.g. "
-        "`GetSystemTimeAsFileTime` has a handler that returns a fixed "
-        "value). Counting that is a follow-up for the map."
+        "Every registered Win32 entry point, classified by reading its "
+        "handler — not just by whether a handler exists. `kernel32` has 3 "
+        "functions registered twice (`GetCurrentDirectoryA`, `CreateMutexA`, "
+        "`CreateSemaphoreA`, in both `module()` and `kernel32_extra_module()`); "
+        "they are counted once. `dinput8`/`dsound` are in the DirectInput / "
+        "DirectSound sections below; `d3d8`/`d3d8d` are in the D3D8 entry "
+        "points above."
+    )
+    lines.append("")
+    _md_summary(lines, win32["stats"], win32["totals"], "DLL", "functions")
+    _md_methods(lines, win32["stats"], WIN32_DATA, "function")
+    lines.append("## DirectInput")
+    lines.append("")
+    lines.append(
+        "The input path of both games (Madagascar and Antz) goes through "
+        "`GetDeviceState`. There is NO host input delivery yet (M14): the "
+        "device state is all zeros unless `EMU_AUTOENTER` pulses, and the "
+        "Android analog sticks (`emu-input`) never reach the game."
+    )
+    lines.append("")
+    _md_summary(lines, di["stats"], di["totals"], "Interface", "methods")
+    _md_methods(lines, di["stats"], DI_DATA, "method")
+    lines.append("## DirectSound")
+    lines.append("")
+    lines.append(
+        "Audio is MUTE by design: the buffers answer the engine, but nothing "
+        "is ever played. `crates/emu-audio/src/lib.rs` is a 5-line skeleton "
+        "(re-exports `emu_api`)."
+    )
+    lines.append("")
+    _md_summary(lines, ds["stats"], ds["totals"], "Interface", "methods")
+    _md_methods(lines, ds["stats"], DS_DATA, "method")
+    lines.append("## DirectShow")
+    lines.append("")
+    lines.append(
+        "**Absent — 0 implemented.** No module, no COM table, no implemented "
+        "method. `CoCreateInstance(CLSID_FilterGraph)` returns `E_NOINTERFACE` "
+        "(`0x80000402`); the Antz cutscene then shows \"PlayCutscene Error / "
+        "FAILED(hr=0x80000402)\" and dereferences the null FilterGraph. These "
+        "are the interfaces a minimal implementation would need:"
+    )
+    lines.append("")
+    lines.append("| Interface | What the cutscene needs it for |")
+    lines.append("|---|---|")
+    for name, note in DSHOW_INTERFACES:
+        lines.append(f"| `{name}` | {note} |")
+    lines.append("")
+    lines.append("## D3DX8")
+    lines.append("")
+    lines.append(
+        "**Absent — 0 implemented.** No `d3dx8.dll` module. The only D3DX "
+        "reference in the code is a comment — the ortho matrix is computed "
+        "inline in `crates/emu-core/src/d3d8.rs`, not via D3DX. These are the "
+        "exports a game would normally call:"
+    )
+    lines.append("")
+    lines.append("| Export | What it does |")
+    lines.append("|---|---|")
+    for name, note in D3DX_EXPORTS:
+        lines.append(f"| `{name}` | {note} |")
+    lines.append("")
+    lines.append("## JIT coverage")
+    lines.append("")
+    lines.append(
+        f"The JIT (`crates/emu-cpu-jit`) translates x86 blocks to AArch64. "
+        f"`supported()` in `crates/emu-cpu-jit/src/block.rs` lists what it "
+        f"translates; everything else falls back to the interpreter. "
+        f"**Dynamic coverage: ~{JIT_DATA['coverage_dynamic_pct']}% of the boot "
+        f"instructions run in the JIT.** Correctness: `EMU_JIT_VERIFY` over "
+        f"500M instructions reports **{JIT_DATA['verify_500m_divergences']} divergences**. "
+        f"Speed (Madagascar 500M, round 3 block chaining): QEMU "
+        f"{JIT_DATA['qemu_500m_seconds']} s "
+        f"({JIT_DATA['qemu_500m_inst_per_sec'] // 1_000_000}.31M inst/s); real ARM "
+        f"(GitHub Actions ubuntu-24.04-arm, {JIT_DATA['real_arm_run']}) "
+        f"{JIT_DATA['real_arm_500m_seconds']} s "
+        f"({JIT_DATA['real_arm_500m_inst_per_sec'] // 1_000_000}.8M inst/s) — at that "
+        f"speed the 1.5B boot takes ~40 s, under the 60 s target, but that is "
+        f"the server CPU, not the phone (the phone ran the same boot at "
+        f"~{JIT_DATA['phone_inst_per_sec'] // 1_000_000}.6M inst/s, 3.3B instructions)."
+    )
+    lines.append("")
+    lines.append(
+        "Dynamic shares are measured from the 500M-instruction Madagascar boot "
+        "histogram (interpreter, `out/validate-render/jit-speed-findings.md` §8.1) — "
+        "they say how much of the real boot each family is, not how many opcodes exist."
+    )
+    lines.append("")
+    lines.append("| Instruction family | Share of the 500M boot | Translated by the JIT? |")
+    lines.append("|---|---:|:---:|")
+    for fam, share, translated in JIT_DATA["families"]:
+        lines.append(
+            f"| `{fam}` | {share}% | {'✅ yes' if translated else '❌ no (interpreter)'} |"
+        )
+    lines.append("")
+    lines.append(
+        "Remaining gaps: x87 (2.55% of the boot — the biggest single item, "
+        "but large work: FPU stack, 80-bit floats) and ~0.3% of miscellaneous "
+        "opcodes (setcc, sbb, div, string ops, shifts by `%cl`, 1-operand mul, SSE)."
     )
     lines.append("")
     return "\n".join(lines)
@@ -855,11 +1791,36 @@ def render_md(stats, totals):
 
 def main(argv):
     check = "--check" in argv
-    stats, totals = compute_stats()
+    d3d8_stats, d3d8_totals = compute_stats()
+    (win32_stats, win32_totals), win32_dups = compute_win32_stats()
+    di_stats, di_totals = compute_dinput_stats()
+    ds_stats, ds_totals = compute_dsound_stats()
+    sections = {
+        "d3d8": {"stats": d3d8_stats, "totals": d3d8_totals},
+        "win32": {"stats": win32_stats, "totals": win32_totals},
+        "directinput": {"stats": di_stats, "totals": di_totals},
+        "directsound": {"stats": ds_stats, "totals": ds_totals},
+        "d3d8_entry_points": compute_d3d8_entry_points(),
+    }
+    # The SVG treemap has three panels: D3D8, Win32 HLE, and the two COM
+    # audio/input APIs together.
+    com_stats = sorted(di_stats + ds_stats, key=lambda s: (-s["total"], s["name"]))
+    com_totals = {
+        "total": sum(s["total"] for s in com_stats),
+        "implemented": sum(s["implemented"] for s in com_stats),
+        "partial": sum(s["partial"] for s in com_stats),
+        "stub": sum(s["stub"] for s in com_stats),
+    }
+    com_totals["percent"] = round(100 * com_totals["implemented"] / com_totals["total"])
+    panels = [
+        ("D3D8 interfaces", d3d8_stats, d3d8_totals, 300),
+        ("Win32 HLE (by DLL)", win32_stats, win32_totals, 220),
+        ("DirectInput / DirectSound", com_stats, com_totals, 180),
+    ]
     outputs = {
-        OUT_DIR / "progress.svg": render_svg(stats, totals),
-        OUT_DIR / "progress.json": render_json(stats, totals),
-        OUT_DIR / "progress.md": render_md(stats, totals),
+        OUT_DIR / "progress.svg": render_svg(panels),
+        OUT_DIR / "progress.json": render_json(sections),
+        OUT_DIR / "progress.md": render_md(sections),
     }
     if check:
         bad = [p for p, text in outputs.items() if not p.exists() or p.read_text(encoding="utf-8") != text]
@@ -872,10 +1833,24 @@ def main(argv):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for path, text in outputs.items():
         path.write_text(text, encoding="utf-8")
+    for label, totals in (
+        ("D3D8", d3d8_totals),
+        ("Win32 HLE", win32_totals),
+        ("DirectInput", di_totals),
+        ("DirectSound", ds_totals),
+    ):
+        print(
+            f"{label}: {totals['implemented']}/{totals['total']} implemented "
+            f"({totals['percent']}%), {totals['partial']} partial, {totals['stub']} stubs"
+        )
+    print(f"DirectShow: 0 implemented (absent)")
+    print(f"D3DX8: 0 implemented (absent)")
     print(
-        f"D3D8 progress map: {totals['implemented']}/{totals['total']} implemented "
-        f"({totals['percent']}%), {totals['partial']} partial, {totals['stub']} stubs"
+        f"JIT: ~{JIT_DATA['coverage_dynamic_pct']}% of boot instructions translated, "
+        f"{JIT_DATA['verify_500m_divergences']} divergences in VERIFY 500M"
     )
+    if win32_dups:
+        print(f"Win32 HLE duplicates (deduped): {win32_dups}")
     for path in outputs:
         print(f"  wrote {path}")
     return 0
