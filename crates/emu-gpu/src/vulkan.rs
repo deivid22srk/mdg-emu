@@ -181,7 +181,10 @@ pub struct VulkanGpu {
     /// Diagnóstico do Present com superfície (ver `present_status`): o erro
     /// do `submit(Present)` era engolido pelo `let _ =` no `do_present`
     /// e a tela ficava branca sem nenhum vestígio. Cada estágio conta
-    /// seus erros separadamente e o último erro fica guardado.
+    /// seus erros separadamente e o último erro fica guardado. O PRIMEIRO
+    /// erro também fica guardado: quando o device se perde, os erros
+    /// seguintes são só a cascata do device já perdido (todos "device
+    /// lost") e escondem a causa — o primeiro é o que importa.
     present_ok: u64,
     present_recreated: u64,
     present_err_acquire: u64,
@@ -189,6 +192,7 @@ pub struct VulkanGpu {
     present_err_submit: u64,
     present_err_present: u64,
     present_last_err: String,
+    present_first_err: String,
 
     surface_loader: Option<ash::khr::surface::Instance>,
     swapchain_loader: Option<ash::khr::swapchain::Device>,
@@ -564,6 +568,7 @@ impl VulkanGpu {
             present_err_submit: 0,
             present_err_present: 0,
             present_last_err: String::new(),
+            present_first_err: String::new(),
             surface_loader,
             swapchain_loader,
             surface,
@@ -823,6 +828,16 @@ impl VulkanGpu {
         Ok(())
     }
 
+    /// Registra um erro de Present: guarda o último e, só na primeira
+    /// vez, o primeiro. O primeiro é o que importa quando o device se
+    /// perde — os seguintes são só a cascata do device já perdido.
+    fn set_present_err(&mut self, msg: String) {
+        if self.present_first_err.is_empty() {
+            self.present_first_err = msg.clone();
+        }
+        self.present_last_err = msg;
+    }
+
     /// Present com superfície: renderiza o frame no `rt_image` (draws +
     /// clear, como o caminho headless), faz blit para a swap image e
     /// apresenta. Ao fim do render, o `rt_image` está em
@@ -841,7 +856,7 @@ impl VulkanGpu {
         if !self.pending_draws.is_empty() {
             self.record_and_submit_frame(false, color).map_err(|e| {
                 self.present_err_submit += 1;
-                self.present_last_err = format!("render_frame: {e}");
+                self.set_present_err(format!("render_frame: {e}"));
                 e
             })?;
         } else {
@@ -851,7 +866,7 @@ impl VulkanGpu {
                 .and_then(|()| self.submit_and_wait())
                 .map_err(|e| {
                     self.present_err_submit += 1;
-                    self.present_last_err = format!("render_clear: {e}");
+                    self.set_present_err(format!("render_clear: {e}"));
                     e
                 })?;
             self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
@@ -865,7 +880,7 @@ impl VulkanGpu {
             // o submit com os semáforos abaixo o envia.
             self.blit_to_swapchain(image).map_err(|e| {
                 self.present_err_blit += 1;
-                self.present_last_err = format!("blit: {e}");
+                self.set_present_err(format!("blit: {e}"));
                 e
             })?;
         } else {
@@ -879,7 +894,7 @@ impl VulkanGpu {
             self.record_and_submit_clear(color, image, true)
                 .map_err(|e| {
                     self.present_err_submit += 1;
-                    self.present_last_err = format!("clear_swap: {e}");
+                    self.set_present_err(format!("clear_swap: {e}"));
                     e
                 })?;
         }
@@ -902,13 +917,13 @@ impl VulkanGpu {
         };
         if let Err(e) = submit_res {
             self.present_err_submit += 1;
-            self.present_last_err = format!("queue_submit: {e}");
+            self.set_present_err(format!("queue_submit: {e}"));
             return Err(EmuError::Gpu(format!("queue_submit: {e}")));
         }
         let fence_res = unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) };
         if let Err(e) = fence_res {
             self.present_err_submit += 1;
-            self.present_last_err = format!("wait_for_fences: {e}");
+            self.set_present_err(format!("wait_for_fences: {e}"));
             return Err(EmuError::Gpu(format!("wait_for_fences: {e}")));
         }
         let present = vk::PresentInfoKHR::default()
@@ -926,8 +941,7 @@ impl VulkanGpu {
                     // (no acquire ou no present) — recria para o próximo
                     // frame.
                     self.present_recreated += 1;
-                    self.present_last_err =
-                        "queue_present: SUBOPTIMAL (swapchain recriado)".into();
+                    self.set_present_err("queue_present: SUBOPTIMAL (swapchain recriado)".into());
                     let _ = self.recreate_swapchain();
                 }
                 Ok(())
@@ -936,13 +950,13 @@ impl VulkanGpu {
                 // O frame não foi apresentado; recria e deixa o próximo
                 // Present tentar de novo (perder um frame é invisível).
                 self.present_recreated += 1;
-                self.present_last_err = "queue_present: OUT_OF_DATE (swapchain recriado)".into();
+                self.set_present_err("queue_present: OUT_OF_DATE (swapchain recriado)".into());
                 let _ = self.recreate_swapchain();
                 Ok(())
             }
             Err(e) => {
                 self.present_err_present += 1;
-                self.present_last_err = format!("queue_present: {e}");
+                self.set_present_err(format!("queue_present: {e}"));
                 Err(EmuError::Gpu(format!("queue_present: {e}")))
             }
         }
@@ -971,20 +985,19 @@ impl VulkanGpu {
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
                     self.present_recreated += 1;
-                    self.present_last_err =
-                        "acquire_next_image: OUT_OF_DATE (swapchain recriado)".into();
+                    self.set_present_err("acquire_next_image: OUT_OF_DATE (swapchain recriado)".into());
                     let _ = self.recreate_swapchain();
                     // Tenta de novo com o swapchain novo.
                 }
                 Err(e) => {
                     self.present_err_acquire += 1;
-                    self.present_last_err = format!("acquire_next_image: {e}");
+                    self.set_present_err(format!("acquire_next_image: {e}"));
                     return Err(EmuError::Gpu(format!("acquire_next_image: {e}")));
                 }
             }
         }
         self.present_err_acquire += 1;
-        self.present_last_err = "acquire_next_image: OUT_OF_DATE após recriar".into();
+        self.set_present_err("acquire_next_image: OUT_OF_DATE após recriar".into());
         Err(EmuError::Gpu(
             "acquire_next_image: OUT_OF_DATE após recriar".into(),
         ))
@@ -2238,7 +2251,11 @@ fn texel_bytes(format: vk::Format) -> u32 {
 ///   `A8R8G8B8` do D3D é idêntico ao BGRA8);
 /// - `A8`/`L8`/`A8L8` viram BGRA8 na CPU (o FS é agnóstico a formato e
 ///   sempre amostra BGRA8);
-/// - 16 bits vão para os formatos packed correspondentes;
+/// - 16 bits vão para os formatos packed correspondentes — EXCETO o
+///   `A4R4G4B4`, que vira BGRA8 na CPU: o formato Vulkan
+///   `A4R4G4B4_UNORM_PACK16` é Vulkan 1.3 (o app usa 1.1) e o Adreno não
+///   o aceita; criar a imagem com ele é uso inválido (validation error)
+///   e derruba o device;
 /// - o resto (`P8`, DXT, `V8U8`, profundidade) não tem equivalente aqui:
 ///   `None` — o chamador cria um placeholder branco e loga.
 fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
@@ -2247,7 +2264,7 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
         A8R8G8B8 | X8R8G8B8 => (Some(vk::Format::B8G8R8A8_UNORM), false),
         R5G6B5 => (Some(vk::Format::R5G6B5_UNORM_PACK16), false),
         X1R5G5B5 | A1R5G5B5 => (Some(vk::Format::A1R5G5B5_UNORM_PACK16), false),
-        A4R4G4B4 => (Some(vk::Format::A4R4G4B4_UNORM_PACK16), false),
+        A4R4G4B4 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         A8 | L8 | A8L8 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         _ => (None, false),
     }
@@ -2297,6 +2314,31 @@ fn convert_texture_bytes(
                 }
             }
             (out, row_pitch)
+        }
+        A4R4G4B4 => {
+            // 16 bits: A|R|G|B, 4 bits cada (u16 little-endian) — expande
+            // para BGRA8 na CPU (nibble * 17). Ver `texture_vk_format`.
+            let in_stride = row_pitch as usize;
+            let mut out = vec![0u8; (width as usize) * 4 * (height as usize)];
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = y * in_stride + x * 2;
+                    if i + 1 >= data.len() {
+                        break;
+                    }
+                    let v = u16::from_le_bytes([data[i], data[i + 1]]);
+                    let a = ((v >> 12) & 0xF) as u8;
+                    let r = ((v >> 8) & 0xF) as u8;
+                    let g = ((v >> 4) & 0xF) as u8;
+                    let b = (v & 0xF) as u8;
+                    let o = (y * width as usize + x) * 4;
+                    out[o] = b * 17;
+                    out[o + 1] = g * 17;
+                    out[o + 2] = r * 17;
+                    out[o + 3] = a * 17;
+                }
+            }
+            (out, width * 4)
         }
         A8 | L8 | A8L8 => {
             let in_bpp = match format {
@@ -2684,13 +2726,14 @@ impl GpuBackend for VulkanGpu {
             return None;
         }
         Some(format!(
-            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} last={}",
+            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} first={} last={}",
             self.present_ok,
             self.present_recreated,
             self.present_err_acquire,
             self.present_err_blit,
             self.present_err_submit,
             self.present_err_present,
+            self.present_first_err,
             self.present_last_err
         ))
     }
@@ -3909,6 +3952,28 @@ mod tests {
         assert_eq!(
             bottom_right, 0,
             "o triângulo B (sobrescrito após o Draw) não deveria ser desenhado, mas {bottom_right} px não-pretos no canto inferior direito"
+        );
+    }
+
+    /// Regressão (device lost no Adreno): o `A4R4G4B4` não pode virar
+    /// `A4R4G4B4_UNORM_PACK16` — esse formato é Vulkan 1.3 (o app usa
+    /// 1.1) e o Adreno não o aceita; criar a imagem com ele é uso
+    /// inválido (validation error) e derruba o device. Ele vira BGRA8
+    /// na CPU, com cada nibble expandido para 8 bits (v * 17).
+    #[test]
+    fn a4r4g4b4_vira_bgra8_na_cpu() {
+        use emu_api::gpu::TextureFormat;
+        let (vk_format, converte) = texture_vk_format(TextureFormat::A4R4G4B4);
+        assert_eq!(vk_format, Some(vk::Format::B8G8R8A8_UNORM));
+        assert!(converte);
+        // 2x1: px0 = A=F R=8 G=4 B=0 (0xF840); px1 = A=0 R=0 G=0 B=F (0x000F).
+        let data = [0x40u8, 0xF8, 0x0F, 0x00];
+        let (out, pitch) =
+            convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1);
+        assert_eq!(pitch, 8);
+        assert_eq!(
+            out,
+            vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]
         );
     }
 

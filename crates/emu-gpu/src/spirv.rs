@@ -320,7 +320,12 @@ pub fn textured_fs() -> Vec<u32> {
 
     let mut ep = vec![exec_model::FRAGMENT, main];
     ep.extend(Builder::string_words("main"));
-    ep.extend([in_col, in_uv, tex, out_col]);
+    // A interface do entry point só aceita variáveis Input/Output — o
+    // sampler (`tex`, UniformConstant) NÃO pode estar aqui (a spec
+    // exige Input(1) ou Output(3); incluí-lo é erro de validação e o
+    // Adreno derruba o device ao executar o pipeline). O sampler
+    // continua declarado via OpVariable + OpDecorate (set/binding).
+    ep.extend([in_col, in_uv, out_col]);
     b.instr(op::ENTRY_POINT, &ep);
     b.instr(op::EXECUTION_MODE, &[main, exec_mode::ORIGIN_UPPER_LEFT]);
 
@@ -379,7 +384,11 @@ pub fn textured_fs() -> Vec<u32> {
 /// Checagem estrutural de um módulo SPIR-V: magic, versão, bound e o
 /// fluxo de instruções (cada instrução consome exatamente sua contagem
 /// de palavras e o módulo termina junto com a última instrução).
-/// Não valida semântica — isso é papel do driver, na criação do pipeline.
+/// Também valida a interface do entry point: só variáveis Input/Output
+/// podem estar nela — um sampler (UniformConstant) listado ali é erro de
+/// validação (o Adreno derruba o device ao executar o pipeline; ver o
+/// `textured_fs`). Não valida semântica completa — isso é papel do
+/// driver, na criação do pipeline.
 pub fn validate_module(words: &[u32]) -> Result<(), String> {
     if words.len() < 5 {
         return Err(format!("módulo curto demais: {} palavras", words.len()));
@@ -394,6 +403,9 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
     if bound == 0 {
         return Err("bound 0".into());
     }
+    // id -> storage class das OpVariable; ids de interface dos OpEntryPoint.
+    let mut vars: Vec<(u32, u32)> = Vec::new();
+    let mut entry_interfaces: Vec<u32> = Vec::new();
     let mut i = 5;
     let mut saw_entry_point = false;
     while i < words.len() {
@@ -413,6 +425,19 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
             if wc < 4 {
                 return Err("OpEntryPoint curto demais".into());
             }
+            // O nome é uma string NUL-terminada empacotada em palavras;
+            // os ids de interface vêm depois da palavra com o NUL.
+            let mut j = i + 3;
+            while j < i + wc && !words[j].to_le_bytes().contains(&0) {
+                j += 1;
+            }
+            for k in (j + 1)..(i + wc) {
+                entry_interfaces.push(words[k]);
+            }
+        }
+        if opcode == op::VARIABLE && wc >= 4 {
+            // OpVariable: [tipo, id, storage class, (inicializador)].
+            vars.push((words[i + 2], words[i + 3]));
         }
         // Ids de resultado das instruções de definição ficam no operando 1
         // (tipos/constantes/variáveis/funções); todos devem estar abaixo
@@ -443,6 +468,22 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
     }
     if !saw_entry_point {
         return Err("sem OpEntryPoint".into());
+    }
+    // A interface do entry point só aceita Input(1)/Output(3).
+    for id in &entry_interfaces {
+        match vars.iter().find(|(vid, _)| vid == id) {
+            Some((_, sc)) if *sc != storage::INPUT && *sc != storage::OUTPUT => {
+                return Err(format!(
+                    "OpEntryPoint interface id {id} tem storage class {sc} (só Input/Output)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "OpEntryPoint interface id {id} não é uma variável declarada"
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -494,5 +535,59 @@ mod tests {
         let mut truncated = passthrough_vs();
         truncated.truncate(truncated.len() - 3);
         assert!(validate_module(&truncated).is_err());
+    }
+
+    #[test]
+    fn validate_module_rejeita_uniform_constant_na_interface() {
+        // Regressão (device lost no Adreno): o `textured_fs` listava o
+        // sampler (UniformConstant) na interface do entry point — a spec
+        // só aceita Input/Output ali. Um FS mínimo com o mesmo defeito
+        // deve ser rejeitado.
+        let mut b = Builder::new();
+        b.instr(op::CAPABILITY, &[1]);
+        b.instr(op::MEMORY_MODEL, &[0, 1]);
+        let void = b.id();
+        let float = b.id();
+        let vec4 = b.id();
+        let ptr_in_vec4 = b.id();
+        let ptr_out_vec4 = b.id();
+        let ptr_uni_float = b.id();
+        let fn_ty = b.id();
+        let in_col = b.id();
+        let uni = b.id();
+        let out_col = b.id();
+        let main = b.id();
+        let mut ep = vec![exec_model::FRAGMENT, main];
+        ep.extend(Builder::string_words("main"));
+        ep.extend([in_col, uni, out_col]);
+        b.instr(op::ENTRY_POINT, &ep);
+        b.instr(op::EXECUTION_MODE, &[main, exec_mode::ORIGIN_UPPER_LEFT]);
+        b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 0]);
+        b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+        b.instr(op::TYPE_VOID, &[void]);
+        b.instr(op::TYPE_FLOAT, &[float, 32]);
+        b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+        b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+        b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+        b.instr(
+            op::TYPE_POINTER,
+            &[ptr_uni_float, storage::UNIFORM_CONSTANT, float],
+        );
+        b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+        b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+        b.instr(op::VARIABLE, &[ptr_uni_float, uni, storage::UNIFORM_CONSTANT]);
+        b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+        b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+        let label = b.id();
+        b.instr(op::LABEL, &[label]);
+        let col = b.id();
+        b.instr(op::LOAD, &[vec4, col, in_col]);
+        b.instr(op::STORE, &[out_col, col]);
+        b.instr(op::RETURN, &[]);
+        b.instr(op::FUNCTION_END, &[]);
+        let words = b.finish();
+        let err = validate_module(&words)
+            .expect_err("UniformConstant na interface deve ser rejeitado");
+        assert!(err.contains("storage class"), "erro inesperado: {err}");
     }
 }
