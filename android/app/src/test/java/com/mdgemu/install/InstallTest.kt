@@ -438,7 +438,7 @@ class InstallTest {
         names.forEachIndexed { i, name ->
             val bytes = files.getValue(name)
             val recName = "$name;1".toByteArray(Charsets.US_ASCII)
-            pos += dirRecord(buf, pos, lba = 18 + i, size = bytes.size.toLong(), flags = 0, name = recName)
+            pos += dirRecord(buf, pos, lba = (18 + i).toLong(), size = bytes.size.toLong(), flags = 0, name = recName)
         }
         // Dados dos arquivos (setor 18+).
         names.forEachIndexed { i, name ->
