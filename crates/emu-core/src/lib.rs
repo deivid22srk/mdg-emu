@@ -21,6 +21,17 @@ use emu_cpu::Interpreter;
 use emu_mem::GuestArena;
 use emu_vfs::FileTable;
 
+/// Compara o estado observável da FPU (o `Fpu` não tem `PartialEq`).
+/// Usado pelo `EMU_JIT_VERIFY` para detectar divergências do JIT x87.
+fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
+    a.top == b.top
+        && a.control == b.control
+        && a.status == b.status
+        && (0..8).all(|i| {
+            a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i)
+        })
+}
+
 pub mod com;
 pub mod d3d8;
 pub mod directshow;
@@ -1726,21 +1737,24 @@ impl Machine {
                     // `covered` conta **instruções** x86 (não bytes).
                     if self.verify_jit {
                         let jit_before = self.regs;
+                        let fpu_before = self.interp.fpu.clone();
                         let mut jit = self.jit.take().unwrap();
                         let ran = unsafe {
-                            jit.try_run(
+                            jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
                                 &code,
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
+                                &mut self.interp.fpu,
                             )
                         }
                         .unwrap_or(false);
                         self.jit = Some(jit);
                         if ran {
                             let jit_after = self.regs;
+                            let jit_fpu_after = self.interp.fpu.clone();
                             // Agora o bloco já está no cache: dá para saber se
                             // a CADEIA tocou memória (o que inviabiliza
                             // reexecutar o interpretador sobre a mesma memória
@@ -1773,6 +1787,7 @@ impl Machine {
                             // slot 14 (W_COUNT), com fallback para
                             // `insn_count`.)
                             self.regs = jit_before;
+                            self.interp.fpu = fpu_before;
                             let mut guard = 0;
                             while guard < covered {
                                 if self.interp.step(&mut self.regs, &mut self.mem).is_err() {
@@ -1781,7 +1796,9 @@ impl Machine {
                                 guard += 1;
                             }
                             let interp_after = self.regs;
-                            if jit_after != interp_after {
+                            if jit_after != interp_after
+                                || !fpu_eq(&jit_fpu_after, &self.interp.fpu)
+                            {
                                 eprintln!(
                                     "[verify] DIVERGE em eip={:#x}\n  jit:    {jit_after:?}\n  interp: {interp_after:?}",
                                     jit_before.eip
@@ -1789,6 +1806,7 @@ impl Machine {
                                 return Err(EmuError::Internal("divergência JIT".into()));
                             }
                             self.regs = jit_after;
+                            self.interp.fpu = jit_fpu_after;
                             executed += covered as u64;
                             self.instructions += covered as u64;
                             continue;
@@ -1798,13 +1816,14 @@ impl Machine {
                         // SAFETY: `base` é a base da memória do guest e o JIT só
                         // fica armado após `probe_exec_support` dar certo.
                         let ran = unsafe {
-                            jit.try_run(
+                            jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
                                 &code,
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
+                                &mut self.interp.fpu,
                             )
                         }
                         .unwrap_or(false);
