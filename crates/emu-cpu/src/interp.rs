@@ -372,7 +372,10 @@ impl Interpreter {
                 regs.eax = (regs.eax & 0xFFFF_FF00) | (v as u32);
             }
             Insn::Imul { dst, src, imm } => {
-                let size = 4u8;
+                // As formas de 2/3 operandos (0x69/0x6B/0x0F AF) são sempre
+                // 32 bits; a forma de 1 operando (F6/F7 /5) depende do
+                // tamanho do src.
+                let size = if dst.is_some() { 4u8 } else { operand_size(&src) };
                 let b = Self::read_op(&src, size, mem, regs)?;
                 if let Some(imm) = imm {
                     let a = if let Some(d) = dst {
@@ -393,20 +396,51 @@ impl Interpreter {
                     Self::write_op(&d, size, prod as u32, mem, regs)?;
                     Self::set_of_cf(regs, prod != (prod as i32 as i64));
                 } else {
-                    let a = regs.eax;
-                    let prod = (a as i32 as i64) * (b as i32 as i64);
-                    regs.eax = prod as u32;
-                    regs.edx = (prod >> 32) as u32;
-                    Self::set_of_cf(regs, prod != (prod as i32 as i64));
+                    // imul r/m (1 operando): o destino depende do tamanho.
+                    // size 1: AX = AL * r/m8 (com sinal); EDX intocado.
+                    // size 2: DX:AX = AX * r/m16 (com sinal).
+                    // size 4: EDX:EAX = EAX * r/m32 (com sinal).
+                    // Antes o código sempre fazia a forma 32 bits (lia 4
+                    // bytes e zerava EDX), o que quebrava `imul %dl` e
+                    // fazia o Antz falhar no parse do IHDR do PNG
+                    // ("Invalid bit depth in IHDR").
+                    match size {
+                        1 => {
+                            let prod = (regs.eax as i8 as i16) * (b as i8 as i16);
+                            regs.eax = (regs.eax & 0xFFFF_0000) | (prod as u16 as u32);
+                            Self::set_of_cf(regs, prod != (prod as i8 as i16));
+                        }
+                        2 => {
+                            let prod = (regs.eax as i16 as i32) * (b as i16 as i32);
+                            regs.eax = (regs.eax & 0xFFFF_0000) | (prod as u16 as u32);
+                            regs.edx = (regs.edx & 0xFFFF_0000) | ((prod >> 16) as u16 as u32);
+                            Self::set_of_cf(regs, prod != (prod as i16 as i32));
+                        }
+                        _ => {
+                            let prod = (regs.eax as i32 as i64) * (b as i32 as i64);
+                            regs.eax = prod as u32;
+                            regs.edx = (prod >> 32) as u32;
+                            Self::set_of_cf(regs, prod != (prod as i32 as i64));
+                        }
+                    }
                 }
             }
             Insn::Mul(op) => {
                 let size = operand_size(&op);
                 let b = Self::read_op(&op, size, mem, regs)?;
                 if size == 1 {
+                    // MUL r/m8: AX = AL * r/m8 (sem sinal); o produto tem
+                    // 16 bits e ocupa AX inteiro (antes só AL era escrito
+                    // e AH ficava com o valor antigo).
                     let prod = (regs.eax & 0xFF) * (b & 0xFF);
-                    regs.eax = (regs.eax & 0xFFFF_FF00) | (prod & 0xFF);
+                    regs.eax = (regs.eax & 0xFFFF_0000) | (prod & 0xFFFF);
                     Self::set_of_cf(regs, prod > 0xFF);
+                } else if size == 2 {
+                    // MUL r/m16: DX:AX = AX * r/m16 (sem sinal).
+                    let prod = (regs.eax & 0xFFFF) * (b & 0xFFFF);
+                    regs.eax = (regs.eax & 0xFFFF_0000) | (prod & 0xFFFF);
+                    regs.edx = (regs.edx & 0xFFFF_0000) | ((prod >> 16) & 0xFFFF);
+                    Self::set_of_cf(regs, prod > 0xFFFF);
                 } else {
                     let prod = (regs.eax as u64) * (b as u64);
                     regs.eax = prod as u32;
