@@ -52,6 +52,34 @@ const JOY_BUTTON_MAP: [u32; 12] = [
     SELECT, SHOULDER_L, SHOULDER_R,
 ];
 
+/// Ponte gamepad → teclado: os botões do gamepad virtual também aparecem
+/// como teclas no estado do teclado (256B).
+///
+/// Motivo (Antz, provado por TEMP-DIAG): o jogo responde a ENTER do teclado
+/// no menu (draws 3,4× com ENTER segurado em 1B) mas ignora o botão A do
+/// gamepad (trajetória byte-idêntica ao baseline sem input) — o menu é
+/// dirigido a teclado (ou ignora os botões 272B). Sem a ponte, o gamepad
+/// virtual não dirige o jogo; com ela, o botão A confirma (ENTER) e o D-pad
+/// navega (setas). Vale para o JNI (`set_button`) e para o `EMU_PAD` (o
+/// desktop usa o mesmo estado compartilhado).
+///
+/// Mapeamento (DIK): D-pad → setas (0xC8/0xD0/0xCB/0xCD), A → ENTER (0x1C),
+/// B → ESC (0x01), X → ESPAÇO (0x39), START → ENTER, SELECT → ESC.
+/// BUTTON_Y e os ombros não têm tecla (o jogo não os usa no menu).
+/// O 272B (`joy_state_bytes`) não muda: o gamepad continua entregue como
+/// gamepad, e agora também como teclado — os dois caminhos coexistem.
+const PAD_TO_KEY: [(u32, u8); 9] = [
+    (DPAD_UP, 0xC8),    // DIK_UP
+    (DPAD_DOWN, 0xD0),  // DIK_DOWN
+    (DPAD_LEFT, 0xCB),  // DIK_LEFT
+    (DPAD_RIGHT, 0xCD), // DIK_RIGHT
+    (BUTTON_A, 0x1C),   // DIK_RETURN
+    (BUTTON_B, 0x01),   // DIK_ESCAPE
+    (BUTTON_X, 0x39),   // DIK_SPACE
+    (START, 0x1C),      // DIK_RETURN
+    (SELECT, 0x01),     // DIK_ESCAPE
+];
+
 /// Eixos de um analógico, em [-1, 1]: x para a direita, y para baixo
 /// (convenção do `MotionEvent`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -248,7 +276,9 @@ pub fn key(dik: u8) -> bool {
 
 /// Estado do teclado no formato do DirectInput: 256 bytes, um por DIK,
 /// `0x80` onde pressionada. Inclui as teclas de `EMU_KEYS` e as de
-/// `set_key`. (O `EMU_AUTOENTER` é aplicado pelo `GetDeviceState`, não aqui.)
+/// `set_key`, mais a ponte gamepad → teclado (`PAD_TO_KEY`): os botões do
+/// gamepad virtual (JNI + `EMU_PAD`) acendem as teclas mapeadas.
+/// (O `EMU_AUTOENTER` é aplicado pelo `GetDeviceState`, não aqui.)
 pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     let keys = KEYS.lock().unwrap();
     let mut out = [0u8; KEYBOARD_STATE_SIZE];
@@ -259,6 +289,15 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     }
     for &dik in emu_keys() {
         out[dik as usize] = 0x80;
+    }
+    // Ponte gamepad → teclado: o botão do gamepad também acende a tecla
+    // mapeada (o 272B continua entregue como gamepad em `joy_state_bytes`).
+    let buttons = BUTTONS.lock().unwrap();
+    let pad = emu_pad();
+    for &(control, dik) in PAD_TO_KEY.iter() {
+        if buttons[control as usize] || pad.buttons.contains(&control) {
+            out[dik as usize] = 0x80;
+        }
     }
     out
 }
@@ -445,6 +484,35 @@ mod tests {
         set_key(0x1C, false);
         assert_eq!(keyboard_state_bytes()[0x1C], 0);
         reset_all();
+    }
+
+    #[test]
+    fn pad_button_bridges_to_keyboard_key() {
+        reset_all();
+        // Botão A do gamepad acende ENTER (DIK_RETURN) no estado do teclado.
+        set_button(BUTTON_A, true);
+        let state = keyboard_state_bytes();
+        assert_eq!(state[0x1C], 0x80);
+        // D-pad acende as setas.
+        set_button(DPAD_UP, true);
+        set_button(DPAD_LEFT, true);
+        let state = keyboard_state_bytes();
+        assert_eq!(state[0xC8], 0x80);
+        assert_eq!(state[0xCB], 0x80);
+        // B acende ESC, X acende ESPAÇO.
+        set_button(BUTTON_B, true);
+        set_button(BUTTON_X, true);
+        let state = keyboard_state_bytes();
+        assert_eq!(state[0x01], 0x80);
+        assert_eq!(state[0x39], 0x80);
+        // Soltar o botão apaga a tecla; Y não tem tecla mapeada.
+        set_button(BUTTON_A, false);
+        assert_eq!(keyboard_state_bytes()[0x1C], 0);
+        set_button(BUTTON_Y, true);
+        let state = keyboard_state_bytes();
+        assert_eq!(state[0x1C], 0);
+        reset_all();
+        assert_eq!(keyboard_state_bytes()[0xC8], 0);
     }
 
     #[test]
