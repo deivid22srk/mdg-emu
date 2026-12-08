@@ -381,3 +381,66 @@ fn call_hle_write_file() {
     let mut r = Registers::default();
     let _ = m.interp.step(&mut r, &mut m.mem);
 }
+
+#[test]
+fn com_stdcall_this_na_pilha_com_outro_objeto_em_ecx() {
+    // Regressão (Antz Extreme Racing, após o logo): o jogo chama
+    // `IDirect3DDevice8:61` em `stdcall` — `this` empilhado como 1º
+    // argumento — com a textura em `ecx` (`push tex; push stage; push dev;
+    // call [vtable+0xf4]`). O `call_com` classificava como `thiscall`
+    // porque `ecx` continha OUTRO objeto COM (a textura), usava o `this`
+    // errado e limpava 1 argumento a menos: a pilha ficava 4 bytes
+    // deslocada e o `ret` do helper pulava para 0 (`falha de memória em
+    // 0x00000000`). Sem o fix o run aborta em `MemoryFault`; com o fix a
+    // pilha volta equilibrada e a textura é ligada no stage 0.
+    let mut m = emu_core::Machine::new().unwrap();
+    let device = m
+        .create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 4])
+        .unwrap();
+    // data da textura: [w, h, níveis, fmt, gpu, válido, bits, bits_size].
+    let texture = m
+        .create_com_object(
+            "IDirect3DTexture8",
+            emu_d3d8::IDIRECT3DTEXTURE8,
+            vec![64, 64, 1, 21, 0, 1, 0, 0],
+        )
+        .unwrap();
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebp ; mov ebp,esp
+    //                mov eax,device ; mov ecx,texture ; xor esi,esi
+    //                push ecx ; push esi ; push eax
+    //                mov edx,[eax] ; call [edx+0xf4]
+    //                pop ebp ; ret
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[0x55, 0x89, 0xE5]);
+    code.push(0xB8);
+    code.extend_from_slice(&device.to_le_bytes());
+    code.push(0xB9);
+    code.extend_from_slice(&texture.to_le_bytes());
+    code.extend_from_slice(&[
+        0x31, 0xF6, // xor esi,esi
+        0x51, // push ecx
+        0x56, // push esi
+        0x50, // push eax
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0xF4, 0x00, 0x00, 0x00, // call [edx+0xf4]
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    assert_eq!(m.bound_textures[0], Some(texture));
+}
