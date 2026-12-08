@@ -56,6 +56,12 @@ env:
   COMPILE_SDK: "37.0"
   BUILD_TOOLS: "37.0.0"
 
+# O GITHUB_TOKEN padrão não pode criar releases (HTTP 403 no
+# `gh release create` do run 48026828460). O passo "Publicar APK no
+# Release" precisa escrever releases/assets do repo.
+permissions:
+  contents: write
+
 jobs:
   apk:
     name: Compilar APK
