@@ -192,6 +192,8 @@
     <string name="game_settings_cmdline_summary">Arguments passed to the game at launch. E.g. Antz Extreme Racing needs -C2. Empty = none.</string>
     <string name="game_settings_cmdline_label">Arguments</string>
     <string name="game_settings_cmdline_hint">-C2</string>
+    <string name="game_settings_executable">Executable</string>
+    <string name="game_settings_executable_summary">Which .exe of this game will run. The folder has more than one executable — the default is the main one; tap to change.</string>
 
     <string name="folders_title">Folders</string>
     <string name="folders_subtitle">The library reads the chosen folder through SAF, with no broad permissions.</string>
