@@ -91,6 +91,13 @@ const FVF_XYZ_TEX1: u32 = 0x102;
 /// transformada pela matriz + difusa preservada + UV).
 const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
 
+/// FVF XYZ + NORMAL + DIFFUSE + TEX1 (12 + 12 + 4 + 8 = 36 bytes por
+/// vértice) — os personagens do Antz (RenderWare) usam normal; o backend
+/// descarta a normal e expande para o layout 0x144 em
+/// `prepara_vertices`, como o 0x142. Sem ele, os draws dos personagens
+/// (com a textura do Z) são descartados e as formigas somem.
+const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
+
 /// Como o backend se apresenta.
 #[derive(Debug, Clone, Copy)]
 pub enum SurfaceKind {
@@ -1591,18 +1598,21 @@ impl VulkanGpu {
     /// cada vértice in loco — (x, y) de tela para NDC, `rhw` para 1.0 e
     /// `z` para profundidade NDC.
     ///
-    /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20, ou FVF 0x142,
-    /// XYZ+DIFFUSE+TEX1, stride 24): cada vértice é expandido para o
-    /// layout 0x144 (28 bytes): `clip = M × (x, y, z, 1)` (vetores-linha,
-    /// M row-major), NDC = xyz/w com y invertido (o NDC do D3D tem y
-    /// para cima, o do Vulkan para baixo; z do D3D já é [0,1] como o do
-    /// Vulkan), difusa branca opaca no 0x102 (não há difusa) ou a difusa
-    /// real no 0x142, e a UV original. Vértices com w ≈ 0 (ponto no
-    /// infinito) colapsam para (0, 0, 1) — o triângulo degenera e não
-    /// pinta. O pipeline usado é o 0x144 (ver `record_and_submit_frame`).
-    /// O tamanho convertido é o buffer inteiro (`src.size / stride`
-    /// vértices, como no caminho 0x144): o draw só lê `vertex_count`
-    /// vértices, o resto nunca é desenhado.
+    /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20, FVF 0x142,
+    /// XYZ+DIFFUSE+TEX1, stride 24, ou FVF 0x152,
+    /// XYZ+NORMAL+DIFFUSE+TEX1, stride 36): cada vértice é expandido
+    /// para o layout 0x144 (28 bytes): `clip = M × (x, y, z, 1)`
+    /// (vetores-linha, M row-major), NDC = xyz/w com y invertido (o NDC
+    /// do D3D tem y para cima, o do Vulkan para baixo; z do D3D já é
+    /// [0,1] como o do Vulkan), difusa branca opaca no 0x102 (não há
+    /// difusa) ou a difusa real no 0x142/0x152, e a UV original. A
+    /// normal do 0x152 é descartada (o backend não faz iluminação por
+    /// vértice — a difusa já carrega a cor). Vértices com w ≈ 0 (ponto
+    /// no infinito) colapsam para (0, 0, 1) — o triângulo degenera e não
+    /// pinta. O pipeline usado é o 0x144 (ver
+    /// `record_and_submit_frame`). O tamanho convertido é o buffer
+    /// inteiro (`src.size / stride` vértices, como no caminho 0x144):
+    /// o draw só lê `vertex_count` vértices, o resto nunca é desenhado.
     fn prepara_vertices(
         &mut self,
         src_bytes: &[u8],
@@ -1639,15 +1649,21 @@ impl VulkanGpu {
                     let x = v.read();
                     let y = v.add(1).read();
                     let z = v.add(2).read();
-                    // Layout de entrada: 0x102 (20 bytes: x,y,z,u,v) ou
-                    // 0x142 (24 bytes: x,y,z,difusa,u,v). A difusa do
-                    // 0x142 é real (preservada); a do 0x102 não existe
-                    // (branca opaca).
+                    // Layout de entrada: 0x102 (20 bytes: x,y,z,u,v),
+                    // 0x142 (24 bytes: x,y,z,difusa,u,v) ou 0x152 (36
+                    // bytes: x,y,z,normal,difusa,u,v — a normal é
+                    // descartada). A difusa do 0x142/0x152 é real
+                    // (preservada); a do 0x102 não existe (branca opaca).
                     let (diffuse, u, vv) = if stride_in == 24 {
                         let d = (base_in.add(i * stride_in) as *const u32)
                             .add(3)
                             .read();
                         (d, v.add(4).read(), v.add(5).read())
+                    } else if stride_in == 36 {
+                        let d = (base_in.add(i * stride_in) as *const u32)
+                            .add(6)
+                            .read();
+                        (d, v.add(7).read(), v.add(8).read())
                     } else {
                         (0xffff_ffff, v.add(3).read(), v.add(4).read())
                     };
@@ -1928,13 +1944,15 @@ impl VulkanGpu {
                 self.textures.get(&t).map(|tex| tex.descriptor_set)
             });
             let textured = descriptor_set.is_some();
-            // Os FVFs 0x102 e 0x142 usam o pipeline 0x144 (o
+            // Os FVFs 0x102, 0x142 e 0x152 usam o pipeline 0x144 (o
             // `prepara_vertices` expande os vértices para o layout
             // 0x144): mesma chave de cache, sem pipeline novo. Vale
             // também para o passe MODULATE (que lê o mesmo buffer
-            // preparado, já com a difusa real do 0x142).
+            // preparado, já com a difusa real do 0x142/0x152).
             let (pipeline_fvf, pipeline_stride) = match d.fvf {
-                FVF_XYZ_TEX1 | FVF_XYZ_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, 28),
+                FVF_XYZ_TEX1 | FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1 => {
+                    (FVF_XYZRHW_DIFFUSE_TEX1, 28)
+                }
                 _ => (d.fvf, d.stride),
             };
             // MODULATE em dois passes: a aritmética float do FS devolve 0
@@ -1946,8 +1964,8 @@ impl VulkanGpu {
             // é a aproximação (a difusa é ignorada — ver `textured_fs`).
             // O FVF 0x102 não tem difusa (o `prepara_vertices` escreve
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
-            // já é o resultado final. O 0x142 TEM difusa real, então o
-            // passe 2 roda para ele (como para o 0x144).
+            // já é o resultado final. O 0x142 e o 0x152 TÊM difusa real,
+            // então o passe 2 roda para eles (como para o 0x144).
             let modulate = if textured && !d.blend.0 && d.fvf != FVF_XYZ_TEX1 {
                 match self.pipeline_for(
                     pipeline_fvf,
@@ -2653,17 +2671,19 @@ impl GpuBackend for VulkanGpu {
                 transform,
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
-                // (XYZ+TEX1) e 0x142 (XYZ+DIFFUSE+TEX1, expandidos para
-                // o layout 0x144 em `prepara_vertices`) têm pipeline;
-                // outros FVFs são ignorados com contador (não pintam nada).
+                // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1) e 0x152
+                // (XYZ+NORMAL+DIFFUSE+TEX1, expandidos para o layout
+                // 0x144 em `prepara_vertices`) têm pipeline; outros FVFs
+                // são ignorados com contador (não pintam nada).
                 if fvf != FVF_XYZRHW_DIFFUSE_TEX1
                     && fvf != FVF_XYZ_TEX1
                     && fvf != FVF_XYZ_DIFFUSE_TEX1
+                    && fvf != FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
                         eprintln!(
-                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142)"
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152)"
                         );
                     }
                     return Ok(());

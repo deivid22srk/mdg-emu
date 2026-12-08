@@ -489,10 +489,20 @@ const FVF_XYZ_TEX1: u32 = 0x102;
 /// mas com cor difusa real. O backend expande para o layout 0x144.
 const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
 
-/// FVFs com pipeline no backend (0x144 direto; 0x102 e 0x142 expandidos
-/// para o layout 0x144 pelo `prepara_vertices`).
+/// FVF XYZ+NORMAL+DIFFUSE+TEX1 (36 bytes: posição, normal, cor difusa,
+/// UV) — os personagens do Antz (RenderWare) usam normal (iluminação);
+/// o backend descarta a normal e expande para o layout 0x144, como o
+/// 0x142. Sem ele, os draws dos personagens são descartados e as
+/// formigas somem (o 0x152 era o único FVF com a textura do Z).
+const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
+
+/// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142 e 0x152
+/// expandidos para o layout 0x144 pelo `prepara_vertices`).
 fn fvf_supported(fvf: u32) -> bool {
-    fvf == FVF_XYZRHW_DIFFUSE_TEX1 || fvf == FVF_XYZ_TEX1 || fvf == FVF_XYZ_DIFFUSE_TEX1
+    fvf == FVF_XYZRHW_DIFFUSE_TEX1
+        || fvf == FVF_XYZ_TEX1
+        || fvf == FVF_XYZ_DIFFUSE_TEX1
+        || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
 }
 
 /// Resolve o FVF de um draw com buffer (slots 70/71).
@@ -518,6 +528,9 @@ fn resolve_draw_fvf(vb_fvf: u32, current_fvf: u32, stride: u32) -> Option<u32> {
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 24 {
         return Some(FVF_XYZ_DIFFUSE_TEX1);
     }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 36 {
+        return Some(FVF_XYZ_NORMAL_DIFFUSE_TEX1);
+    }
     None
 }
 
@@ -540,6 +553,9 @@ fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
     }
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 24 {
         return Some(FVF_XYZ_DIFFUSE_TEX1);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 36 {
+        return Some(FVF_XYZ_NORMAL_DIFFUSE_TEX1);
     }
     None
 }
@@ -4975,11 +4991,14 @@ fn emit_draw_resolved(
     stride: u32,
 ) -> bool {
     // Matriz de transformação (só para vértices não-transformados, FVF
-    // 0x102 e 0x142): a combinada world × view × projection em vigor —
-    // ou o fallback ortográfico tela→NDC quando ela é não-finita (ver
-    // `resolve_transform`). Vértices pré-transformados (0x144) não
+    // 0x102, 0x142 e 0x152): a combinada world × view × projection em
+    // vigor — ou o fallback ortográfico tela→NDC quando ela é não-finita
+    // (ver `resolve_transform`). Vértices pré-transformados (0x144) não
     // levam matriz (`None`).
-    let transform = if fvf == FVF_XYZ_TEX1 || fvf == FVF_XYZ_DIFFUSE_TEX1 {
+    let transform = if fvf == FVF_XYZ_TEX1
+        || fvf == FVF_XYZ_DIFFUSE_TEX1
+        || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
+    {
         Some(resolve_transform(m))
     } else {
         None
@@ -5853,12 +5872,14 @@ mod tests {
 
     #[test]
     fn resolve_draw_fvf_usa_shader_corrente_quando_vb_nao_tem_fvf() {
-        // Antz: VB criado com fvf=0, shader 0x144/0x142 por draw.
+        // Antz: VB criado com fvf=0, shader 0x144/0x142/0x152 por draw.
         assert_eq!(resolve_draw_fvf(0, 0x144, 28), Some(0x144));
         assert_eq!(resolve_draw_fvf(0, 0x142, 24), Some(0x142));
+        assert_eq!(resolve_draw_fvf(0, 0x152, 36), Some(0x152));
         // Fallback por stride quando o shader não é um FVF.
         assert_eq!(resolve_draw_fvf(0, 0, 28), Some(0x144));
         assert_eq!(resolve_draw_fvf(0, 0, 24), Some(0x142));
+        assert_eq!(resolve_draw_fvf(0, 0, 36), Some(0x152));
         assert_eq!(resolve_draw_fvf(0, 1, 28), Some(0x144)); // handle
         assert_eq!(resolve_draw_fvf(0, 0, 20), None);
         // Madagascar: VB com FVF válido preserva o comportamento antigo
@@ -5872,8 +5893,10 @@ mod tests {
         assert_eq!(fvf_for_up(0x142, 24), Some(0x142));
         assert_eq!(fvf_for_up(0x144, 28), Some(0x144));
         assert_eq!(fvf_for_up(0x102, 20), Some(0x102));
+        assert_eq!(fvf_for_up(0x152, 36), Some(0x152));
         assert_eq!(fvf_for_up(0, 24), Some(0x142));
         assert_eq!(fvf_for_up(0, 28), Some(0x144));
+        assert_eq!(fvf_for_up(0, 36), Some(0x152));
         assert_eq!(fvf_for_up(0, 20), None);
     }
 }
