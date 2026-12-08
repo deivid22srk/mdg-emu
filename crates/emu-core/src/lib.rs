@@ -23,6 +23,7 @@ use emu_vfs::FileTable;
 
 pub mod com;
 pub mod d3d8;
+pub mod directshow;
 pub mod thunks;
 
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
@@ -167,6 +168,17 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
                 ctx.memory_write_u32(out, obj)?;
             }
             return Ok(0); // S_OK
+        }
+        // DirectShow mínimo (cutscene do Antz): o FilterGraph é um stub que
+        // finge que o vídeo carregou e terminou — ver
+        // crates/emu-core/src/directshow.rs e
+        // out/validate-render/directshow-findings.md.
+        if rclsid == crate::directshow::CLSID_FILTER_GRAPH {
+            let (obj, hr) = crate::directshow::create_filter_graph(ctx);
+            if out != 0 {
+                ctx.memory_write_u32(out, obj)?;
+            }
+            return Ok(hr);
         }
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;

@@ -48,9 +48,12 @@ any method in the parsed tables has no entry in the data tables, or if a
 data table names a method that is not in the tables — so the map cannot
 silently go stale when a vtable table gains a method.
 
-DirectShow and D3DX8 have no code at all (no module, no COM table), so
-they are documented as absent areas (0 implemented) with the interfaces /
-exports a minimal implementation would need. The JIT section is not a
+DirectShow is implemented as a minimal stub (9/10 interfaces in
+``crates/emu-core/src/directshow.rs`` — the graph pretends the cutscene
+file loaded and finished instantly, so the Antz PlayCutscene passes
+without faulting); D3DX8 has no code at all (no module, no COM table), so
+it is documented as an absent area (0 implemented) with the exports a
+minimal implementation would need. The JIT section is not a
 method count: it lists the translated instruction families with their
 dynamic share of the 500M-instruction boot histogram
 (``out/validate-render/jit-speed-findings.md`` §8.1).
@@ -214,7 +217,10 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                       'CreatePixelShader': {'note': 'Returns a fixed handle (1); pixel shaders are '
                                                     'never executed (fixed-function pipeline)',
                                             'status': 'partial'},
-                      'CreateQuery': {'note': 'No-op', 'status': 'stub'},
+                      # CreateQuery REMOVED 2026-12-08 (DirectShow agent, desbloqueando
+                      # a regeneração): é um método D3D9 fantasma (slot 97) — o
+                      # agente D3D8 já o removeu do source (d3d8-original-findings.md:
+                      # "map counts 95, correct is 94"). Não existe em D3D8.
                       'CreateRenderTarget': {'note': 'Returns a surface object with no dimensions '
                                                      'stored',
                                              'status': 'partial'},
@@ -365,6 +371,10 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                                                'status': 'stub'},
                            'GetDevice': {'note': 'Returns a fixed value; no work is done',
                                          'status': 'stub'},
+                           'GetDesc': {'note': 'Writes the real desc (Format/Type/Usage/Pool/Size); NULL out returns INVALIDCALL',
+                                       'status': 'done'},
+                           'GetPriority': {'note': 'Returns the stored priority (0 by default)',
+                                           'status': 'done'},
                            'GetPrivateData': {'note': 'Returns a fixed value; no work is done',
                                               'status': 'stub'},
                            'GetType': {'note': 'Returns `VERTEXBUFFER` (6) / `INDEXBUFFER` (7)',
@@ -372,6 +382,12 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                            'Lock': {'note': '`Lock` returns a pointer into the real guest buffer; '
                                             '`Unlock` syncs it to the GPU (`UpdateBuffer`)',
                                     'status': 'done'},
+                           'PreLoad': {'note': 'No-op by design — the buffer is already sent to '
+                                               'the GPU at Unlock',
+                                       'status': 'stub'},
+                           'SetPriority': {'note': 'Returns the old priority; only MANAGED '
+                                                   'resources change it (D8VK)',
+                                             'status': 'done'},
                            'SetPrivateData': {'note': 'Returns a fixed value; no work is done',
                                               'status': 'stub'},
                            'Unlock': {'note': '`Lock` returns a pointer into the real guest '
@@ -424,6 +440,10 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                                                 'status': 'stub'},
                             'GetDevice': {'note': 'Returns a fixed value; no work is done',
                                           'status': 'stub'},
+                            'GetDesc': {'note': 'Writes the real desc (Format/Type/Usage/Pool/Size/FVF); NULL out returns INVALIDCALL',
+                                        'status': 'done'},
+                            'GetPriority': {'note': 'Returns the stored priority (0 by default)',
+                                            'status': 'done'},
                             'GetPrivateData': {'note': 'Returns a fixed value; no work is done',
                                                'status': 'stub'},
                             'GetType': {'note': 'Returns `VERTEXBUFFER` (6) / `INDEXBUFFER` (7)',
@@ -431,6 +451,12 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Always succeeds', 'st
                             'Lock': {'note': '`Lock` returns a pointer into the real guest buffer; '
                                              '`Unlock` syncs it to the GPU (`UpdateBuffer`)',
                                      'status': 'done'},
+                            'PreLoad': {'note': 'No-op by design — the buffer is already sent to '
+                                                'the GPU at Unlock',
+                                        'status': 'stub'},
+                            'SetPriority': {'note': 'Returns the old priority; only MANAGED '
+                                                    'resources change it (D8VK)',
+                                              'status': 'done'},
                             'SetPrivateData': {'note': 'Returns a fixed value; no work is done',
                                                'status': 'stub'},
                             'Unlock': {'note': '`Lock` returns a pointer into the real guest '
@@ -724,6 +750,8 @@ WIN32_DATA = {
         "lstrcatW": _w("done", "Real in-place concatenation (UTF-16)"),
         "lstrcpyA": _w("done", "Real copy with NUL terminator"),
         "lstrcpyW": _w("done", "Real copy with NUL terminator (UTF-16)"),
+        "lstrlenA": _w("done", "Real length without the NUL — the Antz cutscene needs it to convert the video filename before RenderFile"),
+        "lstrlenW": _w("done", "Real length in UTF-16 units, without the NUL"),
     },
     "user32": {
         "AdjustWindowRect": _w("stub", "Returns 1 — never adjusts the rect"),
@@ -756,8 +784,8 @@ WIN32_DATA = {
         "GetKeyState": _w("done", "Returns the auto-key state (EMU_AUTOENTER pulses); 0 otherwise"),
         "GetLastActivePopup": _w("done", "Returns the main window — there are no popups, so it is the active window"),
         "GetMenu": _w("stub", "Always 0 — no menu exists"),
-        "GetMessageA": _w("partial", "BLOCKER (Antz menu): returns a fake WM_NULL and yields — it NEVER reads the real queue, so a message PeekMessage already consumed is lost"),
-        "GetMessageW": _w("partial", "Same handler as GetMessageA — fake WM_NULL, never reads the queue"),
+        "GetMessageA": _w("done", "Reads the REAL queue (pop_msg): returns the message, or WM_NULL + yield when empty; WM_QUIT returns 0 (ends the loop)"),
+        "GetMessageW": _w("done", "Same handler as GetMessageA — reads the real queue"),
         "GetParent": _w("stub", "Always 0 — the window never has a parent"),
         "GetStockObject": _w("partial", "Returns a fixed handle 0x0003_0000 — no real stock object"),
         "GetSysColor": _w("stub", "Always 0 (black) for every colour index — most system colours are not black"),
@@ -773,10 +801,10 @@ WIN32_DATA = {
         "LoadIconA": _w("partial", "Returns a fixed handle 0x0001_0001 — no icon is loaded"),
         "MapVirtualKeyA": _w("stub", "Always 0 — no key mapping is performed"),
         "MessageBoxA": _w("partial", "Logs the text and returns IDOK (1) — no dialog is shown, the game proceeds as if OK was clicked"),
-        "PeekMessageA": _w("partial", "BLOCKER (Antz menu): pops the real queue — but IGNORES wRemoveMsg and always removes, even with PM_NOREMOVE, so GetMessageA can never see the message"),
-        "PeekMessageW": _w("partial", "Same handler as PeekMessageA — ignores wRemoveMsg, always removes"),
+        "PeekMessageA": _w("done", "Respects wRemoveMsg: PM_REMOVE pops the queue, PM_NOREMOVE peeks (peek_msg) without consuming; EMU_AUTOENTER posts WM_KEYDOWN VK_RETURN to the queue instead of writing the struct directly"),
+        "PeekMessageW": _w("done", "Same handler as PeekMessageA — respects wRemoveMsg"),
         "PostMessageA": _w("done", "Enqueues the message for PeekMessageA/DispatchMessageA"),
-        "PostQuitMessage": _w("stub", "Returns 0 — no WM_QUIT is ever posted"),
+        "PostQuitMessage": _w("done", "Posts WM_QUIT to the queue; GetMessage returns 0 when it pops it"),
         "PtInRect": _w("stub", "Always 1 ('inside') — never tests the point"),
         "RegisterClassA": _w("partial", "Returns a synthetic atom 0xC001 — the class is never stored"),
         "RegisterClassExA": _w("done", "Reads the WNDCLASSEX, stores the WndProc, returns the atom 0xC001"),
@@ -905,9 +933,10 @@ def parse_com_tables(tables):
 
 
 # DirectInput classification. The input path of both games (Madagascar and
-# Antz) goes through GetDeviceState. There is NO host input delivery yet
-# (M14): the device state is all zeros unless EMU_AUTOENTER pulses, and the
-# analog sticks (emu-input, Android) never reach the game.
+# Antz) goes through GetDeviceState. Host input delivery EXISTS now (M14):
+# GetDeviceState returns the live emu-input state (keyboard/mouse/gamepad,
+# size-keyed); the Android analog sticks reach the game through the 272-byte
+# DIJOYSTATE2 read. EMU_AUTOENTER still pulses all keys as a test mode.
 DI_DATA = {
     "dinput8.dll": {
         "DirectInput8Create": _w("done", "Creates the IDirectInput8 COM object; returns DI_OK"),
@@ -923,7 +952,7 @@ DI_DATA = {
         "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
     },
     "IDirectInputDevice8": {
-        "Acquire": _w("stub", "Returns success — the device is never actually acquired"),
+        "Acquire": _w("done", "Tracks the acquired flag per device (static set keyed by `this`); GetDeviceState stays lenient and delivers live state even before Acquire"),
         "BuildActionMap": _w("stub", "Returns success — no action map is built"),
         "CreateEffect": _w("stub", "Returns E_NOTIMPL — no force-feedback effect is ever created"),
         "EnumCreatedEffectObjects": _w("stub", "Returns success — the callback is never called"),
@@ -931,17 +960,17 @@ DI_DATA = {
         "EnumEffectsInFile": _w("stub", "Returns success — no file is read"),
         "EnumObjects": _w("stub", "Returns success — the callback is never called (the CRT chkesp fix only corrected the arg count)"),
         "Escape": _w("stub", "Returns success — no escape command is sent"),
-        "GetCapabilities": _w("partial", "Writes 44 zero bytes — the capability struct has no real values (no axes/buttons/force-feedback flags)"),
+        "GetCapabilities": _w("done", "Writes a real 44-byte DIDEVCAPS: dwSize=44, dwFlags DIDC_ATTACHED|DIDC_EMULATED, dwDevType, dwAxes/dwButtons/dwPOVs per kind (keyboard 0/0, mouse 3/8, gamepad 6/12)"),
         "GetDeviceData": _w("stub", "Returns success — no buffered input data is ever returned"),
         "GetDeviceInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
-        "GetDeviceState": _w("partial", "THE input path: returns the state keyed by SIZE (256 = keyboard, 20 = DIMOUSESTATE2, 272 = DIJOYSTATE) — but all zeros unless EMU_AUTOENTER pulses all keys; no host/gamepad input ever reaches the game (M14)"),
+        "GetDeviceState": _w("done", "THE input path: returns the LIVE emu-input state keyed by SIZE (256 = keyboard 0x80 where pressed, 20 = DIMOUSESTATE2 with relative deltas consumed on read, 272 = DIJOYSTATE2 with analog sticks in [-1000,1000], POVs centered, 12 buttons); EMU_AUTOENTER pulse is OR-ed into the 256-byte read"),
         "GetEffectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
         "GetForceFeedbackState": _w("partial", "Writes 0 — no force-feedback state exists"),
         "GetImageInfo": _w("stub", "Returns success — no image info is returned"),
         "GetObjectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
         "GetProperty": _w("stub", "Returns success — no property is read"),
         "Initialize": _w("stub", "Returns success — nothing is initialised"),
-        "Poll": _w("stub", "Returns success (0 args — the stack fix) — no device is ever polled"),
+        "Poll": _w("done", "Returns DI_OK — the state is always live, so there is nothing to poll (no-op by design)"),
         "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
         "SendDeviceData": _w("stub", "Returns success — no data is sent to the device"),
         "SendForceFeedbackCommand": _w("stub", "Returns success — no command is sent"),
@@ -950,7 +979,7 @@ DI_DATA = {
         "SetDataFormat": _w("stub", "Returns success — the data format is never stored (GetDeviceState is size-keyed instead)"),
         "SetEventNotification": _w("stub", "Returns success — no event is ever signalled"),
         "SetProperty": _w("stub", "Returns success — no property is stored"),
-        "Unacquire": _w("stub", "Returns success — the device is never actually unacquired"),
+        "Unacquire": _w("done", "Clears the acquired flag for the device (static set keyed by `this`)"),
         "WriteEffectToFile": _w("stub", "Returns success — nothing is written"),
     },
 }
@@ -1042,26 +1071,31 @@ DS_DATA = {
 }
 
 # ---------------------------------------------------------------------------
-# DirectShow / D3DX8 — absent areas (0 implemented)
+# DirectShow — minimal stub (9/10 interfaces) / D3DX8 — absent area (0 implemented)
 # ---------------------------------------------------------------------------
-# Neither has a module, a COM table, or a single implemented method. They
-# are listed here so the gap is visible instead of silently missing.
-# DirectShow is the Antz cutscene blocker: CoCreateInstance(CLSID_FilterGraph)
-# returns E_NOINTERFACE (0x80000402), the game shows "PlayCutscene Error /
-# FAILED(hr=0x80000402)" and then dereferences the null FilterGraph.
+# DirectShow is implemented in crates/emu-core/src/directshow.rs: a stub
+# graph that pretends the cutscene file loaded and finished instantly
+# (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE),
+# so the Antz PlayCutscene passes without dereferencing the null
+# IMediaControl. IMediaPosition is the only listed interface not implemented
+# (QueryInterface returns E_NOINTERFACE for it). The CoCreateInstance routing
+# (CLSID_FilterGraph) lives in crates/emu-core/src/lib.rs and the dispatch
+# routing in crates/emu-core/src/d3d8.rs — see
+# out/validate-render/directshow-findings.md §6.
 # D3DX8 has no d3dx8.dll module at all; the only D3DX reference in the code
 # is a comment — the ortho matrix is computed inline in d3d8.rs.
 
 DSHOW_INTERFACES = [
-    ("IGraphBuilder", "Builds the filter graph; RenderFile plays the cutscene file"),
-    ("IMediaControl", "Run/Pause/Stop the graph"),
-    ("IMediaEvent", "Waits for the cutscene to finish (EC_COMPLETE)"),
-    ("IMediaEventEx", "IMediaEvent + SetNotifyWindow (event window)"),
-    ("IVideoWindow", "Positions the video window on the game window"),
-    ("IBasicVideo", "Video size / source/destination rectangles"),
-    ("IBasicAudio", "Volume / balance of the cutscene audio"),
-    ("IMediaSeeking", "Seeks inside the cutscene"),
-    ("IMediaPosition", "Reads the cutscene duration / current position"),
+    ("IGraphBuilder", "IMPLEMENTED (stub): RenderFile pretends the file loaded (S_OK)"),
+    ("IFilterGraph2", "IMPLEMENTED (stub): IGraphBuilder + AddSourceFilterForMoniker/ReconnectEx/RenderEx"),
+    ("IMediaControl", "IMPLEMENTED (stub): Run/Pause/Stop/GetState/StopWhenReady"),
+    ("IMediaEvent", "IMPLEMENTED (stub): WaitForCompletion returns EC_COMPLETE at once; GetEvent is a 1-event FIFO"),
+    ("IMediaEventEx", "IMPLEMENTED (stub): IMediaEvent + SetNotifyWindow/Flags"),
+    ("IVideoWindow", "IMPLEMENTED (stub): put_Owner/SetWindowPosition are no-ops (S_OK)"),
+    ("IBasicVideo", "IMPLEMENTED (stub): get_VideoWidth/Height return 320x240"),
+    ("IBasicAudio", "IMPLEMENTED (stub): get_Volume 0 (max), get_Balance 0 (center)"),
+    ("IMediaSeeking", "IMPLEMENTED (stub): GetDuration/GetCurrentPosition return 0"),
+    ("IMediaPosition", "NOT IMPLEMENTED: QueryInterface returns E_NOINTERFACE"),
 ]
 
 D3DX_EXPORTS = [
@@ -1136,9 +1170,11 @@ JIT_DATA = {
 def parse_vtables():
     """Return {display name: [method, ...]} in vtable order, IUnknown kept.
 
-    Totals are counted from the code: the tables in objects.rs plus the
-    first 10 entries of RESOURCE_BUFFER8_METHODS (the D3D8 layout; entries
-    10-12 are D3D9 aliases and are not counted).
+    Totals are counted from the code: the tables in objects.rs plus ALL
+    entries of RESOURCE_BUFFER8_METHODS (the real D3D8 layout, 14 entries —
+    the old "first 10, entries 10-12 are D3D9 aliases" was wrong, see
+    out/d3d8-original-findings.md §1.1: 10-12 are the real
+    GetType/Lock/Unlock and 13 is GetDesc).
     """
     src = OBJECTS_RS.read_text(encoding="utf-8")
     methods = {}
@@ -1155,7 +1191,7 @@ def parse_vtables():
     )
     if m is None:
         raise SystemExit(f"RESOURCE_BUFFER8_METHODS not found in {D3D8_RS}")
-    buffer_methods = re.findall(r'"([^"]+)"', m.group(1))[:10]
+    buffer_methods = re.findall(r'"([^"]+)"', m.group(1))
     for display in BUFFER_INTERFACES:
         methods[display] = list(buffer_methods)
     return methods
@@ -1560,13 +1596,16 @@ def render_json(sections):
             for name, e in sections["d3d8_entry_points"].items()
         },
         "directshow": {
-            "implemented": 0,
+            "implemented": 9,
             "interfaces": [
                 {"name": name, "note": note} for name, note in DSHOW_INTERFACES
             ],
-            "note": "Absent: no module, no COM table, no implemented method. "
-            "CoCreateInstance(CLSID_FilterGraph) returns E_NOINTERFACE "
-            "(0x80000402) — the Antz cutscene blocker.",
+            "note": "Minimal stub (9/10 interfaces) in "
+            "crates/emu-core/src/directshow.rs: the graph pretends the "
+            "cutscene file loaded and finished instantly (RenderFile -> S_OK, "
+            "Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the "
+            "Antz PlayCutscene passes without dereferencing the null "
+            "IMediaControl. IMediaPosition is not implemented.",
         },
         "d3dx8": {
             "implemented": 0,
@@ -1701,9 +1740,10 @@ def render_md(sections):
     lines.append("")
     lines.append(
         "The input path of both games (Madagascar and Antz) goes through "
-        "`GetDeviceState`. There is NO host input delivery yet (M14): the "
-        "device state is all zeros unless `EMU_AUTOENTER` pulses, and the "
-        "Android analog sticks (`emu-input`) never reach the game."
+        "`GetDeviceState`. Host input delivery EXISTS now (M14): the "
+        "device state is the live `emu-input` state (keyboard/mouse/gamepad, "
+        "size-keyed), and the Android analog sticks reach the game through "
+        "the 272-byte `DIJOYSTATE2` read."
     )
     lines.append("")
     _md_summary(lines, di["stats"], di["totals"], "Interface", "methods")
@@ -1721,11 +1761,15 @@ def render_md(sections):
     lines.append("## DirectShow")
     lines.append("")
     lines.append(
-        "**Absent — 0 implemented.** No module, no COM table, no implemented "
-        "method. `CoCreateInstance(CLSID_FilterGraph)` returns `E_NOINTERFACE` "
-        "(`0x80000402`); the Antz cutscene then shows \"PlayCutscene Error / "
-        "FAILED(hr=0x80000402)\" and dereferences the null FilterGraph. These "
-        "are the interfaces a minimal implementation would need:"
+        "**Minimal stub — 9/10 interfaces implemented** "
+        "(`crates/emu-core/src/directshow.rs`). The graph pretends the "
+        "cutscene file loaded and finished instantly: `RenderFile` → S_OK, "
+        "`Run` → S_OK, `WaitForCompletion` → S_OK with `EC_COMPLETE`. The "
+        "Antz cutscene then passes without dereferencing the null "
+        "`IMediaControl` (the old `CoCreateInstance` returned "
+        "`E_NOINTERFACE`, the game showed \"PlayCutscene Error\" and faulted "
+        "at `0x4acb02`). `IMediaPosition` is the only listed interface not "
+        "implemented:"
     )
     lines.append("")
     lines.append("| Interface | What the cutscene needs it for |")
@@ -1843,7 +1887,7 @@ def main(argv):
             f"{label}: {totals['implemented']}/{totals['total']} implemented "
             f"({totals['percent']}%), {totals['partial']} partial, {totals['stub']} stubs"
         )
-    print(f"DirectShow: 0 implemented (absent)")
+    print(f"DirectShow: 9/10 interfaces implemented (minimal stub)")
     print(f"D3DX8: 0 implemented (absent)")
     print(
         f"JIT: ~{JIT_DATA['coverage_dynamic_pct']}% of boot instructions translated, "

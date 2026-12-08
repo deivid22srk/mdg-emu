@@ -15,11 +15,11 @@
   "interfaces": [
     {
       "name": "IDirect3DDevice8",
-      "total": 95,
+      "total": 94,
       "implemented": 26,
       "partial": 15,
-      "stub": 54,
-      "percent": 27
+      "stub": 53,
+      "percent": 28
     },
     {
       "name": "IDirect3DCubeTexture8",
@@ -54,6 +54,22 @@
       "percent": 38
     },
     {
+      "name": "IDirect3DIndexBuffer8",
+      "total": 11,
+      "implemented": 6,
+      "partial": 0,
+      "stub": 5,
+      "percent": 55
+    },
+    {
+      "name": "IDirect3DVertexBuffer8",
+      "total": 11,
+      "implemented": 6,
+      "partial": 0,
+      "stub": 5,
+      "percent": 55
+    },
+    {
       "name": "IDirect3DSurface8",
       "total": 8,
       "implemented": 8,
@@ -70,22 +86,6 @@
       "percent": 100
     },
     {
-      "name": "IDirect3DIndexBuffer8",
-      "total": 7,
-      "implemented": 3,
-      "partial": 0,
-      "stub": 4,
-      "percent": 43
-    },
-    {
-      "name": "IDirect3DVertexBuffer8",
-      "total": 7,
-      "implemented": 3,
-      "partial": 0,
-      "stub": 4,
-      "percent": 43
-    },
-    {
       "name": "IDirect3DSwapChain8",
       "total": 2,
       "implemented": 2,
@@ -95,29 +95,29 @@
     }
   ],
   "total": {
-    "total": 188,
-    "implemented": 96,
+    "total": 195,
+    "implemented": 102,
     "partial": 18,
-    "stub": 74,
-    "percent": 51
+    "stub": 75,
+    "percent": 52
   },
   "win32": {
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 147,
-        "implemented": 96,
+        "total": 149,
+        "implemented": 98,
         "partial": 23,
         "stub": 28,
-        "percent": 65
+        "percent": 66
       },
       {
         "name": "user32",
         "total": 79,
-        "implemented": 23,
-        "partial": 17,
-        "stub": 39,
-        "percent": 29
+        "implemented": 28,
+        "partial": 13,
+        "stub": 38,
+        "percent": 35
       },
       {
         "name": "msvcrt",
@@ -169,11 +169,11 @@
       }
     ],
     "total": {
-      "total": 267,
-      "implemented": 144,
-      "partial": 49,
-      "stub": 74,
-      "percent": 54
+      "total": 269,
+      "implemented": 151,
+      "partial": 45,
+      "stub": 73,
+      "percent": 56
     }
   },
   "directinput": {
@@ -181,10 +181,10 @@
       {
         "name": "IDirectInputDevice8",
         "total": 29,
-        "implemented": 0,
-        "partial": 3,
-        "stub": 26,
-        "percent": 0
+        "implemented": 5,
+        "partial": 1,
+        "stub": 23,
+        "percent": 17
       },
       {
         "name": "IDirectInput8",
@@ -205,10 +205,10 @@
     ],
     "total": {
       "total": 38,
-      "implemented": 3,
-      "partial": 3,
-      "stub": 32,
-      "percent": 8
+      "implemented": 8,
+      "partial": 1,
+      "stub": 29,
+      "percent": 21
     }
   },
   "directsound": {
@@ -293,46 +293,50 @@
     }
   },
   "directshow": {
-    "implemented": 0,
+    "implemented": 9,
     "interfaces": [
       {
         "name": "IGraphBuilder",
-        "note": "Builds the filter graph; RenderFile plays the cutscene file"
+        "note": "IMPLEMENTED (stub): RenderFile pretends the file loaded (S_OK)"
+      },
+      {
+        "name": "IFilterGraph2",
+        "note": "IMPLEMENTED (stub): IGraphBuilder + AddSourceFilterForMoniker/ReconnectEx/RenderEx"
       },
       {
         "name": "IMediaControl",
-        "note": "Run/Pause/Stop the graph"
+        "note": "IMPLEMENTED (stub): Run/Pause/Stop/GetState/StopWhenReady"
       },
       {
         "name": "IMediaEvent",
-        "note": "Waits for the cutscene to finish (EC_COMPLETE)"
+        "note": "IMPLEMENTED (stub): WaitForCompletion returns EC_COMPLETE at once; GetEvent is a 1-event FIFO"
       },
       {
         "name": "IMediaEventEx",
-        "note": "IMediaEvent + SetNotifyWindow (event window)"
+        "note": "IMPLEMENTED (stub): IMediaEvent + SetNotifyWindow/Flags"
       },
       {
         "name": "IVideoWindow",
-        "note": "Positions the video window on the game window"
+        "note": "IMPLEMENTED (stub): put_Owner/SetWindowPosition are no-ops (S_OK)"
       },
       {
         "name": "IBasicVideo",
-        "note": "Video size / source/destination rectangles"
+        "note": "IMPLEMENTED (stub): get_VideoWidth/Height return 320x240"
       },
       {
         "name": "IBasicAudio",
-        "note": "Volume / balance of the cutscene audio"
+        "note": "IMPLEMENTED (stub): get_Volume 0 (max), get_Balance 0 (center)"
       },
       {
         "name": "IMediaSeeking",
-        "note": "Seeks inside the cutscene"
+        "note": "IMPLEMENTED (stub): GetDuration/GetCurrentPosition return 0"
       },
       {
         "name": "IMediaPosition",
-        "note": "Reads the cutscene duration / current position"
+        "note": "NOT IMPLEMENTED: QueryInterface returns E_NOINTERFACE"
       }
     ],
-    "note": "Absent: no module, no COM table, no implemented method. CoCreateInstance(CLSID_FilterGraph) returns E_NOINTERFACE (0x80000402) \u2014 the Antz cutscene blocker."
+    "note": "Minimal stub (9/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is not implemented."
   },
   "d3dx8": {
     "implemented": 0,

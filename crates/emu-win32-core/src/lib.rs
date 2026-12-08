@@ -752,6 +752,29 @@ fn lstrcpy_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(dst)
 }
 
+fn lstrlen_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrlenA(LPCSTR lpString)`: comprimento da string sem o NUL.
+    // A cutscene do Antz usa (via o helper 0x4ac933) para converter o nome
+    // do vídeo ANSI para wide antes do `IGraphBuilder::RenderFile` — sem
+    // ele o `CoCreateInstance` do DirectShow nem chegava a ser usado (o
+    // jogo morria com `UnimplementedImport` antes do `RenderFile`).
+    let s = ctx.arg32(0)?;
+    if s == 0 {
+        return Ok(0);
+    }
+    Ok(ctx.memory_read_cstr(s, 4096)?.len() as u32)
+}
+
+fn lstrlen_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrlenW(LPCWSTR lpString)`: igual ao `lstrlenA`, em UTF-16
+    // (conta unidades UTF-16, não bytes).
+    let s = ctx.arg32(0)?;
+    if s == 0 {
+        return Ok(0);
+    }
+    Ok(ctx.memory_read_wide(s, 4096)?.len() as u32)
+}
+
 fn lc_map_string_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // int LCMapStringW(Locale, dwMapFlags, lpSrc, cchSrc, lpDest, cchDest)
     let flags = ctx.arg32(1)?;
@@ -1693,6 +1716,8 @@ pub fn module() -> HleModule {
             f("lstrcpyA", 2, lstrcpy_a),
             f("lstrcatW", 2, lstrcat_w),
             f("lstrcpyW", 2, lstrcpy_w),
+            f("lstrlenA", 1, lstrlen_a),
+            f("lstrlenW", 1, lstrlen_w),
             f("CompareStringA", 6, compare_string_a),
             f("CompareStringW", 6, unimplemented_stub),
             f("GetLocaleInfoA", 4, get_locale_info_a),

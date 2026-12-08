@@ -960,6 +960,12 @@ pub fn dispatch(
         "IDirectSound3DListener8" => idirect_sound_3d_listener8(m, index, this, args),
         "IKsPropertySet" => iks_property_set(m, index, this, args),
         "EAXPropertySet" => eax_property_set(m, index, this, args),
+        // DirectShow mínimo (cutscene do Antz) — ver
+        // crates/emu-core/src/directshow.rs.
+        "IGraphBuilder" | "IFilterGraph2" | "IMediaControl" | "IMediaEvent" | "IMediaEventEx"
+        | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
+            crate::directshow::dispatch(m, kind, index, this, args)
+        }
         "IDirectInput8" => idirect_input8(m, index, this, args),
         "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
         _ => Ok((0, 0)),
