@@ -1551,7 +1551,11 @@ fn idirect3d8(
         13 => {
             let caps = args[2];
             if caps != 0 {
-                let zeros = vec![0u8; 256];
+                // D3DCAPS8 tem 212 bytes (0xD4 = 53 campos × 4). Escrever 256
+                // transbordava o buffer do jogo e zerava o frame do chamador
+                // (ebp salvo, endereço de retorno e argumentos) — Madagascar
+                // falhava em 0x526315 com arg4 == 0.
+                let zeros = vec![0u8; 0xD4];
                 let _ = m.memory_write_buf(caps, &zeros);
                 // D3DCAPS8: DeviceType (0x00), AdapterOrdinal (0x04), Caps (0x08).
                 // D3DDEVTYPE_HAL = 1.
@@ -1591,6 +1595,10 @@ fn idirect3d8(
                 vec![device, bw, bh, bfmt],
             )?;
             m.com_set_data(device, 1, chain);
+            // data[0] é o IDirect3D8 que criou o device (o `GetDirect3D` do
+            // device devolve isto). Sem ele o jogo lia 0 e falhava ao usar
+            // o objeto (Madagascar 0x5262f2: `mov (%eax),%edx` com eax=0).
+            m.com_set_data(device, 0, this);
             eprintln!(
                 "[d3d8] CreateDevice insn={} device={device:#010x} implicit swapchain={chain:#010x}",
                 m.instructions
@@ -1669,7 +1677,11 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         7 => {
             let caps = args[0];
             if caps != 0 {
-                let zeros = vec![0u8; 256];
+                // D3DCAPS8 tem 212 bytes (0xD4 = 53 campos × 4). Escrever 256
+                // transbordava o buffer do jogo e zerava o frame do chamador
+                // (ebp salvo, endereço de retorno e argumentos) — Madagascar
+                // falhava em 0x526315 com arg4 == 0.
+                let zeros = vec![0u8; 0xD4];
                 let _ = m.memory_write_buf(caps, &zeros);
                 m.memory_write_u32(caps, 1)?;
                 // Mesmos Caps2/MaxTexture usados no IDirect3D8::GetDeviceCaps.

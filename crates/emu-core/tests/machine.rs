@@ -681,3 +681,156 @@ fn device_present_limpa_4_args_como_o_d3d8_real() {
     assert_eq!(m.frames, 1);
     assert_eq!(m.counters.present, 1);
 }
+
+#[test]
+fn get_device_caps_nao_transborda_o_buffer_de_caps() {
+    // Regressão (Madagascar, após o DebugSetMute): o jogo chama
+    // `IDirect3DDevice8:7` (`GetDeviceCaps`) com o buffer de caps no fundo
+    // do frame de `0x52628c` (`[ebp-0xe8]`, 212 bytes = sizeof(D3DCAPS8)).
+    // O handler zerava 256 bytes e transbordava 44 bytes por cima do
+    // display mode, do out-param, do ebp salvo, do endereço de retorno e
+    // dos argumentos — `arg4` (`[ebp+0x14]`) virava 0 e o loop da tabela
+    // falhava em `mov (%ecx),%eax` (0x526315, `falha de memória em
+    // 0x00000000`). Sem o fix as sentinelas logo após o offset 212 são
+    // zeradas; com o fix elas ficam intactas e os campos de caps são
+    // preenchidos.
+    let mut m = emu_core::Machine::new().unwrap();
+    let device = m
+        .create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 4])
+        .unwrap();
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebp ; mov ebp,esp
+    //                mov eax,device ; mov ecx,caps
+    //                push ecx ; push eax
+    //                mov edx,[eax] ; call [edx+0x1c]
+    //                pop ebp ; ret
+    let caps = 0x0030_1000u32;
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[0x55, 0x89, 0xE5]);
+    code.push(0xB8);
+    code.extend_from_slice(&device.to_le_bytes());
+    code.push(0xB9);
+    code.extend_from_slice(&caps.to_le_bytes());
+    code.extend_from_slice(&[
+        0x51, // push ecx (caps)
+        0x50, // push eax (this)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x1C, 0x00, 0x00, 0x00, // call [edx+0x1c] (GetDeviceCaps)
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    // Sentinelas logo após o fim do D3DCAPS8 (offset 0xD4 = 212): os 44
+    // bytes que o bug zerava (até o offset 256).
+    for off in (0xD4u32..0x100).step_by(4) {
+        m.mem.write_u32(caps + off, 0xDEAD_BEEF).unwrap();
+    }
+    // Lixo dentro do struct, para confirmar que ele é zerado + preenchido.
+    m.mem.write_u32(caps + 0x10, 0xAAAA_AAAA).unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    // Campos de caps preenchidos.
+    assert_eq!(m.mem.read_u32(caps).unwrap(), 1);
+    assert_eq!(m.mem.read_u32(caps + 0x0c).unwrap(), 0x0008_0000);
+    assert_eq!(m.mem.read_u32(caps + 0x58).unwrap(), 4096);
+    assert_eq!(m.mem.read_u32(caps + 0x5c).unwrap(), 4096);
+    // O struct foi zerado (o lixo em +0x10 sumiu).
+    assert_eq!(m.mem.read_u32(caps + 0x10).unwrap(), 0);
+    // Sentinelas intactas: nada além de 212 bytes foi escrito.
+    for off in (0xD4u32..0x100).step_by(4) {
+        assert_eq!(
+            m.mem.read_u32(caps + off).unwrap(),
+            0xDEAD_BEEF,
+            "sentinela em caps+{off:#x} foi sobrescrita"
+        );
+    }
+}
+
+#[test]
+fn create_device_guarda_o_factory_em_data0_para_o_get_direct3d() {
+    // Regressão (Madagascar, após o fix do GetDeviceCaps): o `CreateDevice`
+    // criava o device com `data[0] = 0`, mas o comentário diz que `data[0]`
+    // é o IDirect3D8 — e o `GetDirect3D` do device (slot 6) devolve
+    // `com_data(this, 0)`. O jogo (`0x52628c`) chama `GetDirect3D` e usa o
+    // objeto para o `CheckDeviceFormat` (slot 10); com `data[0] = 0` o
+    // `[ebp-4]` ficava 0 e o loop falhava em `mov (%eax),%edx` (0x5262f2,
+    // `falha de memória em 0x00000000`). Sem o fix o `GetDirect3D`
+    // devolve 0; com o fix devolve o factory que criou o device.
+    let mut m = emu_core::Machine::new().unwrap();
+    let factory = m
+        .create_com_object("IDirect3D8", emu_d3d8::IDIRECT3D8, vec![0; 4])
+        .unwrap();
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebp ; mov ebp,esp
+    //                mov eax,factory
+    //                push device_out ; push 0(params) ; push 0(flags)
+    //                push 0(hwnd) ; push 1(type=HAL) ; push 0(adapter)
+    //                push eax ; mov edx,[eax] ; call [edx+0x3c] (CreateDevice)
+    //                mov eax,[device_out]
+    //                push d3d_out ; push eax
+    //                mov edx,[eax] ; call [edx+0x18] (GetDirect3D)
+    //                pop ebp ; ret
+    let device_out = 0x0030_1000u32;
+    let d3d_out = 0x0030_1004u32;
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[0x55, 0x89, 0xE5]);
+    code.push(0xB8);
+    code.extend_from_slice(&factory.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (params)
+        0x6A, 0x00, // push 0 (flags)
+        0x6A, 0x00, // push 0 (hwnd)
+        0x6A, 0x01, // push 1 (type=HAL)
+        0x6A, 0x00, // push 0 (adapter)
+        0x50, // push eax (this=factory)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x3C, 0x00, 0x00, 0x00, // call [edx+0x3c] (CreateDevice)
+        0xA1, // mov eax,[device_out]
+    ]);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&d3d_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x18, 0x00, 0x00, 0x00, // call [edx+0x18] (GetDirect3D)
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    let device = m.mem.read_u32(device_out).unwrap();
+    assert_ne!(device, 0, "CreateDevice não devolveu o device");
+    assert_eq!(
+        m.mem.read_u32(d3d_out).unwrap(),
+        factory,
+        "GetDirect3D devolveu 0 em vez do factory"
+    );
+}
