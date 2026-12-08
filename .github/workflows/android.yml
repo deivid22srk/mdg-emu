@@ -213,24 +213,27 @@ jobs:
             echo "AVISO: APK sem assinatura"
           fi
 
-      - name: Publicar APK como artefato
-        uses: actions/upload-artifact@v4
-        with:
-          name: mdg-emu-apk
-          path: ${{ steps.apk.outputs.path }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Publicar APK debug (teste de UI)
-        uses: actions/upload-artifact@v4
-        with:
-          name: mdg-emu-apk-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+      # O upload de artefato do Actions bateu na cota de armazenamento da conta
+      # (500 MB no plano gratuito; o run 48020001220 falhou com "Artifact
+      # storage quota has been hit"). O APK passa a ser publicado como asset
+      # do Release `apk-latest` (pré-release, privado como o repo), que não
+      # conta nessa cota — é o artefato que o usuário baixa para testar no
+      # celular. Os APKs antigos de debug (258 MB) foram apagados para liberar
+      # a cota; os uploads de diagnóstico abaixo não falham o run se a cota
+      # voltar a estourar.
+      - name: Publicar APK no Release (apk-latest)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "APK mais recente" --notes "Build automático do mdg-emu. Baixe o app-release.apk para testar no celular." --prerelease
+          gh release upload apk-latest "${{ steps.apk.outputs.path }}" --clobber
+          gh release upload apk-latest android/app/build/outputs/apk/debug/app-debug.apk --clobber
 
       - name: Publicar mapeamento do R8 (diagnóstico)
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: mdg-emu-mapping
@@ -239,6 +242,7 @@ jobs:
 
       - name: Publicar relatório de lint
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: mdg-emu-lint
