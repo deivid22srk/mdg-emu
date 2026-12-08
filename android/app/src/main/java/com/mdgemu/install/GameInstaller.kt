@@ -132,6 +132,20 @@ class GameInstaller(
             }
             return out.toByteArray()
         }
+
+        /**
+         * Nome de pasta válido a partir do nome do jogo.
+         *
+         * Puro (sem estado da instância): fica no companion para o
+         * [InstallableDetector] poder derivar a pasta de destino de um
+         * instalável sem instalar nada (ver `filterInstalled`).
+         */
+        fun sanitizeDirName(name: String): String {
+            val clean = name.map { ch ->
+                if (ch in "/\\:*?\"<>|" || ch.code < 0x20) '_' else ch
+            }.joinToString("").trim().replace(Regex("\\s+"), " ")
+            return clean.ifBlank { "Jogo" }.take(100)
+        }
     }
 
     // ---- Estimativa ----
@@ -555,14 +569,6 @@ class GameInstaller(
             ?.firstOrNull { it.name.equals(cueName, ignoreCase = true) }
             ?.let { return it }
         error("o .cue de ${binFile.name} não foi encontrado")
-    }
-
-    /** Nome de pasta válido a partir do nome do jogo. */
-    fun sanitizeDirName(name: String): String {
-        val clean = name.map { ch ->
-            if (ch in "/\\:*?\"<>|" || ch.code < 0x20) '_' else ch
-        }.joinToString("").trim().replace(Regex("\\s+"), " ")
-        return clean.ifBlank { "Jogo" }.take(100)
     }
 
     /** Pasta de destino livre (`<Nome>`, `<Nome> (2)`, ...). */

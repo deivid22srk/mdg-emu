@@ -160,6 +160,41 @@ object InstallableDetector {
         return out.sortedBy { it.name.lowercase() }
     }
 
+    /**
+     * Remove os instaláveis cujo jogo já está instalado.
+     *
+     * Um instalável é considerado já instalado quando a pasta de destino
+     * que o instalador criaria para ele ([GameInstaller.sanitizeDirName]
+     * do nome) já contém um jogo instalado — a pasta pode ter o sufixo
+     * " (2)", " (3)", ... de reinstalações (ver `uniqueTargetDir`). A
+     * comparação ignora caixa.
+     *
+     * Sem isto, o arquivo de origem (mantido por padrão após instalar)
+     * continua sendo detectado como instalável a cada varredura e o jogo
+     * aparece na seção "Para instalar" E na lista de instalados.
+     *
+     * Reinstalar continua possível: basta apagar a pasta do jogo instalado
+     * (o instalável volta a aparecer na próxima varredura).
+     *
+     * @param installables     instaláveis detectados na varredura.
+     * @param installedFolders pastas de topo dos jogos instalados
+     *                         (primeiro segmento do `relativeExe` de
+     *                         cada jogo).
+     */
+    fun filterInstalled(
+        installables: List<InstallableGame>,
+        installedFolders: List<String>,
+    ): List<InstallableGame> {
+        val installed = installedFolders.map { baseDirName(it).lowercase() }.toSet()
+        return installables.filter { item ->
+            GameInstaller.sanitizeDirName(item.name).lowercase() !in installed
+        }
+    }
+
+    /** "Cfn Antz (2)" -> "Cfn Antz"; "Cfn Antz" -> "Cfn Antz". */
+    fun baseDirName(folder: String): String =
+        folder.trim().replace(Regex("""\s*\(\d+\)$"""), "")
+
     /** Chave de casamento BIN/CUE: pasta + nome base, sem extensão. */
     private fun baseKey(relativePath: String): String {
         val parent = relativePath.substringBeforeLast('/', "")

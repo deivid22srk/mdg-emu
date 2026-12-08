@@ -384,10 +384,103 @@ class InstallTest {
 
     @Test
     fun `sanitizeDirName remove caracteres invalidos`() {
-        val installer = GameInstaller(tmp.newFolder("lib7"))
-        assertEquals("Antz Extreme Racing", installer.sanitizeDirName("Antz Extreme Racing"))
-        assertEquals("a_b_c_d", installer.sanitizeDirName("a/b\\c:d"))
-        assertEquals("Jogo", installer.sanitizeDirName("   "))
+        assertEquals("Antz Extreme Racing", GameInstaller.sanitizeDirName("Antz Extreme Racing"))
+        assertEquals("a_b_c_d", GameInstaller.sanitizeDirName("a/b\\c:d"))
+        assertEquals("Jogo", GameInstaller.sanitizeDirName("   "))
+    }
+
+    // ------------------------------------------------------------------
+    // Já instalado não aparece para instalar
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `jogo instalado nao aparece como instalavel`() {
+        // O caso real do Antz: o instalável é o BIN "cfn-antz.bin" e o
+        // jogo instalado fica na pasta "Cfn Antz".
+        val antz = InstallableGame("Cfn Antz", "Game Files/cfn-antz.bin", InstallKind.BIN_CUE, 1L)
+        assertTrue(InstallableDetector.filterInstalled(listOf(antz), listOf("Cfn Antz")).isEmpty())
+        // E o caso do ZIP: pasta criada com o próprio nome do instalável.
+        val zip = InstallableGame("Doom", "doom.zip", InstallKind.ZIP, 1L)
+        assertTrue(InstallableDetector.filterInstalled(listOf(zip), listOf("Doom")).isEmpty())
+    }
+
+    @Test
+    fun `instalar esconde o instalavel na proxima varredura`() {
+        // Ponta a ponta com o instalador de verdade: a pasta que ele cria
+        // é exatamente a que o filtro usa para esconder o instalável.
+        val root = tmp.newFolder("lib-filter-e2e")
+        val zipFile = writeZipTo(
+            File(root, "game.zip"),
+            mapOf("game.exe" to "EXE".toByteArray()),
+        )
+        val item = InstallableGame("Game", "game.zip", InstallKind.ZIP, zipFile.length())
+        val dirName = GameInstaller(root).install(item, keepSource = true)
+        assertEquals("Game", dirName)
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf(dirName)).isEmpty())
+        // A origem foi mantida (keepSource) e mesmo assim o jogo não
+        // reaparece para instalar: o filtro usa a pasta instalada, não
+        // a presença do arquivo de origem.
+        assertTrue(File(root, "game.zip").isFile)
+    }
+
+    @Test
+    fun `pasta com sufixo de reinstalacao tambem esconde o instalavel`() {
+        val item = InstallableGame("Cfn Antz", "cfn-antz.bin", InstallKind.BIN_CUE, 1L)
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf("Cfn Antz (2)")).isEmpty())
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf("Cfn Antz (12)")).isEmpty())
+    }
+
+    @Test
+    fun `comparacao de pasta instalada ignora caixa`() {
+        val item = InstallableGame("Cfn Antz", "cfn-antz.bin", InstallKind.BIN_CUE, 1L)
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf("cfn antz")).isEmpty())
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf("CFN ANTZ")).isEmpty())
+    }
+
+    @Test
+    fun `jogo nao instalado continua aparecendo`() {
+        val antz = InstallableGame("Cfn Antz", "cfn-antz.bin", InstallKind.BIN_CUE, 1L)
+        val doom = InstallableGame("Doom", "doom.zip", InstallKind.ZIP, 1L)
+        val items = listOf(antz, doom)
+        // Outro jogo instalado não esconde nada.
+        assertEquals(items, InstallableDetector.filterInstalled(items, listOf("Outro Jogo")))
+        // Sem nenhum jogo instalado, tudo continua aparecendo.
+        assertEquals(items, InstallableDetector.filterInstalled(items, emptyList()))
+        // Só o instalado some; o outro continua.
+        assertEquals(listOf(doom), InstallableDetector.filterInstalled(items, listOf("Cfn Antz")))
+    }
+
+    @Test
+    fun `jogo instalado some e reaparece se a pasta instalada for apagada`() {
+        // Decisão: reinstalar = apagar a pasta do jogo instalado (o app
+        // não tem botão de excluir jogo). Apagada a pasta, o instalável
+        // volta a aparecer na próxima varredura.
+        val item = InstallableGame("Cfn Antz", "cfn-antz.bin", InstallKind.BIN_CUE, 1L)
+        assertTrue(InstallableDetector.filterInstalled(listOf(item), listOf("Cfn Antz")).isEmpty())
+        assertEquals(listOf(item), InstallableDetector.filterInstalled(listOf(item), emptyList()))
+    }
+
+    @Test
+    fun `nome diferente da pasta instalada nao esconde o instalavel`() {
+        // Limite conhecido: o vínculo é a pasta de destino do instalador.
+        // Se o mesmo jogo existir como outra fonte com outro nome (ex.: o
+        // ZIP "Antz Extreme Racing Win ROM EN" e o BIN "Cfn Antz"), instalar
+        // por uma fonte não esconde a outra — ela instalaria uma segunda
+        // cópia. Renomear a pasta instalada à mão tem o mesmo efeito.
+        val zip = InstallableGame(
+            "Antz Extreme Racing Win ROM EN",
+            "Antz_Extreme_Racing_Win_ROM_EN.zip",
+            InstallKind.ZIP, 1L,
+        )
+        assertEquals(listOf(zip), InstallableDetector.filterInstalled(listOf(zip), listOf("Cfn Antz")))
+    }
+
+    @Test
+    fun `baseDirName tira o sufixo de reinstalacao`() {
+        assertEquals("Cfn Antz", InstallableDetector.baseDirName("Cfn Antz"))
+        assertEquals("Cfn Antz", InstallableDetector.baseDirName("Cfn Antz (2)"))
+        assertEquals("Cfn Antz", InstallableDetector.baseDirName("Cfn Antz (12)"))
+        assertEquals("Jogo (final)", InstallableDetector.baseDirName("Jogo (final)"))
     }
 
     // ------------------------------------------------------------------

@@ -58,9 +58,19 @@ object GameScanner {
         val iconCache = GameIconCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
         walk(root, "", 0, out, candidates, context, treeUri, iconCache, treeRootName)
+        val games = out.sortedBy { it.name.lowercase() }
+        // Jogos já instalados não aparecem para instalar: o arquivo de
+        // origem é mantido por padrão após instalar, então sem este filtro
+        // ele seria redetectado como instalável a cada varredura.
+        val installedFolders = games.mapNotNull { game ->
+            game.relativeExe.substringBefore('/').takeIf { '/' in game.relativeExe }
+        }
         return ScanResult(
-            games = out.sortedBy { it.name.lowercase() },
-            installables = InstallableDetector.detect(candidates),
+            games = games,
+            installables = InstallableDetector.filterInstalled(
+                InstallableDetector.detect(candidates),
+                installedFolders,
+            ),
         )
     }
 
