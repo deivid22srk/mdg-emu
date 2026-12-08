@@ -308,101 +308,117 @@ fn wsprintf_w(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// args). Suporta %s %c %d %i %u %x %X %% com largura/preenchimento.
 /// (Antz Extreme Racing usa para montar strings como "Processing
 /// Textures"; sem isso o run abortava em `UnimplementedImport`.)
+///
+/// Opera sobre BYTES, não sobre `String` (UTF-8): no Windows real o
+/// `wsprintfA` é byte a byte (ANSI) — um byte 0xCC do formato é copiado
+/// como um único byte 0xCC, não expandido para os 3 bytes UTF-8 do
+/// U+FFFD. A versão anterior usava `String::from_utf8_lossy`, que
+/// expandia cada byte não-ASCII para 3 bytes; com o formato lixo de
+/// 49 bytes (0xCC) da tabela SFX do Antz (entradas 21/22 sem preencher,
+/// .trk com só 1 SFX tipo 5), a saída virava 145 bytes e estourava o
+/// buffer de 64 bytes do jogo, corrompendo o contador do loop e
+/// faltando em 0x82b0ce98. `%s`/`%c` também são byte a byte (precisão
+/// de %s limita bytes, como no C ANSI).
 fn wsprintf_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let out = ctx.arg32(0)?;
     let fmt_ptr = ctx.arg32(1)?;
     let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
-    let fmt = String::from_utf8_lossy(&fmt);
-    let mut result = String::new();
+    let mut result: Vec<u8> = Vec::new();
     let mut arg_idx = 2u32;
-    let mut it = fmt.chars().peekable();
+    let mut it = fmt.iter().copied().peekable();
     while let Some(c) = it.next() {
-        if c != '%' {
+        if c != b'%' {
             result.push(c);
             continue;
         }
-        if it.peek() == Some(&'%') {
+        if it.peek() == Some(&b'%') {
             it.next();
-            result.push('%');
+            result.push(b'%');
             continue;
         }
         let mut left = false;
         let mut zero = false;
         loop {
             match it.peek() {
-                Some('-') => {
+                Some(b'-') => {
                     left = true;
                     it.next();
                 }
-                Some('0') => {
+                Some(b'0') => {
                     zero = true;
                     it.next();
                 }
-                Some('+') | Some(' ') | Some('#') => {
+                Some(b'+') | Some(b' ') | Some(b'#') => {
                     it.next();
                 }
                 _ => break,
             }
         }
-        let mut width = String::new();
+        let mut width_digits: Vec<u8> = Vec::new();
         while let Some(&d) = it.peek() {
             if d.is_ascii_digit() {
-                width.push(d);
+                width_digits.push(d);
                 it.next();
             } else {
                 break;
             }
         }
-        let width: usize = width.parse().unwrap_or(0);
+        let width: usize = std::str::from_utf8(&width_digits)
+            .unwrap_or("")
+            .parse()
+            .unwrap_or(0);
         let mut prec: Option<usize> = None;
-        if it.peek() == Some(&'.') {
+        if it.peek() == Some(&b'.') {
             it.next();
-            let mut p = String::new();
+            let mut prec_digits: Vec<u8> = Vec::new();
             while let Some(&d) = it.peek() {
                 if d.is_ascii_digit() {
-                    p.push(d);
+                    prec_digits.push(d);
                     it.next();
                 } else {
                     break;
                 }
             }
-            prec = p.parse().ok();
+            prec = std::str::from_utf8(&prec_digits)
+                .unwrap_or("")
+                .parse()
+                .ok();
         }
-        let spec = it.next().unwrap_or('\0');
+        let spec = it.next().unwrap_or(0);
         let arg = ctx.arg32(arg_idx)?;
         arg_idx += 1;
-        let mut piece = match spec {
-            's' => {
+        let mut piece: Vec<u8> = match spec {
+            b's' => {
                 let s = ctx.memory_read_cstr(arg, 8192)?;
-                let s = String::from_utf8_lossy(&s).into_owned();
                 match prec {
-                    Some(p) => s.chars().take(p).collect(),
+                    Some(p) => s.into_iter().take(p).collect(),
                     None => s,
                 }
             }
-            'c' => ((arg as u8) as char).to_string(),
-            'd' | 'i' => (arg as i32).to_string(),
-            'u' => arg.to_string(),
-            'x' => format!("{arg:x}"),
-            'X' => format!("{arg:X}"),
-            _ => format!("%{spec}"),
+            b'c' => vec![arg as u8],
+            b'd' | b'i' => (arg as i32).to_string().into_bytes(),
+            b'u' => arg.to_string().into_bytes(),
+            b'x' => format!("{arg:x}").into_bytes(),
+            b'X' => format!("{arg:X}").into_bytes(),
+            _ => vec![b'%', spec],
         };
         if piece.len() < width {
             let pad = width - piece.len();
-            let padch = if zero && !left { '0' } else { ' ' };
+            let padch = if zero && !left { b'0' } else { b' ' };
             if left {
-                piece.push_str(&padch.to_string().repeat(pad));
+                piece.resize(piece.len() + pad, padch);
             } else {
-                let mut p = padch.to_string().repeat(pad);
-                p.push_str(&piece);
+                let mut p = vec![padch; pad];
+                p.append(&mut piece);
                 piece = p;
             }
         }
-        result.push_str(&piece);
+        result.extend_from_slice(&piece);
     }
-    ctx.memory_write_buf(out, result.as_bytes())?;
-    ctx.memory_write_buf(out.wrapping_add(result.len() as u32), &[0])?;
-    Ok(result.len() as u32)
+    let len = result.len() as u32;
+    ctx.memory_write_buf(out, &result)?;
+    ctx.memory_write_buf(out.wrapping_add(len), &[0])?;
+    Ok(len)
 }
 
 /// HWND falso do diálogo modal headless (distinto do hook `0xC001`).

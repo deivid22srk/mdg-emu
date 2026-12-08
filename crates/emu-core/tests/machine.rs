@@ -208,6 +208,111 @@ fn wsprintf_a_formats() {
 }
 
 #[test]
+fn wsprintf_a_copia_bytes_nao_ascii_sem_expandir() {
+    // Regressão (Antz, ao carregar o .trk): a tabela SFX 0xb45d40 tem as
+    // entradas 21/22 sem preencher (0xCC, stack fill do jogo) porque o
+    // .trk skatebd0.trk tem só 1 SFX tipo 5 e o reorder espera 3; o loop
+    // 0x4baaec usa a entrada como formato do wsprintfA (49 bytes: 48x
+    // 0xCC + 'Z'). A versão anterior convertia o formato com
+    // `String::from_utf8_lossy`, expandindo cada 0xCC para os 3 bytes
+    // UTF-8 do U+FFFD (EF BD BF) — a saída virava 145 bytes e estourava
+    // o buffer de 64 bytes do jogo, corrompendo o contador do loop e
+    // faltando em 0x82b0ce98. No Windows real o wsprintfA é byte a byte
+    // (ANSI): 49 bytes entram, 49 bytes saem, sem estouro.
+    let mut m = emu_core::Machine::new().unwrap();
+    let code = [0x90u8]; // nop
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    // Buffer de saída de 64 bytes + guarda, pré-preenchidos com 0xAA.
+    let out = 0x0030_2000u32;
+    for p in out..out + 0x80 {
+        m.mem.write_u8(p, 0xAA).unwrap();
+    }
+    // Formato lixo do Antz: 48x 0xCC + 'Z' (49 bytes).
+    let mut fmt = vec![0xCCu8; 48];
+    fmt.push(b'Z');
+    fmt.push(0);
+    m.mem.write(0x0030_1100, &fmt).unwrap();
+    m.start(0x1000, 0x0030_0000);
+    // Pilha: [ret][out][fmt]
+    let mut sp = 0x0030_0000u32;
+    for v in [0x0030_1100u32, out] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve("user32.dll", "wsprintfA").unwrap().handler;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 49);
+    // Saída byte a byte, sem expansão.
+    let mut bytes = Vec::new();
+    for p in out..out + 49 {
+        bytes.push(m.mem.read_u8(p).unwrap());
+    }
+    assert_eq!(bytes, fmt[..49]);
+    // NUL terminador e resto do buffer + guarda intactos (sem estouro).
+    assert_eq!(m.mem.read_u8(out + 49).unwrap(), 0);
+    for p in out + 50..out + 0x80 {
+        assert_eq!(m.mem.read_u8(p).unwrap(), 0xAA, "estouro em {p:#x}");
+    }
+    // %s com argumento não-ASCII também é byte a byte.
+    let mut fmt2 = b"s=%s\0".to_vec();
+    m.mem.write(0x0030_1100, &fmt2).unwrap();
+    let mut arg = vec![0xCCu8; 4];
+    arg.push(0);
+    m.mem.write(0x0030_1200, &arg).unwrap();
+    for p in out..out + 0x80 {
+        m.mem.write_u8(p, 0xAA).unwrap();
+    }
+    let mut sp = 0x0030_0000u32;
+    for v in [0x0030_1200u32, 0x0030_1100, out] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 6); // "s=" + 4x 0xCC
+    let mut bytes = Vec::new();
+    for p in out..out + 6 {
+        bytes.push(m.mem.read_u8(p).unwrap());
+    }
+    assert_eq!(bytes, vec![b's', b'=', 0xCC, 0xCC, 0xCC, 0xCC]);
+    assert_eq!(m.mem.read_u8(out + 6).unwrap(), 0);
+    // %c com byte não-ASCII sai como 1 byte, não 2 (UTF-8 de U+00CC).
+    fmt2 = b"[%c]\0".to_vec();
+    m.mem.write(0x0030_1100, &fmt2).unwrap();
+    for p in out..out + 0x80 {
+        m.mem.write_u8(p, 0xAA).unwrap();
+    }
+    let mut sp = 0x0030_0000u32;
+    for v in [0xCCu32, 0x0030_1100, out] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 3);
+    let mut bytes = Vec::new();
+    for p in out..out + 3 {
+        bytes.push(m.mem.read_u8(p).unwrap());
+    }
+    assert_eq!(bytes, vec![b'[', 0xCC, b']']);
+    assert_eq!(m.mem.read_u8(out + 3).unwrap(), 0);
+}
+
+#[test]
 fn lstrcat_a_concatena_e_lstrcpy_a_copia() {
     // Regressão (Antz, ao carregar o .trk da pista): o jogo monta
     // caminhos com `lstrcatA`/`lstrcpyA` e o run abortava com
