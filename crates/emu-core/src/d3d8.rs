@@ -2034,8 +2034,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 4))
         }
-        // CopyRects(pSourceRects, nRects, pDestSurface, pDestRects)
-        28 => Ok((0, 4)),
+        // CopyRects(pSourceSurface, pSourceRects, cRects, pDestSurface,
+        // pDestRects): 5 args. O handler limpava só 4 e a pilha ficava 4
+        // bytes deslocada: no helper 0x52d001 o `pop %ebx` / `pop %edi` /
+        // `pop %esi` / `ret` desempilhavam deslocados e o `ret` pulava
+        // para o `edi` salvo (0x1ff714, endereço de pilha) em vez do
+        // retorno 0x52646c (Madagascar, após o fix do `GetDevice`).
+        28 => Ok((0, 5)),
         // UpdateTexture(pSourceTexture, pDestTexture): copia o nível 0 da
         // origem para o destino (conteúdo HLE + GPU). As duas texturas
         // precisam ter o mesmo formato/dimensões no nível 0 (o D3D8 exige;

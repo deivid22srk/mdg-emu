@@ -1051,3 +1051,120 @@ fn surface_get_device_devolve_o_device_que_criou_a_textura() {
         "vertex-buffer GetDevice devolveu 0 em vez do device"
     );
 }
+
+#[test]
+fn device_copy_rects_limpa_5_args_como_o_d3d8_real() {
+    // Regressão (Madagascar, após o fix do `GetDevice`): o helper
+    // 0x52d001 chama `IDirect3DDevice8:28` (`CopyRects`) em `stdcall`
+    // com os 5 args + device (`push edi/edx/edi/edi/ecx/eax`, 0x52d038–
+    // 0x52d03d) — a assinatura real do D3D8 (`CopyRects(src, srcRects,
+    // cRects, dst, dstRects)`). O handler limpava só 4 args e a pilha
+    // ficava 4 bytes deslocada: o `pop %ebx` pegava o arg4, o
+    // `pop %edi`/`pop %esi` desempilhavam deslocados e o `ret` (0x52d069)
+    // pulava para o `edi` salvo (0x1ff714, endereço de pilha) em vez do
+    // retorno 0x52646c (`falha de memória em 0x00000000`, eip=0x001ff716).
+    // Sem o fix a pilha volta desequilibrada (ou o run aborta); com o
+    // fix ela volta equilibrada. Mesmo padrão do Present (Antz).
+    let mut m = emu_core::Machine::new().unwrap();
+    let factory = m
+        .create_com_object("IDirect3D8", emu_d3d8::IDIRECT3D8, vec![0; 4])
+        .unwrap();
+
+    let device_out = 0x0030_1000u32;
+    let surf1_out = 0x0030_1004u32;
+    let surf2_out = 0x0030_1008u32;
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebp ; mov ebp,esp
+    //                CreateDevice -> [device_out]
+    //                CreateImageSurface(64,64,0x15) -> [surf1_out]
+    //                CreateImageSurface(64,64,0x15) -> [surf2_out]
+    //                dev->CopyRects(surf1, 0, 0, surf2, 0)
+    //                pop ebp ; ret
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[0x55, 0x89, 0xE5]);
+    // CreateDevice(adapter=0, type=1, hwnd=0, flags=0, params=0, &device)
+    code.push(0xB8);
+    code.extend_from_slice(&factory.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (params)
+        0x6A, 0x00, // push 0 (flags)
+        0x6A, 0x00, // push 0 (hwnd)
+        0x6A, 0x01, // push 1 (type=HAL)
+        0x6A, 0x00, // push 0 (adapter)
+        0x50, // push eax (this=factory)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x3C, 0x00, 0x00, 0x00, // call [edx+0x3c] (CreateDevice)
+    ]);
+    // CreateImageSurface(64, 64, 0x15, &surf1)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&surf1_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x15, // push 0x15 (fmt)
+        0x6A, 0x40, // push 64 (h)
+        0x6A, 0x40, // push 64 (w)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x6C, 0x00, 0x00, 0x00, // call [edx+0x6c] (CreateImageSurface)
+    ]);
+    // CreateImageSurface(64, 64, 0x15, &surf2)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.push(0x68);
+    code.extend_from_slice(&surf2_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x15, // push 0x15 (fmt)
+        0x6A, 0x40, // push 64 (h)
+        0x6A, 0x40, // push 64 (w)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x6C, 0x00, 0x00, 0x00, // call [edx+0x6c] (CreateImageSurface)
+    ]);
+    // dev->CopyRects(surf1, 0, 0, surf2, 0)
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (pDestRects)
+    ]);
+    code.push(0xA1);
+    code.extend_from_slice(&surf2_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (pDestSurface=surf2)
+        0x6A, 0x00, // push 0 (cRects)
+        0x6A, 0x00, // push 0 (pSourceRects)
+    ]);
+    code.push(0xA1);
+    code.extend_from_slice(&surf1_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (pSourceSurface=surf1)
+    ]);
+    code.push(0xA1);
+    code.extend_from_slice(&device_out.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x70, 0x00, 0x00, 0x00, // call [edx+0x70] (CopyRects)
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    assert_ne!(m.mem.read_u32(surf1_out).unwrap(), 0);
+    assert_ne!(m.mem.read_u32(surf2_out).unwrap(), 0);
+}
