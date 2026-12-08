@@ -3,6 +3,8 @@ package com.mdgemu
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.mdgemu.install.InstallableDetector
+import com.mdgemu.install.InstallableGame
 import java.io.ByteArrayOutputStream
 
 /**
@@ -18,29 +20,48 @@ import java.io.ByteArrayOutputStream
  *  4. extrai nome e ícone do próprio `.exe` (recursos PE: `RT_VERSION` e
  *     `RT_GROUP_ICON`/`RT_ICON`), com cache persistido por jogo — o PE é
  *     lido uma única vez; scans seguintes reutilizam o cache.
+ *  5. detecta arquivos instaláveis (`.zip`, `.iso`, `.bin` + `.cue`) na
+ *     mesma varredura — eles viram a seção "Para instalar" da biblioteca
+ *     (ver [InstallableDetector]).
  *
  * A leitura é síncrona; chame de uma thread de trabalho.
  */
 object GameScanner {
+
+    /** Resultado da varredura: jogos jogáveis + arquivos para instalar. */
+    data class ScanResult(
+        val games: List<GameEntry>,
+        val installables: List<InstallableGame>,
+    )
 
     private val IMPAGE_EXT = listOf("png", "jpg", "jpeg", "webp", "bmp")
     private val EXCLUDE = listOf(
         "setup", "install", "unins", "uninstall", "vcredist", "dxsetup",
         "dxweb", "directx", "redist", "autorun", "launcher", "config",
         "graphicsetup",
+        // Instaladores temporários do DirectX que vêm dentro dos CABs
+        // InstallShield (ex.: dx80eng.exe) — não são jogos.
+        "dx80",
     )
+
+    /** Extensões de arquivos instaláveis (ZIP / imagem de CD). */
+    private val INSTALLABLE_EXT = setOf("zip", "iso", "bin", "cue")
 
     /** Tamanho máximo de `.exe` lido para extrair metadados (32 MiB). */
     private const val MAX_EXE_BYTES = 32 * 1024 * 1024
 
-    /** Varre a árvore e devolve os jogos candidatos, ordenados por nome. */
-    fun scan(context: Context, treeUri: Uri): List<GameEntry> {
-        val root = GameFolder.fromTree(context, treeUri) ?: return emptyList()
+    /** Varre a árvore e devolve os jogos e os instaláveis, ordenados por nome. */
+    fun scan(context: Context, treeUri: Uri): ScanResult {
+        val root = GameFolder.fromTree(context, treeUri) ?: return ScanResult(emptyList(), emptyList())
         val out = ArrayList<GameEntry>()
+        val candidates = ArrayList<InstallableDetector.ScannedFile>()
         val iconCache = GameIconCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
-        walk(root, "", 0, out, context, treeUri, iconCache, treeRootName)
-        return out.sortedBy { it.name.lowercase() }
+        walk(root, "", 0, out, candidates, context, treeUri, iconCache, treeRootName)
+        return ScanResult(
+            games = out.sortedBy { it.name.lowercase() },
+            installables = InstallableDetector.detect(candidates),
+        )
     }
 
     private fun walk(
@@ -48,6 +69,7 @@ object GameScanner {
         prefix: String,
         depth: Int,
         out: MutableList<GameEntry>,
+        candidates: MutableList<InstallableDetector.ScannedFile>,
         context: Context,
         treeUri: Uri,
         iconCache: GameIconCache,
@@ -69,6 +91,11 @@ object GameScanner {
                     exes.add(child to name)
                 } else if (ext in IMPAGE_EXT && !isIcon(name)) {
                     images.add(child)
+                } else if (ext in INSTALLABLE_EXT) {
+                    val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                    candidates.add(
+                        InstallableDetector.ScannedFile(name, rel, child.length()),
+                    )
                 }
             }
         }
@@ -96,7 +123,7 @@ object GameScanner {
             val name = sub.name ?: continue
             if (name.startsWith(".")) continue
             val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
-            walk(sub, childPrefix, depth + 1, out, context, treeUri, iconCache, treeRootName)
+            walk(sub, childPrefix, depth + 1, out, candidates, context, treeUri, iconCache, treeRootName)
         }
     }
 

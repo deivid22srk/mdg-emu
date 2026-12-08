@@ -24,25 +24,32 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
@@ -51,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
@@ -78,6 +86,11 @@ import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.LibraryError
 import com.mdgemu.data.LibraryState
+import com.mdgemu.install.GameInstaller
+import com.mdgemu.install.InstallKind
+import com.mdgemu.install.InstallPhase
+import com.mdgemu.install.InstallState
+import com.mdgemu.install.InstallableGame
 import com.mdgemu.ui.components.EmptyState
 import com.mdgemu.ui.components.ErrorState
 import com.mdgemu.ui.components.GameCover
@@ -117,6 +130,8 @@ fun LibraryScreen(
     val gridState = rememberLazyGridState()
 
     val allGames = (library as? LibraryState.Ready)?.games.orEmpty()
+    val allInstallables = (library as? LibraryState.Ready)?.installables.orEmpty()
+    val installState = viewModel.installState
     val favorites = settings.favorites
     val recentKeys = settings.recentGames
     val recents = remember(allGames, recentKeys) {
@@ -146,9 +161,24 @@ fun LibraryScreen(
         }
     }
 
+    val filteredInstallables = remember(allInstallables, query) {
+        allInstallables.filter { item ->
+            query.isBlank() || item.name.contains(query, ignoreCase = true)
+        }
+    }
+
     LaunchedEffect(settings.gameFolderUri) {
         if (settings.loaded && settings.gameFolderUri != null && library is LibraryState.Idle) {
             viewModel.refreshLibrary()
+        }
+    }
+
+    // Instalação concluída: avisa e limpa o estado (a biblioteca já foi re-varrida).
+    val installDoneMessage = stringResource(R.string.install_done, (installState as? InstallState.Done)?.item?.name.orEmpty())
+    LaunchedEffect(installState) {
+        if (installState is InstallState.Done) {
+            snackbar.showSnackbar(installDoneMessage)
+            viewModel.dismissInstallState()
         }
     }
 
@@ -306,7 +336,15 @@ fun LibraryScreen(
                     }
                 }
                 is LibraryState.Ready -> {
-                    if (filtered.isEmpty()) {
+                    if (filteredInstallables.isNotEmpty()) {
+                        item(key = "library_installables", span = { GridItemSpan(maxLineSpan) }) {
+                            InstallablesSection(
+                                installables = filteredInstallables,
+                                onInstall = { viewModel.requestInstall(it) },
+                            )
+                        }
+                    }
+                    if (filtered.isEmpty() && filteredInstallables.isEmpty()) {
                         item(key = "library_no_results", span = { GridItemSpan(maxLineSpan) }) {
                             EmptyState(
                                 icon = Icons.Filled.Search,
@@ -325,6 +363,233 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+    }
+
+    InstallDialogs(state = installState, viewModel = viewModel)
+}
+
+/** Seção "Para instalar": os arquivos (ZIP / BIN+CUE / ISO) da biblioteca. */
+@Composable
+private fun InstallablesSection(
+    installables: List<InstallableGame>,
+    onInstall: (InstallableGame) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.install_section_title),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            installables.forEach { item ->
+                InstallableCard(item = item, onInstall = { onInstall(item) })
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** Card de um jogo para instalar: nome, tipo/tamanho e botão "Instalar". */
+@Composable
+private fun InstallableCard(item: InstallableGame, onInstall: () -> Unit) {
+    Card(
+        onClick = onInstall,
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Icon(
+                    Icons.Filled.Archive,
+                    contentDescription = null,
+                    modifier = Modifier.padding(10.dp).size(22.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(
+                        when (item.kind) {
+                            InstallKind.ZIP -> R.string.install_kind_zip
+                            InstallKind.BIN_CUE -> R.string.install_kind_cd
+                            InstallKind.ISO -> R.string.install_kind_iso
+                        },
+                    ) + " · " + GameInstaller.formatBytes(item.sizeBytes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onInstall) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.install_button))
+            }
+        }
+    }
+}
+
+/** Diálogos do fluxo de instalação (estimativa, confirmação, progresso, falha). */
+@Composable
+private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
+    when (state) {
+        is InstallState.Estimating -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissInstallState() },
+                title = { Text(stringResource(R.string.install_calculating_title, state.item.name)) },
+                text = {
+                    Column {
+                        Text(stringResource(R.string.install_calculating))
+                        Spacer(Modifier.height(16.dp))
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.dismissInstallState() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+        is InstallState.Confirming -> {
+            val estimate = state.estimate
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissInstallState() },
+                icon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                title = { Text(stringResource(R.string.install_confirm_title, state.item.name)) },
+                text = {
+                    Column {
+                        Text(
+                            stringResource(
+                                R.string.install_confirm_body,
+                                GameInstaller.formatBytes(estimate.gameBytes),
+                                GameInstaller.formatBytes(estimate.needsBytes),
+                                GameInstaller.formatBytes(estimate.freeBytes),
+                                estimate.dirName,
+                            ),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .toggleable(
+                                    value = state.keepSource,
+                                    onValueChange = { viewModel.setInstallKeepSource(it) },
+                                ),
+                        ) {
+                            Checkbox(
+                                checked = state.keepSource,
+                                onCheckedChange = { viewModel.setInstallKeepSource(it) },
+                            )
+                            Text(
+                                text = stringResource(R.string.install_keep_source),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.confirmInstall() }) {
+                        Text(stringResource(R.string.install_button))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissInstallState() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+        is InstallState.Running -> {
+            val progress = state.progress
+            AlertDialog(
+                // Sem dismiss por fora: só o botão Cancelar interrompe.
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.install_progress_title, state.item.name)) },
+                text = {
+                    Column {
+                        Text(
+                            text = stringResource(
+                                when (progress.phase) {
+                                    InstallPhase.ZIP -> R.string.install_phase_zip
+                                    InstallPhase.CD -> R.string.install_phase_cd
+                                    InstallPhase.CAB -> R.string.install_phase_cab
+                                    InstallPhase.FINISHING -> R.string.install_phase_finishing
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.install_progress_bytes,
+                                GameInstaller.formatBytes(progress.writtenBytes),
+                                GameInstaller.formatBytes(progress.totalBytes),
+                            ) + if (progress.filesTotal > 0) {
+                                " · ${progress.filesDone}/${progress.filesTotal} " +
+                                    stringResource(R.string.install_progress_files)
+                            } else {
+                                ""
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        progress.currentFile?.let { file ->
+                            Text(
+                                text = file,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.cancelInstall() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+        is InstallState.Failed -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissInstallState() },
+                title = { Text(stringResource(R.string.install_failed_title)) },
+                text = { Text(state.message) },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.dismissInstallState() }) {
+                        Text(stringResource(R.string.action_close))
+                    }
+                },
+            )
+        }
+        InstallState.Idle, is InstallState.Done -> {
+            // Done: a snackbar avisa (ver LaunchedEffect) e o estado é limpo.
         }
     }
 }

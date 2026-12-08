@@ -67,6 +67,27 @@
     <string name="library_error_body">A permissão pode ter sido revogada. Escolha a pasta outra vez.</string>
     <string name="library_fab_add_folder">Adicionar pasta</string>
     <string name="filter_all">Todos</string>
+
+    <!-- Instalação de jogos -->
+    <string name="install_section_title">Para instalar</string>
+    <string name="install_button">Instalar</string>
+    <string name="install_kind_zip">Arquivo ZIP</string>
+    <string name="install_kind_cd">Imagem de CD (BIN/CUE)</string>
+    <string name="install_kind_iso">Imagem ISO</string>
+    <string name="install_calculating_title">Preparando %1$s…</string>
+    <string name="install_calculating">Calculando o tamanho do jogo e o espaço necessário…</string>
+    <string name="install_confirm_title">Instalar %1$s?</string>
+    <string name="install_confirm_body">Vai extrair %1$s para a pasta de jogos (pasta “%4$s”). Precisa de %2$s livres no celular (tem %3$s).</string>
+    <string name="install_keep_source">Manter o arquivo original</string>
+    <string name="install_progress_title">Instalando %1$s</string>
+    <string name="install_phase_zip">Extraindo o arquivo ZIP…</string>
+    <string name="install_phase_cd">Extraindo a imagem de CD…</string>
+    <string name="install_phase_cab">Extraindo os arquivos do jogo…</string>
+    <string name="install_phase_finishing">Finalizando…</string>
+    <string name="install_progress_bytes">%1$s de %2$s</string>
+    <string name="install_progress_files">arquivos</string>
+    <string name="install_done">%1$s instalado</string>
+    <string name="install_failed_title">A instalação falhou</string>
     <string name="filter_favorites">Favoritos</string>
     <string name="sort_name">Nome</string>
     <string name="sort_recent">Recentes</string>

@@ -17,6 +17,11 @@ import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.ThemeMode
+import com.mdgemu.install.GameInstaller
+import com.mdgemu.install.InstallState
+import com.mdgemu.install.InstallableGame
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +54,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Último erro ao instalar um driver Turnip; `null` = sem erro. */
     var driverInstallError: String? by mutableStateOf(null)
         private set
+
+    /** Estado da instalação de um jogo (ver [InstallState]). */
+    var installState: InstallState by mutableStateOf(InstallState.Idle)
+        private set
+
+    /** Pedido de cancelamento da instalação em andamento. */
+    private val installCancelled = AtomicBoolean(false)
+
+    /** Pasta da biblioteca como caminho POSIX, ou `null` se não mapear. */
+    private fun libraryRootFile(): File? {
+        val uri = settings.value.gameFolderUri?.let(Uri::parse) ?: return null
+        return GameFolder.treeUriToPath(uri)?.let(::File)
+    }
 
     init {
         LogStore.log(
@@ -145,6 +163,98 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.setResolution(resolution)
             LogStore.log("settings", "resolution=${resolution.id}")
         }
+    }
+
+    /**
+     * Começa a instalação de [item]: calcula a estimativa (tamanho do jogo,
+     * espaço necessário) e mostra o diálogo de confirmação. Em falha,
+     * [installState] vira [InstallState.Failed] com a mensagem.
+     */
+    fun requestInstall(item: InstallableGame) {
+        installCancelled.set(false)
+        installState = InstallState.Estimating(item)
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = libraryRootFile()
+            if (root == null) {
+                installState = InstallState.Failed(
+                    item,
+                    "não consegui mapear a pasta da biblioteca para um caminho " +
+                        "de arquivo (é preciso conceder o acesso a todos os arquivos).",
+                )
+                return@launch
+            }
+            runCatching { GameInstaller(root).estimate(item) }
+                .onSuccess { estimate ->
+                    installState = InstallState.Confirming(item, estimate, keepSource = true)
+                    LogStore.log(
+                        "install",
+                        "estimativa ${item.name}: jogo=${estimate.gameBytes} " +
+                            "precisa=${estimate.needsBytes}",
+                    )
+                }
+                .onFailure { error ->
+                    installState = InstallState.Failed(item, error.message ?: "falha desconhecida")
+                    LogStore.log("install", "estimativa falhou: ${error.message}")
+                }
+        }
+    }
+
+    /** Liga/desliga "manter o arquivo original" no diálogo de confirmação. */
+    fun setInstallKeepSource(keep: Boolean) {
+        val current = installState as? InstallState.Confirming ?: return
+        installState = current.copy(keepSource = keep)
+    }
+
+    /**
+     * Confirma a instalação (a partir de [InstallState.Confirming]): extrai
+     * com progresso e, no fim, re-varre a biblioteca para o jogo aparecer
+     * como jogável. O cancelamento ([cancelInstall]) apaga a pasta parcial.
+     */
+    fun confirmInstall() {
+        val confirming = installState as? InstallState.Confirming ?: return
+        val item = confirming.item
+        val keepSource = confirming.keepSource
+        installCancelled.set(false)
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = libraryRootFile()
+            if (root == null) {
+                installState = InstallState.Failed(item, "a pasta da biblioteca não mapeia para um caminho de arquivo.")
+                return@launch
+            }
+            val installer = GameInstaller(root)
+            runCatching {
+                installer.install(
+                    item,
+                    keepSource,
+                    onProgress = { progress ->
+                        installState = InstallState.Running(item, progress)
+                    },
+                    isCancelled = { installCancelled.get() },
+                )
+            }.onSuccess { dirName ->
+                installState = InstallState.Done(item, dirName)
+                LogStore.log("install", "instalado ${item.name} em $dirName")
+                refreshLibrary()
+            }.onFailure { error ->
+                if (installCancelled.get()) {
+                    installState = InstallState.Idle
+                    LogStore.log("install", "instalação cancelada pelo usuário")
+                } else {
+                    installState = InstallState.Failed(item, error.message ?: "falha desconhecida")
+                    LogStore.log("install", "instalação falhou: ${error.message}")
+                }
+            }
+        }
+    }
+
+    /** Pede o cancelamento da instalação em andamento (apaga a pasta parcial). */
+    fun cancelInstall() {
+        installCancelled.set(true)
+    }
+
+    /** Fecha o diálogo/estado de instalação (após concluir, falhar ou cancelar). */
+    fun dismissInstallState() {
+        installState = InstallState.Idle
     }
 
     /**

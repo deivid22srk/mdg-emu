@@ -5,6 +5,7 @@ import android.net.Uri
 import com.mdgemu.GameEntry
 import com.mdgemu.GameFolder
 import com.mdgemu.GameScanner
+import com.mdgemu.install.InstallableGame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +17,10 @@ import java.io.IOException
 sealed interface LibraryState {
     data object Idle : LibraryState
     data object Loading : LibraryState
-    data class Ready(val games: List<GameEntry>) : LibraryState
+    data class Ready(
+        val games: List<GameEntry>,
+        val installables: List<InstallableGame> = emptyList(),
+    ) : LibraryState
     data class Empty(val folderLabel: String?) : LibraryState
     data class Error(val reason: LibraryError, val detail: String? = null) : LibraryState
 }
@@ -54,11 +58,13 @@ class GameLibraryRepository(private val context: Context) {
                 if (tree == null || !tree.canRead()) {
                     LibraryState.Error(LibraryError.PERMISSION_LOST)
                 } else {
-                    val games = GameScanner.scan(context, target)
-                    if (games.isEmpty()) {
+                    val result = GameScanner.scan(context, target)
+                    if (result.games.isEmpty() && result.installables.isEmpty()) {
                         LibraryState.Empty(GameFolder.displayName(target))
                     } else {
-                        LibraryState.Ready(games)
+                        // Só instaláveis (nenhum .exe ainda): também é Ready,
+                        // para a seção "Para instalar" aparecer.
+                        LibraryState.Ready(result.games, result.installables)
                     }
                 }
             } catch (error: SecurityException) {

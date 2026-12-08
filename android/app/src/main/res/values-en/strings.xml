@@ -60,6 +60,27 @@
     <string name="library_error_body">The permission may have been revoked. Choose the folder again.</string>
     <string name="library_fab_add_folder">Add folder</string>
     <string name="filter_all">All</string>
+
+    <!-- Game installation -->
+    <string name="install_section_title">To install</string>
+    <string name="install_button">Install</string>
+    <string name="install_kind_zip">ZIP file</string>
+    <string name="install_kind_cd">CD image (BIN/CUE)</string>
+    <string name="install_kind_iso">ISO image</string>
+    <string name="install_calculating_title">Preparing %1$s…</string>
+    <string name="install_calculating">Calculating the game size and required space…</string>
+    <string name="install_confirm_title">Install %1$s?</string>
+    <string name="install_confirm_body">It will extract %1$s into the games folder (folder “%4$s”). It needs %2$s free on the phone (you have %3$s).</string>
+    <string name="install_keep_source">Keep the original file</string>
+    <string name="install_progress_title">Installing %1$s</string>
+    <string name="install_phase_zip">Extracting the ZIP file…</string>
+    <string name="install_phase_cd">Extracting the CD image…</string>
+    <string name="install_phase_cab">Extracting the game files…</string>
+    <string name="install_phase_finishing">Finishing…</string>
+    <string name="install_progress_bytes">%1$s of %2$s</string>
+    <string name="install_progress_files">files</string>
+    <string name="install_done">%1$s installed</string>
+    <string name="install_failed_title">Installation failed</string>
     <string name="filter_favorites">Favorites</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>
