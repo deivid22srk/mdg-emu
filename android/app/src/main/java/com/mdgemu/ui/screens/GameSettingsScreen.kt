@@ -77,13 +77,15 @@ fun GameSettingsScreen(
     var touchScale by remember(game.key, stored.touchScale) {
         mutableFloatStateOf(stored.touchScale ?: settings.touchScale)
     }
+    val effective = settings.effectiveFor(game.key)
     // Texto dos args fica em estado local (não salva a cada tecla): só vai
     // para o DataStore no Done do teclado, ao perder o foco ou ao sair da
     // tela. O `remember` depende só de `game.key` para uma recomposição
     // (ex.: o `stored` mudar após outro save) não apagar o texto digitado.
-    var argsText by remember(game.key) { mutableStateOf(stored.cmdlineArgs ?: "") }
+    // Inicia com o valor efetivo (override ou padrão do jogo, ex.: -C2
+    // no Antz) para o usuário ver o que o jogo realmente vai usar.
+    var argsText by remember(game.key) { mutableStateOf(effective.cmdlineArgs) }
     var argsDirty by remember(game.key) { mutableStateOf(false) }
-    val effective = settings.effectiveFor(game.key)
 
     fun save(updated: GameOverrides) {
         currentOverride = updated

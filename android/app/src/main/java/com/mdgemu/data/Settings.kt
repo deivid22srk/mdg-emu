@@ -54,8 +54,13 @@ data class AppSettings(
             // Driver Vulkan é global (não há override por jogo).
             customDriverPath = customDriverPath,
             // Args de linha de comando só existem por jogo (não há global);
-            // vazio = nenhum (o Madagascar não precisa de args).
-            cmdlineArgs = gameOverride?.cmdlineArgs ?: "",
+            // vazio = nenhum (o Madagascar não precisa de args). Jogos
+            // conhecidos têm args padrão quando o usuário não definiu nada:
+            // o Antz precisa de -C2 (nível de detalhe) — sem ele o jogo
+            // sai sozinho (código 123). O -C2 normalmente vem do launcher
+            // (launch.exe), que não roda no emulador.
+            cmdlineArgs = gameOverride?.cmdlineArgs?.takeIf { it.isNotBlank() }
+                ?: defaultCmdlineArgs(gameKey),
         )
     }
 
@@ -63,6 +68,17 @@ data class AppSettings(
         const val DEFAULT_FPS = 60
         const val DEFAULT_TOUCH_OPACITY = 0.55f
         val FPS_OPTIONS = listOf(30, 45, 60, 90, 120, 0)
+
+        /**
+         * Args padrão para jogos conhecidos (quando o usuário não definiu
+         * nada). Antz Extreme Racing precisa de -C2; sem ele sai sozinho
+         * (código 123). A chave é o caminho do .exe (ex.:
+         * "Cfn Antz/antzextremeracing.exe").
+         */
+        fun defaultCmdlineArgs(gameKey: String?): String {
+            val key = gameKey?.lowercase() ?: return ""
+            return if ("antz" in key) "-C2" else ""
+        }
     }
 }
 

@@ -67,8 +67,18 @@ class SettingsTest {
         val other = settings.effectiveFor("Game/Game.exe")
         assertEquals("", other.cmdlineArgs)
 
-        // Sem override, o default também é vazio.
-        assertEquals("", AppSettings().effectiveFor("Antz/antzextremeracing.exe").cmdlineArgs)
+        // Sem override, o Antz usa o padrão -C2 (sem ele sai sozinho);
+        // outro jogo continua sem args.
+        assertEquals("-C2", AppSettings().effectiveFor("Antz/antzextremeracing.exe").cmdlineArgs)
+        assertEquals("", AppSettings().effectiveFor("Game/Game.exe").cmdlineArgs)
+    }
+
+    @Test
+    fun `default de args por jogo conhecido`() {
+        assertEquals("-C2", AppSettings.defaultCmdlineArgs("Cfn Antz/antzextremeracing.exe"))
+        assertEquals("-C2", AppSettings.defaultCmdlineArgs("Antz/antzextremeracing.exe"))
+        assertEquals("", AppSettings.defaultCmdlineArgs("Game Files/Game/Game.exe"))
+        assertEquals("", AppSettings.defaultCmdlineArgs(null))
     }
 
     @Test
