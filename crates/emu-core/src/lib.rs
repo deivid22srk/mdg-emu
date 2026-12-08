@@ -1592,6 +1592,13 @@ impl Machine {
     pub fn resize_display(&mut self, width: u32, height: u32) -> EmuResult<()> {
         if width > 0 && height > 0 {
             self.display = (width, height);
+            // O backend gráfico nasce com o display default (1024x768);
+            // sem isto, um back buffer maior (Antz Video=6, 1280x1024)
+            // renderiza num alvo 1024x768 e o readback/screenshot sai com
+            // o pitch errado (logo repetido, copyright "sumido").
+            if let Some(gpu) = self.gpu.as_mut() {
+                let _ = gpu.resize(emu_api::gpu::Extent2D { width, height });
+            }
         }
         Ok(())
     }

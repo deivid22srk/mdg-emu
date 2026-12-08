@@ -2306,12 +2306,79 @@ impl GpuBackend for VulkanGpu {
         if extent == self.rt_extent {
             return Ok(());
         }
+        // O alvo de render (rt_image/rt_view/rt_buffer) nasce com o
+        // tamanho do init (display default 1024x768). Sem recriá-lo, um
+        // back buffer maior (Antz Video=6, 1280x1024) renderiza num alvo
+        // 1024x768: o jogo posiciona para 1280 (logo 640px vira 62% da
+        // largura e invade o texto) e o readback/screenshot interpreta
+        // as linhas 1024 com pitch 1280 (logo repetido 5x, copyright
+        // "sumido" — os dados acabam na linha 614). Recria o alvo inteiro
+        // no novo tamanho; o framebuffer é recriado sob demanda (ver
+        // `framebuffer()`), e VS/pipelines são independentes do extent
+        // (o VS é só load/store; a escala tela→NDC usa o extent corrente
+        // em `prepara_vertices`).
+        // SAFETY: device válido; espera o trabalho anterior terminar
+        // antes de destruir recursos (nada em voo).
+        unsafe { self.device.device_wait_idle() }
+            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        // SAFETY: recursos válidos; device idle, nada em uso. O
+        // framebuffer vai primeiro (referencia a view antiga).
+        unsafe {
+            if let Some(fb) = self.framebuffer.take() {
+                self.device.destroy_framebuffer(fb, None);
+            }
+            self.device.destroy_image_view(self.rt_view, None);
+            self.device.destroy_image(self.rt_image, None);
+            self.device.free_memory(self.rt_memory, None);
+            self.device.destroy_buffer(self.rt_buffer, None);
+            self.device.free_memory(self.rt_buffer_memory, None);
+        }
+        // Mesmo cálculo do init: LINEAR se o formato aceita como attachment.
+        let fmt_props = unsafe {
+            self.instance.get_physical_device_format_properties(
+                self.physical,
+                vk::Format::B8G8R8A8_UNORM,
+            )
+        };
+        let rt_tiling = if fmt_props
+            .linear_tiling_features
+            .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+        {
+            vk::ImageTiling::LINEAR
+        } else {
+            vk::ImageTiling::OPTIMAL
+        };
+        let (rt_image, rt_memory) = create_rt_image(
+            &self.instance,
+            &self.device,
+            self.physical,
+            vk::Format::B8G8R8A8_UNORM,
+            extent,
+            rt_tiling,
+        )?;
+        let rt_view = create_image_view(
+            &self.device,
+            rt_image,
+            vk::Format::B8G8R8A8_UNORM,
+            vk::ImageAspectFlags::COLOR,
+        )?;
+        let rt_row_pitch = extent.width as vk::DeviceSize * 4;
+        let buf_size = rt_row_pitch * extent.height as vk::DeviceSize;
+        let (rt_buffer, rt_buffer_memory) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            buf_size,
+            vk::BufferUsageFlags::TRANSFER_DST,
+        )?;
+        self.rt_image = rt_image;
+        self.rt_memory = rt_memory;
+        self.rt_view = rt_view;
+        self.rt_buffer = rt_buffer;
+        self.rt_buffer_memory = rt_buffer_memory;
+        self.rt_row_pitch = rt_row_pitch;
         self.rt_extent = extent;
-        // Só o framebuffer depende do extent (recriado sob demanda).
-        // VS e pipelines são independentes dele (o VS é só load/store;
-        // a escala tela→NDC usa o extent corrente em `prepara_vertices`).
-        // `rt_image` não é recriado aqui (limitação pré-existente: o alvo
-        // mantém o tamanho do init).
+        self.rt_layout = vk::ImageLayout::UNDEFINED;
         self.fb_extent = None;
         Ok(())
     }
