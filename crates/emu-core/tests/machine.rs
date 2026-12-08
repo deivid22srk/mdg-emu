@@ -208,6 +208,74 @@ fn wsprintf_a_formats() {
 }
 
 #[test]
+fn lstrcat_a_concatena_e_lstrcpy_a_copia() {
+    // Regressão (Antz, ao carregar o .trk da pista): o jogo monta
+    // caminhos com `lstrcatA`/`lstrcpyA` e o run abortava com
+    // `UnimplementedImport KERNEL32.dll!lstrcatA`.
+    let mut m = emu_core::Machine::new().unwrap();
+    let code = [0x90u8]; // nop
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    // lstrcatA(dst="C:\game\", src="track.trk") -> "C:\game\track.trk".
+    m.mem.write(0x0030_2000, b"C:\\game\\\0").unwrap();
+    m.mem.write(0x0030_1000, b"track.trk\0").unwrap();
+    m.start(0x1000, 0x0030_0000);
+    let mut sp = 0x0030_0000u32;
+    for v in [0x0030_1000u32, 0x0030_2000] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve("kernel32.dll", "lstrcatA").unwrap().handler;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 0x0030_2000);
+    let mut bytes = Vec::new();
+    let mut p = 0x0030_2000u32;
+    loop {
+        let b = m.mem.read_u8(p).unwrap();
+        if b == 0 {
+            break;
+        }
+        bytes.push(b);
+        p += 1;
+    }
+    assert_eq!(String::from_utf8(bytes).unwrap(), "C:\\game\\track.trk");
+    // lstrcpyA(dst, src="hello") -> "hello".
+    m.mem.write(0x0030_2100, b"lixo\0").unwrap();
+    m.mem.write(0x0030_1100, b"hello\0").unwrap();
+    let mut sp = 0x0030_0000u32;
+    for v in [0x0030_1100u32, 0x0030_2100] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve("kernel32.dll", "lstrcpyA").unwrap().handler;
+    let ret = f(&mut m).unwrap();
+    assert_eq!(ret, 0x0030_2100);
+    let mut bytes = Vec::new();
+    let mut p = 0x0030_2100u32;
+    loop {
+        let b = m.mem.read_u8(p).unwrap();
+        if b == 0 {
+            break;
+        }
+        bytes.push(b);
+        p += 1;
+    }
+    assert_eq!(String::from_utf8(bytes).unwrap(), "hello");
+}
+
+#[test]
 fn dialog_box_param_a_headless() {
     // Diálogo modal headless: o proc guest é chamado com WM_INITDIALOG e
     // depois WM_COMMAND/IDOK; sem EndDialog o resultado é 1 (IDOK).

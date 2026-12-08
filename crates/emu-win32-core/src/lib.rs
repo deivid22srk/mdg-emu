@@ -696,6 +696,62 @@ fn get_string_type_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+fn lstrcat_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `LPSTR lstrcatA(LPSTR lpString1, LPCSTR lpString2)`: concatena
+    // lpString2 no fim de lpString1 (in-place) e devolve lpString1. O
+    // Antz usa para montar caminhos de arquivos de pista (base + nome)
+    // ao carregar o .trk/.bsp.
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let mut cur = ctx.memory_read_cstr(dst, 4096)?;
+    cur.extend_from_slice(&ctx.memory_read_cstr(src, 4096)?);
+    cur.push(0);
+    ctx.memory_write_buf(dst, &cur)?;
+    Ok(dst)
+}
+
+fn lstrcpy_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `LPSTR lstrcpyA(LPSTR lpString1, LPCSTR lpString2)`: copia
+    // lpString2 (com o NUL) para lpString1 e devolve lpString1.
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let mut v = ctx.memory_read_cstr(src, 4096)?;
+    v.push(0);
+    ctx.memory_write_buf(dst, &v)?;
+    Ok(dst)
+}
+
+fn lstrcat_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `LPWSTR lstrcatW(LPWSTR lpString1, LPCWSTR lpString2)`: igual ao
+    // `lstrcatA`, em UTF-16.
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let mut cur = ctx.memory_read_wide(dst, 4096)?;
+    cur.extend_from_slice(&ctx.memory_read_wide(src, 4096)?);
+    cur.push(0);
+    let mut bytes = Vec::with_capacity(cur.len() * 2);
+    for w in cur {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    ctx.memory_write_buf(dst, &bytes)?;
+    Ok(dst)
+}
+
+fn lstrcpy_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `LPWSTR lstrcpyW(LPWSTR lpString1, LPCWSTR lpString2)`: igual ao
+    // `lstrcpyA`, em UTF-16.
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let mut v = ctx.memory_read_wide(src, 4096)?;
+    v.push(0);
+    let mut bytes = Vec::with_capacity(v.len() * 2);
+    for w in v {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    ctx.memory_write_buf(dst, &bytes)?;
+    Ok(dst)
+}
+
 fn lc_map_string_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // int LCMapStringW(Locale, dwMapFlags, lpSrc, cchSrc, lpDest, cchDest)
     let flags = ctx.arg32(1)?;
@@ -1633,6 +1689,10 @@ pub fn module() -> HleModule {
             f("WideCharToMultiByte", 8, wide_char_to_multi),
             f("GetStringTypeA", 5, get_string_type_a),
             f("GetStringTypeW", 4, get_string_type_w),
+            f("lstrcatA", 2, lstrcat_a),
+            f("lstrcpyA", 2, lstrcpy_a),
+            f("lstrcatW", 2, lstrcat_w),
+            f("lstrcpyW", 2, lstrcpy_w),
             f("CompareStringA", 6, compare_string_a),
             f("CompareStringW", 6, unimplemented_stub),
             f("GetLocaleInfoA", 4, get_locale_info_a),
