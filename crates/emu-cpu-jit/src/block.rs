@@ -139,6 +139,10 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     // Tipo da última operação do bloco que deixou `NZCV` consistente com as
     // flags x86 (necessário para decidir um `jcc` nativamente).
     let mut last_flag: Option<FlagOp> = None;
+    // Kind da última instrução que mexeu em flags no bloco (para o guarda do
+    // `imul`: ele preserva SF/ZF/AF/PF, então só pode seguir outro `imul` —
+    // ver o guarda antes de `emit_insn`).
+    let mut last_flag_kind: Option<u32> = None;
     // EIP final forçado (por um `jmp` incondicional).
     let mut final_eip: Option<u32> = None;
     // `true` se o EIP final já está no slot 8 (alvo dinâmico: `call [mem]`,
@@ -292,9 +296,24 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
             break;
         }
+        // `imul` preserva SF/ZF/AF/PF (só muda CF/OF): se já houve outra
+        // instrução que mexe em flags no bloco, termina aqui — senão o
+        // `flags_to_x86` (kind IMUL) reconstruiria SF/ZF/AF/PF a partir das
+        // flags de entrada do bloco, não das da instrução anterior.
+        // Divergência real em 0x4decf3 (VERIFY): `add $0xc,%esp` (AF=1, PF=0)
+        // seguido de `imul $0x18,%ecx,%ecx` — o JIT devolveu PF=1/AF=0.
+        // `imul` após `imul` é seguro (o primeiro não muda SF/ZF/AF/PF).
+        if count > 0
+            && sets_flags
+            && matches!(insn, Insn::Imul { .. })
+            && last_flag_kind != Some(KIND_IMUL)
+        {
+            break;
+        }
         emit_insn(&mut asm, &insn, insn_eip, count);
         if sets_flags_insn(&insn) {
             sets_flags = true;
+            last_flag_kind = Some(flag_kind(&insn));
         }
         // Atualiza o rastreio de flags vivas em `NZCV`. `mov`/`push`/`pop`/`lea`
         // não mexem em flags (nem no x86 nem no ARM), então preservam o estado.
@@ -568,6 +587,25 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Sar { .. }
             | Insn::Imul { .. }
     )
+}
+
+/// Kind de flags (`W_KIND`) que uma instrução grava — usado pelo guarda do
+/// `imul` (só pode seguir outro `imul`) e pelo `flags_to_x86`.
+fn flag_kind(insn: &Insn) -> u32 {
+    match insn {
+        Insn::Add { .. } => KIND_ADD,
+        Insn::Sub { .. } | Insn::Cmp { .. } => KIND_SUB,
+        Insn::And { .. } | Insn::Or { .. } | Insn::Xor { .. } | Insn::Test { .. } => {
+            KIND_LOGIC
+        }
+        Insn::Inc(_) => KIND_INC,
+        Insn::Dec(_) => KIND_DEC,
+        Insn::Shl { .. } => KIND_SHIFT_SHL,
+        Insn::Shr { .. } => KIND_SHIFT_SHR,
+        Insn::Sar { .. } => KIND_SHIFT_SAR,
+        Insn::Imul { .. } => KIND_IMUL,
+        _ => 0,
+    }
 }
 
 /// Guarda de fault de um acesso à memória: grava o EIP da instrução que vai

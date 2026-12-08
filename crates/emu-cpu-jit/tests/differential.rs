@@ -939,3 +939,32 @@ fn diferencial_movsx_mem_word() {
     let code = [0x0Fu8, 0xBF, 0x05, 0x00, 0x11, 0x00, 0x00];
     compare_with_mem(&code, 0x1000, 1, &[(0x1100, 0x8000)], Registers::default());
 }
+
+#[test]
+fn diferencial_imul_apos_add_preserva_flags() {
+    // Sequência real da divergência em 0x4decf3 (VERIFY):
+    // add $0xc,%esp (esp=0x1ffc2c -> AF=1, PF=0) ; mov ecx,0x10 ;
+    // imul $0x18,%ecx,%ecx (só muda CF/OF).
+    // O bloco tem de terminar antes do imul (guarda de flags).
+    let code = [
+        0x83u8, 0xC4, 0x0C, // add $0xc,%esp
+        0xB9, 0x10, 0x00, 0x00, 0x00, // mov ecx,0x10
+        0x6B, 0xC9, 0x18, // imul $0x18,%ecx,%ecx
+    ];
+    let mut regs = Registers::default();
+    regs.esp = 0x1ffc2c;
+    compare(&code, 3, regs);
+}
+
+#[test]
+fn diferencial_imul_apos_imul() {
+    // mov eax,3 ; mov ebx,4 ; imul eax,ebx ; imul eax,ebx
+    // (3*4=12, 12*4=48, CF=OF=0; imul após imul fica no mesmo bloco.)
+    let code = [
+        0xB8u8, 0x03, 0x00, 0x00, 0x00, // mov eax,3
+        0xBB, 0x04, 0x00, 0x00, 0x00, // mov ebx,4
+        0x0F, 0xAF, 0xC3, // imul eax,ebx
+        0x0F, 0xAF, 0xC3, // imul eax,ebx
+    ];
+    compare(&code, 4, Registers::default());
+}

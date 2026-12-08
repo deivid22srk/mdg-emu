@@ -624,3 +624,28 @@ fn tradutor_movzx_mem_entra_no_bloco() {
     assert_eq!(blk.insn_count, 2);
     assert_eq!(blk.x86_len, 8);
 }
+
+#[test]
+fn tradutor_imul_apos_add_termina_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add $0xc,%esp ; imul $0x18,%ecx,%ecx — o imul preserva SF/ZF/AF/PF,
+    // então o bloco termina antes dele (o guarda de flags). Regressão da
+    // divergência em 0x4decf3 (VERIFY).
+    let code = [0x83u8, 0xC4, 0x0C, 0x6B, 0xC9, 0x18];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 3);
+}
+
+#[test]
+fn tradutor_imul_apos_imul_fica_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // imul eax,ebx ; imul ecx,edx — imul após imul é seguro (o primeiro
+    // não muda SF/ZF/AF/PF), então os dois ficam no mesmo bloco.
+    let code = [0x0Fu8, 0xAF, 0xC3, 0x0F, 0xAF, 0xCA];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 6);
+}
