@@ -72,12 +72,12 @@ jobs:
       # (o resolvedor lê o Jit vivo por ele) — dois testes em threads
       # diferentes se atropelam. Rodar serializado.
       - name: Testes de tradução do JIT
-        run: cargo test -p emu-cpu-jit --test-threads=1
+        run: cargo test -p emu-cpu-jit -- --test-threads=1
 
       - name: Testes de execução/diferencial do JIT (MDG_JIT_EXEC=1)
         env:
           MDG_JIT_EXEC: "1"
-        run: cargo test -p emu-cpu-jit --test-threads=1
+        run: cargo test -p emu-cpu-jit -- --test-threads=1
 
       - name: Rodar d3d8test.exe com JIT + verificação diferencial
         env:

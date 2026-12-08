@@ -147,6 +147,7 @@ jobs:
 
       - name: Publicar relatório, log e screenshot da validação
         if: always()
+        continue-on-error: true # Cota de artefatos (500 MB) pode estar cheia; o resultado do jogo é o que importa, não o upload.
         uses: actions/upload-artifact@v4
         with:
           name: game-arm-validate-render
