@@ -37,7 +37,7 @@ object GameScanner {
     private val IMPAGE_EXT = listOf("png", "jpg", "jpeg", "webp", "bmp")
     private val EXCLUDE = listOf(
         "setup", "install", "unins", "uninstall", "vcredist", "dxsetup",
-        "dxweb", "directx", "redist", "autorun", "launcher", "config",
+        "dxweb", "directx", "redist", "autorun", "launcher", "launch", "config",
         "graphicsetup",
         // Instaladores temporários do DirectX que vêm dentro dos CABs
         // InstallShield (ex.: dx80eng.exe) — não são jogos.
