@@ -60,6 +60,39 @@ class InstallShieldCab(
 
         /** Nome normalizado do grupo principal (vai para a raiz). */
         const val MAIN_GROUP_NORMALIZED = "programexecutablefiles"
+
+        /** Normaliza o nome do grupo para comparar (minúsculo, só alfanumérico). */
+        fun normalizeGroup(name: String): String =
+            name.filter { it.isLetterOrDigit() }.lowercase()
+
+        /** Sanitiza o nome do grupo para caminho (igual ao CLI do unshield). */
+        fun sanitizeGroup(name: String): String {
+            val out = StringBuilder(name.length)
+            for (ch in name) {
+                when (ch) {
+                    ' ', '<', '>', '[', ']' -> out.append('_')
+                    '\\' -> out.append('/')
+                    else -> out.append(ch)
+                }
+            }
+            return out.toString()
+        }
+
+        /**
+         * Deobfuscation InstallShield (libunshield): ror8(b ^ 0xd5, 2) - seed%0x47,
+         * com o seed incrementando por byte. Devolve o seed atualizado.
+         */
+        fun deobfuscate(buf: ByteArray, off: Int, len: Int, seedStart: Long = 0L): Long {
+            var seed = seedStart
+            for (i in off until off + len) {
+                val b = buf[i].toInt() and 0xFF
+                val x = b xor 0xD5
+                val r = ((x ushr 2) or ((x shl 6) and 0xFF)) and 0xFF
+                buf[i] = ((r - (seed % 0x47).toInt()) and 0xFF).toByte()
+                seed++
+            }
+            return seed
+        }
     }
 
     /** Um arquivo dentro do CAB. */
@@ -454,41 +487,6 @@ class InstallShieldCab(
         fun close() {
             volumeFile?.close()
             volumeFile = null
-        }
-    }
-
-    companion object {
-        /** Normaliza o nome do grupo para comparar (minúsculo, só alfanumérico). */
-        fun normalizeGroup(name: String): String =
-            name.filter { it.isLetterOrDigit() }.lowercase()
-
-        /** Sanitiza o nome do grupo para caminho (igual ao CLI do unshield). */
-        fun sanitizeGroup(name: String): String {
-            val out = StringBuilder(name.length)
-            for (ch in name) {
-                when (ch) {
-                    ' ', '<', '>', '[', ']' -> out.append('_')
-                    '\\' -> out.append('/')
-                    else -> out.append(ch)
-                }
-            }
-            return out.toString()
-        }
-
-        /**
-         * Deobfuscation InstallShield (libunshield): ror8(b ^ 0xd5, 2) - seed%0x47,
-         * com o seed incrementando por byte. Devolve o seed atualizado.
-         */
-        fun deobfuscate(buf: ByteArray, off: Int, len: Int, seedStart: Long = 0L): Long {
-            var seed = seedStart
-            for (i in off until off + len) {
-                val b = buf[i].toInt() and 0xFF
-                val x = b xor 0xD5
-                val r = ((x ushr 2) or ((x shl 6) and 0xFF)) and 0xFF
-                buf[i] = ((r - (seed % 0x47).toInt()) and 0xFF).toByte()
-                seed++
-            }
-            return seed
         }
     }
 }
