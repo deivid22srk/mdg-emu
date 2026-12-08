@@ -209,6 +209,14 @@ pub struct VulkanGpu {
     /// `rt_image` para a swap image não é possível e o Present cai para
     /// só o clear (comportamento antigo).
     swap_blit: bool,
+    /// Transform que a superfície reporta (`caps.current_transform`) e o
+    /// preTransform escolhido para o swapchain (ver `choose_pre_transform`):
+    /// num celular de orientação nativa portrait em landscape, a surface
+    /// reporta ROTATE_90 — usar o `current_transform` como preTransform
+    /// faz o presentation engine girar o frame 90° e o jogo sai de lado.
+    /// Expostos no `present_status()` para confirmar no log do app.
+    surface_transform: vk::SurfaceTransformFlagsKHR,
+    pre_transform: vk::SurfaceTransformFlagsKHR,
 
     rt_image: vk::Image,
     rt_memory: vk::DeviceMemory,
@@ -344,6 +352,10 @@ impl VulkanGpu {
             width: config.width,
             height: config.height,
         };
+        // Sem superfície (headless): IDENTITY; com superfície, preenchidos
+        // no bloco abaixo junto com o swapchain.
+        let mut surface_transform = vk::SurfaceTransformFlagsKHR::IDENTITY;
+        let mut pre_transform = vk::SurfaceTransformFlagsKHR::IDENTITY;
 
         if has_surface {
             let sl = ash::khr::surface::Instance::new(&entry, &instance);
@@ -426,6 +438,18 @@ impl VulkanGpu {
                 swap_usage |= vk::ImageUsageFlags::TRANSFER_DST;
             }
             swap_blit = swap_blit_inner;
+            // PreTransform: IDENTITY (ver `choose_pre_transform`) — o
+            // `current_transform` da surface num celular portrait em
+            // landscape é ROTATE_90 e giraria o frame na apresentação.
+            surface_transform = caps.current_transform;
+            pre_transform = choose_pre_transform(&caps);
+            eprintln!(
+                "[vulkan] surface: extent={}x{} transform={} pre_transform={}",
+                extent.width,
+                extent.height,
+                transform_name(surface_transform),
+                transform_name(pre_transform)
+            );
             let sc_info = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface)
                 .min_image_count(image_count)
@@ -438,7 +462,7 @@ impl VulkanGpu {
                 .image_array_layers(1)
                 .image_usage(swap_usage)
                 .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-                .pre_transform(caps.current_transform)
+                .pre_transform(pre_transform)
                 .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
                 .present_mode(present_mode)
                 .clipped(true)
@@ -577,6 +601,8 @@ impl VulkanGpu {
             swap_views,
             swap_extent: extent,
             swap_blit,
+            surface_transform,
+            pre_transform,
             rt_image,
             rt_memory,
             rt_view,
@@ -1060,6 +1086,11 @@ impl VulkanGpu {
         }
         let image_count = (caps.min_image_count + 1).min(3);
         let old = self.swapchain;
+        // PreTransform: IDENTITY (ver `choose_pre_transform`) — o
+        // `current_transform` da surface num celular portrait em
+        // landscape é ROTATE_90 e giraria o frame na apresentação.
+        let surface_transform = caps.current_transform;
+        let pre_transform = choose_pre_transform(&caps);
         let sc_info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(image_count)
@@ -1072,7 +1103,7 @@ impl VulkanGpu {
             .image_array_layers(1)
             .image_usage(swap_usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(caps.current_transform)
+            .pre_transform(pre_transform)
             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
             .present_mode(present_mode)
             .clipped(true)
@@ -1104,10 +1135,16 @@ impl VulkanGpu {
         self.swap_views = new_views;
         self.swap_extent = extent;
         self.swap_blit = swap_blit;
+        self.surface_transform = surface_transform;
+        self.pre_transform = pre_transform;
         self.format = format;
         eprintln!(
-            "[vulkan] swapchain recriado: {}x{} (blit={})",
-            extent.width, extent.height, swap_blit
+            "[vulkan] swapchain recriado: {}x{} (blit={}) transform={} pre_transform={}",
+            extent.width,
+            extent.height,
+            swap_blit,
+            transform_name(surface_transform),
+            transform_name(pre_transform)
         );
         Ok(())
     }
@@ -2726,13 +2763,15 @@ impl GpuBackend for VulkanGpu {
             return None;
         }
         Some(format!(
-            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} first={} last={}",
+            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} xform={}->{} first={} last={}",
             self.present_ok,
             self.present_recreated,
             self.present_err_acquire,
             self.present_err_blit,
             self.present_err_submit,
             self.present_err_present,
+            transform_name(self.surface_transform),
+            transform_name(self.pre_transform),
             self.present_first_err,
             self.present_last_err
         ))
@@ -3046,6 +3085,43 @@ fn choose_extent(caps: &vk::SurfaceCapabilitiesKHR, w: u32, h: u32) -> Extent2D 
             width: w.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
             height: h.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
         }
+    }
+}
+
+/// O preTransform do swapchain: IDENTITY sempre que suportado (a spec
+/// garante que IDENTITY está em `supported_transforms`). O emulador
+/// renderiza na orientação do display (landscape, ex. 2400x1080) e o blit
+/// escreve o frame "em pé" na swap image — se o preTransform fosse o
+/// `current_transform` da surface, o presentation engine aplicaria a
+/// rotação na apresentação: num celular de orientação nativa portrait em
+/// landscape, a surface reporta ROTATE_90 e o jogo inteiro saía de lado
+/// na tela. Com IDENTITY o engine não gira nada e o frame aparece como
+/// foi escrito. No X11 o `current_transform` já é IDENTITY, então é
+/// no-op lá. Fallback para `current_transform` se IDENTITY não for
+/// suportado (não deve acontecer).
+fn choose_pre_transform(caps: &vk::SurfaceCapabilitiesKHR) -> vk::SurfaceTransformFlagsKHR {
+    if caps
+        .supported_transforms
+        .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+    {
+        vk::SurfaceTransformFlagsKHR::IDENTITY
+    } else {
+        caps.current_transform
+    }
+}
+
+/// Nome curto de um transform, para o diagnóstico no `present_status()`.
+fn transform_name(t: vk::SurfaceTransformFlagsKHR) -> &'static str {
+    if t == vk::SurfaceTransformFlagsKHR::IDENTITY {
+        "IDENTITY"
+    } else if t == vk::SurfaceTransformFlagsKHR::ROTATE_90 {
+        "ROTATE_90"
+    } else if t == vk::SurfaceTransformFlagsKHR::ROTATE_180 {
+        "ROTATE_180"
+    } else if t == vk::SurfaceTransformFlagsKHR::ROTATE_270 {
+        "ROTATE_270"
+    } else {
+        "OTHER"
     }
 }
 
