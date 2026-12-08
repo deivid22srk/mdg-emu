@@ -68,13 +68,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools python3-pil
 
+      # Os testes diferenciais de cadeia usam o estático global CHAIN_JIT
+      # (o resolvedor lê o Jit vivo por ele) — dois testes em threads
+      # diferentes se atropelam. Rodar serializado.
       - name: Testes de tradução do JIT
-        run: cargo test -p emu-cpu-jit
+        run: cargo test -p emu-cpu-jit --test-threads=1
 
       - name: Testes de execução/diferencial do JIT (MDG_JIT_EXEC=1)
         env:
           MDG_JIT_EXEC: "1"
-        run: cargo test -p emu-cpu-jit
+        run: cargo test -p emu-cpu-jit --test-threads=1
 
       - name: Rodar d3d8test.exe com JIT + verificação diferencial
         env:
