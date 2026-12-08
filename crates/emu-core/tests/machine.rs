@@ -444,3 +444,67 @@ fn com_stdcall_this_na_pilha_com_outro_objeto_em_ecx() {
     assert_eq!(m.regs.esp, stack_top);
     assert_eq!(m.bound_textures[0], Some(texture));
 }
+
+#[test]
+fn device_present_limpa_4_args_como_o_d3d8_real() {
+    // Regressão (Antz Extreme Racing, após o primeiro Present): o jogo
+    // chama `IDirect3DDevice8:15` (`Present`) em `stdcall` com os 4 args
+    // NULL + device (`push %ebp` ×4 + `push %eax`, 0x4f9a39–0x4f9a52) —
+    // a assinatura real do D3D8 (`Present(src, dst, hwnd, dirty)`). O
+    // handler do device limpava só 3 args e a pilha ficava 4 bytes
+    // deslocada: o epílogo da função 0x4f97b0 (`pop edi/esi/ebp/ebx; ret`,
+    // sem `leave`) desempilhava deslocado e o `ret` pulava para 0
+    // (`falha de memória em 0x00000000`). Sem o fix o run aborta em
+    // `MemoryFault`; com o fix a pilha volta equilibrada e o frame é
+    // apresentado (a swap chain já limpava 4 — o device estava errado).
+    let mut m = emu_core::Machine::new().unwrap();
+    let device = m
+        .create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 4])
+        .unwrap();
+
+    // main (0x1000): xor ebp,ebp ; call f ; hlt
+    // f (0x1008):    push ebx/ebp/esi/edi ; xor ebp,ebp
+    //                mov eax,device ; push ebp ×4 ; push eax
+    //                mov edx,[eax] ; call [edx+0x3c]
+    //                pop edi/esi/ebp/ebx ; ret
+    let mut code = vec![0x31u8, 0xED, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4];
+    code.extend_from_slice(&[
+        0x53, // push ebx
+        0x55, // push ebp
+        0x56, // push esi
+        0x57, // push edi
+        0x31, 0xED, // xor ebp,ebp
+    ]);
+    code.push(0xB8);
+    code.extend_from_slice(&device.to_le_bytes());
+    code.extend_from_slice(&[
+        0x55, // push ebp (dirty=NULL)
+        0x55, // push ebp (hwnd=NULL)
+        0x55, // push ebp (dst=NULL)
+        0x55, // push ebp (src=NULL)
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x3C, 0x00, 0x00, 0x00, // call [edx+0x3c] (Present)
+        0x5F, // pop edi
+        0x5E, // pop esi
+        0x5D, // pop ebp
+        0x5B, // pop ebx
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0030_0800u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    assert_eq!(m.frames, 1);
+    assert_eq!(m.counters.present, 1);
+}

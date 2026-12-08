@@ -1676,10 +1676,18 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         }
         // Reset(pParams)
         14 => Ok((0, 1)),
-        // Present(src, dst, hwnd): apresenta o quadro atual.
+        // Present(src, dst, hwnd, dirty): apresenta o quadro atual.
+        // 4 args + `this` = 5 slots (a assinatura real do D3D8; a swap
+        // chain já limpava 4). O handler limpava 3 e deixava a pilha 4
+        // bytes deslocada: o Antz empilha os 4 NULLs + device (`push %ebp`
+        // ×4 + `push %eax` em 0x4f9a39–0x4f9a52) e o `ret` do epílogo da
+        // função 0x4f97b0 pulava para 0 (`falha de memória em 0x00000000`
+        // após o primeiro Present). O Madagascar não quebra: o frame
+        // handler dele chama `Present` na swap chain (que já limpa 4) e
+        // nunca chama `dev->Present` com 4 slots.
         15 => {
             do_present(m);
-            Ok((0, 3))
+            Ok((0, 4))
         }
         // GetBackBuffer(backbuffer, type, **surface): o back buffer do
         // device é o da swap chain implícita (data[1] do device) — a
