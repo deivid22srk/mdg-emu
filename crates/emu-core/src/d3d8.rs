@@ -1488,6 +1488,23 @@ fn idirect_sound_buffer8(
     }
 }
 
+/// Modos de vídeo reportados por `GetAdapterModeCount`/`EnumAdapterModes`
+/// (`IDirect3D8`, slots 6/7). O índice 0 é 1024×768 (tamanho do display do
+/// emulador) para Video=1 continuar selecionando 1024×768 como antes;
+/// os demais são modos padrão da época, todos distintos (o jogo monta a
+/// lista de modos únicos). O Antz lê o modo salvo em `controller.ini`
+/// (Video=6 no default do CD) e sai limpo se o modo não existe.
+const D3D8_MODES: [(u32, u32); 8] = [
+    (1024, 768),
+    (640, 480),
+    (800, 600),
+    (1152, 864),
+    (1280, 720),
+    (1280, 1024),
+    (1600, 1200),
+    (1920, 1080),
+];
+
 fn idirect3d8(
     m: &mut Machine,
     index: usize,
@@ -1513,13 +1530,26 @@ fn idirect3d8(
             }
             Ok((0, 3)) // S_OK
         }
-        // GetAdapterModeCount(adapter) -> 1 modo
-        6 => Ok((1, 1)),
+        // GetAdapterModeCount(adapter) -> número de modos de vídeo.
+        // O Antz lê o modo salvo em controller.ini (Video=6 no default
+        // enviado no CD) e sai limpo se o modo não existe; com 1 modo só,
+        // qualquer Video>1 matava o jogo no boot (testado: Video=6 -> exit 0
+        // antes de "SETTING VIDEO MODE"). Reporta 8 modos DISTINTOS (o jogo
+        // monta a lista de modos únicos — se todos fossem iguais, a lista
+        // colapsa para 1 e Video=6 volta a sair). O índice 0 é 1024×768,
+        // o tamanho do display do emulador, para Video=1 continuar
+        // selecionando 1024×768 como antes do fix.
+        6 => Ok((D3D8_MODES.len() as u32, 1)),
         // EnumAdapterModes(adapter, mode, *out)
         7 => {
+            let mode_idx = args[1] as usize;
             let out = args[2];
+            if mode_idx >= D3D8_MODES.len() {
+                // D3DERR_INVALIDCALL
+                return Ok((0x8876086c, 3));
+            }
             if out != 0 {
-                let (w, h) = m.display_size();
+                let (w, h) = D3D8_MODES[mode_idx];
                 m.memory_write_u32(out, w)?; // Width
                 m.memory_write_u32(out + 4, h)?; // Height
                 m.memory_write_u32(out + 8, 60)?; // RefreshRate
