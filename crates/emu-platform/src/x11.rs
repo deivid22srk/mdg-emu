@@ -305,9 +305,15 @@ impl Platform for X11Platform {
                 }
                 EXPOSE => {}
                 CONFIGURE_NOTIFY => {
-                    // largura/altura no XConfigureEvent (offset 40/44).
-                    let width = ev.u32_at(40);
-                    let height = ev.u32_at(44);
+                    // largura/altura no XConfigureEvent (LP64): type(0),
+                    // serial(8), send_event(16), display(24), event(32),
+                    // window(40), x(48), y(52), width(56), height(60).
+                    // O offset antigo (40/44) lia o `window` (o ID da
+                    // janela, ex. 2097153) e a metade alta dele (0) — o
+                    // resize chegava como 2097153x0 e o `resize()` criava
+                    // um alvo 0 de altura, derrubando o processo (SIGSEGV).
+                    let width = ev.u32_at(56);
+                    let height = ev.u32_at(60);
                     out.push(InputEvent::Resize { width, height });
                 }
                 CLIENT_MESSAGE => {

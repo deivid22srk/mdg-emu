@@ -1806,8 +1806,16 @@ impl Machine {
 
     /// Liga/desliga o JIT x86→AArch64. Faz a sondagem do dispositivo; se não
     /// for possível executar memória gerada, o JIT fica desligado (interpretador).
-    pub fn enable_jit(&mut self, on: bool) {
-        if on {
+    /// Status do Present com superfície (ver `GpuBackend::present_status`):
+    /// contadores de presents ok/erros por estágio e o último erro. `None`
+    /// sem GPU ou sem superfície. O JNI lê isto a cada fatia e expõe ao
+    /// app (`nativePresentStatus`) — é o diagnóstico da tela branca no
+    /// celular quando o Vulkan inicializa mas nada aparece.
+    pub fn gpu_present_status(&self) -> Option<String> {
+        self.gpu.as_ref()?.present_status()
+    }
+
+    pub fn enable_jit(&mut self, on: bool) {        if on {
             let mut jit = emu_cpu_jit::Jit::new();
             jit.enable(true);
             if jit.is_enabled() {

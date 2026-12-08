@@ -119,6 +119,9 @@ object NativeBridge {
     /** Resultado da inicialização do Vulkan ("" se ainda não tentou). */
     external fun nativeGpuStatus(): String
 
+    /** Contadores do Present com superfície ("" sem superfície ou antes do primeiro Present). */
+    external fun nativePresentStatus(): String
+
     /** `[instruções executadas, quadros, modo]` — para o overlay. */
     external fun nativeStats(): LongArray
 

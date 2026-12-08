@@ -62,6 +62,12 @@ struct EmuState {
     /// branca do Antz era indistinguível de "Vulkan falhou" e "Vulkan ok
     /// mas sem apresentação").
     gpu_status: Mutex<Option<String>>,
+    /// Status do Present com superfície (ver `Machine::gpu_present_status`):
+    /// contadores de presents ok/erros por estágio e o último erro.
+    /// Atualizado a cada fatia no loop e exposto por `nativePresentStatus()`
+    /// — é o diagnóstico da tela branca quando o Vulkan inicializa mas
+    /// nada aparece (o erro do Present era engolido pelo `let _ =`).
+    present_status: Mutex<Option<String>>,
     /// Argumentos de linha de comando do jogo (ex.: `"-C2"` para o Antz);
     /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
     /// vai para `Machine::cmdline_args` antes do `load_pe`.
@@ -84,6 +90,7 @@ static STATE: EmuState = EmuState {
     game_exe: Mutex::new(None),
     driver_path: Mutex::new(None),
     gpu_status: Mutex::new(None),
+    present_status: Mutex::new(None),
     cmdline_args: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
@@ -307,6 +314,11 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         if machine.frames > 0 {
             // Se o D3D8 apresentar, usa o contador real de quadros.
             STATE.frames.store(machine.frames, Ordering::Relaxed);
+        }
+        // Status do Present (diagnóstico da tela branca): atualizado a cada
+        // fatia para o app logar via `nativePresentStatus()`.
+        if let Some(s) = machine.gpu_present_status() {
+            *STATE.present_status.lock().unwrap() = Some(s);
         }
         let fps = STATE.fps_limit.load(Ordering::SeqCst);
         if fps > 0 {
@@ -551,6 +563,29 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGpuStatus(
 ) -> jstring {
     let msg = STATE
         .gpu_status
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    match env.new_string(msg) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativePresentStatus() -> String`: contadores do Present com superfície
+/// (ex.: `"present ok=735 recreated=1 acquire_err=0 blit_err=0 submit_err=0
+/// present_err=0 last=queue_present: OUT_OF_DATE (swapchain recriado)"`;
+/// "" sem superfície ou antes do primeiro Present). O `eprintln` do Rust
+/// não chega ao logcat, então o app lê isto e loga — é o diagnóstico da
+/// tela branca quando o Vulkan inicializa mas nada aparece.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    let msg = STATE
+        .present_status
         .lock()
         .unwrap()
         .clone()

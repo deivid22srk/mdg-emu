@@ -178,6 +178,17 @@ pub struct VulkanGpu {
     draws_skipped_fvf: u64,
     skipped_fvf_logged: HashSet<u32>,
     surface_draws_logged: bool,
+    /// Diagnóstico do Present com superfície (ver `present_status`): o erro
+    /// do `submit(Present)` era engolido pelo `let _ =` no `do_present`
+    /// e a tela ficava branca sem nenhum vestígio. Cada estágio conta
+    /// seus erros separadamente e o último erro fica guardado.
+    present_ok: u64,
+    present_recreated: u64,
+    present_err_acquire: u64,
+    present_err_blit: u64,
+    present_err_submit: u64,
+    present_err_present: u64,
+    present_last_err: String,
 
     surface_loader: Option<ash::khr::surface::Instance>,
     swapchain_loader: Option<ash::khr::swapchain::Device>,
@@ -546,6 +557,13 @@ impl VulkanGpu {
             draws_skipped_fvf: 0,
             skipped_fvf_logged: HashSet::new(),
             surface_draws_logged: false,
+            present_ok: 0,
+            present_recreated: 0,
+            present_err_acquire: 0,
+            present_err_blit: 0,
+            present_err_submit: 0,
+            present_err_present: 0,
+            present_last_err: String::new(),
             surface_loader,
             swapchain_loader,
             surface,
@@ -802,6 +820,282 @@ impl VulkanGpu {
                 .end_command_buffer(cmd)
                 .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
         }
+        Ok(())
+    }
+
+    /// Present com superfície: renderiza o frame no `rt_image` (draws +
+    /// clear, como o caminho headless), faz blit para a swap image e
+    /// apresenta. Ao fim do render, o `rt_image` está em
+    /// `TRANSFER_SRC_OPTIMAL`, pronto para o blit.
+    ///
+    /// Erros de cada estágio são contados (`present_err_*`) e o último
+    /// fica em `present_last_err` (ver `present_status`): o erro do
+    /// `submit(Present)` era engolido pelo `let _ =` no `do_present` e a
+    /// tela ficava branca sem nenhum vestígio — foi o que aconteceu no
+    /// celular com o Vulkan inicializado.
+    ///
+    /// `OUT_OF_DATE`/`SUBOPTIMAL` (a superfície mudou de tamanho — ex. a
+    /// primeira Surface em retrato e a definitiva em paisagem) recriam o
+    /// swapchain: sem isto o Present falhava para sempre e nada aparecia.
+    fn present_surface(&mut self, color: ClearColor) -> EmuResult<()> {
+        if !self.pending_draws.is_empty() {
+            self.record_and_submit_frame(false, color).map_err(|e| {
+                self.present_err_submit += 1;
+                self.present_last_err = format!("render_frame: {e}");
+                e
+            })?;
+        } else {
+            // Sem draws: só a limpeza no `rt_image`.
+            let image = self.rt_image;
+            self.record_and_submit_clear(color, image, false)
+                .and_then(|()| self.submit_and_wait())
+                .map_err(|e| {
+                    self.present_err_submit += 1;
+                    self.present_last_err = format!("render_clear: {e}");
+                    e
+                })?;
+            self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        }
+        // Adquire a imagem (empréstimo curto).
+        let (index, image, suboptimal) = self.acquire_swap_image()?;
+        if self.swap_blit {
+            // Copia o frame renderizado para a swap image, com escala
+            // (`rt_image` é o back buffer do jogo, ex. 1024x768; a swap
+            // image é a superfície, ex. 2400x1080). Grava no `self.cmd` —
+            // o submit com os semáforos abaixo o envia.
+            self.blit_to_swapchain(image).map_err(|e| {
+                self.present_err_blit += 1;
+                self.present_last_err = format!("blit: {e}");
+                e
+            })?;
+        } else {
+            // Sem `TRANSFER_DST` na swap image: só o clear, como antes
+            // (o jogo não aparece, mas ao menos a cor de clear chega na
+            // tela).
+            if !self.surface_draws_logged {
+                self.surface_draws_logged = true;
+                eprintln!("[vulkan] swapchain sem TRANSFER_DST: Present sem blit (só clear)");
+            }
+            self.record_and_submit_clear(color, image, true)
+                .map_err(|e| {
+                    self.present_err_submit += 1;
+                    self.present_last_err = format!("clear_swap: {e}");
+                    e
+                })?;
+        }
+        let cmd = self.cmd;
+        let fence = self.fence;
+        let queue = self.queue;
+        let image_available = self.image_available;
+        let render_finished = self.render_finished;
+        // SAFETY: objetos válidos.
+        let submit_res = unsafe {
+            self.device.reset_fences(&[fence]).ok();
+            let wait = [image_available];
+            let wait_stage = [vk::PipelineStageFlags::TRANSFER];
+            let submit = vk::SubmitInfo::default()
+                .wait_semaphores(&wait)
+                .wait_dst_stage_mask(&wait_stage)
+                .command_buffers(std::slice::from_ref(&cmd))
+                .signal_semaphores(std::slice::from_ref(&render_finished));
+            self.device.queue_submit(queue, &[submit], fence)
+        };
+        if let Err(e) = submit_res {
+            self.present_err_submit += 1;
+            self.present_last_err = format!("queue_submit: {e}");
+            return Err(EmuError::Gpu(format!("queue_submit: {e}")));
+        }
+        let fence_res = unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) };
+        if let Err(e) = fence_res {
+            self.present_err_submit += 1;
+            self.present_last_err = format!("wait_for_fences: {e}");
+            return Err(EmuError::Gpu(format!("wait_for_fences: {e}")));
+        }
+        let present = vk::PresentInfoKHR::default()
+            .wait_semaphores(std::slice::from_ref(&render_finished))
+            .swapchains(std::slice::from_ref(&self.swapchain))
+            .image_indices(std::slice::from_ref(&index));
+        let swl = self.swapchain_loader.as_ref().unwrap();
+        // SAFETY: swapchain válido.
+        let res = unsafe { swl.queue_present(queue, &present) };
+        match res {
+            Ok(present_suboptimal) => {
+                self.present_ok += 1;
+                if suboptimal || present_suboptimal {
+                    // O frame foi apresentado; o swapchain está subótimo
+                    // (no acquire ou no present) — recria para o próximo
+                    // frame.
+                    self.present_recreated += 1;
+                    self.present_last_err =
+                        "queue_present: SUBOPTIMAL (swapchain recriado)".into();
+                    let _ = self.recreate_swapchain();
+                }
+                Ok(())
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                // O frame não foi apresentado; recria e deixa o próximo
+                // Present tentar de novo (perder um frame é invisível).
+                self.present_recreated += 1;
+                self.present_last_err = "queue_present: OUT_OF_DATE (swapchain recriado)".into();
+                let _ = self.recreate_swapchain();
+                Ok(())
+            }
+            Err(e) => {
+                self.present_err_present += 1;
+                self.present_last_err = format!("queue_present: {e}");
+                Err(EmuError::Gpu(format!("queue_present: {e}")))
+            }
+        }
+    }
+
+    /// Adquire a próxima imagem do swapchain. Devolve `(índice, imagem,
+    /// suboptimal)`. Se a superfície mudou de tamanho (`OUT_OF_DATE`),
+    /// recria o swapchain e tenta de novo uma vez. O `suboptimal` é
+    /// devolvido ao chamador: a imagem é válida (do swapchain antigo) e
+    /// ainda é apresentada — a recriação só acontece depois do Present.
+    fn acquire_swap_image(&mut self) -> EmuResult<(u32, vk::Image, bool)> {
+        for attempt in 0..2 {
+            let swl = self.swapchain_loader.as_ref().unwrap();
+            // SAFETY: swapchain e semáforo válidos.
+            let res = unsafe {
+                swl.acquire_next_image(
+                    self.swapchain,
+                    u64::MAX,
+                    self.image_available,
+                    vk::Fence::null(),
+                )
+            };
+            match res {
+                Ok((index, suboptimal)) => {
+                    return Ok((index, self.swap_images[index as usize], suboptimal));
+                }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
+                    self.present_recreated += 1;
+                    self.present_last_err =
+                        "acquire_next_image: OUT_OF_DATE (swapchain recriado)".into();
+                    let _ = self.recreate_swapchain();
+                    // Tenta de novo com o swapchain novo.
+                }
+                Err(e) => {
+                    self.present_err_acquire += 1;
+                    self.present_last_err = format!("acquire_next_image: {e}");
+                    return Err(EmuError::Gpu(format!("acquire_next_image: {e}")));
+                }
+            }
+        }
+        self.present_err_acquire += 1;
+        self.present_last_err = "acquire_next_image: OUT_OF_DATE após recriar".into();
+        Err(EmuError::Gpu(
+            "acquire_next_image: OUT_OF_DATE após recriar".into(),
+        ))
+    }
+
+    /// Recria o swapchain (superfície mudou de tamanho ou ficou subótima).
+    /// Reconsulta caps/formatos/modos, cria o novo com o antigo como
+    /// `old_swapchain` e só então destrói o antigo. Atualiza `swap_extent`,
+    /// `swap_blit` e `format`. O `device_wait_idle` é seguro aqui: todo o
+    /// trabalho anterior já foi esperado pelas fences.
+    fn recreate_swapchain(&mut self) -> EmuResult<()> {
+        let sl = self
+            .surface_loader
+            .clone()
+            .ok_or_else(|| EmuError::Gpu("sem surface_loader".into()))?;
+        let swl = self
+            .swapchain_loader
+            .clone()
+            .ok_or_else(|| EmuError::Gpu("sem swapchain_loader".into()))?;
+        // SAFETY: device válido.
+        unsafe { self.device.device_wait_idle() }
+            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        // SAFETY: superfície e physical válidos.
+        let formats = unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
+        let mut format = self.format;
+        if let Some(f) = formats.iter().find(|f| {
+            f.format == vk::Format::B8G8R8A8_UNORM
+                && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+        }) {
+            format = f.format;
+        } else if let Some(f) = formats.first() {
+            format = f.format;
+        }
+        // SAFETY: válidos.
+        let modes = unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
+        let present_mode = if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+            vk::PresentModeKHR::MAILBOX
+        } else {
+            vk::PresentModeKHR::FIFO
+        };
+        // SAFETY: válidos.
+        let caps = unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
+        // Se o extent atual for indefinido, usa o último conhecido.
+        let extent = choose_extent(&caps, self.swap_extent.width, self.swap_extent.height);
+        let mut swap_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        if caps
+            .supported_usage_flags
+            .contains(vk::ImageUsageFlags::TRANSFER_SRC)
+        {
+            swap_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
+        let swap_blit = caps
+            .supported_usage_flags
+            .contains(vk::ImageUsageFlags::TRANSFER_DST);
+        if swap_blit {
+            swap_usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        }
+        let image_count = (caps.min_image_count + 1).min(3);
+        let old = self.swapchain;
+        let sc_info = vk::SwapchainCreateInfoKHR::default()
+            .surface(self.surface)
+            .min_image_count(image_count)
+            .image_format(format)
+            .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .image_extent(vk::Extent2D {
+                width: extent.width,
+                height: extent.height,
+            })
+            .image_array_layers(1)
+            .image_usage(swap_usage)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .present_mode(present_mode)
+            .clipped(true)
+            .old_swapchain(old);
+        // SAFETY: sc_info válido.
+        let new_swapchain = unsafe { swl.create_swapchain(&sc_info, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_swapchain: {e}")))?;
+        // SAFETY: swapchain válido.
+        let new_images = unsafe { swl.get_swapchain_images(new_swapchain) }
+            .map_err(|e| EmuError::Gpu(format!("get_swapchain_images: {e}")))?;
+        let mut new_views = Vec::new();
+        for img in &new_images {
+            new_views.push(create_image_view(
+                &self.device,
+                *img,
+                format,
+                vk::ImageAspectFlags::COLOR,
+            )?);
+        }
+        // Destrói o antigo só depois do novo criado.
+        for v in &self.swap_views {
+            // SAFETY: view válida.
+            unsafe { self.device.destroy_image_view(*v, None) };
+        }
+        // SAFETY: swapchain válido.
+        unsafe { swl.destroy_swapchain(old, None) };
+        self.swapchain = new_swapchain;
+        self.swap_images = new_images;
+        self.swap_views = new_views;
+        self.swap_extent = extent;
+        self.swap_blit = swap_blit;
+        self.format = format;
+        eprintln!(
+            "[vulkan] swapchain recriado: {}x{} (blit={})",
+            extent.width, extent.height, swap_blit
+        );
         Ok(())
     }
 
@@ -2365,84 +2659,7 @@ impl GpuBackend for VulkanGpu {
                     a: 1.0,
                 });
                 if self.has_surface {
-                    // Renderiza o frame no `rt_image` (draws + clear), como
-                    // o caminho headless: antes os draws eram descartados
-                    // aqui e só o clear chegava na tela — o jogo nunca
-                    // aparecia no celular (tela branca). Ao fim, o
-                    // `rt_image` está em `TRANSFER_SRC_OPTIMAL`, pronto
-                    // para o blit.
-                    if !self.pending_draws.is_empty() {
-                        self.record_and_submit_frame(false, color)?;
-                    } else {
-                        // Sem draws: só a limpeza no `rt_image`.
-                        let image = self.rt_image;
-                        self.record_and_submit_clear(color, image, false)?;
-                        self.submit_and_wait()?;
-                        self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-                    }
-                    // Adquire a imagem (empréstimo curto).
-                    let (index, image) = {
-                        let swl = self.swapchain_loader.as_ref().unwrap();
-                        // SAFETY: swapchain e semáforo válidos.
-                        let (index, _sub) = unsafe {
-                            swl.acquire_next_image(
-                                self.swapchain,
-                                u64::MAX,
-                                self.image_available,
-                                vk::Fence::null(),
-                            )
-                        }
-                        .map_err(|e| EmuError::Gpu(format!("acquire_next_image: {e}")))?;
-                        (index, self.swap_images[index as usize])
-                    };
-                    if self.swap_blit {
-                        // Copia o frame renderizado para a swap image, com
-                        // escala (`rt_image` é o back buffer do jogo, ex.
-                        // 1024x768; a swap image é a superfície, ex.
-                        // 2400x1080). Grava no `self.cmd` — o submit com
-                        // os semáforos abaixo o envia.
-                        self.blit_to_swapchain(image)?;
-                    } else {
-                        // Sem `TRANSFER_DST` na swap image: só o clear,
-                        // como antes (o jogo não aparece, mas ao menos a
-                        // cor de clear chega na tela).
-                        if !self.surface_draws_logged {
-                            self.surface_draws_logged = true;
-                            eprintln!(
-                                "[vulkan] swapchain sem TRANSFER_DST: Present sem blit (só clear)"
-                            );
-                        }
-                        self.record_and_submit_clear(color, image, true)?;
-                    }
-                    let device = &self.device;
-                    let cmd = self.cmd;
-                    // SAFETY: objetos válidos.
-                    unsafe {
-                        device.reset_fences(&[self.fence]).ok();
-                        let wait = [self.image_available];
-                        let wait_stage = [vk::PipelineStageFlags::TRANSFER];
-                        let submit = vk::SubmitInfo::default()
-                            .wait_semaphores(&wait)
-                            .wait_dst_stage_mask(&wait_stage)
-                            .command_buffers(std::slice::from_ref(&cmd))
-                            .signal_semaphores(std::slice::from_ref(&self.render_finished));
-                        device
-                            .queue_submit(self.queue, &[submit], self.fence)
-                            .map_err(|e| EmuError::Gpu(format!("queue_submit: {e}")))?;
-                        device
-                            .wait_for_fences(&[self.fence], true, u64::MAX)
-                            .map_err(|e| EmuError::Gpu(format!("wait_for_fences: {e}")))?;
-                    }
-                    let present = vk::PresentInfoKHR::default()
-                        .wait_semaphores(std::slice::from_ref(&self.render_finished))
-                        .swapchains(std::slice::from_ref(&self.swapchain))
-                        .image_indices(std::slice::from_ref(&index));
-                    let swl = self.swapchain_loader.as_ref().unwrap();
-                    // SAFETY: swapchain/válidos.
-                    unsafe {
-                        swl.queue_present(self.queue, &present)
-                            .map_err(|e| EmuError::Gpu(format!("queue_present: {e}")))?;
-                    }
+                    self.present_surface(color)?;
                 } else if self.pending_draws.is_empty() {
                     // Sem draws: só a limpeza, como antes.
                     let image = self.rt_image;
@@ -2462,6 +2679,22 @@ impl GpuBackend for VulkanGpu {
         }
     }
 
+    fn present_status(&self) -> Option<String> {
+        if !self.has_surface {
+            return None;
+        }
+        Some(format!(
+            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} last={}",
+            self.present_ok,
+            self.present_recreated,
+            self.present_err_acquire,
+            self.present_err_blit,
+            self.present_err_submit,
+            self.present_err_present,
+            self.present_last_err
+        ))
+    }
+
     fn flush(&mut self) -> EmuResult<()> {
         // SAFETY: device válido.
         unsafe { self.device.device_wait_idle() }
@@ -2470,6 +2703,18 @@ impl GpuBackend for VulkanGpu {
 
     fn resize(&mut self, extent: Extent2D) -> EmuResult<()> {
         if extent == self.rt_extent {
+            return Ok(());
+        }
+        // Extent degenerado (0 em alguma dimensão — janela minimizada ou
+        // evento de resize com dados ruins): não há alvo válido a criar;
+        // ignora e mantém o alvo atual. Sem isto, um resize 2097153x0
+        // (bug de parse do XConfigureEvent, já corrigido) criava uma
+        // imagem de altura 0 e derrubava o processo.
+        if extent.width == 0 || extent.height == 0 {
+            eprintln!(
+                "[vulkan] resize ignorado: extent degenerado {}x{}",
+                extent.width, extent.height
+            );
             return Ok(());
         }
         // O alvo de render (rt_image/rt_view/rt_buffer) nasce com o

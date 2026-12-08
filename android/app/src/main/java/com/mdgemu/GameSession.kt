@@ -78,6 +78,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var currentFps = 0
     private var lastConfigAt = 0L
     private var gpuStatusLogged = false
+    private var presentStatusLogged = false
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
         if (!NativeBridge.isAvailable) {
@@ -219,6 +220,17 @@ class GameSession(private val appContext: android.content.Context) {
                 LogStore.log("native", gpu)
             }
         }
+        // Status do Present (só uma vez por sessão, quando houver o primeiro
+        // Present): contadores ok/erros por estágio e o último erro — é o
+        // diagnóstico da tela branca quando o Vulkan inicializa mas nada
+        // aparece. O status final (totais da sessão) é logado no stop.
+        if (!presentStatusLogged) {
+            val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
+            if (present.isNotBlank()) {
+                presentStatusLogged = true
+                LogStore.log("native", present)
+            }
+        }
     }
 
     private fun stopInternal(notifyNative: Boolean) {
@@ -238,7 +250,14 @@ class GameSession(private val appContext: android.content.Context) {
         lastFrames = 0
         currentFps = 0
         gpuStatusLogged = false
-        if (wasActive) LogStore.log("game", "sessão encerrada")
+        presentStatusLogged = false
+        if (wasActive) {
+            // Status final do Present (totais da sessão): fecha o diagnóstico
+            // da tela branca mesmo que o primeiro log não tenha aparecido.
+            val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
+            if (present.isNotBlank()) LogStore.log("native", present)
+            LogStore.log("game", "sessão encerrada")
+        }
     }
 
     /**

@@ -219,6 +219,14 @@ pub trait GpuBackend {
     /// Enfileira um comando.
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()>;
 
+    /// Status do Present com superfície (só Vulkan com surface): contadores
+    /// de presents ok/erros por estágio e o último erro. `None` quando não
+    /// há superfície (headless / backend nulo). O `eprintln` do Rust não
+    /// chega ao logcat no Android, então o JNI lê isto e expõe ao app.
+    fn present_status(&self) -> Option<String> {
+        None
+    }
+
     /// Drena a fila de comandos (usado antes de savestate/screenshot).
     fn flush(&mut self) -> EmuResult<()>;
 
