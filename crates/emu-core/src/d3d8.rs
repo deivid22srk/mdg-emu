@@ -21,6 +21,399 @@ use crate::{HleContext, Machine};
 /// Contador do log capado de `SetRenderTarget` (primeiras 3 chamadas).
 static SET_RT_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+// ---------------------------------------------------------------------------
+// Estado por device que não cabe nos 16 slots de dados do objeto COM.
+//
+// O objeto `IDirect3DDevice8` tem 16 slots de `data`: [0]=IDirect3D8,
+// [1]=swap chain implícita, [2..5]=parâmetros de criação, [6]=render target
+// corrente, [7]=depth stencil corrente, [8..9]=clip status,
+// [10]=paleta corrente, [11]=vertex shader corrente, [12]=pixel shader
+// corrente. Todo o resto (render states, texture stage states, materiais,
+// luzes, clip planes, paleta, gamma, constantes e handles de shader, state
+// blocks) vive aqui, chaveado pelo endereço do device. Devices nunca são
+// liberados (`Release` é no-op), então as entradas nunca se confundem.
+// Não dá para guardar isso no `Machine` (que fica em `lib.rs`).
+// ---------------------------------------------------------------------------
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+struct DevState {
+    /// Render states setados via `SetRenderState` (estado -> valor).
+    render_states: HashMap<u32, u32>,
+    /// Texture stage states (stage, tipo) -> valor.
+    tss: HashMap<(u32, u32), u32>,
+    /// `D3DMATERIAL8` (17 dwords) + se já foi setado.
+    material: [u32; 17],
+    material_set: bool,
+    /// Luzes por índice: (`D3DLIGHT8` de 26 dwords, enabled).
+    lights: HashMap<u32, ([u32; 26], bool)>,
+    /// Clip planes por índice: 4 floats (A, B, C, D).
+    clip_planes: HashMap<u32, [f32; 4]>,
+    /// Paleta P8 corrente (256 entradas `PALETTEENTRY`).
+    palette: [u32; 256],
+    /// Gamma ramp (256 entradas × RGB, u16 cada).
+    gamma: [u16; 768],
+    gamma_set: bool,
+    /// Constantes de vertex shader (reg -> Vector4f).
+    vs_constants: HashMap<u32, [f32; 4]>,
+    /// Constantes de pixel shader (reg -> Vector4f).
+    ps_constants: HashMap<u32, [f32; 4]>,
+    /// Vertex shaders criados (handle -> tokens + FVF derivado).
+    vs_shaders: HashMap<u32, VsShader>,
+    /// Pixel shaders criados (handle -> tokens da função).
+    ps_shaders: HashMap<u32, Vec<u32>>,
+    next_shader_handle: u32,
+    /// State blocks finalizados (token -> bloco).
+    state_blocks: HashMap<u32, StateBlock>,
+    /// Bloco sendo gravado por `BeginStateBlock` (None = não gravando).
+    recording: Option<StateBlock>,
+}
+
+#[derive(Clone, Default)]
+struct VsShader {
+    decl: Vec<u32>,
+    func: Vec<u32>,
+    fvf: u32,
+}
+
+/// Um state block: o estado capturado, para `ApplyStateBlock` restaurar.
+#[derive(Clone, Default)]
+struct StateBlock {
+    render_states: HashMap<u32, u32>,
+    tss: HashMap<(u32, u32), u32>,
+    textures: HashMap<u32, u32>,
+    material: Option<[u32; 17]>,
+    lights: HashMap<u32, ([u32; 26], bool)>,
+    clip_planes: HashMap<u32, [f32; 4]>,
+    vs_handle: u32,
+    ps_handle: u32,
+    vs_constants: HashMap<u32, [f32; 4]>,
+    ps_constants: HashMap<u32, [f32; 4]>,
+}
+
+impl Default for DevState {
+    fn default() -> Self {
+        DevState {
+            render_states: HashMap::new(),
+            tss: HashMap::new(),
+            material: [0; 17],
+            material_set: false,
+            lights: HashMap::new(),
+            clip_planes: HashMap::new(),
+            palette: [0; 256],
+            gamma: [0; 768],
+            gamma_set: false,
+            vs_constants: HashMap::new(),
+            ps_constants: HashMap::new(),
+            vs_shaders: HashMap::new(),
+            ps_shaders: HashMap::new(),
+            next_shader_handle: 0,
+            state_blocks: HashMap::new(),
+            recording: None,
+        }
+    }
+}
+
+static DEV_STATE: std::sync::LazyLock<Mutex<HashMap<Address, DevState>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Contador global de IDs de device (para chavear o `DEV_STATE`).
+///
+/// O `guest_alloc` é um bump allocator com base fixa — duas `Machine`s
+/// diferentes alocam o mesmo endereço para o primeiro device. Chavear o
+/// estado só pelo endereço colidiria entre testes (e entre dois jogos
+/// rodados no mesmo processo). Cada device criado recebe um ID único
+/// (guardado em `data[13]`), e é ele que chaveia o estado. Devices sem ID
+/// (criados por outro caminho, ou `this=0` nos testes) caem no endereço
+/// como chave — comportamento antigo, sem colisão com os IDs (endereços
+/// do heap são grandes; IDs são pequenos).
+static NEXT_DEV_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+fn with_dev_state<R>(m: &Machine, device: Address, f: impl FnOnce(&mut DevState) -> R) -> R {
+    let id = m.com_data(device, 13);
+    let key = if id != 0 { id } else { device };
+    let mut map = DEV_STATE.lock().unwrap();
+    f(map.entry(key).or_default())
+}
+
+/// Bytes de textura alocados (guest buffers) — para `GetAvailableTextureMem`.
+static TEX_MEM_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lê `n` dwords da memória do guest (little-endian); `None` se a leitura
+/// falhar. Usado por `SetMaterial`/`SetLight`/`SetClipPlane`/`SetPaletteEntries`.
+fn read_u32_array(m: &Machine, addr: Address, n: usize) -> Option<Vec<u32>> {
+    let mut buf = vec![0u8; n * 4];
+    if m.mem.read(addr, &mut buf).is_err() {
+        return None;
+    }
+    Some(
+        buf.chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect(),
+    )
+}
+
+/// Escreve `vals` como dwords na memória do guest.
+fn write_u32_array(m: &mut Machine, addr: Address, vals: &[u32]) -> EmuResult<()> {
+    let mut buf = Vec::with_capacity(vals.len() * 4);
+    for v in vals {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    m.memory_write_buf(addr, &buf)
+}
+
+/// Lê um stream de tokens de shader (vertex ou pixel) da memória do guest,
+/// até o token terminador `end_token` (incluso) ou `max` tokens. `None` se
+/// o ponteiro é NULL ou a leitura falhar antes do terminador. Os tokens de
+/// função VS/PS 1.x terminam em `D3DSIO_END` (0x0000FFFF); a declaração de
+/// vertex shader termina em `D3DVSD_END` (0xFFFFFFFF) — ver o `d3d8types.h`
+/// (oráculo: `d3d8.h` oficial via renderdoc + `out/d3d8-original-findings.md`
+/// §11, e a página `vs_1_1` da Microsoft em `out/links-documentacao.md`).
+fn read_shader_tokens(
+    m: &Machine,
+    ptr: Address,
+    end_token: u32,
+    max: usize,
+) -> Option<Vec<u32>> {
+    if ptr == 0 {
+        return None;
+    }
+    let mut tokens = Vec::new();
+    for i in 0..max {
+        let tok = m.mem.read_u32(ptr.wrapping_add((i as u32) * 4)).ok()?;
+        tokens.push(tok);
+        if tok == end_token {
+            return Some(tokens);
+        }
+    }
+    None
+}
+
+/// Deriva o FVF de uma declaração de vertex shader (`D3DVSD_*` tokens).
+///
+/// Formato do token (`d3d8types.h`): tipo nos bits 29–31 (`NOP`=0,
+/// `STREAM`=1, `STREAMDATA`=2, `TESSELLATOR`=3, `CONSTMEM`=4, `EXT`=5,
+/// `END`=7); no token `STREAMDATA`, se o bit 28 está setado é um `SKIP`
+/// (contagem nos bits 16–19), senão é um `REG`: registro nos bits 0–4,
+/// tipo de dado nos bits 16–19 (`FLOAT1`=0, `FLOAT2`=1, `FLOAT3`=2,
+/// `FLOAT4`=3, `D3DCOLOR`=4, `UBYTE4`=5, `SHORT2`=6, `SHORT4`=7).
+/// Registros: 0=`POSITION`, 1=`BLENDWEIGHT`, 2=`BLENDINDICES`, 3=`NORMAL`,
+/// 4=`PSIZE`, 5=`DIFFUSE`, 6=`SPECULAR`, 7–14=`TEXCOORD0–7`.
+/// O tamanho da coordenada de textura no FVF é: `FLOAT1`/`D3DCOLOR`/
+/// `UBYTE4`/`SHORT2` → 1 float (3), `FLOAT2`/`SHORT4` → 2 floats (0),
+/// `FLOAT3` → 3 floats (1), `FLOAT4` → 4 floats (2).
+fn fvf_from_vs_declaration(decl: &[u32]) -> u32 {
+    let mut fvf: u32 = 0;
+    let mut position: u32 = 0; // máscara de posição (XYZ/XYZRHW/XYZBn)
+    let mut blend_weights: u32 = 0;
+    let mut has_blend_indices = false;
+    for &tok in decl {
+        if tok == 0xffff_ffff {
+            break;
+        }
+        let ty = (tok >> 29) & 7;
+        if ty != 2 {
+            continue; // só `STREAMDATA` interessa para o FVF
+        }
+        if tok & 0x1000_0000 != 0 {
+            continue; // `SKIP` — não é um registro
+        }
+        let reg = tok & 0x1f;
+        let dtype = (tok >> 16) & 0xf;
+        match reg {
+            0 => {
+                // POSITION: FLOAT3 -> XYZ, FLOAT4 -> XYZRHW.
+                position = if dtype == 3 { 0x0004 } else { 0x0002 };
+            }
+            1 => {
+                // BLENDWEIGHT: nº de floats = nº de pesos (1..4).
+                blend_weights = match dtype {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    3 => 4,
+                    _ => 1,
+                };
+            }
+            2 => has_blend_indices = true,
+            3 => fvf |= 0x0010, // NORMAL
+            4 => fvf |= 0x0020, // PSIZE
+            5 => fvf |= 0x0040, // DIFFUSE
+            6 => fvf |= 0x0080, // SPECULAR
+            7..=14 => {
+                let coord = reg - 7;
+                fvf |= (coord as u32) << 8; // TEXn
+                // Tamanho da coordenada nos bits (16 + 2*coord).
+                let size_bits = match dtype {
+                    0 | 4 | 5 | 6 => 3, // 1 float/dword
+                    1 | 7 => 0,         // 2 floats/dwords
+                    2 => 1,             // 3 floats
+                    3 => 2,             // 4 floats
+                    _ => 0,
+                };
+                fvf |= size_bits << (16 + 2 * coord);
+            }
+            _ => {}
+        }
+    }
+    // Posição final: com blend weights vira XYZBn (n = nº de pesos);
+    // com índices, XYZB5.
+    if blend_weights > 0 {
+        position = if has_blend_indices {
+            0x000e // XYZB5
+        } else {
+            0x0004 + blend_weights * 2 // XYZB1=0x6, XYZB2=0x8, ...
+        };
+    }
+    fvf | position
+}
+
+/// Protocolo `MOREDATA` dos getters de shader (`GetVertexShaderDeclaration`,
+/// `GetVertexShaderFunction`, `GetPixelShaderFunction`): `pData==NULL` →
+/// só o tamanho; buffer pequeno → tamanho real + `D3DERR_MOREDATA`;
+/// senão copia os tokens e o tamanho.
+fn get_shader_data(
+    m: &mut Machine,
+    tokens: &[u32],
+    p_data: Address,
+    p_size: Address,
+) -> EmuResult<(u32, u32)> {
+    if p_size == 0 {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let needed = (tokens.len() * 4) as u32;
+    if p_data == 0 {
+        m.memory_write_u32(p_size, needed)?;
+        return Ok((0, 3));
+    }
+    let avail = m.mem.read_u32(p_size).unwrap_or(0);
+    if avail < needed {
+        m.memory_write_u32(p_size, needed)?;
+        return Ok((D3DERR_MOREDATA, 3));
+    }
+    write_u32_array(m, p_data, tokens)?;
+    m.memory_write_u32(p_size, needed)?;
+    Ok((0, 3))
+}
+
+/// Defaults do D3D8 para `GetRenderState` quando o estado nunca foi setado.
+/// Números do `D3DRENDERSTATETYPE` real (`d3d8types.h` — ver
+/// `out/d3d8-original-findings.md` Apêndice A): a enumeração D3D8 tem
+/// buracos (ex. `ZWRITEENABLE`=14, não 10) — **não** é a numeração contígua
+/// do D3D9.
+fn render_state_default(state: u32) -> u32 {
+    match state {
+        7 => 1,   // D3DRS_ZENABLE = D3DZB_TRUE
+        8 => 3,   // D3DRS_FILLMODE = D3DFILL_SOLID
+        9 => 2,   // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
+        10 => 0,  // D3DRS_LINEPATTERN
+        14 => 1,  // D3DRS_ZWRITEENABLE = TRUE
+        15 => 0,  // D3DRS_ALPHATESTENABLE = FALSE
+        16 => 1,  // D3DRS_LASTPIXEL = TRUE
+        19 => 2,  // D3DRS_SRCBLEND = D3DBLEND_ONE
+        20 => 1,  // D3DRS_DESTBLEND = D3DBLEND_ZERO
+        22 => 3,  // D3DRS_CULLMODE = D3DCULL_CCW
+        23 => 4,  // D3DRS_ZFUNC = D3DCMP_LESSEQUAL
+        24 => 0,  // D3DRS_ALPHAREF
+        25 => 8,  // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
+        26 => 0,  // D3DRS_DITHERENABLE = FALSE
+        27 => 0,  // D3DRS_ALPHABLENDENABLE = FALSE
+        28 => 0,  // D3DRS_FOGENABLE = FALSE
+        29 => 0,  // D3DRS_SPECULARENABLE = FALSE
+        30 => 0,  // D3DRS_ZVISIBLE = FALSE
+        34 => 0,  // D3DRS_FOGCOLOR
+        35 => 0,  // D3DRS_FOGTABLEMODE = D3DFOG_NONE
+        36 => 0,  // D3DRS_FOGSTART (0.0f)
+        37 => 0x3f80_0000, // D3DRS_FOGEND (1.0f)
+        38 => 0x3f80_0000, // D3DRS_FOGDENSITY (1.0f)
+        40 => 0,  // D3DRS_EDGEANTIALIAS = FALSE
+        47 => 0,  // D3DRS_ZBIAS
+        48 => 0,  // D3DRS_RANGEFOGENABLE = FALSE
+        52 => 0,  // D3DRS_STENCILENABLE = FALSE
+        53 => 1,  // D3DRS_STENCILFAIL = D3DSTENCILOP_KEEP
+        54 => 1,  // D3DRS_STENCILZFAIL = KEEP
+        55 => 1,  // D3DRS_STENCILPASS = KEEP
+        56 => 8,  // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
+        57 => 0,  // D3DRS_STENCILREF
+        58 => 0xffff_ffff, // D3DRS_STENCILMASK
+        59 => 0xffff_ffff, // D3DRS_STENCILWRITEMASK
+        60 => 0xffff_ffff, // D3DRS_TEXTUREFACTOR (branco)
+        128..=135 => 0, // D3DRS_WRAP0..7
+        136 => 1, // D3DRS_CLIPPING = TRUE
+        137 => 1, // D3DRS_LIGHTING = TRUE
+        139 => 0, // D3DRS_AMBIENT
+        140 => 0, // D3DRS_FOGVERTEXMODE = D3DFOG_NONE
+        141 => 1, // D3DRS_COLORVERTEX = TRUE
+        142 => 1, // D3DRS_LOCALVIEWER = TRUE
+        143 => 0, // D3DRS_NORMALIZENORMALS = FALSE
+        145 => 1, // D3DRS_DIFFUSEMATERIALSOURCE = D3DMCS_COLOR1
+        146 => 2, // D3DRS_SPECULARMATERIALSOURCE = D3DMCS_COLOR2
+        147 => 0, // D3DRS_AMBIENTMATERIALSOURCE = D3DMCS_MATERIAL
+        148 => 0, // D3DRS_EMISSIVEMATERIALSOURCE = D3DMCS_MATERIAL
+        151 => 0, // D3DRS_VERTEXBLEND = D3DVBF_DISABLE
+        152 => 0, // D3DRS_CLIPPLANEENABLE
+        153 => 0, // D3DRS_SOFTWAREVERTEXPROCESSING = FALSE
+        154 => 0x3f80_0000, // D3DRS_POINTSIZE (1.0f)
+        155 => 0x3f80_0000, // D3DRS_POINTSIZE_MIN (1.0f)
+        156 => 0, // D3DRS_POINTSPRITEENABLE = FALSE
+        157 => 0, // D3DRS_POINTSCALEENABLE = FALSE
+        158 => 0x3f80_0000, // D3DRS_POINTSCALE_A (1.0f)
+        159 => 0, // D3DRS_POINTSCALE_B (0.0f)
+        160 => 0, // D3DRS_POINTSCALE_C (0.0f)
+        161 => 1, // D3DRS_MULTISAMPLEANTIALIAS = TRUE
+        162 => 0xffff_ffff, // D3DRS_MULTISAMPLEMASK
+        163 => 0, // D3DRS_PATCHEDGESTYLE = D3DPATCHEDGE_DISCRETE
+        164 => 0x3f80_0000, // D3DRS_PATCHSEGMENTS (1.0f)
+        165 => 0, // D3DRS_DEBUGMONITORTOKEN
+        166 => 0x4270_0000, // D3DRS_POINTSIZE_MAX (60.0f)
+        167 => 0, // D3DRS_INDEXEDVERTEXBLENDENABLE = FALSE
+        168 => 0x0000_000f, // D3DRS_COLORWRITEENABLE (todos)
+        170 => 0, // D3DRS_TWEENFACTOR (0.0f)
+        171 => 1, // D3DRS_BLENDOP = D3DBLENDOP_ADD
+        172 => 0, // D3DRS_POSITIONORDER
+        173 => 0, // D3DRS_NORMALORDER
+        _ => 0,
+    }
+}
+
+/// Defaults do D3D8 para `GetTextureStageState` quando o tipo nunca foi setado.
+/// Números do `D3DTEXTURESTAGESTATETYPE` real (`d3d8types.h`): `MIPFILTER`
+/// default é `D3DTEXF_NONE`=0 (não `POINT`); `TEXTURETRANSFORMFLAGS`=24,
+/// `ADDRESSW`=25, `COLORARG0`=26, `ALPHAARG0`=27, `RESULTARG`=28.
+fn tss_default(ty: u32) -> u32 {
+    match ty {
+        1 => 4,  // D3DTSS_COLOROP = D3DTOP_MODULATE
+        2 => 2,  // D3DTSS_COLORARG1 = D3DTA_TEXTURE
+        3 => 1,  // D3DTSS_COLORARG2 = D3DTA_CURRENT
+        4 => 2,  // D3DTSS_ALPHAOP = D3DTOP_SELECTARG1
+        5 => 2,  // D3DTSS_ALPHAARG1 = D3DTA_TEXTURE
+        6 => 1,  // D3DTSS_ALPHAARG2 = D3DTA_CURRENT
+        7 => 0,  // D3DTSS_BUMPENVMAT00
+        8 => 0,  // D3DTSS_BUMPENVMAT01
+        9 => 0,  // D3DTSS_BUMPENVMAT10
+        10 => 0, // D3DTSS_BUMPENVMAT11
+        11 => 0, // D3DTSS_TEXCOORDINDEX (pass-through)
+        13 => 1, // D3DTSS_ADDRESSU = D3DTADDRESS_WRAP
+        14 => 1, // D3DTSS_ADDRESSV = WRAP
+        15 => 0, // D3DTSS_BORDERCOLOR
+        16 => 1, // D3DTSS_MAGFILTER = D3DTEXF_POINT
+        17 => 1, // D3DTSS_MINFILTER = POINT
+        18 => 0, // D3DTSS_MIPFILTER = D3DTEXF_NONE
+        19 => 0, // D3DTSS_MIPMAPLODBIAS (0.0f)
+        20 => 0, // D3DTSS_MAXMIPLEVEL
+        21 => 1, // D3DTSS_MAXANISOTROPY
+        22 => 0, // D3DTSS_BUMPENVLSCALE
+        23 => 0, // D3DTSS_BUMPENVLOFFSET
+        24 => 0, // D3DTSS_TEXTURETRANSFORMFLAGS = DISABLE
+        25 => 1, // D3DTSS_ADDRESSW = WRAP
+        26 => 1, // D3DTSS_COLORARG0 = D3DTA_CURRENT
+        27 => 1, // D3DTSS_ALPHAARG0 = D3DTA_CURRENT
+        28 => 1, // D3DTSS_RESULTARG = D3DTA_CURRENT
+        _ => 0,
+    }
+}
+
 /// Aloca o buffer de guest que guarda o conteúdo real de um vertex/index buffer.
 ///
 /// Devolve `(endereço_no_guest, id_do_recurso_GPU, tem_GPU)`:
@@ -340,6 +733,12 @@ fn up_temp_buffer(m: &mut Machine, vertex: bool, nbytes: u64) -> Option<GpuResou
 }
 
 /// Nome do `D3DFMT` (valores do `d3d8types.h`) para os logs de textura.
+///
+/// Numeração de depth é a do D3D8 (73=`D15S1`, 75=`D24S8`, 77=`D24X8`,
+/// 79=`D24X4S4` — com buracos em 72/74/76/78; ver
+/// `out/d3d8-original-findings.md` §8). Os nomes 32/33/35/36/82/83/84 só
+/// existem no D3D9 — mantidos aqui só como rótulo de log, nunca como
+/// formato válido do D3D8.
 fn d3d_fmt_name(fmt: u32) -> &'static str {
     match fmt {
         0 => "UNKNOWN",
@@ -370,13 +769,14 @@ fn d3d_fmt_name(fmt: u32) -> &'static str {
         62 => "X8L8V8U8",
         63 => "Q8W8V8U8",
         64 => "V16U16",
-        65 => "A2W10V10U10",
+        65 => "W11V11U10",
+        67 => "A2W10V10U10",
         70 => "D16_LOCKABLE",
         71 => "D32",
-        72 => "D15S1",
-        73 => "D24S8",
-        74 => "D24X8",
-        75 => "D24X4S4",
+        73 => "D15S1",
+        75 => "D24S8",
+        77 => "D24X8",
+        79 => "D24X4S4",
         80 => "D16",
         82 => "D32F_LOCKABLE",
         83 => "D24FS8",
@@ -397,12 +797,17 @@ fn d3d_fmt_name(fmt: u32) -> &'static str {
 }
 
 /// Bytes por pixel de um `D3DFMT` não-comprimido (0 = comprimido/desconhecido).
+/// Valores do `d3d8types.h` (§8 do levantamento D3D8-original): 20=`R8G8B8`
+/// tem 3 bytes, 27=`R3G3B2` tem 1, 40=`A8P8` tem 2, 62/63/64/65/67 têm 4,
+/// 36=`A16B16G16R16` tem 8. Depth: 70/73/80=2 bytes, 71/75/77/79=4.
 fn d3d_fmt_bpp(fmt: u32) -> u32 {
     match fmt {
-        20 | 21 | 22 | 31 | 32 | 33 | 34 | 35 | 36 => 4,
-        23 | 24 | 25 | 26 | 27 | 29 | 30 | 60 | 61 | 64 => 2,
-        28 | 40 | 41 | 50 | 52 => 1,
-        51 | 62 | 63 | 65 => 2,
+        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 65 | 67 | 71 | 75 | 77
+        | 79 => 4,
+        20 => 3,
+        23 | 24 | 25 | 26 | 29 | 30 | 40 | 51 | 60 | 61 | 70 | 73 | 80 => 2,
+        27 | 28 | 41 | 50 | 52 => 1,
+        36 => 8,
         _ => 0,
     }
 }
@@ -423,7 +828,7 @@ fn d3d_fmt_to_texture_format(fmt: u32) -> Option<TextureFormat> {
         51 => Some(TextureFormat::A8L8),
         60 => Some(TextureFormat::V8U8),
         80 => Some(TextureFormat::D16),
-        73 => Some(TextureFormat::D24S8),
+        75 => Some(TextureFormat::D24S8),
         827611204 => Some(TextureFormat::Dxt1),
         861165636 => Some(TextureFormat::Dxt3),
         894720068 => Some(TextureFormat::Dxt5),
@@ -463,15 +868,23 @@ fn mip_offset_bytes(w: u32, h: u32, bpp: u32, level: u32) -> u32 {
 }
 
 /// Tamanho total da cadeia de mips em bytes (0 se o formato é comprimido).
+/// Tamanho total da cadeia de mipmaps (soma dos níveis 0..levels-1).
+///
+/// `mip_offset_bytes(w, h, bpp, levels)` JÁ é essa soma — somar o último
+/// nível de novo (como o código fazia) contava-o 2×: uma textura 64×64
+/// nível único (16 KB) alocava 32 KB e o `GetAvailableTextureMem`
+/// descontava 32 KB. O `mip_chain_bytes_3d` já era só o offset (o agente
+/// VolTex corrigiu a dupla contagem lá); aqui é o mesmo fix no 2D.
 fn mip_chain_bytes(w: u32, h: u32, bpp: u32, levels: u32) -> u32 {
     mip_offset_bytes(w, h, bpp, levels)
-        .saturating_add({
-            let (mw, mh) = mip_dims(w, h, levels.saturating_sub(1));
-            mw.saturating_mul(mh).saturating_mul(bpp)
-        })
 }
 
 /// Traduz um `D3DBLEND` (1..=10) para o enum do backend.
+///
+/// Gap conhecido (levantamento D3D8-original §10): 11 (`SRCALPHASAT`) e
+/// 12/13 (`BOTHSRCALPHA`/`BOTHINVSRCALPHA`) caem no default `One` porque o
+/// enum `Blend` do backend não tem essas variantes — corrigir exige
+/// estender o backend (`emu-api`/`emu-gpu`), fora do escopo deste lote.
 fn blend_from_d3d(value: u32) -> Blend {
     match value {
         1 => Blend::Zero,
@@ -488,7 +901,193 @@ fn blend_from_d3d(value: u32) -> Blend {
     }
 }
 
-/// Envia `UpdateTexture` ao backend com os bytes do nível `level` da textura
+/// Aplica um render state do trio de blend (19=`SRCBLEND`, 20=`DESTBLEND`,
+/// 27=`ALPHABLENDENABLE`) ao estado corrente da `Machine` e envia
+/// `SetBlend` ao backend quando algo mudou. Usado pelo `SetRenderState` e
+/// pelo `ApplyStateBlock`.
+fn apply_blend_render_state(m: &mut Machine, state: u32, value: u32) {
+    let mut changed = false;
+    match state {
+        27 => {
+            let enable = value != 0;
+            if enable != m.blend_enable {
+                m.blend_enable = enable;
+                changed = true;
+            }
+        }
+        19 => {
+            let src = blend_from_d3d(value);
+            if src != m.blend_src {
+                m.blend_src = src;
+                changed = true;
+            }
+        }
+        20 => {
+            let dst = blend_from_d3d(value);
+            if dst != m.blend_dst {
+                m.blend_dst = dst;
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    if changed {
+        if let Some(gpu) = m.gpu.as_mut() {
+            let _ = gpu.submit(GpuCommand::SetBlend {
+                enable: m.blend_enable,
+                src: m.blend_src,
+                dst: m.blend_dst,
+            });
+        }
+    }
+}
+
+/// Aplica um state block capturado ao device: render states (com o trio de
+/// blend chegando ao backend), TSS, texturas, material, luzes, clip planes,
+/// vertex/pixel shader corrente e constantes. O render target / depth
+/// stencil NÃO fazem parte do estado capturado (o D3D8 não os inclui).
+fn apply_state_block(m: &mut Machine, device: Address, block: &StateBlock) {
+    for (&state, &value) in &block.render_states {
+        with_dev_state(m, device, |st| {
+            st.render_states.insert(state, value);
+        });
+        apply_blend_render_state(m, state, value);
+    }
+    for (&(stage, ty), &value) in &block.tss {
+        with_dev_state(m, device, |st| {
+            st.tss.insert((stage, ty), value);
+        });
+    }
+    for (&stage, &tex) in &block.textures {
+        if (stage as usize) < 8 {
+            m.bound_textures[stage as usize] = if tex == 0 { None } else { Some(tex) };
+        }
+    }
+    if let Some(mat) = block.material {
+        with_dev_state(m, device, |st| {
+            st.material = mat;
+            st.material_set = true;
+        });
+    }
+    for (&idx, &(light, enabled)) in &block.lights {
+        with_dev_state(m, device, |st| {
+            st.lights.insert(idx, (light, enabled));
+        });
+    }
+    for (&idx, &plane) in &block.clip_planes {
+        with_dev_state(m, device, |st| {
+            st.clip_planes.insert(idx, plane);
+        });
+    }
+    if block.vs_handle != 0 {
+        m.com_set_data(device, 11, block.vs_handle);
+        if block.vs_handle & 1 != 0 {
+            let fvf = with_dev_state(m, device, |st| {
+                st.vs_shaders.get(&block.vs_handle).map(|s| s.fvf)
+            });
+            if let Some(f) = fvf {
+                m.current_fvf = f;
+            }
+        } else {
+            m.current_fvf = block.vs_handle;
+        }
+    }
+    if block.ps_handle != 0 {
+        m.com_set_data(device, 12, block.ps_handle);
+    }
+    for (&reg, &c) in &block.vs_constants {
+        with_dev_state(m, device, |st| {
+            st.vs_constants.insert(reg, c);
+        });
+    }
+    for (&reg, &c) in &block.ps_constants {
+        with_dev_state(m, device, |st| {
+            st.ps_constants.insert(reg, c);
+        });
+    }
+}
+
+/// Captura o estado corrente do device num state block (para
+/// `CaptureStateBlock` / `CreateStateBlock`): render states, TSS, texturas,
+/// material, luzes, clip planes, shaders correntes e constantes.
+fn capture_state_block(m: &Machine, device: Address) -> StateBlock {
+    let mut block = StateBlock::default();
+    with_dev_state(m, device, |st| {
+        block.render_states = st.render_states.clone();
+        block.tss = st.tss.clone();
+        block.material = if st.material_set { Some(st.material) } else { None };
+        block.lights = st.lights.clone();
+        block.clip_planes = st.clip_planes.clone();
+        block.vs_constants = st.vs_constants.clone();
+        block.ps_constants = st.ps_constants.clone();
+    });
+    for (stage, tex) in m.bound_textures.iter().enumerate() {
+        if let Some(t) = tex {
+            block.textures.insert(stage as u32, *t);
+        }
+    }
+    block.vs_handle = m.com_data(device, 11);
+    block.ps_handle = m.com_data(device, 12);
+    block
+}
+
+/// Preenche um `D3DCAPS8` (212 bytes) com os caps do nosso device.
+///
+/// Offsets do `d3d8caps.h` (ver `out/d3d8-original-findings.md` §9). O
+/// `GetDeviceCaps` antigo só escrevia 4 campos — `VertexShaderVersion` e
+/// `PixelShaderVersion` ficavam 0, e um jogo que decide o caminho de render
+/// pelo caps (ex. "tem VS 1.1?") via 0. O D8VK `ConvertCaps8` é o oráculo
+/// do que reportar (VS 1.1 / PS 1.4, o máximo do D3D8) e do que **não**
+/// reportar (caps só-D3D9: `CANAUTOGENMIPMAP`, `SEPARATEALPHABLEND`,
+/// `SCISSORTEST`, `DEPTHBIAS`, `TWOSIDED`, etc.).
+fn write_device_caps(m: &mut Machine, caps: Address) -> EmuResult<()> {
+    let zeros = vec![0u8; 0xD4];
+    let _ = m.memory_write_buf(caps, &zeros);
+    let w = |m: &mut Machine, off: u32, v: u32| m.memory_write_u32(caps + off, v);
+    w(m, 0, 1)?; // DeviceType = D3DDEVTYPE_HAL
+    w(m, 12, 0x0008_0000)?; // Caps2 = CANRENDERWINDOWED
+    w(m, 20, 0x8000_0003)?; // PresentationIntervals = ONE|TWO|IMMEDIATE
+    w(m, 32, 0x0000_03ff)?; // PrimitiveMiscCaps (MASKZ/CULL*/COLORWRITE/...)
+    w(m, 36, 0x003f_6071)?; // RasterCaps (DITHER/ZTEST/FOG/MIPMAPLODBIAS/ZBIAS/...)
+    w(m, 40, 0x0000_00ff)?; // ZCmpCaps (todos os D3DCMP)
+    w(m, 44, 0x0000_1fff)?; // SrcBlendCaps (todos os D3DBLEND 1-13)
+    w(m, 48, 0x0000_1fff)?; // DestBlendCaps (idem)
+    w(m, 52, 0x0000_00ff)?; // AlphaCmpCaps (todos os D3DCMP)
+    w(m, 56, 0x0000_0078)?; // ShadeCaps (GOURAUD RGB/specular/alpha/fog)
+    w(m, 60, 0x0000_6807)?; // TextureCaps (PERSPECTIVE/POW2/ALPHA/MIPMAP/CUBE/VOLUME)
+    w(m, 64, 0x0000_00f3)?; // TextureFilterCaps (POINT/LINEAR min/mag/mip)
+    w(m, 68, 0x0000_00f3)?; // CubeTextureFilterCaps
+    w(m, 72, 0x0000_00f3)?; // VolumeTextureFilterCaps
+    w(m, 76, 0x0000_002f)?; // TextureAddressCaps (WRAP/MIRROR/CLAMP/BORDER/MIRRORONCE)
+    w(m, 80, 0x0000_002f)?; // VolumeTextureAddressCaps
+    w(m, 88, 4096)?; // MaxTextureWidth
+    w(m, 92, 4096)?; // MaxTextureHeight
+    w(m, 96, 256)?; // MaxVolumeExtent
+    w(m, 100, 8192)?; // MaxTextureRepeat
+    w(m, 104, 8192)?; // MaxTextureAspectRatio
+    w(m, 108, 16)?; // MaxAnisotropy
+    w(m, 112, 1e10f32.to_bits())?; // MaxVertexW (float)
+    w(m, 136, 0x0000_00ff)?; // StencilCaps (todos os ops, sem TWOSIDED)
+    w(m, 140, 0x0008_ffff)?; // FVFCaps (TEXCOORDCOUNTMASK|DONOTSTRIPELEMENTS)
+    w(m, 144, 0x031f_ffff)?; // TextureOpCaps (ops básicos + MULTIPLYADD/LERP)
+    w(m, 148, 8)?; // MaxTextureBlendStages
+    w(m, 152, 8)?; // MaxSimultaneousTextures
+    w(m, 156, 0x0000_003b)?; // VertexProcessingCaps (TEXGEN/MATERIALSOURCE7/lights)
+    w(m, 160, 8)?; // MaxActiveLights
+    w(m, 164, 6)?; // MaxUserClipPlanes
+    w(m, 168, 4)?; // MaxVertexBlendMatrices
+    w(m, 172, 8)?; // MaxVertexBlendMatrixIndex
+    w(m, 176, 64.0f32.to_bits())?; // MaxPointSize (float)
+    w(m, 180, 0xffff_ffff)?; // MaxPrimitiveCount
+    w(m, 184, 0xffff_ffff)?; // MaxVertexIndex
+    w(m, 188, 16)?; // MaxStreams
+    w(m, 192, 1024)?; // MaxStreamStride
+    w(m, 196, 0x0101)?; // VertexShaderVersion = VS 1.1
+    w(m, 200, 0x0104)?; // PixelShaderVersion = PS 1.4
+    w(m, 204, 96)?; // MaxVertexShaderConst
+    w(m, 208, 0x3f80_0000)?; // MaxPixelShaderValue (1.0f)
+    Ok(())
+}
 /// `tex_this`, lidos de `src_bits` com stride `src_pitch` (bytes por linha).
 ///
 /// `rect`: `None` = nível inteiro; `Some((x0, y0, x1, y1))` = sub-retângulo
@@ -669,6 +1268,7 @@ fn read_guest_box(m: &Machine, ptr: u32) -> Option<(u32, u32, u32, u32, u32, u32
 const D3DERR_INVALIDCALL: u32 = 0x8876_086C;
 const D3DERR_NOTFOUND: u32 = 0x8876_0866;
 const D3DERR_MOREDATA: u32 = 0x8876_0867;
+const D3DERR_NOTAVAILABLE: u32 = 0x8876_086A;
 
 // Flag de `SetPrivateData` (Wine `d3d8.h`): `pData` é um `IUnknown*`.
 const D3DSPD_IUNKNOWN: u32 = 0x0000_0001;
@@ -1070,6 +1670,45 @@ const INPUT_DEV_KEYBOARD: u32 = 1;
 const INPUT_DEV_MOUSE: u32 = 2;
 const INPUT_DEV_GAMEPAD: u32 = 3;
 
+/// Dispositivos DirectInput com `Acquire` ativo (`this` do objeto COM).
+///
+/// Não há setter de dados COM no trait (`com_data` é só leitura — o
+/// setter vive em `lib.rs`), então o flag de adquirido vive aqui, num
+/// conjunto estático por endereço do objeto. Os objetos COM nunca são
+/// liberados (`Release` é no-op em todo lugar), então o conjunto só
+/// cresce como os próprios objetos. O `GetDeviceState` NÃO exige o flag
+/// (é leniente: entrega o estado vivo mesmo antes do `Acquire` — alguns
+/// engines leem o estado antes de adquirir, e devolver
+/// `DIERR_NOTACQUIRED` quebraria eles; o estado entregue é o mesmo).
+static ACQUIRED_DEVS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Address>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Escreve um `DIDEVCAPS` (44 bytes) real para o dispositivo `kind`:
+/// `dwSize`, `dwFlags` (`DIDC_ATTACHED | DIDC_EMULATED`), `dwDevType`,
+/// `dwAxes`, `dwButtons`, `dwPOVs`, resto zero. Antes escrevia 44 bytes
+/// zerados — o jogo (RenderWare) lê `dwAxes`/`dwButtons` para decidir o
+/// formato do estado.
+fn didevcaps(kind: u32) -> [u8; 44] {
+    let mut buf = [0u8; 44];
+    let (dev_type, axes, buttons, povs) = match kind {
+        INPUT_DEV_KEYBOARD => (DI8DEVTYPE_KEYBOARD, 0, 0, 0),
+        INPUT_DEV_MOUSE => (DI8DEVTYPE_MOUSE, 3, 8, 0),
+        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 12, 0),
+        _ => (0, 0, 0, 0),
+    };
+    let mut put = |off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(0, 44); // dwSize
+    put(4, 0x0000_0001 | 0x0000_0002); // dwFlags: DIDC_ATTACHED | DIDC_EMULATED
+    put(8, dev_type); // dwDevType
+    put(12, axes); // dwAxes
+    put(16, buttons); // dwButtons
+    put(20, povs); // dwPOVs
+    // dwFFSamplePeriod (24), dwFFMinTimeResolution (28),
+    // dwFirmwareRevision (32), dwHardwareRevision (36),
+    // dwFFDriverVersion (40): zero (sem force feedback).
+    buf
+}
+
 /// Teclas plausíveis p/ "Start" no PC: `DIK_RETURN` = 0x1C,
 /// `DIK_SPACE` = 0x39, `DIK_NUMPADENTER` = 0x9C. O `DIK_RETURN` sozinho
 /// não chegou aos bindings no run de 1B e o trio (RETURN/SPACE/NUMPADENTER)
@@ -1214,11 +1853,13 @@ fn idirect_input_device8(
         0 => query_interface(m, this, args),
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
-        // GetCapabilities(pCaps)
+        // GetCapabilities(pCaps): escreve um `DIDEVCAPS` real (44 bytes)
+        // com o tipo/eixos/botões do dispositivo (ver `didevcaps`).
         3 => {
             let out = args[0];
             if out != 0 {
-                let _ = m.memory_write_buf(out, &[0u8; 44]);
+                let kind = m.com_data(this, 0);
+                let _ = m.memory_write_buf(out, &didevcaps(kind));
             }
             Ok((0, 1))
         }
@@ -1230,38 +1871,55 @@ fn idirect_input_device8(
         5 => Ok((0, 3)),
         // SetProperty(rguidProp, pdiph) — 2 args (era 5).
         6 => Ok((0, 2)),
-        // Acquire / Unacquire
-        7 | 8 => Ok((0, 0)),
+        // Acquire / Unacquire: registra o flag de adquirido (ver
+        // `ACQUIRED_DEVS`). O `GetDeviceState` não exige o flag — é
+        // leniente e entrega o estado vivo mesmo antes do `Acquire`.
+        7 => {
+            ACQUIRED_DEVS.lock().unwrap().insert(this);
+            Ok((0, 0))
+        }
+        8 => {
+            ACQUIRED_DEVS.lock().unwrap().remove(&this);
+            Ok((0, 0))
+        }
         // GetDeviceState(cbData, pvData): o estado devolvido é o formato que
         // o jogo pediu pelo TAMANHO — 256 bytes = estado do teclado (um byte
         // por scan-code DIK), 20 bytes = `DIMOUSESTATE2`, 272 bytes =
-        // `DIJOYSTATE`. O tipo (GUID) do dispositivo NÃO discrimina: no
+        // `DIJOYSTATE2`. O tipo (GUID) do dispositivo NÃO discrimina: no
         // Madagascar os slots do manager estão cruzados — o `[manager+0x4]`
         // guarda o device criado com `GUID_SysMouse` e o `[manager+0x8]` o
         // criado com `GUID_SysKeyboard` (provado ao vivo: `CreateDevice`
         // devolve `0x21304180` p/ `0x5d85bc` e `0x21304210` p/ `0x5d85cc`),
         // mas o `0x51b450` lê o estado de 256 bytes do `[manager+0x4]` e o
         // de 20 bytes do `[manager+0x8]`. Ou seja: a leitura de 256 bytes
-        // CAI no device do mouse — pulsar só quando
-        // `kind == TECLADO` nunca dispararia (verificado: 0 pulsos em 1B).
-        // Com `EMU_AUTOENTER`, TODAS as teclas são reportadas como
-        // pressionadas em pulsos (0x80 nos 256 bytes, 8 de cada 256 leituras
-        // de 256 bytes), para o jogo sair do title pelo caminho DirectInput
-        // — o `0x51b450` lê esse estado todo tick e o `0x51c590` o copia para
-        // os bindings, de onde o consumer tira o botão 4 (Start). Sem a
-        // variável, tudo devolve zeros.
+        // CAI no device do mouse — a entrega é chaveada pelo TAMANHO, e
+        // continua sendo, para os slots cruzados não importarem.
+        //
+        // Entrega real (M14): o estado vem do `emu-input` (estado
+        // compartilhado que o app Android escreve via JNI e que o
+        // `EMU_KEYS`/`set_key` alimentam no desktop):
+        // - 256 bytes: teclado — `0x80` nas teclas pressionadas
+        //   (`emu_input::keyboard_state_bytes`).
+        // - 20 bytes: mouse — `DIMOUSESTATE2` (deltas relativos + botões).
+        // - 272 bytes: gamepad — `DIJOYSTATE2` (analógicos em [-1000,1000],
+        //   POVs centrados, 12 botões).
+        // Com `EMU_AUTOENTER`, o pulso antigo continua: TODAS as teclas são
+        // reportadas como pressionadas em pulsos (0x80 nos 256 bytes, 8 de
+        // cada 256 leituras de 256 bytes) — o pulso é OR com o estado real,
+        // então uma tecla segurada via `EMU_KEYS` continua acesa fora do
+        // pulso. Sem `EMU_AUTOENTER` e sem input, tudo devolve zeros.
         9 => {
             let size = args[0];
             let out = args[1];
             if out != 0 && size > 0 && size < 1024 {
-                let mut buf = vec![0u8; size as usize];
+                let mut buf = match size {
+                    256 => emu_input::keyboard_state_bytes().to_vec(),
+                    20 => emu_input::mouse_state_bytes().to_vec(),
+                    272 => emu_input::joy_state_bytes().to_vec(),
+                    _ => vec![0u8; size as usize],
+                };
                 if size == 256 && autoenter_key_pressed() {
                     // Pulsa TODAS as teclas (0x80 em todos os 256 bytes).
-                    // O trio RETURN/SPACE/NUMPADENTER só acendeu o botão 0
-                    // (raw) no run de 1B — nunca o botão 4 (Start) nem os
-                    // bits de "mudou". Se algum DIK alimenta o botão 4 ou
-                    // os "mudou", ele aparece aqui (ver
-                    // `getstate-findings.md`).
                     for b in buf.iter_mut() {
                         *b = 0x80;
                     }
@@ -1802,13 +2460,34 @@ fn idirect3d8(
         3 => Ok((0, 1)),
         // GetAdapterCount -> 1
         4 => Ok((1, 0)),
-        // GetAdapterIdentifier(adapter, flags, *out)
+        // GetAdapterIdentifier(adapter, flags, *out): preenche o
+        // `D3DADAPTER_IDENTIFIER8` completo (1068 bytes): Driver[512]@0,
+        // Description[512]@512, DriverVersion(8)@1024, VendorId@1032,
+        // DeviceId@1036, SubSysId@1040, Revision@1044, DeviceIdentifier
+        // (GUID, 16)@1048, WHQLLevel@1064. O código antigo escrevia só a
+        // Description em `out+4` — dentro do Driver (o certo é `out+512`);
+        // um jogo que lia Description em +512 lia zeros.
         5 => {
             let out = args[2];
             if out != 0 {
-                // D3DADAPTER_IDENTIFIER8: Description[512] + Driver/Version...
-                let desc = b"mdg-emu Display";
-                m.memory_write_buf(out.wrapping_add(4), desc)?;
+                let _ = m.memory_write_buf(out, &vec![0u8; 1068]);
+                let _ = m.memory_write_buf(out, b"mdg-emu\0");
+                let _ = m.memory_write_buf(out + 512, b"mdg-emu Display\0");
+                // DriverVersion (8 bytes) = 0; VendorId/DeviceId de um
+                // dispositivo genérico; Revision = 1.
+                m.memory_write_u32(out + 1032, 0x1002)?;
+                m.memory_write_u32(out + 1036, 0x0001)?;
+                m.memory_write_u32(out + 1044, 1)?;
+                // DeviceIdentifier: GUID fixo do dispositivo.
+                let guid: [u8; 16] = [
+                    0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x12, 0x34, 0x56, 0x78,
+                    0x9a, 0xbc, 0xde, 0xf0,
+                ];
+                let _ = m.memory_write_buf(out + 1048, &guid);
+                // WHQLLevel: 1 quando o driver é certificado; o flag
+                // D3DENUM_NO_WHQL_LEVEL (2) pede para não checar (nível 0).
+                let whql = if args[1] & 2 != 0 { 0 } else { 1 };
+                m.memory_write_u32(out + 1064, whql)?;
             }
             Ok((0, 3)) // S_OK
         }
@@ -1857,8 +2536,17 @@ fn idirect3d8(
         10 => Ok((0, 6)),
         // CheckDeviceMultiSampleType(adapter, type, fmt, windowed, mstype)
         11 => Ok((0, 5)),
-        // CheckDepthStencilMatch(adapter, type, adapterfmt, rtf, dsf)
-        12 => Ok((0, 5)),
+        // CheckDepthStencilMatch(adapter, type, adapterfmt, rtf, dsf): o
+        // D3D8 nativo não suporta `D32` (71), `D15S1` (73) nem `D24X4S4`
+        // (79) como depth/stencil (D8VK §5.1) — recusa com NOTAVAILABLE.
+        12 => {
+            let dsf = args[4];
+            if matches!(dsf, 71 | 73 | 79) {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            } else {
+                Ok((0, 5))
+            }
+        }
         // GetDeviceCaps(adapter, type, *caps)
         13 => {
             let caps = args[2];
@@ -1867,18 +2555,7 @@ fn idirect3d8(
                 // transbordava o buffer do jogo e zerava o frame do chamador
                 // (ebp salvo, endereço de retorno e argumentos) — Madagascar
                 // falhava em 0x526315 com arg4 == 0.
-                let zeros = vec![0u8; 0xD4];
-                let _ = m.memory_write_buf(caps, &zeros);
-                // D3DCAPS8: DeviceType (0x00), AdapterOrdinal (0x04), Caps (0x08).
-                // D3DDEVTYPE_HAL = 1.
-                m.memory_write_u32(caps, 1)?;
-                // Caps2 (0x0c): o engine só adiciona o modo janela (índice 0,
-                // sem troca de modo) se o dispositivo puder renderizar em
-                // janela — D3DCAPS2_CANRENDERWINDOWED (0x0008_0000).
-                m.memory_write_u32(caps + 0x0c, 0x0008_0000)?;
-                // MaxTextureWidth/Height (0x58/0x5c no D3DCAPS8).
-                m.memory_write_u32(caps + 0x58, 4096)?;
-                m.memory_write_u32(caps + 0x5c, 4096)?;
+                write_device_caps(m, caps)?;
             }
             Ok((0, 3))
         }
@@ -1911,6 +2588,17 @@ fn idirect3d8(
             // device devolve isto). Sem ele o jogo lia 0 e falhava ao usar
             // o objeto (Madagascar 0x5262f2: `mov (%eax),%edx` com eax=0).
             m.com_set_data(device, 0, this);
+            // Parâmetros de criação (para `GetCreationParameters`): ficam nos
+            // slots livres de dados do device — [2]=Adapter, [3]=DeviceType,
+            // [4]=hFocusWindow, [5]=BehaviorFlags. [6]=RT corrente,
+            // [7]=DS corrente, [8..9]=clip status, [10]=paleta corrente,
+            // [11]=vertex shader corrente, [12]=pixel shader corrente,
+            // [13]=ID único do device (chave do `DEV_STATE`).
+            for (slot, arg) in [(2, 0), (3, 1), (4, 2), (5, 3)] {
+                m.com_set_data(device, slot, args[arg]);
+            }
+            let dev_id = NEXT_DEV_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            m.com_set_data(device, 13, dev_id);
             eprintln!(
                 "[d3d8] CreateDevice insn={} device={device:#010x} implicit swapchain={chain:#010x}",
                 m.instructions
@@ -1934,6 +2622,31 @@ fn do_present(m: &mut Machine) {
     m.present_pending = true;
     m.frames += 1;
     m.counters.present += 1;
+    // Ativação genérica da janela no primeiro Present com HWND válido.
+    //
+    // No Windows real a janela é ativada quando mostrada; no emulador a
+    // ativação só era injetada quando o engine abria um `.stream`
+    // (`file_open` em `lib.rs`) — um gatilho Madagascar-only. Jogos sem
+    // `.stream` (o Antz usa `.trk`/`.txd`/`.dff`) nunca ativavam, e o
+    // RenderWare pode segurar o update por frame (input/transições) com a
+    // janela inativa. Postar aqui vale para qualquer jogo: o primeiro
+    // Present prova que a janela existe e o primeiro frame foi desenhado.
+    // Só posta uma vez por processo; se o HWND ainda for 0, tenta de novo
+    // no próximo Present. (O `.stream` pode postar de novo depois — um
+    // segundo WM_ACTIVATE é inofensivo.)
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ACTIVATED: AtomicBool = AtomicBool::new(false);
+        if !ACTIVATED.load(Ordering::Relaxed) {
+            let hwnd = m.main_hwnd();
+            if hwnd != 0 {
+                ACTIVATED.store(true, Ordering::Relaxed);
+                m.post_msg(hwnd, 0x0006, 1, 0); // WM_ACTIVATE (WA_ACTIVE)
+                m.post_msg(hwnd, 0x0007, 0, 0); // WM_SETFOCUS
+                m.post_msg(hwnd, 0x000F, 0, 0); // WM_PAINT
+            }
+        }
+    }
     if let Some(gpu) = m.gpu.as_mut() {
         let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
     }
@@ -1972,8 +2685,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         2 => Ok((0, 0)),                     // Release
         // TestCooperativeLevel
         3 => Ok((0, 0)),
-        // GetAvailableTextureMem -> 64 MB livres
-        4 => Ok((64 * 1024 * 1024, 0)),
+        // GetAvailableTextureMem -> 64 MB menos os bytes de textura alocados
+        // (o contador `TEX_MEM_USED` é alimentado em `CreateTexture` e
+        // cia.). O D3D8 real devolve a memória de textura livre.
+        4 => {
+            let used = TEX_MEM_USED.load(std::sync::atomic::Ordering::Relaxed);
+            Ok((((64 * 1024 * 1024u64).saturating_sub(used)) as u32, 0))
+        }
         // ResourceManagerDiscardBytes(bytes)
         5 => Ok((0, 1)),
         // GetDirect3D(**ppD3D): devolve o IDirect3D8 (guardado em data[0])
@@ -1993,13 +2711,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 // transbordava o buffer do jogo e zerava o frame do chamador
                 // (ebp salvo, endereço de retorno e argumentos) — Madagascar
                 // falhava em 0x526315 com arg4 == 0.
-                let zeros = vec![0u8; 0xD4];
-                let _ = m.memory_write_buf(caps, &zeros);
-                m.memory_write_u32(caps, 1)?;
-                // Mesmos Caps2/MaxTexture usados no IDirect3D8::GetDeviceCaps.
-                m.memory_write_u32(caps + 0x0c, 0x0008_0000)?;
-                m.memory_write_u32(caps + 0x58, 4096)?;
-                m.memory_write_u32(caps + 0x5c, 4096)?;
+                write_device_caps(m, caps)?;
             }
             Ok((0, 1))
         }
@@ -2015,8 +2727,18 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 1))
         }
-        // GetCreationParameters(pParameters)
-        9 => Ok((0, 1)),
+        // GetCreationParameters(pParameters): `D3DDEVICE_CREATION_PARAMETERS`
+        // (Adapter@0, DeviceType@4, hFocusWindow@8, BehaviorFlags@12) — os
+        // valores guardados em `CreateDevice` nos slots de dados [2..5].
+        9 => {
+            let out = args[0];
+            if out != 0 {
+                for (i, off) in [(2, 0), (3, 4), (4, 8), (5, 12)] {
+                    m.memory_write_u32(out + off, m.com_data(this, i))?;
+                }
+            }
+            Ok((0, 1))
+        }
         // SetCursorProperties(XHotSpot, YHotSpot, pCursorBitmap)
         10 => Ok((0, 3)),
         // SetCursorPosition(X, Y, Flags)
@@ -2081,12 +2803,56 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 3))
         }
-        // GetRasterStatus(pRasterStatus)
-        17 => Ok((0, 1)),
-        // SetGammaRamp(flags, pRamp)
-        18 => Ok((0, 2)),
-        // GetGammaRamp(pRamp)
-        19 => Ok((0, 1)),
+        // GetRasterStatus(pRasterStatus): escreve o `D3DRASTER_STATUS`
+        // (InVBlank@0, ScanLine@4). O HLE não tem VBlank real — reporta
+        // fora do VBlank, scanline 0 (o jogo que espera VBlank lê 0, não
+        // lixo de pilha).
+        17 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+                m.memory_write_u32(out + 4, 0)?;
+            }
+            Ok((0, 1))
+        }
+        // SetGammaRamp(flags, pRamp): guarda a rampa (256 entradas × RGB,
+        // u16 cada = 1536 bytes) para `GetGammaRamp` devolver.
+        18 => {
+            let ramp = args[1];
+            if ramp != 0 {
+                let mut bytes = vec![0u8; 768 * 2];
+                m.memory_read_buf(ramp, &mut bytes)?;
+                with_dev_state(m, this, |st| {
+                    for i in 0..768 {
+                        st.gamma[i] =
+                            u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+                    }
+                    st.gamma_set = true;
+                });
+            }
+            Ok((0, 2))
+        }
+        // GetGammaRamp(pRamp): devolve a rampa setada, ou a rampa identidade
+        // (i * 257 por canal) quando nunca foi setada.
+        19 => {
+            let out = args[0];
+            if out != 0 {
+                let bytes = with_dev_state(m, this, |st| {
+                    let mut buf = Vec::with_capacity(768 * 2);
+                    for i in 0..768 {
+                        let v = if st.gamma_set {
+                            st.gamma[i]
+                        } else {
+                            ((i % 256) as u16) * 257
+                        };
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                    buf
+                });
+                m.memory_write_buf(out, &bytes)?;
+            }
+            Ok((0, 1))
+        }
         // CreateTexture(w, h, levels, usage, format, pool, **tex)
         20 => {
             let out = args[6];
@@ -2135,6 +2901,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             } else {
                 (0, 0)
             };
+            TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
             // Layout de `data` da textura (definido aqui; lido por
             // `texture8`/`surface8` e pelo `emit_draw`):
             // `[0]`=w, `[1]`=h, `[2]`=níveis efetivos, `[3]`=formato D3D,
@@ -2232,6 +2999,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             } else {
                 (0, 0)
             };
+            TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
             // Mesmo layout de `data` da textura 2D, com a profundidade em
             // `[9]` (ver o comentário do `CreateTexture`).
             let tex = m.create_com_object(
@@ -2284,6 +3052,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             } else {
                 (0, 0)
             };
+            TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
             let tex = m.create_com_object(
                 "IDirect3DCubeTexture8",
                 emu_d3d8::IDIRECT3DCUBETEXTURE8,
@@ -2306,7 +3075,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let res = m.create_com_object(
                 "IDirect3DVertexBuffer8",
                 RESOURCE_BUFFER8_METHODS,
-                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this],
+                // Layout: [0]=addr, [1]=len, [2]=fvf, [3]=gpu, [4]=has_gpu,
+                // [5]=device, [6]=head da lista de private data,
+                // [7]=prioridade, [8]=usage, [9]=pool.
+                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3]],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -2322,7 +3094,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let res = m.create_com_object(
                 "IDirect3DIndexBuffer8",
                 RESOURCE_BUFFER8_METHODS,
-                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this],
+                // Mesmo layout do vertex buffer; [7]=prioridade,
+                // [8]=usage, [9]=pool.
+                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3]],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -2330,27 +3104,32 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 5))
         }
         // CreateRenderTarget(w, h, format, multisample, **surface)
+        // CreateRenderTarget(w, h, format, multisample, lockable, **surface):
+        // `ppSurface` é args[5] (`Lockable` é args[4]) — o código antigo
+        // lia args[4] como out e limpava 5 args em vez de 6, então o
+        // ponteiro da superfície nunca chegava ao jogo.
         25 => {
-            let out = args[4];
-            let surf = new_device_surface(m, this)?;
+            let out = args[5];
+            let surf = new_device_surface(m, this, args[0], args[1], args[2], false)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
-            Ok((0, 5))
+            Ok((0, 6))
         }
         // CreateDepthStencilSurface(w, h, format, multisample, **surface)
         26 => {
             let out = args[4];
-            let surf = new_device_surface(m, this)?;
+            let surf = new_device_surface(m, this, args[0], args[1], args[2], false)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
             Ok((0, 5))
         }
-        // CreateImageSurface(w, h, format, **surface)
+        // CreateImageSurface(w, h, format, **surface): SYSTEMMEM — com
+        // buffer de pixels do guest, para `LockRect`/`CopyRects`.
         27 => {
             let out = args[3];
-            let surf = new_device_surface(m, this)?;
+            let surf = new_device_surface(m, this, args[0], args[1], args[2], true)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -2362,7 +3141,103 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // `pop %esi` / `ret` desempilhavam deslocados e o `ret` pulava
         // para o `edi` salvo (0x1ff714, endereço de pilha) em vez do
         // retorno 0x52646c (Madagascar, após o fix do `GetDevice`).
-        28 => Ok((0, 5)),
+        //
+        // Cópia real (matriz de pools do D8VK §8): quando as duas
+        // superfícies têm buffer de pixels no guest (SYSTEMMEM /
+        // superfícies de textura), copia linha a linha com o pitch de
+        // cada uma (o pitch do último `LockRect`, ou w×bpp). Superfícies
+        // GPU-only (sem bits) não têm o que copiar — S_OK sem efeito.
+        // Validação do D3D8 real: superfícies NULL, formatos diferentes
+        // ou depth/stencil -> INVALIDCALL; rect fora da superfície ->
+        // INVALIDCALL.
+        28 => {
+            let (src, src_rects, count, dst, dst_rects) =
+                (args[0], args[1], args[2], args[3], args[4]);
+            if src == 0 || dst == 0 {
+                return Ok((D3DERR_INVALIDCALL, 5));
+            }
+            let (sfmt, dfmt) = (m.com_data(src, 4), m.com_data(dst, 4));
+            if sfmt != dfmt {
+                return Ok((D3DERR_INVALIDCALL, 5));
+            }
+            // Formatos depth/stencil não podem ser copiados (numeração
+            // D3D8: 70=D16_LOCKABLE, 71=D32, 73=D15S1, 75=D24S8, 77=D24X8,
+            // 79=D24X4S4, 80=D16).
+            if matches!(sfmt, 70 | 71 | 73 | 75 | 77 | 79 | 80) {
+                return Ok((D3DERR_INVALIDCALL, 5));
+            }
+            let (sbits, dbits) = (m.com_data(src, 5), m.com_data(dst, 5));
+            if sbits == 0 || dbits == 0 {
+                return Ok((0, 5));
+            }
+            let bpp = d3d_fmt_bpp(sfmt).max(1);
+            let (sw, sh) = (m.com_data(src, 0), m.com_data(src, 1));
+            let (dw, dh) = (m.com_data(dst, 0), m.com_data(dst, 1));
+            let src_pitch = {
+                let p = m.com_data(src, 7);
+                if p != 0 { p } else { sw.saturating_mul(bpp) }
+            };
+            let dst_pitch = {
+                let p = m.com_data(dst, 7);
+                if p != 0 { p } else { dw.saturating_mul(bpp) }
+            };
+            // Lista de rects: sem rects de origem -> a superfície inteira;
+            // sem rects de destino -> (0,0) com o tamanho da origem.
+            let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> = Vec::new();
+            if src_rects == 0 || count == 0 {
+                pairs.push((0, 0, sw, sh, 0, 0));
+            } else {
+                for i in 0..count {
+                    let Some((l, t, r, b)) =
+                        read_guest_rect(m, src_rects.wrapping_add(i * 16))
+                    else {
+                        return Ok((D3DERR_INVALIDCALL, 5));
+                    };
+                    let (dx, dy) = if dst_rects == 0 {
+                        (0, 0)
+                    } else {
+                        match read_guest_rect(m, dst_rects.wrapping_add(i * 16)) {
+                            Some((dl, dt, _, _)) => (dl, dt),
+                            None => return Ok((D3DERR_INVALIDCALL, 5)),
+                        }
+                    };
+                    pairs.push((l, t, r, b, dx, dy));
+                }
+            }
+            for (l, t, r, b, dx, dy) in pairs {
+                // Rect de origem tem que caber na origem; o de destino,
+                // no destino.
+                if l >= r || r > sw || t >= b || b > sh {
+                    return Ok((D3DERR_INVALIDCALL, 5));
+                }
+                let w = r - l;
+                let h = b - t;
+                if dx.checked_add(w).map_or(true, |x| x > dw)
+                    || dy.checked_add(h).map_or(true, |y| y > dh)
+                {
+                    return Ok((D3DERR_INVALIDCALL, 5));
+                }
+                let row_bytes = (w as usize).saturating_mul(bpp as usize);
+                let mut row = vec![0u8; row_bytes];
+                for y in 0..h as usize {
+                    let s = sbits
+                        .wrapping_add(((t as usize + y) as u32).saturating_mul(src_pitch))
+                        .wrapping_add(l.saturating_mul(bpp));
+                    let d = dbits
+                        .wrapping_add(((dy as usize + y) as u32).saturating_mul(dst_pitch))
+                        .wrapping_add(dx.saturating_mul(bpp));
+                    if m.mem.read(s, &mut row).is_err() || m.mem.write(d, &row).is_err() {
+                        break;
+                    }
+                }
+            }
+            // Se o destino pertence a uma textura, envia o nível à GPU.
+            let tex_this = m.com_data(dst, 2);
+            if tex_this != 0 {
+                submit_texture_upload(m, tex_this, m.com_data(dst, 3), None);
+            }
+            Ok((0, 5))
+        }
         // UpdateTexture(pSourceTexture, pDestTexture): copia o nível 0 da
         // origem para o destino (conteúdo HLE + GPU). As duas texturas
         // precisam ter o mesmo formato/dimensões no nível 0 (o D3D8 exige;
@@ -2406,7 +3281,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 if m.com.by_this(out).is_some() {
                     // `out` já é uma superfície: copiaria o front buffer nela.
                 } else {
-                    let surf = new_device_surface(m, this)?;
+                    // Front buffer tem o tamanho do back buffer.
+                    let (w, h, fmt) = backbuffer_dims(m, this);
+                    let surf = new_device_surface(m, this, w, h, fmt, false)?;
                     m.memory_write_u32(out, surf)?;
                 }
             }
@@ -2430,26 +3307,53 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 );
             }
             if a0 != 0 && m.com.by_this(a0).is_none() {
-                let surf = new_device_surface(m, this)?;
+                let (w, h, fmt) = backbuffer_dims(m, this);
+                let surf = new_device_surface(m, this, w, h, fmt, false)?;
                 m.memory_write_u32(a0, surf)?;
                 Ok((0, 1))
             } else {
+                // `SetRenderTarget` real: guarda o RT corrente em data[6] e
+                // o depth stencil em data[7] (para `GetRenderTarget` /
+                // `GetDepthStencilSurface` devolverem o que foi setado).
+                // NULL em args[0] = volta ao back buffer implícito.
+                if a0 != 0 {
+                    m.com_set_data(this, 6, a0);
+                } else {
+                    m.com_set_data(this, 6, 0);
+                }
+                m.com_set_data(this, 7, args[1]);
                 Ok((0, 2))
             }
         }
-        // GetRenderTarget(ppRenderTarget)
+        // GetRenderTarget(ppRenderTarget): devolve o RT setado por
+        // `SetRenderTarget`, ou o back buffer implícito quando nunca foi
+        // setado.
         32 => {
             let out = args[0];
-            let surface = new_device_surface(m, this)?;
+            let rt = m.com_data(this, 6);
+            let surface = if rt != 0 {
+                rt
+            } else {
+                let (w, h, fmt) = backbuffer_dims(m, this);
+                new_device_surface(m, this, w, h, fmt, false)?
+            };
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
             }
             Ok((0, 1))
         }
-        // GetDepthStencilSurface(ppZStencil)
+        // GetDepthStencilSurface(ppZStencil): devolve o DS setado por
+        // `SetRenderTarget`, ou uma superfície nova com o tamanho do back
+        // buffer quando nunca foi setado.
         33 => {
             let out = args[0];
-            let surface = new_device_surface(m, this)?;
+            let ds = m.com_data(this, 7);
+            let surface = if ds != 0 {
+                ds
+            } else {
+                let (w, h, _) = backbuffer_dims(m, this);
+                new_device_surface(m, this, w, h, 75, false)?
+            };
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
             }
@@ -2600,39 +3504,162 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let _ = m.memory_write_buf(args[0], &bytes);
             Ok((0, 1))
         }
-        // SetMaterial(pMaterial)
-        42 => Ok((0, 1)),
-        // GetMaterial(pMaterial)
-        43 => Ok((0, 1)),
-        // SetLight(index, pLight)
-        44 => Ok((0, 2)),
-        // GetLight(index, pLight)
-        45 => Ok((0, 2)),
-        // LightEnable(index, enable)
-        46 => Ok((0, 2)),
-        // GetLightEnable(index, pEnable)
-        47 => Ok((0, 2)),
-        // SetClipPlane(index, pPlane)
-        48 => Ok((0, 2)),
-        // GetClipPlane(index, pPlane)
-        49 => Ok((0, 2)),
+        // SetMaterial(pMaterial): guarda o `D3DMATERIAL8` (68 bytes = 17
+        // dwords: Diffuse@0, Ambient@16, Specular@32, Emissive@48,
+        // Power@64) para o `GetMaterial`.
+        42 => {
+            let ptr = args[0];
+            if ptr != 0 {
+                if let Some(vals) = read_u32_array(m, ptr, 17) {
+                    with_dev_state(m, this, |st| {
+                        st.material.copy_from_slice(&vals);
+                        st.material_set = true;
+                        if let Some(rec) = st.recording.as_mut() {
+                            rec.material = Some(st.material);
+                        }
+                    });
+                }
+            }
+            Ok((0, 1))
+        }
+        // GetMaterial(pMaterial): devolve o material setado, ou o material
+        // default do D3D8 (Diffuse e Ambient brancos, resto zero).
+        43 => {
+            let out = args[0];
+            if out != 0 {
+                let mat = with_dev_state(m, this, |st| {
+                    if st.material_set {
+                        st.material
+                    } else {
+                        let mut m: [u32; 17] = [0; 17];
+                        for i in 0..8 {
+                            m[i] = 0x3f80_0000; // 1.0f (Diffuse + Ambient)
+                        }
+                        m
+                    }
+                });
+                write_u32_array(m, out, &mat)?;
+            }
+            Ok((0, 1))
+        }
+        // SetLight(index, pLight): guarda o `D3DLIGHT8` (104 bytes = 26
+        // dwords) por índice, desligado até o `LightEnable`.
+        44 => {
+            let (idx, ptr) = (args[0], args[1]);
+            if ptr != 0 {
+                if let Some(vals) = read_u32_array(m, ptr, 26) {
+                    with_dev_state(m, this, |st| {
+                        let mut light = [0u32; 26];
+                        light.copy_from_slice(&vals);
+                        let enabled = st
+                            .lights
+                            .get(&idx)
+                            .map(|(_, e)| *e)
+                            .unwrap_or(false);
+                        st.lights.insert(idx, (light, enabled));
+                        if let Some(rec) = st.recording.as_mut() {
+                            rec.lights.insert(idx, (light, enabled));
+                        }
+                    });
+                }
+            }
+            Ok((0, 2))
+        }
+        // GetLight(index, pLight): devolve a luz setada; `INVALIDCALL` se
+        // a luz nunca foi setada (o D3D8 real exige `SetLight` antes).
+        45 => {
+            let (idx, out) = (args[0], args[1]);
+            if out != 0 {
+                let light = with_dev_state(m, this, |st| {
+                    st.lights.get(&idx).map(|(l, _)| *l)
+                });
+                match light {
+                    Some(l) => write_u32_array(m, out, &l)?,
+                    None => return Ok((D3DERR_INVALIDCALL, 2)),
+                }
+            }
+            Ok((0, 2))
+        }
+        // LightEnable(index, enable): guarda o flag (cria a entrada com
+        // luz zerada se a luz nunca foi setada — leniente; o D3D8 real
+        // exige `SetLight` antes, mas nenhum jogo depende do erro aqui).
+        46 => {
+            let (idx, enable) = (args[0], args[1] != 0);
+            with_dev_state(m, this, |st| {
+                let entry = st.lights.entry(idx).or_insert(([0; 26], false));
+                entry.1 = enable;
+                if let Some(rec) = st.recording.as_mut() {
+                    rec.lights.insert(idx, *entry);
+                }
+            });
+            Ok((0, 2))
+        }
+        // GetLightEnable(index, pEnable): devolve o flag (0 se a luz nunca
+        // foi setada nem habilitada).
+        47 => {
+            let (idx, out) = (args[0], args[1]);
+            if out != 0 {
+                let enabled = with_dev_state(m, this, |st| {
+                    st.lights.get(&idx).map(|(_, e)| *e).unwrap_or(false)
+                });
+                m.memory_write_u32(out, if enabled { 1 } else { 0 })?;
+            }
+            Ok((0, 2))
+        }
+        // SetClipPlane(index, pPlane): guarda os 4 floats (A, B, C, D).
+        48 => {
+            let (idx, ptr) = (args[0], args[1]);
+            if ptr != 0 {
+                if let Some(vals) = read_u32_array(m, ptr, 4) {
+                    with_dev_state(m, this, |st| {
+                        let plane = [
+                            f32::from_bits(vals[0]),
+                            f32::from_bits(vals[1]),
+                            f32::from_bits(vals[2]),
+                            f32::from_bits(vals[3]),
+                        ];
+                        st.clip_planes.insert(idx, plane);
+                        if let Some(rec) = st.recording.as_mut() {
+                            rec.clip_planes.insert(idx, plane);
+                        }
+                    });
+                }
+            }
+            Ok((0, 2))
+        }
+        // GetClipPlane(index, pPlane): devolve o plano setado (zeros se
+        // nunca foi setado).
+        49 => {
+            let (idx, out) = (args[0], args[1]);
+            if out != 0 {
+                let plane = with_dev_state(m, this, |st| {
+                    st.clip_planes.get(&idx).copied().unwrap_or([0.0; 4])
+                });
+                let vals: Vec<u32> = plane.iter().map(|f| f.to_bits()).collect();
+                write_u32_array(m, out, &vals)?;
+            }
+            Ok((0, 2))
+        }
         // SetRenderState(state, value)
         50 => {
+            // Guarda o estado para `GetRenderState` (e para state blocks) —
+            // antes o handler só acompanhava o trio de blend e o resto se
+            // perdia.
+            with_dev_state(m, this, |st| {
+                st.render_states.insert(args[0], args[1]);
+                if let Some(rec) = st.recording.as_mut() {
+                    rec.render_states.insert(args[0], args[1]);
+                }
+            });
             // 27 = D3DRS_ALPHABLENDENABLE, 19 = SRCBLEND, 20 = DESTBLEND.
             // O backend guarda o estado corrente e cada draw o fotografa
             // (`PendingDraw.blend`) — o pipeline de blend é escolhido por
             // draw, sem precisar de `SetPipeline` do HLE.
-            let mut blend_changed = false;
             match args[0] {
                 27 => {
                     m.counters.rs_blend_enable += 1;
                     if m.counters.rs_blend_enable <= 20 {
                         eprintln!("[tex] RS ALPHABLENDENABLE={}", args[1]);
-                    }
-                    let enable = args[1] != 0;
-                    if enable != m.blend_enable {
-                        m.blend_enable = enable;
-                        blend_changed = true;
                     }
                 }
                 19 => {
@@ -2640,59 +3667,162 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     if m.counters.rs_srcblend <= 20 {
                         eprintln!("[tex] RS SRCBLEND={}", args[1]);
                     }
-                    let src = blend_from_d3d(args[1]);
-                    if src != m.blend_src {
-                        m.blend_src = src;
-                        blend_changed = true;
-                    }
                 }
                 20 => {
                     m.counters.rs_dstblend += 1;
                     if m.counters.rs_dstblend <= 20 {
                         eprintln!("[tex] RS DESTBLEND={}", args[1]);
                     }
-                    let dst = blend_from_d3d(args[1]);
-                    if dst != m.blend_dst {
-                        m.blend_dst = dst;
-                        blend_changed = true;
-                    }
                 }
                 _ => {}
             }
-            if blend_changed {
-                if let Some(gpu) = m.gpu.as_mut() {
-                    let _ = gpu.submit(GpuCommand::SetBlend {
-                        enable: m.blend_enable,
-                        src: m.blend_src,
-                        dst: m.blend_dst,
-                    });
-                }
+            apply_blend_render_state(m, args[0], args[1]);
+            Ok((0, 2))
+        }
+        // GetRenderState(state, pValue): devolve o valor setado, ou o default
+        // do D3D8 quando o estado nunca foi setado.
+        51 => {
+            let out = args[1];
+            if out != 0 {
+                let value = with_dev_state(m, this, |st| {
+                    st.render_states
+                        .get(&args[0])
+                        .copied()
+                        .unwrap_or_else(|| render_state_default(args[0]))
+                });
+                m.memory_write_u32(out, value)?;
             }
             Ok((0, 2))
         }
-        // GetRenderState(state, pValue)
-        51 => Ok((0, 2)),
-        // BeginStateBlock
-        52 => Ok((0, 0)),
-        // EndStateBlock(pStateBlock)
-        53 => Ok((0, 1)),
-        // ApplyStateBlock(token)
-        54 => Ok((0, 1)),
-        // CaptureStateBlock(token)
-        55 => Ok((0, 1)),
-        // DeleteStateBlock(token)
-        56 => Ok((0, 1)),
-        // CreateStateBlock(type, pStateBlock)
-        57 => Ok((0, 2)),
-        // SetClipStatus(pClipStatus)
-        58 => Ok((0, 1)),
-        // GetClipStatus(pClipStatus)
-        59 => Ok((0, 1)),
-        // GetTexture(stage, **tex)
+        // BeginStateBlock: inicia a gravação de um state block. Falha com
+        // INVALIDCALL se já houver outro sendo gravado (D8VK §13).
+        52 => {
+            let already = with_dev_state(m, this, |st| st.recording.is_some());
+            if already {
+                return Ok((D3DERR_INVALIDCALL, 0));
+            }
+            with_dev_state(m, this, |st| {
+                st.recording = Some(StateBlock::default());
+            });
+            Ok((0, 0))
+        }
+        // EndStateBlock(pStateBlock): termina a gravação e escreve o token
+        // — o ponteiro do objeto state block (alocado no guest, 4 bytes).
+        // Falha se `pToken==NULL` ou não houver gravação em curso.
+        53 => {
+            let out = args[0];
+            if out == 0 {
+                return Ok((D3DERR_INVALIDCALL, 1));
+            }
+            let block = with_dev_state(m, this, |st| st.recording.take());
+            match block {
+                Some(b) => {
+                    let token = m.guest_alloc(4, 4);
+                    if token == 0 {
+                        return Ok((D3DERR_INVALIDCALL, 1));
+                    }
+                    with_dev_state(m, this, |st| {
+                        st.state_blocks.insert(token, b);
+                    });
+                    m.memory_write_u32(out, token)?;
+                    Ok((0, 1))
+                }
+                None => Ok((D3DERR_INVALIDCALL, 1)),
+            }
+        }
+        // ApplyStateBlock(token): aplica o estado capturado ao device.
+        // Token desconhecido → INVALIDCALL.
+        54 => {
+            let token = args[0];
+            let block = with_dev_state(m, this, |st| st.state_blocks.get(&token).cloned());
+            match block {
+                Some(b) => {
+                    apply_state_block(m, this, &b);
+                    Ok((0, 1))
+                }
+                None => Ok((D3DERR_INVALIDCALL, 1)),
+            }
+        }
+        // CaptureStateBlock(token): captura o estado corrente no bloco.
+        // Token desconhecido → INVALIDCALL.
+        55 => {
+            let token = args[0];
+            let exists = with_dev_state(m, this, |st| st.state_blocks.contains_key(&token));
+            if !exists {
+                return Ok((D3DERR_INVALIDCALL, 1));
+            }
+            let block = capture_state_block(m, this);
+            with_dev_state(m, this, |st| {
+                st.state_blocks.insert(token, block);
+            });
+            Ok((0, 1))
+        }
+        // DeleteStateBlock(token): apaga o bloco. Falha com INVALIDCALL se
+        // outro state block estiver sendo gravado (D8VK §13).
+        56 => {
+            let token = args[0];
+            let recording = with_dev_state(m, this, |st| st.recording.is_some());
+            if recording {
+                return Ok((D3DERR_INVALIDCALL, 1));
+            }
+            with_dev_state(m, this, |st| {
+                st.state_blocks.remove(&token);
+            });
+            Ok((0, 1))
+        }
+        // CreateStateBlock(type, pStateBlock): captura o estado corrente
+        // (o `type` — ALL=1, PIXELSTATE=2, VERTEXSTATE=3 — é ignorado: o
+        // HLE captura tudo, que é um superconjunto do pedido) e escreve o
+        // token. `pStateBlock==NULL` → INVALIDCALL.
+        57 => {
+            let out = args[1];
+            if out == 0 {
+                return Ok((D3DERR_INVALIDCALL, 2));
+            }
+            let token = m.guest_alloc(4, 4);
+            if token == 0 {
+                return Ok((D3DERR_INVALIDCALL, 2));
+            }
+            let block = capture_state_block(m, this);
+            with_dev_state(m, this, |st| {
+                st.state_blocks.insert(token, block);
+            });
+            m.memory_write_u32(out, token)?;
+            Ok((0, 2))
+        }
+        // SetClipStatus(pClipStatus): guarda o `D3DCLIPSTATUS8` (ClipUnion@0,
+        // ClipIntersection@4) nos slots de dados [8]/[9] do device.
+        58 => {
+            let ptr = args[0];
+            if ptr != 0 {
+                if let Some(vals) = read_u32_array(m, ptr, 2) {
+                    m.com_set_data(this, 8, vals[0]);
+                    m.com_set_data(this, 9, vals[1]);
+                }
+            }
+            Ok((0, 1))
+        }
+        // GetClipStatus(pClipStatus): devolve o clip status guardado.
+        59 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 8))?;
+                m.memory_write_u32(out + 4, m.com_data(this, 9))?;
+            }
+            Ok((0, 1))
+        }
+        // GetTexture(stage, **tex): devolve a textura bindada no stage
+        // (ou NULL quando não há nenhuma).
         60 => {
             let out = args[1];
             if out != 0 {
-                m.memory_write_u32(out, 0)?;
+                let stage = args[0] as usize;
+                let tex = if stage < 8 {
+                    m.bound_textures[stage].unwrap_or(0)
+                } else {
+                    0
+                };
+                m.memory_write_u32(out, tex)?;
             }
             Ok((0, 2))
         }
@@ -2703,6 +3833,11 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if stage < 8 {
                 m.bound_textures[stage] = if args[1] == 0 { None } else { Some(args[1]) };
             }
+            with_dev_state(m, this, |st| {
+                if let Some(rec) = st.recording.as_mut() {
+                    rec.textures.insert(args[0], args[1]);
+                }
+            });
             if args[1] != 0 {
                 m.counters.set_texture_nonnull += 1;
             }
@@ -2725,10 +3860,30 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 2))
         }
-        // GetTextureStageState(stage, type, pValue)
-        62 => Ok((0, 3)),
+        // GetTextureStageState(stage, type, pValue): devolve o valor setado,
+        // ou o default do D3D8 quando o tipo nunca foi setado.
+        62 => {
+            let out = args[2];
+            if out != 0 {
+                let value = with_dev_state(m, this, |st| {
+                    st.tss
+                        .get(&(args[0], args[1]))
+                        .copied()
+                        .unwrap_or_else(|| tss_default(args[1]))
+                });
+                m.memory_write_u32(out, value)?;
+            }
+            Ok((0, 3))
+        }
         // SetTextureStageState(stage, type, value)
         63 => {
+            // Guarda o estado para `GetTextureStageState` (e state blocks).
+            with_dev_state(m, this, |st| {
+                st.tss.insert((args[0], args[1]), args[2]);
+                if let Some(rec) = st.recording.as_mut() {
+                    rec.tss.insert((args[0], args[1]), args[2]);
+                }
+            });
             m.counters.tex_stage_state += 1;
             if m.counters.tex_stage_state <= 40 {
                 eprintln!(
@@ -2738,18 +3893,65 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 3))
         }
-        // ValidateDevice(pNumPasses)
-        64 => Ok((0, 1)),
-        // GetInfo(devInfoID, pDevInfoStruct, devInfoStructSize)
-        65 => Ok((0, 3)),
-        // SetPaletteEntries(paletteNumber, pEntries)
-        66 => Ok((0, 2)),
-        // GetPaletteEntries(paletteNumber, pEntries)
-        67 => Ok((0, 2)),
-        // SetCurrentTexturePalette(paletteNumber)
-        68 => Ok((0, 1)),
-        // GetCurrentTexturePalette(pPaletteNumber)
-        69 => Ok((0, 1)),
+        // ValidateDevice(pNumPasses): o estado corrente precisa de 1 passe.
+        64 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 1)?;
+            }
+            Ok((0, 1))
+        }
+        // GetInfo(devInfoID, pDevInfoStruct, devInfoStructSize): o HLE não
+        // coleta estatísticas de driver — zera a struct e devolve S_FALSE
+        // (D8VK §14: é o que o D3D9 faz para queries sem dados). `pData==NULL`
+        // → INVALIDCALL.
+        65 => {
+            let (id, ptr, size) = (args[0], args[1], args[2]);
+            let _ = id;
+            if ptr == 0 {
+                return Ok((D3DERR_INVALIDCALL, 3));
+            }
+            if size > 0 {
+                let _ = m.memory_write_buf(ptr, &vec![0u8; size as usize]);
+            }
+            Ok((1, 3)) // S_FALSE
+        }
+        // SetPaletteEntries(paletteNumber, pEntries): guarda as 256
+        // `PALETTEENTRY`s (4 bytes cada) da paleta corrente.
+        66 => {
+            let ptr = args[1];
+            if ptr != 0 {
+                if let Some(vals) = read_u32_array(m, ptr, 256) {
+                    with_dev_state(m, this, |st| {
+                        st.palette.copy_from_slice(&vals);
+                    });
+                }
+            }
+            Ok((0, 2))
+        }
+        // GetPaletteEntries(paletteNumber, pEntries): devolve a paleta.
+        67 => {
+            let out = args[1];
+            if out != 0 {
+                let pal = with_dev_state(m, this, |st| st.palette);
+                write_u32_array(m, out, &pal)?;
+            }
+            Ok((0, 2))
+        }
+        // SetCurrentTexturePalette(paletteNumber): guarda o número da
+        // paleta corrente no slot de dados [10] do device.
+        68 => {
+            m.com_set_data(this, 10, args[0]);
+            Ok((0, 1))
+        }
+        // GetCurrentTexturePalette(pPaletteNumber): devolve o número.
+        69 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 10))?;
+            }
+            Ok((0, 1))
+        }
         // DrawPrimitive(type, startVertex, primitiveCount)
         70 => {
             m.counters.draws += 1;
@@ -2795,38 +3997,190 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         }
         // ProcessVertices
         74 => Ok((0, 5)),
-        // CreateVertexShader(pDecl, pFunc, **shader, usage)
+        // CreateVertexShader(pDecl, pFunc, **shader, usage): parseia a
+        // declaração (deriva o FVF) e guarda os tokens da função; devolve
+        // um handle real — `(index<<1) | D3DFVF_RESERVED0` (bit 0 setado;
+        // é o que distingue handle de FVF direto, `d3d8types.h`).
+        // `pFunc==NULL` → pipeline fixo (função vazia). `pDecl==NULL` ou
+        // declaração sem terminador → INVALIDCALL.
         75 => {
-            let out = args[2];
-            if out != 0 {
-                m.memory_write_u32(out, 1)?; // handle 1 (fixo, será tratado no M11)
+            let (decl_ptr, func_ptr, out) = (args[0], args[1], args[2]);
+            if out == 0 || decl_ptr == 0 {
+                return Ok((D3DERR_INVALIDCALL, 4));
             }
+            let Some(decl) = read_shader_tokens(m, decl_ptr, 0xffff_ffff, 256) else {
+                return Ok((D3DERR_INVALIDCALL, 4));
+            };
+            let func = if func_ptr == 0 {
+                Vec::new()
+            } else {
+                match read_shader_tokens(m, func_ptr, 0x0000_ffff, 4096) {
+                    Some(f) => f,
+                    None => return Ok((D3DERR_INVALIDCALL, 4)),
+                }
+            };
+            let fvf = fvf_from_vs_declaration(&decl);
+            let handle = with_dev_state(m, this, |st| {
+                let idx = st.next_shader_handle;
+                st.next_shader_handle += 1;
+                let handle = (idx << 1) | 1;
+                st.vs_shaders.insert(
+                    handle,
+                    VsShader {
+                        decl,
+                        func,
+                        fvf,
+                    },
+                );
+                handle
+            });
+            m.memory_write_u32(out, handle)?;
             Ok((0, 4))
         }
         // SetVertexShader(handle): registra o FVF corrente — é ele que
         // descreve os vértices dos draws UP (slots 72/73), que não têm
         // vertex buffer com FVF próprio. O valor pode ser um código FVF
-        // direto (ex.: 0x144) ou um handle de `CreateVertexShader`.
+        // direto (ex.: 0x144, bit 0 limpo) ou um handle de
+        // `CreateVertexShader` (bit 0 setado): nesse caso o FVF é o
+        // derivado da declaração do shader. O handle fica em data[11].
         76 => {
             m.counters.set_vertex_shader += 1;
             if m.counters.set_vertex_shader <= 5 {
                 eprintln!("[d3d8] SetVertexShader({:#06x})", args[0]);
             }
-            m.current_fvf = args[0];
+            let handle = args[0];
+            if handle & 1 != 0 {
+                // Handle de shader: resolve o FVF da declaração.
+                let fvf = with_dev_state(m, this, |st| {
+                    st.vs_shaders.get(&handle).map(|s| s.fvf)
+                });
+                match fvf {
+                    Some(f) => {
+                        m.current_fvf = f;
+                        m.com_set_data(this, 11, handle);
+                        with_dev_state(m, this, |st| {
+                            if let Some(rec) = st.recording.as_mut() {
+                                rec.vs_handle = handle;
+                            }
+                        });
+                        Ok((0, 1))
+                    }
+                    None => Ok((D3DERR_INVALIDCALL, 1)),
+                }
+            } else {
+                m.current_fvf = handle;
+                m.com_set_data(this, 11, handle);
+                with_dev_state(m, this, |st| {
+                    if let Some(rec) = st.recording.as_mut() {
+                        rec.vs_handle = handle;
+                    }
+                });
+                Ok((0, 1))
+            }
+        }
+        // GetVertexShader(pHandle): devolve o handle corrente (ou o FVF
+        // direto, quando o jogo passou FVF em `SetVertexShader`).
+        77 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 11))?;
+            }
             Ok((0, 1))
         }
-        // GetVertexShader(pHandle)
-        77 => Ok((0, 1)),
-        // DeleteVertexShader(handle)
-        78 => Ok((0, 1)),
-        // SetVertexShaderConstant(reg, pData, count)
-        79 => Ok((0, 3)),
-        // GetVertexShaderConstant(reg, pData, count)
-        80 => Ok((0, 3)),
-        // GetVertexShaderDeclaration(handle, pData, pSize)
-        81 => Ok((0, 3)),
-        // GetVertexShaderFunction(handle, pData, pSize)
-        82 => Ok((0, 3)),
+        // DeleteVertexShader(handle): remove o shader; se era o corrente,
+        // limpa o FVF corrente.
+        78 => {
+            let handle = args[0];
+            with_dev_state(m, this, |st| {
+                st.vs_shaders.remove(&handle);
+            });
+            if m.com_data(this, 11) == handle {
+                m.com_set_data(this, 11, 0);
+                m.current_fvf = 0;
+            }
+            Ok((0, 1))
+        }
+        // SetVertexShaderConstant(reg, pData, count): guarda `count`
+        // `Vector4f` (4 floats cada) a partir de `reg`.
+        79 => {
+            let (reg, ptr, count) = (args[0], args[1], args[2]);
+            if ptr != 0 && count > 0 {
+                if let Some(vals) = read_u32_array(m, ptr, (count as usize) * 4) {
+                    with_dev_state(m, this, |st| {
+                        for i in 0..count {
+                            let base = (i as usize) * 4;
+                            st.vs_constants.insert(
+                                reg + i,
+                                [
+                                    f32::from_bits(vals[base]),
+                                    f32::from_bits(vals[base + 1]),
+                                    f32::from_bits(vals[base + 2]),
+                                    f32::from_bits(vals[base + 3]),
+                                ],
+                            );
+                        }
+                        if let Some(rec) = st.recording.as_mut() {
+                            for i in 0..count {
+                                let base = (i as usize) * 4;
+                                rec.vs_constants.insert(
+                                    reg + i,
+                                    [
+                                        f32::from_bits(vals[base]),
+                                        f32::from_bits(vals[base + 1]),
+                                        f32::from_bits(vals[base + 2]),
+                                        f32::from_bits(vals[base + 3]),
+                                    ],
+                                );
+                            }
+                        }
+                    });
+                }
+            }
+            Ok((0, 3))
+        }
+        // GetVertexShaderConstant(reg, pData, count): devolve as constantes
+        // (zeros quando nunca foram setadas).
+        80 => {
+            let (reg, out, count) = (args[0], args[1], args[2]);
+            if out != 0 && count > 0 {
+                let vals: Vec<u32> = with_dev_state(m, this, |st| {
+                    let mut v = Vec::with_capacity((count as usize) * 4);
+                    for i in 0..count {
+                        let c = st
+                            .vs_constants
+                            .get(&(reg + i))
+                            .copied()
+                            .unwrap_or([0.0; 4]);
+                        for f in c {
+                            v.push(f.to_bits());
+                        }
+                    }
+                    v
+                });
+                write_u32_array(m, out, &vals)?;
+            }
+            Ok((0, 3))
+        }
+        // GetVertexShaderDeclaration(handle, pData, pSize): protocolo
+        // MOREDATA (ver `get_shader_data`).
+        81 => {
+            let handle = args[0];
+            let shader = with_dev_state(m, this, |st| st.vs_shaders.get(&handle).cloned());
+            match shader {
+                Some(s) => get_shader_data(m, &s.decl, args[1], args[2]),
+                None => Ok((D3DERR_INVALIDCALL, 3)),
+            }
+        }
+        // GetVertexShaderFunction(handle, pData, pSize): idem, com os
+        // tokens da função.
+        82 => {
+            let handle = args[0];
+            let shader = with_dev_state(m, this, |st| st.vs_shaders.get(&handle).cloned());
+            match shader {
+                Some(s) => get_shader_data(m, &s.func, args[1], args[2]),
+                None => Ok((D3DERR_INVALIDCALL, 3)),
+            }
+        }
         // SetStreamSource(stream, pStreamData, stride)
         83 => {
             let vb = args[1];
@@ -2882,33 +4236,148 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 2))
         }
-        // CreatePixelShader(pFunc, **shader)
+        // CreatePixelShader(pFunc, **shader): guarda os tokens PS 1.x
+        // (o formato é o mesmo do D3D9 — o D8VK repassa direto); devolve
+        // um handle real — `(index<<1) | D3DFVF_RESERVED0`. `pFunc==NULL`
+        // ou função sem terminador → INVALIDCALL.
         87 => {
-            let out = args[1];
-            if out != 0 {
-                m.memory_write_u32(out, 1)?;
+            let (func_ptr, out) = (args[0], args[1]);
+            if out == 0 || func_ptr == 0 {
+                return Ok((D3DERR_INVALIDCALL, 2));
             }
+            let Some(func) = read_shader_tokens(m, func_ptr, 0x0000_ffff, 4096) else {
+                return Ok((D3DERR_INVALIDCALL, 2));
+            };
+            let handle = with_dev_state(m, this, |st| {
+                let idx = st.next_shader_handle;
+                st.next_shader_handle += 1;
+                let handle = (idx << 1) | 1;
+                st.ps_shaders.insert(handle, func);
+                handle
+            });
+            m.memory_write_u32(out, handle)?;
             Ok((0, 2))
         }
-        // SetPixelShader(handle)
-        88 => Ok((0, 1)),
-        // GetPixelShader(pHandle)
-        89 => Ok((0, 1)),
-        // DeletePixelShader(handle)
-        90 => Ok((0, 1)),
-        // SetPixelShaderConstant(reg, pData, count)
-        91 => Ok((0, 3)),
-        // GetPixelShaderConstant(reg, pData, count)
-        92 => Ok((0, 3)),
-        // GetPixelShaderFunction(handle, pData, pSize)
-        93 => Ok((0, 3)),
+        // SetPixelShader(handle): guarda o handle corrente em data[12];
+        // NULL (0) desliga o pixel shader. Um handle que não veio do
+        // `CreatePixelShader` (nem existe mais após o `DeletePixelShader`)
+        // é INVALIDCALL — igual ao `SetVertexShader` para handles de VS.
+        88 => {
+            let handle = args[0];
+            if handle != 0 {
+                let known = with_dev_state(m, this, |st| st.ps_shaders.contains_key(&handle));
+                if !known {
+                    return Ok((D3DERR_INVALIDCALL, 1));
+                }
+            }
+            m.com_set_data(this, 12, handle);
+            with_dev_state(m, this, |st| {
+                if let Some(rec) = st.recording.as_mut() {
+                    rec.ps_handle = handle;
+                }
+            });
+            Ok((0, 1))
+        }
+        // GetPixelShader(pHandle): devolve o handle corrente.
+        89 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 12))?;
+            }
+            Ok((0, 1))
+        }
+        // DeletePixelShader(handle): remove o shader; se era o corrente,
+        // limpa o handle corrente.
+        90 => {
+            let handle = args[0];
+            with_dev_state(m, this, |st| {
+                st.ps_shaders.remove(&handle);
+            });
+            if m.com_data(this, 12) == handle {
+                m.com_set_data(this, 12, 0);
+            }
+            Ok((0, 1))
+        }
+        // SetPixelShaderConstant(reg, pData, count): guarda `count`
+        // `Vector4f` a partir de `reg`.
+        91 => {
+            let (reg, ptr, count) = (args[0], args[1], args[2]);
+            if ptr != 0 && count > 0 {
+                if let Some(vals) = read_u32_array(m, ptr, (count as usize) * 4) {
+                    with_dev_state(m, this, |st| {
+                        for i in 0..count {
+                            let base = (i as usize) * 4;
+                            let c = [
+                                f32::from_bits(vals[base]),
+                                f32::from_bits(vals[base + 1]),
+                                f32::from_bits(vals[base + 2]),
+                                f32::from_bits(vals[base + 3]),
+                            ];
+                            st.ps_constants.insert(reg + i, c);
+                            if let Some(rec) = st.recording.as_mut() {
+                                rec.ps_constants.insert(reg + i, c);
+                            }
+                        }
+                    });
+                }
+            }
+            Ok((0, 3))
+        }
+        // GetPixelShaderConstant(reg, pData, count): devolve as constantes
+        // (zeros quando nunca foram setadas).
+        92 => {
+            let (reg, out, count) = (args[0], args[1], args[2]);
+            if out != 0 && count > 0 {
+                let vals: Vec<u32> = with_dev_state(m, this, |st| {
+                    let mut v = Vec::with_capacity((count as usize) * 4);
+                    for i in 0..count {
+                        let c = st
+                            .ps_constants
+                            .get(&(reg + i))
+                            .copied()
+                            .unwrap_or([0.0; 4]);
+                        for f in c {
+                            v.push(f.to_bits());
+                        }
+                    }
+                    v
+                });
+                write_u32_array(m, out, &vals)?;
+            }
+            Ok((0, 3))
+        }
+        // GetPixelShaderFunction(handle, pData, pSize): protocolo MOREDATA.
+        93 => {
+            let handle = args[0];
+            let func = with_dev_state(m, this, |st| st.ps_shaders.get(&handle).cloned());
+            match func {
+                Some(f) => get_shader_data(m, &f, args[1], args[2]),
+                None => Ok((D3DERR_INVALIDCALL, 3)),
+            }
+        }
         // DrawRectPatch / DrawTriPatch
         94 | 95 => Ok((0, 3)),
         // DeletePatch(handle)
         96 => Ok((0, 2)),
-        // CreateQuery(type, **query)
-        97 => Ok((0, 3)),
         _ => Ok((0, 0)),
+    }
+}
+
+/// Dimensões do back buffer do device (da swap chain implícita, ou do
+/// display quando ela não existe) — para `GetBackBuffer`/`GetRenderTarget`/
+/// `GetDepthStencilSurface`/`GetFrontBuffer` criarem superfícies com
+/// dimensões reais em vez de 0×0.
+fn backbuffer_dims(m: &Machine, device: Address) -> (u32, u32, u32) {
+    let chain = m.com_data(device, 1);
+    if chain != 0 {
+        (
+            m.com_data(chain, 1),
+            m.com_data(chain, 2),
+            m.com_data(chain, 3),
+        )
+    } else {
+        let (dw, dh) = m.display_size();
+        (dw, dh, 22)
     }
 }
 
@@ -2918,13 +4387,34 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
 /// `GetRenderTarget`, `GetDepthStencilSurface` e o getter de
 /// `SetRenderTarget`). O layout é o das superfícies de textura, com
 /// `[8]`=device (para o `GetDevice`) e `[9]`=head da lista de private
-/// data; `[0..8]` ficam 0 — sem dimensões (o `GetDesc` não escreve nada)
-/// nem pai (o `GetContainer` devolve NULL), como antes.
-fn new_device_surface(m: &mut Machine, device: Address) -> EmuResult<Address> {
+/// data; `[0]`=w, `[1]`=h, `[4]`=fmt (para o `GetDesc` reportar as
+/// dimensões reais). `with_bits` aloca um buffer de pixels do guest
+/// (SYSTEMMEM, usado pelo `CreateImageSurface` para `LockRect`/`CopyRects`
+/// terem onde escrever); render targets e depth stencil são GPU-only.
+fn new_device_surface(
+    m: &mut Machine,
+    device: Address,
+    w: u32,
+    h: u32,
+    fmt: u32,
+    with_bits: bool,
+) -> EmuResult<Address> {
+    let bits = if with_bits {
+        let size = w
+            .saturating_mul(h)
+            .saturating_mul(d3d_fmt_bpp(fmt).max(1));
+        if size > 0 {
+            m.guest_alloc(size, 16)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     m.create_com_object(
         "IDirect3DSurface8",
         emu_d3d8::IDIRECT3DSURFACE8,
-        vec![0, 0, 0, 0, 0, 0, 0, 0, device, 0],
+        vec![w, h, 0, 0, fmt, bits, 0, 0, device, 0],
     )
 }
 
@@ -3167,12 +4657,16 @@ fn swap_chain8(
 
 /// Métodos de `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`.
 ///
-/// Os 10 primeiros são o layout D3D8 (`GetType`=7, `Lock`=8, `Unlock`=9).
-/// O jogo (RenderWare, `0x57ccd7`/`0x57cd72`) também chama `Lock`/`Unlock`
-/// nos índices 11/12 — o layout D3D9, em que o recurso tem 3 métodos a
-/// mais (`SetPriority`/`GetPriority`/`PreLoad`) e `GetType` vai para 10.
-/// A vtable carrega os dois layouts (o `dispatch` aceita ambos), senão
-/// `[vtable+0x2c]` lia 0 (o terminador) e o jogo saltava para o endereço 0.
+/// O layout real do D3D8 (`d3d8.h:759–781` VB, `885–907` IB) tem 14
+/// entradas: `SetPriority`=7, `GetPriority`=8, `PreLoad`=9, `GetType`=10,
+/// `Lock`=11, `Unlock`=12, `GetDesc`=13 (ver
+/// `out/d3d8-original-findings.md` §1.1). O comentário antigo dizia o
+/// contrário (que 7/8/9 eram `GetType`/`Lock`/`Unlock` e 11/12 o "layout
+/// D3D9") — estava invertido: 11/12 são os slots reais (é por isso que o
+/// RenderWare funciona — ele chama o slot real em `0x57ccd7`/`0x57cd72`);
+/// 7/8 eram fantasmas que colidiam com `SetPriority`/`GetPriority`
+/// (pilha deslocada / `Lock` com args lixo) e o 13 (`GetDesc`) faltava
+/// (o terminador 0 fazia o jogo saltar para o endereço 0).
 const RESOURCE_BUFFER8_METHODS: &[&str] = &[
     "QueryInterface",
     "AddRef",
@@ -3181,16 +4675,17 @@ const RESOURCE_BUFFER8_METHODS: &[&str] = &[
     "SetPrivateData",
     "GetPrivateData",
     "FreePrivateData",
+    "SetPriority",
+    "GetPriority",
+    "PreLoad",
     "GetType",
     "Lock",
     "Unlock",
-    "GetType",
-    "Lock",
-    "Unlock",
+    "GetDesc",
 ];
 
 /// `IDirect3DVertexBuffer8` / `IDirect3DIndexBuffer8`: a vtable é idêntica
-/// (`GetDevice`...`Lock`/`Unlock`); só muda o tipo de recurso.
+/// (`GetDevice`...`Lock`/`Unlock`/`GetDesc`); só muda o tipo de recurso.
 ///
 /// Layout de `data` (definido em `CreateVertexBuffer`/`CreateIndexBuffer`):
 /// - `[0]` = endereço do buffer de guest (conteúdo real);
@@ -3199,6 +4694,10 @@ const RESOURCE_BUFFER8_METHODS: &[&str] = &[
 /// - `[3]` = `GpuResource` no backend (0 = sem backend);
 /// - `[4]` = 1 se o `GpuResource` é válido;
 /// - `[5]` = device (`IDirect3DDevice8`) que criou o buffer (para o `GetDevice`).
+/// - `[6]` = head da lista de private data (ver `set_private_data`).
+/// - `[7]` = prioridade (`SetPriority`/`GetPriority`).
+/// - `[8]` = usage (para o `GetDesc`).
+/// - `[9]` = pool (para o `GetDesc` e o gate do `SetPriority`).
 fn resource_buffer8(
     m: &mut Machine,
     kind: &str,
@@ -3221,14 +4720,32 @@ fn resource_buffer8(
             }
             Ok((0, 1))
         }
-        // SetPrivateData / GetPrivateData / FreePrivateData
-        4..=6 => Ok((0, 1)),
+        // SetPrivateData / GetPrivateData / FreePrivateData (slots 4-6):
+        // o mesmo padrão das texturas/superfícies, com o head em `data[6]`
+        // (D8VK `ComPrivateData` por GUID).
+        4 => set_private_data(m, this, 6, args),
+        5 => get_private_data(m, this, 6, args),
+        6 => free_private_data(m, this, 6, args),
+        // SetPriority(priority) -> prioridade ANTIGA (D8VK: só recursos
+        // MANAGED mudam a prioridade; os outros devolvem a atual sem
+        // alterar). Mesmo padrão da textura (`data[10]` lá, `data[7]` aqui).
+        7 => {
+            let old = m.com_data(this, 7);
+            if m.com_data(this, 9) == D3DPOOL_MANAGED {
+                m.com_set_data(this, 7, args[0]);
+            }
+            Ok((old, 1))
+        }
+        // GetPriority -> prioridade guardada (0 por omissão).
+        8 => Ok((m.com_data(this, 7), 0)),
+        // PreLoad(): no-op por design — o buffer já é enviado à GPU no
+        // `Unlock`, então não há nada para "pré-carregar".
+        9 => Ok((0, 0)),
         // GetType -> D3DRTYPE_VERTEXBUFFER (6) / D3DRTYPE_INDEXBUFFER (7).
-        // Índice 10 é o `GetType` do layout D3D9 (ver RESOURCE_BUFFER8_METHODS).
-        7 | 10 => Ok((if kind == "vertex" { 6 } else { 7 }, 0)),
-        // Lock(offset, size, **ppbData, flags). Índice 11 é o `Lock` do
-        // layout D3D9 (o jogo o usa em 0x57ccd7).
-        8 | 11 => {
+        10 => Ok((if kind == "vertex" { 6 } else { 7 }, 0)),
+        // Lock(offset, size, **ppbData, flags). O jogo (RenderWare) usa o
+        // slot real 11 (ver §1.1 do levantamento D3D8-original).
+        11 => {
             let offset = args[0];
             let size = args[1];
             let out = args[2];
@@ -3248,8 +4765,7 @@ fn resource_buffer8(
             Ok((0, 4))
         }
         // Unlock() — synca o conteúdo para a GPU via UpdateBuffer.
-        // Índice 12 é o `Unlock` do layout D3D9.
-        9 | 12 => {
+        12 => {
             let gpu = m.com_data(this, 3);
             // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
             let has_gpu = m.com_data(this, 4) != 0;
@@ -3268,6 +4784,31 @@ fn resource_buffer8(
                 }
             }
             Ok((0, 0))
+        }
+        // GetDesc(pDesc): `D3DVERTEXBUFFER_DESC` (24 bytes: Format@0,
+        // Type@4, Usage@8, Pool@12, Size@16, FVF@20) ou
+        // `D3DINDEXBUFFER_DESC` (20 bytes, sem FVF). O `Format` do VB é
+        // `D3DFMT_VERTEXDATA` (100); o do IB é o formato de índice
+        // guardado em `data[2]`. `out` NULL -> INVALIDCALL.
+        13 => {
+            let out = args[0];
+            if out == 0 {
+                return Ok((D3DERR_INVALIDCALL, 1));
+            }
+            let (fmt, ty) = if kind == "vertex" {
+                (100, 6)
+            } else {
+                (m.com_data(this, 2), 7)
+            };
+            m.memory_write_u32(out, fmt)?;
+            m.memory_write_u32(out + 4, ty)?;
+            m.memory_write_u32(out + 8, m.com_data(this, 8))?;
+            m.memory_write_u32(out + 12, m.com_data(this, 9))?;
+            m.memory_write_u32(out + 16, m.com_data(this, 1))?;
+            if kind == "vertex" {
+                m.memory_write_u32(out + 20, m.com_data(this, 2))?;
+            }
+            Ok((0, 1))
         }
         // Slots extras (não existem na vtable D3D8; defensivo).
         _ => Ok((0, 0)),

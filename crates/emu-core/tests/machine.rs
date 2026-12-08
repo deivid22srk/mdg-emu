@@ -951,12 +951,17 @@ fn surface_get_device_devolve_o_device_que_criou_a_textura() {
         0x8B, 0x10, // mov edx,[eax]
         0xFF, 0x92, 0x1C, 0x00, 0x00, 0x00, // call [edx+0x1c] (GetContainer)
     ]);
-    // CreateRenderTarget(64, 64, 0x15, 0, &rt)
+    // CreateRenderTarget(64, 64, 0x15, 0, 0, &rt): o D3D8 real tem 6
+    // parâmetros (Width, Height, Format, MultiSample, Lockable,
+    // ppSurface) — o `Lockable` é o 5º. O teste antigo empilhava só 5
+    // (sem Lockable), casando com a implementação antiga que lia args[4]
+    // como out e limpava 5.
     code.push(0xA1);
     code.extend_from_slice(&device_out.to_le_bytes());
     code.push(0x68);
     code.extend_from_slice(&rt_out.to_le_bytes());
     code.extend_from_slice(&[
+        0x6A, 0x00, // push 0 (lockable)
         0x6A, 0x00, // push 0 (multisample)
         0x6A, 0x15, // push 0x15 (fmt)
         0x6A, 0x40, // push 64 (h)

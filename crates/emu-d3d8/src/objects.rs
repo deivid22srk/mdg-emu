@@ -122,7 +122,6 @@ pub const IDIRECT3DDEVICE8: &[&str] = &[
     "DrawRectPatch",
     "DrawTriPatch",
     "DeletePatch",
-    "CreateQuery",
 ];
 
 /// `IDirect3DSurface8`.
@@ -276,7 +275,10 @@ mod tests {
         assert_eq!(IDIRECT3DDEVICE8[36], "Clear");
         assert_eq!(IDIRECT3DDEVICE8[50], "SetRenderState");
         assert_eq!(IDIRECT3DDEVICE8[70], "DrawPrimitive");
-        assert_eq!(IDIRECT3DDEVICE8.len(), 98);
+        // 97 entradas (0–96, termina em `DeletePatch`): o `CreateQuery`
+        // do slot 97 era um fantasma D3D9 (não existe no D3D8).
+        assert_eq!(IDIRECT3DDEVICE8.len(), 97);
+        assert_eq!(IDIRECT3DDEVICE8[96], "DeletePatch");
         assert_eq!(IDIRECT3DSWAPCHAIN8[3], "Present");
         assert_eq!(IDIRECT3DSWAPCHAIN8[4], "GetBackBuffer");
         assert_eq!(IDIRECT3DSWAPCHAIN8.len(), 5);

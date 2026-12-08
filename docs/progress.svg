@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 858" width="1000" height="858" role="img" aria-label="Progress map: D3D8 interfaces: 102/195 (52%); Win32 HLE (by DLL): 151/269 (56%); DirectInput / DirectSound: 13/104 (12%)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 858" width="1000" height="858" role="img" aria-label="Progress map: D3D8 interfaces: 167/195 (86%); Win32 HLE (by DLL): 151/269 (56%); DirectInput / DirectSound: 13/104 (12%)">
 <rect x="0" y="0" width="1000" height="858" fill="#0d1117"/>
 <defs>
 <linearGradient id="scale" x1="0" y1="0" x2="1" y2="0">
@@ -7,11 +7,11 @@
 <stop offset="100%" stop-color="#2ea043"/>
 </linearGradient>
 </defs>
-<text x="4" y="21" font-family="sans-serif" font-size="16" fill="#ffffff">D3D8 interfaces: 52% (102/195)</text>
-<g><title>IDirect3DDevice8: 26/94 (28%) — 15 partial, 53 stub</title>
-<rect x="0.00" y="30.00" width="482.05" height="300.00" fill="#de7e45" stroke="#0d1117" stroke-width="2"/>
-<text x="5.00" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">Device8: 26/94 (28%)</text>
-<text x="5.00" y="62.00" font-family="sans-serif" font-size="11" fill="#ffffff">15 partial · 53 stub</text>
+<text x="4" y="21" font-family="sans-serif" font-size="16" fill="#ffffff">D3D8 interfaces: 86% (167/195)</text>
+<g><title>IDirect3DDevice8: 80/94 (85%) — 4 partial, 10 stub</title>
+<rect x="0.00" y="30.00" width="482.05" height="300.00" fill="#64a642" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">Device8: 80/94 (85%)</text>
+<text x="5.00" y="62.00" font-family="sans-serif" font-size="11" fill="#ffffff">4 partial · 10 stub</text>
 </g>
 <g><title>IDirect3DCubeTexture8: 13/16 (81%) — 1 partial, 2 stub</title>
 <rect x="482.05" y="30.00" width="164.10" height="150.00" fill="#73a742" stroke="#0d1117" stroke-width="2"/>
@@ -31,20 +31,20 @@
 <text x="651.15" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">14/16 (88%)</text>
 <text x="651.15" y="78.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 2 stub</text>
 </g>
-<g><title>IDirect3D8: 5/13 (38%) — 2 partial, 6 stub</title>
-<rect x="646.15" y="195.52" width="148.72" height="134.48" fill="#e09643" stroke="#0d1117" stroke-width="2"/>
-<text x="651.15" y="211.52" font-family="sans-serif" font-size="12" fill="#0d1117">D3D8: 5/13 (38%)</text>
-<text x="651.15" y="227.52" font-family="sans-serif" font-size="11" fill="#0d1117">2 partial · 6 stub</text>
+<g><title>IDirect3D8: 8/13 (62%) — 0 partial, 5 stub</title>
+<rect x="646.15" y="195.52" width="148.72" height="134.48" fill="#b8ae41" stroke="#0d1117" stroke-width="2"/>
+<text x="651.15" y="211.52" font-family="sans-serif" font-size="12" fill="#0d1117">D3D8: 8/13 (62%)</text>
+<text x="651.15" y="227.52" font-family="sans-serif" font-size="11" fill="#0d1117">0 partial · 5 stub</text>
 </g>
-<g><title>IDirect3DIndexBuffer8: 6/11 (55%) — 0 partial, 5 stub</title>
-<rect x="794.87" y="30.00" width="102.56" height="165.00" fill="#d1b141" stroke="#0d1117" stroke-width="2"/>
-<text x="799.87" y="46.00" font-family="sans-serif" font-size="12" fill="#0d1117">IndexBuffer8</text>
-<text x="799.87" y="62.00" font-family="sans-serif" font-size="12" fill="#0d1117">6/11 (55%)</text>
+<g><title>IDirect3DIndexBuffer8: 10/11 (91%) — 0 partial, 1 stub</title>
+<rect x="794.87" y="30.00" width="102.56" height="165.00" fill="#4fa343" stroke="#0d1117" stroke-width="2"/>
+<text x="799.87" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">IndexBuffer8</text>
+<text x="799.87" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">10/11 (91%)</text>
 </g>
-<g><title>IDirect3DVertexBuffer8: 6/11 (55%) — 0 partial, 5 stub</title>
-<rect x="897.44" y="30.00" width="102.56" height="165.00" fill="#d1b141" stroke="#0d1117" stroke-width="2"/>
-<text x="902.44" y="46.00" font-family="sans-serif" font-size="12" fill="#0d1117">VB8</text>
-<text x="902.44" y="62.00" font-family="sans-serif" font-size="12" fill="#0d1117">6/11 (55%)</text>
+<g><title>IDirect3DVertexBuffer8: 10/11 (91%) — 0 partial, 1 stub</title>
+<rect x="897.44" y="30.00" width="102.56" height="165.00" fill="#4fa343" stroke="#0d1117" stroke-width="2"/>
+<text x="902.44" y="46.00" font-family="sans-serif" font-size="12" fill="#ffffff">VB8</text>
+<text x="902.44" y="62.00" font-family="sans-serif" font-size="12" fill="#ffffff">10/11 (91%)</text>
 </g>
 <g><title>IDirect3DSurface8: 8/8 (100%) — 0 partial, 0 stub</title>
 <rect x="794.87" y="195.00" width="91.17" height="135.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
