@@ -55,6 +55,13 @@ struct EmuState {
     /// Caminho do driver Vulkan personalizado (Turnip/AdrenoTools, `.so`
     /// extraído para o armazenamento interno); `None` = driver do sistema.
     driver_path: Mutex<Option<String>>,
+    /// Resultado da inicialização do Vulkan no Android (nome do device ou
+    /// o motivo da falha). O `eprintln` do Rust não chega ao logcat, então
+    /// o status é exposto por `nativeGpuStatus()` para o app logar — sem
+    /// isto é impossível saber no celular se a GPU inicializou (a tela
+    /// branca do Antz era indistinguível de "Vulkan falhou" e "Vulkan ok
+    /// mas sem apresentação").
+    gpu_status: Mutex<Option<String>>,
     /// Argumentos de linha de comando do jogo (ex.: `"-C2"` para o Antz);
     /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
     /// vai para `Machine::cmdline_args` antes do `load_pe`.
@@ -76,6 +83,7 @@ static STATE: EmuState = EmuState {
     window: Mutex::new(0),
     game_exe: Mutex::new(None),
     driver_path: Mutex::new(None),
+    gpu_status: Mutex::new(None),
     cmdline_args: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
@@ -220,11 +228,21 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 Ok(mut gpu) => match gpu.init() {
                     Ok(name) => {
                         eprintln!("[mdg-emu] gpu android: {name} ({display_w}x{display_h})");
+                        *STATE.gpu_status.lock().unwrap() =
+                            Some(format!("gpu android: {name} ({display_w}x{display_h})"));
                         machine.gpu = Some(Box::new(gpu));
                     }
-                    Err(e) => eprintln!("[mdg-emu] gpu init falhou: {e}"),
+                    Err(e) => {
+                        eprintln!("[mdg-emu] gpu init falhou: {e}");
+                        *STATE.gpu_status.lock().unwrap() =
+                            Some(format!("gpu init falhou: {e}"));
+                    }
                 },
-                Err(e) => eprintln!("[mdg-emu] gpu indisponivel: {e}"),
+                Err(e) => {
+                    eprintln!("[mdg-emu] gpu indisponivel: {e}");
+                    *STATE.gpu_status.lock().unwrap() =
+                        Some(format!("gpu indisponivel: {e}"));
+                }
             }
         }
         #[cfg(not(target_os = "android"))]
@@ -511,6 +529,28 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLastError(
     _this: JClass,
 ) -> jstring {
     let msg = LAST_ERROR
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    match env.new_string(msg) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeGpuStatus() -> String`: resultado da inicialização do Vulkan
+/// (ex.: `"gpu android: Adreno (TM) 660 (2400x1080)"` ou
+/// `"gpu indisponivel: <motivo>"`; "" se ainda não tentou). O `eprintln`
+/// do Rust não chega ao logcat, então o app lê isto e loga — é a única
+/// forma de confirmar no celular se a GPU inicializou.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGpuStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    let msg = STATE
+        .gpu_status
         .lock()
         .unwrap()
         .clone()

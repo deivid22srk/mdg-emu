@@ -77,6 +77,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var lastFrames = 0L
     private var currentFps = 0
     private var lastConfigAt = 0L
+    private var gpuStatusLogged = false
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
         if (!NativeBridge.isAvailable) {
@@ -207,6 +208,17 @@ class GameSession(private val appContext: android.content.Context) {
                 jitSupported = values[5] == 1,
             )
         }
+        // Status da GPU (só uma vez por sessão): o `eprintln` do Rust não
+        // chega ao logcat, então o núcleo expõe o resultado da
+        // inicialização do Vulkan aqui — é o que confirma no celular se a
+        // GPU inicializou ou falhou (e o motivo).
+        if (!gpuStatusLogged) {
+            val gpu = runCatching { NativeBridge.nativeGpuStatus() }.getOrDefault("")
+            if (gpu.isNotBlank()) {
+                gpuStatusLogged = true
+                LogStore.log("native", gpu)
+            }
+        }
     }
 
     private fun stopInternal(notifyNative: Boolean) {
@@ -225,6 +237,7 @@ class GameSession(private val appContext: android.content.Context) {
         lastFpsAt = 0
         lastFrames = 0
         currentFps = 0
+        gpuStatusLogged = false
         if (wasActive) LogStore.log("game", "sessão encerrada")
     }
 

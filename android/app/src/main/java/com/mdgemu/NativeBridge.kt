@@ -116,6 +116,9 @@ object NativeBridge {
     /** Motivo da última falha de início ("" se nenhuma). */
     external fun nativeLastError(): String
 
+    /** Resultado da inicialização do Vulkan ("" se ainda não tentou). */
+    external fun nativeGpuStatus(): String
+
     /** `[instruções executadas, quadros, modo]` — para o overlay. */
     external fun nativeStats(): LongArray
 

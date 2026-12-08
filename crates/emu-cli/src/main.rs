@@ -381,7 +381,14 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             // Apresenta o quadro atual (o `Present` do jogo já foi submetido ao
             // backend Vulkan; aqui só bombeamos o X11).
             let _ = plat.present(win);
-            if !matches!(last, Ok(emu_api::cpu::StepResult::Continue)) {
+            // Fim de fatia por orçamento esgotado NÃO é erro: o
+            // `machine.run` retorna `Err(Internal("orçamento..."))` ao fim
+            // de cada fatia (como no loop JNI do Android); só sai do laço
+            // com saída limpa ou erro real. Sem isto o run em janela
+            // executava só a primeira fatia de 2M e saía — o jogo nunca
+            // chegava a apresentar nada.
+            let budget_done = matches!(&last, Err(emu_api::EmuError::Internal(msg)) if msg.contains("orçamento"));
+            if !matches!(last, Ok(emu_api::cpu::StepResult::Continue)) && !budget_done {
                 break;
             }
             if close {

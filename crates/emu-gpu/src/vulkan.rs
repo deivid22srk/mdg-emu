@@ -185,6 +185,15 @@ pub struct VulkanGpu {
     swapchain: vk::SwapchainKHR,
     swap_images: Vec<vk::Image>,
     swap_views: Vec<vk::ImageView>,
+    /// Extensão das imagens do swapchain (do `choose_extent` no init —
+    /// no Android é o tamanho real da superfície, ex. 2400x1080, enquanto
+    /// o `rt_extent` é o back buffer do jogo, ex. 1024x768).
+    swap_extent: Extent2D,
+    /// A imagem do swapchain aceita `TRANSFER_DST` (verificado em
+    /// `caps.supported_usage_flags` no init): sem ele o blit do
+    /// `rt_image` para a swap image não é possível e o Present cai para
+    /// só o clear (comportamento antigo).
+    swap_blit: bool,
 
     rt_image: vk::Image,
     rt_memory: vk::DeviceMemory,
@@ -314,6 +323,7 @@ impl VulkanGpu {
         let mut swapchain = vk::SwapchainKHR::null();
         let mut swap_images = Vec::new();
         let mut swap_views = Vec::new();
+        let mut swap_blit = false;
         let mut format = vk::Format::B8G8R8A8_UNORM;
         let mut extent = Extent2D {
             width: config.width,
@@ -378,6 +388,29 @@ impl VulkanGpu {
 
             let swl = ash::khr::swapchain::Device::new(&instance, &device);
             let image_count = (caps.min_image_count + 1).min(3);
+            // Uso das imagens do swapchain: só o que a superfície
+            // suporta (`supported_usage_flags`). `COLOR_ATTACHMENT` é
+            // obrigatório (o clear/blit escreve nelas); `TRANSFER_SRC`
+            // e `TRANSFER_DST` são opcionais — o Adreno (e outros
+            // drivers móveis) pode não aceitar `TRANSFER_SRC`, e pedir
+            // um uso não suportado faz o `create_swapchain` falhar e o
+            // backend inteiro cair (o celular ficava sem Vulkan e sem
+            // apresentação nenhuma). O `TRANSFER_DST` habilita o blit
+            // do `rt_image` para a swap image no Present (ver `submit`).
+            let mut swap_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            if caps
+                .supported_usage_flags
+                .contains(vk::ImageUsageFlags::TRANSFER_SRC)
+            {
+                swap_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+            }
+            let swap_blit_inner = caps
+                .supported_usage_flags
+                .contains(vk::ImageUsageFlags::TRANSFER_DST);
+            if swap_blit_inner {
+                swap_usage |= vk::ImageUsageFlags::TRANSFER_DST;
+            }
+            swap_blit = swap_blit_inner;
             let sc_info = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface)
                 .min_image_count(image_count)
@@ -388,9 +421,7 @@ impl VulkanGpu {
                     height: extent.height,
                 })
                 .image_array_layers(1)
-                .image_usage(
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
-                )
+                .image_usage(swap_usage)
                 .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
                 .pre_transform(caps.current_transform)
                 .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
@@ -521,6 +552,8 @@ impl VulkanGpu {
             swapchain,
             swap_images,
             swap_views,
+            swap_extent: extent,
+            swap_blit,
             rt_image,
             rt_memory,
             rt_view,
@@ -656,6 +689,117 @@ impl VulkanGpu {
 
             device
                 .end_command_buffer(self.cmd)
+                .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Copia o `rt_image` (já renderizado, em `TRANSFER_SRC_OPTIMAL`)
+    /// para a imagem do swapchain, com escala se os extents diferem
+    /// (back buffer do jogo vs. superfície). Grava no `self.cmd` sem
+    /// submeter — o chamador (o `Present` com superfície) submete com
+    /// os semáforos e apresenta. Ao fim, a swap image está em
+    /// `PRESENT_SRC_KHR`. Só chamar quando `swap_blit` é true (a swap
+    /// image foi criada com `TRANSFER_DST`).
+    fn blit_to_swapchain(&mut self, swap_image: vk::Image) -> EmuResult<()> {
+        let device = &self.device;
+        let cmd = self.cmd;
+        let src_extent = self.rt_extent;
+        let dst_extent = self.swap_extent;
+        // SAFETY: command buffer com RESET_COMMAND_BUFFER; imagens válidas.
+        unsafe {
+            device
+                .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("reset_command_buffer: {e}")))?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device
+                .begin_command_buffer(cmd, &begin)
+                .map_err(|e| EmuError::Gpu(format!("begin_command_buffer: {e}")))?;
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+            // A swap image recém-adquirida está em UNDEFINED (o conteúdo
+            // é descartável — o blit cobre a imagem inteira).
+            let to_dst = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(swap_image)
+                .subresource_range(range)
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_dst],
+            );
+            let blit = vk::ImageBlit::default()
+                .src_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .src_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: src_extent.width as i32,
+                        y: src_extent.height as i32,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .dst_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: dst_extent.width as i32,
+                        y: dst_extent.height as i32,
+                        z: 1,
+                    },
+                ]);
+            device.cmd_blit_image(
+                cmd,
+                self.rt_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                swap_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[blit],
+                vk::Filter::LINEAR,
+            );
+            let to_present = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(swap_image)
+                .subresource_range(range)
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::empty());
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_present],
+            );
+            device
+                .end_command_buffer(cmd)
                 .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
         }
         Ok(())
@@ -2221,16 +2365,20 @@ impl GpuBackend for VulkanGpu {
                     a: 1.0,
                 });
                 if self.has_surface {
-                    // Draws com superfície ainda não são renderizados
-                    // (só o caminho headless tem render pass); descarta.
+                    // Renderiza o frame no `rt_image` (draws + clear), como
+                    // o caminho headless: antes os draws eram descartados
+                    // aqui e só o clear chegava na tela — o jogo nunca
+                    // aparecia no celular (tela branca). Ao fim, o
+                    // `rt_image` está em `TRANSFER_SRC_OPTIMAL`, pronto
+                    // para o blit.
                     if !self.pending_draws.is_empty() {
-                        if !self.surface_draws_logged {
-                            self.surface_draws_logged = true;
-                            eprintln!(
-                                "[vulkan] draws descartados: Present com superfície ainda não renderiza draws (só headless)"
-                            );
-                        }
-                        self.pending_draws.clear();
+                        self.record_and_submit_frame(false, color)?;
+                    } else {
+                        // Sem draws: só a limpeza no `rt_image`.
+                        let image = self.rt_image;
+                        self.record_and_submit_clear(color, image, false)?;
+                        self.submit_and_wait()?;
+                        self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
                     }
                     // Adquire a imagem (empréstimo curto).
                     let (index, image) = {
@@ -2247,7 +2395,25 @@ impl GpuBackend for VulkanGpu {
                         .map_err(|e| EmuError::Gpu(format!("acquire_next_image: {e}")))?;
                         (index, self.swap_images[index as usize])
                     };
-                    self.record_and_submit_clear(color, image, true)?;
+                    if self.swap_blit {
+                        // Copia o frame renderizado para a swap image, com
+                        // escala (`rt_image` é o back buffer do jogo, ex.
+                        // 1024x768; a swap image é a superfície, ex.
+                        // 2400x1080). Grava no `self.cmd` — o submit com
+                        // os semáforos abaixo o envia.
+                        self.blit_to_swapchain(image)?;
+                    } else {
+                        // Sem `TRANSFER_DST` na swap image: só o clear,
+                        // como antes (o jogo não aparece, mas ao menos a
+                        // cor de clear chega na tela).
+                        if !self.surface_draws_logged {
+                            self.surface_draws_logged = true;
+                            eprintln!(
+                                "[vulkan] swapchain sem TRANSFER_DST: Present sem blit (só clear)"
+                            );
+                        }
+                        self.record_and_submit_clear(color, image, true)?;
+                    }
                     let device = &self.device;
                     let cmd = self.cmd;
                     // SAFETY: objetos válidos.
