@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 emu-api = { path = "../emu-api" }
+emu-input = { path = "../emu-input" }
 emu-mem = { path = "../emu-mem" }
 emu-pe = { path = "../emu-pe" }
 emu-cpu = { path = "../emu-cpu" }

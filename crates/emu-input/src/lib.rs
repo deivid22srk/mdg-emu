@@ -35,6 +35,23 @@ pub const SHOULDER_R: u32 = 12;
 /// Número de slots de botão (IDs 0..BUTTON_COUNT).
 const BUTTON_COUNT: usize = 16;
 
+/// Tamanho do estado do teclado DirectInput (um byte por scan-code DIK).
+const KEYBOARD_STATE_SIZE: usize = 256;
+/// Tamanho do `DIMOUSESTATE2` (lX/lY/lZ + 8 botões).
+const MOUSE_STATE_SIZE: usize = 20;
+/// Tamanho do `DIJOYSTATE2` (o formato de 272 bytes que o jogo lê).
+const JOY_STATE_SIZE: usize = 272;
+/// Escala dos eixos do joystick: o `DIPROP_RANGE` padrão do DirectInput
+/// é [-1000, 1000]; o jogo (RenderWare) lê os eixos nessa escala.
+const JOY_AXIS_RANGE: f32 = 1000.0;
+
+/// Mapeamento dos botões do gamepad virtual para os índices de
+/// `rgbButtons` do `DIJOYSTATE2`: D-pad, A/B/X/Y, Start/Select, ombros.
+const JOY_BUTTON_MAP: [u32; 12] = [
+    DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y, START,
+    SELECT, SHOULDER_L, SHOULDER_R,
+];
+
 /// Eixos de um analógico, em [-1, 1]: x para a direita, y para baixo
 /// (convenção do `MotionEvent`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -57,6 +74,221 @@ static LEFT_Y: AtomicU32 = AtomicU32::new(0);
 static RIGHT_X: AtomicU32 = AtomicU32::new(0);
 static RIGHT_Y: AtomicU32 = AtomicU32::new(0);
 static BUTTONS: Mutex<[bool; BUTTON_COUNT]> = Mutex::new([false; BUTTON_COUNT]);
+
+/// Teclado: um slot por scan-code DIK (0..256). `true` = pressionada.
+static KEYS: Mutex<[bool; KEYBOARD_STATE_SIZE]> = Mutex::new([false; KEYBOARD_STATE_SIZE]);
+
+/// Mouse: movimento relativo acumulado desde a última leitura
+/// (`DIMOUSESTATE2` é relativo — o jogo lê e o acumulado zera) + botões.
+static MOUSE_DX: AtomicU32 = AtomicU32::new(0);
+static MOUSE_DY: AtomicU32 = AtomicU32::new(0);
+static MOUSE_DZ: AtomicU32 = AtomicU32::new(0);
+static MOUSE_BUTTONS: Mutex<[bool; 8]> = Mutex::new([false; 8]);
+
+/// Teclas seguradas via `EMU_KEYS` (lista de códigos DIK em hexadecimal,
+/// separados por vírgula — ex. `EMU_KEYS=1c,39` segura Enter e Espaço).
+/// Lida uma vez (lazy); serve para validar o input no desktop sem um
+/// telefone. No Android as teclas vêm de `set_key` (JNI).
+fn emu_keys() -> &'static [u8] {
+    use std::sync::OnceLock;
+    static KEYS_ENV: OnceLock<Vec<u8>> = OnceLock::new();
+    KEYS_ENV.get_or_init(|| {
+        std::env::var("EMU_KEYS").map_or(Vec::new(), |v| {
+            v.split(',')
+                .filter_map(|s| u8::from_str_radix(s.trim(), 16).ok())
+                .collect()
+        })
+    })
+}
+
+/// Gamepad segurado via `EMU_PAD` (tokens separados por vírgula — ex.
+/// `EMU_PAD=lx=1000,a` segura o stick esquerdo todo para a direita e o
+/// botão A). Eixos: `lx=<v>`, `ly=<v>`, `rx=<v>`, `ry=<v>` com v em
+/// [-1000, 1000] (escala DirectInput); botões: `a`, `b`, `x`, `y`,
+/// `start`, `select`, `up`, `down`, `left`, `right`, `lb`, `rb`.
+/// Serve para validar o input de gamepad no desktop sem um telefone
+/// (o teste decisivo do menu do Madagascar: o check-value 0x200fffb0
+/// compara "valor >= 300" e nunca é TRUE com o gamepad neutro — ver
+/// testf-findings.md §9). No Android os eixos/botões vêm de `set_axis` /
+/// `set_button` (JNI); o `EMU_PAD` sobrepõe os eixos e soma os botões.
+/// Lido a cada `joy_state_bytes()` (sem cache — ao contrário do
+/// `EMU_KEYS` — para os testes poderem ligar/desligar sem corrida).
+#[derive(Debug, Default)]
+struct PadEnv {
+    lx: Option<i32>,
+    ly: Option<i32>,
+    rx: Option<i32>,
+    ry: Option<i32>,
+    buttons: Vec<u32>,
+}
+
+fn parse_pad_env(s: &str) -> PadEnv {
+    let mut pad = PadEnv::default();
+    for tok in s.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some((name, val)) = t.split_once('=') {
+            let Ok(v) = val.trim().parse::<i32>() else {
+                continue;
+            };
+            let v = v.clamp(-1000, 1000);
+            match name.trim() {
+                "lx" => pad.lx = Some(v),
+                "ly" => pad.ly = Some(v),
+                "rx" => pad.rx = Some(v),
+                "ry" => pad.ry = Some(v),
+                _ => {}
+            }
+        } else {
+            let id = match t {
+                "a" => Some(BUTTON_A),
+                "b" => Some(BUTTON_B),
+                "x" => Some(BUTTON_X),
+                "y" => Some(BUTTON_Y),
+                "start" => Some(START),
+                "select" => Some(SELECT),
+                "up" => Some(DPAD_UP),
+                "down" => Some(DPAD_DOWN),
+                "left" => Some(DPAD_LEFT),
+                "right" => Some(DPAD_RIGHT),
+                "lb" => Some(SHOULDER_L),
+                "rb" => Some(SHOULDER_R),
+                _ => None,
+            };
+            if let Some(id) = id {
+                pad.buttons.push(id);
+            }
+        }
+    }
+    pad
+}
+
+fn emu_pad() -> PadEnv {
+    std::env::var("EMU_PAD").map_or(PadEnv::default(), |v| parse_pad_env(&v))
+}
+
+/// Registra uma tecla pressionada (`true`) ou liberada (`false`).
+/// `dik` é o scan-code DirectInput (ex. `0x1C` = DIK_RETURN/Enter).
+pub fn set_key(dik: u8, pressed: bool) {
+    KEYS.lock().unwrap()[dik as usize] = pressed;
+}
+
+/// Lê o estado de uma tecla (`false` para `dik` fora de 0..256 — impossível
+/// para `u8` — ou não pressionada).
+pub fn key(dik: u8) -> bool {
+    KEYS.lock().unwrap()[dik as usize]
+}
+
+/// Estado do teclado no formato do DirectInput: 256 bytes, um por DIK,
+/// `0x80` onde pressionada. Inclui as teclas de `EMU_KEYS` e as de
+/// `set_key`. (O `EMU_AUTOENTER` é aplicado pelo `GetDeviceState`, não aqui.)
+pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
+    let keys = KEYS.lock().unwrap();
+    let mut out = [0u8; KEYBOARD_STATE_SIZE];
+    for (i, pressed) in keys.iter().enumerate() {
+        if *pressed {
+            out[i] = 0x80;
+        }
+    }
+    for &dik in emu_keys() {
+        out[dik as usize] = 0x80;
+    }
+    out
+}
+
+/// Acumula movimento relativo do mouse (em "micks", como o DirectInput).
+pub fn move_mouse(dx: i32, dy: i32, dz: i32) {
+    MOUSE_DX.fetch_add(dx as u32, Ordering::Relaxed);
+    MOUSE_DY.fetch_add(dy as u32, Ordering::Relaxed);
+    MOUSE_DZ.fetch_add(dz as u32, Ordering::Relaxed);
+}
+
+/// Registra um botão do mouse pressionado (`true`) ou liberado (`false`).
+/// Índices 0..8 (0 = esquerdo, 1 = direito, 2 = meio, resto = extras).
+pub fn set_mouse_button(index: usize, pressed: bool) {
+    if index < 8 {
+        MOUSE_BUTTONS.lock().unwrap()[index] = pressed;
+    }
+}
+
+/// Estado do mouse no formato `DIMOUSESTATE2` (20 bytes): `lX`/`lY`/`lZ`
+/// (`i32` little-endian) + `rgbButtons[8]` (`0x80` onde pressionada).
+/// Consome o movimento acumulado (a leitura zera os deltas — o próximo
+/// `GetDeviceState` só vê o movimento novo).
+pub fn mouse_state_bytes() -> [u8; MOUSE_STATE_SIZE] {
+    let dx = MOUSE_DX.swap(0, Ordering::Relaxed) as i32;
+    let dy = MOUSE_DY.swap(0, Ordering::Relaxed) as i32;
+    let dz = MOUSE_DZ.swap(0, Ordering::Relaxed) as i32;
+    let buttons = MOUSE_BUTTONS.lock().unwrap();
+    let mut out = [0u8; MOUSE_STATE_SIZE];
+    out[0..4].copy_from_slice(&dx.to_le_bytes());
+    out[4..8].copy_from_slice(&dy.to_le_bytes());
+    out[8..12].copy_from_slice(&dz.to_le_bytes());
+    for (i, pressed) in buttons.iter().enumerate() {
+        if *pressed {
+            out[12 + i] = 0x80;
+        }
+    }
+    out
+}
+
+/// Converte um eixo [-1, 1] para a escala do `DIPROP_RANGE` padrão
+/// ([-1000, 1000]) do DirectInput.
+fn joy_axis(v: f32) -> i32 {
+    (sanitize(v) * JOY_AXIS_RANGE).round() as i32
+}
+
+/// Estado do gamepad no formato `DIJOYSTATE2` (272 bytes): analógico
+/// esquerdo em `lX`/`lY`, direito em `lRx`/`lRy`, POVs centralizados
+/// (`0xFFFFFFFF` = sem direção) e os 12 botões do gamepad virtual em
+/// `rgbButtons[0..12]` (`0x80` onde pressionado). Velocidades, acelerações,
+/// forças e sliders ficam zero (o jogo não os usa).
+pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
+    let left = axis(STICK_LEFT);
+    let right = axis(STICK_RIGHT);
+    let buttons = BUTTONS.lock().unwrap();
+    let pad = emu_pad();
+    let mut out = [0u8; JOY_STATE_SIZE];
+    let mut put_i32 = |off: usize, v: i32| out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    // `EMU_PAD` sobrepõe o eixo (o valor do env vence o do JNI).
+    put_i32(0, pad.lx.unwrap_or_else(|| joy_axis(left.x))); // lX
+    put_i32(4, pad.ly.unwrap_or_else(|| joy_axis(left.y))); // lY
+    put_i32(8, 0); // lZ
+    put_i32(12, pad.rx.unwrap_or_else(|| joy_axis(right.x))); // lRx
+    put_i32(16, pad.ry.unwrap_or_else(|| joy_axis(right.y))); // lRy
+    put_i32(20, 0); // lRz
+    // rglSlider[2] (24, 28) fica zero.
+    // rgdwPOV[4] (32, 36, 40, 44): 0xFFFFFFFF = centrado (sem direção).
+    for i in 0..4 {
+        out[32 + i * 4..36 + i * 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    }
+    // rgbButtons[128] (48..176): os 12 botões do gamepad virtual.
+    // `EMU_PAD` soma os botões (OR com os do JNI).
+    for (i, &id) in JOY_BUTTON_MAP.iter().enumerate() {
+        if buttons[id as usize] || pad.buttons.contains(&id) {
+            out[48 + i] = 0x80;
+        }
+    }
+    // lVX..rglFSlider (176..272: velocidade, aceleração, força) ficam zero.
+    out
+}
+
+/// Zera todo o estado de entrada (teclas, mouse, botões e eixos).
+/// Para testes e para a camada JNI (ex.: ao trocar de jogo).
+pub fn reset_all() {
+    *KEYS.lock().unwrap() = [false; KEYBOARD_STATE_SIZE];
+    MOUSE_DX.store(0, Ordering::Relaxed);
+    MOUSE_DY.store(0, Ordering::Relaxed);
+    MOUSE_DZ.store(0, Ordering::Relaxed);
+    *MOUSE_BUTTONS.lock().unwrap() = [false; 8];
+    *BUTTONS.lock().unwrap() = [false; BUTTON_COUNT];
+    LEFT_X.store(0, Ordering::Relaxed);
+    LEFT_Y.store(0, Ordering::Relaxed);
+    RIGHT_X.store(0, Ordering::Relaxed);
+    RIGHT_Y.store(0, Ordering::Relaxed);
+}
 
 /// Escreve os eixos de um analógico. `stick` fora de {0, 1} é ignorado;
 /// valores fora de [-1, 1] (ou não-finitos) são saturados para o intervalo.
@@ -122,5 +354,102 @@ mod tests {
         set_button(BUTTON_A, false);
         assert!(!button(BUTTON_A));
         assert!(!button(99));
+    }
+
+    #[test]
+    fn keyboard_state_bytes_marks_pressed_dik() {
+        reset_all();
+        set_key(0x1C, true); // DIK_RETURN
+        set_key(0x39, true); // DIK_SPACE
+        let state = keyboard_state_bytes();
+        assert_eq!(state.len(), 256);
+        assert_eq!(state[0x1C], 0x80);
+        assert_eq!(state[0x39], 0x80);
+        assert_eq!(state[0x00], 0);
+        assert_eq!(state[0x02], 0);
+        assert!(key(0x1C));
+        assert!(!key(0x02));
+        set_key(0x1C, false);
+        assert_eq!(keyboard_state_bytes()[0x1C], 0);
+        reset_all();
+    }
+
+    #[test]
+    fn mouse_state_bytes_is_dimousestate2_and_consumes_deltas() {
+        reset_all();
+        move_mouse(10, -5, 1);
+        set_mouse_button(0, true);
+        set_mouse_button(2, true);
+        let state = mouse_state_bytes();
+        assert_eq!(state.len(), 20);
+        assert_eq!(i32::from_le_bytes(state[0..4].try_into().unwrap()), 10);
+        assert_eq!(i32::from_le_bytes(state[4..8].try_into().unwrap()), -5);
+        assert_eq!(i32::from_le_bytes(state[8..12].try_into().unwrap()), 1);
+        assert_eq!(state[12], 0x80);
+        assert_eq!(state[13], 0);
+        assert_eq!(state[14], 0x80);
+        assert_eq!(state[19], 0);
+        // Segunda leitura: os deltas foram consumidos (zero), os botões ficam.
+        let state2 = mouse_state_bytes();
+        assert_eq!(i32::from_le_bytes(state2[0..4].try_into().unwrap()), 0);
+        assert_eq!(state2[12], 0x80);
+        reset_all();
+    }
+
+    #[test]
+    fn joy_state_bytes_is_dijoystate2() {
+        reset_all();
+        set_axis(STICK_LEFT, 0.5, -1.0);
+        set_axis(STICK_RIGHT, -0.25, 0.0);
+        set_button(BUTTON_A, true);
+        set_button(START, true);
+        let state = joy_state_bytes();
+        assert_eq!(state.len(), 272);
+        assert_eq!(i32::from_le_bytes(state[0..4].try_into().unwrap()), 500); // lX
+        assert_eq!(i32::from_le_bytes(state[4..8].try_into().unwrap()), -1000); // lY
+        assert_eq!(i32::from_le_bytes(state[8..12].try_into().unwrap()), 0); // lZ
+        assert_eq!(i32::from_le_bytes(state[12..16].try_into().unwrap()), -250); // lRx
+        assert_eq!(i32::from_le_bytes(state[16..20].try_into().unwrap()), 0); // lRy
+        // POVs centralizados.
+        for i in 0..4 {
+            assert_eq!(
+                u32::from_le_bytes(state[32 + i * 4..36 + i * 4].try_into().unwrap()),
+                0xFFFF_FFFF
+            );
+        }
+        // rgbButtons: A -> índice 4, START -> índice 8.
+        assert_eq!(state[48 + 4], 0x80);
+        assert_eq!(state[48 + 8], 0x80);
+        assert_eq!(state[48], 0);
+        assert_eq!(state[48 + 5], 0);
+        // Velocidades/acelerações/forças zeradas (176..272).
+        assert!(state[176..272].iter().all(|&b| b == 0));
+        reset_all();
+    }
+
+    #[test]
+    fn parse_pad_env_parses_axes_and_buttons() {
+        let pad = parse_pad_env("lx=1000,a");
+        assert_eq!(pad.lx, Some(1000));
+        assert_eq!(pad.ly, None);
+        assert_eq!(pad.rx, None);
+        assert_eq!(pad.ry, None);
+        assert_eq!(pad.buttons, vec![BUTTON_A]);
+
+        let pad = parse_pad_env("lx=-500, ly=250, rx=1000, ry=-1000, start, rb, up");
+        assert_eq!(pad.lx, Some(-500));
+        assert_eq!(pad.ly, Some(250));
+        assert_eq!(pad.rx, Some(1000));
+        assert_eq!(pad.ry, Some(-1000));
+        assert_eq!(pad.buttons, vec![START, SHOULDER_R, DPAD_UP]);
+
+        // Saturação e tokens inválidos ignorados.
+        let pad = parse_pad_env("lx=5000,ly=-9999,foo,zz=1,b");
+        assert_eq!(pad.lx, Some(1000));
+        assert_eq!(pad.ly, Some(-1000));
+        assert_eq!(pad.buttons, vec![BUTTON_B]);
+
+        assert_eq!(parse_pad_env("").lx, None);
+        assert!(parse_pad_env("").buttons.is_empty());
     }
 }

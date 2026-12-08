@@ -161,6 +161,28 @@ pub trait HleContext {
     /// Retira a próxima mensagem da fila.
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)>;
 
+    /// Espia a próxima mensagem da fila SEM retirá-la (o `PeekMessage`
+    /// com `PM_NOREMOVE`).
+    ///
+    /// Implementação padrão: drena a fila e a re-enfileira na mesma ordem,
+    /// devolvendo a primeira mensagem. É O(n) na fila, mas a fila tem
+    /// poucas mensagens (uma handful) e a chamada é síncrona (o guest não
+    /// roda durante um handler HLE), então a ordem é preservada. Quem tem
+    /// acesso direto à fila (ex. o `Machine`) pode sobrescrever com um
+    /// `front()` O(1) — a sobrescrita vive em `crates/emu-core/src/lib.rs`
+    /// (não aqui).
+    fn peek_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
+        let mut msgs = Vec::new();
+        while let Some(m) = self.pop_msg() {
+            msgs.push(m);
+        }
+        let first = msgs.first().copied();
+        for (hwnd, msg, wparam, lparam) in msgs {
+            self.post_msg(hwnd, msg, wparam, lparam);
+        }
+        first
+    }
+
     /// Chama o `WndProc` do guest com `(hwnd, msg, wparam, lparam)` e devolve o
     /// resultado. Usado pelo `DispatchMessageA`.
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32>;

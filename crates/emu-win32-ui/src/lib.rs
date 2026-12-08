@@ -640,24 +640,23 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let msg = ctx.arg32(0)?;
     let remove = ctx.arg32(4)?;
     // Modo de teste: injeta ENTER periodicamente para pular a intro/menu.
+    // A injeção POSTA na fila (em vez de escrever direto na struct), para
+    // sobreviver ao par Peek+Get do RenderWare: o Peek com PM_NOREMOVE
+    // espia sem consumir, e o GetMessage devolve a mensagem real.
     if std::env::var("EMU_AUTOENTER").is_ok() {
         let n = AUTOENTER.fetch_add(1, Ordering::Relaxed);
         if n % 256 == 200 {
-            let hwnd = ctx.main_hwnd();
-            if msg != 0 {
-                ctx.memory_write_u32(msg, hwnd)?;
-                ctx.memory_write_u32(msg + 4, 0x0100)?; // WM_KEYDOWN
-                ctx.memory_write_u32(msg + 8, 0x0D)?; // VK_RETURN
-                ctx.memory_write_u32(msg + 12, 0)?;
-                ctx.memory_write_u32(msg + 16, 0)?;
-                ctx.memory_write_u32(msg + 20, 0)?;
-                ctx.memory_write_u32(msg + 24, 0)?;
-            }
-            let _ = remove;
-            return Ok(1);
+            ctx.post_msg(ctx.main_hwnd(), 0x0100, 0x0D, 0); // WM_KEYDOWN VK_RETURN
         }
     }
-    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
+    // wRemoveMsg: PM_REMOVE (1) tira da fila, PM_NOREMOVE (0) só espia.
+    // Antes o handler ignorava o flag e SEMPRE tirava — com PM_NOREMOVE a
+    // mensagem era consumida pelo Peek e perdida para o GetMessage, e o
+    // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
+    // (Os filtros wMsgFilterMin/Max continuam ignorados, como antes: o
+    // loop do RenderWare usa 0,0 — todas as mensagens.)
+    let next = if remove != 0 { ctx.pop_msg() } else { ctx.peek_msg() };
+    let Some((hwnd, message, wparam, lparam)) = next else {
         return Ok(0); // nada na fila
     };
     if msg != 0 {
@@ -669,26 +668,46 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.memory_write_u32(msg + 20, 0)?; // pt.x
         ctx.memory_write_u32(msg + 24, 0)?; // pt.y
     }
-    let _ = remove;
-    Ok(1) // PM_REMOVE
+    Ok(1)
 }
 
 fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // IMPORTANTE: devolver 0 significa "WM_QUIT" e encerra o loop do jogo.
-    // Devolvemos uma mensagem WM_NULL (no-op) para manter o loop vivo, e
-    // cedemos a vez para que as threads de trabalho (engine) rodem.
+    // GetMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax): devolve a
+    // próxima mensagem REAL da fila. Antes sempre devolvia um WM_NULL
+    // falso — a mensagem que o PeekMessage tinha consumido era perdida e o
+    // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
+    // Fila vazia: WM_NULL + yield (o GetMessage real bloquearia até chegar
+    // uma mensagem; aqui ceder a vez mantém o loop vivo e as threads do
+    // engine rodam). WM_QUIT (0x0012): escreve a struct e devolve 0 — é o
+    // sinal de fim do loop no Win32 real.
     let msg = ctx.arg32(0)?;
+    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
+        if msg != 0 {
+            let hwnd = ctx.main_hwnd();
+            ctx.memory_write_u32(msg, hwnd)?; // hwnd
+            ctx.memory_write_u32(msg + 4, 0)?; // message = WM_NULL
+            ctx.memory_write_u32(msg + 8, 0)?; // wParam
+            ctx.memory_write_u32(msg + 12, 0)?; // lParam
+            ctx.memory_write_u32(msg + 16, 0)?; // time
+            ctx.memory_write_u32(msg + 20, 0)?; // pt.x
+            ctx.memory_write_u32(msg + 24, 0)?; // pt.y
+        }
+        ctx.request_yield();
+        return Ok(1);
+    };
     if msg != 0 {
-        let hwnd = ctx.main_hwnd();
-        ctx.memory_write_u32(msg, hwnd)?; // hwnd
-        ctx.memory_write_u32(msg + 4, 0)?; // message = WM_NULL
-        ctx.memory_write_u32(msg + 8, 0)?; // wParam
-        ctx.memory_write_u32(msg + 12, 0)?; // lParam
+        ctx.memory_write_u32(msg, hwnd)?;
+        ctx.memory_write_u32(msg + 4, message)?;
+        ctx.memory_write_u32(msg + 8, wparam)?;
+        ctx.memory_write_u32(msg + 12, lparam)?;
         ctx.memory_write_u32(msg + 16, 0)?; // time
         ctx.memory_write_u32(msg + 20, 0)?; // pt.x
         ctx.memory_write_u32(msg + 24, 0)?; // pt.y
     }
-    ctx.request_yield();
+    if message == 0x0012 {
+        // WM_QUIT
+        return Ok(0);
+    }
     Ok(1)
 }
 
@@ -696,7 +715,11 @@ fn translate_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn post_quit_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn post_quit_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // PostQuitMessage(nExitCode): enfileira WM_QUIT; o GetMessage devolve
+    // 0 quando o retira, encerrando o loop. Antes era no-op (nunca postava).
+    let code = ctx.arg32(0)?;
+    ctx.post_msg(ctx.main_hwnd(), 0x0012, code, 0); // WM_QUIT
     Ok(0)
 }
 

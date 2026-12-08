@@ -225,16 +225,33 @@ fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) -> Vec<u8> 
     buf
 }
 
-/// `GetDeviceState`: sem `EMU_AUTOENTER` tudo devolve zeros; com a
-/// variável, a leitura de 256 bytes (o estado do teclado) pulsa TODAS as
-/// teclas (0x80 nos 256 bytes) em 8 de cada 256 leituras, e só ela.
+/// `DIJOYSTATE2` idle: tudo zero, EXCETO os 4 POVs (bytes 32..48), que
+/// ficam `0xFFFFFFFF` (centrado = sem direção) mesmo sem input. Antes da
+/// entrega real o `GetDeviceState` devolvia 272 bytes zerados; agora o
+/// estado é real, e o POV centrado é o valor correto do idle.
+fn assert_joy_idle(buf: &[u8]) {
+    assert_eq!(buf.len(), 272);
+    assert!(buf[..32].iter().all(|&b| b == 0));
+    assert!(buf[48..].iter().all(|&b| b == 0));
+    for i in 0..4 {
+        assert_eq!(
+            u32::from_le_bytes(buf[32 + i * 4..36 + i * 4].try_into().unwrap()),
+            0xFFFF_FFFF
+        );
+    }
+}
+
+/// `GetDeviceState`: sem `EMU_AUTOENTER` tudo devolve zeros (o gamepad
+/// idle, com os POVs centrados); com a variável, a leitura de 256 bytes
+/// (o estado do teclado) pulsa TODAS as teclas (0x80 nos 256 bytes) em 8
+/// de cada 256 leituras, e só ela.
 ///
 /// O pulso é chaveado pelo TAMANHO, não pelo tipo do dispositivo: no
 /// Madagascar os slots do manager estão cruzados — o jogo lê o estado de
 /// 256 bytes no device criado com `GUID_SysMouse` e o de 20 bytes no criado
 /// com `GUID_SysKeyboard` (provado ao vivo; ver o comentário do índice 9 em
 /// `d3d8.rs`). Por isso o teste usa a fiação do jogo: mouse+256 pulsa,
-/// teclado+20 fica zero, gamepad+272 fica zero — e teclado+256 também pulsa
+/// teclado+20 fica zero, gamepad+272 fica idle — e teclado+256 também pulsa
 /// (o caso semântico: um teclado de verdade lido com 256 bytes).
 ///
 /// Tudo numa só função: a variável de ambiente é global do processo e os
@@ -246,10 +263,10 @@ fn get_device_state_keyboard_autoenter() {
     let kbd = create_device(&mut m, &GUID_SYS_KEYBOARD);
     let mouse = create_device(&mut m, &GUID_SYS_MOUSE);
     let pad = create_device(&mut m, &GUID_EMU_GAMEPAD);
-    // Sem EMU_AUTOENTER: tudo devolve zeros.
+    // Sem EMU_AUTOENTER: tudo devolve zeros (o gamepad idle, POVs centrados).
     assert!(get_device_state(&mut m, mouse, 256).iter().all(|&b| b == 0));
     assert!(get_device_state(&mut m, kbd, 20).iter().all(|&b| b == 0));
-    assert!(get_device_state(&mut m, pad, 272).iter().all(|&b| b == 0));
+    assert_joy_idle(&get_device_state(&mut m, pad, 272));
 
     // Com EMU_AUTOENTER: 300 leituras de 256 bytes cobrem um ciclo inteiro
     // de 256 — exatamente 8 pressionadas por ciclo, mais no máximo 8 do
@@ -268,10 +285,10 @@ fn get_device_state_keyboard_autoenter() {
     }
     assert!((8..=16).contains(&pressed), "pressed={pressed}");
     // A leitura de 20 bytes (mouse) e a de 272 bytes (gamepad) continuam
-    // zeradas mesmo com AUTOENTER — o pulso não vaza para elas.
+    // zeradas/idle mesmo com AUTOENTER — o pulso não vaza para elas.
     for _ in 0..10 {
         assert!(get_device_state(&mut m, kbd, 20).iter().all(|&b| b == 0));
-        assert!(get_device_state(&mut m, pad, 272).iter().all(|&b| b == 0));
+        assert_joy_idle(&get_device_state(&mut m, pad, 272));
     }
     // O caso semântico também pulsa: teclado de verdade lido com 256 bytes.
     let mut pressed_kbd = 0;
