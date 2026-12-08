@@ -113,6 +113,11 @@ object ZipExtractor {
             val name = raw.trimStart('/')
             if (name.isEmpty()) continue
             val first = name.substringBefore('/')
+            if (first == ".." || first == ".") {
+                // ".." não é pasta: não há prefixo comum seguro (e o
+                // Zip Slip seria mascarado se o ".." fosse removido).
+                return null
+            }
             if (!name.contains('/')) {
                 // Arquivo na raiz: não há pasta comum.
                 return null

@@ -385,7 +385,7 @@ class InstallTest {
     fun `sanitizeDirName remove caracteres invalidos`() {
         val installer = GameInstaller(tmp.newFolder("lib7"))
         assertEquals("Antz Extreme Racing", installer.sanitizeDirName("Antz Extreme Racing"))
-        assertEquals("a_b_c", installer.sanitizeDirName("a/b\\c:d"))
+        assertEquals("a_b_c_d", installer.sanitizeDirName("a/b\\c:d"))
         assertEquals("Jogo", installer.sanitizeDirName("   "))
     }
 
