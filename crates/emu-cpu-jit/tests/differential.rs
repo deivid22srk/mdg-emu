@@ -603,7 +603,11 @@ fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)])
     jr.eip = 0x1000;
     let mut jit = emu_cpu_jit::Jit::new();
     jit.set_enabled_raw(true);
-    for _ in 0..n {
+    // Para quando o eip alcançar o do interpretador (como `compare` faz):
+    // um `try_run` pode executar uma cadeia inteira, e rodar de novo no
+    // mesmo eip re-executaria o bloco com o estado já avançado.
+    let mut steps = 0;
+    while jr.eip != ir.eip && steps < 100 {
         let mut buf = [0u8; 64];
         let _ = ja.read(jr.eip, &mut buf);
         let mut cov = 0u32;
@@ -612,6 +616,7 @@ fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)])
         if !unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap() {
             break;
         }
+        steps += 1;
     }
     assert_eq!(jr.esp, ir.esp, "esp divergiu");
     assert_eq!(jr.ebp, ir.ebp, "ebp divergiu");
@@ -632,6 +637,120 @@ fn diferencial_push_pop_leave() {
         ..Registers::default()
     };
     compare_stack(&code, 5, regs, &[(0x1F00, 0xDEAD_BEEF)]);
+}
+
+#[test]
+fn diferencial_call_epilogo_leave_encadeado() {
+    // Reproduz o DIVERGE do VERIFY 500M (eip=0x55acf9, ebp divergiu):
+    // um `call` direto encadeia para um epílogo com pops + `leave` +
+    // `push ecx` + `ret`. O `leave` (`mov esp,ebp; pop ebp`) lê o ebp
+    // salvo da pilha — o valor tem que ser o mesmo no JIT e no
+    // interpretador depois da cadeia.
+    // O alvo do `call` (0x1010) é DIFERENTE do endereço de retorno
+    // (0x1005): se fossem iguais, o loop do harness pararia depois de só
+    // o `call` (o eip já bateria com o final do interpretador) sem
+    // executar o callee.
+    // 0x1000: call 0x1010 ; 0x1005: nop×11 (endereço de retorno) ;
+    // 0x1010: pop ecx ; pop edi ; pop esi ; pop ebx ; leave ; push ecx ; ret
+    let mut code = vec![
+        0xE8u8, 0x0B, 0x00, 0x00, 0x00, // call 0x1010
+    ];
+    code.extend([0x90u8; 11]); // nop × 11 (0x1005..0x100F)
+    code.extend([
+        0x59, // pop ecx
+        0x5F, // pop edi
+        0x5E, // pop esi
+        0x5B, // pop ebx
+        0xC9, // leave
+        0x51, // push ecx
+        0xC3, // ret
+    ]);
+    let regs = Registers {
+        ebp: 0x1F00,
+        esp: 0x1F80,
+        ..Registers::default()
+    };
+    // [0x1F00] = ebp salvo (o `leave` tem que devolver este valor);
+    // [0x1F80..] = valores dos pops.
+    compare_stack(
+        &code,
+        8,
+        regs,
+        &[
+            (0x1F00, 0xAAAA_0000),
+            (0x1F80, 0x2222_2222),
+            (0x1F84, 0x3333_3333),
+            (0x1F88, 0x4444_4444),
+        ],
+    );
+}
+
+/// `chain_wrote_mem`: o flag do último `try_run` é o OR do `writes_mem` de
+/// TODOS os blocos da cadeia. Regressão do falso positivo do VERIFY em
+/// 0x55acf9: o bloco de entrada (só leitura) encadeava para um `call` +
+/// epílogo que escrevem na pilha, mas o verificador olhava só o primeiro
+/// bloco e reexecutava o interpretador sobre a memória já alterada.
+/// O alvo precisa já estar compilado (senão o resolvedor recusa o elo na
+/// primeira passada): pré-executa o alvo uma vez, depois roda da entrada.
+fn chain_wrote_mem_once(code: &[u8], target_eip: u32, entry_eip: u32) -> Option<bool> {
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return None;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return None;
+    }
+    let mk = || {
+        let mut a = emu_mem::GuestArena::reserve().unwrap();
+        a.map_region(0x1000, 0x2000, 7).unwrap();
+        a.write(0x1000, code).unwrap();
+        a.write_u32(0x1F80, 0x1005).unwrap();
+        a
+    };
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let run = |jit: &mut emu_cpu_jit::Jit, arena: &emu_mem::GuestArena, eip: u32| {
+        let mut r = Registers {
+            esp: 0x1F80,
+            ..Registers::default()
+        };
+        r.eip = eip;
+        let mut buf = [0u8; 64];
+        let _ = arena.read(eip, &mut buf);
+        let mut cov = 0u32;
+        let mut bo = false;
+        let base = arena.base() as *mut u8;
+        let ran = unsafe { jit.try_run(&mut r, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+        assert!(ran, "try_run não executou em {:#x}", eip);
+    };
+    let a1 = mk();
+    run(&mut jit, &a1, target_eip);
+    let a2 = mk();
+    run(&mut jit, &a2, entry_eip);
+    Some(jit.chain_wrote_mem())
+}
+
+#[test]
+fn cadeia_escreve_mem_flag() {
+    // Entrada `jmp 0x1010` (não escreve) -> alvo `push eax; pop eax; ret`
+    // (escreve): o flag tem que ser `true` — o OR da cadeia.
+    let mut code = vec![0xE9u8, 0x0B, 0x00, 0x00, 0x00]; // jmp 0x1010
+    code.extend([0x90u8; 11]);
+    code.extend([0x50, 0x58, 0xC3]); // push eax ; pop eax ; ret
+    if let Some(v) = chain_wrote_mem_once(&code, 0x1010, 0x1000) {
+        assert!(v, "cadeia que escreve memória devolveu false");
+    }
+}
+
+#[test]
+fn cadeia_nao_escreve_mem_flag() {
+    // Entrada `jmp 0x1010` -> alvo `mov eax,ebx; ret` (nada escreve):
+    // o flag tem que ser `false`.
+    let mut code = vec![0xE9u8, 0x0B, 0x00, 0x00, 0x00]; // jmp 0x1010
+    code.extend([0x90u8; 11]);
+    code.extend([0x89, 0xD8, 0xC3]); // mov eax,ebx ; ret
+    if let Some(v) = chain_wrote_mem_once(&code, 0x1010, 0x1000) {
+        assert!(!v, "cadeia que não escreve memória devolveu true");
+    }
 }
 
 /// Execução mista JIT+interpretador — o modelo do `Machine::run`: o JIT
@@ -1013,4 +1132,66 @@ fn diferencial_imul_apos_imul() {
         0x0F, 0xAF, 0xC3, // imul eax,ebx
     ];
     compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_cadeia_bloco_jmp() {
+    // mov eax,1 ; add eax,2 ; jmp 0x100d ; mov ecx,eax ; add ecx,3.
+    // Dois blocos: o primeiro termina num `jmp` direto e encadeia para o
+    // segundo. O `covered` deve somar os dois blocos (3 + 2 = 5).
+    let code = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0x83, 0xC0, 0x02, // add eax,2
+        0xE9, 0x00, 0x00, 0x00, 0x00, // jmp 0x100d
+        0x89, 0xC1, // mov ecx,eax
+        0x83, 0xC1, 0x03, // add ecx,3
+    ];
+    let regs = Registers::default();
+    compare(&code, 5, regs);
+}
+
+#[test]
+fn diferencial_loop_encadeado() {
+    // Loop com aresta de volta para o próprio início do bloco (o `jmp` no
+    // fim) e saída por `jcc` tomado. Exercita o remendo do `bl` (1ª
+    // iteração) e o caminho remendado (demais iterações), e o acúmulo do
+    // `W_COUNT` (14 instruções no total).
+    // cmp ecx,0 ; je +8 ; sub ecx,1 ; jmp -13 ; nop
+    let code = [
+        0x83u8, 0xF9, 0x00, // cmp ecx,0
+        0x74, 0x08, // je 0x100d
+        0x83, 0xE9, 0x01, // sub ecx,1
+        0xE9, 0xF3, 0xFF, 0xFF, 0xFF, // jmp 0x1000
+        0x90, // nop (fim)
+    ];
+    let mut regs = Registers::default();
+    regs.ecx = 3;
+    compare(&code, 14, regs);
+}
+
+#[test]
+fn diferencial_cadeia_imul_recusado() {
+    // add eax,1 ; jmp 0x1008 ; imul ecx,ecx,2 ; cmp ecx,8 ; jl 0x1000.
+    // O bloco do `imul` tem `first_flag_kind == IMUL` (o `imul` preserva
+    // SF/ZF/AF/PF), então o resolvedor RECUSA encadear para ele — a aresta
+    // add -> imul volta ao despachante a cada iteração, e as flags do `add`
+    // chegam corretas ao `imul`. Se encadeasse, o `flags_to_x86` do `imul`
+    // reconstruiria AF/PF das flags de entrada (obsoletas).
+    // n=15 (não 14): o interpretador para em 0x1010, a SAÍDA do loop
+    // (o `jl` não tomado) — fronteira real de bloco. Com n=14 ele pararia
+    // em 0x100E (o `jl`, meio do bloco B) e o harness cortaria `bytes` ali,
+    // criando um bloco B truncado sem o `jl` (fall-through falso que atalha
+    // o loop). ecx dobra a cada iteração (1→2→4→8): 3 iterações de 5 insns.
+    let code = [
+        0x83u8, 0xC0, 0x01, // add eax,1
+        0xE9, 0x00, 0x00, 0x00, 0x00, // jmp 0x1008
+        0x6B, 0xC9, 0x02, // imul ecx,ecx,2
+        0x83, 0xF9, 0x08, // cmp ecx,8
+        0x7C, 0xF0, // jl 0x1000
+        0x90, // nop (fim)
+    ];
+    let mut regs = Registers::default();
+    regs.eax = 0x0F;
+    regs.ecx = 1;
+    compare(&code, 15, regs);
 }

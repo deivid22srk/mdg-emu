@@ -1542,6 +1542,20 @@ impl Machine {
                 // bits). Um ponteiro inválido deve voltar ao interpretador em
                 // vez de derrubar o processo — instala o handler de SIGSEGV.
                 emu_cpu_jit::Jit::install_fault_handler();
+                // O resolvedor de encadeamento valida a época da página do
+                // bloco-alvo direto na tabela do `GuestArena` (auto-patch).
+                // Só existe em aarch64 (o JIT é um stub nas outras).
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let (table, len) = self.mem.write_epoch_table();
+                    jit.set_epoch_table(table, len);
+                    // Diagnóstico A/B: `EMU_NO_CHAIN=1` desliga o
+                    // encadeamento (o resolvedor recusa todos os elos) para
+                    // medir a linha de base de despachos sem rebuild.
+                    if std::env::var("EMU_NO_CHAIN").is_ok() {
+                        jit.set_chaining(false);
+                    }
+                }
                 self.jit = Some(jit);
             } else {
                 self.jit = None;
@@ -1716,12 +1730,18 @@ impl Machine {
                         if ran {
                             let jit_after = self.regs;
                             // Agora o bloco já está no cache: dá para saber se
-                            // toca memória (o que inviabiliza reexecutar o
-                            // interpretador sobre a mesma memória já alterada).
+                            // a CADEIA tocou memória (o que inviabiliza
+                            // reexecutar o interpretador sobre a mesma memória
+                            // já alterada). Tem que ser a cadeia inteira: o
+                            // primeiro bloco pode só ler enquanto um alvo
+                            // escreve (`call` empilha, `push` escreve) — usar
+                            // só o bloco de entrada deu falso positivo em
+                            // 0x55acf9 (o replay relia `[ebp]` já sobrescrito
+                            // pelo `push ecx` da cadeia).
                             let skip_cmp = self
                                 .jit
                                 .as_ref()
-                                .map(|j| j.entry_writes_mem(jit_before.eip))
+                                .map(|j| j.chain_wrote_mem())
                                 .unwrap_or(false);
                             if skip_cmp {
                                 executed += covered as u64;
@@ -2522,9 +2542,10 @@ impl Machine {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={}",
                 jit.block_count(),
-                jit.average_insn_per_block()
+                jit.average_insn_per_block(),
+                jit.dispatch_count()
             );
         }
         eprintln!(

@@ -60,6 +60,29 @@ pub struct Block {
     pub touches_mem: bool,
     /// `true` se o bloco produziu flags que o host precisa converter para x86.
     pub sets_flags: bool,
+    /// Kind (`W_KIND`) da ÚLTIMA instrução do bloco que mexeu em flags
+    /// (0 = nenhuma). Informação de diagnóstico; o resolvedor usa o
+    /// PRIMEIRO flag-setter (ver `first_flag_kind`).
+    pub last_flag_kind: u32,
+    /// Kind (`W_KIND`) da PRIMEIRA instrução do bloco que mexeu em flags
+    /// (0 = nenhuma). Usado pelo encadeamento: um bloco cujo primeiro
+    /// flag-setter preserva flags (`imul`/`inc`/`dec`) nunca é alvo de
+    /// cadeia. Como os guardas do tradutor terminam o bloco antes de um
+    /// `imul`/`inc`/`dec` quando já houve flags no bloco, um
+    /// `imul`/`inc`/`dec` num bloco é SEMPRE o seu primeiro flag-setter —
+    /// então recusar pelo primeiro fecha o buraco tanto no caminho normal
+    /// (o `flags_to_x86` no fim da cadeia reconstruiria as flags
+    /// preservadas a partir das flags de entrada da cadeia, obsoletas)
+    /// quanto no caminho de fault (um fault entre o `imul` e um flag-setter
+    /// posterior usaria as mesmas flags obsoletas). Ver
+    /// `jit-speed3-findings.md` §3.
+    pub first_flag_kind: u32,
+    /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
+    /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
+    /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
+    /// resolvedor (`chain_resolve`), ou com um `b` para o `ret` se o
+    /// resolvedor estiver fora do alcance do `bl` (±128 MiB).
+    pub chain_links: Vec<(usize, usize)>,
 }
 
 /// Erro da tradução.
@@ -115,7 +138,42 @@ const W_FAULT_INFO: u32 = 13;
 /// (`W_FAULT_INFO`), não daqui — o guarda de fault não escreve mais neste
 /// slot (ver `emit_fault_guard`).
 /// O slot 14 estava livre na área de trabalho (10..=15).
+///
+/// **Encadeamento:** o epílogo SOMA a contagem do bloco ao valor que já
+/// está no slot (em vez de sobrescrever), então ao fim de uma cadeia o slot
+/// guarda o total de instruções executadas por TODOS os blocos da cadeia —
+/// é o `covered` que o `run_block` devolve. No caminho sem cadeia o slot
+/// começa em 0 (`regs_to_array`), então somar é igual a escrever.
 const W_COUNT: u32 = 14;
+/// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
+/// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
+/// O `run_block` zera o array a cada despacho, então depois da cadeia o
+/// slot diz se QUALQUER bloco escreveu — é o que o verificador usa como
+/// `skip_cmp`. Não dá para confiar só no `chain_resolve`: um elo já
+/// remendado para `b` salta direto sem passar pelo resolvedor.
+const W_CHAIN_WROTE_MEM: u32 = 20;
+
+/// Slot do LR salvo (64 bits, slots 16..=17 do array): a sequência de
+/// encadeamento guarda aqui o `X30` (retorno para `run_block`) antes de
+/// chamar o resolvedor, e o restaura depois. NÃO dá para usar um
+/// registrador callee-saved (`X19`..`X28`): o código gerado é um "callee"
+/// do `run_block` e deve preservar todos eles — guardar o LR em `X19`
+/// corrompia o `X19` do `run_block` e segfaultava na volta (bug achado
+/// 2026-12-08: os testes diferenciais segfaultavam até no `mov`/`add`
+/// mais simples). O array é o único lugar que sobrevive à chamada do
+/// resolvedor E ao caminho remendado (onde o `b` pula o `ldr` — mas aí o
+/// `b` não toca em `X30`, então nada precisa ser restaurado).
+const W_SAVED_LR: u32 = 16;
+
+/// Limite de instruções x86 por cadeia de blocos (um `try_run`).
+///
+/// Sem limite, uma cadeia (ex.: o loop da Morton) nunca voltaria ao
+/// despachante e o orçamento (`EMU_BUDGET`) nunca seria checado. O
+/// encadeamento testa `W_COUNT` antes de cada salto e volta ao despachante
+/// ao atingir o limite — o excesso sobre o orçamento é no máximo o limite
+/// mais um bloco (desprezível frente a 500M). 1024 cabe no imediato de 12
+/// bits do `cmp` (ver `emit_chain`).
+const CHAIN_LIMIT: u32 = 1024;
 
 pub const KIND_ADD: u32 = 1;
 pub const KIND_SUB: u32 = 2;
@@ -153,6 +211,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     // `imul`: ele preserva SF/ZF/AF/PF, então só pode seguir outro `imul` —
     // ver o guarda antes de `emit_insn`).
     let mut last_flag_kind: Option<u32> = None;
+    // Kind da PRIMEIRA instrução que mexeu em flags no bloco (para o
+    // encadeamento: ver `first_flag_kind` no `Block`).
+    let mut first_flag_kind: Option<u32> = None;
     // EIP final forçado (por um `jmp` incondicional).
     let mut final_eip: Option<u32> = None;
     // `true` se o EIP final já está no slot 8 (alvo dinâmico: `call [mem]`,
@@ -163,6 +224,8 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
     let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
+    // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
+    let mut chain_links: Vec<(usize, usize)> = Vec::new();
 
     while pos < code.len() && count < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -179,11 +242,15 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             Insn::JmpRel(rel) => {
                 // `jmp` incondicional: termina o bloco no alvo.
                 let target = (next_eip as i32).wrapping_add(*rel) as u32;
-                // Salto para o próprio início do bloco não faz progresso: o
-                // verificador diferencial compararia o estado pós-bloco com o
-                // estado *inicial* (o interpretador não executa nada), então
-                // deixamos o `jmp` para o interpretador.
-                if target == start_eip {
+                // Salto para o próprio início do bloco num bloco VAZIO não faz
+                // progresso: o verificador diferencial compararia o estado
+                // pós-bloco com o estado *inicial* (o interpretador não
+                // executa nada), então deixamos o `jmp` para o interpretador.
+                // Com `count > 0` o bloco já progrediu e o salto é um
+                // terminador válido — em particular a aresta de volta do loop
+                // quente (Morton), que o encadeamento precisa para não voltar
+                // ao despachante a cada iteração.
+                if target == start_eip && count == 0 {
                     break;
                 }
                 final_eip = Some(target);
@@ -198,8 +265,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 match last_flag.and_then(|op| arm_cond(*cond, op)) {
                     Some(c) => {
                         let target = (next_eip as i32).wrapping_add(*rel) as u32;
-                        // Ver comentário do `jmp`: alvo == início = sem progresso.
-                        if target == start_eip {
+                        // Ver comentário do `jmp`: alvo == início só é
+                        // problema num bloco vazio (sem progresso).
+                        if target == start_eip && count == 0 {
                             break;
                         }
                         let at = asm.len();
@@ -324,6 +392,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         if sets_flags_insn(&insn) {
             sets_flags = true;
             last_flag_kind = Some(flag_kind(&insn));
+            if first_flag_kind.is_none() {
+                first_flag_kind = last_flag_kind;
+            }
         }
         // Atualiza o rastreio de flags vivas em `NZCV`. `mov`/`push`/`pop`/`lea`
         // não mexem em flags (nem no x86 nem no ARM), então preservam o estado.
@@ -404,21 +475,47 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         asm.mov_imm_w(X10, end_eip);
         asm.str_w(X10, X0, 8 * 4);
     }
-    // Caminho reto: todas as instruções do bloco executaram.
-    asm.mov_imm_w(X10, count);
+    // Caminho reto: todas as instruções do bloco executaram. A contagem
+    // SOMA ao `W_COUNT` (não sobrescreve): numa cadeia, cada bloco soma a
+    // sua e o `run_block` lê o total da cadeia como `covered`.
+    asm.ldr_w(X10, X0, W_COUNT * 4);
+    asm.add_imm_w(X10, X10, count);
     asm.str_w(X10, X0, W_COUNT * 4);
-    asm.ret();
+    // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
+    // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
+    if writes_mem {
+        asm.mov_imm_w(X10, 1);
+        asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
+    }
+    if dynamic_eip {
+        // Alvo dinâmico (desconhecido na tradução): não dá para encadear;
+        // volta ao despachante.
+        asm.ret();
+    } else {
+        // Saída direta (`jmp`/`call`/`fall-through`): encadeia para o
+        // próximo bloco sem voltar ao despachante.
+        emit_chain(&mut asm, &mut chain_links);
+    }
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
     for (branch_pos, target, executed) in jcc_stubs {
         let stub = asm.len();
-        // Só as instruções até este `jcc` executaram.
-        asm.mov_imm_w(X10, executed);
+        // Só as instruções até este `jcc` executaram (soma ao `W_COUNT`
+        // acumulado da cadeia, como no epílogo).
+        asm.ldr_w(X10, X0, W_COUNT * 4);
+        asm.add_imm_w(X10, X10, executed);
         asm.str_w(X10, X0, W_COUNT * 4);
+        // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
+        if writes_mem {
+            asm.mov_imm_w(X10, 1);
+            asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
+        }
         asm.mov_imm_w(X10, target);
         asm.str_w(X10, X0, 8 * 4);
-        asm.ret();
+        // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
+        // é quase sempre um `jcc` tomado).
+        emit_chain(&mut asm, &mut chain_links);
         asm.patch_bcond(branch_pos, stub);
     }
 
@@ -429,6 +526,9 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         writes_mem,
         touches_mem,
         sets_flags,
+        last_flag_kind: last_flag_kind.unwrap_or(0),
+        first_flag_kind: first_flag_kind.unwrap_or(0),
+        chain_links,
     })
 }
 
@@ -644,6 +744,83 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32) {
     let packed = (delta << 6) | count_before;
     asm.mov_imm_w(X10, packed);
     asm.str_w(X10, X0, W_FAULT_INFO * 4);
+}
+
+/// Emite a sequência de encadeamento no fim de um bloco (ou stub de `jcc`).
+///
+/// Pré-condição: o epílogo já gravou o EIP-alvo no slot 8 e somou a
+/// contagem no slot 14 (`W_COUNT`). A sequência:
+///
+/// ```text
+/// ldr w10, [x0, #56]     ; W_COUNT acumulado
+/// cmp w10, #1024         ; CHAIN_LIMIT
+/// b.hs RET               ; estourou o limite -> volta ao despachante
+/// str x30, [x0, #64]    ; salva o LR (slots 16..=17 do array — ver
+///                        ; `W_SAVED_LR`; NÃO usar X19: é callee-saved e o
+///                        ; código gerado deve preservá-lo)
+/// mov x5, x0             ; salva o array de registradores
+/// mov x6, x1             ; salva a base da memória do guest
+/// mov x4, x2             ; salva a base do FS
+/// adr x3, #4             ; X3 = endereço do `bl` (próxima instrução)
+/// bl <trampolim>         ; placeholder (offset 0); `compile` preenche com
+///                        ; o TRAMPOLIM do chunk (não o resolvedor direto:
+///                        ; ele pode estar a mais de ±128 MiB — ver o
+///                        ; trampolim em `jit.rs`). O trampolim lê o endereço
+///                        ; do resolvedor do array (`ldr x9, [x0, #72]`) e
+///                        ; salta para ele com `br` (sem tocar em X30/X3).
+///                        ; Retorna o endereço do código do bloco-alvo em
+///                        ; X0, ou 0.
+/// mov x7, x0             ; alvo -> X7
+/// mov x0, x5             ; restaura o array
+/// mov x1, x6             ; restaura a base da memória
+/// mov x2, x4             ; restaura a base do FS
+/// ldr x30, [x0, #64]    ; restaura o LR (retorno para `run_block`)
+/// cbz x7, RET            ; sem alvo -> volta ao despachante
+/// br x7                  ; salta direto para o bloco-alvo
+/// RET: ret
+/// ```
+///
+/// Na primeira execução de cada aresta o `bl` chama o resolvedor, que
+/// procura o bloco-alvo no cache, valida a época da página e o
+/// `last_flag_kind`, e **remenda o `bl` para um `b` direto** ao alvo
+/// (`chain_resolve` em `jit.rs`). Nas execuções seguintes o fluxo vai
+/// direto ao alvo sem passar pelo Rust — só o teste de limite e os `mov`s
+/// de salvamento executam (9 instruções no caminho remendado). O `b` não
+/// toca em `X30`, então o `ret` do bloco-alvo volta para `run_block`
+/// (o `X30` original, salvo no array no caminho não-remendado).
+///
+/// Registradores: no ponto de encadeamento só `X0`/`X1`/`X2` estão vivos
+/// (array, base do guest, FS) — `X3..X7`/`X10` são rascunho morto. O `cmp`
+/// do limite destrói `NZCV`, mas nenhum `jcc` depende dele aqui: o
+/// tradutor só decide um `jcc` nativamente com flags do próprio bloco
+/// (`last_flag`), e o bloco-alvo nunca começa com um `jcc` nativo sem
+/// antes mexer em flags.
+fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>) {
+    use crate::aarch64::cond;
+    asm.ldr_w(X10, X0, W_COUNT * 4);
+    asm.cmp_imm_w(X10, CHAIN_LIMIT);
+    let bhs_pos = asm.len();
+    asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo preenchido abaixo
+    asm.str_x(30, X0, W_SAVED_LR * 4); // X30 -> slots 16..=17 (salva o LR)
+    asm.mov_reg_x(X5, X0); // salva o array
+    asm.mov_reg_x(X6, X1); // salva a base do guest
+    asm.mov_reg_x(X4, X2); // salva a base do FS
+    asm.adr_x(X3, 4); // X3 = endereço do `bl` (próxima instrução)
+    let bl_pos = asm.len();
+    asm.bl(0); // placeholder; `compile` preenche com `chain_resolve`
+    asm.mov_reg_x(X7, X0); // alvo -> X7
+    asm.mov_reg_x(X0, X5); // restaura o array
+    asm.mov_reg_x(X1, X6); // restaura a base do guest
+    asm.mov_reg_x(X2, X4); // restaura a base do FS
+    asm.ldr_x(30, X0, W_SAVED_LR * 4); // restaura o LR
+    let cbz_pos = asm.len();
+    asm.cbz_w(X7, 0); // preenchido abaixo
+    asm.br_x(X7);
+    let ret_pos = asm.len();
+    asm.ret();
+    asm.patch_bcond(bhs_pos, ret_pos);
+    asm.patch_bcond(cbz_pos, ret_pos);
+    links.push((bl_pos, ret_pos));
 }
 
 /// Empilha o valor em `X_VAL` (`push`/`call`): `[esp-4] = X_VAL; esp -= 4`.

@@ -233,6 +233,17 @@ impl Asm {
         self.emit(0xB900_0000 | (((imm / 4) & 0xFFF) << 10) | (rn << 5) | rt);
     }
 
+    /// `STR Xt, [Xn, #imm]` (imm múltiplo de 8). Usado para guardar o LR
+    /// (`X30`, 64 bits) no array de registradores (slots 16..=17).
+    pub fn str_x(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0xF900_0000 | (((imm / 8) & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDR Xt, [Xn, #imm]` (imm múltiplo de 8). Par de `str_x`.
+    pub fn ldr_x(&mut self, rt: u32, rn: u32, imm: u32) {
+        self.emit(0xF940_0000 | (((imm / 8) & 0xFFF) << 10) | (rn << 5) | rt);
+    }
+
     /// `LDRB Wt, [Xn, #imm]`.
     pub fn ldrb_w(&mut self, rt: u32, rn: u32, imm: u32) {
         self.emit(0x3940_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rt);
@@ -266,6 +277,29 @@ impl Asm {
     /// `AND Wd, Wn, #imm12`.
     pub fn and_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
         self.emit(0x1200_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
+    /// `MOV Xd, Xn` (alias `ORR Xd, XZR, Xn`).
+    pub fn mov_reg_x(&mut self, rd: u32, rn: u32) {
+        self.emit(0xAA00_03E0 | (rn << 16) | rd);
+    }
+
+    /// `BR Xn` (salto indireto para o endereço em `Xn`).
+    pub fn br_x(&mut self, rn: u32) {
+        self.emit(0xD61F_0000 | (rn << 5));
+    }
+
+    /// `ADR Xd, #imm` (endereço de `PC + imm`, `imm` com sinal de 21 bits).
+    pub fn adr_x(&mut self, rd: u32, imm: i32) {
+        debug_assert!((-1 << 20..1 << 20).contains(&imm));
+        let u = imm as u32;
+        self.emit(0x1000_0000 | ((u & 3) << 29) | ((u & 0xFFFFC) << 3) | rd);
+    }
+
+    /// `BL #off` (off em instruções, relativo a esta instrução).
+    pub fn bl(&mut self, off_words: i32) {
+        let imm26 = (off_words as u32) & 0x03FF_FFFF;
+        self.emit(0x9400_0000 | imm26);
     }
 
     /// `MOV Wd, Wn` (alias `ORR Wd, WZR, Wn`).

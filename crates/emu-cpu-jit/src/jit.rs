@@ -25,6 +25,9 @@ pub enum JitError {
 struct Compiled {
     /// Endereço do código.
     ptr: *mut u8,
+    /// Tamanho do código em bytes (para achar remendos de encadeamento que
+    /// apontam para este bloco).
+    code_len: u32,
     /// Quantas instruções x86 o bloco cobre (contabilidade do orçamento).
     insn_count: u32,
     /// Quantos bytes x86 o bloco cobre (estatística).
@@ -40,6 +43,14 @@ struct Compiled {
     page_epoch: u32,
     /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
     sets_flags: bool,
+    /// Kind (`W_KIND`) da última instrução do bloco que mexeu em flags
+    /// (0 = nenhuma). Informação de diagnóstico (não é lida pelo código).
+    #[allow(dead_code)]
+    last_flag_kind: u32,
+    /// Kind (`W_KIND`) da primeira instrução do bloco que mexeu em flags
+    /// (0 = nenhuma). O resolvedor de encadeamento recusa como alvo um
+    /// bloco cujo primeiro flag-setter preserva flags (`imul`/`inc`/`dec`).
+    first_flag_kind: u32,
 }
 
 /// Cache de blocos + execução.
@@ -60,11 +71,81 @@ pub struct Jit {
     #[cfg(target_arch = "aarch64")]
     chunk_used: usize,
     enabled: bool,
+    /// Tabela de épocas de escrita por página do guest (`write_epoch` do
+    /// `GuestArena`): ponteiro para o array + tamanho. O resolvedor de
+    /// encadeamento lê a época ATUAL da página do bloco-alvo para validar o
+    /// cache (auto-patch). O array é estável (o `Vec` nunca realoca depois
+    /// de criado — o tamanho da arena é fixo), então o ponteiro vale pela
+    /// vida do `Machine`. `null` = sem tabela (testes): o resolvedor pula a
+    /// checagem de época.
+    #[cfg(target_arch = "aarch64")]
+    epoch_table: *const u32,
+    /// Tamanho da tabela de épocas (nº de páginas).
+    #[cfg(target_arch = "aarch64")]
+    epoch_len: usize,
+    /// Encadeamento ligado? (`true` por padrão.) Desligar faz o resolvedor
+    /// recusar todos os elos — os blocos voltam ao despachante como antes
+    /// (útil para isolar o encadeamento numa divergência).
+    #[cfg(target_arch = "aarch64")]
+    chaining: bool,
+    /// Nº de despachos ao código gerado (chamadas a `run_block`): cada
+    /// despacho executa uma CADEIA inteira (um ou mais blocos). Sem
+    /// encadeamento, é ~1 despacho por bloco (~118M em 500M insns); com
+    /// encadeamento, é muito menor — `instruções / dispatches` é o
+    /// comprimento médio da cadeia. Medida independente de carga do host
+    /// (ao contrário do tempo de parede sob QEMU).
+    dispatches: u64,
+    /// `true` se a cadeia executada pelo último `run_block` escreveu na
+    /// memória do guest (qualquer bloco da cadeia, não só o primeiro).
+    /// O verificador diferencial (`EMU_JIT_VERIFY`) usa isso como
+    /// `skip_cmp`: reexecutar o interpretador sobre a memória já alterada
+    /// pela cadeia dá falso positivo de divergência (ex. 0x55acf9: o
+    /// primeiro bloco só lê, mas o `call`/`push` da cadeia escreve na
+    /// pilha e o replay relê o valor já sobrescrito). `Cell` porque o
+    /// resolvedor (`chain_resolve`, via `CHAIN_JIT`) atualiza o flag
+    /// durante `run_block` por referência compartilhada.
+    chain_wrote_mem: core::cell::Cell<bool>,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
 #[cfg(target_arch = "aarch64")]
 const CHUNK_SIZE: usize = 1 << 20;
+/// Slot do array com o endereço do resolvedor (`chain_resolve`, 64 bits,
+/// slots 18..=19; byte offset 72 — é o que o trampolim lê com
+/// `ldr x9, [x0, #72]`). Ver `regs_to_array`.
+const W_RESOLVER: usize = 18;
+/// Slot 20 do array (`W_CHAIN_WROTE_MEM`, ver `block.rs`): flag pegajoso
+/// que o epílogo/stub de cada bloco da cadeia grava quando o bloco escreve
+/// na memória do guest. `run_block` lê depois da cadeia.
+const W_CHAIN_WROTE_MEM: usize = 20;
+
+/// Tamanho do trampolim de encadeamento no início de cada chunk (2
+/// instruções, alinhado a 16): os primeiros 16 bytes de cada chunk são
+/// reservados para ele; nenhum bloco é alocado ali.
+///
+/// **Por que um trampolim:** o `bl` da sequência de encadeamento precisa
+/// chamar o resolvedor (`chain_resolve`, no `.text` do binário), mas sob
+/// QEMU o binário e os chunks ficam a **trilhões** de distância (medido
+/// 2026-12-08: resolvedor em `0xaaaaaab0a8dc`, chunk em
+/// `0x4001198520a0`) — muito além dos ±128 MiB de um `bl`. Sem o
+/// trampolim, o `compile()` trocava todo `bl` por um `b` ao `ret` e
+/// NENHUM encadeamento acontecia (o `chain_resolve` nunca era chamado;
+/// os despachos medidos eram só blocos quentes mais longos). O trampolim
+/// fica no MESMO chunk que o bloco (o `bl` até ele é sempre curto, <1
+/// MiB) e salta para o resolvedor por um endereço lido do array
+/// (`ldr x9, [x0, #72]` + `br x9`) — alcance ilimitado. O `br` não toca
+/// em `X30` nem em `X3` (o endereço do `bl`, que o resolvedor usa para
+/// remendar), então o resolvedor volta com `ret` para o bloco como se
+/// tivesse sido chamado direto. `X9` é caller-saved e morto nesse ponto.
+#[cfg(target_arch = "aarch64")]
+const TRAMPOLINE_SIZE: usize = 16;
+/// `ldr x9, [x0, #72]` — lê o endereço do resolvedor dos slots 18..=19
+/// do array. Codificação conferida contra `aarch64-linux-gnu-as`.
+#[cfg(target_arch = "aarch64")]
+const TRAMPOLINE_LDR: u32 = 0xF940_2409;
+/// `br x9` — salta para o resolvedor. Codificação conferida contra o as.
+#[cfg(target_arch = "aarch64")]
+const TRAMPOLINE_BR: u32 = 0xD61F_0120;
 /// Alinhamento de cada bloco dentro do chunk.
 #[cfg(target_arch = "aarch64")]
 const BLOCK_ALIGN: usize = 16;
@@ -89,6 +170,115 @@ static mut JMP_BUF: [u8; 512] = [0; 512];
 /// Profundidade de execução JIT (o handler só age se > 0).
 #[cfg(target_arch = "aarch64")]
 static mut JIT_ACTIVE: u32 = 0;
+/// O `Jit` cuja execução está em curso (só válido durante `run_block`).
+/// O resolvedor de encadeamento (`chain_resolve`), chamado pelo código
+/// gerado, lê o cache por aqui — o mesmo padrão dos estáticos acima
+/// (execução single-thread; `run_block` seta antes de chamar o código e
+/// limpa ao voltar).
+#[cfg(target_arch = "aarch64")]
+static mut CHAIN_JIT: *const Jit = core::ptr::null();
+
+/// Resolve um elo de encadeamento: o código gerado chama com o EIP-alvo já
+/// no slot 8 do array (`array[8]`) e o endereço do `bl` em `bl_addr`
+/// (passado em `X3` pelo `adr` da sequência de encadeamento).
+///
+/// Devolve o endereço do código do bloco-alvo, ou nulo se não der para
+/// encadear (alvo não compilado, página reescrita, último flag-setter que
+/// preserva flags, ou encadeamento desligado). Quando o alvo é válido, o
+/// `bl` é **remendado para um `b` direto** ao alvo — nas próximas execuções
+/// a aresta não passa mais pelo Rust.
+///
+/// # Safety
+/// Só pode ser chamado pelo código gerado durante `run_block` (quando
+/// `CHAIN_JIT` aponta para o `Jit` vivo). `array` deve apontar para o array
+/// de registradores e `bl_addr` para um `bl` emitido pela sequência de
+/// encadeamento.
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn chain_resolve(
+    array: *mut u32,
+    _mem_base: *mut u8,
+    _fs_ptr: *mut u8,
+    bl_addr: u64,
+) -> *mut u8 {
+    // SAFETY: chamado só pelo código gerado durante `run_block`.
+    unsafe {
+        if CHAIN_JIT.is_null() {
+            return core::ptr::null_mut();
+        }
+        let jit = &*CHAIN_JIT;
+        if !jit.chaining {
+            return core::ptr::null_mut();
+        }
+        let target_eip = *array.add(8);
+        let s = slot(target_eip);
+        let cached = jit.table[s];
+        if cached == CACHE_EMPTY {
+            return core::ptr::null_mut();
+        }
+        let c = &jit.blocks[cached as usize];
+        if c.eip != target_eip {
+            return core::ptr::null_mut();
+        }
+        // O alvo não pode ter `imul`/`inc`/`dec` como PRIMEIRO flag-setter:
+        // essas instruções preservam parte das flags (SF/ZF/AF/PF no `imul`,
+        // CF no `inc`/`dec`), e o `flags_to_x86` no fim da cadeia as
+        // reconstruiria a partir das flags de entrada da cadeia (obsoletas).
+        // Um bloco assim só é seguro como PRIMEIRO da cadeia (entrada pelo
+        // despachante, com as flags corretas) — nunca como alvo. Como os
+        // guardas do tradutor terminam o bloco antes de um `imul`/`inc`/`dec`
+        // quando já houve flags no bloco, um `imul`/`inc`/`dec` é sempre o
+        // primeiro flag-setter do seu bloco — recusar pelo primeiro fecha o
+        // buraco também no caminho de fault.
+        if c.first_flag_kind == KIND_IMUL
+            || c.first_flag_kind == KIND_INC
+            || c.first_flag_kind == KIND_DEC
+        {
+            return core::ptr::null_mut();
+        }
+        // Época da página do alvo: se o jogo reescreveu o código desde a
+        // compilação, o bloco está obsoleto (auto-patch). Sem tabela
+        // (testes), pula a checagem — a arena é estática no teste.
+        if !jit.epoch_table.is_null() {
+            let page = target_eip as usize / 4096;
+            let cur = if page < jit.epoch_len {
+                *jit.epoch_table.add(page)
+            } else {
+                0
+            };
+            if cur != c.page_epoch {
+                return core::ptr::null_mut();
+            }
+        }
+        let target = c.ptr;
+        // A cadeia pode escrever memória neste bloco — o verificador
+        // (`skip_cmp`) precisa saber da cadeia inteira, não só do bloco de
+        // entrada (falso positivo em 0x55acf9). `Cell`, então funciona por
+        // referência compartilhada mesmo com `c` vivo.
+        jit.chain_wrote_mem
+            .set(jit.chain_wrote_mem.get() | c.writes_mem);
+        // Remenda o `bl` para um `b` direto ao alvo (mesmo campo de offset
+        // de 26 bits, ±128 MiB). Se o alvo estiver fora do alcance, não
+        // remenda — o `br` do caminho não-remendado ainda funciona.
+        let word = core::ptr::read_unaligned(bl_addr as *const u32);
+        if (word >> 26) == 0b100101 {
+            // É um `bl`: remenda.
+            let off = (target as isize - bl_addr as isize) / 4;
+            if (-(1 << 25)..(1 << 25)).contains(&off) {
+                let b = 0x1400_0000u32 | ((off as u32) & 0x03FF_FFFF);
+                core::ptr::write_unaligned(bl_addr as *mut u32, b);
+                flush_icache(bl_addr as *mut u8, 4);
+            }
+        } else if (word >> 26) == 0b000101 {
+            // Já é um `b` (remendado antes): devolve o alvo dele.
+            let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
+            let t = (bl_addr as isize).wrapping_add((off as isize) * 4);
+            return t as *mut u8;
+        } else {
+            return core::ptr::null_mut();
+        }
+        target
+    }
+}
 
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
@@ -287,7 +477,31 @@ impl Jit {
             #[cfg(target_arch = "aarch64")]
             chunk_used: CHUNK_SIZE,
             enabled: false,
+            #[cfg(target_arch = "aarch64")]
+            epoch_table: core::ptr::null(),
+            #[cfg(target_arch = "aarch64")]
+            epoch_len: 0,
+            #[cfg(target_arch = "aarch64")]
+            chaining: true,
+            dispatches: 0,
+            chain_wrote_mem: core::cell::Cell::new(false),
         }
+    }
+
+    /// Aponta o resolvedor de encadeamento para a tabela de épocas de
+    /// escrita do guest (`GuestArena::write_epoch_table`). O ponteiro é
+    /// estável (o `Vec` nunca realoca) e vale pela vida do `Machine`.
+    #[cfg(target_arch = "aarch64")]
+    pub fn set_epoch_table(&mut self, ptr: *const u32, len: usize) {
+        self.epoch_table = ptr;
+        self.epoch_len = len;
+    }
+
+    /// Liga/desliga o encadeamento (padrão: ligado). Com ele desligado o
+    /// resolvedor recusa todos os elos e os blocos voltam ao despachante.
+    #[cfg(target_arch = "aarch64")]
+    pub fn set_chaining(&mut self, on: bool) {
+        self.chaining = on;
     }
 
     /// Liga/desliga o JIT em tempo de execução.
@@ -312,6 +526,11 @@ impl Jit {
     /// Número de blocos compilados (estatística).
     pub fn block_count(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Nº de despachos ao código gerado (ver o campo `dispatches`).
+    pub fn dispatch_count(&self) -> u64 {
+        self.dispatches
     }
 
     /// Número de chunks de código (estatística; deve ficar pequeno).
@@ -360,6 +579,13 @@ impl Jit {
         }
         let c = &self.blocks[cached as usize];
         c.eip == eip && c.writes_mem
+    }
+
+    /// A cadeia executada pelo último `run_block` escreveu na memória do
+    /// guest? (OR do `writes_mem` de todos os blocos da cadeia — ver o
+    /// campo.) Só é válido logo após um `try_run` que executou (`ran`).
+    pub fn chain_wrote_mem(&self) -> bool {
+        self.chain_wrote_mem.get()
     }
 
     /// O bloco em `eip` já está compilado e válido para esta `page_epoch`?
@@ -456,6 +682,10 @@ impl Jit {
                     };
                 }
                 // Código mudou: descarta a entrada do cache e traduz de novo.
+                // Antes, desfaz os remendos de encadeamento que apontam para
+                // este bloco (senão uma cadeia continuaria executando o código
+                // velho sem passar pelo despachante) — ver `unpatch_links_to`.
+                self.unpatch_links_to(c.ptr, c.code_len);
                 self.table[s] = CACHE_EMPTY;
             }
         }
@@ -476,6 +706,9 @@ impl Jit {
             blk.touches_mem,
             page_epoch,
             blk.sets_flags,
+            blk.last_flag_kind,
+            blk.first_flag_kind,
+            &blk.chain_links,
         )?;
         self.table[s] = idx as u32;
         let (ptr, insn_count, sets_flags, writes_mem, touches_mem) = {
@@ -518,7 +751,22 @@ impl Jit {
         covered: &mut u32,
         bailout: &mut bool,
     ) -> Result<bool, JitError> {
+        // Cada chamada aqui é UM despacho ao código gerado — e executa uma
+        // cadeia inteira. Contar despachos (não blocos) é o que mede o
+        // efeito do encadeamento (ver `dispatches`).
+        self.dispatches += 1;
+        // `chain_wrote_mem` começa com o flag do bloco de entrada; o
+        // resolvedor faz OR com o de cada alvo encadeado (ver
+        // `chain_resolve`). Sem isso o verificador usaria só o primeiro
+        // bloco e daria falso positivo quando a cadeia escreve memória.
+        self.chain_wrote_mem.set(writes_mem);
         let mut regarray = regs_to_array(regs);
+        // Endereço do resolvedor de encadeamento (slots 18..=19, 64 bits):
+        // o trampolim de cada chunk o lê daqui (`ldr x9, [x0, #72]`).
+        // `regs_to_array` zera o array, então grava aqui, a cada despacho.
+        let resolver_addr = chain_resolve as *const () as usize;
+        regarray[W_RESOLVER] = resolver_addr as u32;
+        regarray[W_RESOLVER + 1] = (resolver_addr >> 32) as u32;
         // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
         // (endereço da base de memória + `fs_base` do guest).
         let fs_ptr = unsafe { mem_base.add(regs.fs_base as usize) };
@@ -527,6 +775,11 @@ impl Jit {
         let f: unsafe extern "C" fn(*mut u32, *mut u8, *mut u8) =
             unsafe { std::mem::transmute(ptr) };
         let jb = std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void;
+        // O resolvedor de encadeamento (chamado pelo código gerado) lê o
+        // cache por este estático. Só vale durante a chamada a `f`.
+        unsafe {
+            CHAIN_JIT = self as *const Jit;
+        }
         // Só precisa do `setjmp` (e do contador global) se o bloco acessa
         // memória do guest; blocos puramente de registrador/imediato não podem
         // gerar SIGSEGV. Isso evita o custo do `sigsetjmp` no caminho quente.
@@ -548,6 +801,9 @@ impl Jit {
             unsafe { f(regarray.as_mut_ptr(), mem_base, fs_ptr) };
             false
         };
+        unsafe {
+            CHAIN_JIT = core::ptr::null();
+        }
         if faulted {
             // Precise resume (§2 do design em
             // `out/validate-render/jit-speed-findings.md`): o código gerado
@@ -566,23 +822,43 @@ impl Jit {
             // (slot 8 — ver `block.rs`: o epílogo e os alvos dinâmicos só
             // escrevem o slot 8 após o acesso que poderia faltar), então o
             // eip da instrução que faltou é entrada + delta.
+            // **Encadeamento:** o fault pode acontecer num bloco que NÃO é o
+            // primeiro da cadeia — o slot 14 (`W_COUNT`) guarda a contagem
+            // acumulada dos blocos anteriores, e o prefixo deste bloco vem
+            // do valor empacotado. `covered` = soma dos dois. Sem cadeia o
+            // slot 14 é 0 no fault, então o resultado é o mesmo de antes.
             array_to_regs(&regarray, regs);
-            if sets_flags {
+            if sets_flags || regarray[10] != 0 {
                 regs.eflags = flags_to_x86(&regarray, regs.eflags);
             }
+            // A cadeia pode ter escrito memória (o flag do slot 20 é
+            // gravado pelo epílogo/stub de cada bloco que escreve — cobre
+            // também elos já remendados para `b`, que não passam pelo
+            // resolvedor). Só vale no caminho sem fault; com fault o
+            // `try_run` devolve `bailout` e o verificador não compara.
+            self.chain_wrote_mem
+                .set(writes_mem || regarray[W_CHAIN_WROTE_MEM] != 0);
             let packed = regarray[13]; // W_FAULT_INFO
             let delta = packed >> 6;
             let count = packed & 63;
             regs.eip = regs.eip.wrapping_add(delta);
-            *covered = count;
+            *covered = regarray[14] + count;
             *bailout = true;
             return Ok(false);
         }
         array_to_regs(&regarray, regs);
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
-        if sets_flags {
+        // `sets_flags` é do PRIMEIRO bloco da cadeia; `W_KIND != 0` diz se
+        // ALGUM bloco da cadeia mexeu em flags (o slot 10 só é escrito por
+        // flag-setters e começa em 0). Sem isso, um bloco posterior que
+        // mexesse em flags teria as flags perdidas.
+        if sets_flags || regarray[10] != 0 {
             regs.eflags = flags_to_x86(&regarray, regs.eflags);
         }
+        // Flag de escrita da cadeia (slot 20, ver o comentário no caminho
+        // de fault): o epílogo/stub de cada bloco que escreve grava 1.
+        self.chain_wrote_mem
+            .set(writes_mem || regarray[W_CHAIN_WROTE_MEM] != 0);
         // Instruções x86 **executadas**: o código gerado grava a contagem no
         // slot 14 (`W_COUNT` em `block.rs`) — total no epílogo, parcial num
         // stub de `jcc` tomado (o caminho reto após o salto não executou).
@@ -669,12 +945,97 @@ impl Jit {
                 return Err(JitError::Alloc);
             }
             self.chunks.push((ptr as *mut u8, CHUNK_SIZE));
-            self.chunk_used = 0;
+            // Trampolim de encadeamento nos primeiros 16 bytes do chunk
+            // (ver `TRAMPOLINE_*`): `ldr x9, [x0, #72]` + `br x9`. Nenhum
+            // bloco é alocado ali (`chunk_used` começa em 16).
+            unsafe {
+                core::ptr::write_unaligned(ptr as *mut u32, TRAMPOLINE_LDR);
+                core::ptr::write_unaligned(
+                    (ptr as *mut u32).add(1),
+                    TRAMPOLINE_BR,
+                );
+                flush_icache(ptr as *mut u8, TRAMPOLINE_SIZE);
+            }
+            self.chunk_used = TRAMPOLINE_SIZE;
         }
         let (base, _) = *self.chunks.last().unwrap();
         let p = unsafe { base.add(self.chunk_used) };
         self.chunk_used += need;
         Ok(p)
+    }
+
+    /// Trampolim de encadeamento do chunk que contém `addr` (a base do
+    /// chunk). O `bl` da sequência de encadeamento aponta para ele (sempre
+    /// ao alcance, <1 MiB), nunca direto para o resolvedor.
+    #[cfg(target_arch = "aarch64")]
+    fn trampoline_for(&self, addr: *mut u8) -> *mut u8 {
+        let a = addr as usize;
+        for &(base, size) in &self.chunks {
+            let b = base as usize;
+            if a >= b && a < b + size {
+                return base;
+            }
+        }
+        // Não achou (não deveria acontecer): usa o último chunk.
+        self.chunks.last().map(|&(b, _)| b).unwrap_or(addr)
+    }
+
+    /// Desfaz os remendos de encadeamento que apontam para o bloco em
+    /// `[ptr, ptr+code_len)`.
+    ///
+    /// Quando um bloco é descartado (a página do código foi reescrita —
+    /// auto-patch), uma cadeia remendada continuaria saltando direto para o
+    /// código velho sem passar pelo despachante (que é quem revalida a
+    /// época). A varredura restaura cada `b` remendado para o `bl` original
+    /// ao TRAMPOLIM do chunk — na próxima execução da aresta o resolvedor
+    /// revalida o alvo (e remenda de novo se ainda for válido). (O `bl`
+    /// nunca aponta direto para o resolvedor: ele pode estar a mais de
+    /// ±128 MiB — ver o trampolim.)
+    ///
+    /// O tradutor nunca emite `b` incondicional (só `b_cond` nos `jcc`),
+    /// então todo `b` no código gerado é um remendo de cadeia. A varredura
+    /// só toca em `b`s cujo alvo cai dentro deste bloco. É O(código total)
+    /// e só roda num descarte por época (auto-patch, raro).
+    #[cfg(target_arch = "aarch64")]
+    fn unpatch_links_to(&self, ptr: *mut u8, code_len: u32) {
+        let start = ptr as usize;
+        let end = start + code_len as usize;
+        let mut restored = 0usize;
+        for b in &self.blocks {
+            // O próprio bloco descartado não precisa (seu código está morto).
+            if b.ptr == ptr {
+                continue;
+            }
+            let nwords = (b.code_len / 4) as usize;
+            for i in 0..nwords {
+                // SAFETY: dentro do chunk do bloco.
+                let addr = unsafe { (b.ptr as *const u32).add(i) };
+                let w = unsafe { core::ptr::read_unaligned(addr) };
+                if (w >> 26) != 0b000101 {
+                    continue;
+                }
+                // `b`: decodifica o alvo (offset de 26 bits com sinal).
+                let off = ((w & 0x03FF_FFFF) as i32) << 6 >> 6;
+                let target = (addr as isize).wrapping_add((off as isize) * 4) as usize;
+                if target < start || target >= end {
+                    continue;
+                }
+                // Restaura o `bl` ao trampolim do chunk deste bloco.
+                let trampoline = self.trampoline_for(addr as *mut u8) as usize;
+                let bl_off = (trampoline as isize - addr as isize) / 4;
+                if (-(1 << 25)..(1 << 25)).contains(&bl_off) {
+                    let bl = 0x9400_0000u32 | ((bl_off as u32) & 0x03FF_FFFF);
+                    unsafe {
+                        core::ptr::write_unaligned(addr as *mut u32, bl);
+                        flush_icache(addr as *mut u8, 4);
+                    }
+                    restored += 1;
+                }
+            }
+        }
+        if restored > 0 && std::env::var("JIT_DEBUG").is_ok() {
+            eprintln!("[jit] unpatch: {restored} elo(s) para {ptr:p} desfeito(s)");
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -689,6 +1050,9 @@ impl Jit {
         touches_mem: bool,
         page_epoch: u32,
         sets_flags: bool,
+        last_flag_kind: u32,
+        first_flag_kind: u32,
+        chain_links: &[(usize, usize)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         // Aloca o bloco num *chunk* RWX grande (bump allocator), em vez de um
@@ -699,6 +1063,30 @@ impl Jit {
         for (i, w) in code.iter().enumerate() {
             // SAFETY: dentro do chunk recém-alocado.
             unsafe { std::ptr::write_unaligned(dst.add(i), *w) };
+        }
+        // Preenche os `bl`s dos pontos de encadeamento com o endereço do
+        // TRAMPOLIM do chunk (`trampoline_for`), não do resolvedor direto:
+        // o resolvedor (no `.text`) pode estar a mais de ±128 MiB dos
+        // chunks (medido: trilhões sob QEMU), fora do alcance do `bl`. O
+        // trampolim fica no mesmo chunk (<1 MiB, sempre ao alcance) e
+        // salta para o resolvedor por endereço lido do array. O tradutor
+        // emitiu um placeholder (offset 0) porque não sabia onde o bloco
+        // seria alocado. Se por algum motivo o trampolim estiver fora do
+        // alcance (não acontece — mesmo chunk), o `bl` vira um `b` para o
+        // `ret` da sequência e a aresta volta ao despachante (correto, só
+        // sem encadear).
+        let trampoline = self.trampoline_for(ptr) as usize;
+        for &(bl_pos, ret_pos) in chain_links {
+            let bl_addr = unsafe { dst.add(bl_pos) };
+            let off = (trampoline as isize - bl_addr as isize) / 4;
+            let word = if (-(1 << 25)..(1 << 25)).contains(&off) {
+                0x9400_0000u32 | ((off as u32) & 0x03FF_FFFF)
+            } else {
+                // Fora do alcance: `b` para o `ret` (sem encadear).
+                let b_off = (ret_pos as i32 - bl_pos as i32) as u32 & 0x03FF_FFFF;
+                0x1400_0000u32 | b_off
+            };
+            unsafe { std::ptr::write_unaligned(bl_addr, word) };
         }
         // No ARM o kernel invalida o cache de instruções ao conceder PROT_EXEC
         // (via mprotect), mas isso **não é confiável** em todos os kernels/
@@ -714,6 +1102,7 @@ impl Jit {
         }
         self.blocks.push(Compiled {
             ptr,
+            code_len: bytes as u32,
             insn_count,
             x86_len,
             writes_mem,
@@ -721,6 +1110,8 @@ impl Jit {
             eip,
             page_epoch,
             sets_flags,
+            last_flag_kind,
+            first_flag_kind,
         });
         Ok(self.blocks.len() - 1)
     }
@@ -736,8 +1127,20 @@ impl Drop for Jit {
 ///
 /// Slots 0..=9 são os registradores x86; 10..=15 são área de trabalho usada pelo
 /// bloco para devolver, ao host, o que precisa para calcular as flags.
-fn regs_to_array(regs: &Registers) -> [u32; 16] {
-    let mut a = [0u32; 16];
+/// Slots 16..=17 (64 bits) guardam o LR (`X30`) salvo pela sequência de
+/// encadeamento (`emit_chain`): o código gerado NÃO pode guardar o LR num
+/// registrador callee-saved (`X19` corrompe o chamador — `run_block` mantém
+/// valores vivos em `X19`..`X28` e o código gerado é um "callee" que deve
+/// preservá-los; o `str`/`ldr` no array é a única forma que sobrevive à
+/// chamada do resolvedor E ao caminho remendado, onde o `b` pula o `ldr` —
+/// mas aí o `b` não toca em `X30`, então nada precisa ser restaurado).
+/// Slots 18..=19 (64 bits) guardam o endereço do resolvedor de
+/// encadeamento (`chain_resolve`): o trampolim de cada chunk o lê daqui
+/// (`ldr x9, [x0, #72]`), porque o endereço do resolvedor (no `.text` do
+/// binário) pode estar a mais de ±128 MiB dos chunks — fora do alcance de
+/// um `bl` direto (ver o trampolim em `alloc_code`/`compile`).
+fn regs_to_array(regs: &Registers) -> [u32; 22] {
+    let mut a = [0u32; 22];
     a[0] = regs.eax;
     a[1] = regs.ecx;
     a[2] = regs.edx;
@@ -752,7 +1155,7 @@ fn regs_to_array(regs: &Registers) -> [u32; 16] {
 }
 
 /// Devolve o array para os registradores x86.
-fn array_to_regs(a: &[u32; 16], regs: &mut Registers) {
+fn array_to_regs(a: &[u32; 22], regs: &mut Registers) {
     regs.eax = a[0];
     regs.ecx = a[1];
     regs.edx = a[2];
@@ -772,7 +1175,7 @@ fn array_to_regs(a: &[u32; 16], regs: &mut Registers) {
 ///   4 inc, 5 dec.
 /// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
 #[cfg(target_arch = "aarch64")]
-fn flags_to_x86(a: &[u32; 16], old_flags: u32) -> u32 {
+fn flags_to_x86(a: &[u32; 22], old_flags: u32) -> u32 {
     use emu_api::cpu::EFlags;
     use emu_cpu::flags::{set_add_sub_flags, set_imul_flags, set_logic_flags, set_shift_flags};
     let mut f = old_flags;

@@ -174,6 +174,14 @@ impl GuestArena {
             .copied()
             .unwrap_or(0)
     }
+
+    /// Ponteiro para a tabela de épocas de escrita por página + tamanho.
+    /// O `Vec` nunca realoca depois de criado (o tamanho da arena é fixo),
+    /// então o ponteiro é estável e o JIT pode lê-lo diretamente para
+    /// validar blocos encadeados sem chamar de volta ao `Machine`.
+    pub fn write_epoch_table(&self) -> (*const u32, usize) {
+        (self.write_epoch.as_ptr(), self.write_epoch.len())
+    }
 }
 
 impl GuestMemory for GuestArena {

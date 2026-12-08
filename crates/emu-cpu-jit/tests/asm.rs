@@ -98,16 +98,21 @@ fn tradutor_jcc_apos_inc_cai_no_interpretador() {
 }
 
 #[test]
-fn tradutor_jmp_para_inicio_do_bloco_e_rejeitado() {
+fn tradutor_jmp_para_inicio_do_bloco() {
     use emu_cpu_jit::block::translate;
-    // jmp -2 na primeira instrução: alvo == início, sem progresso.
+    // jmp -2 na primeira instrução: alvo == início, bloco vazio, sem
+    // progresso — rejeitado (deixado para o interpretador).
     let code = [0xEBu8, 0xFE];
     let regs = Registers::default();
     assert!(translate(&code, 0x1000, &regs).is_err());
-    // mov eax,5 ; jmp -7 -> 0x1000 (início): o bloco fica só com o `mov`.
+    // mov eax,5 ; jmp -7 -> 0x1000 (início): o bloco já progrediu, então o
+    // `jmp` vira o terminador do bloco (2 instruções) e o epílogo encadeia
+    // de volta ao início (a aresta de volta do loop quente — sem isso, cada
+    // iteração voltaria ao despachante).
     let code = [0xB8u8, 0x05, 0x00, 0x00, 0x00, 0xEB, 0xF9];
     let blk = translate(&code, 0x1000, &regs).unwrap();
-    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.chain_links.len(), 1, "o epílogo deve encadear");
 }
 
 #[test]
@@ -136,23 +141,31 @@ fn tradutor_epilogo_e_stub_gravam_contagem_executada() {
     let blk = translate(&code, 0x1000, &regs).unwrap();
     assert_eq!(blk.insn_count, 3);
     // STR W10, [X0, #56] (slot 14): epílogo (3) + stub (2) = 2 ocorrências.
+    // A contagem agora SOMA ao valor acumulado (`ldr`+`add`+`str`) em vez
+    // de `movz`+`str` (ver `emit_chain`/encadeamento).
     let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot14).count(),
         2,
         "epílogo e stub devem gravar a contagem no slot 14"
     );
-    // MOVZ W10, #3 (só o epílogo) e MOVZ W10, #2 (o `cmp` grava KIND_SUB=2
-    // e o stub grava executed=2: 2 ocorrências).
+    // ADD W10, W10, #3 (só o epílogo) e ADD W10, W10, #2 (só o stub).
+    // ADD Wd, Wn, #imm: 0x11000000 | (imm << 10) | (rn << 5) | rd.
     assert_eq!(
-        blk.code.iter().filter(|&&w| w == (0x5280_0000 | (3 << 5) | 10)).count(),
+        blk.code.iter().filter(|&&w| w == 0x1100_0D4A).count(),
         1,
-        "só o epílogo deve gravar a contagem 3"
+        "só o epílogo deve somar 3"
     );
     assert_eq!(
+        blk.code.iter().filter(|&&w| w == 0x1100_094A).count(),
+        1,
+        "só o stub deve somar 2"
+    );
+    // MOVZ W10, #2: só o KIND_SUB do `cmp` (o stub não usa mais MOVZ).
+    assert_eq!(
         blk.code.iter().filter(|&&w| w == (0x5280_0000 | (2 << 5) | 10)).count(),
-        2,
-        "KIND_SUB do cmp + executed do stub devem gravar 2"
+        1,
+        "KIND_SUB do cmp"
     );
 }
 
@@ -382,8 +395,8 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
         1,
         "só o epílogo grava a contagem no slot 14"
     );
-    // MOVZ W10, #3 (epílogo: total traduzido).
-    assert!(blk.code.contains(&(0x5280_0000 | (3 << 5) | 10)));
+    // ADD W10, W10, #3 (epílogo: total traduzido, somado ao W_COUNT).
+    assert!(blk.code.contains(&0x1100_0D4A));
 }
 
 #[test]
@@ -684,4 +697,49 @@ fn tradutor_imul_apos_imul_fica_no_bloco() {
     let blk = translate(&code, 0x1000, &regs).unwrap();
     assert_eq!(blk.insn_count, 2);
     assert_eq!(blk.x86_len, 6);
+}
+
+#[test]
+fn tradutor_epilogo_de_jmp_emite_encadeamento() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,5 ; jmp +0 (alvo 0x100a) — saída direta: o epílogo encadeia.
+    let code = [0xB8u8, 0x05, 0x00, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.chain_links.len(), 1, "o epílogo deve ter 1 elo");
+    // Marcadores da sequência de encadeamento (ver `emit_chain`):
+    // `bl` placeholder (offset 0, preenchido em `compile`), `br x7` e
+    // `adr x3, #4` (X3 = endereço do `bl`).
+    assert!(blk.code.contains(&0x9400_0000), "bl placeholder");
+    assert!(blk.code.contains(&0xD61F_00E0), "br x7");
+    assert!(blk.code.contains(&0x1000_0023), "adr x3, #4");
+}
+
+#[test]
+fn tradutor_bloco_dinamico_nao_encadeia() {
+    use emu_cpu_jit::block::translate;
+    // `ret` sozinho: alvo dinâmico — o epílogo retorna sem encadear.
+    let code = [0xC3u8];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.chain_links.is_empty(), "saída dinâmica não encadeia");
+}
+
+#[test]
+fn tradutor_primeiro_flag_setter_e_registrado() {
+    use emu_cpu_jit::block::{translate, KIND_ADD, KIND_IMUL};
+    // imul eax,ebx ; mov ecx,eax — o primeiro (e único) flag-setter é o
+    // imul: o resolvedor nunca encadeia PARA este bloco.
+    let code = [0x0Fu8, 0xAF, 0xC3, 0x89, 0xC1];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.first_flag_kind, KIND_IMUL);
+    assert_eq!(blk.last_flag_kind, KIND_IMUL);
+    // add eax,3 ; mov ecx,eax — primeiro flag-setter é o add (cheio).
+    let code = [0x83u8, 0xC0, 0x03, 0x89, 0xC1];
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.first_flag_kind, KIND_ADD);
+    assert_eq!(blk.last_flag_kind, KIND_ADD);
 }
