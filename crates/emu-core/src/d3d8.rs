@@ -1485,6 +1485,23 @@ fn do_present(m: &mut Machine) {
     m.present_pending = true;
     m.frames += 1;
     m.counters.present += 1;
+    // Diagnóstico (`EMU_PRESENT_RET=1`): de onde o guest chamou Present
+    // (ret no topo da pilha) + contorno do frame handler. Ajuda a achar por
+    // que o jogo para de apresentar (tela de loading do Madagascar).
+    if std::env::var("EMU_PRESENT_RET").is_ok() {
+        let ret = m
+            .memory_read_u32(m.regs.esp)
+            .unwrap_or(0);
+        let hit = m
+            .present_ret_hist
+            .entry(ret)
+            .or_insert(0);
+        *hit += 1;
+        let n = *hit;
+        if n <= 4 || n % 500 == 0 {
+            eprintln!("[present] #{n} ret={ret:#010x} insn={} frames={}", m.instructions, m.frames);
+        }
+    }
     if let Some(gpu) = m.gpu.as_mut() {
         let _ = gpu.submit(emu_api::gpu::GpuCommand::Present);
     }

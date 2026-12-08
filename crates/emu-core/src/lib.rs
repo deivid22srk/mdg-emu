@@ -556,6 +556,17 @@ pub struct Machine {
     pub poke_at: Vec<(u64, u32, u32)>,
     /// Endereço de função do guest cuja entrada deve ser logada (diagnóstico).
     pub trap_entry: Option<u32>,
+    /// Loga o trap só a partir de N instruções executadas (`EMU_TRAP_AT=N:addr`;
+    /// 0 = desde o início). Permite ver o estado perto do congelamento.
+    pub trap_start_insn: u64,
+    /// Pump de eventos injetado pelo host (`EMU_PUMP=addr:arg1:arg2:every:start`):
+    /// a cada `every` instruções (a partir de `start`) chama
+    /// `call_guest(addr, [arg1, arg2])`. O Madagascar depende de um pump de
+    /// eventos do Windows (WM_TIMER) que o HLE não entrega; com isso o drain
+    /// de load re-dribla pelo host. O `start` evita injetar durante o boot.
+    pub pump: Option<(Address, Vec<u32>, u64, u64)>,
+    /// Última instrução em que o pump rodou.
+    pub pump_last_insn: u64,
     /// Multi-trap: lista de `(endereço, contagem)` monitorada silenciosamente.
     pub trap_points: Vec<(u32, u64)>,
     /// Janela de trace de EIPs: quando `Some((start, end, count))`, registra os
@@ -575,6 +586,20 @@ pub struct Machine {
     pub counters: RenderCounters,
     /// Histograma de tipos de instrução x86 (diagnóstico `EMU_OPSTATS`).
     pub op_stats: std::collections::HashMap<String, u64>,
+    /// Amostragem de EIP por thread (diagnóstico `EMU_EIP_SAMPLE=N`): a cada N
+    /// instruções, registra `(thread, eip)` num histograma; `print_status`
+    /// mostra os maiores. Serve para achar onde o tempo vai sem trace pesado.
+    pub eip_hist: std::collections::HashMap<(u32, u32), u64>,
+    /// Intervalo de amostragem do histograma (0 = desligado).
+    pub eip_sample_every: u64,
+    /// Histograma de endereços de retorno `[esp]` por thread (agrupa por
+    /// função chamadora; `EMU_EIP_SAMPLE` liga ambos).
+    pub ret_hist: std::collections::HashMap<(u32, u32), u64>,
+    /// Histograma de `[ebp+4]` (ret do frame atual) por thread.
+    pub frame_hist: std::collections::HashMap<(u32, u32), u64>,
+    /// Histograma dos endereços de retorno dos `Present` do guest
+    /// (diagnóstico `EMU_PRESENT_RET=1`).
+    pub present_ret_hist: std::collections::HashMap<u32, u64>,
     /// Modo de verificação: compara o JIT com o interpretador bloco a bloco.
     pub verify_jit: bool,
     /// Ponteiro para a linha de comando em memória do guest.
@@ -939,6 +964,9 @@ impl Machine {
             watch_addrs: Vec::new(),
             poke_at: Vec::new(),
             trap_entry: None,
+            trap_start_insn: 0,
+            pump: None,
+            pump_last_insn: 0,
             trap_points: Vec::new(),
             eip_trace_window: None,
             eip_trace: Vec::new(),
@@ -948,6 +976,11 @@ impl Machine {
             render_hints: std::collections::HashSet::new(),
             counters: RenderCounters::default(),
             op_stats: std::collections::HashMap::new(),
+            eip_hist: std::collections::HashMap::new(),
+            eip_sample_every: 0,
+            ret_hist: std::collections::HashMap::new(),
+            frame_hist: std::collections::HashMap::new(),
+            present_ret_hist: std::collections::HashMap::new(),
             verify_jit: false,
             cmd_line_ptr: 0,
             main_hwnd: 0,
@@ -1530,6 +1563,40 @@ impl Machine {
                     }
                 }
             }
+            // Pump de eventos injetado (`EMU_PUMP=addr:arg1:arg2:every:start`): chama
+            // uma rotina guest periodicamente a partir de `start`. O Madagascar
+            // bombeia seus eventos de load via mensagens do Windows que o HLE
+            // não entrega; injetar o pump do engine do host destrava o drain.
+            let pump_due = match &self.pump {
+                Some((_, _, every, start)) => {
+                    self.instructions >= *start
+                        && self.pump_last_insn.saturating_add(*every) <= self.instructions
+                }
+                None => false,
+            };
+            if pump_due {
+                if let Some((addr, args, every, start)) = self.pump.take() {
+                    self.pump_last_insn = self.instructions;
+                    let mut keep_every = every;
+                    match self.call_guest(addr, &args) {
+                        Ok(r) => {
+                            if r != 0 {
+                                eprintln!(
+                                    "[pump] insn={} {addr:#x} -> {r:#x}",
+                                    self.instructions
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[pump] falhou em insn={}: {e}", self.instructions);
+                            keep_every = 0; // não repete um pump que quebrou
+                        }
+                    }
+                    if keep_every != 0 {
+                        self.pump = Some((addr, args, keep_every, start));
+                    }
+                }
+            }
             // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
             slice += 1;
             if slice >= THREAD_SLICE && self.threads.len() > 1 {
@@ -1748,7 +1815,7 @@ impl Machine {
                     }
                     // Trap de entrada (diagnóstico).
                     if let Some(t) = self.trap_entry {
-                        if self.regs.eip == t {
+                        if self.regs.eip == t && self.instructions >= self.trap_start_insn {
                             let sp = self.regs.esp;
                             self.trap_hits += 1;
                             self.trap_last_esp = sp;
@@ -1867,6 +1934,50 @@ impl Machine {
                                         self.regs.eax & 0xFFFF
                                     );
                                 }
+                                if t == 0x0057_4350 {
+                                    // Busca linear na tabela de animação
+                                    // (0x574350): se a chave não está na tabela
+                                    // e ela está cheia, o loop gira para sempre
+                                    // — o "visitor" do README. Frame: [ebp+8] =
+                                    // this; [ebp-0x2c] = chave procurada;
+                                    // [ebp-0x1c] = capacidade.
+                                    let ebp = self.regs.ebp;
+                                    let this = self.mem.read_u32(ebp.wrapping_add(8)).unwrap_or(0);
+                                    let key = self
+                                        .mem
+                                        .read_u32(ebp.wrapping_sub(0x2c))
+                                        .unwrap_or(0);
+                                    let cap = self
+                                        .mem
+                                        .read_u32(ebp.wrapping_sub(0x1c))
+                                        .unwrap_or(0);
+                                    let stride = self.mem.read_u32(this.wrapping_add(0x24)).unwrap_or(0);
+                                    let used = self
+                                        .mem
+                                        .read_u32(this.wrapping_add(0x28))
+                                        .unwrap_or(0);
+                                    let mut found = false;
+                                    let mut slots = String::new();
+                                    if cap > 0 && cap < 4096 {
+                                        for k in 0..cap {
+                                            let ea = this
+                                                .wrapping_add(0x4c)
+                                                .wrapping_add(k.wrapping_mul(stride));
+                                            let ek = self.mem.read_u32(ea.wrapping_add(4)).unwrap_or(0);
+                                            if ek == key {
+                                                found = true;
+                                            }
+                                            if k < 16 {
+                                                slots.push_str(&format!(" {ek:#x}"));
+                                            }
+                                        }
+                                    }
+                                    if !found {
+                                        eprintln!(
+                                            "[animprobe] NAO ACHEU this={this:#x} chave={key:#x} stride={stride} cap={cap} usados={used} primeiros:{slots}"
+                                        );
+                                    }
+                                }
                                 if t == 0x004e_9690 {
                                     // Frame handler: se `[arg+[0x631f00]+0x24]`
                                     // for 0, ele só faz `Present` (ocioso). Loga
@@ -1970,6 +2081,32 @@ impl Machine {
                     }
                     executed += 1;
                     self.instructions += 1;
+                    // Amostragem de EIP (EMU_EIP_SAMPLE=N): localiza loops
+                    // quentes sem log por instrução.
+                    if self.eip_sample_every != 0
+                        && self.instructions % self.eip_sample_every == 0
+                    {
+                        *self
+                            .eip_hist
+                            .entry((self.cur_thread as u32, self.regs.eip))
+                            .or_insert(0) += 1;
+                        // Ret no topo da pilha: função chamadora do código quente.
+                        if let Ok(r) = self.mem.read_u32(self.regs.esp) {
+                            *self
+                                .ret_hist
+                                .entry((self.cur_thread as u32, r))
+                                .or_insert(0) += 1;
+                        }
+                        // Frame ebp padrão: [ebp+4] = ret da função atual.
+                        if self.regs.ebp > 0x1000 {
+                            if let Ok(f) = self.mem.read_u32(self.regs.ebp.wrapping_add(4)) {
+                                *self
+                                    .frame_hist
+                                    .entry((self.cur_thread as u32, f))
+                                    .or_insert(0) += 1;
+                            }
+                        }
+                    }
                 }
                 Ok(StepResult::HleCall) => {
                     // `int3`/`int 0x2D`: sem convenção definida ainda.
@@ -2421,8 +2558,13 @@ impl Machine {
             let focus = self.mem.read_u32(0x631f50).unwrap_or(0);
             let dev = self.mem.read_u32(0x62ce78).unwrap_or(0);
             let swap = self.mem.read_u32(0x62ceac).unwrap_or(0);
+            // Modo atual da máquina de estados do jogo (poke alvo) e os dois
+            // gates do dispatch de Present (0x462720).
+            let mode = self.mem.read_u32(0x62a2f8).unwrap_or(0);
+            let g1 = self.mem.read_u32(0x606c68).unwrap_or(0);
+            let g2 = self.mem.read_u32(0x62a524).unwrap_or(0);
             eprintln!(
-                "[status] scene stage={stage:#x} active={active:#x} focus={focus:#x} dev={dev:#x} begin_pending={swap:#x}"
+                "[status] scene stage={stage:#x} active={active:#x} focus={focus:#x} dev={dev:#x} begin_pending={swap:#x} mode={mode:#x} gates({g1:#x},{g2:#x})"
             );
             let a = self.mem.read_u32(0x632258).unwrap_or(0);
             let b = self.mem.read_u32(0x60b078).unwrap_or(0);
@@ -2463,6 +2605,62 @@ impl Machine {
                 jit.block_count(),
                 jit.average_insn_per_block()
             );
+        }
+        // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
+        // Mostra o DELTA desde o último status (e zera) — assim a última linha
+        // reflete a janela atual, não o run inteiro.
+        if !self.eip_hist.is_empty() {
+            let mut v: Vec<((u32, u32), u64)> = self.eip_hist.drain().collect();
+            v.sort_by_key(|(_, c)| !c);
+            let mut line = String::from("[status] eips:");
+            for ((tid, eip), count) in v.iter().take(12) {
+                line.push_str(&format!(" t{tid}:{eip:#x}={count}"));
+            }
+            eprintln!("{line}");
+        }
+        if !self.ret_hist.is_empty() {
+            let mut v: Vec<((u32, u32), u64)> = self.ret_hist.drain().collect();
+            v.sort_by_key(|(_, c)| !c);
+            let mut line = String::from("[status] rets:");
+            for ((tid, r), count) in v.iter().take(10) {
+                line.push_str(&format!(" t{tid}:{r:#x}={count}"));
+            }
+            eprintln!("{line}");
+        }
+        if !self.frame_hist.is_empty() {
+            let mut v: Vec<((u32, u32), u64)> = self.frame_hist.drain().collect();
+            v.sort_by_key(|(_, c)| !c);
+            let mut line = String::from("[status] frames:");
+            for ((tid, f), count) in v.iter().take(10) {
+                line.push_str(&format!(" t{tid}:{f:#x}={count}"));
+            }
+            eprintln!("{line}");
+        }
+        // Retornos dos Present (diagnóstico EMU_PRESENT_RET): acumulado.
+        if !self.present_ret_hist.is_empty() {
+            let mut v: Vec<(u32, u64)> = self.present_ret_hist.iter().map(|(k, c)| (*k, *c)).collect();
+            v.sort_by_key(|(_, c)| !c);
+            let mut line = String::from("[status] prests:");
+            for (r, count) in v.iter().take(8) {
+                line.push_str(&format!(" {r:#x}={count}"));
+            }
+            eprintln!("{line}");
+        }
+        // Estado de todas as threads (eip/state/espera) — vê quem está bloqueado.
+        {
+            let mut line = String::from("[status] threads:");
+            for (i, t) in self.threads.iter().enumerate() {
+                let cur = i == self.cur_thread;
+                let eip = if cur { self.regs.eip } else { t.regs.eip };
+                line.push_str(&format!(
+                    " [{}]{} eip={eip:#x} st={} wait={:#x}",
+                    i,
+                    if cur { "*" } else { "" },
+                    t.state,
+                    t.wait_handle
+                ));
+            }
+            eprintln!("{line}");
         }
         eprintln!(
             "[status] heap usado={} KiB de 512 MiB (cursor={:#x}) com_objects={}",

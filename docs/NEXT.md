@@ -1,8 +1,94 @@
 # NEXT — estado atual e próximos passos
 
-**Atualizado após:** correções de raiz de **x87** e do **DirectInput** que
-destravaram o boot do Madagascar; o jogo agora carrega `Title.stream`, texturas
-e entra no traversal de cena sem fault — falta throughput até `BeginScene`/draws.
+**Atualizado após:** sessão 07-08/12 — o jogo renderiza o **nível King of New
+York em 3D real** (2363 frames, 100% não-preto, screenshot em
+`out/baseline/screenshot.png`) e lê o `kingofny.stream` **até o EOF**; o
+travamento atual é a **morte do drain de eventos** (a fila de load esvazia e
+nada a repõe) — a cadeia completa está mapeada abaixo.
+
+## Sessão 07-08/12 — anatomia do congelamento na tela LOADING
+
+Metodologia nova (ferramentas deixadas no emulador):
+
+- **`EMU_EIP_SAMPLE=N`** — histograma `(thread, eip)`, `[esp]` (ret) e
+  `[ebp+4]` (função corrente) por janela de status; acha loops quentes sem
+  trace pesado.
+- **`EMU_TRAP_AT=N:addr`** — trap que só loga a partir de N instruções (ver o
+  estado perto do congelamento sem afogar no boot).
+- **`EMU_PRESENT_RET=1`** — loga o endereço de retorno do guest a cada
+  `Present` (`[present] #N ret=... insn=...`).
+- **`EMU_PUMP=addr:arg1:arg2:every[:start]`** — chama uma rotina guest
+  periodicamente via `call_guest` (injeção de pump de eventos).
+- `print_status` agora imprime **modo** (`[0x62a2f8]`), **gates do Present**
+  (`0x606c68`, `0x62a524`), **threads** (todas, com eip/estado) e os
+  histogramas delta.
+
+### Cadeia do Present (mapeada por completo)
+
+```
+WinMain (0x4646f0)
+ └ loop: UpdateWindow → 0x51a100 (mensagens) → 0x4620d0 (frame)
+    └ 0x4624b0: 0x4610b0 (máquina de modos) → update pesado
+       └ ... eventos ... → 0x4d5850 → 0x4e2ae0 (lê [engine+0x98])
+          └ 0x4f0090 (splice de lista) → 0x4e9690 (frame handler, id 0x15)
+             └ Present (d3d8 vtable 0x3c) em 0x4e97d5
+```
+
+- O frame handler `0x4e9690` é registrado sob **id 0x15** na tabela de
+  handlers do engine (pares `{id, função}` construídos em `0x4e75e0`); o dump
+  `[status] handlers:` lê com stride errado (só o slot `[dd+0x98]` está certo).
+- **2363 de 2369 `Present` vêm de `0x46106e`** — o fim do update do modo
+  kingofny (`0x460da0`, os balões da tela LOADING).
+- O update do modo é chamado por **dois caminhos de evento**:
+  `ret=0x5512ce` (envio de evento) e **`ret=0x55300d`** (o drain de eventos
+  `0x552f70`, case tipo 3). O drain drena **a cadeia inteira de load** numa
+  única chamada (loop interno `0x552f76`), chamando `0x460da0` + Present por
+  item (~1780 itens de 2.28B a 2.78B).
+- `0x4efa90` processa cada item: tipo 1 = "avançar cursor de stream por
+  chunk" (`[evt+0xc] += [queue+0x10]`), sinalizando via `0x4f1150`/`0x4f1080`
+  quando chega ao fim.
+
+### O congelamento (2.78B instruções)
+
+1. A cadeia de eventos do load **termina** (o drain sai; 0 traps em
+   `0x552f76` depois de 2.79B) — a taxa de itens declinava
+   (~1500 → 600 → 290 → 0 por 100M instruções) antes de morrer.
+2. O loader (thread worker `0x507c29`, lista `0x62d850`, semáforo
+   `0x62d858`) **continua lendo sozinho** até ~3.05B: `kingofny.stream`
+   chega ao **EOF** (19432188 bytes) e o áudio
+   `Streams\US\KingofNYAudioStreamUS.rws` é aberto e parcialmente lido
+   (~63 KB: header + seeks para 3.77 MB). Depois o I/O para — a lista de
+   trabalho do worker fica vazia (WATCH confirma).
+3. A **conclusão do load (`0x446619`, que seta o modo e destravaria o
+   gameplay) nunca executa** — o WATCH em `[0x62a2f8]` não mostra escrita
+   nenhuma depois do poke.
+4. A thread principal segue **queimando CPU para sempre** no update de
+   animação/temporal: `call [edx+0x44]` em `0x5743ff` (ret `0x574402`, ~50%
+   das amostras; o callee faz blend de matrizes `0x4da0d0` e transformações
+   RenderWare `_rwcseg` `0x5c92xx`), com churn de heap (bit-scan do alocador
+   CRT `0x561423`, ~5%).
+5. O gate de busca na tabela de animação (`0x574350`, sonda linear com
+   stride `[this+0x24]`, capacidade `[ebp-0x1c]`) **não** é o travamento: com
+   `EMU_TRAP=0x574350` a chave é encontrada (`achou=true`); o README antigo
+   apontava para lá por inferência errada.
+
+### Hipótese de raiz (próximo passo)
+
+O produtor de eventos do load (o caminho que enfileira a continuação —
+"chunk carregado → próximo chunk" e por fim o evento de conclusão) depende
+de uma notificação worker→main que o HLE não entrega (semáforo/handle do
+engine em `engine+0x62d364`, `0x4f1080`/`0x4f1150`). O `EMU_PUMP` injetado
+chega a chamar o pump ~900× no congelamento, mas **a fila está vazia de
+verdade** — o pop (`0x4efd00`, container `engine->vtable[0x118]`, tag
+`0x30404`) não tem nada para devolver. Rastrear quem deveria enfileirar o
+evento seguinte após cada completar de chunk do worker (o callback de
+conclusão em `0x50b840`/`0x50b8b0`) e por que a notificação não chega.
+
+### Correção real desta sessão
+
+- **`ReadFile` com `lpOverlapped` e offset 0** (`emu-win32-core`): o seek era
+  pulado quando o offset era 0 — a semântica do Windows é seek **sempre**
+  (offset 0 = reler o início). Corrigido (seek incondicional).
 
 ## Sessão 05/12 — raízes do travamento (x87 + DirectInput)
 
