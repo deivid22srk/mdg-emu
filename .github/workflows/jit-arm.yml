@@ -90,6 +90,7 @@ jobs:
 
       - name: Publicar relatório e log da validação
         if: always()
+        continue-on-error: true # Cota de artefatos (500 MB) pode estar cheia; o resultado dos testes é o que importa, não o upload.
         uses: actions/upload-artifact@v4
         with:
           name: jit-arm-validate-render
