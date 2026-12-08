@@ -2578,6 +2578,15 @@ fn idirect3d8(
             // janela), para que o `GetDesc` do back buffer reporte
             // dimensões reais em vez de deixar lixo de pilha no ctor.
             let (bw, bh, bfmt) = present_backbuffer_size(m, args[4]);
+            // O back buffer É a área cliente da janela (D3D8 windowed):
+            // o `display` virtual (que o `GetClientRect` devolve) tem que
+            // acompanhar o tamanho do back buffer. Sem isto o `display`
+            // fica no default (1024,768) e o RenderWare recusa criar o
+            // raster da câmera quando o jogo pede 1280x1024 (Antz Video=6:
+            // `GetClientRect` 1024x768 < raster 1280x1024 -> raster NULL
+            // -> fault 0x4364fd). Se os params pedem 0, o back buffer já
+            // é o `display` e o resize é no-op.
+            let _ = m.resize_display(bw, bh);
             let chain = m.create_com_object(
                 "IDirect3DSwapChain8",
                 emu_d3d8::IDIRECT3DSWAPCHAIN8,
@@ -2761,8 +2770,25 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 2))
         }
-        // Reset(pParams)
-        14 => Ok((0, 1)),
+        // Reset(pParams): recria o back buffer com os novos params.
+        // O `display` (área cliente) acompanha — mesma semântica do
+        // CreateDevice. A swap chain implícita mantém o tamanho antigo
+        // (o Reset completo recriaria os recursos DEFAULT).
+        14 => {
+            let params = args[0];
+            let (w, h) = if params != 0 {
+                (
+                    m.mem.read_u32(params).unwrap_or(0),
+                    m.mem.read_u32(params + 4).unwrap_or(0),
+                )
+            } else {
+                (0, 0)
+            };
+            if w > 0 && h > 0 {
+                let _ = m.resize_display(w, h);
+            }
+            Ok((0, 1))
+        }
         // Present(src, dst, hwnd, dirty): apresenta o quadro atual.
         // 4 args + `this` = 5 slots (a assinatura real do D3D8; a swap
         // chain já limpava 4). O handler limpava 3 e deixava a pilha 4

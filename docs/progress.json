@@ -17,8 +17,8 @@
       "name": "IDirect3DDevice8",
       "total": 94,
       "implemented": 80,
-      "partial": 4,
-      "stub": 10,
+      "partial": 5,
+      "stub": 9,
       "percent": 85
     },
     {
@@ -97,8 +97,8 @@
   "total": {
     "total": 195,
     "implemented": 167,
-    "partial": 5,
-    "stub": 23,
+    "partial": 6,
+    "stub": 22,
     "percent": 86
   },
   "win32": {

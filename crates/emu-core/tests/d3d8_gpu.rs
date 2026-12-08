@@ -2296,3 +2296,68 @@ fn d3d8_render_target_cache() {
     assert_eq!(ret, 0);
     assert_eq!(m.mem.read_u32(out).unwrap(), ds);
 }
+
+#[test]
+fn d3d8_create_device_syncs_display_to_backbuffer() {
+    // Antz Video=6: o device nasce com back buffer 1280x1024 e o
+    // `display` (que o `GetClientRect` devolve) tem que acompanhar —
+    // senão o RenderWare recusa o raster da câmera 1280x1024
+    // (fault 0x4364fd, "CAMERA ERROR: resizing camera").
+    let mut m = emu_core::Machine::new().unwrap();
+    assert_eq!(m.display_size(), (1024, 768), "display default");
+    let out = 0x3000_0000;
+    map_mem(&mut m, out, 0x1000);
+    // Present params: 1280x1024, fmt 22, windowed=1.
+    let params = out + 0x200;
+    write_u32s(
+        &mut m,
+        params,
+        &[1280, 1024, 22, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0],
+    );
+    let args: [u32; 8] = [0, 1, 0, 0, params, out + 0x100, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 15, 0, &args).unwrap();
+    assert_eq!((ret, n), (0, 6));
+    assert_eq!(
+        m.display_size(),
+        (1280, 1024),
+        "display acompanha o back buffer do device"
+    );
+    // A swap chain implícita também é 1280x1024.
+    let dev = m.mem.read_u32(out + 0x100).unwrap();
+    let chain = m.com_data(dev, 1);
+    assert_eq!(
+        (m.com_data(chain, 1), m.com_data(chain, 2)),
+        (1280, 1024),
+        "swap chain implícita herda o back buffer"
+    );
+}
+
+#[test]
+fn d3d8_create_device_null_params_keeps_display() {
+    // Params NULL => back buffer = display atual; o resize é no-op.
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = 0x3000_0000;
+    map_mem(&mut m, out, 0x1000);
+    let _dev = create_device(&mut m, out + 0x100);
+    assert_eq!(m.display_size(), (1024, 768));
+}
+
+#[test]
+fn d3d8_reset_syncs_display_to_backbuffer() {
+    // O Reset recria o back buffer com os novos params; o display
+    // acompanha (mesma semântica do CreateDevice).
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = 0x3000_0000;
+    map_mem(&mut m, out, 0x1000);
+    let dev = create_device(&mut m, out + 0x100);
+    assert_eq!(m.display_size(), (1024, 768));
+    let params = out + 0x200;
+    write_u32s(&mut m, params, &[800, 600, 22]);
+    let (ret, n) = dev_call(&mut m, 14, dev, &[params, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((ret, n), (0, 1));
+    assert_eq!(m.display_size(), (800, 600), "Reset atualiza o display");
+    // Reset com params NULL não muda o display.
+    let (ret, n) = dev_call(&mut m, 14, dev, &[0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((ret, n), (0, 1));
+    assert_eq!(m.display_size(), (800, 600));
+}

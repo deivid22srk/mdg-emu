@@ -288,7 +288,7 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                             'status': 'done'},
                       'Present': {'note': 'Presents the current frame', 'status': 'done'},
                       'ProcessVertices': {'note': 'No-op', 'status': 'stub'},
-                      'Reset': {'note': 'No-op (device is never reset)', 'status': 'stub'},
+                      'Reset': {'note': 'Syncs display to the new back buffer size (fixes Antz camera raster 1280x1024); does NOT recreate DEFAULT resources or the swap chain', 'status': 'partial'},
                       'ResourceManagerDiscardBytes': {'note': 'No-op', 'status': 'stub'},
                       'SetClipPlane': {'note': 'Stores the 4 floats per clip plane index', 'status': 'done'},
                       'SetClipStatus': {'note': 'Stores the D3DCLIPSTATUS8', 'status': 'done'},
