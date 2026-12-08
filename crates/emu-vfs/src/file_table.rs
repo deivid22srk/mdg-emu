@@ -117,9 +117,18 @@ impl FileTable {
                 // porque a base `-T` do lançador está vazia) e ele existe
                 // num subdiretório da raiz. Só usa quando há EXATAMENTE UM
                 // arquivo com esse nome na árvore (ausente ou ambíguo
-                // mantém o comportamento antigo: falha).
+                // mantém o comportamento antigo: falha). O mesmo vale para
+                // o fallback por sufixo: o jogo pede um caminho com
+                // diretórios cuja base falta (ex.:
+                // "/antz_art/tracks/skatebrd/skatebd0.trk", que existe
+                // como "Graphics/antz_art/tracks/skatebrd/skatebd0.trk")
+                // e ele casa como sufixo de EXATAMENTE UM caminho
+                // relativo sob a raiz.
                 if !write {
-                    if let Some(p) = self.fallback_bare_name(win_path) {
+                    if let Some(p) = self
+                        .fallback_bare_name(win_path)
+                        .or_else(|| self.fallback_suffix(win_path))
+                    {
                         if trace {
                             eprintln!("[file] open fallback {win_path:?} -> {}", p.display());
                         }
@@ -224,6 +233,54 @@ impl FileTable {
         let hits = self.ensure_basename_index().get(&key)?;
         if hits.len() == 1 {
             Some(hits[0].clone())
+        } else {
+            None
+        }
+    }
+
+    /// Fallback para abertura por sufixo de caminho: devolve o caminho do
+    /// host quando `win_path` tem diretórios (dois ou mais componentes,
+    /// ex.: "/antz_art/tracks/skatebrd/skatebd0.trk") e existe
+    /// EXATAMENTE UM arquivo sob a raiz cujo caminho relativo termina
+    /// com o caminho pedido (sem diferenciar caixa). É o caso do Antz:
+    /// a base de arte do jogo está vazia, então ele pede os arquivos de
+    /// pista sem o prefixo `Graphics/` — o caminho pedido é um sufixo
+    /// do caminho real. Devolve `None` para nomes simples (o
+    /// `fallback_bare_name` já cobre), sufixos ausentes ou ambíguos
+    /// (dois ou mais arquivos casam o mesmo sufixo). Exige o caminho
+    /// completo pedido, não só o nome: um diretório diferente no meio
+    /// ("outro/x.txt" vs "sub/x.txt") NÃO casa.
+    fn fallback_suffix(&mut self, win_path: &str) -> Option<PathBuf> {
+        let mut p = win_path.replace('/', "\\");
+        if p.len() >= 2 && p.as_bytes()[1] == b':' {
+            p = p[2..].to_string();
+        }
+        let p = p.trim_start_matches('\\');
+        let comps: Vec<String> = p
+            .split('\\')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if comps.len() < 2 {
+            return None; // nome simples: fallback_bare_name cobre
+        }
+        let root = self.game_root.clone()?;
+        let hits = self.ensure_basename_index().get(&comps[comps.len() - 1])?;
+        let mut matches = Vec::new();
+        for cand in hits {
+            let rel = cand.strip_prefix(&root).ok()?;
+            let rel_comps: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect();
+            if rel_comps.len() >= comps.len()
+                && rel_comps[rel_comps.len() - comps.len()..] == comps[..]
+            {
+                matches.push(cand.clone());
+            }
+        }
+        if matches.len() == 1 {
+            Some(matches[0].clone())
         } else {
             None
         }
@@ -638,6 +695,59 @@ mod tests {
         assert_eq!(table.open("/x.txt", true, false, false), 0);
         // e nada foi criado na raiz:
         assert!(!root.join("x.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sufixo único: o jogo pede o caminho sem o prefixo `Graphics/`
+    /// (base de arte vazia) e ele casa como sufixo de EXATAMENTE UM
+    /// arquivo. (Caso do Antz: "/antz_art/tracks/skatebrd/skatebd0.trk"
+    /// existe como "Graphics/antz_art/tracks/skatebrd/skatebd0.trk".)
+    #[test]
+    fn fallback_sufixo_unico() {
+        let root = tmp_root("sufixo");
+        write_file(
+            &root.join("Graphics/antz_art/tracks/skatebrd/skatebd0.trk"),
+            "TRK!",
+        );
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        let h = table.open(
+            "/antz_art/tracks/skatebrd/skatebd0.trk",
+            false,
+            false,
+            false,
+        );
+        assert_ne!(h, 0, "fallback por sufixo deveria abrir o .trk");
+        let data = table.read(h, 16).unwrap();
+        assert_eq!(data, b"TRK!");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sufixo em DOIS arquivos: ambíguo, não abre (não adivinha).
+    #[test]
+    fn fallback_sufixo_ambiguo() {
+        let root = tmp_root("sufixo-amb");
+        write_file(&root.join("a/tracks/x.trk"), "A");
+        write_file(&root.join("b/tracks/x.trk"), "B");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(table.open("/tracks/x.trk", false, false, false), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sufixo parcial: o diretório do meio difere, NÃO casa (exige o
+    /// caminho completo pedido, não só o nome). É o que mantém válido o
+    /// `fallback_nao_aplica_com_diretorio`.
+    #[test]
+    fn fallback_sufixo_parcial_nao_casa() {
+        let root = tmp_root("sufixo-parc");
+        write_file(&root.join("Graphics/other/skatebd0.trk"), "x");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        assert_eq!(
+            table.open("/antz_art/tracks/skatebrd/skatebd0.trk", false, false, false),
+            0
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
