@@ -211,6 +211,23 @@ impl Asm {
         self.emit(0xB940_0000 | (((imm / 4) & 0xFFF) << 10) | (rn << 5) | rt);
     }
 
+    /// `LDUR Wt, [Xn, #imm]` — offset com sinal de 9 bits (-256..=255).
+    /// Ao contrário de `LDR`, aceita deslocamento negativo sem precisar
+    /// somá-lo ao registrador base: `[reg+disp]` com disp pequeno vira
+    /// `ldr base` + `add base` + `ldur` (3 instruções) em vez do cálculo
+    /// de EA completo (`ldr` + `movz`/`movk` + `add` + `add` + `ldr`, 6).
+    pub fn ldur_w(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0xB840_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
+    /// `STUR Wt, [Xn, #imm]` — offset com sinal de 9 bits (-256..=255).
+    /// Ver `ldur_w`.
+    pub fn stur_w(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0xB800_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
     /// `STR Wt, [Xn, #imm]` (imm múltiplo de 4).
     pub fn str_w(&mut self, rt: u32, rn: u32, imm: u32) {
         self.emit(0xB900_0000 | (((imm / 4) & 0xFFF) << 10) | (rn << 5) | rt);

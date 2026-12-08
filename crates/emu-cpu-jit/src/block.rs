@@ -75,15 +75,26 @@ const W_OPB: u32 = 12;
 const W_KIND: u32 = 10;
 const W_RES: u32 = 15;
 
-/// Slot de recuperação: `eip` gravado antes de cada acesso à memória do guest.
+/// Slot de recuperação: informação de fault empacotada, gravada antes de
+/// cada acesso à memória do guest.
 ///
 /// A memória do guest é acessada **diretamente** pelo código gerado para os
 /// operandos de 32 bits. Se o endereço cair fora do espaço mapeado, o host
 /// levaria SIGSEGV — o tratamento de sinal (em `jit.rs`) retoma no
 /// interpretador **na instrução exata** (precise resume): `run_block` lê
 /// este slot, sincroniza os registradores parciais e devolve `bailout`.
-/// Ele fica separado do `eip` (slot 8) porque o `eip` de bloco é
-/// sobrescrito no fim, quando o acesso já passou.
+///
+/// O valor é `(delta << 6) | count`, onde `delta` = offset em bytes da
+/// instrução que vai acessar, a partir do início do bloco (0..1023, 10
+/// bits), e `count` = instruções já completadas antes dela (0..63, 6
+/// bits). Cabe num único `movz` (16 bits), então o guarda custa 2
+/// instruções de host (`movz` + `str`) em vez de 5 — ver
+/// `emit_fault_guard` e `jit-speed2-findings.md`. No fault, `run_block`
+/// desempacota e retoma em `eip_de_entrada + delta` com o prefixo `count`.
+/// O `eip` de entrada está no slot 8 (`regs.eip` após `array_to_regs`):
+/// as únicas escritas nele são do epílogo e de alvos dinâmicos
+/// (`call [mem]`/`jmp [mem]`/`ret`), sempre APÓS o acesso que poderia
+/// faltar — logo, no instante do fault, o slot 8 ainda guarda a entrada.
 ///
 /// Invariante (ver o documento de design em
 /// `out/validate-render/jit-speed-findings.md` §2): no instante do acesso,
@@ -92,7 +103,7 @@ const W_RES: u32 = 15;
 /// já foram gravados nele, e a instrução que falta ainda não teve efeito
 /// (exceto `push`/`call`, cujo `esp` só é atualizado DEPOIS do store, para
 /// a instrução ser reexecutável).
-const W_FAULT_EIP: u32 = 13;
+const W_FAULT_INFO: u32 = 13;
 
 /// Slot da contagem de instruções **executadas** pelo bloco.
 ///
@@ -100,10 +111,9 @@ const W_FAULT_EIP: u32 = 13;
 /// no epílogo ele recebe o total traduzido; num stub de `jcc` tomado, só as
 /// instruções até o salto — as do caminho reto após ele não executaram, então
 /// contá-las inflaria o orçamento (e o `guard` do verificador diferencial).
-/// **Num fault**, ele recebe as instruções completadas *antes* da instrução
-/// que faltou (gravado junto com `W_FAULT_EIP` antes de cada acesso): o
-/// chamador soma esse prefixo ao orçamento e o interpretador retoma na
-/// instrução que faltou.
+/// **Num fault**, a contagem do prefixo vem do valor empacotado no slot 13
+/// (`W_FAULT_INFO`), não daqui — o guarda de fault não escreve mais neste
+/// slot (ver `emit_fault_guard`).
 /// O slot 14 estava livre na área de trabalho (10..=15).
 const W_COUNT: u32 = 14;
 
@@ -210,7 +220,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             // isso, cada `call` forçava um round-trip ao interpretador.
             Insn::CallRel(rel) => {
                 let target = (next_eip as i32).wrapping_add(*rel) as u32;
-                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_fault_guard(&mut asm, pos as u32, count);
                 asm.mov_imm_w(X_VAL, next_eip);
                 emit_push_xval(&mut asm);
                 // O `push` escreve memória, mas este braço sai do laço antes
@@ -232,7 +242,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
                     break;
                 }
-                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_fault_guard(&mut asm, pos as u32, count);
                 load_op(&mut asm, op, X_VAL2);
                 asm.mov_imm_w(X_VAL, next_eip);
                 emit_push_xval(&mut asm);
@@ -250,7 +260,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
                     break;
                 }
-                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_fault_guard(&mut asm, pos as u32, count);
                 load_op(&mut asm, op, X_VAL);
                 // O alvo indireto é lido (da memória ou do registrador);
                 // este braço também sai do laço antes da atualização.
@@ -264,7 +274,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
             // `ret`: desempilha o endereço de retorno para o EIP. O `pop`
             // pode faltar (pilha inválida) — o guarda cobre o acesso.
             Insn::Ret => {
-                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_fault_guard(&mut asm, pos as u32, count);
                 emit_pop_xval(&mut asm, 0);
                 // O `pop` lê a pilha; este braço sai do laço antes da
                 // atualização de `touches_mem` (sem ela, um bloco que é só
@@ -277,7 +287,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
                 break;
             }
             Insn::RetImm(extra) => {
-                emit_fault_guard(&mut asm, insn_eip, count);
+                emit_fault_guard(&mut asm, pos as u32, count);
                 emit_pop_xval(&mut asm, *extra as u32);
                 touches_mem = true;
                 asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
@@ -310,7 +320,7 @@ pub fn translate(code: &[u8], start_eip: u32, regs: &Registers) -> Result<Block,
         {
             break;
         }
-        emit_insn(&mut asm, &insn, insn_eip, count);
+        emit_insn(&mut asm, &insn, pos as u32, count);
         if sets_flags_insn(&insn) {
             sets_flags = true;
             last_flag_kind = Some(flag_kind(&insn));
@@ -494,7 +504,7 @@ fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
 ///
 /// Aceitamos registrador/imediato de 32 bits e operandos de **memória de 32
 /// bits** (o `mov_r_m`/`mov_m_r` domina o jogo). O acesso direto à memória é
-/// protegido pelo slot `W_FAULT_EIP` + handler de SIGSEGV: se o endereço não
+/// protegido pelo slot `W_FAULT_INFO` + handler de SIGSEGV: se o endereço não
 /// estiver mapeado, o host retoma no interpretador na instrução exata
 /// (precise resume). Operações de 8/16 bits continuam no interpretador
 /// (evita flags e semânticas erradas). `jmp`/`jcc`/`call`/`ret` são tratados
@@ -608,14 +618,32 @@ fn flag_kind(insn: &Insn) -> u32 {
     }
 }
 
-/// Guarda de fault de um acesso à memória: grava o EIP da instrução que vai
-/// acessar e quantas instruções já foram completadas antes dela. Se o acesso
-/// faltar, `run_block` retoma exatamente nesta instrução (precise resume).
-fn emit_fault_guard(asm: &mut Asm, insn_eip: u32, count_before: u32) {
-    asm.mov_imm_w(X10, insn_eip);
-    asm.str_w(X10, X0, W_FAULT_EIP * 4);
-    asm.mov_imm_w(X10, count_before);
-    asm.str_w(X10, X0, W_COUNT * 4);
+/// Guarda de fault de um acesso à memória: grava UM valor empacotado no
+/// slot 13 (`W_FAULT_INFO`): `(delta << 6) | count_before`, onde `delta` =
+/// offset em bytes da instrução que vai acessar, a partir do início do
+/// bloco, e `count_before` = instruções já completadas antes dela. Se o
+/// acesso faltar, `run_block` desempacota e retoma exatamente nesta
+/// instrução (precise resume).
+///
+/// Custo: 2 instruções de host (`movz` + `str`). O `movz` basta porque o
+/// valor empacotado cabe em 16 bits: `delta` < 1024 (o bloco tem no máximo
+/// 64 instruções de no máximo 15 bytes cada) e `count_before` < 64 (o
+/// bloco tem no máximo 64 instruções). Antes eram 5 (`movz`+`movk`+`str`
+/// para o eip absoluto, `movz`+`str` para o count) — no loop quente do
+/// jogo (Morton, ~12 acessos à pilha a cada 15 instruções) o guarda era
+/// ~metade do custo do bloco.
+fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32) {
+    debug_assert!(
+        delta < 1024,
+        "delta do guarda de fault fora do alcance: {delta}"
+    );
+    debug_assert!(
+        count_before < 64,
+        "count do guarda de fault fora do alcance: {count_before}"
+    );
+    let packed = (delta << 6) | count_before;
+    asm.mov_imm_w(X10, packed);
+    asm.str_w(X10, X0, W_FAULT_INFO * 4);
 }
 
 /// Empilha o valor em `X_VAL` (`push`/`call`): `[esp-4] = X_VAL; esp -= 4`.
@@ -691,14 +719,14 @@ fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
     tp == page0 || tp == page1
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32, count_before: u32) {
+fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
     // Guarda de fault: antes de qualquer acesso à memória do guest, grava
-    // o EIP desta instrução e quantas instruções já foram completadas.
+    // o offset desta instrução e quantas instruções já foram completadas.
     // Se o acesso faltar, `run_block` retoma exatamente aqui, com o estado
     // parcial já sincronizado (precise resume). Ver o design em
     // `out/validate-render/jit-speed-findings.md` §2.
     if insn_touches_mem(insn) {
-        emit_fault_guard(asm, insn_eip, count_before);
+        emit_fault_guard(asm, delta, count_before);
     }
     match insn {
         Insn::Nop => {}
@@ -932,12 +960,37 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, insn_eip: u32, count_before: u32) {
 }
 
 /// Carrega `op` (registrador, imediato ou memória) para `W dst`.
+/// `Some((base, disp))` se `m` é `[reg+disp]` de 32 bits com disp em
+/// [-256, 255] e sem índice — o acesso pode usar LDUR/STUR direto (o
+/// deslocamento vai no próprio load/store) em vez de calcular o EA
+/// completo. É o padrão dominante do jogo (`[ebp-X]`, locais da pilha).
+fn mem_ldur_form(m: &MemOperand) -> Option<(u8, i32)> {
+    if m.size == 4 && m.index.is_none() && (-256..=255).contains(&m.disp) {
+        m.base.map(|b| (b, m.disp))
+    } else {
+        None
+    }
+}
+
+/// Calcula o ponteiro do host para `[reg+disp]` (caminho rápido LDUR) em
+/// `X_EA`: `segbase + reg`. Destrói `W3`.
+fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8) {
+    let segbase = if m.seg == 0x64 { X2 } else { X1 };
+    asm.ldr_w(X3, X0, base as u32 * 4);
+    asm.add_x_xtw(X_EA, segbase, X3);
+}
+
 fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
     match op {
         Operand::Reg32(i) => asm.ldr_w(dst, X0, *i as u32 * 4),
         Operand::Imm(v, _) => asm.mov_imm_w(dst, *v as u32),
         Operand::Mem(m) => {
             let size = m.size;
+            if let Some((base, disp)) = mem_ldur_form(m) {
+                emit_ea_ldur(asm, m, base);
+                asm.ldur_w(dst, X_EA, disp);
+                return;
+            }
             emit_ea(asm, m);
             match size {
                 1 => asm.ldrb_w(dst, X_EA, 0),
@@ -955,6 +1008,11 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
         Operand::Reg32(i) => asm.str_w(src, X0, *i as u32 * 4),
         Operand::Mem(m) => {
             let size = m.size;
+            if let Some((base, disp)) = mem_ldur_form(m) {
+                emit_ea_ldur(asm, m, base);
+                asm.stur_w(src, X_EA, disp);
+                return;
+            }
             emit_ea(asm, m);
             match size {
                 1 => asm.strb_w(src, X_EA, 0),
@@ -1015,7 +1073,8 @@ fn is_mem(op: &Operand) -> bool {
 ///
 /// `call`/`ret`/`jmp` indireto tocam a pilha ou o alvo na memória; `push`/
 /// `pop`/`leave` tocam a pilha. Toda instrução que retorna `true` aqui
-/// recebe o guarda de fault (`W_FAULT_EIP` + `W_COUNT`) antes do acesso.
+/// recebe o guarda de fault (valor empacotado no slot `W_FAULT_INFO`) antes
+/// do acesso.
 fn insn_touches_mem(insn: &Insn) -> bool {
     match insn {
         Insn::Mov { dst, src }

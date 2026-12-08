@@ -355,34 +355,70 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
     use emu_cpu_jit::block::translate;
     // mov eax,[esp+0x10] ; add eax,1 ; mov [esp+0x14],eax — 2 acessos.
     let code = [
-        0x8Bu8, 0x44, 0x24, 0x10, // mov eax,[esp+0x10] (eip 0x1000)
-        0x83, 0xC0, 0x01, // add eax,1 (eip 0x1004)
-        0x89, 0x44, 0x24, 0x14, // mov [esp+0x14],eax (eip 0x1007)
+        0x8Bu8, 0x44, 0x24, 0x10, // mov eax,[esp+0x10] (pos 0, count 0)
+        0x83, 0xC0, 0x01, // add eax,1 (pos 4, count 1)
+        0x89, 0x44, 0x24, 0x14, // mov [esp+0x14],eax (pos 7, count 2)
     ];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs).unwrap();
     assert_eq!(blk.insn_count, 3);
-    // STR W10, [X0, #52] (slot 13 = W_FAULT_EIP): 2 ocorrências.
+    // STR W10, [X0, #52] (slot 13 = W_FAULT_INFO, valor empacotado):
+    // 2 ocorrências, uma por acesso.
     let str_slot13 = 0xB900_0000 | (13 << 10) | 10;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot13).count(),
         2,
         "um guarda por acesso à memória"
     );
-    // MOVZ W10 com o EIP de cada acesso.
-    assert!(blk.code.contains(&(0x5280_0000 | (0x1000_u32 << 5) | 10)));
-    assert!(blk.code.contains(&(0x5280_0000 | (0x1007_u32 << 5) | 10)));
-    // STR W10, [X0, #56] (slot 14 = W_COUNT): 2 guardas + epílogo = 3.
+    // MOVZ W10 com o valor empacotado (delta << 6) | count de cada acesso:
+    // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2 → 450.
+    assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 10)));
+    assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 10)));
+    // STR W10, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
+    // escreve mais a contagem aqui — ela vai empacotada no slot 13).
     let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot14).count(),
-        3,
-        "dois guardas + epílogo gravam a contagem"
+        1,
+        "só o epílogo grava a contagem no slot 14"
     );
-    // MOVZ W10, #0 (1º acesso), #2 (2º acesso) e #3 (epílogo).
-    assert!(blk.code.contains(&(0x5280_0000 | (0 << 5) | 10)));
-    assert!(blk.code.contains(&(0x5280_0000 | (2 << 5) | 10)));
+    // MOVZ W10, #3 (epílogo: total traduzido).
     assert!(blk.code.contains(&(0x5280_0000 | (3 << 5) | 10)));
+}
+
+#[test]
+fn tradutor_acesso_pilha_usa_ldur_stur() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,[ebp-0x10] ; mov [ebp-0x14],eax — acessos [reg+disp] de 32
+    // bits com disp pequeno devem usar LDUR/STUR (deslocamento no próprio
+    // acesso) em vez do cálculo de EA completo (ldr + movz/movk + add).
+    let code = [
+        0x8Bu8, 0x45, 0xF0, // mov eax,[ebp-0x10]
+        0x89, 0x45, 0xEC, // mov [ebp-0x14],eax
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    // LDUR W6 (X_VAL), [X5 (X_EA), #-16]: 0xB8400000 | (0x1F0<<12) | (5<<5) | 6.
+    assert!(
+        blk.code.contains(&0xB85F_00A6),
+        "o load [ebp-0x10] deve usar LDUR"
+    );
+    // STUR W6, [X5, #-20]: disp -20 → 0x1EC.
+    assert!(
+        blk.code.contains(&0xB81E_C0A6),
+        "o store [ebp-0x14] deve usar STUR"
+    );
+    // Sem MOVZ/MOVK para o deslocamento (o EA completo não é calculado).
+    // MOVZ W4, #0xFFF0 (disp -16 como u16) e MOVZ W4, #0xFFEC (-20).
+    assert!(
+        !blk.code.contains(&(0x5280_0000 | (0xFFF0_u32 << 5) | 4)),
+        "não deve haver movz do disp -16"
+    );
+    assert!(
+        !blk.code.contains(&(0x5280_0000 | (0xFFEC_u32 << 5) | 4)),
+        "não deve haver movz do disp -20"
+    );
 }
 
 #[test]

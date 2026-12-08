@@ -526,6 +526,52 @@ fn diferencial_mov_index_scale8() {
     );
 }
 
+#[test]
+fn diferencial_guarda_de_fault_empacotada_retoma_no_eip_exato() {
+    // Valida o guarda de fault empacotado `(delta << 6) | count` com
+    // execução real: um acesso no MEIO do bloco falta, e o JIT deve
+    // devolver bailout com o eip da instrução que faltou e o prefixo já
+    // executado (precise resume).
+    //   mov eax,0x11111111 ; mov ebx,[0x30000] ; mov ecx,0x22222222
+    // 0x30000 não está mapeado: o 2º acesso falta. O 1º já executou, o 3º não.
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    emu_cpu_jit::Jit::install_fault_handler();
+    let code = [
+        0xB8u8, 0x11, 0x11, 0x11, 0x11, // mov eax,0x11111111 (pos 0)
+        0x8B, 0x1D, 0x00, 0x00, 0x03, 0x00, // mov ebx,[0x30000] (pos 5)
+        0xB9, 0x22, 0x22, 0x22, 0x22, // mov ecx,0x22222222 (pos 11)
+    ];
+    let mut a = emu_mem::GuestArena::reserve().unwrap();
+    a.map_region(0x1000, 0x2000, 7).unwrap();
+    a.write(0x1000, &code).unwrap();
+    let mut jr = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let base = a.base() as *mut u8;
+    let mut buf = [0u8; 64];
+    a.read(0x1000, &mut buf).unwrap();
+    let mut cov = 0u32;
+    let mut bo = false;
+    let ran = unsafe {
+        jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0).unwrap()
+    };
+    assert!(!ran, "o bloco com acesso inválido não deve executar até o fim");
+    assert!(bo, "o acesso inválido deve devolver bailout");
+    assert_eq!(cov, 1, "só o 1º mov executou antes do fault");
+    assert_eq!(jr.eip, 0x1005, "retoma na instrução que faltou (pos 5)");
+    assert_eq!(jr.eax, 0x11111111, "o 1º mov já executou");
+    assert_eq!(jr.ebx, 0, "o load que faltou não alterou ebx");
+    assert_eq!(jr.ecx, 0, "o 3º mov não executou");
+}
+
 /// Compara JIT vs interpretador com pilha no guest (push/pop/leave).
 fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)]) {
     if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {

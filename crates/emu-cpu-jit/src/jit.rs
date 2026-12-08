@@ -552,20 +552,29 @@ impl Jit {
             // Precise resume (§2 do design em
             // `out/validate-render/jit-speed-findings.md`): o código gerado
             // já gravou no array o estado parcial — os registradores das
-            // instruções anteriores ao acesso que faltou, `W_FAULT_EIP`
-            // (slot 13) com o EIP da instrução que faltou e `W_COUNT`
-            // (slot 14) com as instruções já completadas. Sincroniza tudo e
-            // devolve `bailout`; o chamador conta o prefixo e o interpretador
-            // retoma na instrução exata (levantando o `MemoryFault` se ela
-            // mesma for inválida). As flags vêm dos metadados do array
-            // (nunca do `NZCV`, perdido no `longjmp`); se nenhum flag-setter
-            // executou ainda, o tipo é 0 e a conversão é um no-op.
+            // instruções anteriores ao acesso que faltou e o slot 13
+            // (`W_FAULT_INFO`) com `(delta << 6) | count`: `delta` = offset
+            // em bytes da instrução que faltou a partir do início do bloco,
+            // `count` = instruções já completadas antes dela. Sincroniza
+            // tudo e devolve `bailout`; o chamador conta o prefixo e o
+            // interpretador retoma na instrução exata (levantando o
+            // `MemoryFault` se ela mesma for inválida). As flags vêm dos
+            // metadados do array (nunca do `NZCV`, perdido no `longjmp`); se
+            // nenhum flag-setter executou ainda, o tipo é 0 e a conversão é
+            // um no-op.
+            // `regs.eip` após `array_to_regs` é o eip de entrada do bloco
+            // (slot 8 — ver `block.rs`: o epílogo e os alvos dinâmicos só
+            // escrevem o slot 8 após o acesso que poderia faltar), então o
+            // eip da instrução que faltou é entrada + delta.
             array_to_regs(&regarray, regs);
             if sets_flags {
                 regs.eflags = flags_to_x86(&regarray, regs.eflags);
             }
-            regs.eip = regarray[13]; // W_FAULT_EIP
-            *covered = regarray[14]; // W_COUNT
+            let packed = regarray[13]; // W_FAULT_INFO
+            let delta = packed >> 6;
+            let count = packed & 63;
+            regs.eip = regs.eip.wrapping_add(delta);
+            *covered = count;
             *bailout = true;
             return Ok(false);
         }
