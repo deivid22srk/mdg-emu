@@ -51,6 +51,87 @@ class GameInstaller(
                 "%.1f %s".format(value, units[unit]).replace('.', ',')
             }
         }
+
+        /**
+         * Antz: `controller.ini` de topo correto (712 bytes, base64).
+         *
+         * O CAB não traz `controller.ini` no topo (só em
+         * `Graphics/antztexdic/`), e a cópia de lá NÃO serve de topo:
+         * além de Video=6, a seção Mouse dela (valores pequenos, ex.
+         * 0x18/0x26) faz o jogo falhar em `0x00000008` ao carregar
+         * ("Setting up crowd globals", `[0xb66e34]` nulo) — o topo
+         * correto usa 0x03ea..0x03f1 no Mouse. Este é o conteúdo do
+         * `controller.ini` de topo que funciona (Video=1, Mouse
+         * correto); o instalador o grava quando o topo não existe.
+         */
+        internal val ANTZ_CONTROLLER_INI_BASE64 =
+            "UGxheWVyMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAUGxheWVyMgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAUGxheWVyMwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAUGxheWVyNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAS2V5Ym9hcmQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLAAAAzQAAAMgAAADQAAAAHgAAACwAAAAuAAAAOQAAACAAAAAZAAAAHwAAAC0AAAAAAAAAAAAAAE1vdXNlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoA8AAKEPAACiDwAAow8AAOgDAADpAwAA6gMAAOsDAADsAwAA7QMAAO4DAADvAwAA8AMAAPEDAABKb3kxAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAPAAChDwAAog8AAKMPAADpAwAA6AMAAOsDAADtAwAA7AMAAPEDAADuAwAA7wMAAPADAADtAwAASm95MgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACgDwAAoQ8AAKIPAACjDwAA6QMAAOgDAADrAwAA7QMAAOwDAADxAwAA7gMAAO8DAADwAwAA7QMAAEpveTMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoA8AAKEPAACiDwAAow8AAOkDAADoAwAA6wMAAO0DAADsAwAA8QMAAO4DAADvAwAA8AMAAO0DAABKb3k0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAPAAChDwAAog8AAKMPAADpAwAA6AMAAOsDAADtAwAA7AMAAPEDAADuAwAA7wMAAPADAADtAwAAVmlkZW8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAIwAAAA=="
+
+        /**
+         * Antz: força o modo de vídeo para 1 no conteúdo de um
+         * `controller.ini` e devolve os bytes a gravar — ou `null` se o
+         * layout não validar (e aí o chamador não toca no arquivo).
+         *
+         * Formato (712 bytes, seções de tamanho fixo): a seção "Video"
+         * começa no offset do marcador; o byte do modo fica 32 bytes
+         * depois dele e 4 bytes depois do modo vem '#' (0x23). Valida
+         * que o modo está em 1..8 e que o '#' está no lugar; se o modo
+         * já for 1 devolve os bytes originais sem alteração.
+         */
+        internal fun patchControllerVideoMode1(bytes: ByteArray): ByteArray? {
+            val needle = "Video".toByteArray(Charsets.US_ASCII)
+            var video = -1
+            var i = 0
+            while (i + needle.size <= bytes.size) {
+                var ok = true
+                for (j in needle.indices) {
+                    if (bytes[i + j] != needle[j]) {
+                        ok = false
+                        break
+                    }
+                }
+                if (ok) {
+                    video = i
+                    break
+                }
+                i++
+            }
+            if (video < 0) return null
+            val valuePos = video + 32
+            val hashPos = video + 36
+            if (valuePos >= bytes.size || hashPos >= bytes.size) return null
+            if (bytes[hashPos] != '#'.code.toByte()) return null
+            val mode = bytes[valuePos].toInt() and 0xFF
+            if (mode !in 1..8) return null
+            if (mode == 1) return bytes
+            val out = bytes.copyOf()
+            out[valuePos] = 1
+            return out
+        }
+
+        /**
+         * Decodificador base64 mínimo, puro Kotlin (funciona na JVM dos
+         * testes e em qualquer nível de API Android — `java.util.Base64`
+         * exige API 26+ e `android.util.Base64` não existe na JVM).
+         */
+        internal fun decodeBase64(s: String): ByteArray {
+            val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            val out = ArrayList<Byte>()
+            var acc = 0
+            var nbits = 0
+            for (ch in s) {
+                if (ch == '=') break
+                val v = table.indexOf(ch)
+                if (v < 0) continue
+                acc = (acc shl 6) or v
+                nbits += 6
+                if (nbits >= 8) {
+                    nbits -= 8
+                    out.add(((acc shr nbits) and 0xFF).toByte())
+                }
+            }
+            return out.toByteArray()
+        }
     }
 
     // ---- Estimativa ----
@@ -191,6 +272,15 @@ class GameInstaller(
                 InstallKind.BIN_CUE -> installCd(source, cueFileFor(source), targetDir, tmpDir, tracker, isCancelled)
                 InstallKind.ISO -> installCd(source, null, targetDir, tmpDir, tracker, isCancelled)
             }
+            // Antz: o CAB não traz controller.ini no topo (só em
+            // Graphics/antztexdic/), e a cópia tem Video=6. Com Video=6 o
+            // jogo tenta a cutscene de intro via DirectShow, o
+            // CoCreateInstance(CLSID_FilterGraph) falha e o jogo
+            // dereferencia o ponteiro nulo ([0xaba130]) ao limpar — falha
+            // de memória em 0x00000000 aos ~10M no celular. Com Video=1 o
+            // jogo nem tenta a cutscene e chega ao título. Garante um
+            // controller.ini de topo com Video=1.
+            fixAntzControllerIni(targetDir)
             tracker.phase(InstallPhase.FINISHING, null)
             tmpDir.deleteRecursively()
             if (!keepSource) source.delete()
@@ -375,6 +465,30 @@ class GameInstaller(
             tracker.reportPhase(cabWritten, null, cabFilesDone)
         }
         tracker.commitPhase(cabTotal, gameEntries.size)
+    }
+
+    /**
+     * Antz: garante um `controller.ini` de topo com Video=1.
+     *
+     * Só age quando o jogo instalado é o Antz (algum `.exe` com "antz"
+     * no nome). Se não houver `controller.ini` no topo, grava o
+     * conteúdo correto embutido ([ANTZ_CONTROLLER_INI_BASE64]) — a
+     * cópia de `Graphics/antztexdic/` NÃO serve: além de Video=6, a
+     * seção Mouse dela faz o jogo falhar em `0x00000008`. Se já houver
+     * um no topo, só força o modo de vídeo para 1.
+     */
+    private fun fixAntzControllerIni(targetDir: File) {
+        val isAntz = targetDir.walkTopDown().any {
+            it.isFile && it.name.endsWith(".exe", ignoreCase = true) &&
+                "antz" in it.name.lowercase()
+        }
+        if (!isAntz) return
+        val top = File(targetDir, "controller.ini")
+        if (!top.isFile) {
+            top.writeBytes(decodeBase64(ANTZ_CONTROLLER_INI_BASE64))
+            return
+        }
+        patchControllerVideoMode1(top.readBytes())?.let { top.writeBytes(it) }
     }
 
     // ---- Descoberta ----

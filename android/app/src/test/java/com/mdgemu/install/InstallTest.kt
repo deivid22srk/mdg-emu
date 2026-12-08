@@ -7,6 +7,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -387,6 +388,135 @@ class InstallTest {
         assertEquals("Antz Extreme Racing", installer.sanitizeDirName("Antz Extreme Racing"))
         assertEquals("a_b_c_d", installer.sanitizeDirName("a/b\\c:d"))
         assertEquals("Jogo", installer.sanitizeDirName("   "))
+    }
+
+    // ------------------------------------------------------------------
+    // Antz: controller.ini de topo com Video=1
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `patchControllerVideoMode1 troca Video 6 por 1 e valida o layout`() {
+        val ini6 = buildControllerIni(6)
+        val patched = GameInstaller.patchControllerVideoMode1(ini6)
+        assertNotNull(patched)
+        assertEquals(1, patched!![704].toInt() and 0xFF)
+        // O resto do arquivo não muda.
+        assertEquals(ini6[0], patched[0])
+        assertEquals(ini6[708], patched[708])
+        // Já em 1: devolve os mesmos bytes.
+        val ini1 = buildControllerIni(1)
+        assertTrue(GameInstaller.patchControllerVideoMode1(ini1)!!.contentEquals(ini1))
+        // Modo 8 também vira 1.
+        assertEquals(1, GameInstaller.patchControllerVideoMode1(buildControllerIni(8))!![704].toInt() and 0xFF)
+        // Layout inválido: sem "Video", modo fora de 1..8, sem '#'.
+        assertNull(GameInstaller.patchControllerVideoMode1(ByteArray(712)))
+        assertNull(GameInstaller.patchControllerVideoMode1(buildControllerIni(0)))
+        assertNull(GameInstaller.patchControllerVideoMode1(buildControllerIni(9)))
+        val noHash = buildControllerIni(6).also { it[708] = 0 }
+        assertNull(GameInstaller.patchControllerVideoMode1(noHash))
+    }
+
+    @Test
+    fun `decodeBase64 decodifica e o controller embutido do Antz e valido`() {
+        // Roundtrip básico.
+        val raw = byteArrayOf(0, 1, 2, 3, 0xFF.toByte(), 0xFE.toByte())
+        val encoded = java.util.Base64.getEncoder().encodeToString(raw)
+        assertTrue(GameInstaller.decodeBase64(encoded).contentEquals(raw))
+        assertTrue(GameInstaller.decodeBase64("").isEmpty())
+        // O controller.ini embutido decodifica para 712 bytes, Video=1 e
+        // Mouse 0x03ea..0x03f1 (o que faz o jogo não falhar ao carregar).
+        val ini = GameInstaller.decodeBase64(GameInstaller.ANTZ_CONTROLLER_INI_BASE64)
+        assertEquals(712, ini.size)
+        assertEquals(1, ini[704].toInt() and 0xFF)
+        assertEquals(0xEA, ini[288].toInt() and 0xFF)
+        assertEquals(0x03, ini[289].toInt() and 0xFF)
+        assertEquals(0xF1, ini[316].toInt() and 0xFF)
+        assertEquals('#'.code.toByte(), ini[708])
+        // E o patch o aceita como já-correto.
+        assertTrue(GameInstaller.patchControllerVideoMode1(ini)!!.contentEquals(ini))
+    }
+
+    @Test
+    fun `instala Antz sem controller.ini no topo grava o embutido com Video=1`() {
+        val root = tmp.newFolder("lib-antz1")
+        val zipFile = writeZipTo(
+            File(root, "antz.zip"),
+            mapOf(
+                "antzextremeracing.exe" to "EXE".toByteArray(),
+                "Graphics/antztexdic/controller.ini" to buildControllerIni(6),
+            ),
+        )
+        val item = InstallableGame("Antz", "antz.zip", InstallKind.ZIP, zipFile.length())
+        val dirName = GameInstaller(root).install(item, keepSource = true)
+        assertEquals("Antz", dirName)
+        // O topo ganhou o controller.ini correto (Video=1, Mouse 0x03ea..)
+        // — NÃO é uma cópia do aninhado (a cópia de Graphics falha).
+        val top = File(root, "Antz/controller.ini")
+        assertTrue(top.isFile)
+        val topBytes = top.readBytes()
+        assertEquals(712, topBytes.size)
+        assertEquals(1, topBytes[704].toInt() and 0xFF)
+        assertEquals(0xEA, topBytes[288].toInt() and 0xFF)
+        assertEquals(0x03, topBytes[289].toInt() and 0xFF)
+        assertTrue(topBytes.contentEquals(GameInstaller.decodeBase64(GameInstaller.ANTZ_CONTROLLER_INI_BASE64)))
+        // ...e o aninhado continua com Video=6 (não é tocado).
+        val nested = File(root, "Antz/Graphics/antztexdic/controller.ini")
+        assertEquals(6, nested.readBytes()[704].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `instala Antz com controller.ini no topo Video=6 patcha para 1`() {
+        val root = tmp.newFolder("lib-antz2")
+        val zipFile = writeZipTo(
+            File(root, "antz.zip"),
+            mapOf(
+                "antzextremeracing.exe" to "EXE".toByteArray(),
+                "controller.ini" to buildControllerIni(6),
+            ),
+        )
+        val item = InstallableGame("Antz", "antz.zip", InstallKind.ZIP, zipFile.length())
+        GameInstaller(root).install(item, keepSource = true)
+        assertEquals(1, File(root, "Antz/controller.ini").readBytes()[704].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `instala jogo sem antz nao cria controller.ini no topo`() {
+        val root = tmp.newFolder("lib-antz3")
+        val zipFile = writeZipTo(
+            File(root, "game.zip"),
+            mapOf(
+                "game.exe" to "EXE".toByteArray(),
+                "Graphics/antztexdic/controller.ini" to buildControllerIni(6),
+            ),
+        )
+        val item = InstallableGame("Game", "game.zip", InstallKind.ZIP, zipFile.length())
+        GameInstaller(root).install(item, keepSource = true)
+        assertFalse(File(root, "Game/controller.ini").exists())
+    }
+
+    /**
+     * controller.ini sintético no layout real (712 bytes): seções nos
+     * offsets reais ("Video" em 672, modo em 704, '#' em 708).
+     */
+    private fun buildControllerIni(videoMode: Int): ByteArray {
+        val bytes = ByteArray(712)
+        fun put(off: Int, s: String) {
+            s.toByteArray(Charsets.US_ASCII).copyInto(bytes, off)
+        }
+        put(0, "Player1")
+        put(36, "Player2")
+        put(72, "Player3")
+        put(108, "Player4")
+        put(144, "Keyboard")
+        put(232, "Mouse")
+        put(320, "Joy1")
+        put(408, "Joy2")
+        put(496, "Joy3")
+        put(584, "Joy4")
+        put(672, "Video")
+        bytes[704] = videoMode.toByte()
+        bytes[708] = '#'.code.toByte()
+        return bytes
     }
 
     // ------------------------------------------------------------------
