@@ -169,6 +169,71 @@ fn emu_pad() -> PadEnv {
     std::env::var("EMU_PAD").map_or(PadEnv::default(), |v| parse_pad_env(&v))
 }
 
+/// Mouse segurado via `EMU_MOUSE` (tokens separados por vírgula — ex.
+/// `EMU_MOUSE=dx=5,dy=3,b0` move o cursor 5 micks para a direita e 3
+/// para baixo a cada leitura de 20 bytes e segura o botão esquerdo).
+/// Deltas: `dx=<v>`, `dy=<v>`, `dz=<v>` (i32, em micks — o mouse é
+/// relativo, então o valor é entregue em TODA leitura de 20 bytes e o
+/// cursor varre a tela); botões: `b0`..`b7` (0 = esquerdo, 1 = direito,
+/// 2 = meio, resto = extras) ou `left`/`right`/`middle`.
+/// Serve para validar a navegação/seleção por mouse no desktop sem um
+/// telefone (o menu do Madagascar lê o mouse 20B ~400× por 1B, mas o
+/// `EMU_AUTOENTER` só pulsa teclado — ver mdg-mouse-findings.md). No
+/// Android o movimento/botões vêm de `move_mouse` / `set_mouse_button`
+/// (JNI); o `EMU_MOUSE` soma os deltas e os botões (OR com o JNI).
+/// Lido a cada `mouse_state_bytes()` (sem cache — como o `EMU_PAD`).
+#[derive(Debug, Default)]
+struct MouseEnv {
+    dx: i32,
+    dy: i32,
+    dz: i32,
+    buttons: Vec<usize>,
+}
+
+fn parse_mouse_env(s: &str) -> MouseEnv {
+    let mut mouse = MouseEnv::default();
+    for tok in s.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some((name, val)) = t.split_once('=') {
+            let Ok(v) = val.trim().parse::<i32>() else {
+                continue;
+            };
+            // Saturação generosa (o cursor varre a tela; valores absurdos
+            // só empurrariam o cursor para a borda e o prenderiam lá).
+            let v = v.clamp(-10000, 10000);
+            match name.trim() {
+                "dx" => mouse.dx = v,
+                "dy" => mouse.dy = v,
+                "dz" => mouse.dz = v,
+                _ => {}
+            }
+        } else {
+            let id = match t {
+                "b0" | "left" => Some(0usize),
+                "b1" | "right" => Some(1usize),
+                "b2" | "middle" => Some(2usize),
+                "b3" => Some(3usize),
+                "b4" => Some(4usize),
+                "b5" => Some(5usize),
+                "b6" => Some(6usize),
+                "b7" => Some(7usize),
+                _ => None,
+            };
+            if let Some(id) = id {
+                mouse.buttons.push(id);
+            }
+        }
+    }
+    mouse
+}
+
+fn emu_mouse() -> MouseEnv {
+    std::env::var("EMU_MOUSE").map_or(MouseEnv::default(), |v| parse_mouse_env(&v))
+}
+
 /// Registra uma tecla pressionada (`true`) ou liberada (`false`).
 /// `dik` é o scan-code DirectInput (ex. `0x1C` = DIK_RETURN/Enter).
 pub fn set_key(dik: u8, pressed: bool) {
@@ -216,12 +281,17 @@ pub fn set_mouse_button(index: usize, pressed: bool) {
 /// Estado do mouse no formato `DIMOUSESTATE2` (20 bytes): `lX`/`lY`/`lZ`
 /// (`i32` little-endian) + `rgbButtons[8]` (`0x80` onde pressionada).
 /// Consome o movimento acumulado (a leitura zera os deltas — o próximo
-/// `GetDeviceState` só vê o movimento novo).
+/// `GetDeviceState` só vê o movimento novo). O `EMU_MOUSE` soma os deltas
+/// do env (entregues em toda leitura) e os botões do env (OR com o JNI).
 pub fn mouse_state_bytes() -> [u8; MOUSE_STATE_SIZE] {
     let dx = MOUSE_DX.swap(0, Ordering::Relaxed) as i32;
     let dy = MOUSE_DY.swap(0, Ordering::Relaxed) as i32;
     let dz = MOUSE_DZ.swap(0, Ordering::Relaxed) as i32;
     let buttons = MOUSE_BUTTONS.lock().unwrap();
+    let mouse_env = emu_mouse();
+    let dx = dx.wrapping_add(mouse_env.dx);
+    let dy = dy.wrapping_add(mouse_env.dy);
+    let dz = dz.wrapping_add(mouse_env.dz);
     let mut out = [0u8; MOUSE_STATE_SIZE];
     out[0..4].copy_from_slice(&dx.to_le_bytes());
     out[4..8].copy_from_slice(&dy.to_le_bytes());
@@ -230,6 +300,9 @@ pub fn mouse_state_bytes() -> [u8; MOUSE_STATE_SIZE] {
         if *pressed {
             out[12 + i] = 0x80;
         }
+    }
+    for &b in &mouse_env.buttons {
+        out[12 + b] = 0x80;
     }
     out
 }
@@ -425,6 +498,30 @@ mod tests {
         // Velocidades/acelerações/forças zeradas (176..272).
         assert!(state[176..272].iter().all(|&b| b == 0));
         reset_all();
+    }
+
+    #[test]
+    fn parse_mouse_env_parses_deltas_and_buttons() {
+        let m = parse_mouse_env("dx=5,dy=3,b0");
+        assert_eq!(m.dx, 5);
+        assert_eq!(m.dy, 3);
+        assert_eq!(m.dz, 0);
+        assert_eq!(m.buttons, vec![0usize]);
+
+        let m = parse_mouse_env("dx=-10, dy=20, dz=1, left, right, middle, b3, b7");
+        assert_eq!(m.dx, -10);
+        assert_eq!(m.dy, 20);
+        assert_eq!(m.dz, 1);
+        assert_eq!(m.buttons, vec![0usize, 1, 2, 3, 7]);
+
+        // Saturação e tokens inválidos ignorados.
+        let m = parse_mouse_env("dx=50000,dy=-99999,foo,zz=1,b1");
+        assert_eq!(m.dx, 10000);
+        assert_eq!(m.dy, -10000);
+        assert_eq!(m.buttons, vec![1usize]);
+
+        assert_eq!(parse_mouse_env("").dx, 0);
+        assert!(parse_mouse_env("").buttons.is_empty());
     }
 
     #[test]

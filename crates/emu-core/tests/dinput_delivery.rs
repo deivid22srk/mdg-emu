@@ -221,5 +221,38 @@ fn get_device_state_delivers_host_input() {
     assert_eq!(joy_no_pad[48 + 4], 0); // A solto sem o env
     assert_eq!(joy_no_pad[48 + 8], 0x80); // START (JNI) continua
 
+    // EMU_MOUSE: o mouse segurado por variável de ambiente chega ao guest
+    // (o teste da hipótese do mouse no menu do Madagascar —
+    // mdg-mouse-findings.md). Deltas em TODA leitura (o mouse é relativo)
+    // e botões segurados (OR com o JNI). Tudo nesta seção é sequencial e
+    // a variável é removida no fim.
+    reset_all();
+    assert!(std::env::var("EMU_MOUSE").is_err());
+    std::env::set_var("EMU_MOUSE", "dx=5,dy=3,b0");
+    let mo_env = get_device_state(&mut m, mouse, 20);
+    assert_eq!(i32le(&mo_env, 0), 5);
+    assert_eq!(i32le(&mo_env, 4), 3);
+    assert_eq!(i32le(&mo_env, 8), 0);
+    assert_eq!(mo_env[12], 0x80); // b0 (esquerdo) pressionado
+    assert_eq!(mo_env[13], 0);
+    // Segunda leitura: os deltas do env voltam (toda leitura entrega).
+    let mo_env2 = get_device_state(&mut m, mouse, 20);
+    assert_eq!(i32le(&mo_env2, 0), 5);
+    assert_eq!(mo_env2[12], 0x80);
+    // EMU_MOUSE soma com o JNI (move_mouse) e os botões (OR).
+    move_mouse(10, -5, 1);
+    set_mouse_button(1, true);
+    let mo_both = get_device_state(&mut m, mouse, 20);
+    assert_eq!(i32le(&mo_both, 0), 15); // 10 (JNI) + 5 (env)
+    assert_eq!(i32le(&mo_both, 4), -2); // -5 (JNI) + 3 (env)
+    assert_eq!(i32le(&mo_both, 8), 1);
+    assert_eq!(mo_both[12], 0x80); // b0 (env)
+    assert_eq!(mo_both[13], 0x80); // b1 (JNI)
+    std::env::remove_var("EMU_MOUSE");
+    let mo_no_env = get_device_state(&mut m, mouse, 20);
+    assert_eq!(i32le(&mo_no_env, 0), 0); // deltas do JNI consumidos
+    assert_eq!(mo_no_env[12], 0); // b0 solto sem o env
+    assert_eq!(mo_no_env[13], 0x80); // b1 (JNI) continua
+
     reset_all();
 }
