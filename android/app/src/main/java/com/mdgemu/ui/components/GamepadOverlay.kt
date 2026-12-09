@@ -54,7 +54,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.mdgemu.EmuInput
+import com.mdgemu.data.ButtonKind
 import com.mdgemu.data.EffectiveSettings
+import com.mdgemu.data.GamepadCluster
+import com.mdgemu.data.GamepadLayout
 import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -67,7 +70,11 @@ import kotlin.math.roundToInt
  * canhoto, vibração e visibilidade funcionam de verdade.
  *
  * [onAxis] recebe (stick, x, y) com x/y em [-1, 1] e zona morta aplicada;
- * [onInput] recebe (controle, pressionado) para os botões.
+ * [onInput] recebe (controle, pressionado) para os botões. [layout] é o
+ * layout editado do gamepad (clusters escondidos/deslocados + botões
+ * extras); vazio = o overlay como hoje. [onKey] recebe (DIK, pressionado)
+ * para os botões extras do tipo tecla — vai para `nativeKey`, o estado de
+ * 256 bytes que o guest lê pelo `GetDeviceState` do teclado.
  */
 @Composable
 fun GamepadOverlay(
@@ -75,10 +82,13 @@ fun GamepadOverlay(
     onInput: (Int, Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onAxis: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    layout: GamepadLayout = GamepadLayout(),
+    onKey: (Int, Boolean) -> Unit = { _, _ -> },
 ) {
     val alpha = settings.touchOpacity
     val pad = Color.Black.copy(alpha = 0.30f)
     val stroke = Color.White.copy(alpha = 0.65f)
+    val density = LocalDensity.current
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize().padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.md),
@@ -87,9 +97,23 @@ fun GamepadOverlay(
         // cada lado se sobrepõem. Limita pelo menor eixo disponível.
         val size = minOf(54.dp * settings.touchScale, maxWidth / 9f)
         val padSize = size * 3f
+        // Deslocamento de um cluster do layout editado, em fração da tela.
+        fun Modifier.clusterOffset(cluster: GamepadCluster): Modifier {
+            val off = layout.offsetFor(cluster)
+            if (off.x == 0f && off.y == 0f) return this
+            return then(
+                Modifier.offset {
+                    IntOffset(
+                        (off.x * with(density) { maxWidth.toPx() }).roundToInt(),
+                        (off.y * with(density) { maxHeight.toPx() }).roundToInt(),
+                    )
+                },
+            )
+        }
         // Botões de ombro no topo (não interpolam com a câmera).
+        if (GamepadCluster.SHOULDERS !in layout.hiddenClusters) {
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().clusterOffset(GamepadCluster.SHOULDERS),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
@@ -118,10 +142,12 @@ fun GamepadOverlay(
                 modifier = Modifier.align(Alignment.Top),
             )
         }
+        }
 
         val dpadAlignment = if (settings.leftHanded) Alignment.BottomEnd else Alignment.BottomStart
         val faceAlignment = if (settings.leftHanded) Alignment.BottomStart else Alignment.BottomEnd
 
+        if (GamepadCluster.DPAD !in layout.hiddenClusters) {
         DPad(
             size = size,
             padSize = padSize,
@@ -130,9 +156,11 @@ fun GamepadOverlay(
             stroke = stroke,
             haptics = settings.haptics,
             onInput = onInput,
-            modifier = Modifier.align(dpadAlignment),
+            modifier = Modifier.align(dpadAlignment).clusterOffset(GamepadCluster.DPAD),
         )
+        }
 
+        if (GamepadCluster.FACE !in layout.hiddenClusters) {
         FaceButtons(
             size = size,
             padSize = padSize,
@@ -141,8 +169,9 @@ fun GamepadOverlay(
             stroke = stroke,
             haptics = settings.haptics,
             onInput = onInput,
-            modifier = Modifier.align(faceAlignment),
+            modifier = Modifier.align(faceAlignment).clusterOffset(GamepadCluster.FACE),
         )
+        }
 
         if (settings.analogSticks) {
             // Analógicos acima dos clusters, deslocados para dentro (para não
@@ -154,6 +183,7 @@ fun GamepadOverlay(
             ).coerceAtLeast(40.dp)
             val stickBottom = padSize + 10.dp
             val stickInset = padSize * 0.45f
+            if (GamepadCluster.STICK_LEFT !in layout.hiddenClusters) {
             AnalogStick(
                 stick = EmuInput.STICK_LEFT,
                 size = stickSize,
@@ -167,8 +197,10 @@ fun GamepadOverlay(
                     start = if (settings.leftHanded) 0.dp else stickInset,
                     end = if (settings.leftHanded) stickInset else 0.dp,
                     bottom = stickBottom,
-                ),
+                ).clusterOffset(GamepadCluster.STICK_LEFT),
             )
+            }
+            if (GamepadCluster.STICK_RIGHT !in layout.hiddenClusters) {
             AnalogStick(
                 stick = EmuInput.STICK_RIGHT,
                 size = stickSize,
@@ -182,12 +214,15 @@ fun GamepadOverlay(
                     start = if (settings.leftHanded) stickInset else 0.dp,
                     end = if (settings.leftHanded) 0.dp else stickInset,
                     bottom = stickBottom,
-                ),
+                ).clusterOffset(GamepadCluster.STICK_RIGHT),
             )
+            }
         }
 
+        if (GamepadCluster.SYSTEM !in layout.hiddenClusters) {
         Row(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MaterialTheme.spacing.xs),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MaterialTheme.spacing.xs)
+                .clusterOffset(GamepadCluster.SYSTEM),
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
         ) {
             HoldControl(
@@ -213,6 +248,38 @@ fun GamepadOverlay(
                 haptics = settings.haptics,
                 onInput = onInput,
                 pill = true,
+            )
+        }
+        }
+
+        // Botões extras do layout editado, posicionados por coordenadas
+        // normalizadas (centro em fração da tela). Teclas vão para onKey
+        // (DIK); ações do gamepad, para onInput (EmuInput).
+        for (button in layout.extras) {
+            val w = size * button.size
+            val h = size
+            val xPx = with(density) { (button.x * maxWidth.toPx()).roundToInt() }
+            val yPx = with(density) { (button.y * maxHeight.toPx()).roundToInt() }
+            val wPx = with(density) { w.toPx().roundToInt() }
+            val hPx = with(density) { h.toPx().roundToInt() }
+            KeyButton(
+                label = button.label,
+                description = button.label,
+                width = w,
+                height = h,
+                alpha = alpha,
+                pad = pad,
+                stroke = stroke,
+                haptics = settings.haptics,
+                onChange = { pressed ->
+                    when (button.kind) {
+                        ButtonKind.KEY -> onKey(button.code, pressed)
+                        ButtonKind.GAMEPAD -> onInput(button.code, pressed)
+                    }
+                },
+                modifier = Modifier.offset {
+                    IntOffset(xPx - wPx / 2, yPx - hPx / 2)
+                },
             )
         }
     }

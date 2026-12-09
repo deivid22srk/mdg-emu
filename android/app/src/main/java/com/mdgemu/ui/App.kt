@@ -388,7 +388,6 @@ private fun MainShell(
                         GameScreen(
                             viewModel = viewModel,
                             onGameMode = onGameMode,
-                            onOpenGameSettings = { navController.navigate(Routes.GAME_SETTINGS) },
                             onExit = {
                                 if (!navController.popBackStack()) {
                                     navController.navigateTop(Routes.LIBRARY)

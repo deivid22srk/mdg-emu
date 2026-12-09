@@ -515,7 +515,7 @@ private fun VideoSection(
  * próximo início do jogo.
  */
 @Composable
-private fun DriverSection(
+internal fun DriverSection(
     settings: AppSettings,
     viewModel: AppViewModel,
 ) {
@@ -764,7 +764,7 @@ private fun applyLanguageTag(viewModel: AppViewModel, tag: String?) {
     }
 }
 
-private fun runNativeDiagnostic(context: android.content.Context, settings: AppSettings): String {
+internal fun runNativeDiagnostic(context: android.content.Context, settings: AppSettings): String {
     if (!NativeBridge.isAvailable) {
         return context.getString(R.string.settings_diagnostic_unavailable)
     }

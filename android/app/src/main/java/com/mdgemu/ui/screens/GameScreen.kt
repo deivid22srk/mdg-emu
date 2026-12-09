@@ -18,34 +18,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,40 +57,75 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
+import com.mdgemu.EmuInput
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
-import com.mdgemu.data.AppSettings
+import com.mdgemu.data.ControlMode
 import com.mdgemu.data.CpuMode
-import com.mdgemu.data.Resolution
+import com.mdgemu.data.StickKeyMap
+import com.mdgemu.ui.components.AnalogKeyMapper
 import com.mdgemu.ui.components.GamepadOverlay
-import com.mdgemu.ui.components.InfoPill
-import com.mdgemu.ui.components.RestartBadge
-import com.mdgemu.ui.components.SectionCard
-import com.mdgemu.ui.components.SettingsDivider
-import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.components.VirtualKeyboardOverlay
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+/**
+ * Tela do jogo: SurfaceView + StatsPill (TopStart) + botão de menu
+ * discreto (TopCenter) + overlay de controles (gamepad ou teclado virtual).
+ * O menu é um [ModalNavigationDrawer] com categorias (ver
+ * [GameDrawerSheet]); a antiga pílula flutuante e a sheet de pausa foram
+ * removidas — o conteúdo útil (Retomar/Sair/quick settings) migrou para o
+ * drawer. Abrir o drawer pausa o jogo; fechar não retoma sozinho — só o
+ * botão Retomar retoma.
+ */
 @Composable
 fun GameScreen(
     viewModel: AppViewModel,
     onGameMode: (Boolean) -> Unit,
-    onOpenGameSettings: () -> Unit,
     onExit: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val session = viewModel.gameSession
     val state = session.state
-    var pauseSheet by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var surfaceWidth by remember { mutableIntStateOf(0) }
     var surfaceHeight by remember { mutableIntStateOf(0) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var drawerPage by remember { mutableStateOf(GameDrawerPage.List) }
+    // effectiveFor aloca um EffectiveSettings novo; cacheia por
+    // settings/jogo para o overlay não recompor à toa.
+    val gameKey = viewModel.selectedGame?.key
+    val effective = remember(settings, gameKey) {
+        settings.effectiveFor(gameKey)
+    }
+    // Mapeamento do analógico esquerdo para teclas: trocar o mapeamento
+    // solta as teclas do anterior; pausar/sair solta tudo.
+    val stickMapper = remember {
+        AnalogKeyMapper { dik, pressed -> viewModel.sendKey(dik, pressed) }
+    }
+    LaunchedEffect(effective.leftStickKeys) {
+        stickMapper.setMap(effective.leftStickKeys)
+    }
+    LaunchedEffect(state) {
+        if (state !is GameRuntimeState.Running) stickMapper.releaseAll()
+    }
+
+    fun openDrawer() {
+        drawerPage = GameDrawerPage.List
+        viewModel.pauseGame()
+        scope.launch { drawerState.open() }
+    }
+
+    fun resumeFromDrawer() {
+        scope.launch { drawerState.close() }.invokeOnCompletion {
+            viewModel.resumeGame()
+        }
+    }
 
     DisposableEffect(Unit) {
         onGameMode(true)
@@ -117,13 +142,14 @@ fun GameScreen(
         viewModel.pauseGame()
     }
 
-    BackHandler {
+    // Voltar com o drawer fechado: erro/fim sai do jogo; senão abre o
+    // drawer pausado (o que a sheet de pausa fazia antes).
+    BackHandler(enabled = !drawerState.isOpen) {
         if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
             viewModel.exitGame()
             onExit()
         } else {
-            pauseSheet = true
-            viewModel.pauseGame()
+            openDrawer()
         }
     }
 
@@ -138,148 +164,158 @@ fun GameScreen(
 
     LaunchedEffect(state) {
         if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
-            pauseSheet = false
+            scope.launch { drawerState.close() }
+            drawerPage = GameDrawerPage.List
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        GameSurface(
-            session = session,
-            onSurfaceSize = { width, height ->
-                surfaceWidth = width
-                surfaceHeight = height
-            },
-        )
-
-        if (settings.showFps) {
-            StatsPill(
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Sem gesto de borda: o swipe da borda brigaria com o D-pad.
+        gesturesEnabled = false,
+        drawerContent = {
+            GameDrawerSheet(
+                viewModel = viewModel,
                 session = session,
                 state = state,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(MaterialTheme.spacing.md),
-            )
-        }
-
-        if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
-            HorizontalFloatingToolbar(
-                expanded = true,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = MaterialTheme.spacing.md),
-            ) {
-                IconButton(onClick = {
-                    pauseSheet = true
-                    viewModel.pauseGame()
-                }) {
-                    Icon(Icons.Filled.Pause, contentDescription = stringResource(R.string.overlay_pause))
-                }
-                IconButton(onClick = { viewModel.setShowFps(!settings.showFps) }) {
-                    Icon(Icons.Filled.Speed, contentDescription = stringResource(R.string.overlay_stats))
-                }
-                IconButton(onClick = {
-                    pauseSheet = true
-                    viewModel.pauseGame()
-                }) {
-                    Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings))
-                }
-            }
-        }
-
-        if (settings.touchControlsEnabled &&
-            (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
-        ) {
-            // effectiveFor aloca um EffectiveSettings novo; cacheia por
-            // settings/jogo para o overlay não recompor à toa.
-            val gameKey = viewModel.selectedGame?.key
-            val effective = remember(settings, gameKey) {
-                settings.effectiveFor(gameKey)
-            }
-            GamepadOverlay(
-                settings = effective,
-                onInput = viewModel::sendTouchInput,
-                onAxis = viewModel::sendTouchAxis,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.displayCutout),
-            )
-        }
-
-        when (state) {
-            GameRuntimeState.Preparing -> GameOverlayMessage(
-                title = stringResource(R.string.game_preparing),
-                body = stringResource(R.string.game_preparing_body),
-                showSpinner = true,
-            )
-            is GameRuntimeState.Error -> GameErrorOverlay(
-                kind = state.kind,
-                detail = state.detail,
-                onRetry = {
-                    val game = viewModel.selectedGame
-                    if (game != null) {
-                        viewModel.prepareGame(game)
-                    }
-                },
-                onOpenAllFiles = {
-                    com.mdgemu.GameFolder.ensureAllFilesAccess(context)
-                },
-                onExit = {
-                    viewModel.exitGame()
-                    onExit()
-                },
-            )
-            GameRuntimeState.Finished -> GameOverlayMessage(
-                title = stringResource(R.string.game_finished_title),
-                body = stringResource(R.string.game_finished_body),
-                showSpinner = false,
-                actionLabel = stringResource(R.string.action_back),
-                onAction = {
-                    viewModel.exitGame()
-                    onExit()
-                },
-            )
-            else -> Unit
-        }
-    }
-
-    if (pauseSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { pauseSheet = false },
-            sheetState = sheetState,
-        ) {
-            PauseSheetContent(
-                settings = settings,
-                state = state,
-                session = session,
                 surfaceWidth = surfaceWidth,
                 surfaceHeight = surfaceHeight,
-                onResume = {
-                    scope.launch {
-                        sheetState.hide()
-                    }.invokeOnCompletion {
-                        pauseSheet = false
-                        viewModel.resumeGame()
-                    }
-                },
-                onQuickSettings = {
-                    // Fecha a sheet e abre as configurações por jogo; o loop
-                    // continua pausado até o usuário voltar e retomar.
-                    scope.launch {
-                        sheetState.hide()
-                    }.invokeOnCompletion {
-                        pauseSheet = false
-                        onOpenGameSettings()
-                    }
-                },
+                page = drawerPage,
+                onPageChange = { drawerPage = it },
+                onResume = { resumeFromDrawer() },
                 onExit = {
                     viewModel.exitGame()
-                    pauseSheet = false
                     onExit()
                 },
-                viewModel = viewModel,
             )
+        },
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            GameSurface(
+                session = session,
+                onSurfaceSize = { width, height ->
+                    surfaceWidth = width
+                    surfaceHeight = height
+                },
+            )
+
+            if (settings.showFps) {
+                StatsPill(
+                    session = session,
+                    state = state,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(MaterialTheme.spacing.md),
+                )
+            }
+
+            if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
+                // Um único botão pequeno e semi-transparente no topo, entre
+                // o StatsPill (TopStart) e o ombro R (TopEnd) — não cobre o
+                // centro da tela. Abre o drawer pausado.
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(top = MaterialTheme.spacing.md),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    contentColor = Color.White,
+                ) {
+                    IconButton(onClick = { openDrawer() }) {
+                        Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.drawer_open_menu))
+                    }
+                }
+            }
+
+            if (settings.touchControlsEnabled &&
+                (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
+            ) {
+                if (effective.controlMode == ControlMode.KEYBOARD) {
+                    VirtualKeyboardOverlay(
+                        layout = effective.keyboardLayout,
+                        settings = effective,
+                        onKey = viewModel::sendKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                } else {
+                    GamepadOverlay(
+                        settings = effective,
+                        onInput = viewModel::sendTouchInput,
+                        onAxis = { stick, x, y ->
+                            if (stick == EmuInput.STICK_LEFT &&
+                                effective.leftStickKeys != StickKeyMap.OFF
+                            ) {
+                                // Analógico mapeado para teclas: só teclas,
+                                // sem eixo (o mapper solta ao voltar ao centro).
+                                stickMapper.onAxis(x, y)
+                            } else {
+                                viewModel.sendTouchAxis(stick, x, y)
+                            }
+                        },
+                        layout = effective.gamepadLayout,
+                        onKey = viewModel::sendKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                }
+            }
+
+            when (state) {
+                GameRuntimeState.Preparing -> GameOverlayMessage(
+                    title = stringResource(R.string.game_preparing),
+                    body = stringResource(R.string.game_preparing_body),
+                    showSpinner = true,
+                )
+                is GameRuntimeState.Error -> GameErrorOverlay(
+                    kind = state.kind,
+                    detail = state.detail,
+                    onRetry = {
+                        val game = viewModel.selectedGame
+                        if (game != null) {
+                            viewModel.prepareGame(game)
+                        }
+                    },
+                    onOpenAllFiles = {
+                        com.mdgemu.GameFolder.ensureAllFilesAccess(context)
+                    },
+                    onExit = {
+                        viewModel.exitGame()
+                        onExit()
+                    },
+                )
+                GameRuntimeState.Finished -> GameOverlayMessage(
+                    title = stringResource(R.string.game_finished_title),
+                    body = stringResource(R.string.game_finished_body),
+                    showSpinner = false,
+                    actionLabel = stringResource(R.string.action_back),
+                    onAction = {
+                        viewModel.exitGame()
+                        onExit()
+                    },
+                )
+                else -> Unit
+            }
+        }
+    }
+
+    // Voltar com o drawer aberto — declarado DEPOIS do drawer para ganhar
+    // do back handler interno do ModalNavigationDrawer: nível 2 volta para
+    // a lista (edição volta para Controles); nível 1 fecha o drawer (o
+    // jogo continua pausado).
+    BackHandler(enabled = drawerState.isOpen) {
+        if (drawerPage == GameDrawerPage.List) {
+            scope.launch { drawerState.close() }
+        } else if (drawerPage == GameDrawerPage.EditGamepad ||
+            drawerPage == GameDrawerPage.EditKeyboard
+        ) {
+            drawerPage = GameDrawerPage.Controls
+        } else {
+            drawerPage = GameDrawerPage.List
         }
     }
 }
@@ -475,189 +511,7 @@ private fun GameErrorOverlay(
     }
 }
 
-@Composable
-private fun PauseSheetContent(
-    settings: AppSettings,
-    state: GameRuntimeState,
-    session: com.mdgemu.GameSession,
-    surfaceWidth: Int,
-    surfaceHeight: Int,
-    onResume: () -> Unit,
-    onQuickSettings: () -> Unit,
-    onExit: () -> Unit,
-    viewModel: AppViewModel,
-) {
-    val stats = session.stats
-    val game = viewModel.selectedGame
-    val effective = settings.effectiveFor(game?.key)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(
-                    text = if (state is GameRuntimeState.Paused) {
-                        stringResource(R.string.game_paused)
-                    } else {
-                        stringResource(R.string.overlay_pause)
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Text(
-                    text = game?.name ?: stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            InfoPill(
-                text = if (stats.mode == CpuMode.JIT) {
-                    stringResource(R.string.stats_mode_jit)
-                } else {
-                    stringResource(R.string.stats_mode_interp)
-                },
-                icon = Icons.Filled.Speed,
-            )
-        }
-
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                PauseStat(stringResource(R.string.overlay_fps_format, stats.fps))
-                PauseStat(stringResource(R.string.overlay_detail_format, formatCount(stats.instructions), ""))
-                PauseStat("${surfaceWidth}x${surfaceHeight}")
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
-            Button(onClick = onResume, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(MaterialTheme.spacing.xs))
-                Text(stringResource(R.string.action_resume))
-            }
-            FilledTonalButton(onClick = onExit) {
-                Icon(Icons.Filled.ExitToApp, contentDescription = null)
-                Spacer(Modifier.width(MaterialTheme.spacing.xs))
-                Text(stringResource(R.string.action_quit_game))
-            }
-        }
-
-        SectionCard(title = stringResource(R.string.pause_quick_settings)) {
-            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_cpu_mode),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    RestartBadge()
-                }
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                val jitLabel = stringResource(R.string.settings_cpu_jit)
-                val interpLabel = stringResource(R.string.settings_cpu_interp)
-                ButtonGroup(
-                    overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    toggleableItem(
-                        checked = settings.cpuMode == CpuMode.JIT,
-                        label = jitLabel,
-                        onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.JIT) },
-                        weight = 1f,
-                    )
-                    toggleableItem(
-                        checked = settings.cpuMode == CpuMode.INTERPRETER,
-                        label = interpLabel,
-                        onCheckedChange = { if (it) viewModel.setCpuMode(CpuMode.INTERPRETER) },
-                        weight = 1f,
-                    )
-                }
-                Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                Text(
-                    text = stringResource(R.string.settings_fps_limit),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                com.mdgemu.ui.components.OptionPillRow(
-                    options = listOf(
-                        "30", "45", "60", "90", "120",
-                        stringResource(R.string.settings_fps_unlimited_short),
-                    ),
-                    selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
-                    onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                Text(
-                    text = stringResource(R.string.settings_resolution),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                com.mdgemu.ui.components.OptionPillRow(
-                    options = Resolution.entries.map { resolutionLabel(it) },
-                    selectedIndex = Resolution.entries.indexOf(settings.resolution),
-                    onSelected = { index -> viewModel.setResolution(Resolution.entries[index]) },
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                Text(
-                    text = stringResource(R.string.settings_apply_restart_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        SectionCard(title = stringResource(R.string.settings_controls)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_controls_enabled),
-                summary = stringResource(R.string.settings_controls_enabled_summary),
-                checked = settings.touchControlsEnabled,
-                onCheckedChange = viewModel::setTouchControlsEnabled,
-            )
-            SettingsDivider()
-            SwitchRow(
-                title = stringResource(R.string.settings_show_fps),
-                summary = stringResource(R.string.settings_show_fps_summary),
-                checked = settings.showFps,
-                onCheckedChange = viewModel::setShowFps,
-            )
-        }
-
-        TextButton(
-            onClick = onQuickSettings,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Filled.Settings, contentDescription = null)
-            Spacer(Modifier.width(MaterialTheme.spacing.xs))
-            Text(stringResource(R.string.game_settings))
-        }
-        Spacer(Modifier.height(MaterialTheme.spacing.xxl))
-    }
-}
-
-@Composable
-private fun PauseStat(value: String) {
-    Text(
-        text = value,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-private fun formatCount(value: Long): String = when {
+internal fun formatCount(value: Long): String = when {
     value >= 1_000_000_000 -> String.format(Locale.US, "%.1fB", value / 1_000_000_000.0)
     value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
     value >= 1_000 -> String.format(Locale.US, "%.1fk", value / 1_000.0)

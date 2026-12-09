@@ -99,6 +99,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAnalogSticksEnabled(enabled: Boolean) = edit { it[KEY_ANALOG_STICKS] = enabled }
 
+    suspend fun setControlMode(mode: ControlMode) = edit { it[KEY_CONTROL_MODE] = mode.id }
+
+    suspend fun setLeftStickKeys(map: StickKeyMap) = edit { it[KEY_LEFT_STICK_KEYS] = map.id }
+
+    /** `null` = voltar ao layout padrão do teclado ([defaultKeyboardLayout]). */
+    suspend fun setKeyboardLayout(layout: KeyboardLayout?) = edit { prefs ->
+        if (layout == null) prefs.remove(KEY_KEYBOARD_LAYOUT)
+        else prefs[KEY_KEYBOARD_LAYOUT] = encodeKeyboardLayout(layout)
+    }
+
+    /** `null` = voltar ao overlay do gamepad como hoje ([GamepadLayout.isDefault]). */
+    suspend fun setGamepadLayout(layout: GamepadLayout?) = edit { prefs ->
+        if (layout == null) prefs.remove(KEY_GAMEPAD_LAYOUT)
+        else prefs[KEY_GAMEPAD_LAYOUT] = encodeGamepadLayout(layout)
+    }
+
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true
@@ -194,6 +210,10 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_HAPTICS)
         prefs.remove(KEY_ANALOG_STICKS)
         prefs.remove(KEY_GAMEPAD)
+        prefs.remove(KEY_CONTROL_MODE)
+        prefs.remove(KEY_LEFT_STICK_KEYS)
+        prefs.remove(KEY_KEYBOARD_LAYOUT)
+        prefs.remove(KEY_GAMEPAD_LAYOUT)
         prefs.remove(KEY_OVERRIDES)
         prefs.remove(KEY_EXE_OVERRIDES)
     }
@@ -219,6 +239,12 @@ class SettingsRepository(private val context: Context) {
         haptics = prefs[KEY_HAPTICS] ?: true,
         analogSticksEnabled = prefs[KEY_ANALOG_STICKS] ?: true,
         gamepadEnabled = prefs[KEY_GAMEPAD] ?: true,
+        controlMode = ControlMode.fromId(prefs[KEY_CONTROL_MODE]),
+        leftStickKeys = StickKeyMap.fromId(prefs[KEY_LEFT_STICK_KEYS]),
+        keyboardLayout = prefs[KEY_KEYBOARD_LAYOUT]?.let(::decodeKeyboardLayout)
+            ?.takeIf { it.buttons != defaultKeyboardLayout() },
+        gamepadLayout = prefs[KEY_GAMEPAD_LAYOUT]?.let(::decodeGamepadLayout)
+            ?.takeIf { !it.isDefault },
         gameFolderUri = prefs[KEY_GAME_FOLDER],
         lastExe = prefs[KEY_LAST_EXE],
         customDriverPath = prefs[KEY_CUSTOM_DRIVER_PATH],
@@ -253,6 +279,10 @@ class SettingsRepository(private val context: Context) {
         private val KEY_HAPTICS = booleanPreferencesKey("haptics")
         private val KEY_ANALOG_STICKS = booleanPreferencesKey("analog_sticks")
         private val KEY_GAMEPAD = booleanPreferencesKey("gamepad_enabled")
+        private val KEY_CONTROL_MODE = stringPreferencesKey("control_mode")
+        private val KEY_LEFT_STICK_KEYS = stringPreferencesKey("left_stick_keys")
+        private val KEY_KEYBOARD_LAYOUT = stringPreferencesKey("keyboard_layout")
+        private val KEY_GAMEPAD_LAYOUT = stringPreferencesKey("gamepad_layout")
         private val KEY_GAME_FOLDER = stringPreferencesKey("game_folder_uri")
         private val KEY_LAST_EXE = stringPreferencesKey("last_exe")
         private val KEY_CUSTOM_DRIVER_PATH = stringPreferencesKey("custom_driver_path")
@@ -310,6 +340,10 @@ class SettingsRepository(private val context: Context) {
                 value.resolution?.let { item.put("res", it.id) }
                 value.touchScale?.let { item.put("touch", it.toDouble()) }
                 value.cmdlineArgs?.let { item.put("args", it) }
+                value.controlMode?.let { item.put("mode", it.id) }
+                value.leftStickKeys?.let { item.put("stick", it.id) }
+                value.keyboardLayout?.let { item.put("kbd", encodeKeyboardLayout(it)) }
+                value.gamepadLayout?.let { item.put("pad", encodeGamepadLayout(it)) }
                 root.put(key, item)
             }
             return root.toString()
@@ -339,6 +373,20 @@ class SettingsRepository(private val context: Context) {
                                 },
                                 cmdlineArgs = item.optString("args")
                                     .takeIf { it.isNotBlank() },
+                                controlMode = item.optString("mode")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let(ControlMode::fromId),
+                                leftStickKeys = item.optString("stick")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let(StickKeyMap::fromId),
+                                keyboardLayout = item.optString("kbd")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let(::decodeKeyboardLayout)
+                                    ?.takeIf { it.buttons != defaultKeyboardLayout() },
+                                gamepadLayout = item.optString("pad")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let(::decodeGamepadLayout)
+                                    ?.takeIf { !it.isDefault },
                             ),
                         )
                     }

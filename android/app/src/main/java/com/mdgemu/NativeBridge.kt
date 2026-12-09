@@ -35,6 +35,11 @@ import android.view.Surface
  *   já aplicada no lado Kotlin). O símbolo existe em `emu-android-jni` e
  *   grava no estado compartilhado de `emu-input`; o encaminhamento ao guest
  *   é M14 — mesmo status de `nativeInput` hoje.
+ * - `nativeKey(dik, pressed)`: tecla do teclado virtual (`dik` é o
+ *   scan-code DirectInput, ex. `0x11` = DIK_W). Vai para o estado de 256
+ *   bytes de `emu-input` (`set_key`) — o mesmo que o `GetDeviceState` do
+ *   teclado devolve ao guest; é a ponte JNI do caminho de injeção de teclas
+ *   que já existia no lado Rust (usado no desktop via `EMU_KEYS`).
  * - `nativeVersion()`, `nativeStats()`, `nativeFrameTick()`.
  *
  * ## Carregamento seguro
@@ -111,6 +116,9 @@ object NativeBridge {
 
     /** Eixos do analógico; ver o contrato no KDoc da classe. */
     external fun nativeAxis(stick: Int, x: Float, y: Float)
+
+    /** Tecla do teclado virtual (scan-code DirectInput, 0..255); ver o contrato no KDoc da classe. */
+    external fun nativeKey(dik: Int, pressed: Boolean)
 
     // --- Diagnóstico ---------------------------------------------------------
 
