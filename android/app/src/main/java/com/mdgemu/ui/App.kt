@@ -34,7 +34,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.rememberWideNavigationRailState
-import androidx.compose.material3.tokens.MotionTokens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -96,9 +95,15 @@ private val topDestinations = listOf(
 )
 
 // Transições globais leves: fade curto + deslize discreto, com durações e
-// easing dos tokens do Material 3 (MotionTokens.DurationShort3/Short4 +
-// EasingStandardCubicBezier). As telas de detalhes e do jogo mantêm as
-// transições próprias (scale/fade) declaradas abaixo.
+// easing dos tokens do Material 3 (Short3 = 200ms, Short4 = 300ms,
+// easing padrão = CubicBezier(0.2, 0.0, 0.0, 1.0)).
+//
+// NOTA: `androidx.compose.material3.tokens.MotionTokens` é `internal` na
+// material3 1.5.0 — não dá para importar do app, nem com @OptIn. Os valores
+// abaixo SÃO os valores dos tokens (verificados na documentação do M3),
+// então o comportamento é idêntico ao que o MotionTokens daria. As telas
+// de detalhes e do jogo mantêm as transições próprias (scale/fade)
+// declaradas abaixo.
 //
 // Regra de simetria: cada transição de volta é o espelho exato da ida —
 // entrar desliza da direita e sair desliza para a esquerda; ao voltar, a
@@ -107,21 +112,28 @@ private val topDestinations = listOf(
 // fade), então a tela anterior "materializava" parada no lugar em vez de
 // voltar da borda esquerda — era o aspecto estranho do voltar.
 
+// Durações dos tokens M3 (MotionTokens.DurationShort3/Short4).
+private const val DURATION_SHORT_3 = 200
+private const val DURATION_SHORT_4 = 300
+
+// Easing padrão do M3 (MotionTokens.EasingStandardCubicBezier).
+private val EASING_STANDARD = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
 private fun defaultEnterTransition(): EnterTransition =
-    fadeIn(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
-        slideInHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> width / 24 }
+    fadeIn(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
+        slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width / 24 }
 
 private fun defaultExitTransition(): ExitTransition =
-    fadeOut(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
-        slideOutHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> -width / 24 }
+    fadeOut(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
+        slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 24 }
 
 private fun defaultPopEnterTransition(): EnterTransition =
-    fadeIn(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
-        slideInHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> -width / 24 }
+    fadeIn(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
+        slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 24 }
 
 private fun defaultPopExitTransition(): ExitTransition =
-    fadeOut(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
-        slideOutHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> width / 24 }
+    fadeOut(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
+        slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width / 24 }
 
 @Composable
 fun MdgApp(
