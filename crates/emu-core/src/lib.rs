@@ -36,6 +36,7 @@ pub mod com;
 pub mod d3d8;
 pub mod d3dx_image;
 pub mod directshow;
+pub mod imalloc;
 pub mod thunks;
 
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
@@ -156,6 +157,38 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         }
         Ok(0)
     }
+    fn co_task_mem_realloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // CoTaskMemRealloc(pv, cb): mesmo alocador de tarefa do
+        // IMalloc::Realloc — ver `crate::imalloc::realloc_task`.
+        let pv = ctx.arg32(0)?;
+        let cb = ctx.arg32(1)?;
+        Ok(crate::imalloc::realloc_task(ctx, pv, cb))
+    }
+    // CoGetMalloc(dwMemContext, ppMalloc): devolve o alocador de
+    // memória de tarefa COM (interface IMalloc). O `launch.exe` do
+    // Antz (VB6, via MSVBVM60.DLL) pede o alocador logo no início; sem
+    // ele o loader falha com `import não implementado:
+    // ole32.dll!CoGetMalloc`. Só MEMCTX_TASK (1) é válido — qualquer
+    // outro contexto é E_INVALIDARG. O IMalloc devolvido é um objeto
+    // COM normal (ver `crate::imalloc`); cada chamada cria um objeto
+    // novo, mas todos usam o mesmo heap do guest, então são
+    // equivalentes ao alocador único do Windows.
+    fn co_get_malloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let mem_context = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if mem_context != 1 {
+            if out != 0 {
+                ctx.memory_write_u32(out, 0)?;
+            }
+            return Ok(0x8007_0057); // E_INVALIDARG
+        }
+        if out == 0 {
+            return Ok(0x8000_4003); // E_POINTER
+        }
+        let obj = crate::imalloc::create_task_allocator(ctx);
+        ctx.memory_write_u32(out, obj)?;
+        Ok(0) // S_OK
+    }
     // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv).
     //
     // Classes implementadas: CLSID_EAXDirectSound (IKsPropertySet),
@@ -263,6 +296,8 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             f("CoCreateInstance", 5, co_create_instance),
             f("CoTaskMemAlloc", 1, co_task_mem_alloc),
             f("CoTaskMemFree", 1, co_task_mem_free),
+            f("CoTaskMemRealloc", 2, co_task_mem_realloc),
+            f("CoGetMalloc", 2, co_get_malloc),
         ],
     }
 }
@@ -3413,7 +3448,18 @@ impl Machine {
         for (i, a) in args.iter_mut().enumerate() {
             *a = self.mem.read_u32(arg_base.wrapping_add(4 * i as u32))?;
         }
-        let (result, n) = crate::d3d8::dispatch(self, kind, index, this, &args)?;
+        // `IMalloc` (ole32!CoGetMalloc): o dispatch vive em
+        // `crate::imalloc` — NÃO em `d3d8::dispatch` (o `d3d8.rs` é
+        // território do agente do Antz; ver
+        // out/validate-render/cogetmalloc-findings.md). O handler de lá
+        // implementa AddRef/Release com o mesmo refcount v2 do handler
+        // central do `d3d8::dispatch` (só decrementa, nunca remove o
+        // objeto do registro).
+        let (result, n) = if kind == "IMalloc" {
+            crate::imalloc::dispatch(self, index, this, &args)?
+        } else {
+            crate::d3d8::dispatch(self, kind, index, this, &args)?
+        };
         if self.trace || self.hle_trace {
             eprintln!(
                 "       com {kind}:{index} this={this:#010x} this_on_stack={this_on_stack} caller={ret:#010x} esp_in={esp_in:#x} args={:08x?} -> eax={result:#010x} clean={n} esp_out={:#x}",
