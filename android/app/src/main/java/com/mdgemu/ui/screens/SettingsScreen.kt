@@ -78,6 +78,7 @@ import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.components.ThemeModeButtonGroup
 import com.mdgemu.ui.components.ValueRow
 import com.mdgemu.ui.theme.spacing
 
@@ -575,13 +576,6 @@ private fun ControlsSection(
 ) {
     SectionCard {
         TouchBasicRows(settings, viewModel)
-        ValueRow(
-            title = stringResource(R.string.settings_gamepad),
-            value = stringResource(R.string.about_open),
-            summary = stringResource(R.string.settings_gamepad_summary),
-            onClick = onOpenControls,
-        )
-        SettingsDivider()
         ValueRow(
             title = stringResource(R.string.controls_title),
             value = stringResource(R.string.about_open),

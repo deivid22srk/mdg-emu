@@ -33,8 +33,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
@@ -43,6 +41,7 @@ import com.mdgemu.data.ThemeMode
 import com.mdgemu.ui.components.AppLogo
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.components.ThemeModeButtonGroup
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.rememberFolderPicker
 import kotlinx.coroutines.launch
@@ -335,47 +334,6 @@ private fun ThemePage(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-/**
- * Duas linhas de ButtonGroup (2+2). Uma única linha de 4 não cabe em 360dp
- * sem cortar "AMOLED" no padding padrão do toggle.
- */
-@Composable
-fun ThemeModeButtonGroup(
-    selected: ThemeMode,
-    onSelect: (ThemeMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    // themeLabel é @Composable: o mapa tem que rodar no escopo de
-    // composição, não dentro do cálculo do remember (não é escopo
-    // @Composable). São 4 rótulos, refeitos só quando o grupo recompõe.
-    val labels = ThemeMode.entries.map { themeLabel(it) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-        ThemeMode.entries.chunked(2).forEach { row ->
-            ButtonGroup(
-                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                row.forEach { mode ->
-                    toggleableItem(
-                        checked = selected == mode,
-                        label = labels[ThemeMode.entries.indexOf(mode)],
-                        onCheckedChange = { checked -> if (checked) onSelect(mode) },
-                        weight = 1f,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun themeLabel(mode: ThemeMode): String = when (mode) {
-    ThemeMode.SYSTEM -> stringResource(R.string.settings_theme_system)
-    ThemeMode.LIGHT -> stringResource(R.string.settings_theme_light)
-    ThemeMode.DARK -> stringResource(R.string.settings_theme_dark)
-    ThemeMode.AMOLED -> stringResource(R.string.settings_theme_amoled)
 }
 
 @Preview(name = "Onboarding — boas-vindas", widthDp = 390, heightDp = 844)

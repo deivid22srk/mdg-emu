@@ -230,7 +230,6 @@
     <string name="settings_analog_sticks">Analógicos</string>
     <string name="settings_analog_sticks_summary">Mostra os dois analógicos virtuais durante o jogo.</string>
     <string name="settings_gamepad">Gamepad físico</string>
-    <string name="settings_gamepad_summary">Detecta controles conectados e mostra o mapeamento de botões.</string>
     <string name="settings_show_fps">Mostrar FPS e estatísticas</string>
     <string name="settings_show_fps_summary">Chip com FPS, instruções e modo de CPU durante o jogo.</string>
     <string name="settings_system">Sistema</string>
