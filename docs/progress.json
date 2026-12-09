@@ -2,7 +2,7 @@
   "generated_by": "tools/progress.py",
   "generated_from": [
     "crates/emu-d3d8/src/objects.rs",
-    "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, first 10 entries)",
+    "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, all entries)",
     "crates/emu-core/src/lib.rs, crates/emu-win32-core/src/lib.rs, crates/emu-win32-ui/src/lib.rs (HLE modules + DirectInput/DirectSound vtable tables)",
     "out/validate-render/jit-speed-findings.md (JIT dynamic histogram, 500M boot)"
   ],
@@ -105,8 +105,8 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 167,
-        "implemented": 167,
+        "total": 171,
+        "implemented": 171,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -123,6 +123,14 @@
         "name": "user32",
         "total": 83,
         "implemented": 83,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
+      },
+      {
+        "name": "gdi32",
+        "total": 16,
+        "implemented": 16,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -152,17 +160,9 @@
         "percent": 100
       },
       {
-        "name": "gdi32",
-        "total": 6,
-        "implemented": 6,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
         "name": "ole32",
-        "total": 5,
-        "implemented": 5,
+        "total": 7,
+        "implemented": 7,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -185,8 +185,8 @@
       }
     ],
     "total": {
-      "total": 432,
-      "implemented": 426,
+      "total": 448,
+      "implemented": 442,
       "partial": 6,
       "stub": 0,
       "percent": 99
@@ -309,7 +309,7 @@
     }
   },
   "directshow": {
-    "implemented": 9,
+    "implemented": 10,
     "interfaces": [
       {
         "name": "IGraphBuilder",
@@ -352,10 +352,10 @@
         "note": "IMPLEMENTED: get/put Duration/CurrentPosition/StopTime/PrerollTime/Rate round-trip through per-object state (REFTIME doubles); CanSeekForward/Backward return OATRUE; defaults duration 0, rate 1.0"
       }
     ],
-    "note": "Minimal stub (10/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is implemented (state round-trip)."
+    "note": "Minimal stub (10/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is implemented (state round-trip). Full surface: 140 interfaces / 908 own methods (see full_surface.directshow)."
   },
   "d3dx8": {
-    "implemented": 7,
+    "implemented": 12,
     "exports": [
       {
         "name": "D3DXCreateTexture",
@@ -406,7 +406,426 @@
         "note": "IMPLEMENTED: decodes BMP/DDS, copies the source rect (or whole image) into the destination surface with format conversion, uploads via the parent texture; no stretching \u2014 a rect that does not fit is D3DXERR_INVALIDDATA"
       }
     ],
-    "note": "Module `d3dx8.dll` registered in `Machine::new` (`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 7/12 math exports implemented). The 5 texture/buffer/surface exports need the device COM dispatch, unavailable from an HLE handler."
+    "note": "Module `d3dx8.dll` registered in `Machine::new` (`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 12/12 audited exports implemented). The 5 texture/buffer/surface exports need the device COM dispatch, unavailable from an HLE handler. Full surface ~311 (see full_surface.d3dx8)."
+  },
+  "missing": {
+    "total": 6850,
+    "implemented": 12,
+    "interfaces": [
+      {
+        "name": "DirectMusic",
+        "total": 395,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."
+      },
+      {
+        "name": "DirectDraw",
+        "total": 353,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these."
+      },
+      {
+        "name": "D3DX8 (full surface)",
+        "total": 311,
+        "implemented": 12,
+        "partial": 0,
+        "stub": 0,
+        "percent": 3,
+        "note": "153 flat WINAPI exports + 158 COM methods (see FULL_SURFACE_D3DX8). The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet. No game in the set imports d3dx8.dll directly \u2014 but it is THE helper library for D3D8 games, so a 4th game very likely will."
+      },
+      {
+        "name": "DirectPlay",
+        "total": 247,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "229 COM methods (dplay.h v1-v4 145 + dplay8.h 84) + 18 flat exports (dplayx 11 + dplay 2 + dpnet 5). IMPORTED BY BATMAN: NetDll_vf.dll (by ordinal ord#4) \u2014 multiplayer/network."
+      },
+      {
+        "name": "msvbvm60",
+        "total": 635,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "VB6 runtime DLL. 635 exports measured from the real DLL shipped with Antz. IMPORTED BY ANTZ: launch.exe imports 88 functions. NOT implementable as HLE: the runtime needs forms/controls, BSTR/Variant and ~88 MSVBVM60 functions by name + 11 by ordinal, and it itself imports 688 functions (incl. 69 OLEAUT32). Decision: do not implement ThunRTMain (see out/validate-render/thunrtmain-findings.md); game_exe() hardening returns a clear error instead of picking launch.exe."
+      },
+      {
+        "name": "setupapi",
+        "total": 617,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Device setup / INF / driver install API. No game in the set imports it."
+      },
+      {
+        "name": "rpcrt4",
+        "total": 532,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "RPC runtime (Rpc* calls, DCOM transport). No game in the set imports it directly; COM (ole32) sits on top of it."
+      },
+      {
+        "name": "oleaut32",
+        "total": 418,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation."
+      },
+      {
+        "name": "shlwapi",
+        "total": 364,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Shell light-weight API (Path*, Str*, URL* helpers). No game in the set imports it; very common in Win32 programs."
+      },
+      {
+        "name": "netapi32",
+        "total": 300,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Network management API (Net* \u2014 shares, users, servers). No game in the set imports it."
+      },
+      {
+        "name": "msi",
+        "total": 296,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Windows Installer API. No game in the set imports it."
+      },
+      {
+        "name": "crypt32",
+        "total": 246,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "CryptoAPI certificate/store functions. No game in the set imports it."
+      },
+      {
+        "name": "wininet",
+        "total": 231,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Internet (HTTP/FTP) client API. No game in the set imports it."
+      },
+      {
+        "name": "dbghelp",
+        "total": 223,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Debug symbols / minidump / stack-walk API. No game in the set imports it."
+      },
+      {
+        "name": "iphlpapi",
+        "total": 181,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "IP Helper API (network adapters, routes, ARP). No game in the set imports it."
+      },
+      {
+        "name": "mfc42",
+        "total": 145,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "MFC 4.2 C++ runtime DLL. TOTAL = functions imported by the 3 games (full surface not counted: thousands of mangled C++ exports; Wine does not implement MFC42). IMPORTED BY BATMAN: StatDLL_vf.dll imports 145 functions (CString/CObject/...). A full MFC runtime is not implementable as HLE; games that link MFC directly will hit this."
+      },
+      {
+        "name": "imm32",
+        "total": 136,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Input Method Manager (IME) API. No game in the set imports it."
+      },
+      {
+        "name": "ws2_32",
+        "total": 136,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Winsock 2 (sockets, select, getaddrinfo). No game in the set imports it \u2014 Batman's networking goes through WSOCK32 (v1.1) instead. Any game with modern networking will import this."
+      },
+      {
+        "name": "wintrust",
+        "total": 127,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Trust verification (WinVerifyTrust \u2014 signed code / Authenticode). No game in the set imports it."
+      },
+      {
+        "name": "comctl32",
+        "total": 114,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it."
+      },
+      {
+        "name": "imagehlp",
+        "total": 109,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Image Help (PE parsing, symbols, checksums). No game in the set imports it."
+      },
+      {
+        "name": "urlmon",
+        "total": 109,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "URL Moniker / async download API. No game in the set imports it."
+      },
+      {
+        "name": "secur32",
+        "total": 82,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Security Support Provider Interface (SSPI). No game in the set imports it."
+      },
+      {
+        "name": "avifil32",
+        "total": 79,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "AVIFile API (AVIFileOpen, AVIStream*). No game in the set imports it."
+      },
+      {
+        "name": "uxtheme",
+        "total": 73,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Visual Styles / theming API. No game in the set imports it."
+      },
+      {
+        "name": "wsock32",
+        "total": 66,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116) \u2014 multiplayer/network."
+      },
+      {
+        "name": "glu32",
+        "total": 53,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "OpenGL Utility Library. No game in the set imports it (Batman's osr_opengl_vf.dll does not import glu32; it loads OpenGL dynamically)."
+      },
+      {
+        "name": "msvfw32",
+        "total": 47,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Video for Windows (capCreateCaptureWindow, DrawDib*). No game in the set imports it."
+      },
+      {
+        "name": "msacm32",
+        "total": 44,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Audio Compression Manager (acm*). No game in the set imports it."
+      },
+      {
+        "name": "usp10",
+        "total": 44,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Uniscribe (complex script shaping). No game in the set imports it."
+      },
+      {
+        "name": "comdlg32",
+        "total": 28,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Common Dialogs (GetOpenFileName, GetSaveFileName, ChooseColor, PrintDlg). No game in the set imports it; a game path that opens a file dialog will call these."
+      },
+      {
+        "name": "psapi",
+        "total": 27,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Process Status API (EnumProcesses, GetModuleFileNameEx). No game in the set imports it."
+      },
+      {
+        "name": "dciman32",
+        "total": 21,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Display Control Interface Manager (DCIMAN \u2014 DirectDraw helper). No game in the set imports it."
+      },
+      {
+        "name": "version",
+        "total": 16,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."
+      },
+      {
+        "name": "riched20",
+        "total": 9,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "Rich Edit control (RichEdit20). No game in the set imports it."
+      },
+      {
+        "name": "quartz",
+        "total": 9,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectShow flat exports (DllGetClassObject etc. \u2014 the COM interfaces are counted in DirectShow). No game in the set imports quartz.dll directly; DirectShow is reached via CoCreateInstance."
+      },
+      {
+        "name": "d3dxof",
+        "total": 5,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectX File (.x file) API. No game in the set imports it."
+      },
+      {
+        "name": "dpnet",
+        "total": 5,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectPlay 8 networking flat exports (the COM interfaces are counted in DirectPlay). No game in the set imports it."
+      },
+      {
+        "name": "msimg32",
+        "total": 5,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "TransparentBlt / AlphaBlend / GradientFill. No game in the set imports it."
+      },
+      {
+        "name": "ddrawex",
+        "total": 4,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectDrawEx flat exports (the COM interfaces are counted in DirectDraw). No game in the set imports it."
+      },
+      {
+        "name": "devenum",
+        "total": 4,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectShow device enumerator flat exports. No game in the set imports it."
+      },
+      {
+        "name": "dxdiagn",
+        "total": 4,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "DirectX diagnostics (DxDiag). No game in the set imports it."
+      }
+    ],
+    "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) \u2014 see MISSING in tools/progress.py."
+  },
+  "full_surface": {
+    "win32": {
+      "kernel32": 1406,
+      "user32": 895,
+      "gdi32": 545,
+      "advapi32": 589,
+      "ole32": 303,
+      "msvcrt": 1415,
+      "winmm": 189,
+      "opengl32": 361,
+      "shell32": 365,
+      "dinput": 7
+    },
+    "directinput": {
+      "total": 185,
+      "note": "dinput.h unique logical methods 130 + dinputd.h 43 + flat entry points 12. The audited scope tracks 38 (IDirectInput8 + IDirectInputDevice8 + entry points)."
+    },
+    "directsound": {
+      "total": 161,
+      "note": "dsound.h 147 COM methods + 14 flat exports. The audited scope tracks 68 \u2014 but the real IDirectSoundBuffer8 vtable has 3 more methods (SetFX, AcquireResources, GetObjectInPath) than the map's table, so the true audited subset is 71."
+    },
+    "directshow": {
+      "interfaces": 140,
+      "own_methods": 908,
+      "note": "strmif.h 647 + control.h 145 + amstream.h 52 + amvideo.h 64 own methods (MIDL style: inheritance not double-counted). The audited scope tracks the 10 interfaces the Antz cutscene path touches."
+    },
+    "d3dx8": {
+      "total": 311,
+      "flat": 153,
+      "com": 158,
+      "note": "153 flat WINAPI exports + 158 COM methods. The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet."
+    },
+    "note": "Full official API surface vs the audited scope. Audited percentages are over the audited subset only \u2014 they are NOT 'percent of Windows'. Wine .spec counts are named exports; see tools/progress.py for the counting conventions."
   },
   "jit": {
     "coverage_dynamic_pct": 99.7,
@@ -527,7 +946,8 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 267 unique functions across 8 DLLs (kernel32 has 3 functions registered twice \u2014 GetCurrentDirectoryA, CreateMutexA, CreateSemaphoreA \u2014 deduped). dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
-    "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11)."
+    "Win32 HLE: 446 unique functions across 10 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
+    "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only."
   ]
 }

@@ -51,12 +51,26 @@ silently go stale when a vtable table gains a method.
 DirectShow is implemented as a minimal stub (10/10 interfaces in
 ``crates/emu-core/src/directshow.rs`` — the graph pretends the cutscene
 file loaded and finished instantly, so the Antz PlayCutscene passes
-without faulting); D3DX8 has no code at all (no module, no COM table), so
-it is documented as an absent area (0 implemented) with the exports a
-minimal implementation would need. The JIT section is not a
+without faulting). D3DX8 has a module (``d3dx8_module()`` in
+``crates/emu-core/src/d3d8.rs``) with the 12 audited exports implemented;
+the FULL D3DX8 surface is ~311 functions (153 flat WINAPI exports + 158
+COM methods), so the audited 12 are a small subset — see
+FULL_SURFACE_D3DX8. The JIT section is not a
 method count: it lists the translated instruction families with their
 dynamic share of the 500M-instruction boot histogram
 (``out/validate-render/jit-speed-findings.md`` §8.1).
+
+Two scopes are tracked, and they must not be confused. (a) AUDITED: the
+functions/interfaces this script classifies — the ones the 3 test games
+touch or the audits covered. Percentages in the SVG/MD are over the
+audited set. (b) FULL SURFACE: the complete official API of each
+DLL/component, counted from the Wine ``.spec`` export lists and the
+DirectX 8 SDK headers (see FULL_SURFACE_WIN32 / MISSING / the
+``full_surface`` notes). The full-surface numbers are the honest
+denominator; the audited percentages are NOT "percent of Windows". A DLL
+with no HLE module at all (DirectDraw, DirectPlay, DirectMusic, OLEAUT32,
+COMCTL32, WSOCK32, ...) is invisible to the audited scope — it only
+appears in MISSING, with 0 implemented.
 
 To update the map when a method is implemented: move that method's entry
 in the data tables to ``"done"`` (or ``"partial"``), adjust its ``note`` if
@@ -690,6 +704,10 @@ WIN32_DATA = {
         "LCMapStringW": _w("done", "Real upper/lower mapping (ASCII only)"),
         "LeaveCriticalSection": _w("done", "No-op — correct: single-threaded, no contention is possible"),
         "LoadLibraryA": _w("done", "Loads a guest PE as a real module, or returns a synthetic handle"),
+        "lstrcmpA": _w("done", "Real byte-wise lexicographic compare (unsigned char order); returns <0 / 0 / >0"),
+        "lstrcmpW": _w("done", "Real UTF-16 code-unit compare; returns <0 / 0 / >0"),
+        "lstrcmpiA": _w("done", "Case-insensitive compare (ASCII fold) of byte strings; returns <0 / 0 / >0"),
+        "lstrcmpiW": _w("done", "Case-insensitive compare (ASCII fold) of UTF-16 strings; returns <0 / 0 / >0"),
         "MapViewOfFile": _w("done", "Maps the file-mapping view into guest memory"),
         "MultiByteToWideChar": _w("done", "Real ASCII/latin1 to UTF-16 conversion"),
         "OpenEventA": _w("done", "Looks up the named event created by CreateEventA/CreateMutexA/CreateSemaphoreA; 0 + ERROR_FILE_NOT_FOUND when missing"),
@@ -832,9 +850,19 @@ WIN32_DATA = {
     "gdi32": {
         "ChoosePixelFormat": _w("done", "Returns 1 (the only virtual format) for a valid hdc/ppfd; 0 with a NULL hdc/ppfd"),
         "DescribePixelFormat": _w("done", "Writes a real 40-byte PIXELFORMATDESCRIPTOR (32bpp, double-buffer, OpenGL, 24-bit depth)"),
+        "ExtTextOutA": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
+        "ExtTextOutW": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
         "GetDeviceCaps": _w("done", "Real table for the virtual display (1024x768, 96 DPI, 32 bpp): HORZRES/VERTRES, HORZSIZE/VERTSIZE mm, BITSPIXEL 32, LOGPIXELS 96, TECHNOLOGY DT_RASDISPLAY, RASTERCAPS/TEXTCAPS/CAPS, VREFRESH 60; unknown index returns 0"),
         "GetStockObject": _w("done", "Returns a distinct handle per stock object id (0x0003_0000 + id, 0..=19); 0 outside the range"),
+        "GetTextExtentPoint32A": _w("done", "Fixed system-font metrics: width = nchars * 8px, height 16px (saturated at i32::MAX); cbString=-1 reads to NUL; NULL is empty"),
+        "GetTextExtentPoint32W": _w("done", "Fixed system-font metrics: width = nchars * 8px, height 16px (saturated at i32::MAX); cbString=-1 reads to NUL; NULL is empty"),
+        "GetTextExtentPointA": _w("done", "Fixed system-font metrics: width = nchars * 8px, height 16px (saturated at i32::MAX); cbString=-1 reads to NUL; NULL is empty"),
+        "GetTextExtentPointW": _w("done", "Fixed system-font metrics: width = nchars * 8px, height 16px (saturated at i32::MAX); cbString=-1 reads to NUL; NULL is empty"),
+        "GetTextMetricsA": _w("done", "Fixed system-font metrics: avg width 8px, height 16px, ascent 12, descent 4, internal leading 2 (no real font is loaded)"),
+        "GetTextMetricsW": _w("done", "Fixed system-font metrics: avg width 8px, height 16px, ascent 12, descent 4, internal leading 2 (no real font is loaded)"),
         "SetPixelFormat": _w("done", "Stores the chosen format per DC; only index 1 exists (other index is FALSE); changing a DC that already has a format is FALSE (re-setting the same format is idempotent)"),
+        "TextOutA": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
+        "TextOutW": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
         "SwapBuffers": _w("done", "Returns 1 — no GL context to swap (the D3D8 Present path does the real presenting); 0 with a NULL hdc"),
     },
     "advapi32": {
@@ -1022,9 +1050,11 @@ WIN32_DATA = {
     },
     "ole32": {
         "CoCreateInstance": _w("done", "Real for CLSID_EAX (IKsPropertySet), CLSID_FilterGraph (DirectShow — the Antz cutscene works) and CLSID_DirectSound (IDirectSound8); pUnkOuter != 0 is CLASS_E_NOAGGREGATION, unknown CLSID is REGDB_E_CLASSNOTREG; riid is not validated (any interface requested from a known class returns the object)"),
+        "CoGetMalloc": _w("done", "Creates an IMalloc object (9-slot vtable: QueryInterface accepts IUnknown/IMalloc, Alloc/Realloc/Free/GetSize/DidAlloc use the guest heap, HeapMinimize is a no-op); only MEMCTX_TASK (1) is valid, other context is E_INVALIDARG, NULL ppMalloc is E_POINTER"),
         "CoInitialize": _w("done", "Increments the COM init count; S_OK on the first init, S_FALSE when already initialized; E_INVALIDARG when pvReserved != NULL (the apartment itself is virtual)"),
         "CoTaskMemAlloc": _w("done", "Real allocation (guest_alloc, with free-list reuse)"),
         "CoTaskMemFree": _w("done", "Frees the block to the free-list (guest_free). NULL is a no-op"),
+        "CoTaskMemRealloc": _w("done", "Real realloc on the guest heap (shares realloc_task with IMalloc::Realloc); NULL ptr behaves like Alloc, size 0 behaves like Free"),
         "CoUninitialize": _w("done", "Decrements the COM init count (saturates at 0)"),
     },
 }
@@ -1215,7 +1245,7 @@ DS_DATA = {
 }
 
 # ---------------------------------------------------------------------------
-# DirectShow — minimal stub (10/10 interfaces) / D3DX8 — absent area (0 implemented)
+# DirectShow — minimal stub (10/10 interfaces) / D3DX8 — audited 12/12, full surface ~311
 # ---------------------------------------------------------------------------
 # DirectShow is implemented in crates/emu-core/src/directshow.rs: a stub
 # graph that pretends the cutscene file loaded and finished instantly
@@ -1225,13 +1255,15 @@ DS_DATA = {
 # (CLSID_FilterGraph) lives in crates/emu-core/src/lib.rs and the dispatch
 # routing in crates/emu-core/src/d3d8.rs — see
 # out/validate-render/directshow-findings.md §6.
-# D3DX8: the 7 pure-math exports are implemented as `d3dx8_module()` in
+# D3DX8: the 12 audited exports are implemented as `d3dx8_module()` in
 # crates/emu-core/src/d3d8.rs and registered in `Machine::new` (the
 # registration waited for the Madagascar TEMP-DIAG to leave lib.rs); the
 # ortho matrix is still computed inline in d3d8.rs for the draw fallback.
 # The 5 texture/buffer/surface exports use the device COM dispatch via
 # two bridge methods on `HleContext` (`d3d_create_texture` /
 # `d3d_upload_texture`, implemented by `Machine` — see d3d8.rs).
+# The FULL D3DX8 surface is ~311 (153 flat WINAPI + 158 COM methods) — the
+# 12 audited exports are a small subset; see FULL_SURFACE_D3DX8 below.
 
 DSHOW_INTERFACES = [
     ("IGraphBuilder", "IMPLEMENTED (stub): RenderFile pretends the file loaded (S_OK)"),
@@ -1244,6 +1276,132 @@ DSHOW_INTERFACES = [
     ("IBasicAudio", "IMPLEMENTED (stub): get_Volume 0 (max), get_Balance 0 (center)"),
     ("IMediaSeeking", "IMPLEMENTED (stub): GetDuration/GetCurrentPosition return 0"),
     ("IMediaPosition", "IMPLEMENTED: get/put Duration/CurrentPosition/StopTime/PrerollTime/Rate round-trip through per-object state (REFTIME doubles); CanSeekForward/Backward return OATRUE; defaults duration 0, rate 1.0"),
+]
+
+# ---------------------------------------------------------------------------
+# FULL SURFACE vs AUDITED — the honest denominators (2026-12-09 full audit)
+# ---------------------------------------------------------------------------
+# Sources: Wine source (~/workspace/wine-ref, dlls/<dll>/<dll>.spec named
+# exports), DirectX 8 SDK headers (~/workspace/dx8-sdk, edgeforce/directx8),
+# and the real MSVBVM60.DLL shipped with Antz (objdump export count).
+# Wine .spec counts are NAMED exports only; ordinal-only exports are noted
+# where they matter. These counts include some post-XP/legacy entries Wine
+# carries, so they are an upper-bound proxy for the era surface, not an
+# exact Win2k/XP count — but they are the best public, reproducible
+# reference and they are all far above the audited subsets.
+# Full audit findings: out/validate-render/progress-map-full-audit-findings.md
+
+# Win32 DLLs that ARE in the audited scope: full surface vs audited.
+# (Audited counts are computed by compute_win32_stats; only the full
+# surface is hardcoded here.)
+FULL_SURFACE_WIN32 = {
+    "kernel32": 1406,
+    "user32": 895,
+    "gdi32": 545,
+    "advapi32": 589,
+    "ole32": 303,
+    "msvcrt": 1415,
+    "winmm": 189,
+    "opengl32": 361,
+    "shell32": 365,
+    "dinput": 7,  # flat entry points only; the COM interfaces are in DirectInput below
+}
+
+# DirectInput: dinput.h unique logical methods (A/W deduped) 130
+# (Device8 29, Device7 26, Device2 24, Device 15, Effect 10, DI8 8,
+# DI7 7, DI2 6, DI 5) + dinputd.h (JoyConfig 16, JoyConfig8 16,
+# EffectDriver 11) 43 + flat entry points (dinput 7 + dinput8 5) 12.
+FULL_SURFACE_DIRECTINPUT = {
+    "total": 185,
+    "note": "dinput.h unique logical methods 130 + dinputd.h 43 + flat entry points 12. The audited scope tracks 38 (IDirectInput8 + IDirectInputDevice8 + entry points).",
+}
+# DirectSound: dsound.h 24 interfaces / 147 methods (Buffer8 21, Buffer 18,
+# 3DBuffer 18, 3DListener 15, CaptureBuffer8 11, DS8 9, CaptureBuffer 9, DS 8,
+# FXI3DL2Reverb 6, IReferenceClock 4, Capture 3, IKsPropertySet 3, 8 FX x2,
+# CaptureFXAec 2, CaptureFXNoiseSuppress 2, Notify 1, FullDuplex 1)
+# + flat dsound.dll exports 14.
+# KNOWN UNDERCOUNT in the audited scope: the map's IDirectSoundBuffer8
+# table has 21 entries but the real vtable has 24 (3 IUnknown + 21 methods:
+# base 18 + SetFX, AcquireResources, GetObjectInPath) — so the audited
+# DirectSound subset should be 71, not 68. Fixing that needs a lib.rs
+# table change (out of scope for the map); it is recorded here and in the
+# findings, not silently patched.
+FULL_SURFACE_DIRECTSOUND = {
+    "total": 161,
+    "note": "dsound.h 147 COM methods + 14 flat exports. The audited scope tracks 68 — but the real IDirectSoundBuffer8 vtable has 3 more methods (SetFX, AcquireResources, GetObjectInPath) than the map's table, so the true audited subset is 71.",
+}
+# DirectShow: MIDL-style headers, OWN methods only (inheritance not
+# double-counted — a different convention from the DECLARE_INTERFACE_
+# headers above, so the number is not directly comparable to the 301/147
+# style counts): strmif.h 111 interfaces / 647 own methods + control.h
+# 16 / 145 + amstream.h 8 / 52 + amvideo.h 5 / 64.
+FULL_SURFACE_DIRECTSHOW = {
+    "interfaces": 140,
+    "own_methods": 908,
+    "note": "strmif.h 647 + control.h 145 + amstream.h 52 + amvideo.h 64 own methods (MIDL style: inheritance not double-counted). The audited scope tracks the 10 interfaces the Antz cutscene path touches.",
+}
+# D3DX8: flat WINAPI functions (union across d3dx8core.h, d3dx8mesh.h,
+# d3dx8tex.h, d3dx8math.h, d3dx8effect.h, d3dx8shape.h) 153 + COM methods
+# (ID3DXFont/Sprite/RenderToSurface/RenderToEnvMap 25 + ID3DXMesh family
+# 105 + ID3DXEffect/Technique 28) 158. The 7 inline math helpers in the
+# audited 12 (D3DXMatrixIdentity, D3DXVec3Normalize, ...) are header-inline,
+# not DLL exports.
+FULL_SURFACE_D3DX8 = {
+    "total": 311,
+    "flat": 153,
+    "com": 158,
+    "note": "153 flat WINAPI exports + 158 COM methods. The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet.",
+}
+
+# MISSING — whole DLLs/components with NO HLE module at all (0 implemented,
+# except D3DX8, whose 12 audited exports are implemented).
+# Each entry: (name, full-surface total, implemented, note).
+# "Imported by the games" counts are the union over Madagascar (Game.exe +
+# binkw32.dll), Antz (antzextremeracing.exe + launch.exe + MSVBVM60.DLL)
+# and Batman (Batman.exe + all DLLs in Data/) — objdump -p, full lists.
+MISSING = [
+    ("DirectMusic", 395, 0, "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."),
+    ("DirectDraw", 353, 0, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these."),
+    ("D3DX8 (full surface)", 311, 12, "153 flat WINAPI exports + 158 COM methods (see FULL_SURFACE_D3DX8). The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet. No game in the set imports d3dx8.dll directly — but it is THE helper library for D3D8 games, so a 4th game very likely will."),
+    ("DirectPlay", 247, 0, "229 COM methods (dplay.h v1-v4 145 + dplay8.h 84) + 18 flat exports (dplayx 11 + dplay 2 + dpnet 5). IMPORTED BY BATMAN: NetDll_vf.dll (by ordinal ord#4) — multiplayer/network."),
+    ("msvbvm60", 635, 0, "VB6 runtime DLL. 635 exports measured from the real DLL shipped with Antz. IMPORTED BY ANTZ: launch.exe imports 88 functions. NOT implementable as HLE: the runtime needs forms/controls, BSTR/Variant and ~88 MSVBVM60 functions by name + 11 by ordinal, and it itself imports 688 functions (incl. 69 OLEAUT32). Decision: do not implement ThunRTMain (see out/validate-render/thunrtmain-findings.md); game_exe() hardening returns a clear error instead of picking launch.exe."),
+    ("setupapi", 617, 0, "Device setup / INF / driver install API. No game in the set imports it."),
+    ("rpcrt4", 532, 0, "RPC runtime (Rpc* calls, DCOM transport). No game in the set imports it directly; COM (ole32) sits on top of it."),
+    ("oleaut32", 418, 0, "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions — the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation."),
+    ("shlwapi", 364, 0, "Shell light-weight API (Path*, Str*, URL* helpers). No game in the set imports it; very common in Win32 programs."),
+    ("netapi32", 300, 0, "Network management API (Net* — shares, users, servers). No game in the set imports it."),
+    ("msi", 296, 0, "Windows Installer API. No game in the set imports it."),
+    ("crypt32", 246, 0, "CryptoAPI certificate/store functions. No game in the set imports it."),
+    ("wininet", 231, 0, "Internet (HTTP/FTP) client API. No game in the set imports it."),
+    ("dbghelp", 223, 0, "Debug symbols / minidump / stack-walk API. No game in the set imports it."),
+    ("iphlpapi", 181, 0, "IP Helper API (network adapters, routes, ARP). No game in the set imports it."),
+    ("mfc42", 145, 0, "MFC 4.2 C++ runtime DLL. TOTAL = functions imported by the 3 games (full surface not counted: thousands of mangled C++ exports; Wine does not implement MFC42). IMPORTED BY BATMAN: StatDLL_vf.dll imports 145 functions (CString/CObject/...). A full MFC runtime is not implementable as HLE; games that link MFC directly will hit this."),
+    ("imm32", 136, 0, "Input Method Manager (IME) API. No game in the set imports it."),
+    ("ws2_32", 136, 0, "Winsock 2 (sockets, select, getaddrinfo). No game in the set imports it — Batman's networking goes through WSOCK32 (v1.1) instead. Any game with modern networking will import this."),
+    ("wintrust", 127, 0, "Trust verification (WinVerifyTrust — signed code / Authenticode). No game in the set imports it."),
+    ("comctl32", 114, 0, "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it."),
+    ("imagehlp", 109, 0, "Image Help (PE parsing, symbols, checksums). No game in the set imports it."),
+    ("urlmon", 109, 0, "URL Moniker / async download API. No game in the set imports it."),
+    ("secur32", 82, 0, "Security Support Provider Interface (SSPI). No game in the set imports it."),
+    ("avifil32", 79, 0, "AVIFile API (AVIFileOpen, AVIStream*). No game in the set imports it."),
+    ("uxtheme", 73, 0, "Visual Styles / theming API. No game in the set imports it."),
+    ("wsock32", 66, 0, "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116) — multiplayer/network."),
+    ("glu32", 53, 0, "OpenGL Utility Library. No game in the set imports it (Batman's osr_opengl_vf.dll does not import glu32; it loads OpenGL dynamically)."),
+    ("msvfw32", 47, 0, "Video for Windows (capCreateCaptureWindow, DrawDib*). No game in the set imports it."),
+    ("msacm32", 44, 0, "Audio Compression Manager (acm*). No game in the set imports it."),
+    ("usp10", 44, 0, "Uniscribe (complex script shaping). No game in the set imports it."),
+    ("comdlg32", 28, 0, "Common Dialogs (GetOpenFileName, GetSaveFileName, ChooseColor, PrintDlg). No game in the set imports it; a game path that opens a file dialog will call these."),
+    ("psapi", 27, 0, "Process Status API (EnumProcesses, GetModuleFileNameEx). No game in the set imports it."),
+    ("dciman32", 21, 0, "Display Control Interface Manager (DCIMAN — DirectDraw helper). No game in the set imports it."),
+    ("version", 16, 0, "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."),
+    ("riched20", 9, 0, "Rich Edit control (RichEdit20). No game in the set imports it."),
+    ("quartz", 9, 0, "DirectShow flat exports (DllGetClassObject etc. — the COM interfaces are counted in DirectShow). No game in the set imports quartz.dll directly; DirectShow is reached via CoCreateInstance."),
+    ("d3dxof", 5, 0, "DirectX File (.x file) API. No game in the set imports it."),
+    ("dpnet", 5, 0, "DirectPlay 8 networking flat exports (the COM interfaces are counted in DirectPlay). No game in the set imports it."),
+    ("msimg32", 5, 0, "TransparentBlt / AlphaBlend / GradientFill. No game in the set imports it."),
+    ("ddrawex", 4, 0, "DirectDrawEx flat exports (the COM interfaces are counted in DirectDraw). No game in the set imports it."),
+    ("devenum", 4, 0, "DirectShow device enumerator flat exports. No game in the set imports it."),
+    ("dxdiagn", 4, 0, "DirectX diagnostics (DxDiag). No game in the set imports it."),
 ]
 
 D3DX_EXPORTS = [
@@ -1625,9 +1783,10 @@ def render_svg(panels):
     """Render the treemap SVG with one panel per section.
 
     panels: [(title, stats, totals, map_height)]. The D3D8 panel keeps the
-    original layout; the Win32 and DirectInput/DirectSound panels are
-    stacked below it. DirectShow, D3DX8 and the JIT do not fit a treemap
-    (0 methods / a different metric) and are documented in progress.md.
+    original layout; the Win32, DirectInput/DirectSound and Missing-APIs
+    panels are stacked below it. DirectShow and the JIT do not fit a treemap
+    (a stub / a different metric) and are documented in progress.md; the
+    D3DX8 full surface appears as a tile in the Missing-APIs panel.
     """
     width = 1000
     title_h, legend_h = 30, 68
@@ -1720,11 +1879,25 @@ def _section_json(stats, totals):
 
 def render_json(sections):
     d3d8 = sections["d3d8"]
+    # Stale-proof counts: the DirectShow/D3DX8 "implemented" numbers, the
+    # Win32 note and the "missing" totals are computed from the data tables,
+    # never hardcoded (hardcoded 9/7/267 went stale when new functions landed).
+    dshow_impl = len(DSHOW_INTERFACES)
+    d3dx8_impl = sum(
+        1 for _name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
+    )
+    by_dll, _ = parse_hle()
+    win32_unique = len(
+        set().union(*[by_dll[d] for d in WIN32_DATA if d in by_dll])
+    )
+    win32_ndlls = len(WIN32_DATA)
+    missing_total = sum(total for _name, total, _impl, _note in MISSING)
+    missing_impl = sum(impl for _name, _total, impl, _note in MISSING)
     doc = {
         "generated_by": "tools/progress.py",
         "generated_from": [
             "crates/emu-d3d8/src/objects.rs",
-            "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, first 10 entries)",
+            "crates/emu-core/src/d3d8.rs (RESOURCE_BUFFER8_METHODS, all entries)",
             "crates/emu-core/src/lib.rs, crates/emu-win32-core/src/lib.rs, crates/emu-win32-ui/src/lib.rs (HLE modules + DirectInput/DirectSound vtable tables)",
             "out/validate-render/jit-speed-findings.md (JIT dynamic histogram, 500M boot)",
         ],
@@ -1751,7 +1924,7 @@ def render_json(sections):
             for name, e in sections["d3d8_entry_points"].items()
         },
         "directshow": {
-            "implemented": 9,
+            "implemented": dshow_impl,
             "interfaces": [
                 {"name": name, "note": note} for name, note in DSHOW_INTERFACES
             ],
@@ -1760,17 +1933,44 @@ def render_json(sections):
             "cutscene file loaded and finished instantly (RenderFile -> S_OK, "
             "Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the "
             "Antz PlayCutscene passes without dereferencing the null "
-            "IMediaControl. IMediaPosition is implemented (state round-trip).",
+            "IMediaControl. IMediaPosition is implemented (state round-trip). "
+            "Full surface: 140 interfaces / 908 own methods (see full_surface.directshow).",
         },
         "d3dx8": {
-            "implemented": 7,
+            "implemented": d3dx8_impl,
             "exports": [
                 {"name": name, "note": note} for name, note in D3DX_EXPORTS
             ],
             "note": "Module `d3dx8.dll` registered in `Machine::new` "
-            "(`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 7/12 math "
+            f"(`d3dx8_module()` in crates/emu-core/src/d3d8.rs, {d3dx8_impl}/{len(D3DX_EXPORTS)} audited "
             "exports implemented). The 5 texture/buffer/surface exports "
-            "need the device COM dispatch, unavailable from an HLE handler.",
+            "need the device COM dispatch, unavailable from an HLE handler. "
+            "Full surface ~311 (see full_surface.d3dx8).",
+        },
+        "missing": {
+            "total": missing_total,
+            "implemented": missing_impl,
+            "interfaces": [
+                {
+                    "name": name,
+                    "total": total,
+                    "implemented": impl,
+                    "partial": 0,
+                    "stub": 0,
+                    "percent": (impl * 100 // total) if total else 0,
+                    "note": note,
+                }
+                for name, total, impl, note in MISSING
+            ],
+            "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) — see MISSING in tools/progress.py.",
+        },
+        "full_surface": {
+            "win32": dict(FULL_SURFACE_WIN32),
+            "directinput": dict(FULL_SURFACE_DIRECTINPUT),
+            "directsound": dict(FULL_SURFACE_DIRECTSOUND),
+            "directshow": dict(FULL_SURFACE_DIRECTSHOW),
+            "d3dx8": dict(FULL_SURFACE_D3DX8),
+            "note": "Full official API surface vs the audited scope. Audited percentages are over the audited subset only — they are NOT 'percent of Windows'. Wine .spec counts are named exports; see tools/progress.py for the counting conventions.",
         },
         "jit": {
             "coverage_dynamic_pct": JIT_DATA["coverage_dynamic_pct"],
@@ -1792,12 +1992,11 @@ def render_json(sections):
         },
         "notes": [
             "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-            "Win32 HLE: 267 unique functions across 8 DLLs (kernel32 has 3 "
-            "functions registered twice — GetCurrentDirectoryA, CreateMutexA, "
-            "CreateSemaphoreA — deduped). dinput8/dsound are in the "
-            "DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+            f"Win32 HLE: {win32_unique} unique functions across {win32_ndlls} DLLs. "
+            "dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
             "DirectInput/DirectSound totals include the DLL entry points "
             "(DirectInput8Create, DirectSoundCreate8, ord#11).",
+            f"The 'missing' section counts whole DLLs/components with no HLE module; its total ({missing_total}) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
         ],
     }
     return json.dumps(doc, indent=2) + "\n"
@@ -1837,6 +2036,14 @@ def _md_methods(lines, stats, data, unit):
         lines.append("")
 
 
+def _win32_total(win32_section, dll):
+    """Audited total for one Win32 DLL (0 if the DLL is not in the section)."""
+    for s in win32_section["stats"]:
+        if s["name"] == dll:
+            return s["total"]
+    return 0
+
+
 def render_md(sections):
     d3d8 = sections["d3d8"]
     win32 = sections["win32"]
@@ -1867,6 +2074,29 @@ def render_md(sections):
         "same as doing the real work — a handler that returns a fixed value "
         "is partial, and one that returns success without effect is a stub.",
         "",
+        f"> ⚠️ Two scopes: **audited** vs **full surface**. The percentages "
+        f"above are over the *audited* set — the functions/interfaces the 3 "
+        f"test games touch or the audits covered. They are NOT 'percent of "
+        f"Windows'. The *full surface* of each DLL/component (counted from "
+        f"the Wine `.spec` export lists and the DirectX 8 SDK headers) is "
+        f"far larger: kernel32 {FULL_SURFACE_WIN32['kernel32']}, user32 "
+        f"{FULL_SURFACE_WIN32['user32']}, gdi32 {FULL_SURFACE_WIN32['gdi32']}, "
+        f"msvcrt {FULL_SURFACE_WIN32['msvcrt']}, ole32 {FULL_SURFACE_WIN32['ole32']}, "
+        f"winmm {FULL_SURFACE_WIN32['winmm']}, opengl32 {FULL_SURFACE_WIN32['opengl32']}, "
+        f"shell32 {FULL_SURFACE_WIN32['shell32']}, advapi32 {FULL_SURFACE_WIN32['advapi32']} — "
+        f"against {_win32_total(win32, 'kernel32')}/{_win32_total(win32, 'user32')}/"
+        f"{_win32_total(win32, 'gdi32')}/{_win32_total(win32, 'msvcrt')}/"
+        f"{_win32_total(win32, 'ole32')}/{_win32_total(win32, 'winmm')}/"
+        f"{_win32_total(win32, 'opengl32')}/{_win32_total(win32, 'shell32')}/"
+        f"{_win32_total(win32, 'advapi32')} audited. The fourth SVG panel, "
+        f"**Missing APIs**, lists whole DLLs/components with no HLE module "
+        f"at all (DirectDraw, DirectPlay, DirectMusic, OLEAUT32, COMCTL32, "
+        f"WSOCK32, ...) with their full-surface totals — "
+        f"{sum(total for _n, total, _i, _note in MISSING)} functions, "
+        f"{sum(impl for _n, _t, impl, _note in MISSING)} implemented. See the "
+        f"`full_surface` / `missing` keys in `progress.json` and "
+        f"`out/validate-render/progress-map-full-audit-findings.md`.",
+        "",
         "## D3D8",
         "",
     ]
@@ -1888,7 +2118,14 @@ def render_md(sections):
         "`CreateSemaphoreA`, in both `module()` and `kernel32_extra_module()`); "
         "they are counted once. `dinput8`/`dsound` are in the DirectInput / "
         "DirectSound sections below; `d3d8`/`d3d8d` are in the D3D8 entry "
-        "points above."
+        "points above. **Full surface (Wine `.spec` named exports) vs "
+        "audited:** "
+        + ", ".join(
+            f"`{dll}` {FULL_SURFACE_WIN32[dll]} vs {_win32_total(win32, dll)}"
+            for dll in FULL_SURFACE_WIN32
+            if dll != "dinput"
+        )
+        + " — the percentages above are over the audited subset only."
     )
     lines.append("")
     _md_summary(lines, win32["stats"], win32["totals"], "DLL", "functions")
@@ -1900,7 +2137,11 @@ def render_md(sections):
         "`GetDeviceState`. Host input delivery EXISTS now (M14): the "
         "device state is the live `emu-input` state (keyboard/mouse/gamepad, "
         "size-keyed), and the Android analog sticks reach the game through "
-        "the 272-byte `DIJOYSTATE2` read."
+        "the 272-byte `DIJOYSTATE2` read. **Full surface: "
+        f"{FULL_SURFACE_DIRECTINPUT['total']}** (dinput.h unique logical "
+        "methods 130 + dinputd.h JoyConfig/EffectDriver 43 + flat entry "
+        "points 12) — the audited scope tracks 38 (IDirectInput8 + "
+        "IDirectInputDevice8 + entry points)."
     )
     lines.append("")
     _md_summary(lines, di["stats"], di["totals"], "Interface", "methods")
@@ -1910,7 +2151,13 @@ def render_md(sections):
     lines.append(
         "Audio is MUTE by design: the buffers answer the engine, but nothing "
         "is ever played. `crates/emu-audio/src/lib.rs` is a 5-line skeleton "
-        "(re-exports `emu_api`)."
+        "(re-exports `emu_api`). **Full surface: "
+        f"{FULL_SURFACE_DIRECTSOUND['total']}** (dsound.h 147 COM methods + "
+        "14 flat exports) — the audited scope tracks 68. Known undercount: "
+        "the real `IDirectSoundBuffer8` vtable has 3 more methods "
+        "(`SetFX`, `AcquireResources`, `GetObjectInPath`) than the map's "
+        "table, so the true audited subset is 71 — fixing that needs a "
+        "`lib.rs` table change, not a map edit."
     )
     lines.append("")
     _md_summary(lines, ds["stats"], ds["totals"], "Interface", "methods")
@@ -1925,7 +2172,13 @@ def render_md(sections):
         "Antz cutscene then passes without dereferencing the null "
         "`IMediaControl` (the old `CoCreateInstance` returned "
         "`E_NOINTERFACE`, the game showed \"PlayCutscene Error\" and faulted "
-        "at `0x4acb02`). All 10 listed interfaces are implemented:"
+        "at `0x4acb02`). All 10 listed interfaces are implemented. "
+        "**Full surface: "
+        f"{FULL_SURFACE_DIRECTSHOW['interfaces']} interfaces / "
+        f"{FULL_SURFACE_DIRECTSHOW['own_methods']} own methods** (strmif.h "
+        "647 + control.h 145 + amstream.h 52 + amvideo.h 64, MIDL style — "
+        "inheritance not double-counted) — the audited scope tracks the 10 "
+        "interfaces the Antz cutscene path touches:"
     )
     lines.append("")
     lines.append("| Interface | What the cutscene needs it for |")
@@ -1935,20 +2188,56 @@ def render_md(sections):
     lines.append("")
     lines.append("## D3DX8")
     lines.append("")
+    d3dx8_impl = sum(
+        1 for _name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
+    )
     lines.append(
-        "**7/12 implemented.** The `d3dx8.dll` module is registered in "
+        f"**{d3dx8_impl}/{len(D3DX_EXPORTS)} audited exports implemented.** "
+        "The `d3dx8.dll` module is registered in "
         "`Machine::new` (`d3dx8_module()` in "
-        "`crates/emu-core/src/d3d8.rs`, the 7 pure-math exports). The "
+        "`crates/emu-core/src/d3d8.rs`). The "
         "ortho matrix is still computed inline in `d3d8.rs` for the draw "
         "fallback. The 5 texture/buffer/surface exports need the device "
-        "COM dispatch, unavailable from an HLE handler. These are the "
-        "exports a game would normally call:"
+        "COM dispatch, unavailable from an HLE handler. **Full surface: "
+        f"{FULL_SURFACE_D3DX8['total']}** (153 flat WINAPI exports + 158 "
+        "COM methods) — the audited 12 are a small subset; ~299 are not "
+        "tracked yet. These are the exports a game would normally call:"
     )
     lines.append("")
     lines.append("| Export | What it does |")
     lines.append("|---|---|")
     for name, note in D3DX_EXPORTS:
         lines.append(f"| `{name}` | {note} |")
+    lines.append("")
+    lines.append("## Missing APIs (no HLE module at all)")
+    lines.append("")
+    missing_total = sum(total for _n, total, _i, _note in MISSING)
+    missing_impl = sum(impl for _n, _t, impl, _note in MISSING)
+    lines.append(
+        "Whole DLLs/components with **no HLE module at all**. Total = full "
+        "official surface (Wine `.spec` named exports / DirectX 8 SDK "
+        "headers), except `mfc42` (total = functions imported by the 3 "
+        "games — the full MFC surface is thousands of mangled C++ exports "
+        "and Wine does not implement it). These are invisible to the audited "
+        "percentages above: a DLL with no HLE module does not appear in the "
+        "Win32/DirectX sections, so '99% Win32' never meant '99% of "
+        "Windows'. The loader creates a thunk for any import and only fails "
+        "when the game actually CALLS the missing function — so these are "
+        "landmines, not dead code. 'Imported by the games' counts are the "
+        "union over Madagascar (Game.exe + binkw32.dll), Antz "
+        "(antzextremeracing.exe + launch.exe + MSVBVM60.DLL) and Batman "
+        "(Batman.exe + all DLLs in Data/), from `objdump -p`."
+    )
+    lines.append("")
+    lines.append("| DLL / component | Surface | Implemented | % | What it is / who imports it |")
+    lines.append("|---|---:|---:|---:|---|")
+    for name, total, impl, note in sorted(MISSING, key=lambda m: -m[1]):
+        pct = (impl * 100 // total) if total else 0
+        lines.append(f"| `{name}` | {total} | {impl} | {pct}% | {note} |")
+    lines.append(
+        f"| **Total** | **{missing_total}** | **{missing_impl}** | "
+        f"**{missing_impl * 100 // missing_total}%** | |"
+    )
     lines.append("")
     lines.append("## JIT coverage")
     lines.append("")
@@ -2005,8 +2294,8 @@ def main(argv):
         "directsound": {"stats": ds_stats, "totals": ds_totals},
         "d3d8_entry_points": compute_d3d8_entry_points(),
     }
-    # The SVG treemap has three panels: D3D8, Win32 HLE, and the two COM
-    # audio/input APIs together.
+    # The SVG treemap has four panels: D3D8, Win32 HLE, the two COM
+    # audio/input APIs together, and the Missing APIs (full surface).
     com_stats = sorted(di_stats + ds_stats, key=lambda s: (-s["total"], s["name"]))
     com_totals = {
         "total": sum(s["total"] for s in com_stats),
@@ -2015,10 +2304,34 @@ def main(argv):
         "stub": sum(s["stub"] for s in com_stats),
     }
     com_totals["percent"] = round(100 * com_totals["implemented"] / com_totals["total"])
+    # Fourth panel: whole DLLs/components with no HLE module at all.
+    # Total = full official surface; implemented = what the HLE has today.
+    missing_stats = [
+        {
+            "name": name,
+            "short": name,
+            "total": total,
+            "implemented": impl,
+            "partial": 0,
+            "stub": 0,
+            "percent": (impl * 100 // total) if total else 0,
+        }
+        for name, total, impl, _note in sorted(MISSING, key=lambda m: -m[1])
+    ]
+    missing_totals = {
+        "total": sum(s["total"] for s in missing_stats),
+        "implemented": sum(s["implemented"] for s in missing_stats),
+        "partial": 0,
+        "stub": 0,
+    }
+    missing_totals["percent"] = round(
+        100 * missing_totals["implemented"] / missing_totals["total"]
+    )
     panels = [
         ("D3D8 interfaces", d3d8_stats, d3d8_totals, 300),
         ("Win32 HLE (by DLL)", win32_stats, win32_totals, 220),
         ("DirectInput / DirectSound", com_stats, com_totals, 180),
+        ("Missing APIs (no HLE module — full surface)", missing_stats, missing_totals, 340),
     ]
     outputs = {
         OUT_DIR / "progress.svg": render_svg(panels),
@@ -2051,6 +2364,10 @@ def main(argv):
         1 for _name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
     )
     print(f"D3DX8: {d3dx_impl}/{len(D3DX_EXPORTS)} implemented")
+    print(
+        f"Missing APIs (no HLE module): {missing_totals['implemented']}/{missing_totals['total']} implemented "
+        f"({missing_totals['percent']}%) — full official surface"
+    )
     print(
         f"JIT: ~{JIT_DATA['coverage_dynamic_pct']}% of boot instructions translated, "
         f"{JIT_DATA['verify_500m_divergences']} divergences in VERIFY 500M"

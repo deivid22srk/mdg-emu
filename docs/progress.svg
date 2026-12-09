@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 858" width="1000" height="858" role="img" aria-label="Progress map: D3D8 interfaces: 192/195 (98%); Win32 HLE (by DLL): 426/432 (99%); DirectInput / DirectSound: 103/106 (97%)">
-<rect x="0" y="0" width="1000" height="858" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1228" width="1000" height="1228" role="img" aria-label="Progress map: D3D8 interfaces: 192/195 (98%); Win32 HLE (by DLL): 442/448 (99%); DirectInput / DirectSound: 103/106 (97%); Missing APIs (no HLE module — full surface): 12/6850 (0%)">
+<rect x="0" y="0" width="1000" height="1228" fill="#0d1117"/>
 <defs>
 <linearGradient id="scale" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#d73a49"/>
@@ -59,48 +59,47 @@
 <g><title>IDirect3DSwapChain8: 2/2 (100%) — 0 partial, 0 stub</title>
 <rect x="886.04" y="303.00" width="113.96" height="27.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
 </g>
-<text x="4" y="351" font-family="sans-serif" font-size="16" fill="#ffffff">Win32 HLE (by DLL): 99% (426/432)</text>
-<g><title>kernel32: 167/167 (100%) — 0 partial, 0 stub</title>
-<rect x="0.00" y="360.00" width="386.57" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="5.00" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">kernel32: 167/167 (100%)</text>
+<text x="4" y="351" font-family="sans-serif" font-size="16" fill="#ffffff">Win32 HLE (by DLL): 99% (442/448)</text>
+<g><title>kernel32: 171/171 (100%) — 0 partial, 0 stub</title>
+<rect x="0.00" y="360.00" width="381.70" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">kernel32: 171/171 (100%)</text>
 <text x="5.00" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
 </g>
 <g><title>msvcrt: 136/136 (100%) — 0 partial, 0 stub</title>
-<rect x="386.57" y="360.00" width="314.81" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="391.57" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">msvcrt: 136/136 (100%)</text>
-<text x="391.57" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+<rect x="381.70" y="360.00" width="303.57" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="386.70" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">msvcrt: 136/136 (100%)</text>
+<text x="386.70" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
 </g>
 <g><title>user32: 83/83 (100%) — 0 partial, 0 stub</title>
-<rect x="701.39" y="360.00" width="192.13" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="706.39" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">user32: 83/83 (100%)</text>
-<text x="706.39" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+<rect x="685.27" y="360.00" width="185.27" height="220.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="690.27" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">user32: 83/83 (100%)</text>
+<text x="690.27" y="392.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>gdi32: 16/16 (100%) — 0 partial, 0 stub</title>
+<rect x="870.54" y="360.00" width="66.82" height="117.59" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="875.54" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">16/16</text>
 </g>
 <g><title>winmm: 15/15 (100%) — 0 partial, 0 stub</title>
-<rect x="893.52" y="360.00" width="106.48" height="71.74" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="898.52" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">winmm</text>
-<text x="898.52" y="392.00" font-family="sans-serif" font-size="12" fill="#ffffff">15/15 (100%)</text>
+<rect x="937.36" y="360.00" width="62.64" height="117.59" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="942.36" y="376.00" font-family="sans-serif" font-size="12" fill="#ffffff">15/15</text>
 </g>
 <g><title>opengl32: 4/10 (40%) — 6 partial, 0 stub</title>
-<rect x="893.52" y="431.74" width="62.64" height="81.30" fill="#e19b43" stroke="#0d1117" stroke-width="2"/>
-<text x="898.52" y="447.74" font-family="sans-serif" font-size="12" fill="#0d1117">4/10</text>
+<rect x="870.54" y="477.59" width="81.51" height="60.24" fill="#e19b43" stroke="#0d1117" stroke-width="2"/>
+<text x="875.54" y="493.59" font-family="sans-serif" font-size="12" fill="#0d1117">4/10</text>
 </g>
 <g><title>advapi32: 7/7 (100%) — 0 partial, 0 stub</title>
-<rect x="956.15" y="431.74" width="43.85" height="81.30" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="961.15" y="447.74" font-family="sans-serif" font-size="12" fill="#ffffff">7/7</text>
+<rect x="870.54" y="537.83" width="81.51" height="42.17" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="875.54" y="553.83" font-family="sans-serif" font-size="12" fill="#ffffff">7/7</text>
 </g>
-<g><title>gdi32: 6/6 (100%) — 0 partial, 0 stub</title>
-<rect x="893.52" y="513.04" width="45.63" height="66.96" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="898.52" y="529.04" font-family="sans-serif" font-size="12" fill="#ffffff">6/6</text>
-</g>
-<g><title>ole32: 5/5 (100%) — 0 partial, 0 stub</title>
-<rect x="939.15" y="513.04" width="60.85" height="41.85" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
-<text x="944.15" y="529.04" font-family="sans-serif" font-size="12" fill="#ffffff">5/5</text>
+<g><title>ole32: 7/7 (100%) — 0 partial, 0 stub</title>
+<rect x="952.05" y="477.59" width="47.95" height="71.69" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="957.05" y="493.59" font-family="sans-serif" font-size="12" fill="#ffffff">7/7</text>
 </g>
 <g><title>dinput: 2/2 (100%) — 0 partial, 0 stub</title>
-<rect x="939.15" y="554.89" width="40.56" height="25.11" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<rect x="952.05" y="549.28" width="31.97" height="30.72" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
 </g>
 <g><title>shell32: 1/1 (100%) — 0 partial, 0 stub</title>
-<rect x="979.72" y="554.89" width="20.28" height="25.11" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<rect x="984.02" y="549.28" width="15.98" height="30.72" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
 </g>
 <text x="4" y="601" font-family="sans-serif" font-size="16" fill="#ffffff">DirectInput / DirectSound: 97% (103/106)</text>
 <g><title>IDirectInputDevice8: 28/29 (97%) — 0 partial, 1 stub</title>
@@ -153,9 +152,181 @@
 <rect x="957.55" y="750.00" width="42.45" height="40.00" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
 <text x="962.55" y="766.00" font-family="sans-serif" font-size="12" fill="#ffffff">1/1</text>
 </g>
-<rect x="4" y="804" width="180" height="14" fill="url(#scale)"/>
-<text x="4" y="830" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
-<text x="89" y="830" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
-<text x="184" y="830" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
-<text x="200" y="815" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface (or functions in the DLL) · Colour = % implemented · Partial methods are not counted in the %</text>
+<text x="4" y="811" font-family="sans-serif" font-size="16" fill="#ffffff">Missing APIs (no HLE module — full surface): 0% (12/6850)</text>
+<g><title>msvbvm60: 0/635 (0%) — 0 partial, 0 stub</title>
+<rect x="0.00" y="820.00" width="182.77" height="172.44" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">msvbvm60: 0/635 (0%)</text>
+<text x="5.00" y="852.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>setupapi: 0/617 (0%) — 0 partial, 0 stub</title>
+<rect x="0.00" y="992.44" width="182.77" height="167.56" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="1008.44" font-family="sans-serif" font-size="12" fill="#ffffff">setupapi: 0/617 (0%)</text>
+<text x="5.00" y="1024.44" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>rpcrt4: 0/532 (0%) — 0 partial, 0 stub</title>
+<rect x="182.77" y="820.00" width="138.69" height="190.40" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="187.77" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">rpcrt4</text>
+<text x="187.77" y="852.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/532 (0%)</text>
+<text x="187.77" y="868.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>oleaut32: 0/418 (0%) — 0 partial, 0 stub</title>
+<rect x="182.77" y="1010.40" width="138.69" height="149.60" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="187.77" y="1026.40" font-family="sans-serif" font-size="12" fill="#ffffff">oleaut32</text>
+<text x="187.77" y="1042.40" font-family="sans-serif" font-size="12" fill="#ffffff">0/418 (0%)</text>
+<text x="187.77" y="1058.40" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>DirectMusic: 0/395 (0%) — 0 partial, 0 stub</title>
+<rect x="321.46" y="820.00" width="162.34" height="120.77" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="326.46" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">DirectMusic</text>
+<text x="326.46" y="852.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/395 (0%)</text>
+<text x="326.46" y="868.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>shlwapi: 0/364 (0%) — 0 partial, 0 stub</title>
+<rect x="321.46" y="940.77" width="162.34" height="111.29" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="326.46" y="956.77" font-family="sans-serif" font-size="12" fill="#ffffff">shlwapi: 0/364 (0%)</text>
+<text x="326.46" y="972.77" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>DirectDraw: 0/353 (0%) — 0 partial, 0 stub</title>
+<rect x="321.46" y="1052.07" width="162.34" height="107.93" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="326.46" y="1068.07" font-family="sans-serif" font-size="12" fill="#ffffff">DirectDraw</text>
+<text x="326.46" y="1084.07" font-family="sans-serif" font-size="12" fill="#ffffff">0/353 (0%)</text>
+<text x="326.46" y="1100.07" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>D3DX8 (full surface): 12/311 (3%) — 0 partial, 0 stub</title>
+<rect x="483.80" y="820.00" width="132.41" height="116.58" fill="#d84149" stroke="#0d1117" stroke-width="2"/>
+<text x="488.80" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">12/311 (3%)</text>
+</g>
+<g><title>netapi32: 0/300 (0%) — 0 partial, 0 stub</title>
+<rect x="483.80" y="936.58" width="132.41" height="112.46" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="488.80" y="952.58" font-family="sans-serif" font-size="12" fill="#ffffff">netapi32</text>
+<text x="488.80" y="968.58" font-family="sans-serif" font-size="12" fill="#ffffff">0/300 (0%)</text>
+</g>
+<g><title>msi: 0/296 (0%) — 0 partial, 0 stub</title>
+<rect x="483.80" y="1049.04" width="132.41" height="110.96" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="488.80" y="1065.04" font-family="sans-serif" font-size="12" fill="#ffffff">msi: 0/296 (0%)</text>
+</g>
+<g><title>DirectPlay: 0/247 (0%) — 0 partial, 0 stub</title>
+<rect x="616.20" y="820.00" width="105.69" height="115.99" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="621.20" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">DirectPlay</text>
+<text x="621.20" y="852.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/247 (0%)</text>
+</g>
+<g><title>crypt32: 0/246 (0%) — 0 partial, 0 stub</title>
+<rect x="616.20" y="935.99" width="105.69" height="115.52" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="621.20" y="951.99" font-family="sans-serif" font-size="12" fill="#ffffff">crypt32</text>
+<text x="621.20" y="967.99" font-family="sans-serif" font-size="12" fill="#ffffff">0/246 (0%)</text>
+</g>
+<g><title>wininet: 0/231 (0%) — 0 partial, 0 stub</title>
+<rect x="616.20" y="1051.52" width="105.69" height="108.48" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="621.20" y="1067.52" font-family="sans-serif" font-size="12" fill="#ffffff">wininet</text>
+<text x="621.20" y="1083.52" font-family="sans-serif" font-size="12" fill="#ffffff">0/231 (0%)</text>
+</g>
+<g><title>dbghelp: 0/223 (0%) — 0 partial, 0 stub</title>
+<rect x="721.90" y="820.00" width="112.96" height="97.98" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="726.90" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">dbghelp</text>
+<text x="726.90" y="852.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/223 (0%)</text>
+</g>
+<g><title>iphlpapi: 0/181 (0%) — 0 partial, 0 stub</title>
+<rect x="834.86" y="820.00" width="91.69" height="97.98" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="839.86" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">iphlpapi</text>
+<text x="839.86" y="852.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/181 (0%)</text>
+</g>
+<g><title>mfc42: 0/145 (0%) — 0 partial, 0 stub</title>
+<rect x="926.55" y="820.00" width="73.45" height="97.98" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="931.55" y="836.00" font-family="sans-serif" font-size="12" fill="#ffffff">0/145</text>
+</g>
+<g><title>imm32: 0/136 (0%) — 0 partial, 0 stub</title>
+<rect x="721.90" y="917.98" width="81.83" height="82.49" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="726.90" y="933.98" font-family="sans-serif" font-size="12" fill="#ffffff">0/136</text>
+</g>
+<g><title>ws2_32: 0/136 (0%) — 0 partial, 0 stub</title>
+<rect x="721.90" y="1000.48" width="81.83" height="82.49" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="726.90" y="1016.48" font-family="sans-serif" font-size="12" fill="#ffffff">0/136</text>
+</g>
+<g><title>wintrust: 0/127 (0%) — 0 partial, 0 stub</title>
+<rect x="721.90" y="1082.97" width="81.83" height="77.03" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="726.90" y="1098.97" font-family="sans-serif" font-size="12" fill="#ffffff">0/127</text>
+</g>
+<g><title>comctl32: 0/114 (0%) — 0 partial, 0 stub</title>
+<rect x="803.73" y="917.98" width="67.39" height="83.96" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="808.73" y="933.98" font-family="sans-serif" font-size="12" fill="#ffffff">0/114</text>
+</g>
+<g><title>imagehlp: 0/109 (0%) — 0 partial, 0 stub</title>
+<rect x="871.12" y="917.98" width="64.44" height="83.96" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="876.12" y="933.98" font-family="sans-serif" font-size="12" fill="#ffffff">0/109</text>
+</g>
+<g><title>urlmon: 0/109 (0%) — 0 partial, 0 stub</title>
+<rect x="935.56" y="917.98" width="64.44" height="83.96" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="940.56" y="933.98" font-family="sans-serif" font-size="12" fill="#ffffff">0/109</text>
+</g>
+<g><title>secur32: 0/82 (0%) — 0 partial, 0 stub</title>
+<rect x="803.73" y="1001.94" width="73.48" height="55.39" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="808.73" y="1017.94" font-family="sans-serif" font-size="12" fill="#ffffff">0/82</text>
+</g>
+<g><title>avifil32: 0/79 (0%) — 0 partial, 0 stub</title>
+<rect x="803.73" y="1057.33" width="73.48" height="53.36" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="808.73" y="1073.33" font-family="sans-serif" font-size="12" fill="#ffffff">0/79</text>
+</g>
+<g><title>uxtheme: 0/73 (0%) — 0 partial, 0 stub</title>
+<rect x="803.73" y="1110.69" width="73.48" height="49.31" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="808.73" y="1126.69" font-family="sans-serif" font-size="12" fill="#ffffff">0/73</text>
+</g>
+<g><title>wsock32: 0/66 (0%) — 0 partial, 0 stub</title>
+<rect x="877.21" y="1001.94" width="68.10" height="48.10" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="882.21" y="1017.94" font-family="sans-serif" font-size="12" fill="#ffffff">0/66</text>
+</g>
+<g><title>glu32: 0/53 (0%) — 0 partial, 0 stub</title>
+<rect x="945.31" y="1001.94" width="54.69" height="48.10" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="950.31" y="1017.94" font-family="sans-serif" font-size="12" fill="#ffffff">0/53</text>
+</g>
+<g><title>msvfw32: 0/47 (0%) — 0 partial, 0 stub</title>
+<rect x="877.21" y="1050.05" width="41.08" height="56.79" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>msacm32: 0/44 (0%) — 0 partial, 0 stub</title>
+<rect x="877.21" y="1106.84" width="41.08" height="53.16" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>usp10: 0/44 (0%) — 0 partial, 0 stub</title>
+<rect x="918.29" y="1050.05" width="49.93" height="43.74" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="923.29" y="1066.05" font-family="sans-serif" font-size="12" fill="#ffffff">0/44</text>
+</g>
+<g><title>comdlg32: 0/28 (0%) — 0 partial, 0 stub</title>
+<rect x="968.22" y="1050.05" width="31.78" height="43.74" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>psapi: 0/27 (0%) — 0 partial, 0 stub</title>
+<rect x="918.29" y="1093.79" width="35.98" height="37.25" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>dciman32: 0/21 (0%) — 0 partial, 0 stub</title>
+<rect x="918.29" y="1131.03" width="35.98" height="28.97" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>version: 0/16 (0%) — 0 partial, 0 stub</title>
+<rect x="954.27" y="1093.79" width="29.26" height="27.14" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>riched20: 0/9 (0%) — 0 partial, 0 stub</title>
+<rect x="983.54" y="1093.79" width="16.46" height="27.14" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>quartz: 0/9 (0%) — 0 partial, 0 stub</title>
+<rect x="954.27" y="1120.92" width="17.78" height="25.12" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>d3dxof: 0/5 (0%) — 0 partial, 0 stub</title>
+<rect x="954.27" y="1146.04" width="17.78" height="13.96" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>dpnet: 0/5 (0%) — 0 partial, 0 stub</title>
+<rect x="972.06" y="1120.92" width="13.97" height="17.76" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>msimg32: 0/5 (0%) — 0 partial, 0 stub</title>
+<rect x="986.03" y="1120.92" width="13.97" height="17.76" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>ddrawex: 0/4 (0%) — 0 partial, 0 stub</title>
+<rect x="972.06" y="1138.69" width="18.63" height="10.66" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>devenum: 0/4 (0%) — 0 partial, 0 stub</title>
+<rect x="972.06" y="1149.34" width="18.63" height="10.66" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<g><title>dxdiagn: 0/4 (0%) — 0 partial, 0 stub</title>
+<rect x="990.69" y="1138.69" width="9.31" height="21.31" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+</g>
+<rect x="4" y="1174" width="180" height="14" fill="url(#scale)"/>
+<text x="4" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
+<text x="89" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
+<text x="184" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
+<text x="200" y="1185" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface (or functions in the DLL) · Colour = % implemented · Partial methods are not counted in the %</text>
 </svg>
