@@ -192,7 +192,6 @@ const Q_C: u32 = 2;
 const Q_D: u32 = 3;
 const Q_E: u32 = 4;
 const Q_F: u32 = 5;
-const Q_G: u32 = 6;
 const Q_H: u32 = 7;
 
 /// Registradores FP temporários (rascunho morto entre instruções x87 — o
