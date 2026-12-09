@@ -51,6 +51,7 @@ import com.mdgemu.data.GamepadLayout
 import com.mdgemu.data.KEY_CATALOG
 import com.mdgemu.data.KeyGroup
 import com.mdgemu.data.KeyboardLayout
+import com.mdgemu.ui.components.ControlKeyMetrics
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.theme.spacing
@@ -390,8 +391,10 @@ private fun EditorCanvas(
     ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
-        val unitW: Dp = maxWidth / 14f
-        val unitH: Dp = maxHeight / 4f
+        // Tamanho das teclas na prévia: a mesma base do overlay
+        // ([ControlKeyMetrics]: 48dp teclado, 54dp extras do gamepad), em
+        // proporção ao canvas — não mais a grade 14×4, que media a prévia
+        // com uma fórmula diferente da do overlay de verdade.
         val selectedBorder = MaterialTheme.colorScheme.primary
 
         fun Modifier.draggableButton(button: ControlButton): Modifier {
@@ -442,8 +445,11 @@ private fun EditorCanvas(
 
         if (mode == ControlMode.KEYBOARD) {
             for (button in keyboardLayout.buttons) {
-                val w = unitW * button.size * 0.92f
-                val h = unitH * 0.86f
+                val k = ControlKeyMetrics.previewKeySize(
+                    maxWidth, maxHeight, ControlKeyMetrics.keyboardKeySize,
+                )
+                val w = k * button.size
+                val h = k
                 EditorKey(
                     label = button.label,
                     width = w,
@@ -467,8 +473,13 @@ private fun EditorCanvas(
                 val hidden = cluster in gamepadLayout.hiddenClusters
                 val cx = (anchor.x + off.x) * widthPx
                 val cy = (anchor.y + off.y) * heightPx
-                val w = unitW * 3f
-                val h = unitH * 0.9f
+                // Fantasma do cluster em escala real: o cluster tem 3
+                // botões de lado (ex.: o D-pad mede 3×54dp na tela).
+                val k = ControlKeyMetrics.previewKeySize(
+                    maxWidth, maxHeight, ControlKeyMetrics.gamepadExtraSize,
+                )
+                val w = k * 3f
+                val h = k * 3f
                 Box(
                     modifier = Modifier
                         .offset {
@@ -501,8 +512,11 @@ private fun EditorCanvas(
                 }
             }
             for (button in gamepadLayout.extras) {
-                val w = unitW * button.size
-                val h = unitH * 0.9f
+                val k = ControlKeyMetrics.previewKeySize(
+                    maxWidth, maxHeight, ControlKeyMetrics.gamepadExtraSize,
+                )
+                val w = k * button.size
+                val h = k
                 EditorKey(
                     label = button.label,
                     width = w,

@@ -95,7 +95,12 @@ fun GamepadOverlay(
     ) {
         // Em paisagem sobra espaço; na prévia em retrato, 3 botões de 54dp de
         // cada lado se sobrepõem. Limita pelo menor eixo disponível.
-        val size = minOf(54.dp * settings.touchScale, maxWidth / 9f)
+        // O 54dp vive em [ControlKeyMetrics] — é a mesma base dos botões
+        // extras e da prévia do editor.
+        val size = minOf(
+            ControlKeyMetrics.gamepadExtraSize * settings.touchScale,
+            maxWidth / 9f,
+        )
         val padSize = size * 3f
         // Deslocamento de um cluster do layout editado, em fração da tela.
         fun Modifier.clusterOffset(cluster: GamepadCluster): Modifier {

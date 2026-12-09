@@ -4,6 +4,7 @@ package com.mdgemu.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -206,7 +207,7 @@ fun GameDrawerSheet(
                     settings = settings,
                     viewModel = viewModel,
                 )
-                GameDrawerPage.Game -> GameDrawerPageContent(
+                GameDrawerPage.Game -> GameCategoryPage(
                     effective = effective,
                     game = game,
                     currentOverride = currentOverride,
@@ -218,55 +219,78 @@ fun GameDrawerSheet(
                 )
                 GameDrawerPage.EditGamepad -> {
                     if (game != null) {
-                        ControlEditorScreen(
+                        ControlEditorPage(
                             mode = ControlMode.GAMEPAD,
-                            keyboardLayout = effective.keyboardLayout,
-                            gamepadLayout = effective.gamepadLayout,
-                            perGame = currentOverride.gamepadLayout != null,
-                            onPerGameChange = { enabled ->
-                                viewModel.setGameGamepadLayout(
-                                    game,
-                                    if (enabled) effective.gamepadLayout else null,
-                                )
-                            },
-                            onSaveKeyboardGlobal = viewModel::setKeyboardLayout,
-                            onSaveKeyboardOverride = { layout ->
-                                viewModel.setGameKeyboardLayout(game, layout)
-                            },
-                            onSaveGamepadGlobal = viewModel::setGamepadLayout,
-                            onSaveGamepadOverride = { layout ->
-                                viewModel.setGameGamepadLayout(game, layout)
-                            },
+                            effective = effective,
+                            game = game,
+                            currentOverride = currentOverride,
+                            viewModel = viewModel,
                         )
                     }
                 }
                 GameDrawerPage.EditKeyboard -> {
                     if (game != null) {
-                        ControlEditorScreen(
+                        ControlEditorPage(
                             mode = ControlMode.KEYBOARD,
-                            keyboardLayout = effective.keyboardLayout,
-                            gamepadLayout = effective.gamepadLayout,
-                            perGame = currentOverride.keyboardLayout != null,
-                            onPerGameChange = { enabled ->
-                                viewModel.setGameKeyboardLayout(
-                                    game,
-                                    if (enabled) effective.keyboardLayout else null,
-                                )
-                            },
-                            onSaveKeyboardGlobal = viewModel::setKeyboardLayout,
-                            onSaveKeyboardOverride = { layout ->
-                                viewModel.setGameKeyboardLayout(game, layout)
-                            },
-                            onSaveGamepadGlobal = viewModel::setGamepadLayout,
-                            onSaveGamepadOverride = { layout ->
-                                viewModel.setGameGamepadLayout(game, layout)
-                            },
+                            effective = effective,
+                            game = game,
+                            currentOverride = currentOverride,
+                            viewModel = viewModel,
                         )
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * Uma só invocação do editor para os dois modos. Antes, um bloco de ~30
+ * linhas vivia copiado para gamepad e teclado e só diferia no modo e em
+ * qual override era lido/escrito ("só deste jogo"). O editor recebe os
+ * dois layouts e os dois pares de callbacks e usa só os do modo — o que
+ * muda aqui é só qual override conta como "só deste jogo".
+ */
+@Composable
+private fun ControlEditorPage(
+    mode: ControlMode,
+    effective: EffectiveSettings,
+    game: GameEntry,
+    currentOverride: GameOverrides,
+    viewModel: AppViewModel,
+) {
+    val isKeyboard = mode == ControlMode.KEYBOARD
+    ControlEditorScreen(
+        mode = mode,
+        keyboardLayout = effective.keyboardLayout,
+        gamepadLayout = effective.gamepadLayout,
+        perGame = if (isKeyboard) {
+            currentOverride.keyboardLayout != null
+        } else {
+            currentOverride.gamepadLayout != null
+        },
+        onPerGameChange = { enabled ->
+            if (isKeyboard) {
+                viewModel.setGameKeyboardLayout(
+                    game,
+                    if (enabled) effective.keyboardLayout else null,
+                )
+            } else {
+                viewModel.setGameGamepadLayout(
+                    game,
+                    if (enabled) effective.gamepadLayout else null,
+                )
+            }
+        },
+        onSaveKeyboardGlobal = viewModel::setKeyboardLayout,
+        onSaveKeyboardOverride = { layout ->
+            viewModel.setGameKeyboardLayout(game, layout)
+        },
+        onSaveGamepadGlobal = viewModel::setGamepadLayout,
+        onSaveGamepadOverride = { layout ->
+            viewModel.setGameGamepadLayout(game, layout)
+        },
+    )
 }
 
 @Composable
@@ -476,6 +500,67 @@ private fun ControlsDrawerPage(
     }
 }
 
+/**
+ * Cabeça comum do card "Controles" das seções de gamepad e teclado:
+ * ligar/desligar + opacidade. O resto do card é específico do modo
+ * (canhoto/vibração/analógicos só existem no gamepad) e fica em cada
+ * seção — antes, este trecho vivia copiado nas duas. É uma extensão de
+ * [ColumnScope] porque o conteúdo do [SectionCard] é um `ColumnScope`.
+ */
+@Composable
+private fun ColumnScope.TouchEnabledAndOpacity(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+) {
+    SwitchRow(
+        title = stringResource(R.string.settings_controls_enabled),
+        summary = stringResource(R.string.settings_controls_enabled_summary),
+        checked = settings.touchControlsEnabled,
+        onCheckedChange = viewModel::setTouchControlsEnabled,
+    )
+    SettingsDivider()
+    var opacity by remember(settings.touchOpacity) {
+        mutableFloatStateOf(settings.touchOpacity)
+    }
+    LabeledSlider(
+        label = stringResource(R.string.settings_touch_opacity),
+        valueLabel = "${(opacity * 100).toInt()}%",
+    ) {
+        Slider(
+            value = opacity,
+            onValueChange = { opacity = it },
+            onValueChangeFinished = { viewModel.setTouchOpacity(opacity) },
+            valueRange = 0.15f..1f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * Card de override do tamanho do touch, igual nas seções de gamepad e
+ * teclado (antes, o `remember` + a chamada viviam copiados nas duas).
+ * Sem jogo não há override — não renderiza nada.
+ */
+@Composable
+private fun GameTouchOverrideSection(
+    settings: AppSettings,
+    currentOverride: GameOverrides,
+    game: GameEntry?,
+    viewModel: AppViewModel,
+) {
+    if (game == null) return
+    var touchScale by remember(settings.touchScale, currentOverride.touchScale) {
+        mutableFloatStateOf(currentOverride.touchScale ?: settings.touchScale)
+    }
+    GameTouchOverrideCard(
+        settings = settings,
+        currentOverride = currentOverride,
+        touchScale = touchScale,
+        onTouchScaleChange = { touchScale = it },
+        onSave = { viewModel.setGameOverride(game, it) },
+    )
+}
+
 @Composable
 private fun GamepadControlsSections(
     settings: AppSettings,
@@ -486,28 +571,7 @@ private fun GamepadControlsSections(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.settings_controls)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_controls_enabled),
-                summary = stringResource(R.string.settings_controls_enabled_summary),
-                checked = settings.touchControlsEnabled,
-                onCheckedChange = viewModel::setTouchControlsEnabled,
-            )
-            SettingsDivider()
-            var opacity by remember(settings.touchOpacity) {
-                mutableFloatStateOf(settings.touchOpacity)
-            }
-            LabeledSlider(
-                label = stringResource(R.string.settings_touch_opacity),
-                valueLabel = "${(opacity * 100).toInt()}%",
-            ) {
-                Slider(
-                    value = opacity,
-                    onValueChange = { opacity = it },
-                    onValueChangeFinished = { viewModel.setTouchOpacity(opacity) },
-                    valueRange = 0.15f..1f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            TouchEnabledAndOpacity(settings, viewModel)
             SettingsDivider()
             SwitchRow(
                 title = stringResource(R.string.settings_left_handed),
@@ -531,18 +595,12 @@ private fun GamepadControlsSections(
             )
         }
 
-        if (game != null) {
-            var touchScale by remember(settings.touchScale, currentOverride.touchScale) {
-                mutableFloatStateOf(currentOverride.touchScale ?: settings.touchScale)
-            }
-            GameTouchOverrideCard(
-                settings = settings,
-                currentOverride = currentOverride,
-                touchScale = touchScale,
-                onTouchScaleChange = { touchScale = it },
-                onSave = { viewModel.setGameOverride(game, it) },
-            )
-        }
+        GameTouchOverrideSection(
+            settings = settings,
+            currentOverride = currentOverride,
+            game = game,
+            viewModel = viewModel,
+        )
 
         SectionCard(title = stringResource(R.string.drawer_stick_keys)) {
             Column(Modifier.padding(MaterialTheme.spacing.xl)) {
@@ -643,42 +701,15 @@ private fun KeyboardControlsSections(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.settings_controls)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_controls_enabled),
-                summary = stringResource(R.string.settings_controls_enabled_summary),
-                checked = settings.touchControlsEnabled,
-                onCheckedChange = viewModel::setTouchControlsEnabled,
-            )
-            SettingsDivider()
-            var opacity by remember(settings.touchOpacity) {
-                mutableFloatStateOf(settings.touchOpacity)
-            }
-            LabeledSlider(
-                label = stringResource(R.string.settings_touch_opacity),
-                valueLabel = "${(opacity * 100).toInt()}%",
-            ) {
-                Slider(
-                    value = opacity,
-                    onValueChange = { opacity = it },
-                    onValueChangeFinished = { viewModel.setTouchOpacity(opacity) },
-                    valueRange = 0.15f..1f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            TouchEnabledAndOpacity(settings, viewModel)
         }
 
-        if (game != null) {
-            var touchScale by remember(settings.touchScale, currentOverride.touchScale) {
-                mutableFloatStateOf(currentOverride.touchScale ?: settings.touchScale)
-            }
-            GameTouchOverrideCard(
-                settings = settings,
-                currentOverride = currentOverride,
-                touchScale = touchScale,
-                onTouchScaleChange = { touchScale = it },
-                onSave = { viewModel.setGameOverride(game, it) },
-            )
-        }
+        GameTouchOverrideSection(
+            settings = settings,
+            currentOverride = currentOverride,
+            game = game,
+            viewModel = viewModel,
+        )
 
         SectionCard(title = stringResource(R.string.drawer_control_keyboard)) {
             Column(Modifier.padding(MaterialTheme.spacing.xl)) {
@@ -726,7 +757,7 @@ private fun VideoDrawerPage(
 
 /** Jogo: executável, argumentos de linha de comando, resumo efetivo e redefinir. */
 @Composable
-private fun GameDrawerPageContent(
+private fun GameCategoryPage(
     effective: EffectiveSettings,
     game: GameEntry?,
     currentOverride: GameOverrides,

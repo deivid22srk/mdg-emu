@@ -142,6 +142,13 @@ data class ControlButton(
     val size: Float = 1f,
 )
 
+/** Tela de referência dos layouts posicionáveis, em dp (paisagem 800×360).
+ * Os centros das teclas do padrão são escritos em dp nesta tela e
+ * convertidos para fração — o layout vale em qualquer tamanho de tela.
+ * Também é a base da prévia do editor (`ControlKeyMetrics`). */
+const val LAYOUT_REFERENCE_WIDTH_DP = 800f
+const val LAYOUT_REFERENCE_HEIGHT_DP = 360f
+
 /** Layout do teclado virtual: só a lista de botões (o padrão vem de [defaultKeyboardLayout]). */
 data class KeyboardLayout(val buttons: List<ControlButton> = defaultKeyboardLayout())
 
@@ -181,73 +188,70 @@ data class GamepadLayout(
 }
 
 /**
- * Teclado padrão: grade 14 colunas × 4 fileiras, inspirado no teclado
- * virtual do print do usuário — ESC/TAB/BKSP e setas em cima, fileiras de
- * letras e números, modificadores e SPACE embaixo.
+ * Teclado padrão: clusters compactos nas bordas, centro livre — como o
+ * teclado virtual do print de referência do usuário (Warcraft III).
+ *
+ * O padrão antigo era uma grade QWERTY 14×4 cobrindo a tela inteira, com
+ * teclas dimensionadas por fração da tela (`maxWidth/14`, `maxHeight/4`):
+ * 44 teclas, ~77% da tela coberta, por cima do StatsPill, do botão de
+ * menu e do R. O novo padrão tem 20 teclas em 3 grupos, tecla de 48dp
+ * fixos (`ControlKeyMetrics`), nos centros abaixo (em dp na tela de
+ * referência [LAYOUT_REFERENCE_WIDTH_DP]×[LAYOUT_REFERENCE_HEIGHT_DP],
+ * convertidos para fração — o layout vale em qualquer tela):
+ *
+ * - Faixa superior (7 teclas, abaixo da faixa do topo): 1 2 3 U V W X.
+ * - Esquerda, canto inferior (2 colunas × 5 fileiras): ESC DEL / TAB ↑ /
+ *   ← → / SHIFT ↓ / CTRL ALT.
+ * - Direita, canto inferior (2 colunas × 2 fileiras): BKSP largo em cima,
+ *   SPACE e ENTER embaixo.
+ *
+ * A faixa do topo (72dp) fica livre para StatsPill, botão de menu e R, e
+ * o centro da tela fica livre para o jogo (prova de geometria em
+ * /tmp/kbd-geometry.py: 0 violações em 800×360dp e 960×540dp). Layouts já
+ * salvos pelo usuário não mudam — só o padrão. O botão MRB do print de
+ * referência não entra: não existe caminho de injeção de botão de mouse
+ * no emulador (só teclado e gamepad), então não há como entregá-lo ao jogo.
+ *
+ * As teclas medem 48dp fixos (`ControlKeyMetrics`); os centros abaixo
+ * são em dp na tela de referência.
  */
 fun defaultKeyboardLayout(): List<ControlButton> {
-    fun key(dik: Int, label: String, col: Int, row: Int, span: Float = 1f): ControlButton {
-        val x = (col + span / 2f) / 14f
-        val y = (row + 0.5f) / 4f
-        return ControlButton(
+    // Centro da tecla em dp na tela de referência; `size` é o multiplicador
+    // de largura (BKSP ocupa 2 colunas). Margem 16dp, vão 6dp entre teclas.
+    fun key(dik: Int, label: String, centerXDp: Float, centerYDp: Float, span: Float = 1f): ControlButton =
+        ControlButton(
             id = "kbd-%02x".format(dik),
             kind = ButtonKind.KEY,
             code = dik,
             label = label,
-            x = x,
-            y = y,
+            x = centerXDp / LAYOUT_REFERENCE_WIDTH_DP,
+            y = centerYDp / LAYOUT_REFERENCE_HEIGHT_DP,
             size = span,
         )
-    }
     return listOf(
-        // Fileira 0: sistema + números + seta para cima.
-        key(Dik.ESCAPE, "ESC", 0, 0),
-        key(0x02, "1", 1, 0),
-        key(0x03, "2", 2, 0),
-        key(0x04, "3", 3, 0),
-        key(0x05, "4", 4, 0),
-        key(0x06, "5", 5, 0),
-        key(Dik.TAB, "TAB", 7, 0, span = 2f),
-        key(Dik.BACKSPACE, "BKSP", 10, 0, span = 2f),
-        key(Dik.UP, "↑", 13, 0),
-        // Fileira 1: Q–P + setas.
-        key(0x10, "Q", 0, 1),
-        key(0x11, "W", 1, 1),
-        key(0x12, "E", 2, 1),
-        key(0x13, "R", 3, 1),
-        key(0x14, "T", 4, 1),
-        key(0x15, "Y", 5, 1),
-        key(0x16, "U", 6, 1),
-        key(0x17, "I", 7, 1),
-        key(0x18, "O", 8, 1),
-        key(0x19, "P", 9, 1),
-        key(Dik.LEFT, "←", 11, 1),
-        key(Dik.DOWN, "↓", 12, 1),
-        key(Dik.RIGHT, "→", 13, 1),
-        // Fileira 2: A–L + ENTER + DEL.
-        key(0x1E, "A", 0, 2),
-        key(0x1F, "S", 1, 2),
-        key(0x20, "D", 2, 2),
-        key(0x21, "F", 3, 2),
-        key(0x22, "G", 4, 2),
-        key(0x23, "H", 5, 2),
-        key(0x24, "J", 6, 2),
-        key(0x25, "K", 7, 2),
-        key(0x26, "L", 8, 2),
-        key(Dik.RETURN, "ENTER", 10, 2, span = 2f),
-        key(Dik.DELETE, "DEL", 12, 2),
-        // Fileira 3: SHIFT, Z–M, SPACE, CTRL, ALT.
-        key(Dik.LSHIFT, "SHIFT", 0, 3, span = 2f),
-        key(0x2C, "Z", 2, 3),
-        key(0x2D, "X", 3, 3),
-        key(0x2E, "C", 4, 3),
-        key(0x2F, "V", 5, 3),
-        key(0x30, "B", 6, 3),
-        key(0x31, "N", 7, 3),
-        key(0x32, "M", 8, 3),
-        key(Dik.SPACE, "SPACE", 9, 3, span = 3f),
-        key(Dik.LCONTROL, "CTRL", 12, 3),
-        key(Dik.LALT, "ALT", 13, 3),
+        // Faixa superior: 1 2 3 U V W X (topo 80dp, abaixo da faixa do topo).
+        key(0x02, "1", 238f, 104f),
+        key(0x03, "2", 292f, 104f),
+        key(0x04, "3", 346f, 104f),
+        key(0x16, "U", 400f, 104f),
+        key(0x2F, "V", 454f, 104f),
+        key(0x11, "W", 508f, 104f),
+        key(0x2D, "X", 562f, 104f),
+        // Esquerda: ESC DEL / TAB ↑ / ← → / SHIFT ↓ / CTRL ALT.
+        key(Dik.ESCAPE, "ESC", 40f, 104f),
+        key(Dik.DELETE, "DEL", 94f, 104f),
+        key(Dik.TAB, "TAB", 40f, 158f),
+        key(Dik.UP, "↑", 94f, 158f),
+        key(Dik.LEFT, "←", 40f, 212f),
+        key(Dik.RIGHT, "→", 94f, 212f),
+        key(Dik.LSHIFT, "SHIFT", 40f, 266f),
+        key(Dik.DOWN, "↓", 94f, 266f),
+        key(Dik.LCONTROL, "CTRL", 40f, 320f),
+        key(Dik.LALT, "ALT", 94f, 320f),
+        // Direita: BKSP largo em cima, SPACE e ENTER embaixo.
+        key(Dik.BACKSPACE, "BKSP", 733f, 266f, span = 2f),
+        key(Dik.SPACE, "SPACE", 706f, 320f),
+        key(Dik.RETURN, "ENTER", 760f, 320f),
     )
 }
 

@@ -56,15 +56,16 @@ fun VirtualKeyboardOverlay(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        // Grade do layout padrão: 14 colunas × 4 fileiras. A largura da
-        // unidade respeita a escala do touch; a altura, a fileira.
-        val unitW = maxWidth / 14f
-        val unitH = maxHeight / 4f
-        val baseW = minOf(unitW * settings.touchScale, unitW * 1.5f)
-        val baseH = unitH * 0.86f
+        // Tecla de tamanho FIXO em dp (48dp × escala do touch), nunca
+        // fração da tela — o mesmo padrão do overlay do gamepad (54dp).
+        // O erro antigo era dimensionar pela grade (`maxWidth/14`,
+        // `maxHeight/4`): numa tela 800×360dp a tecla media ~57×77dp e
+        // numa 960×540dp ~69×116dp, com a grade cobrindo a tela inteira.
+        val key = ControlKeyMetrics.keyboardKeySize *
+            ControlKeyMetrics.clampTouchScale(settings.touchScale)
         for (button in layout.buttons) {
-            val w = baseW * button.size
-            val h = baseH
+            val w = key * button.size
+            val h = key
             val xPx = with(density) { (button.x * maxWidth.toPx()).roundToInt() }
             val yPx = with(density) { (button.y * maxHeight.toPx()).roundToInt() }
             val wPx = with(density) { w.toPx().roundToInt() }
