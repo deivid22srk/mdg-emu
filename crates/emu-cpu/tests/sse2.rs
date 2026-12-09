@@ -583,6 +583,58 @@ fn movd_xmm_gpr_corrige_bugs() {
 }
 
 #[test]
+fn movq_xmm_f3_7e() {
+    // `movq xmm0, xmm1` (`F3 0F 7E C1`): move 64 bits e zera os 64
+    // altos do destino. Regressão (revisão, B1): sem o braço `F3` a
+    // instrução decodificava como `movd` MMX — reg-reg escrevia os
+    // 32 bits baixos de `mm0` em `ecx` e deixava `xmm0` intacto.
+    let regs = Registers::default();
+    let bytes = [0xF3u8, 0x0F, 0x7E, 0xC1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let (insn, len) = emu_cpu::decode(&bytes, &regs).unwrap();
+    assert_eq!(len, 4);
+    assert!(matches!(
+        insn,
+        emu_cpu::Insn::Sse(emu_cpu::sse::Sse::MovqXmm {
+            dst: 0,
+            src_xmm: Some(1),
+            mem: None,
+        })
+    ));
+    let code = [0xF3, 0x0F, 0x7E, 0xC1];
+    let mut mm = [0u64; 8];
+    mm[0] = 0xDEAD_BEEF_CAFE_1234;
+    let mut regs = regs_with(xmm01([0xFFFF_FFFF; 4], d2(2.5, 100.0)), mm, 0);
+    regs.ecx = 0x1111_2222;
+    let (regs, _) = run_seq(&code, &[], regs, 1);
+    // 64 bits preservados (não truncados para 32), altos zerados.
+    assert_eq!(regs.xmm[0], [f64w(2.5)[0], f64w(2.5)[1], 0, 0]);
+    // O mis-decode antigo escreveria em `ecx` a partir de `mm0`.
+    assert_eq!(regs.ecx, 0x1111_2222);
+    assert_eq!(regs.mm[0], 0xDEAD_BEEF_CAFE_1234);
+    // `movq xmm0, [eax]` (`F3 0F 7E 00`): load de 64 bits da memória.
+    let code = [0xF3, 0x0F, 0x7E, 0x00];
+    let (regs, arena) = run_seq(
+        &code,
+        &[(0x2000, &2.5f64.to_le_bytes())],
+        regs_with(xmm01([0xFFFF_FFFF; 4], [0; 4]), mm, 0x2000),
+        1,
+    );
+    assert_eq!(regs.xmm[0], [f64w(2.5)[0], f64w(2.5)[1], 0, 0]);
+    // O mis-decode antigo escrevia 32 bits de `mm0` por cima do slot.
+    assert_eq!(arena.read_u32(0x2000).unwrap(), f64w(2.5)[0]);
+    assert_eq!(arena.read_u32(0x2004).unwrap(), f64w(2.5)[1]);
+    // Formas inválidas não decodificam (#UD): `F2 0F 7E` e
+    // `F2`/`F3 0F 6E` caíam nos braços MMX.
+    for bytes in [
+        [0xF2u8, 0x0F, 0x7E, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0xF2, 0x0F, 0x6E, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0xF3, 0x0F, 0x6E, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        assert!(emu_cpu::decode(&bytes, &regs).is_err(), "bytes {bytes:02X?}");
+    }
+}
+
+#[test]
 fn fences_sao_noop() {
     // lfence (0F AE E8), mfence (0F AE F0), sfence (0F AE F8):
     // executam como no-op e avançam o eip.

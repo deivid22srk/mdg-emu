@@ -1506,6 +1506,11 @@ fn decode_sse(
             }
         }
         0x6E => {
+            // `F2`/`F3 0F 6E` são inválidas (#UD no hardware): sem
+            // este retorno decodificariam como `movd mm` (MMX).
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
             // `movd mm, r/m32` (MMX, 64 bits): carrega 32 bits no
             // `mm` (low) e zera os 32 altos. Reg-reg: a fonte é um
             // GPR, não um `mm`.
@@ -1525,6 +1530,33 @@ fn decode_sse(
                 Sse::MmxMovd {
                     dst,
                     src_gpr: None,
+                    mem: Some(mem),
+                }
+            }
+        }
+        0x7E if d.rep == 0xF3 => {
+            // `movq xmm, xmm/m64` (`F3 0F 7E`): move 64 bits e zera os
+            // 64 altos do destino. Sem este braço a instrução caía no
+            // braço MMX abaixo e executava como `movd` (store de 32
+            // bits a partir de `mm`) — corrupção silenciosa em
+            // helpers de double do Game.exe (ex.: `f3 0f 7e 44 24 04`
+            // sobrescrevia o slot de stack do argumento double).
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                Sse::MovqXmm {
+                    dst,
+                    src_xmm: Some(m & 7),
+                    mem: None,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::MovqXmm {
+                    dst,
+                    src_xmm: None,
                     mem: Some(mem),
                 }
             }
@@ -1551,6 +1583,11 @@ fn decode_sse(
             }
         }
         0x7E => {
+            // `F2 0F 7E` é inválida (#UD no hardware); `F3` já foi
+            // tratada pelo braço `MovqXmm` acima.
+            if d.rep == 0xF2 {
+                return Ok(None);
+            }
             // `movd r/m32, mm` (MMX, 64 bits): grava os 32 bits
             // baixos do `mm`. Reg-reg: o destino é um GPR.
             let m = d.u8()?;
