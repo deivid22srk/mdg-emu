@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,14 +25,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
 import com.mdgemu.ui.theme.MdgTheme
-import androidx.compose.material3.Surface
 import com.mdgemu.R
 import com.mdgemu.ui.components.EmptyState
+import com.mdgemu.ui.theme.spacing
 
 @Composable
 fun SavesScreen(onBack: () -> Unit) {
@@ -52,23 +52,23 @@ fun SavesScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(inner)
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .padding(MaterialTheme.spacing.xl),
         ) {
             EmptyState(
                 icon = Icons.Filled.Save,
                 title = stringResource(R.string.saves_unavailable_title),
                 body = stringResource(R.string.saves_unavailable_body),
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.lg))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             ) {
-                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.Top) {
+                Row(Modifier.padding(MaterialTheme.spacing.xl), verticalAlignment = Alignment.Top) {
                     Icon(Icons.Filled.Info, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = 8.dp))
+                    Spacer(Modifier.width(MaterialTheme.spacing.lg))
                     Column {
                         Text(
                             text = stringResource(R.string.saves_why_title),
@@ -81,7 +81,7 @@ fun SavesScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(80.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }
