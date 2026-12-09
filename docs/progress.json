@@ -796,10 +796,10 @@
   "cpu_instructions": {
     "total": {
       "total": 902,
-      "implemented": 544,
-      "partial": 29,
+      "implemented": 690,
+      "partial": 2,
       "stub": 2,
-      "percent": 60
+      "percent": 76
     },
     "families": [
       {
@@ -823,11 +823,11 @@
       {
         "name": "0F (2-byte)",
         "total": 256,
-        "implemented": 124,
+        "implemented": 164,
         "partial": 0,
         "stub": 0,
-        "percent": 48,
-        "note": "124/256 op2 covered (57 in decode() + 67 in decode_sse()); 132 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes."
+        "percent": 64,
+        "note": "164/256 op2 covered (57 in decode() + 107 in decode_sse(), was 57+67=124); 92 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes. SSE work (impl/sse, 2026-12-09): +40 op2 in decode_sse()."
       },
       {
         "name": "x87",
@@ -841,38 +841,38 @@
       {
         "name": "MMX",
         "total": 57,
-        "implemented": 54,
+        "implemented": 57,
         "partial": 0,
         "stub": 0,
-        "percent": 94,
-        "note": "54/57. All 47 original MMX opcodes work; only the 3 MMX+ (SSE) ones are missing: PSHUFW, PINSRW, PEXTRW."
+        "percent": 100,
+        "note": "57/57 \u2014 COMPLETO. Corre\u00e7\u00e3o da linha de base: a auditoria dizia 54/57, mas o n\u00famero era inflado \u2014 o decoder antigo mapeava E0\u2013E3 como satura\u00e7\u00e3o (PAVGB/PAVGW/PSRAW/PSRAD errados), E8/E9/EA/EC como PSUB simples (PSUBSB/PSUBSW/PMINSW/PADDSB errados), n\u00e3o tinha bra\u00e7o p/ ED/EE (PADDSW/PMAXSW) nem p/ F8\u2013FB sem 66 (PSUBB/W/D/Q MMX), e 0F D7 retornava None (PMOVMSKB ausente apesar do c\u00f3digo de execu\u00e7\u00e3o existir). Linha de base verdadeira: 39 implemented + 8 partial + 10 ausentes. O trabalho impl/sse (2026-12-09) corrigiu os 8 mis-decodes e implementou os 10 ausentes (incl. PSHUFW, PINSRW, PEXTRW) \u2014 testes em crates/emu-cpu/tests/sse_int_fix.rs e mmx_ops.rs (corrigido: o teste antigo usava 0F E8/E9/EA/E0 como PSUBB/W/D e PADDSB)."
       },
       {
         "name": "SSE",
         "total": 70,
-        "implemented": 21,
-        "partial": 9,
+        "implemented": 62,
+        "partial": 0,
         "stub": 0,
-        "percent": 30,
-        "note": "21/70 \u2014 THE biggest hole. 9 partial = scalar forms decoded as packed (ADDSS/MULSS/SUBSS/DIVSS as ADDPS/..., CVTSI2SS as CVTSI2SD) \u2014 ~520 occurrences in the games compute WRONG silently. Missing: MOVLPS/MOVHPS (Game.exe 276x, osr_dx8 287x \u2014 certain death when the 3D path runs), ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP (PS+SS), MIN/MAX (PS+SS), PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE, PREFETCH, FXSAVE/FXRSTOR."
+        "percent": 88,
+        "note": "62/70 (88%). Trabalho impl/sse (2026-12-09): os 9 partial corrigidos p/ done (ADDSS/MULSS/SUBSS/DIVSS, CVTPI2PS, CVTPS2PI, CVTTPS2PI, CVTSI2SS, CVTTSS2SI \u2014 escalares agora preservam lanes 1\u20133, ~520 ocorr\u00eancias nos jogos calculavam errado) + 32 formas novas do ausente (MOVLPS/MOVHPS load+store, MOVLHPS, ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP PS+SS, MIN/MAX PS+SS, PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE) + PMOVMSKB (a auditoria contava como implementado, mas 0F D7 retornava None). Restam 8: PREFETCHT0/T1/T2/NTA, FXSAVE, FXRSTOR, MASKMOVQ + 1 unidade de folga (as listas da auditoria somam 69, n\u00e3o 70)."
       },
       {
         "name": "SSE2",
         "total": 144,
-        "implemented": 62,
-        "partial": 18,
+        "implemented": 123,
+        "partial": 0,
         "stub": 0,
-        "percent": 43,
-        "note": "62/144 (total = canonical Wikipedia count; mnemonic enumeration reaches ~132 \u2014 counting convention, implemented is verified instruction by instruction). 18 partial = double forms decoded as float/packed (ADDSD as ADDPS, MOVSD as MOVUPS 128-bit, MOVDQU as MOVQ 64-bit, SHUFPD as SHUFPS). Missing: MOVLPD/MOVHPD, UNPCKLPD/UNPCKHPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/PUNPCKHQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, LFENCE/MFENCE, CLFLUSH."
+        "percent": 85,
+        "note": "123/144 (85%). Trabalho impl/sse (2026-12-09): os 18 partial corrigidos p/ done (MOVSD load+store, ADDPD/ADDSD/MULPD/MULSD/SUBPD/SUBSD/DIVPD/DIVSD, SHUFPD, MOVDQU load+store, CVTPI2PD, CVTTPD2PI, CVTPD2PI, CVTSD2SI, PSRLDQ) + 43 formas novas do ausente (MOVLPD/MOVHPD load+store, UNPCKLPD/HPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/HQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, PINSRW/PEXTRW forma 66, MOVMSKPD, LFENCE/MFENCE, SQRTPD/SQRTSD, MIN/MAX PD/SD) + PSUBQ-66 (o bra\u00e7o antigo era F8..=FA, sem FB) + corre\u00e7\u00f5es do cluster E em 128 bits e do MOVD (66 0F 6E lia de xmm, 66 0F 7E escrevia em xmm0). Corre\u00e7\u00e3o da linha de base: a auditoria contava 62 como implementado, mas 10 formas 128-bit do cluster E estavam mis-decodificadas e 4 (PMOVMSKB, PSUBQ, PADDSW, PMAXSW em 66) ausentes \u2014 linha de base verdadeira 48 + 28 partial; o '57' de formas MMX 128-bit da auditoria conta uma a mais (EMMS n\u00e3o tem forma 128-bit). Restam 21: MOVNTPD, MOVNTI, CLFLUSH, MASKMOVDQU, PAUSE + 16 n\u00e3o enumerados na lista de ausentes da auditoria (\u00a72.6 enumera 48 formas, a aritm\u00e9tica da fam\u00edlia implica 64)."
       },
       {
         "name": "SSE3",
         "total": 13,
-        "implemented": 1,
+        "implemented": 2,
         "partial": 0,
         "stub": 0,
-        "percent": 7,
-        "note": "1/13 \u2014 only FISTTP (correct by accident: write_x87 always truncates). Missing: HADDPS/HSUBPS, ADDSUBPS, MOVDDUP/MOVSHDUP/MOVSLDUP, LDDQU, MONITOR/MWAIT (2004, end of the era)."
+        "percent": 15,
+        "note": "2/13 \u2014 FISTTP (correto por acidente: write_x87 sempre trunca) + LDDQU (impl/sse, 2026-12-09; tamb\u00e9m listado como ausente em SSE2). Faltam: HADDPS/HADDPD/HSUBPS/HSUBPD, ADDSUBPS/ADDSUBPD, MOVDDUP/MOVSHDUP/MOVSLDUP, MONITOR, MWAIT."
       },
       {
         "name": "3DNow!",
