@@ -2126,9 +2126,11 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         let lo = ctx.memory_read_u32(overlapped + 0x10).unwrap_or(0) as u64;
         let hi = ctx.memory_read_u32(overlapped + 0x14).unwrap_or(0) as u64;
         let off = (hi << 32) | lo;
-        if off != 0 || lo != 0 {
-            let _ = ctx.file_seek(handle, off as i64, 0);
-        }
+        // Semântica do Windows: com `lpOverlapped`, Offset/OffsetHigh definem
+        // SEMPRE a posição da leitura — inclusive 0 (reler o início). Antes um
+        // offset 0 pulava o seek e a leitura saía da posição corrente (o parse
+        // do áudio do Madagascar recebia bytes errados e abortava).
+        let _ = ctx.file_seek(handle, off as i64, 0);
     }
     match ctx.file_read(handle, want) {
         Some(data) => {

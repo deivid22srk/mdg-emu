@@ -283,8 +283,63 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_TRAP") {
         machine.trap_entry = u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
     }
+    // Trap com janela: `EMU_TRAP_AT=N:addr` loga o trap `addr` só a partir de
+    // N instruções (o trap em si é definido por EMU_TRAP).
+    if let Ok(v) = std::env::var("EMU_TRAP_AT") {
+        let mut it = v.split(':');
+        if let Some(n) = it.next().and_then(|s| s.trim().parse::<u64>().ok()) {
+            machine.trap_start_insn = n;
+            if let Some(a) = it.next() {
+                machine.trap_entry =
+                    u32::from_str_radix(a.trim().trim_start_matches("0x"), 16).ok();
+            }
+        }
+    }
+    // Pump de eventos injetado: `EMU_PUMP=addr:arg1:arg2:every` chama a rotina
+    // guest `addr` com os args (stdcall) a cada `every` instruções. O pump do
+    // engine do Madagascar (0x4627e0, args 0 e 0x5d60d0) depende de mensagens
+    // do Windows que o HLE não entrega; injetá-lo destrava o drain de load.
+    if let Ok(v) = std::env::var("EMU_PUMP") {
+        let mut it = v.split(':');
+        let addr = it
+            .next()
+            .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok());
+        let mut args = Vec::new();
+        for a in it.by_ref() {
+            match u32::from_str_radix(a.trim().trim_start_matches("0x"), 16) {
+                Ok(n) => args.push(n),
+                Err(_) => break,
+            }
+        }
+        // Campos: addr:arg1:arg2:every[:start]. Os dois últimos, se presentes,
+        // são o intervalo e o início (nesta ordem). Todos em hex.
+        let (every, start) = match args.len() {
+            0 => (2_000_000u64, 0u64),
+            1 => {
+                let e = args.pop().unwrap_or(0) as u64;
+                (if e == 0 { 2_000_000 } else { e }, 0)
+            }
+            _ => {
+                let s = args.pop().unwrap_or(0) as u64;
+                let e = args.pop().unwrap_or(0) as u64;
+                (if e == 0 { 2_000_000 } else { e }, s)
+            }
+        };
+        if let Some(addr) = addr {
+            machine.pump = Some((addr, args, every, start));
+            eprintln!(
+                "[pump] configurado: {addr:#x} args={:?} a cada {every} desde {start}",
+                machine.pump.as_ref().unwrap().1
+            );
+        }
+    }
     if let Ok(v) = std::env::var("EMU_STATUS_EVERY") {
         machine.status_every = v.parse().unwrap_or(0);
+    }
+    // Amostragem de EIP (EMU_EIP_SAMPLE=N): a cada N instruções registra
+    // (thread, eip) num histograma impresso no status — acha loops quentes.
+    if let Ok(v) = std::env::var("EMU_EIP_SAMPLE") {
+        machine.eip_sample_every = v.parse().unwrap_or(0);
     }
     // Poke de diagnóstico: `EMU_POKE=0x631f3c:1` escreve um `u32` num endereço
     // do guest depois do load (para testar hipóteses de estado). Vários pares
