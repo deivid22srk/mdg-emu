@@ -295,3 +295,164 @@ fn wcstombs_converte_wide_para_char() {
     );
     assert_eq!(n3, u32::MAX);
 }
+
+/// `_splitpath` divide o caminho em drive/dir/nome/ext (Batman: o
+/// Base_vf.dll chama para separar os arquivos encontrados na varredura
+/// de diretório — no celular o run morreu com `import não implementado:
+/// MSVCRT.dll!_splitpath` aos ~619.4M na tela de idioma).
+#[test]
+fn splitpath_divide_caminho() {
+    let mut m = new_machine();
+    // Lê os 4 componentes de volta como C strings.
+    let split = |m: &mut emu_core::Machine, path: &str, drive: u32, dir: u32, fname: u32, ext: u32| {
+        let mut p = path.as_bytes().to_vec();
+        p.push(0);
+        m.mem.write(SCRATCH, &p).unwrap();
+        call(
+            m,
+            "msvcrt.dll",
+            "_splitpath",
+            &[SCRATCH, drive, dir, fname, ext],
+        );
+        let rd = |a: u32| {
+            if a == 0 {
+                String::new()
+            } else {
+                String::from_utf8(m.mem.read_cstr(a, 300).unwrap()).unwrap()
+            }
+        };
+        (rd(drive), rd(dir), rd(fname), rd(ext))
+    };
+    let (d, di, f, e) = split(
+        &mut m,
+        "C:\\games\\batman\\save.sav",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "\\games\\batman\\", "save", ".sav"));
+    // Sem drive, só nome+ext.
+    let (d, di, f, e) = split(
+        &mut m,
+        "save.sav",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "save", ".sav"));
+    // Drive relativo (sem barra após ':').
+    let (d, di, f, e) = split(
+        &mut m,
+        "C:rel\\file",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "rel\\", "file", ""));
+    // Barra '/' vale como separador; vários pontos: vale o último.
+    let (d, di, f, e) = split(
+        &mut m,
+        "a/b.c.d",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "a/", "b.c", ".d"));
+    // Ponto no início do nome: fname vazio, ext com o ponto.
+    let (d, di, f, e) = split(
+        &mut m,
+        ".hidden",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "", ".hidden"));
+    // Ponto no fim: ext é só o ponto.
+    let (d, di, f, e) = split(
+        &mut m,
+        "foo.",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "foo", "."));
+    // Ponto em componente de diretório não é extensão.
+    let (d, di, f, e) = split(
+        &mut m,
+        "a.b/c",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "a.b/", "c", ""));
+    // Caminho terminado em barra: dir com a barra, nome/ext vazios.
+    let (d, di, f, e) = split(
+        &mut m,
+        "C:\\dir\\",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "\\dir\\", "", ""));
+    // Vazio e só drive.
+    let (d, di, f, e) = split(
+        &mut m,
+        "",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "", ""));
+    let (d, di, f, e) = split(
+        &mut m,
+        "C:",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "", "", ""));
+    // UNC: sem drive, o prefixo `\\` fica no dir.
+    let (d, di, f, e) = split(
+        &mut m,
+        "\\\\server\\share\\file.txt",
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "\\\\server\\share\\", "file", ".txt"));
+    // Saídas NULL: só os componentes pedidos são escritos.
+    let (d, di, f, e) = split(
+        &mut m,
+        "C:\\a\\b.txt",
+        0,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        0,
+    );
+    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "\\a\\", "b", ""));
+    // `path` NULL: nada é escrito (o MSVC setaria errno=EINVAL; o HLE
+    // não tem estado de errno do guest).
+    for a in [SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400] {
+        m.mem.write_u8(a, 0xAA).unwrap();
+    }
+    call(
+        &mut m,
+        "msvcrt.dll",
+        "_splitpath",
+        &[0, SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400],
+    );
+    for a in [SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400] {
+        assert_eq!(m.mem.read_u8(a).unwrap(), 0xAA);
+    }
+}

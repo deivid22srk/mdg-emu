@@ -4533,6 +4533,68 @@ fn crt_wcstombs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(written as u32)
 }
 
+fn crt_splitpath(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `void _splitpath(const char *path, char *drive, char *dir,
+    // char *fname, char *ext)` (MSVC; mesma semântica do Wine em
+    // dlls/msvcrt/dir.c): divide o caminho em drive ("C:"), diretório
+    // (da raiz até a última barra, inclusive), nome base (sem extensão)
+    // e extensão (com o ponto). Cada ponteiro de saída pode ser NULL —
+    // só os componentes pedidos são escritos, sempre terminados em NUL.
+    // Como o `_splitpath` real, não verifica o tamanho dos buffers (o
+    // chamador deve dar _MAX_DRIVE/_MAX_DIR/_MAX_FNAME/_MAX_EXT); o
+    // componente é escrito inteiro. O Batman (Base_vf.dll, helpers de
+    // varredura de diretório em 0x66e96b7f e 0x66e9837f) chama para
+    // separar os arquivos encontrados — no celular o run morreu com
+    // `import não implementado: MSVCRT.dll!_splitpath` aos ~619.4M na
+    // tela de idioma. Retorno void (eax 0); com `path` NULL o MSVC
+    // setaria errno=EINVAL sem escrever nada — o HLE não tem estado de
+    // errno do guest (não existe `__p__errno`/`_errno` implementado),
+    // então retorna sem tocar as saídas.
+    let path = ctx.arg32(0)?;
+    let drive = ctx.arg32(1)?;
+    let dir = ctx.arg32(2)?;
+    let fname = ctx.arg32(3)?;
+    let ext = ctx.arg32(4)?;
+    if path == 0 {
+        return Ok(0);
+    }
+    let p = ctx.memory_read_cstr(path, 1 << 20)?;
+    // Drive: letra + ':' no início.
+    let mut rest: &[u8] = &p;
+    let mut drive_s: &[u8] = b"";
+    if rest.len() >= 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' {
+        drive_s = &rest[..2];
+        rest = &rest[2..];
+    }
+    // Diretório: do início até a última '/' ou '\', inclusive.
+    let (dir_s, file): (&[u8], &[u8]) =
+        match rest.iter().rposition(|&c| c == b'/' || c == b'\\') {
+            Some(i) => (&rest[..=i], &rest[i + 1..]),
+            None => (&rest[..0], rest),
+        };
+    // Extensão: último '.' do último componente, com o ponto. Um ponto
+    // na primeira posição do nome (".txt") dá fname vazio e ext ".txt";
+    // ponto em componente de diretório ("a.b/c") não conta.
+    let (fname_s, ext_s): (&[u8], &[u8]) =
+        match file.iter().rposition(|&c| c == b'.') {
+            Some(i) => (&file[..i], &file[i..]),
+            None => (file, &file[..0]),
+        };
+    for (ptr, comp) in [
+        (drive, drive_s),
+        (dir, dir_s),
+        (fname, fname_s),
+        (ext, ext_s),
+    ] {
+        if ptr != 0 {
+            let mut out = comp.to_vec();
+            out.push(0);
+            ctx.memory_write_buf(ptr, &out)?;
+        }
+    }
+    Ok(0)
+}
+
 fn crt_strchr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let s = ctx.arg32(0)?;
     let c = ctx.arg32(1)? as u8;
@@ -5880,6 +5942,7 @@ pub fn msvcrt_module() -> HleModule {
             g("strcpy", 2, crt_strcpy),
             g("strncpy", 3, crt_strncpy),
             g("wcstombs", 3, crt_wcstombs),
+            g("_splitpath", 5, crt_splitpath),
             g("strchr", 2, crt_strchr),
             g("strrchr", 2, crt_strrchr),
             g("strstr", 2, crt_strstr),
