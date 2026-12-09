@@ -2,8 +2,11 @@
 //!
 //! Regras (AMD 21928 / AMD64 Vol. 5 §1): registradores mm com 2× f32.
 //! PFRCP/PFRSQRT usam só a lane baixa e replicam o resultado; PF2ID/
-//! PF2IW truncam para zero e saturam; PFMIN/PFMAX dão +0.0 com dois
-//! zeros; PFRCPIT1 = 2 - d*s, PFRSQIT1 = (3 - d*s)/2, PFRCPIT2 = d*s;
+//! PF2IW truncam para zero e saturam; PFMIN/PFMAX dão +0.0 com zero
+//! contra zero ou contra número do sinal "perdedor" (Tabs. 1-9/1-10);
+//! zero exato em PFADD/PFSUB/PFSUBR/PFACC/PFNACC/PFPNACC leva o sinal
+//! da fonte 1 (ou do operando baixo, nas lanes do PFACC); PFRCPIT1 =
+//! 2 - d*s, PFRSQIT1 = (3 - d*s)/2, PFRCPIT2 = d*s;
 //! a aritmética descarrega subnormais para zero e satura estouros em
 //! ±FLT_MAX (nunca ±inf).
 
@@ -84,6 +87,21 @@ fn pfadd_pfsub_pfsubr_pfmul() {
         run3dnow(&mut ctx, 0xB4, 0, 1, pack(2.0, 3.0), pack(4.0, 5.0)),
         pack(8.0, 15.0)
     );
+    // Zero exato leva o sinal da fonte 1 (AMD 26569 Tab. 1-5 nota 2):
+    // PFADD(-1, +1) -> -0; PFSUB(a, a) -> sinal de a.
+    assert_eq!(
+        run3dnow(&mut ctx, 0x9E, 0, 1, pack(-1.0, 1.0), pack(1.0, -1.0)),
+        pack(-0.0, 0.0)
+    );
+    assert_eq!(
+        run3dnow(&mut ctx, 0x9A, 0, 1, pack(5.0, -5.0), pack(5.0, -5.0)),
+        pack(0.0, -0.0)
+    );
+    // PFSUBR(a, a) -> sinal da fonte 1 (o destino).
+    assert_eq!(
+        run3dnow(&mut ctx, 0xAA, 0, 1, pack(-3.0, 3.0), pack(-3.0, 3.0)),
+        pack(-0.0, 0.0)
+    );
 }
 
 #[test]
@@ -100,6 +118,22 @@ fn pfacc_pfnacc_pfpnacc() {
     assert_eq!(
         run3dnow(&mut ctx, 0x8E, 0, 1, pack(1.0, 2.0), pack(10.0, 20.0)),
         pack(3.0, -10.0)
+    );
+    // Zero exato na lane leva o sinal do operando baixo (Tab. 1-4):
+    // PFACC: a0+a1 = 0 -> sinal de a0; b0+b1 = 0 -> sinal de b0.
+    assert_eq!(
+        run3dnow(&mut ctx, 0xAE, 0, 1, pack(-1.0, 1.0), pack(2.0, -2.0)),
+        pack(-0.0, 0.0)
+    );
+    // PFNACC: a0-a1 = 0 -> sinal de a0; b0-b1 = 0 -> sinal de b0.
+    assert_eq!(
+        run3dnow(&mut ctx, 0x8A, 0, 1, pack(-1.0, -1.0), pack(-2.0, -2.0)),
+        pack(-0.0, -0.0)
+    );
+    // PFPNACC: a0+a1 = 0 -> sinal de a0; b0-b1 = 0 -> sinal de b0.
+    assert_eq!(
+        run3dnow(&mut ctx, 0x8E, 0, 1, pack(-1.0, 1.0), pack(2.0, 2.0)),
+        pack(-0.0, 0.0)
     );
 }
 
@@ -122,6 +156,25 @@ fn pfmin_pfmax() {
     assert_eq!(
         run3dnow(&mut ctx, 0xA4, 0, 1, pack(0.0, -0.0), pack(-0.0, 0.0)),
         pack(0.0, 0.0)
+    );
+    // Zero contra diferente de zero do sinal "perdedor" dá +0.0
+    // (AMD 26569 Tabs. 1-9/1-10): PFMAX(-0, -5) -> +0; PFMIN(-0, +5) -> +0.
+    assert_eq!(
+        run3dnow(&mut ctx, 0xA4, 0, 1, pack(-0.0, -5.0), pack(-5.0, -0.0)),
+        pack(0.0, 0.0)
+    );
+    assert_eq!(
+        run3dnow(&mut ctx, 0x94, 0, 1, pack(-0.0, 5.0), pack(5.0, -0.0)),
+        pack(0.0, 0.0)
+    );
+    // Zero contra o sinal "vencedor" devolve o número (não +0.0).
+    assert_eq!(
+        run3dnow(&mut ctx, 0xA4, 0, 1, pack(0.0, -0.0), pack(5.0, 5.0)),
+        pack(5.0, 5.0)
+    );
+    assert_eq!(
+        run3dnow(&mut ctx, 0x94, 0, 1, pack(0.0, -0.0), pack(-5.0, -5.0)),
+        pack(-5.0, -5.0)
     );
     // NaN: indefinido no manual; aqui mantém o destino.
     assert_eq!(

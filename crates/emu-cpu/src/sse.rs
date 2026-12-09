@@ -604,8 +604,12 @@ pub fn pshift_bytes(out: &mut [u8], a: &[u8], imm: u8, op: u8, size: usize) {
 // subnormais são descarregados para zero, estouros saturam no maior
 // normal (nunca ±inf) e operandos subnormais são tratados como zero (o
 // 3DNow! não tem denormais). `pf_flush`/`pf_sanitize` aplicam isso a
-// cada operando/resultado das ops aritméticas; as comparações usam os
-// valores crus (IEEE).
+// cada operando/resultado das ops aritméticas; as comparações também
+// usam os operandos com subnormal descarregado para zero (o `pf_flush`
+// do `dnow_op` roda antes do dispatch) — coerente com o data-path
+// 3DNow! (DAZ), embora as tabelas de comparação do manual não cubram
+// operandos denormais. Resultados exatamente zero levam o sinal da
+// fonte 1 (Tabs. 1-4/1-5/1-12/1-13/1-14 do manual; `pf_addsub`).
 //
 // Desvios documentados (deliberados):
 // - PFRCP/PFRSQRT usam f32 exato (mais preciso que os 14/15 bits do
@@ -613,9 +617,6 @@ pub fn pshift_bytes(out: &mut [u8], a: &[u8], imm: u8, op: u8, size: usize) {
 //   plena, sem o Compress/Expand de 24 bits do hardware — o resultado
 //   final é mais preciso que o hardware (~1 ulp), e o próprio manual
 //   admite que o hardware erra 1 ulp em ~1% dos casos.
-// - PFADD/PFACC com src1 = -0, src2 = +0 dão +0 (IEEE); o manual pede
-//   -0 nesse único caso (só observável via divisão posterior ou teste
-//   de bit).
 // - PFMIN/PFMAX com NaN mantêm o destino (indefinido no manual; igual
 //   ao QEMU).
 // - PF2ID/PF2IW com NaN retornam 0x80000000 / 0xFFFF8000 (indefinido no
@@ -683,10 +684,23 @@ fn pf_sanitize(v: f32) -> f32 {
     }
 }
 
+/// Soma/subtração 3DNow! com a regra do zero exato do manual (Tabs.
+/// 1-4/1-5/1-12/1-13/1-14, nota): se o resultado infinitamente preciso
+/// é exatamente zero, o sinal é o da fonte 1 (`first`). Resultados
+/// subnormais não-nulos vão para `pf_sanitize` (zero com o sinal do
+/// resultado, como o manual pede para o descarregamento).
+fn pf_addsub(r: f32, first: f32) -> f32 {
+    if r == 0.0 {
+        f32::copysign(0.0, first)
+    } else {
+        pf_sanitize(r)
+    }
+}
+
 /// `pfmin` com as regras da Tab. 1-10 do manual: `a<b?a:b`, exceto que
-/// dois zeros (qualquer combinação de sinal) dão +0.0.
+/// zero contra zero ou contra número positivo dá +0.0.
 fn pf_min(a: f32, b: f32) -> f32 {
-    if a == 0.0 && b == 0.0 {
+    if (a == 0.0 && b >= 0.0) || (b == 0.0 && a >= 0.0) {
         return 0.0;
     }
     if a < b {
@@ -699,9 +713,9 @@ fn pf_min(a: f32, b: f32) -> f32 {
 }
 
 /// `pfmax` com as regras da Tab. 1-9 do manual: `a>b?a:b`, exceto que
-/// dois zeros (qualquer combinação de sinal) dão +0.0.
+/// zero contra zero ou contra número negativo dá +0.0.
 fn pf_max(a: f32, b: f32) -> f32 {
-    if a == 0.0 && b == 0.0 {
+    if (a == 0.0 && b <= 0.0) || (b == 0.0 && a <= 0.0) {
         return 0.0;
     }
     if a > b {
@@ -777,14 +791,17 @@ pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
             let d1 = f32_to_i32_sat(b1);
             (d0 as u64) | ((d1 as u64) << 32)
         }
-        // Aritmética (lanes independentes).
-        PFADD => pack2(pf_sanitize(a0 + b0), pf_sanitize(a1 + b1)),
-        PFSUB => pack2(pf_sanitize(a0 - b0), pf_sanitize(a1 - b1)),
-        PFSUBR => pack2(pf_sanitize(b0 - a0), pf_sanitize(b1 - a1)),
+        // Aritmética (lanes independentes). PFADD/PFSUB/PFSUBR/PFACC/
+        // PFNACC/PFPNACC usam `pf_addsub` (zero exato com o sinal da
+        // fonte 1); PFMUL usa `pf_sanitize` (underflow = XOR dos sinais,
+        // Tab. 1-11 nota 2).
+        PFADD => pack2(pf_addsub(a0 + b0, a0), pf_addsub(a1 + b1, a1)),
+        PFSUB => pack2(pf_addsub(a0 - b0, a0), pf_addsub(a1 - b1, a1)),
+        PFSUBR => pack2(pf_addsub(b0 - a0, a0), pf_addsub(b1 - a1, a1)),
         PFMUL => pack2(pf_sanitize(a0 * b0), pf_sanitize(a1 * b1)),
-        PFACC => pack2(pf_sanitize(a0 + a1), pf_sanitize(b0 + b1)),
-        PFNACC => pack2(pf_sanitize(a0 - a1), pf_sanitize(b0 - b1)),
-        PFPNACC => pack2(pf_sanitize(a0 + a1), pf_sanitize(b0 - b1)),
+        PFACC => pack2(pf_addsub(a0 + a1, a0), pf_addsub(b0 + b1, b0)),
+        PFNACC => pack2(pf_addsub(a0 - a1, a0), pf_addsub(b0 - b1, b0)),
+        PFPNACC => pack2(pf_addsub(a0 + a1, a0), pf_addsub(b0 - b1, b0)),
         // Recíproco / raiz recíproca: só a lane BAIXA da fonte, resultado
         // replicado nas duas lanes.
         PFRCP => {
