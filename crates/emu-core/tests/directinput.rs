@@ -371,7 +371,7 @@ fn com_arg_counts_match_dinput_signatures() {
 /// abrir. O erro é `DIERR_UNSUPPORTED` (= `E_NOTIMPL`, 0x80004001) — o
 /// mesmo que `CreateEffect` devolve sem force feedback, e o que o Wine
 /// passou a devolver no `Escape` depois que um jogo real (RaceRoom) foi
-/// enganado pelo `DI_OK` de stub. No nível-objeto, `dwFlags != 0` é
+/// enganado pelo `DI_OK` de stub. Nos dois níveis, `dwFlags != 0` é
 /// `DIERR_INVALIDPARAM` (DX8: "Currently not used and must be set to 0").
 /// A limpeza da pilha continua 2 args nos dois.
 #[test]
@@ -380,14 +380,25 @@ fn run_control_panel_is_honest() {
     const DIERR_INVALIDPARAM: u32 = 0x8007_0057;
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
-    // Dispositivo: DIERR_UNSUPPORTED com hwnd/flags quaisquer.
-    for args in [[0u32, 0], [0x0001_0000, 0], [0, 0x1234]] {
+    // Dispositivo: flags 0 → DIERR_UNSUPPORTED com hwnd qualquer;
+    // flags != 0 → DIERR_INVALIDPARAM (DX8: dwFlags "must be set to 0").
+    for args in [[0u32, 0], [0x0001_0000, 0]] {
         let full = [args[0], args[1], 0, 0, 0, 0, 0, 0];
         let (ret, n) =
             emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 16, dev, &full).unwrap();
         assert_eq!(ret, DIERR_UNSUPPORTED, "device RunControlPanel({args:?})");
         assert_eq!(n, 2);
     }
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirectInputDevice8",
+        16,
+        dev,
+        &[0, 0x1234, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, DIERR_INVALIDPARAM, "device RunControlPanel([0, 0x1234])");
+    assert_eq!(n, 2);
     // Objeto: flags 0 → DIERR_UNSUPPORTED; flags != 0 → DIERR_INVALIDPARAM.
     let (ret, n) = emu_core::d3d8::dispatch(
         &mut m,

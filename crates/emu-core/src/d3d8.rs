@@ -3421,10 +3421,18 @@ fn idirect_input_device8(
         // seria mentira (mesmo motivo do slot 6 de `IDirectInput8`:
         // o Wine trocou o `DI_OK` de stub por `DIERR_UNSUPPORTED` no
         // `Escape` depois que um jogo real foi enganado por ele).
+        // `dwFlags` tem que ser 0 (DX8: "Currently not used and must
+        // be set to 0") → `DIERR_INVALIDPARAM`; senão
         // `DIERR_UNSUPPORTED` (= `E_NOTIMPL`, 0x80004001). O dispositivo
         // vindo de `CreateDevice` é auto-inicializado (MSDN), então
         // `DIERR_NOTINITIALIZED` não se aplica.
-        16 => Ok((DIERR_UNSUPPORTED, 2)),
+        16 => {
+            if args[1] != 0 {
+                Ok((DIERR_INVALIDPARAM, 2))
+            } else {
+                Ok((DIERR_UNSUPPORTED, 2))
+            }
+        },
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
