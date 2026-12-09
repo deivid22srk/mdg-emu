@@ -71,6 +71,9 @@ pub struct TextureDesc {
     pub usage: TextureUsage,
     /// Número de faces (1 ou 6 para cubemap).
     pub faces: u32,
+    /// Profundidade da imagem 3D (nº de fatias do volume; 1 para
+    /// texturas 2D e cubos — o cubo usa `faces`, não `depth`).
+    pub depth: u32,
 }
 
 /// Descrição de buffer.
@@ -135,6 +138,12 @@ pub enum GpuCommand {
     /// Define o pipeline (estado fixo compilado / shader).
     SetPipeline(GpuPipeline),
     /// Faz upload de dados para uma textura.
+    ///
+    /// `layer` é a face do cubo (0..=5) ou 0 para 2D/volume;
+    /// `offset`/`extent` descrevem o retângulo 2D dentro da face/fatia
+    /// e `offset_z`/`extent_depth` a faixa de fatias do volume
+    /// (0/1 para 2D e cubo). Os dados são fatia-major: `extent_depth`
+    /// fatias de `extent.height` linhas com `row_pitch` bytes cada.
     UpdateTexture {
         texture: GpuResource,
         mip: u32,
@@ -142,6 +151,9 @@ pub enum GpuCommand {
         extent: Extent2D,
         data: Vec<u8>,
         row_pitch: u32,
+        layer: u32,
+        offset_z: u32,
+        extent_depth: u32,
     },
     /// Faz upload de dados para um buffer.
     UpdateBuffer {
@@ -173,7 +185,14 @@ pub enum GpuCommand {
     /// aplica `clip = M × (x, y, z, 1)` na CPU e usa NDC = xyz/w (com
     /// y invertido para o NDC do Vulkan). `None` = vértices já
     /// pré-transformados (FVF 0x144, XYZRHW) — o backend usa a conversão
-    /// tela→NDC de sempre.
+    /// tela→NDC de sempre. `world_view` é a matriz world × view
+    /// (row-major) para a geração de coordenadas de textura do stage 0
+    /// (`D3DTSS_TEXCOORDINDEX` ≠ passthrough: normal/posição/vetor de
+    /// reflexão/esfera em espaço de câmera); `None` = passthrough (o
+    /// TCI não gera coords). `texcoord_index` é o valor bruto do
+    /// `D3DTSS_TEXCOORDINDEX` do stage 0 (0 = passthrough; o modo TCI
+    /// vive nos bits 16+). `local_viewer` é o `D3DRS_LOCALVIEWER`
+    /// (só importa para o vetor de reflexão).
     Draw {
         vertex_buffer: GpuResource,
         index_buffer: Option<GpuResource>,
@@ -187,6 +206,9 @@ pub enum GpuCommand {
         fvf: u32,
         stride: u32,
         transform: Option<[f32; 16]>,
+        world_view: Option<[f32; 16]>,
+        texcoord_index: u32,
+        local_viewer: bool,
     },
     /// Apresenta o resultado no swapchain.
     Present,

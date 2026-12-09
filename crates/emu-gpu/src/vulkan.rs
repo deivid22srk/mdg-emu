@@ -42,6 +42,22 @@ struct VkTexture {
     extent: Extent2D,
     /// Layout corrente (para as barreiras do upload).
     layout: vk::ImageLayout,
+    /// Tipo da imagem (2D, cubo ou volume 3D) — decide o FS e o
+    /// formato do atributo de texcoord no pipeline.
+    kind: TextureKind,
+    /// Profundidade da imagem 3D (nº de fatias; 1 para 2D/cubo).
+    depth: u32,
+}
+
+/// Tipo de textura no backend: decide o tipo da imagem Vulkan, o tipo
+/// da view e o fragment shader que amostra (`textured_fs` para 2D,
+/// `cube_fs` para cubo, `volume_fs` para 3D). Cubos e volumes usam
+/// coordenada de textura `vec3`; 2D usa `vec2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TextureKind {
+    TwoD,
+    Cube,
+    Volume,
 }
 
 /// Um draw enfileirado entre `BeginScene` e `Present`: o backend só
@@ -67,6 +83,14 @@ struct PendingDraw {
     /// (FVF 0x144). O backend aplica a matriz na CPU em
     /// `prepara_vertices`.
     transform: Option<[f32; 16]>,
+    /// Matriz world × view (row-major) para a geração de coordenadas
+    /// de textura do stage 0; `None` = TCI passthrough.
+    world_view: Option<[f32; 16]>,
+    /// Valor bruto do `D3DTSS_TEXCOORDINDEX` do stage 0 (0 = passthrough;
+    /// o modo TCI vive nos bits 16+).
+    texcoord_index: u32,
+    /// `D3DRS_LOCALVIEWER` (só importa para o vetor de reflexão).
+    local_viewer: bool,
     primitive: Primitive,
     fvf: u32,
     stride: u32,
@@ -185,9 +209,15 @@ pub struct VulkanGpu {
     /// Módulo VS (passthrough, independe do extent — a conversão
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
+    /// VS passthrough com UV `vec3` (cubos/volumes).
+    vs_module3: Option<vk::ShaderModule>,
     fs_module: Option<vk::ShaderModule>,
     /// Módulo do FS texturizado (`difusa * textura(uv)`).
     fs_textured_module: Option<vk::ShaderModule>,
+    /// Módulo do FS de cubemap (amostra Cube com `vec3`).
+    fs_cube_module: Option<vk::ShaderModule>,
+    /// Módulo do FS de volume 3D (amostra imagem 3D com `vec3`).
+    fs_volume_module: Option<vk::ShaderModule>,
     /// Arena de vértices pré-transformados (tela→NDC, na CPU): o backend
     /// copia cada draw para cá já em NDC e amarra este buffer, sem mutar
     /// o buffer do jogo. O offset volta a 0 a cada frame (o frame anterior
@@ -198,8 +228,21 @@ pub struct VulkanGpu {
     /// draws já gravados ainda os referenciam, então só são destruídos
     /// no `Drop` (após `device_wait_idle`).
     retired_scratch: Vec<VkBuffer>,
-    /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend) → pipeline.
-    pipelines: HashMap<(u32, vk::PrimitiveTopology, u32, bool, bool, Blend, Blend, bool), vk::Pipeline>,
+    /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
+    pipelines: HashMap<
+        (
+            u32,
+            vk::PrimitiveTopology,
+            u32,
+            bool,
+            bool,
+            Blend,
+            Blend,
+            bool,
+            TextureKind,
+        ),
+        vk::Pipeline,
+    >,
     /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
     draws_skipped_fvf: u64,
     skipped_fvf_logged: HashSet<u32>,
@@ -613,8 +656,11 @@ impl VulkanGpu {
             fb_extent: None,
             pipeline_layout: None,
             vs_module: None,
+            vs_module3: None,
             fs_module: None,
             fs_textured_module: None,
+            fs_cube_module: None,
+            fs_volume_module: None,
             scratch: None,
             scratch_offset: 0,
             retired_scratch: Vec::new(),
@@ -1547,6 +1593,9 @@ impl VulkanGpu {
         extent: Extent2D,
         data: &[u8],
         row_pitch: u32,
+        layer: u32,
+        offset_z: u32,
+        extent_depth: u32,
     ) -> EmuResult<()> {
         if mip != 0 || data.is_empty() {
             return Ok(());
@@ -1554,10 +1603,51 @@ impl VulkanGpu {
         let Some(tex) = self.textures.get(&texture) else {
             return Ok(());
         };
-        let (format, vk_format, image, layout) =
-            (tex.format, tex.vk_format, tex.image, tex.layout);
-        let (bytes, eff_pitch) =
-            convert_texture_bytes(format, data, row_pitch, extent.width, extent.height);
+        let (format, vk_format, image, layout, kind, tex_depth) = (
+            tex.format,
+            tex.vk_format,
+            tex.image,
+            tex.layout,
+            tex.kind,
+            tex.depth,
+        );
+        // Face do cubo fora do alcance (o HLE valida 0..=5) ou fatias
+        // fora da profundidade: ignora (nunca deve acontecer).
+        if kind == TextureKind::Cube && layer > 5 {
+            return Ok(());
+        }
+        let slices = match kind {
+            TextureKind::Volume => extent_depth
+                .max(1)
+                .min(tex_depth.saturating_sub(offset_z).max(1)),
+            _ => 1,
+        };
+        // Conversão por fatia para volumes multi-fatia: os dados são
+        // fatia-major (`slices` fatias de `height` linhas com
+        // `row_pitch` bytes cada); cada fatia é convertida como uma
+        // imagem 2D e as saídas são concatenadas (a cópia Vulkan usa
+        // `buffer_image_height = 0`, i.e. `height` linhas por fatia).
+        let (bytes, eff_pitch) = if kind == TextureKind::Volume && slices > 1 {
+            let slice_in = (row_pitch as usize).saturating_mul(extent.height as usize);
+            let mut out = Vec::with_capacity(slice_in.saturating_mul(slices as usize));
+            let mut pitch = 0u32;
+            for z in 0..slices as usize {
+                let start = z.saturating_mul(slice_in);
+                let end = start.saturating_add(slice_in).min(data.len());
+                let (b, p) = convert_texture_bytes(
+                    format,
+                    &data[start..end],
+                    row_pitch,
+                    extent.width,
+                    extent.height,
+                );
+                pitch = p;
+                out.extend_from_slice(&b);
+            }
+            (out, pitch)
+        } else {
+            convert_texture_bytes(format, data, row_pitch, extent.width, extent.height)
+        };
         let bpp = texel_bytes(vk_format);
         if bpp == 0 || eff_pitch == 0 {
             return Ok(());
@@ -1581,13 +1671,29 @@ impl VulkanGpu {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
             self.device.unmap_memory(staging_mem);
         }
+        // A barreira cobre só a camada enviada (a face do cubo) — as
+        // outras faces continuam legíveis em `SHADER_READ_ONLY_OPTIMAL`.
+        // Volumes 3D têm 1 layer; a faixa de fatias vive no `z` da
+        // região de cópia, não no range.
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .base_mip_level(0)
             .level_count(1)
-            .base_array_layer(0)
+            .base_array_layer(match kind {
+                TextureKind::Cube => layer,
+                _ => 0,
+            })
             .layer_count(1);
         let old_layout = layout;
+        let copy_layer = match kind {
+            TextureKind::Cube => layer,
+            _ => 0,
+        };
+        let copy_z = match kind {
+            TextureKind::Volume => offset_z,
+            _ => 0,
+        };
+        let copy_depth = slices;
         let res = self.record_one_time(|device, cmd| {
             // SAFETY: objetos válidos; o comando é one-time e esperado.
             unsafe {
@@ -1616,18 +1722,18 @@ impl VulkanGpu {
                     .image_subresource(vk::ImageSubresourceLayers {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         mip_level: 0,
-                        base_array_layer: 0,
+                        base_array_layer: copy_layer,
                         layer_count: 1,
                     })
                     .image_offset(vk::Offset3D {
                         x: offset.0 as i32,
                         y: offset.1 as i32,
-                        z: 0,
+                        z: copy_z as i32,
                     })
                     .image_extent(vk::Extent3D {
                         width: extent.width,
                         height: extent.height,
-                        depth: 1,
+                        depth: copy_depth,
                     });
                 device.cmd_copy_buffer_to_image(
                     cmd,
@@ -1743,38 +1849,50 @@ impl VulkanGpu {
     ///
     /// Sem `transform` (FVF 0x144, XYZRHW): copia o buffer e converte
     /// cada vértice in loco — (x, y) de tela para NDC, `rhw` para 1.0 e
-    /// `z` para profundidade NDC.
+    /// `z` para profundidade NDC. Com `tex.tex_dim() == 3` (cubo/volume
+    /// com TCI passthrough), cada vértice é expandido de 28 para 32
+    /// bytes e a UV vira `(u, v, 0)`.
     ///
     /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20, FVF 0x142,
     /// XYZ+DIFFUSE+TEX1, stride 24, ou FVF 0x152,
     /// XYZ+NORMAL+DIFFUSE+TEX1, stride 36): cada vértice é expandido
-    /// para o layout 0x144 (28 bytes): `clip = M × (x, y, z, 1)`
-    /// (vetores-linha, M row-major), NDC = xyz/w com y invertido (o NDC
-    /// do D3D tem y para cima, o do Vulkan para baixo; z do D3D já é
-    /// [0,1] como o do Vulkan), difusa branca opaca no 0x102 (não há
-    /// difusa) ou a difusa real no 0x142/0x152, e a UV original. A
-    /// normal do 0x152 é descartada (o backend não faz iluminação por
-    /// vértice — a difusa já carrega a cor). Vértices com w ≈ 0 (ponto
-    /// no infinito) colapsam para (0, 0, 1) — o triângulo degenera e não
-    /// pinta. O pipeline usado é o 0x144 (ver
-    /// `record_and_submit_frame`). O tamanho convertido é o buffer
-    /// inteiro (`src.size / stride` vértices, como no caminho 0x144):
-    /// o draw só lê `vertex_count` vértices, o resto nunca é desenhado.
+    /// para o layout 0x144 (28 bytes, ou 32 com UV `vec3`): `clip = M
+    /// × (x, y, z, 1)` (vetores-linha, M row-major), NDC = xyz/w com y
+    /// invertido (o NDC do D3D tem y para cima, o do Vulkan para baixo;
+    /// z do D3D já é [0,1] como o do Vulkan), difusa branca opaca no
+    /// 0x102 (não há difusa) ou a difusa real no 0x142/0x152, e a
+    /// coordenada de textura gerada por `tex` (ver `gen_texcoord`):
+    /// passthrough usa a UV do vértice; os modos TCI geram a coord a
+    /// partir da normal/posição em espaço de câmera (a normal do 0x152
+    /// é usada para isso; no passthrough ela é descartada, como antes
+    /// — o backend não faz iluminação por vértice, a difusa já carrega
+    /// a cor). Vértices com w ≈ 0 (ponto no infinito) colapsam para
+    /// (0, 0, 1) — o triângulo degenera e não pinta. O pipeline usado é
+    /// o 0x144 (ver `record_and_submit_frame`). O tamanho convertido é
+    /// o buffer inteiro (`src.size / stride` vértices, como no caminho
+    /// 0x144): o draw só lê `vertex_count` vértices, o resto nunca é
+    /// desenhado.
     fn prepara_vertices(
         &mut self,
         src_bytes: &[u8],
+        fvf: u32,
         stride: u32,
         transform: Option<&[f32; 16]>,
+        tex: &TexGen,
     ) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let stride_in = stride as usize;
-        let (size, out_stride) = if transform.is_some() {
-            (
-                (src_bytes.len() / stride_in * 28) as vk::DeviceSize,
-                28usize,
-            )
+        let tex_dim = tex.tex_dim() as usize;
+        // Layout de saída (0x144): 16 (pos) + 4 (difusa) + tex_dim*4.
+        // Sem transform e tex_dim == 2, a saída é o buffer original
+        // (28 bytes); com tex_dim == 3, expande para 32.
+        let out_stride = if transform.is_some() {
+            20 + tex_dim * 4
+        } else if tex_dim == 3 {
+            32
         } else {
-            (src_bytes.len() as vk::DeviceSize, stride_in)
+            stride_in
         };
+        let size = (src_bytes.len() / stride_in * out_stride) as vk::DeviceSize;
         let (buffer, memory, offset) = self.scratch_alloc(size)?;
         let w = self.rt_extent.width as f32;
         let h = self.rt_extent.height as f32;
@@ -1791,36 +1909,35 @@ impl VulkanGpu {
                 let base_in = src_ptr;
                 let base_out = dst_ptr as *mut u8;
                 let count = src_bytes.len() / stride_in;
+                // Layout de entrada pelo FVF (não pelo stride — o
+                // `D3DFVF_TEXCOORDSIZE3(0)` muda o nº de componentes da
+                // UV sem mudar o stride base): 0x102 (x,y,z,u,v),
+                // 0x142 (x,y,z,difusa,u,v), 0x152
+                // (x,y,z,normal,difusa,u,v), 0x112 (x,y,z,normal,u,v).
+                // A difusa do 0x142/0x152 é real (preservada); a do
+                // 0x102/0x112 não existe (branca opaca).
+                let (n_off, d_off, uv_off, uv_count) = fvf_texcoord_layout(fvf);
                 for i in 0..count {
                     let v = base_in.add(i * stride_in) as *const f32;
                     let x = v.read();
                     let y = v.add(1).read();
                     let z = v.add(2).read();
-                    // Layout de entrada: 0x102 (20 bytes: x,y,z,u,v),
-                    // 0x142 (24 bytes: x,y,z,difusa,u,v), 0x152 (36
-                    // bytes: x,y,z,normal,difusa,u,v — a normal é
-                    // descartada) ou 0x112 (32 bytes: x,y,z,normal,u,v
-                    // — a normal é descartada, sem difusa: branco
-                    // opaco, como o 0x102). A difusa do 0x142/0x152 é
-                    // real (preservada); a do 0x102/0x112 não existe
-                    // (branca opaca).
-                    let (diffuse, u, vv) = if stride_in == 24 {
-                        let d = (base_in.add(i * stride_in) as *const u32)
-                            .add(3)
-                            .read();
-                        (d, v.add(4).read(), v.add(5).read())
-                    } else if stride_in == 36 {
-                        let d = (base_in.add(i * stride_in) as *const u32)
-                            .add(6)
-                            .read();
-                        (d, v.add(7).read(), v.add(8).read())
-                    } else if stride_in == 32 {
-                        // 0x112: normal em v[3..6] (descartada), UV em
-                        // v[6], v[7]; sem difusa.
-                        (0xffff_ffff, v.add(6).read(), v.add(7).read())
-                    } else {
-                        (0xffff_ffff, v.add(3).read(), v.add(4).read())
-                    };
+                    let normal =
+                        n_off.map(|o| [v.add(o).read(), v.add(o + 1).read(), v.add(o + 2).read()]);
+                    let diffuse = d_off.map_or(0xffff_ffff, |o| {
+                        (base_in.add(i * stride_in) as *const u32).add(o).read()
+                    });
+                    let avail = stride_in / 4 - uv_off.min(stride_in / 4);
+                    let uv_n = uv_count.min(avail);
+                    let uv = std::slice::from_raw_parts(v.add(uv_off), uv_n);
+                    let coord = gen_texcoord(
+                        tex.tci,
+                        normal,
+                        [x, y, z],
+                        uv,
+                        tex.world_view.as_ref(),
+                        tex.local_viewer,
+                    );
                     // clip = (x, y, z, 1) · M (vetor-linha, M row-major).
                     let cx = x * m[0] + y * m[4] + z * m[8] + m[12];
                     let cy = x * m[1] + y * m[5] + z * m[9] + m[13];
@@ -1838,12 +1955,42 @@ impl VulkanGpu {
                         o.add(2).write((cz / cw).clamp(0.0, 1.0));
                         o.add(3).write(1.0);
                     }
-                    // Difusa (real no 0x142, branca opaca no 0x102) + UV.
+                    // Difusa (real no 0x142, branca opaca no 0x102) +
+                    // coordenada de textura (`tex_dim` componentes).
                     (base_out.add(i * out_stride) as *mut u32)
                         .add(4)
                         .write(diffuse);
+                    o.add(5).write(coord[0]);
+                    o.add(6).write(coord[1]);
+                    if tex_dim == 3 {
+                        o.add(7).write(coord[2]);
+                    }
+                }
+            } else if tex_dim == 3 {
+                // 0x144 com cubo/volume e TCI passthrough: expande cada
+                // vértice de 28 para 32 bytes — (x, y) de tela para NDC,
+                // `rhw` para 1.0, `z` para profundidade NDC, e a UV
+                // vira `(u, v, 0)`. O TCI não gera coords aqui (o
+                // vértice 0x144 não tem normal e a posição é de tela).
+                let count = src_bytes.len() / stride_in;
+                for i in 0..count {
+                    let v = src_ptr.add(i * stride_in) as *const f32;
+                    let x = v.read();
+                    let y = v.add(1).read();
+                    let z = v.add(2).read();
+                    let rhw = v.add(3).read();
+                    let diffuse = (v as *const u32).add(4).read();
+                    let u = v.add(5).read();
+                    let vv = v.add(6).read();
+                    let o = (dst_ptr as *mut u8).add(i * out_stride) as *mut f32;
+                    o.write(x * (2.0 / w) - 1.0);
+                    o.add(1).write(y * (2.0 / h) - 1.0);
+                    o.add(2).write((z * rhw).clamp(0.0, 1.0));
+                    o.add(3).write(1.0);
+                    (o as *mut u32).add(4).write(diffuse);
                     o.add(5).write(u);
                     o.add(6).write(vv);
+                    o.add(7).write(0.0);
                 }
             } else {
                 std::ptr::copy_nonoverlapping(
@@ -1900,12 +2047,54 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    /// Pipeline para (FVF, topologia, stride, texturizado, blend), criado
-    /// sob demanda e cacheado. Só o FVF 0x144 existe por enquanto (os
-    /// 0x102, 0x142, 0x152 e 0x112 são normalizados para 0x144/28 no
+    /// Módulo do fragment shader de cubemap (amostra Cube com `vec3`).
+    fn fs_cube_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_cube_module {
+            return Ok(m);
+        }
+        let words = spirv::cube_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS cubo inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_cube_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do fragment shader de volume 3D (amostra imagem 3D com `vec3`).
+    fn fs_volume_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_volume_module {
+            return Ok(m);
+        }
+        let words = spirv::volume_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS volume inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_volume_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do vertex shader passthrough com UV `vec3` (cubos/volumes).
+    fn vs_module3(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.vs_module3 {
+            return Ok(m);
+        }
+        let words = spirv::passthrough_vs3();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS vec3 inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.vs_module3 = Some(module);
+        Ok(module)
+    }
+
+    /// Pipeline para (FVF, topologia, stride, texturizado, blend, kind),
+    /// criado sob demanda e cacheado. Só o FVF 0x144 existe por enquanto
+    /// (os 0x102, 0x142, 0x152 e 0x112 são normalizados para 0x144/28 no
     /// `record_and_submit_frame`, porque o `prepara_vertices` expande os
     /// vértices); o chamador já filtra outros FVFs no `submit` (ver
-    /// `draws_skipped_fvf`).
+    /// `draws_skipped_fvf`). O `kind` decide o VS/FS e o formato do
+    /// atributo de texcoord: cubos/volumes usam UV `vec3` (32 bytes de
+    /// stride) e os shaders `passthrough_vs3`/`cube_fs`/`volume_fs`;
+    /// 2D usa UV `vec2` (28 bytes) e `passthrough_vs`/`textured_fs`.
     fn pipeline_for(
         &mut self,
         fvf: u32,
@@ -1914,17 +2103,11 @@ impl VulkanGpu {
         textured: bool,
         blend: (bool, Blend, Blend),
         depth_test: bool,
+        kind: TextureKind,
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
         let key = (
-            fvf,
-            topology,
-            stride,
-            textured,
-            blend.0,
-            blend.1,
-            blend.2,
-            depth_test,
+            fvf, topology, stride, textured, blend.0, blend.1, blend.2, depth_test, kind,
         );
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
@@ -1932,9 +2115,17 @@ impl VulkanGpu {
         if fvf != FVF_XYZRHW_DIFFUSE_TEX1 {
             return Err(EmuError::Gpu(format!("FVF {fvf:#06x} sem pipeline")));
         }
-        let vs = self.vs_module()?;
+        let vs = if kind == TextureKind::TwoD {
+            self.vs_module()?
+        } else {
+            self.vs_module3()?
+        };
         let fs = if textured {
-            self.fs_textured_module()?
+            match kind {
+                TextureKind::TwoD => self.fs_textured_module()?,
+                TextureKind::Cube => self.fs_cube_module()?,
+                TextureKind::Volume => self.fs_volume_module()?,
+            }
         } else {
             self.fs_module()?
         };
@@ -1942,11 +2133,16 @@ impl VulkanGpu {
         let render_pass = self.render_pass(false)?;
         // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
         // (B8G8R8A8 — o formato já entrega RGBA na ordem certa) + TEX1
-        // (vec2 float, não consumido pelo shader por enquanto).
+        // (vec2 float em 2D, vec3 float em cubo/volume).
         let binding = vk::VertexInputBindingDescription::default()
             .binding(0)
             .stride(stride)
             .input_rate(vk::VertexInputRate::VERTEX);
+        let (uv_format, uv_offset) = if kind == TextureKind::TwoD {
+            (vk::Format::R32G32_SFLOAT, 20)
+        } else {
+            (vk::Format::R32G32B32_SFLOAT, 20)
+        };
         let attrs = [
             vk::VertexInputAttributeDescription::default()
                 .location(0)
@@ -1961,8 +2157,8 @@ impl VulkanGpu {
             vk::VertexInputAttributeDescription::default()
                 .location(2)
                 .binding(0)
-                .format(vk::Format::R32G32_SFLOAT)
-                .offset(20),
+                .format(uv_format)
+                .offset(uv_offset),
         ];
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
@@ -2115,20 +2311,38 @@ impl VulkanGpu {
         for d in draws {
             // A textura pode ter sido destruída depois do Draw: nesse caso
             // o draw cai para o pipeline difuso (a textura some, o draw não).
-            let descriptor_set = d.texture.and_then(|t| {
-                self.textures.get(&t).map(|tex| tex.descriptor_set)
-            });
+            let descriptor_set = d
+                .texture
+                .and_then(|t| self.textures.get(&t).map(|tex| tex.descriptor_set));
             let textured = descriptor_set.is_some();
+            // Tipo da textura do stage 0 (decide o FS e o formato do
+            // atributo de texcoord): sem textura (ou destruída), 2D.
+            let kind = d
+                .texture
+                .and_then(|t| self.textures.get(&t).map(|tex| tex.kind))
+                .unwrap_or(TextureKind::TwoD);
+            let tex = TexGen {
+                kind,
+                tci: (d.texcoord_index >> 16) & 0xFFFF,
+                world_view: d.world_view,
+                local_viewer: d.local_viewer,
+            };
             // Os FVFs 0x102, 0x142, 0x152 e 0x112 usam o pipeline 0x144
             // (o `prepara_vertices` expande os vértices para o layout
             // 0x144): mesma chave de cache, sem pipeline novo. Vale
             // também para o passe MODULATE (que lê o mesmo buffer
-            // preparado, já com a difusa real do 0x142/0x152).
-            let (pipeline_fvf, pipeline_stride) = match d.fvf {
+            // preparado, já com a difusa real do 0x142/0x152). A
+            // comparação usa o FVF base (`& 0xFFFF`) — as variantes com
+            // `D3DFVF_TEXCOORDSIZE*` (ex.: 0x10102) normalizam para o
+            // mesmo pipeline; o stride do pipeline é o da saída do
+            // `prepara_vertices` (28 com UV `vec2`, 32 com `vec3`).
+            let out_stride = if tex.tex_dim() == 3 { 32 } else { 28 };
+            let (pipeline_fvf, pipeline_stride) = match d.fvf & 0xFFFF {
                 FVF_XYZ_TEX1
                 | FVF_XYZ_DIFFUSE_TEX1
                 | FVF_XYZ_NORMAL_DIFFUSE_TEX1
-                | FVF_XYZ_NORMAL_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, 28),
+                | FVF_XYZ_NORMAL_TEX1
+                | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
                 _ => (d.fvf, d.stride),
             };
             // MODULATE em dois passes: a aritmética float do FS devolve 0
@@ -2146,13 +2360,13 @@ impl VulkanGpu {
             // o 0x102.
             // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152/0x112 — o
             // `pipeline_fvf` já foi normalizado para 0x144, então usa o
-            // `d.fvf` original). Os draws 2D 0x144 seguem a ordem de
-            // pintor, como antes.
-            let depth_test = d.fvf != FVF_XYZRHW_DIFFUSE_TEX1;
+            // `d.fvf` original, no FVF base). Os draws 2D 0x144 seguem a
+            // ordem de pintor, como antes.
+            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1;
             let modulate = if textured
                 && !d.blend.0
-                && d.fvf != FVF_XYZ_TEX1
-                && d.fvf != FVF_XYZ_NORMAL_TEX1
+                && (d.fvf & 0xFFFF) != FVF_XYZ_TEX1
+                && (d.fvf & 0xFFFF) != FVF_XYZ_NORMAL_TEX1
             {
                 match self.pipeline_for(
                     pipeline_fvf,
@@ -2161,6 +2375,7 @@ impl VulkanGpu {
                     false,
                     (true, Blend::DstColor, Blend::Zero),
                     depth_test,
+                    kind,
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -2178,6 +2393,7 @@ impl VulkanGpu {
                 textured,
                 d.blend,
                 depth_test,
+                kind,
             ) {
                 Ok(p) => p,
                 Err(e) => {
@@ -2225,7 +2441,7 @@ impl VulkanGpu {
                     None => continue, // buffer destruído depois do Draw; ignora
                 }
             };
-            match self.prepara_vertices(src_bytes, d.stride, d.transform.as_ref()) {
+            match self.prepara_vertices(src_bytes, d.fvf, d.stride, d.transform.as_ref(), &tex) {
                 Ok((buf, off)) => prepared.push((d, p, buf, off, descriptor_set, modulate)),
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -2642,14 +2858,19 @@ impl GpuBackend for VulkanGpu {
     fn create_texture(&mut self, desc: TextureDesc) -> EmuResult<GpuResource> {
         // As imagens têm 1 nível de mip (só o nível 0 é enviado; ver
         // `update_texture`): o sampler usa `maxLod = 0`, então a amostragem
-        // nunca lê outro nível. Cubos (`faces = 6`) viram imagem 2D por
-        // enquanto (o jogo nunca cria cubos — ver `d3d8.rs`).
-        if desc.faces != 1 {
-            eprintln!(
-                "[vulkan] textura com faces={} tratada como 2D (sem cubemap)",
-                desc.faces
-            );
-        }
+        // nunca lê outro nível.
+        // Tipo da imagem: `faces == 6` → cubemap (imagem 2D com
+        // `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` e 6 layers, uma por
+        // face, na ordem `D3DCUBEMAP_FACE_*`); `depth > 1` → imagem 3D
+        // real (`VK_IMAGE_TYPE_3D`); senão 2D. `faces` fora de {1, 6}
+        // cai para 2D (o HLE só passa 1 ou 6).
+        let kind = if desc.faces == 6 {
+            TextureKind::Cube
+        } else if desc.depth > 1 {
+            TextureKind::Volume
+        } else {
+            TextureKind::TwoD
+        };
         let (vk_format, _) = texture_vk_format(desc.format);
         let vk_format = match vk_format {
             Some(f) => f,
@@ -2666,19 +2887,33 @@ impl GpuBackend for VulkanGpu {
         let extent = vk::Extent3D {
             width: desc.extent.width.max(1),
             height: desc.extent.height.max(1),
-            depth: 1,
+            depth: match kind {
+                TextureKind::Volume => desc.depth.max(1),
+                _ => 1,
+            },
         };
-        let ci = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
+        let (view_type, layer_count) = match kind {
+            TextureKind::Cube => (vk::ImageViewType::CUBE, 6),
+            TextureKind::Volume => (vk::ImageViewType::TYPE_3D, 1),
+            TextureKind::TwoD => (vk::ImageViewType::TYPE_2D, 1),
+        };
+        let mut ci = vk::ImageCreateInfo::default()
+            .image_type(match kind {
+                TextureKind::Volume => vk::ImageType::TYPE_3D,
+                _ => vk::ImageType::TYPE_2D,
+            })
             .format(vk_format)
             .extent(extent)
             .mip_levels(1)
-            .array_layers(1)
+            .array_layers(layer_count)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
+        if kind == TextureKind::Cube {
+            ci = ci.flags(vk::ImageCreateFlags::CUBE_COMPATIBLE);
+        }
         // SAFETY: ci válido.
         let image = unsafe { self.device.create_image(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_image (textura): {e}")))?;
@@ -2708,7 +2943,14 @@ impl GpuBackend for VulkanGpu {
         // SAFETY: image e memory válidos.
         unsafe { self.device.bind_image_memory(image, memory, 0) }
             .map_err(|e| EmuError::Gpu(format!("bind_image_memory (textura): {e}")))?;
-        let view = create_image_view(&self.device, image, vk_format, vk::ImageAspectFlags::COLOR)?;
+        let view = create_image_view_typed(
+            &self.device,
+            image,
+            vk_format,
+            vk::ImageAspectFlags::COLOR,
+            view_type,
+            layer_count,
+        )?;
         let descriptor_set = self.texture_descriptor_set(view)?;
         // Limpa a imagem para branco opaco e deixa em
         // `SHADER_READ_ONLY_OPTIMAL`: draws antes de qualquer upload
@@ -2718,7 +2960,7 @@ impl GpuBackend for VulkanGpu {
             .base_mip_level(0)
             .level_count(1)
             .base_array_layer(0)
-            .layer_count(1);
+            .layer_count(layer_count);
         self.record_one_time(|device, cmd| {
             // SAFETY: objetos válidos; o comando é one-time e esperado.
             unsafe {
@@ -2773,16 +3015,24 @@ impl GpuBackend for VulkanGpu {
         })?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
-        self.textures.insert(r, VkTexture {
-            image,
-            memory,
-            view,
-            descriptor_set,
-            format: desc.format,
-            vk_format,
-            extent: desc.extent,
-            layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        });
+        self.textures.insert(
+            r,
+            VkTexture {
+                image,
+                memory,
+                view,
+                descriptor_set,
+                format: desc.format,
+                vk_format,
+                extent: desc.extent,
+                layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                kind,
+                depth: match kind {
+                    TextureKind::Volume => desc.depth.max(1),
+                    _ => 1,
+                },
+            },
+        );
         Ok(r)
     }
 
@@ -2861,7 +3111,20 @@ impl GpuBackend for VulkanGpu {
                 extent,
                 data,
                 row_pitch,
-            } => self.update_texture(texture, mip, offset, extent, &data, row_pitch),
+                layer,
+                offset_z,
+                extent_depth,
+            } => self.update_texture(
+                texture,
+                mip,
+                offset,
+                extent,
+                &data,
+                row_pitch,
+                layer,
+                offset_z,
+                extent_depth,
+            ),
             GpuCommand::SetBlend { enable, src, dst } => {
                 self.blend = (enable, src, dst);
                 Ok(())
@@ -2879,18 +3142,27 @@ impl GpuBackend for VulkanGpu {
                 fvf,
                 stride,
                 transform,
+                world_view,
+                texcoord_index,
+                local_viewer,
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
                 // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1), 0x152
                 // (XYZ+NORMAL+DIFFUSE+TEX1) e 0x112 (XYZ+NORMAL+TEX1,
                 // o mundo do Antz), expandidos para o layout 0x144 em
                 // `prepara_vertices`, têm pipeline; outros FVFs são
-                // ignorados com contador (não pintam nada).
-                if fvf != FVF_XYZRHW_DIFFUSE_TEX1
-                    && fvf != FVF_XYZ_TEX1
-                    && fvf != FVF_XYZ_DIFFUSE_TEX1
-                    && fvf != FVF_XYZ_NORMAL_DIFFUSE_TEX1
-                    && fvf != FVF_XYZ_NORMAL_TEX1
+                // ignorados com contador (não pintam nada). A comparação
+                // usa o FVF base (`fvf & 0xFFFF`) — as variantes com
+                // `D3DFVF_TEXCOORDSIZE*` (ex.: 0x10102, TEXCOORDSIZE3)
+                // têm o mesmo layout de vértice e o mesmo pipeline; só
+                // o nº de componentes da UV muda (ver
+                // `fvf_texcoord_layout`).
+                let fvf_base = fvf & 0xFFFF;
+                if fvf_base != FVF_XYZRHW_DIFFUSE_TEX1
+                    && fvf_base != FVF_XYZ_TEX1
+                    && fvf_base != FVF_XYZ_DIFFUSE_TEX1
+                    && fvf_base != FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                    && fvf_base != FVF_XYZ_NORMAL_TEX1
                 {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
@@ -2959,6 +3231,9 @@ impl GpuBackend for VulkanGpu {
                     fvf,
                     stride,
                     transform,
+                    world_view,
+                    texcoord_index,
+                    local_viewer,
                 });
                 Ok(())
             }
@@ -3291,10 +3566,19 @@ impl Drop for VulkanGpu {
             if let Some(m) = self.vs_module.take() {
                 self.device.destroy_shader_module(m, None);
             }
+            if let Some(m) = self.vs_module3.take() {
+                self.device.destroy_shader_module(m, None);
+            }
             if let Some(m) = self.fs_module.take() {
                 self.device.destroy_shader_module(m, None);
             }
             if let Some(m) = self.fs_textured_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_cube_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_volume_module.take() {
                 self.device.destroy_shader_module(m, None);
             }
             self.device.destroy_buffer(self.rt_buffer, None);
@@ -3376,22 +3660,204 @@ fn transform_name(t: vk::SurfaceTransformFlagsKHR) -> &'static str {
     }
 }
 
+/// Parâmetros de geração de coordenadas de textura do stage 0 para
+/// `prepara_vertices` (ver `GpuCommand::Draw`).
+#[derive(Debug, Clone, Copy)]
+struct TexGen {
+    /// Tipo da textura amarrada no stage 0 (decide `vec2` vs `vec3`).
+    kind: TextureKind,
+    /// Modo TCI do `D3DTSS_TEXCOORDINDEX` do stage 0 (bits 16+):
+    /// 0 = passthrough, 1 = CAMERASPACENORMAL, 2 = CAMERASPACEPOSITION,
+    /// 3 = CAMERASPACEREFLECTIONVECTOR, 4 = SPHEREMAP.
+    tci: u32,
+    /// world × view (row-major); `None` = TCI passthrough.
+    world_view: Option<[f32; 16]>,
+    /// `D3DRS_LOCALVIEWER` (só importa para o vetor de reflexão).
+    local_viewer: bool,
+}
+
+impl TexGen {
+    /// Nº de componentes da coordenada de textura de saída: 3 para
+    /// cubo/volume com TCI gerador de `vec3` (normal, posição,
+    /// reflexão) ou passthrough com UV `vec3` do vértice; 2 nos demais
+    /// casos (2D, SPHEREMAP, ou TCI `vec3` com textura 2D — o D3D8
+    /// usa os dois primeiros componentes da coord gerada).
+    fn tex_dim(&self) -> u32 {
+        if self.kind != TextureKind::TwoD && self.tci != 4 {
+            3
+        } else {
+            2
+        }
+    }
+}
+
+/// Layout dos componentes de um vértice no FVF, em floats a partir do
+/// início do vértice: `(normal, difusa, uv, nº de componentes da UV)`.
+/// Só cobre os FVFs suportados (0x102/0x142/0x152/0x112 e variantes
+/// com `D3DFVF_TEXCOORDSIZE*` no conjunto 0). `XYZRHW` (0x004) ocupa
+/// 4 floats; `XYZ` ocupa 3.
+fn fvf_texcoord_layout(fvf: u32) -> (Option<usize>, Option<usize>, usize, usize) {
+    let pos = if fvf & 0x004 != 0 { 4 } else { 3 };
+    let has_normal = fvf & 0x010 != 0;
+    let has_diffuse = fvf & 0x040 != 0;
+    let normal_off = if has_normal { Some(pos) } else { None };
+    let diffuse_off = if has_diffuse {
+        Some(pos + if has_normal { 3 } else { 0 })
+    } else {
+        None
+    };
+    let uv_off = pos + if has_normal { 3 } else { 0 } + if has_diffuse { 1 } else { 0 };
+    let uv_count = match (fvf >> 16) & 3 {
+        0 => 2,
+        1 => 3,
+        2 => 4,
+        _ => 1,
+    };
+    (normal_off, diffuse_off, uv_off, uv_count)
+}
+
+fn normalize3(v: [f32; 3]) -> [f32; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len < 1e-12 {
+        [0.0, 0.0, 0.0]
+    } else {
+        [v[0] / len, v[1] / len, v[2] / len]
+    }
+}
+
+/// `p · M` (vetor-linha, M row-major) para um ponto (w = 1).
+fn transform_point(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+    [
+        p[0] * m[0] + p[1] * m[4] + p[2] * m[8] + m[12],
+        p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13],
+        p[0] * m[2] + p[1] * m[6] + p[2] * m[10] + m[14],
+    ]
+}
+
+/// `d · M_rot` (só a rotação 3×3, vetor-linha) para uma direção.
+fn transform_dir(m: &[f32; 16], d: [f32; 3]) -> [f32; 3] {
+    [
+        d[0] * m[0] + d[1] * m[4] + d[2] * m[8],
+        d[0] * m[1] + d[1] * m[5] + d[2] * m[9],
+        d[0] * m[2] + d[1] * m[6] + d[2] * m[10],
+    ]
+}
+
+/// Vetor de reflexão em espaço de câmera: `R = 2(N·E)N − E`, onde `N`
+/// é a normal em espaço de câmera (normalizada) e `E` o vetor
+/// posição→olho normalizado (`LOCALVIEWER`: `normalize(−P_cam)`;
+/// senão `(0, 0, 1)`). Fallbacks (documentados — o D3D8 real não os
+/// especifica): normal zero → `(0, 0, 1)` (a face POSITIVE_Z);
+/// vértice no olho com LOCALVIEWER → `E = (0, 0, 1)`.
+fn reflection_vector(n_cam: [f32; 3], p_cam: [f32; 3], local_viewer: bool) -> [f32; 3] {
+    let n = normalize3(n_cam);
+    if n == [0.0, 0.0, 0.0] {
+        return [0.0, 0.0, 1.0];
+    }
+    let e = if local_viewer {
+        let neg = normalize3([-p_cam[0], -p_cam[1], -p_cam[2]]);
+        if neg == [0.0, 0.0, 0.0] {
+            [0.0, 0.0, 1.0]
+        } else {
+            neg
+        }
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let d = n[0] * e[0] + n[1] * e[1] + n[2] * e[2];
+    [
+        2.0 * d * n[0] - e[0],
+        2.0 * d * n[1] - e[1],
+        2.0 * d * n[2] - e[2],
+    ]
+}
+
+/// Gera a coordenada de textura do stage 0 para um vértice, na CPU
+/// (regra do llvmpipe: nenhuma aritmética float nos shaders). `tci` é
+/// o modo do `D3DTSS_TEXCOORDINDEX` (bits 16+); `normal` é a normal do
+/// vértice (se houver no FVF); `pos` a posição do vértice; `uv` a
+/// texcoord do vértice (conjunto 0); `world_view` a matriz world × view
+/// (row-major). Modos:
+/// - 0 (PASSTHRU): a UV do vértice (`[u, v, w]`; componentes que
+///   faltam viram 0).
+/// - 1 (CAMERASPACENORMAL): a normal em espaço de câmera.
+/// - 2 (CAMERASPACEPOSITION): a posição em espaço de câmera.
+/// - 3 (CAMERASPACEREFLECTIONVECTOR): `R = 2(N·E)N − E`.
+/// - 4 (SPHEREMAP): `(Nx/2 + 0.5, Ny/2 + 0.5, 0)` da normal em espaço
+///   de câmera.
+/// Sem normal ou sem `world_view`, os modos 1/3/4 caem para passthrough
+/// (o vértice não tem os dados para gerar a coord); o modo 2 sem
+/// `world_view` usa a posição do vértice. Modo desconhecido:
+/// passthrough.
+fn gen_texcoord(
+    tci: u32,
+    normal: Option<[f32; 3]>,
+    pos: [f32; 3],
+    uv: &[f32],
+    world_view: Option<&[f32; 16]>,
+    local_viewer: bool,
+) -> [f32; 3] {
+    let passthrough = || {
+        [
+            uv.first().copied().unwrap_or(0.0),
+            uv.get(1).copied().unwrap_or(0.0),
+            uv.get(2).copied().unwrap_or(0.0),
+        ]
+    };
+    match tci {
+        1 | 3 | 4 => {
+            let (Some(n), Some(wv)) = (normal, world_view) else {
+                return passthrough();
+            };
+            let n_cam = normalize3(transform_dir(wv, n));
+            match tci {
+                1 => n_cam,
+                3 => {
+                    let p_cam = transform_point(wv, pos);
+                    reflection_vector(n_cam, p_cam, local_viewer)
+                }
+                // 4 = SPHEREMAP.
+                _ => [n_cam[0] * 0.5 + 0.5, n_cam[1] * 0.5 + 0.5, 0.0],
+            }
+        }
+        2 => match world_view {
+            Some(wv) => transform_point(wv, pos),
+            None => pos,
+        },
+        _ => passthrough(),
+    }
+}
+
 fn create_image_view(
     device: &ash::Device,
     image: vk::Image,
     format: vk::Format,
     aspect: vk::ImageAspectFlags,
 ) -> EmuResult<vk::ImageView> {
+    create_image_view_typed(device, image, format, aspect, vk::ImageViewType::TYPE_2D, 1)
+}
+
+/// View de imagem com tipo e nº de layers explícitos: cubos usam
+/// `TYPE_CUBE` com 6 layers (uma por face, na ordem
+/// `D3DCUBEMAP_FACE_*`); volumes 3D usam `TYPE_3D` com 1 layer.
+fn create_image_view_typed(
+    device: &ash::Device,
+    image: vk::Image,
+    format: vk::Format,
+    aspect: vk::ImageAspectFlags,
+    view_type: vk::ImageViewType,
+    layer_count: u32,
+) -> EmuResult<vk::ImageView> {
     let ci = vk::ImageViewCreateInfo::default()
         .image(image)
-        .view_type(vk::ImageViewType::TYPE_2D)
+        .view_type(view_type)
         .format(format)
         .subresource_range(vk::ImageSubresourceRange {
             aspect_mask: aspect,
             base_mip_level: 0,
             level_count: 1,
             base_array_layer: 0,
-            layer_count: 1,
+            layer_count,
         });
     // SAFETY: ci válido; device válido.
     unsafe { device.create_image_view(&ci, None) }
@@ -3565,6 +4031,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -3634,6 +4103,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -3683,6 +4155,7 @@ mod tests {
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .unwrap();
         // Linhas: y=0 (topo): vermelho, verde; y=1: azul, branco.
@@ -3699,6 +4172,9 @@ mod tests {
             extent: Extent2D { width: 2, height: 2 },
             data: tex_data,
             row_pitch: 8,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
         })
         .unwrap();
 
@@ -3744,6 +4220,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -3761,7 +4240,10 @@ mod tests {
         // Os cantos do triângulo carregam as cores dos texels (não-brancos).
         let nonwhite = px
             .chunks_exact(4)
-            .filter(|p| !(p[0] == 255 && p[1] == 255 && p[2] == 255) && (p[0] != 0 || p[1] != 0 || p[2] != 0))
+            .filter(|p| {
+                !(p[0] == 255 && p[1] == 255 && p[2] == 255)
+                    && (p[0] != 0 || p[1] != 0 || p[2] != 0)
+            })
             .count();
         assert!(
             nonwhite > 1000,
@@ -3797,6 +4279,7 @@ mod tests {
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .unwrap();
         gpu.submit(GpuCommand::UpdateTexture {
@@ -3806,6 +4289,9 @@ mod tests {
             extent: Extent2D { width: 1, height: 1 },
             data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
             row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
         })
         .unwrap();
 
@@ -3856,6 +4342,9 @@ mod tests {
                 0.0, 0.0, 1.0, 0.0, //
                 0.0, 0.0, 0.0, 1.0,
             ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -3912,6 +4401,7 @@ mod tests {
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .unwrap();
         gpu.submit(GpuCommand::UpdateTexture {
@@ -3921,6 +4411,9 @@ mod tests {
             extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco
             row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
         })
         .unwrap();
 
@@ -3973,6 +4466,9 @@ mod tests {
                 0.0, 0.0, 1.0, 0.0, //
                 0.0, 0.0, 0.0, 1.0,
             ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -4021,6 +4517,7 @@ mod tests {
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .unwrap();
         gpu.submit(GpuCommand::UpdateTexture {
@@ -4030,6 +4527,9 @@ mod tests {
             extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0x80], // branco, alfa 128
             row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
         })
         .unwrap();
         gpu.submit(GpuCommand::SetBlend {
@@ -4075,6 +4575,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -4114,6 +4617,7 @@ mod tests {
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .unwrap();
         gpu.submit(GpuCommand::UpdateTexture {
@@ -4123,6 +4627,9 @@ mod tests {
             extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco
             row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
         })
         .unwrap();
         let vb = gpu
@@ -4162,6 +4669,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -4243,6 +4753,9 @@ mod tests {
             fvf: FVF_XYZRHW_DIFFUSE_TEX1,
             stride: FVF_144_STRIDE,
             transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         })
         .unwrap();
         // O jogo sobrescreve o VB dinâmico DEPOIS do Draw e ANTES do
@@ -4366,6 +4879,9 @@ mod tests {
             fvf: FVF_XYZ_DIFFUSE_TEX1,
             stride: 24,
             transform: Some(identity),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
         };
         let black = ClearColor {
             r: 0.0,
@@ -4430,6 +4946,357 @@ mod tests {
             nao_pretos(&px) > 1000,
             "triângulo deveria pintar pixels, só {} não-pretos",
             nao_pretos(&px)
+        );
+    }
+    // --- Cubo/volume (D3D8 cube/volume) ---
+
+    #[test]
+    fn tci_reflexao_vetor_casos() {
+        // Superfície de frente para o olho, vértice a z=5 em espaço de
+        // câmera: E = (0,0,-1), N = (0,0,1) → R = (0,0,-1).
+        assert_eq!(
+            reflection_vector([0.0, 0.0, 1.0], [0.0, 0.0, 5.0], true),
+            [0.0, 0.0, -1.0]
+        );
+        // Normal lateral: N·E = 0 → R = -E = (0,0,1) (face +Z).
+        assert_eq!(
+            reflection_vector([1.0, 0.0, 0.0], [0.0, 0.0, 5.0], true),
+            [0.0, 0.0, 1.0]
+        );
+        // Sem LOCALVIEWER, E = (0,0,1) sempre.
+        assert_eq!(
+            reflection_vector([0.0, 0.0, -1.0], [0.0, 0.0, 5.0], false),
+            [0.0, 0.0, 1.0]
+        );
+        // Normal zero → fallback (0,0,1), sem NaN.
+        assert_eq!(
+            reflection_vector([0.0, 0.0, 0.0], [0.0, 0.0, 5.0], true),
+            [0.0, 0.0, 1.0]
+        );
+        // Vértice no olho com LOCALVIEWER → E = (0,0,1).
+        assert_eq!(
+            reflection_vector([0.0, 0.0, -1.0], [0.0, 0.0, 0.0], true),
+            [0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn fvf_texcoord_layout_casos() {
+        assert_eq!(fvf_texcoord_layout(0x102), (None, None, 3, 2));
+        assert_eq!(fvf_texcoord_layout(0x142), (None, Some(3), 4, 2));
+        assert_eq!(fvf_texcoord_layout(0x152), (Some(3), Some(6), 7, 2));
+        assert_eq!(fvf_texcoord_layout(0x112), (Some(3), None, 6, 2));
+        assert_eq!(fvf_texcoord_layout(0x10102), (None, None, 3, 3));
+        assert_eq!(fvf_texcoord_layout(0x144), (None, Some(4), 5, 2));
+    }
+
+    #[test]
+    fn gen_texcoord_casos() {
+        let ident: [f32; 16] = [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        // Passthrough usa a UV do vértice (w=0 quando só há 2).
+        assert_eq!(
+            gen_texcoord(0, None, [0.0, 0.0, 0.0], &[0.25, 0.75], None, true),
+            [0.25, 0.75, 0.0]
+        );
+        // Normal em espaço de câmera com world×view identidade.
+        assert_eq!(
+            gen_texcoord(
+                1,
+                Some([0.0, 0.0, -1.0]),
+                [0.0, 0.0, 5.0],
+                &[],
+                Some(&ident),
+                true
+            ),
+            [0.0, 0.0, -1.0]
+        );
+        // Posição em espaço de câmera.
+        assert_eq!(
+            gen_texcoord(2, None, [1.0, 2.0, 3.0], &[], Some(&ident), true),
+            [1.0, 2.0, 3.0]
+        );
+        // Reflexão: normal (0,0,-1), vértice a z=5 → (0,0,-1).
+        assert_eq!(
+            gen_texcoord(
+                3,
+                Some([0.0, 0.0, -1.0]),
+                [0.0, 0.0, 5.0],
+                &[],
+                Some(&ident),
+                true
+            ),
+            [0.0, 0.0, -1.0]
+        );
+        // Spheremap: normal (0,0,1) → centro da esfera.
+        assert_eq!(
+            gen_texcoord(
+                4,
+                Some([0.0, 0.0, 1.0]),
+                [0.0, 0.0, 5.0],
+                &[],
+                Some(&ident),
+                true
+            ),
+            [0.5, 0.5, 0.0]
+        );
+        // Sem world_view, o modo normal cai para passthrough.
+        assert_eq!(
+            gen_texcoord(
+                1,
+                Some([0.0, 0.0, -1.0]),
+                [0.0, 0.0, 5.0],
+                &[0.1, 0.2],
+                None,
+                true
+            ),
+            [0.1, 0.2, 0.0]
+        );
+    }
+
+    /// Cubo 1×1 por face com cores distintas + quad FVF 0x152 com
+    /// `D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR`: o centro do quad tem
+    /// normal (0,0,-1) e está a z=5 em espaço de câmera, então o vetor
+    /// de reflexão é (0,0,-1) → face NEGATIVE_Z (ciano). Valida o
+    /// caminho cubo de ponta a ponta: imagem CUBE_COMPATIBLE, upload
+    /// por face (layer), VS com UV vec3, FS `cube_fs`.
+    #[test]
+    fn draw_cubo_com_vetor_reflexao_amostra_face_negativa_z() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 6,
+                depth: 1,
+            })
+            .unwrap();
+        // Cores por face (BGRA na memória): +X vermelho, -X verde, +Y
+        // azul, -Y amarelo, +Z magenta, -Z ciano.
+        let face_colors: [[u8; 4]; 6] = [
+            [0x00, 0x00, 0xFF, 0xFF],
+            [0x00, 0xFF, 0x00, 0xFF],
+            [0xFF, 0x00, 0x00, 0xFF],
+            [0x00, 0xFF, 0xFF, 0xFF],
+            [0xFF, 0x00, 0xFF, 0xFF],
+            [0xFF, 0xFF, 0x00, 0xFF],
+        ];
+        for (face, color) in face_colors.iter().enumerate() {
+            gpu.submit(GpuCommand::UpdateTexture {
+                texture: tex,
+                mip: 0,
+                offset: (0, 0),
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                data: color.to_vec(),
+                row_pitch: 4,
+                layer: face as u32,
+                offset_z: 0,
+                extent_depth: 1,
+            })
+            .unwrap();
+        }
+        // Quad 0x152 (XYZ+NORMAL+DIFFUSE+TEX1, stride 36) em NDC
+        // (matriz identidade): x,y ∈ [-0.5, 0.5], z=5; normal
+        // (0,0,-1); difusa branca opaca; UV (0,0) — ignorada pelo TCI.
+        const FVF_152_STRIDE: u32 = 36;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_152_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&5.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // nx
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // ny
+            data.extend_from_slice(&(-1.0f32).to_le_bytes()); // nz
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difusa
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // u
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // v
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_NORMAL_DIFFUSE_TEX1,
+            stride: FVF_152_STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            texcoord_index: 0x0003_0000, // CAMERASPACEREFLECTIONVECTOR | 0
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert_eq!(
+            (b, g, r, a),
+            (255, 255, 0, 255),
+            "centro do quad deveria ser ciano (face NEGATIVE_Z), saiu BGRA=({b},{g},{r},{a})"
+        );
+    }
+
+    /// Volume 1×1×4 com fatias de cores distintas + quad FVF 0x10102
+    /// (XYZ+TEX1+TEXCOORDSIZE3, stride 24) com texcoord (0.5, 0.5,
+    /// 0.625) — o centro do texel da fatia 2 (azul). Valida o caminho
+    /// volume de ponta a ponta: imagem TYPE_3D, upload multi-fatia,
+    /// VS com UV vec3, FS `volume_fs`.
+    #[test]
+    fn draw_volume_com_texcoord_3d_amostra_fatia() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 4,
+            })
+            .unwrap();
+        // Fatias (BGRA): 0 vermelho, 1 verde, 2 azul, 3 branco.
+        let vol_data: Vec<u8> = vec![
+            0x00, 0x00, 0xFF, 0xFF, //
+            0x00, 0xFF, 0x00, 0xFF, //
+            0xFF, 0x00, 0x00, 0xFF, //
+            0xFF, 0xFF, 0xFF, 0xFF, //
+        ];
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
+            data: vol_data,
+            row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 4,
+        })
+        .unwrap();
+        // Quad 0x10102 (XYZ+TEX1+TEXCOORDSIZE3, stride 24) em NDC
+        // (matriz identidade): x,y ∈ [-0.5, 0.5], z=0; texcoord
+        // (0.5, 0.5, 0.625) — centro do texel da fatia 2.
+        const FVF_102_SIZE3_STRIDE: u32 = 24;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_102_SIZE3_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&0.5f32.to_le_bytes()); // u
+            data.extend_from_slice(&0.5f32.to_le_bytes()); // v
+            data.extend_from_slice(&0.625f32.to_le_bytes()); // w
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_TEX1 | 0x0001_0000, // TEXCOORDSIZE3(0)
+            stride: FVF_102_SIZE3_STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert_eq!(
+            (b, g, r, a),
+            (255, 0, 0, 255),
+            "centro do quad deveria ser azul (fatia 2 do volume), saiu BGRA=({b},{g},{r},{a})"
         );
     }
 }
