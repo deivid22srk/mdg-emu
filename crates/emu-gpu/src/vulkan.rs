@@ -1847,11 +1847,15 @@ impl VulkanGpu {
     /// Copia os vértices para a arena de scratch já em NDC (conversão
     /// na CPU — ver o comentário do módulo).
     ///
-    /// Sem `transform` (FVF 0x144, XYZRHW): copia o buffer e converte
-    /// cada vértice in loco — (x, y) de tela para NDC, `rhw` para 1.0 e
-    /// `z` para profundidade NDC. Com `tex.tex_dim() == 3` (cubo/volume
-    /// com TCI passthrough), cada vértice é expandido de 28 para 32
-    /// bytes e a UV vira `(u, v, 0)`.
+    /// Sem `transform` (FVF 0x144, XYZRHW): converte cada vértice —
+    /// (x, y) de tela para NDC, `rhw` para 1.0 e `z` para profundidade
+    /// NDC — e emite sempre o layout canônico de 28 bytes (32 com
+    /// UV `vec3`), qualquer que seja o stride de entrada: com stride
+    /// 28 o buffer é copiado e convertido in loco; com stride != 28
+    /// (ex.: 20, sem TEX1) cada vértice é expandido e a UV é
+    /// sintetizada como (0, 0) quando o buffer não a tem. Com
+    /// `tex.tex_dim() == 3` (cubo/volume), cada vértice é expandido
+    /// para 32 bytes e a UV vira `(u, v, 0)`.
     ///
     /// Com `transform` (FVF 0x102, XYZ+TEX1, stride 20, FVF 0x142,
     /// XYZ+DIFFUSE+TEX1, stride 24, ou FVF 0x152,
@@ -1883,15 +1887,14 @@ impl VulkanGpu {
         let stride_in = stride as usize;
         let tex_dim = tex.tex_dim() as usize;
         // Layout de saída (0x144): 16 (pos) + 4 (difusa) + tex_dim*4.
-        // Sem transform e tex_dim == 2, a saída é o buffer original
-        // (28 bytes); com tex_dim == 3, expande para 32.
-        let out_stride = if transform.is_some() {
-            20 + tex_dim * 4
-        } else if tex_dim == 3 {
-            32
-        } else {
-            stride_in
-        };
+        // O stride de saída é canônico — 28 bytes (32 com UV `vec3`)
+        // — INDEPENDENTE do stride de entrada: é o stride que o
+        // pipeline usa (ver `record_and_submit_frame`). Um draw 0x144
+        // com stride != 28 (ex.: 20, sem TEX1, como o `d3d8test.exe`)
+        // é expandido vértice a vértice abaixo; sem isso o pipeline
+        // leria os vértices 1+ nos offsets errados e a geometria
+        // degenerava (tela sólida).
+        let out_stride = 20 + tex_dim * 4;
         let size = (src_bytes.len() / stride_in * out_stride) as vk::DeviceSize;
         let (buffer, memory, offset) = self.scratch_alloc(size)?;
         let w = self.rt_extent.width as f32;
@@ -1968,11 +1971,16 @@ impl VulkanGpu {
                 }
             } else if tex_dim == 3 {
                 // 0x144 com cubo/volume e TCI passthrough: expande cada
-                // vértice de 28 para 32 bytes — (x, y) de tela para NDC,
+                // vértice para 32 bytes — (x, y) de tela para NDC,
                 // `rhw` para 1.0, `z` para profundidade NDC, e a UV
                 // vira `(u, v, 0)`. O TCI não gera coords aqui (o
                 // vértice 0x144 não tem normal e a posição é de tela).
+                // A UV só existe no buffer quando `stride_in >= 28`
+                // (o layout 0x144 tem 28 bytes); com stride menor
+                // (ex.: 20, sem TEX1) ela é sintetizada como (0, 0)
+                // em vez de ler o vértice seguinte.
                 let count = src_bytes.len() / stride_in;
+                let has_uv = stride_in >= 28;
                 for i in 0..count {
                     let v = src_ptr.add(i * stride_in) as *const f32;
                     let x = v.read();
@@ -1980,8 +1988,11 @@ impl VulkanGpu {
                     let z = v.add(2).read();
                     let rhw = v.add(3).read();
                     let diffuse = (v as *const u32).add(4).read();
-                    let u = v.add(5).read();
-                    let vv = v.add(6).read();
+                    let (u, vv) = if has_uv {
+                        (v.add(5).read(), v.add(6).read())
+                    } else {
+                        (0.0, 0.0)
+                    };
                     let o = (dst_ptr as *mut u8).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
@@ -1992,7 +2003,7 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                     o.add(7).write(0.0);
                 }
-            } else {
+            } else if stride_in == 28 {
                 std::ptr::copy_nonoverlapping(
                     src_ptr,
                     dst_ptr as *mut u8,
@@ -2013,6 +2024,37 @@ impl VulkanGpu {
                     v.add(1).write(y * (2.0 / h) - 1.0);
                     v.add(2).write((z * rhw).clamp(0.0, 1.0));
                     v.add(3).write(1.0);
+                }
+            } else {
+                // 0x144 com stride != 28 (ex.: 20, sem TEX1, como o
+                // `d3d8test.exe`): expande cada vértice para o layout
+                // canônico de 28 bytes, sintetizando a UV como (0, 0)
+                // quando o buffer não a tem (`stride_in < 28`). Sem
+                // isso o pipeline (stride 28) leria os vértices 1+
+                // nos offsets errados e a geometria degenerava — o
+                // `d3d8test.exe` saía tela sólida.
+                let count = src_bytes.len() / stride_in;
+                let has_uv = stride_in >= 28;
+                for i in 0..count {
+                    let v = src_ptr.add(i * stride_in) as *const f32;
+                    let x = v.read();
+                    let y = v.add(1).read();
+                    let z = v.add(2).read();
+                    let rhw = v.add(3).read();
+                    let diffuse = (v as *const u32).add(4).read();
+                    let (u, vv) = if has_uv {
+                        (v.add(5).read(), v.add(6).read())
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let o = (dst_ptr as *mut u8).add(i * out_stride) as *mut f32;
+                    o.write(x * (2.0 / w) - 1.0);
+                    o.add(1).write(y * (2.0 / h) - 1.0);
+                    o.add(2).write((z * rhw).clamp(0.0, 1.0));
+                    o.add(3).write(1.0);
+                    (o as *mut u32).add(4).write(diffuse);
+                    o.add(5).write(u);
+                    o.add(6).write(vv);
                 }
             }
             self.device.unmap_memory(memory);
@@ -2335,7 +2377,9 @@ impl VulkanGpu {
             // comparação usa o FVF base (`& 0xFFFF`) — as variantes com
             // `D3DFVF_TEXCOORDSIZE*` (ex.: 0x10102) normalizam para o
             // mesmo pipeline; o stride do pipeline é o da saída do
-            // `prepara_vertices` (28 com UV `vec2`, 32 com `vec3`).
+            // `prepara_vertices` (28 com UV `vec2`, 32 com `vec3`) —
+            // o `prepara_vertices` sempre emite esse stride canônico,
+            // qualquer que seja o stride de entrada do draw.
             let out_stride = if tex.tex_dim() == 3 { 32 } else { 28 };
             let (pipeline_fvf, pipeline_stride) = match d.fvf & 0xFFFF {
                 FVF_XYZ_TEX1
@@ -3677,13 +3721,14 @@ struct TexGen {
 }
 
 impl TexGen {
-    /// Nº de componentes da coordenada de textura de saída: 3 para
-    /// cubo/volume com TCI gerador de `vec3` (normal, posição,
-    /// reflexão) ou passthrough com UV `vec3` do vértice; 2 nos demais
-    /// casos (2D, SPHEREMAP, ou TCI `vec3` com textura 2D — o D3D8
-    /// usa os dois primeiros componentes da coord gerada).
+    /// Nº de componentes da coordenada de textura de saída: 3 sempre
+    /// que a textura do stage 0 é cubo/volume (o pipeline usa UV
+    /// `vec3` e o `prepara_vertices` expande para 32 bytes — inclusive
+    /// com SPHEREMAP, cujo `gen_texcoord` já devolve `[u, v, 0.0]`);
+    /// 2 nos demais casos (textura 2D — o D3D8 usa os dois primeiros
+    /// componentes da coord gerada, mesmo com TCI `vec3`).
     fn tex_dim(&self) -> u32 {
-        if self.kind != TextureKind::TwoD && self.tci != 4 {
+        if self.kind != TextureKind::TwoD {
             3
         } else {
             2
@@ -4045,6 +4090,80 @@ mod tests {
         assert!(
             nonblack > 1000,
             "triângulo deveria pintar pixels, só {nonblack} não-pretos"
+        );
+    }
+
+    /// Regressão (revisão cube/volume, B1): triângulo FVF 0x144 com
+    /// stride 20 (XYZRHW+DIFFUSE, sem TEX1 — como o `d3d8test.exe`).
+    /// O pipeline usa stride 28 e o `prepara_vertices` expande o
+    /// buffer para o layout canônico de 28 bytes (UV sintetizada como
+    /// (0, 0)); antes do fix o pipeline lia os vértices 1+ nos
+    /// offsets errados (o `z` virava NaN dos bits da difusa) e o
+    /// triângulo degenerava — tela sólida, 0 pixels não-pretos.
+    #[test]
+    fn draw_triangulo_fvf144_stride20_pinta_pixels() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        const STRIDE20: u32 = 20;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * STRIDE20 as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        // Triângulo grande, difuso branco opaco (0xFFFFFFFF), sem UV.
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difuso
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: None,
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: STRIDE20,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let nonblack = px
+            .chunks_exact(4)
+            .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+            .count();
+        assert!(
+            nonblack > 1000,
+            "triângulo 0x144/stride 20 deveria pintar pixels, só {nonblack} não-pretos"
         );
     }
 
@@ -4980,6 +5099,50 @@ mod tests {
         );
     }
 
+    /// Regressão (revisão cube/volume, M1): `tex_dim()` é 3 sempre
+    /// que a textura é cubo/volume — inclusive com SPHEREMAP, cujo
+    /// `gen_texcoord` já devolve `[u, v, 0.0]`. Antes do fix o
+    /// SPHEREMAP devolvia 2 e o pipeline `vec3` lia 4 bytes além do
+    /// buffer de 28 bytes no último vértice (o `z` era o `x` do
+    /// vértice seguinte).
+    #[test]
+    fn tex_dim_cubo_volume_tres_mesmo_com_spheremap() {
+        let base = TexGen {
+            kind: TextureKind::TwoD,
+            tci: 0,
+            world_view: None,
+            local_viewer: true,
+        };
+        assert_eq!(base.tex_dim(), 2);
+        assert_eq!(TexGen { tci: 4, ..base }.tex_dim(), 2);
+        assert_eq!(
+            TexGen {
+                kind: TextureKind::Cube,
+                ..base
+            }
+            .tex_dim(),
+            3
+        );
+        assert_eq!(
+            TexGen {
+                kind: TextureKind::Cube,
+                tci: 4,
+                ..base
+            }
+            .tex_dim(),
+            3
+        );
+        assert_eq!(
+            TexGen {
+                kind: TextureKind::Volume,
+                tci: 4,
+                ..base
+            }
+            .tex_dim(),
+            3
+        );
+    }
+
     #[test]
     fn fvf_texcoord_layout_casos() {
         assert_eq!(fvf_texcoord_layout(0x102), (None, None, 3, 2));
@@ -5183,6 +5346,144 @@ mod tests {
             (b, g, r, a),
             (255, 255, 0, 255),
             "centro do quad deveria ser ciano (face NEGATIVE_Z), saiu BGRA=({b},{g},{r},{a})"
+        );
+    }
+
+    /// Cubo + SPHEREMAP (revisão cube/volume, M1): quad 0x152 com
+    /// normal (-1, 0, 0) → SPHEREMAP (u, v) = (0, 0.5) e w = 0 — a
+    /// direção (0, 0.5, 0) é o centro exato da face POSITIVE_Y, então
+    /// o pixel tem de ser azul puro (sem mistura de faces vizinhas:
+    /// o filtro linear do llvmpipe mistura a face vizinha perto da
+    /// borda, por isso a direção é o centro da face). Antes do fix o
+    /// `tex_dim()` era 2 com SPHEREMAP e o atributo UV `vec3` lia o
+    /// `z` do `x` do vértice seguinte: no pixel (296, 185) o `z`
+    /// lixo é ±0.87 (o quad é grande, x ∈ [-0.9, 0.9]), dominante
+    /// sobre 0.5, e o pixel saía magenta/ciano (face ±Z). O pixel
+    /// (296, 185) é o ponto de entrada (0.85, -0.85) do quad — longe
+    /// do centro (onde o `z` lixo se cancela) para discriminar o bug.
+    #[test]
+    fn draw_cubo_spheremap_amostra_face_positiva_y() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 6,
+                depth: 1,
+            })
+            .unwrap();
+        // Cores por face (BGRA na memória): +X vermelho, -X verde, +Y
+        // azul, -Y amarelo, +Z magenta, -Z ciano.
+        let face_colors: [[u8; 4]; 6] = [
+            [0x00, 0x00, 0xFF, 0xFF],
+            [0x00, 0xFF, 0x00, 0xFF],
+            [0xFF, 0x00, 0x00, 0xFF],
+            [0x00, 0xFF, 0xFF, 0xFF],
+            [0xFF, 0x00, 0xFF, 0xFF],
+            [0xFF, 0xFF, 0x00, 0xFF],
+        ];
+        for (face, color) in face_colors.iter().enumerate() {
+            gpu.submit(GpuCommand::UpdateTexture {
+                texture: tex,
+                mip: 0,
+                offset: (0, 0),
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                data: color.to_vec(),
+                row_pitch: 4,
+                layer: face as u32,
+                offset_z: 0,
+                extent_depth: 1,
+            })
+            .unwrap();
+        }
+        // Quad 0x152 (XYZ+NORMAL+DIFFUSE+TEX1, stride 36) em NDC
+        // (matriz identidade): x,y ∈ [-0.9, 0.9], z=5; normal
+        // (-1, 0, 0); difusa branca opaca; UV (0,0) — ignorada pelo
+        // TCI. O quad é grande de propósito: o `z` lixo do bug (o `x`
+        // do vértice seguinte, até 0.9) precisa dominar o 0.5 da
+        // direção correta.
+        const FVF_152_STRIDE: u32 = 36;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_152_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.9f32, -0.9f32), (0.9, -0.9), (0.9, 0.9), (-0.9, 0.9)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&5.0f32.to_le_bytes()); // z
+            data.extend_from_slice(&(-1.0f32).to_le_bytes()); // nx
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // ny
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // nz
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difusa
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // u
+            data.extend_from_slice(&0.0f32.to_le_bytes()); // v
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_NORMAL_DIFFUSE_TEX1,
+            stride: FVF_152_STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            texcoord_index: 0x0004_0000, // SPHEREMAP | 0
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        // Ponto de entrada (0.85, -0.85) → pixel (296, 185).
+        let i = (185 * w + 296) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert_eq!(
+            (b, g, r, a),
+            (255, 0, 0, 255),
+            "pixel (296,185) do quad SPHEREMAP deveria ser azul (face POSITIVE_Y), saiu BGRA=({b},{g},{r},{a})"
         );
     }
 
