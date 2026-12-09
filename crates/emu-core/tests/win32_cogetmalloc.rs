@@ -205,3 +205,93 @@ fn co_task_mem_realloc() {
     // soma com wrapping e o `end > heap_limit` não dispara — pré-existente,
     // fora do escopo; nenhum jogo pede 4 GB.)
 }
+
+/// `StringFromGUID2` formata o GUID em UTF-16 com chaves (Batman round 7):
+/// o ctor do CInputDI5Device formata o GUID do device para nomeá-lo.
+#[test]
+fn string_from_guid2_formata_guid_com_chaves() {
+    let mut m = new_machine();
+    // GUID {5944E682-C92E-11CF-BFC7-444553540000} (IID_IDirectInputDevice2).
+    let guid: [u8; 16] = [
+        0x82, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00,
+        0x00,
+    ];
+    let guid_addr = SCRATCH;
+    let out_addr = SCRATCH + 0x100;
+    m.mem.write(guid_addr, &guid).unwrap();
+    let n = call(
+        &mut m,
+        "ole32.dll",
+        "StringFromGUID2",
+        &[guid_addr, out_addr, 64],
+    );
+    assert_eq!(n, 39); // 38 chars + NUL
+    let mut bytes = vec![0u8; 39 * 2];
+    m.mem.read(out_addr, &mut bytes).unwrap();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let s = String::from_utf16(&units).unwrap();
+    assert_eq!(
+        s.trim_end_matches('\0'),
+        "{5944E682-C92E-11CF-BFC7-444553540000}"
+    );
+    // Buffer pequeno demais (cchMax < 39): 0 e nada escrito.
+    m.mem.write_u16(out_addr, 0xFFFF).unwrap();
+    let n2 = call(
+        &mut m,
+        "ole32.dll",
+        "StringFromGUID2",
+        &[guid_addr, out_addr, 10],
+    );
+    assert_eq!(n2, 0);
+    assert_eq!(m.mem.read_u16(out_addr).unwrap(), 0xFFFF);
+}
+
+/// `wcstombs` converte wide para char no locale "C" (Batman round 7): o
+/// ctor do CInputDI5Device converte o GUID formatado por StringFromGUID2.
+#[test]
+fn wcstombs_converte_wide_para_char() {
+    let mut m = new_machine();
+    let s = "{5944E682-C92E-11CF-BFC7-444553540000}";
+    let wide: Vec<u8> = s
+        .encode_utf16()
+        .chain(std::iter::once(0u16))
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    m.mem.write(SCRATCH, &wide).unwrap();
+    let n = call(
+        &mut m,
+        "msvcrt.dll",
+        "wcstombs",
+        &[SCRATCH + 0x100, SCRATCH, 64],
+    );
+    assert_eq!(n, 38); // sem o NUL
+    let bytes = m.mem.read_cstr(SCRATCH + 0x100, 64).unwrap();
+    assert_eq!(bytes, s.as_bytes());
+    // `count` corta antes do NUL: devolve `count`, sem terminador.
+    let n2 = call(
+        &mut m,
+        "msvcrt.dll",
+        "wcstombs",
+        &[SCRATCH + 0x200, SCRATCH, 5],
+    );
+    assert_eq!(n2, 5);
+    let mut five = [0u8; 5];
+    m.mem.read(SCRATCH + 0x200, &mut five).unwrap();
+    assert_eq!(&five, b"{5944");
+    // Unidade > 0x7F: (size_t)-1 (não conversível no locale "C").
+    let bad: Vec<u8> = [0xE9u16, 0u16]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    m.mem.write(SCRATCH + 0x300, &bad).unwrap();
+    let n3 = call(
+        &mut m,
+        "msvcrt.dll",
+        "wcstombs",
+        &[SCRATCH + 0x400, SCRATCH + 0x300, 64],
+    );
+    assert_eq!(n3, u32::MAX);
+}

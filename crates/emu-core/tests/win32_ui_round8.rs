@@ -122,16 +122,21 @@ fn register_class_a_guarda_classe_e_atom() {
     let wc = SCRATCH + 0x200;
     write_cstr(&mut m, name, "TestClassA");
     write_wndclass(&mut m, wc, 0x0040_A2E0, name);
-    // Primeira classe: atom 0xC001 (o valor sintético antigo).
+    // O atom é um contador GLOBAL (NEXT_ATOM começa em 0xC001) e os
+    // testes rodam em threads paralelas: o valor exato depende da
+    // ordem. O que importa é ser um atom válido (>= 0xC001) e único.
     let atom = user32(&mut m, "RegisterClassA", &[wc]);
-    assert_eq!(atom, 0xC001);
+    assert!(atom >= 0xC001, "atom={atom:#x}");
     // O WndProc foi instalado.
     assert_eq!(m.wndproc(), 0x0040_A2E0);
     // Mesmo nome de novo: falha (0).
     assert_eq!(user32(&mut m, "RegisterClassA", &[wc]), 0);
-    // Nome diferente: novo atom.
+    // Nome diferente: novo atom, maior que o anterior (o contador só
+    // avança; outro teste pode registrar entre os dois, então não
+    // afirmar o valor exato nem a consecutividade).
     write_cstr(&mut m, name, "TestClassB");
-    assert_eq!(user32(&mut m, "RegisterClassA", &[wc]), 0xC002);
+    let atom_b = user32(&mut m, "RegisterClassA", &[wc]);
+    assert!(atom_b > atom, "atom_b={atom_b:#x} atom={atom:#x}");
     // WNDCLASS nula: 0.
     assert_eq!(user32(&mut m, "RegisterClassA", &[0]), 0);
 }
