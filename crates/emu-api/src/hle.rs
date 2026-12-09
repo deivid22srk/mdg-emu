@@ -222,16 +222,6 @@ pub trait HleContext {
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
-    /// Bloqueia a thread atual à espera de um handle, com deadline virtual
-    /// (`deadline_micros` em `now_micros()`): quando o relógio virtual passa
-    /// da deadline, o escalonador acorda a thread com `WAIT_TIMEOUT`
-    /// (0x102) em `eax`. (Batman fix 58: `WaitForSingleObject` com timeout
-    /// finito.) Implementação padrão: bloqueia sem deadline.
-    fn block_current_thread_timeout(&mut self, handle: u32, deadline_micros: u64) {
-        let _ = deadline_micros;
-        self.block_current_thread(handle);
-    }
-
     /// Avança o relógio virtual em `micros` (usado por `Sleep`/timeouts).
     fn advance_clock(&mut self, micros: u64);
 
@@ -240,6 +230,25 @@ pub trait HleContext {
 
     /// Marca uma thread como terminada e acorda quem a esperava.
     fn thread_terminated(&mut self, handle: u32);
+
+    /// Suspende uma thread (`SuspendThread`): incrementa o contador de
+    /// suspensão e devolve o valor anterior; 0xFFFF_FFFF se o handle é
+    /// inválido (ou a thread já terminou). O pseudo-handle -2
+    /// (`GetCurrentThread()`) é a thread atual. O escalonador não roda
+    /// uma thread com o contador > 0. Implementação padrão: falha
+    /// (0xFFFF_FFFF).
+    fn suspend_thread(&mut self, _handle: u32) -> u32 {
+        0xFFFF_FFFF
+    }
+
+    /// Retoma uma thread (`ResumeThread`): decrementa o contador de
+    /// suspensão (se > 0) e devolve o valor anterior; 0xFFFF_FFFF se o
+    /// handle é inválido (ou a thread já terminou). Se o contador já era
+    /// 0, devolve 0 sem mudar nada. Implementação padrão: falha
+    /// (0xFFFF_FFFF).
+    fn resume_thread(&mut self, _handle: u32) -> u32 {
+        0xFFFF_FFFF
+    }
 
     /// Cria um objeto de sincronização: `kind` 0=semáforo (count inicial e
     /// máximo), 1=evento (count != 0 = sinalizado), 2=mutex. Devolve o handle.
@@ -413,6 +422,23 @@ pub trait HleContext {
     fn heap_size(&self, addr: Address) -> u32;
     /// Relógio virtual em microssegundos.
     fn now_micros(&self) -> u64;
+
+    /// Cria um timer multimídia (`timeSetEvent`): `delay_ms` é o período
+    /// em ms (0 é tratado como 1), `callback` é a função do guest ou o
+    /// handle de evento, `user` é o `dwUser`, e `flags` é
+    /// `TIME_ONESHOT(0)|TIME_PERIODIC(1)` combinado com
+    /// `TIME_CALLBACK_FUNCTION(0x00)|TIME_CALLBACK_EVENT_SET(0x10)|
+    /// TIME_CALLBACK_EVENT_PULSE(0x20)`. Devolve um id != 0, ou 0 se o
+    /// timer não pôde ser criado. Implementação padrão: falha (0).
+    fn timer_set_event(&mut self, _delay_ms: u32, _callback: u32, _user: u32, _flags: u32) -> u32 {
+        0
+    }
+
+    /// Cancela um timer multimídia (`timeKillEvent`): devolve `true` se
+    /// o id existia. Implementação padrão: `false`.
+    fn timer_kill_event(&mut self, _id: u32) -> bool {
+        false
+    }
 
     /// Avança o relógio virtual e devolve os ticks (`GetTickCount`).
     fn tick_count(&self) -> u32;

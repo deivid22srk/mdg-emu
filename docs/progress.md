@@ -281,19 +281,19 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 
 | DLL | functions | ✅ Implemented | 🟡 Partial | ❌ Stub | % implemented |
 |---|---:|---:|---:|---:|---:|
-| `kernel32` | 167 | 165 | 0 | 2 | 99% |
-| `msvcrt` | 136 | 134 | 2 | 0 | 99% |
+| `kernel32` | 167 | 167 | 0 | 0 | 100% |
+| `msvcrt` | 136 | 136 | 0 | 0 | 100% |
 | `user32` | 83 | 72 | 10 | 1 | 87% |
-| `winmm` | 15 | 14 | 1 | 0 | 93% |
+| `winmm` | 15 | 15 | 0 | 0 | 100% |
 | `opengl32` | 10 | 4 | 6 | 0 | 40% |
 | `advapi32` | 7 | 7 | 0 | 0 | 100% |
 | `gdi32` | 6 | 6 | 0 | 0 | 100% |
 | `ole32` | 5 | 5 | 0 | 0 | 100% |
 | `dinput` | 2 | 2 | 0 | 0 | 100% |
 | `shell32` | 1 | 1 | 0 | 0 | 100% |
-| **Total** | **432** | **410** | **19** | **3** | **95%** |
+| **Total** | **432** | **415** | **16** | **1** | **96%** |
 
-### `kernel32` (167 functions — 165 implemented, 0 partial, 2 stubs)
+### `kernel32` (167 functions — 167 implemented, 0 partial, 0 stubs)
 
 | Function | Status | Note |
 |---|---|---|
@@ -425,7 +425,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `ReleaseMutex` | ✅ | Releases the sync object |
 | `ReleaseSemaphore` | ✅ | Releases the semaphore and writes the previous count |
 | `ResetEvent` | ✅ | Resets the event (count=0 via HleContext::reset_sync); 0 + ERROR_INVALID_HANDLE for non-events |
-| `ResumeThread` | ❌ | Handler is unimplemented_stub — always 0 |
+| `ResumeThread` | ✅ | Real suspend-count: decrements the thread's suspend_count and returns the previous count (0 if it was already 0); 0xFFFFFFFF + ERROR_INVALID_HANDLE for an unknown handle or a terminated thread; -2 (GetCurrentThread()) is the current thread |
 | `RtlUnwind` | ✅ | Real SEH unwind (restores fs:[0] to the target frame, sets eip/eax) |
 | `SetCurrentDirectoryA` | ✅ | Validates the directory against the VFS (the exe dir maps to the VFS root; drive roots always exist); ERROR_PATH_NOT_FOUND (3) when missing |
 | `SetEndOfFile` | ✅ | Truncates the file at the current position |
@@ -441,7 +441,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `SetThreadPriority` | ✅ | Stores the per-thread priority (-15..15); ERROR_INVALID_PARAMETER / ERROR_INVALID_HANDLE otherwise |
 | `SetUnhandledExceptionFilter` | ✅ | Stores the filter and returns the previous one |
 | `Sleep` | ✅ | Advances the virtual clock by ms and yields the thread |
-| `SuspendThread` | ❌ | Handler is unimplemented_stub — always 0 |
+| `SuspendThread` | ✅ | Real suspend-count: increments the thread's suspend_count and returns the previous count; 0xFFFFFFFF + ERROR_INVALID_HANDLE for an unknown handle or a terminated thread; -2 (GetCurrentThread()) is the current thread; suspending itself yields; the scheduler skips threads with suspend_count > 0 |
 | `TerminateProcess` | ✅ | Requests the emulator exit (same handler as ExitProcess) |
 | `TlsAlloc` | ✅ | Allocates a real TLS slot |
 | `TlsFree` | ✅ | Frees the TLS slot |
@@ -465,7 +465,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `lstrlenA` | ✅ | Real length without the NUL — the Antz cutscene needs it to convert the video filename before RenderFile |
 | `lstrlenW` | ✅ | Real length in UTF-16 units, without the NUL |
 
-### `msvcrt` (136 functions — 134 implemented, 2 partial, 0 stubs)
+### `msvcrt` (136 functions — 136 implemented, 0 partial, 0 stubs)
 
 | Function | Status | Note |
 |---|---|---|
@@ -487,7 +487,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `_CIsqrt` | ✅ | Real double sqrt — MSVC _CI* intrinsic: arg in ST(0), result in ST(0) |
 | `_CItan` | ✅ | Real double tan — MSVC _CI* intrinsic: arg in ST(0), result in ST(0) |
 | `_CItanh` | ✅ | Real double tanh — MSVC _CI* intrinsic: arg in ST(0), result in ST(0) |
-| `_XcptFilter` | 🟡 | Returns 1 ('continue search') — the real SEH dispatch is in RaiseException/RtlUnwind |
+| `_XcptFilter` | ✅ | Real CRT filter (MSVC/Wine): returns EXCEPTION_EXECUTE_HANDLER (1) for the hardware fault codes (ACCESS_VIOLATION, BREAKPOINT, STACK_OVERFLOW, INT/FLT faults, ...) and EXCEPTION_CONTINUE_SEARCH (0) for everything else (C++ 0xE06D7363, user RaiseException codes) |
 | `__dllonexit` | ✅ | Registers func in the emulator DLL_EXIT_FUNCS list (never executed — DLLs are never unloaded); returns func |
 | `__getmainargs` | ✅ | Writes argc=1, argv=[module path], envp=[] |
 | `__p__commode` | ✅ | Returns a real pointer to a zeroed int (commode) |
@@ -501,7 +501,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `_chkesp` | ✅ | No-op — correct: the stack is already a mapped region managed by the interpreter, there is nothing to probe |
 | `_chkstk` | ✅ | No-op — correct: the stack is already a mapped region managed by the interpreter, there is nothing to probe |
 | `_controlfp` | ✅ | Stores the control word (mask applied) and returns the previous one; precision/rounding bits do not change FP behaviour (f64 model) |
-| `_except_handler3` | 🟡 | Returns 1 ('continue search') — the real SEH dispatch is in RaiseException/RtlUnwind |
+| `_except_handler3` | ✅ | Real SEH3 handler (ReactOS except_i386.c): walks the MSVC scope table {EnclosingLevel, Filter, Handler}, evaluates constant/function filters (with ebp = frame ebp), runs __finally handlers on unwind (local_unwind2), and transfers control to the __except handler via Context.Eip/Ebp (applied by dispatch_exception); unwind phase (EXCEPTION_UNWINDING) runs all __finally and continues the search |
 | `_exit` | ✅ | Requests the emulator exit with the code |
 | `_fileno` | ✅ | Returns the real file descriptor (fd) of the FILE* |
 | `_finite` | ✅ | Real double classification: 1 if the argument is finite (not NaN and not ±inf) |
@@ -694,7 +694,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `wsprintfA` | ✅ | Real formatting (%s/%c/%d/%u/%x/%X, width, precision, padding) — byte-by-byte, no UTF-8 expansion |
 | `wsprintfW` | ✅ | Real wide formatting (%s wide / %S ANSI / %c / %C / %d / %i / %u / %x / %X, width, padding, %%) — mirror of wsprintfA over u16 units; returns the char count |
 
-### `winmm` (15 functions — 14 implemented, 1 partial, 0 stubs)
+### `winmm` (15 functions — 15 implemented, 0 partial, 0 stubs)
 
 | Function | Status | Note |
 |---|---|---|
@@ -711,8 +711,8 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `timeEndPeriod` | ✅ | Removes one request for the period; TIMERR_NOCANDO (97) when no request exists for that period |
 | `timeGetDevCaps` | ✅ | Writes min period 1 ms / max period 1000 ms |
 | `timeGetTime` | ✅ | Returns the real virtual tick count (ms) |
-| `timeKillEvent` | ✅ | Returns TIMERR_NOERROR (0) — the timers never fire, so there is nothing to cancel |
-| `timeSetEvent` | 🟡 | Returns a fresh non-zero timer id, but the callback (lpTimeProc) never fires (audio is mute; a valid id keeps the Batman SND sound init from aborting) |
+| `timeKillEvent` | ✅ | Removes the timer and returns TIMERR_NOERROR (0); TIMERR_NOCANDO (97) for an unknown id (already fired / never existed) |
+| `timeSetEvent` | ✅ | Real multimedia timer: stores the timer (id, delay, callback, user, flags) and fires the callback from the main loop (run → fire_due_timers) when the virtual clock passes the period; TIME_ONESHOT fires 1×, TIME_PERIODIC repeats; TIME_CALLBACK_EVENT_SET/PULSE signals/pulses the event instead of calling a function. The callback only fires after the 1st frame (frames > 0): the Batman SND schedules the timer during init and the callback faults if it fires before the game is ready (the virtual clock makes init span seconds of virtual time) |
 
 ### `opengl32` (10 functions — 4 implemented, 6 partial, 0 stubs)
 

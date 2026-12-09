@@ -106,18 +106,18 @@
       {
         "name": "kernel32",
         "total": 167,
-        "implemented": 165,
+        "implemented": 167,
         "partial": 0,
-        "stub": 2,
-        "percent": 99
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "msvcrt",
         "total": 136,
-        "implemented": 134,
-        "partial": 2,
+        "implemented": 136,
+        "partial": 0,
         "stub": 0,
-        "percent": 99
+        "percent": 100
       },
       {
         "name": "user32",
@@ -130,10 +130,10 @@
       {
         "name": "winmm",
         "total": 15,
-        "implemented": 14,
-        "partial": 1,
+        "implemented": 15,
+        "partial": 0,
         "stub": 0,
-        "percent": 93
+        "percent": 100
       },
       {
         "name": "opengl32",
@@ -186,10 +186,10 @@
     ],
     "total": {
       "total": 432,
-      "implemented": 410,
-      "partial": 19,
-      "stub": 3,
-      "percent": 95
+      "implemented": 415,
+      "partial": 16,
+      "stub": 1,
+      "percent": 96
     }
   },
   "directinput": {

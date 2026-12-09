@@ -306,20 +306,26 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
     // ms, então o valor só é estado (nenhum outro efeito observável).
     static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
-    // Contador de ids para `timeSetEvent` (cada timer criado ganha um id).
-    static TIME_EVENT_NEXT_ID: std::sync::atomic::AtomicU32 =
-        std::sync::atomic::AtomicU32::new(1);
     // timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent):
-    // cria um timer multimídia e devolve um id != 0. O callback
-    // (lpTimeProc) NÃO é disparado: o som do emulador é mudo/no-op e o
-    // jogo usa o timer para agendar áudio — sem o disparo, o áudio só
-    // não avança por aqui. O importante é devolver um id válido para o
-    // jogo não abortar o init do som (o SND do Batman chama).
-    fn time_set_event(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(TIME_EVENT_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    // cria um timer multimídia e devolve um id != 0. O callback é
+    // disparado do loop principal (`run` → `fire_due_timers`) quando o
+    // relógio virtual passa do período; `TIME_ONESHOT` dispara 1×,
+    // `TIME_PERIODIC` repete. O SND do Batman usa para agendar áudio.
+    fn time_set_event(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let delay = ctx.arg32(0)?;
+        let _resolution = ctx.arg32(1)?;
+        let callback = ctx.arg32(2)?;
+        let user = ctx.arg32(3)?;
+        let flags = ctx.arg32(4)?;
+        Ok(ctx.timer_set_event(delay, callback, user, flags))
     }
-    fn time_kill_event(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(0) // TIMERR_NOERROR
+    fn time_kill_event(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let id = ctx.arg32(0)?;
+        if ctx.timer_kill_event(id) {
+            Ok(0) // TIMERR_NOERROR
+        } else {
+            Ok(97) // TIMERR_NOCANDO — id desconhecido (já disparou / nunca existiu)
+        }
     }
     // timeGetDevCaps(ptc, cbtc): TIMECAPS { wPeriodMin, wPeriodMax }.
     fn time_get_dev_caps(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
@@ -1078,6 +1084,35 @@ pub const MAT4_IDENTITY: [f32; 16] = [
 ];
 
 /// Estado completo do emulador para uma execução.
+/// Tipo de callback de um timer multimídia (`timeSetEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimerKind {
+    /// `TIME_CALLBACK_FUNCTION`: chama `lpTimeProc` (função do guest).
+    Function,
+    /// `TIME_CALLBACK_EVENT_SET`: sinaliza o evento `lpTimeProc`.
+    EventSet,
+    /// `TIME_CALLBACK_EVENT_PULSE`: pulsa o evento `lpTimeProc`.
+    EventPulse,
+}
+
+/// Um timer multimídia (`timeSetEvent`): dispara o callback quando o
+/// relógio virtual (`now_micros`) passa de `next_fire`.
+#[derive(Debug, Clone)]
+struct TimeEvent {
+    id: u32,
+    /// Período em ms (0 é tratado como 1).
+    delay_ms: u32,
+    /// Função do guest (Function) ou handle de evento (EventSet/Pulse).
+    callback: u32,
+    /// `dwUser` passado ao callback.
+    user: u32,
+    /// `TIME_PERIODIC` (repete) ou `TIME_ONESHOT` (dispara 1×).
+    periodic: bool,
+    kind: TimerKind,
+    /// Instante virtual (micros) do próximo disparo.
+    next_fire: u64,
+}
+
 pub struct Machine {
     pub mem: GuestArena,
     pub regs: Registers,
@@ -1229,6 +1264,10 @@ pub struct Machine {
     pub thread_yield: bool,
     /// Próximo handle de thread.
     next_thread_handle: u32,
+    /// Timers multimídia ativos (`timeSetEvent`).
+    timers: Vec<TimeEvent>,
+    /// Próximo id de timer multimídia (começa em 1; 0 nunca é válido).
+    next_timer_id: u32,
     /// Total de instruções executadas (estatística).
     pub instructions: u64,
     /// Quadros apresentados (estatística).
@@ -1449,20 +1488,18 @@ pub struct ThreadCtx {
     pub regs: emu_api::cpu::Registers,
     /// Estado: 0 = pronta, 1 = bloqueada, 2 = terminada.
     pub state: u8,
+    /// Contador de suspensão (`SuspendThread`/`ResumeThread`): enquanto
+    /// > 0 o escalonador não roda a thread (mesmo pronta). Suspender a
+    /// si mesma só cede a vez se houver outra thread pronta; se todas
+    /// estiverem suspensas, a atual continua (evita travar o emulador —
+    /// no Windows real o processo travaria).
+    pub suspend_count: u32,
     /// Base da pilha alocada (0 para a principal).
     pub stack_base: u32,
     /// Endereço sentinela de retorno (fim da thread).
     pub sentinel: u32,
     /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
     pub wait_handle: u32,
-    /// Se bloqueada com timeout finito (`WaitForSingleObject` com timeout
-    /// != 0 e != INFINITE): instante virtual (micros, ver `now_micros`)
-    /// em que a espera expira e a thread acorda com `WAIT_TIMEOUT`.
-    /// 0 = sem deadline (espera infinita). (Batman fix 58: sem isto a
-    /// thread de input do input_vf.dll bloqueava para sempre no
-    /// `WaitForSingleObject(stop_event, 16-elapsed)` — o timeout finito
-    /// era tratado como infinito — e o poll só rodava 1× em 700M.)
-    pub wait_deadline_micros: u64,
     /// TEB (Thread Environment Block) desta thread (`fs_base`).
     pub teb: Address,
 }
@@ -1590,6 +1627,8 @@ impl Machine {
             cur_thread: 0,
             thread_yield: false,
             next_thread_handle: 0x1000,
+            timers: Vec::new(),
+            next_timer_id: 1,
             instructions: 0,
             frames: 0,
             jit: None,
@@ -2108,10 +2147,10 @@ impl Machine {
             handle: 0,
             regs: self.regs,
             state: 0,
+            suspend_count: 0,
             stack_base: 0,
             sentinel: 0xDEAD_0000,
             wait_handle: 0,
-            wait_deadline_micros: 0,
             teb: self.teb_base,
         });
         self.cur_thread = 0;
@@ -2147,22 +2186,6 @@ impl Machine {
                 self.thread_terminated(h);
             }
         }
-        // Acorda threads cujo timeout finito expirou (Batman fix 58):
-        // `WaitForSingleObject(h, ms)` com `ms` finito volta `WAIT_TIMEOUT`
-        // (0x102) quando o relógio virtual passa da deadline. O relógio
-        // virtual (`now_micros`) avança com as instruções, então a deadline
-        // é atingida mesmo sem `Sleep`.
-        {
-            let now = self.now_micros();
-            for t in self.threads.iter_mut() {
-                if t.state == 1 && t.wait_deadline_micros != 0 && now >= t.wait_deadline_micros {
-                    t.state = 0;
-                    t.wait_handle = 0;
-                    t.wait_deadline_micros = 0;
-                    t.regs.eax = 0x102; // WAIT_TIMEOUT
-                }
-            }
-        }
         if !self.thread_yield {
             return;
         }
@@ -2171,10 +2194,10 @@ impl Machine {
         if n <= 1 {
             return;
         }
-        // Procura a próxima thread pronta.
+        // Procura a próxima thread pronta (e não suspensa).
         for step in 1..=n {
             let idx = (self.cur_thread + step) % n;
-            if self.threads[idx].state == 0 {
+            if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
                 self.cur_thread = idx;
                 self.regs = self.threads[idx].regs;
                 return;
@@ -2188,7 +2211,57 @@ impl Machine {
         // (evita deadlock em kernels onde a espera não é atendida).
         self.threads[self.cur_thread].state = 0;
         self.threads[self.cur_thread].wait_handle = 0;
-        self.threads[self.cur_thread].wait_deadline_micros = 0;
+    }
+
+    /// Dispara os timers multimídia vencidos (`timeSetEvent`).
+    ///
+    /// Chamado do loop principal (`run`), num limite de instrução (não
+    /// dentro de um handler HLE): o callback roda via `call_guest` na
+    /// thread atual — o equivalente cooperativo do Windows, onde o
+    /// callback roda numa thread própria do sistema. O callback é curto
+    /// (o SND do Batman só agenda áudio); se ele bloquear, o escalonador
+    /// trata como qualquer outra espera. `TIME_ONESHOT` dispara 1× e é
+    /// removido; `TIME_PERIODIC` reagenda a partir do instante do disparo.
+    /// `TIME_CALLBACK_EVENT_SET/PULSE` sinaliza/pulsa o evento em vez de
+    /// chamar uma função.
+    fn fire_due_timers(&mut self) {
+        if self.timers.is_empty() {
+            return;
+        }
+        let now = self.now_micros();
+        // Coleta os vencidos antes de chamar o guest (o callback pode
+        // criar/cancelar timers).
+        let mut due = Vec::new();
+        let mut i = 0;
+        while i < self.timers.len() {
+            if self.timers[i].next_fire <= now {
+                let t = self.timers[i].clone();
+                if t.periodic {
+                    self.timers[i].next_fire = now + t.delay_ms as u64 * 1000;
+                    i += 1;
+                } else {
+                    self.timers.remove(i);
+                }
+                due.push(t);
+            } else {
+                i += 1;
+            }
+        }
+        for t in due {
+            match t.kind {
+                TimerKind::Function => {
+                    // TimeProc(uTimerID, uMsg=0, dwUser, dw1=0, dw2=0).
+                    let _ = self.call_guest(t.callback, &[t.id, 0, t.user, 0, 0]);
+                }
+                TimerKind::EventSet => {
+                    let _ = self.release_sync(t.callback, 1);
+                }
+                TimerKind::EventPulse => {
+                    let _ = self.release_sync(t.callback, 1);
+                    let _ = self.reset_sync(t.callback);
+                }
+            }
+        }
     }
 
     /// Liga/desliga o JIT x86→AArch64. Faz a sondagem do dispositivo; se não
@@ -2289,6 +2362,17 @@ impl Machine {
                 self.thread_yield = true;
             }
             self.schedule_threads();
+            // Timers multimídia vencidos (`timeSetEvent`): o callback roda
+            // aqui, num limite de instrução (não dentro de um handler HLE).
+            // Só depois do 1º frame: o SND do Batman agenda o timer
+            // durante o init e o callback falha se disparar antes do jogo
+            // estar pronto (o relógio virtual faz o init durar segundos
+            // virtuais, então o timer dispara no meio do init, com o SND
+            // ainda sem estado — NULL+3 em 0x100aff6d). Depois do 1º frame
+            // o SND já inicializou e o callback é seguro.
+            if self.frames > 0 {
+                self.fire_due_timers();
+            }
             // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
             // ativa (`0x631f3c=1` + estágio 3) a cada fatia, para verificar se a
             // inatividade é o que impede o `BeginScene`.
@@ -2518,6 +2602,47 @@ impl Machine {
                             let sp = self.regs.esp;
                             self.trap_hits += 1;
                             self.trap_last_esp = sp;
+                            // TEMP-DIAG-MENU6 (round 3): crash do VB nulo em 0x4ff0b0
+                            // + ponto de checagem da fase 2 (0x434d09). Gate:
+                            // MENU6_SCAN=1. (a) t == 0x4ff0b0: loga os globais
+                            // [0x62d7f0] (flag), [0x62d7f8] (VB), [0x62d800]
+                            // (IB), [0x62d7f4] (indice) no momento do crash.
+                            // (b) t == 0x434d09: count = mem[esp+0x1c] (u32 #2),
+                            // base=[0x61f88c], cursor=[0x61f888], title?.
+                            if std::env::var("MENU6_SCAN").is_ok()
+                                && (t == 0x4ff0b0 || t == 0x434d09)
+                            {
+                                if t == 0x4ff0b0 {
+                                    let flag = self.mem.read_u32(0x62d7f0).unwrap_or(0);
+                                    let vb = self.mem.read_u32(0x62d7f8).unwrap_or(0);
+                                    let ib = self.mem.read_u32(0x62d800).unwrap_or(0);
+                                    let idx = self.mem.read_u32(0x62d7f4).unwrap_or(0);
+                                    eprintln!(
+                                        "[menu6] CRASH-SITE flag={} vb={:#x} ib={:#x} idx={} esp={:#x}",
+                                        flag, vb, ib, idx, sp
+                                    );
+                                } else {
+                                    let base = self.mem.read_u32(0x61f88c).unwrap_or(0);
+                                    let cursor = self.mem.read_u32(0x61f888).unwrap_or(0);
+                                    let count =
+                                        self.mem.read_u32(sp.wrapping_add(0x1c)).unwrap_or(0);
+                                    let mut is_title = 0u64;
+                                    if base > 0x1000 {
+                                        if let Ok(s) = self
+                                            .mem
+                                            .read_cstr(base.wrapping_add(0x2e3386), 12)
+                                        {
+                                            if s == b"Press START" {
+                                                is_title = 1;
+                                            }
+                                        }
+                                    }
+                                    eprintln!(
+                                        "[menu6] loader base={:#x} title={} count={} cursor={:#x} esp={:#x}",
+                                        base, is_title, count, cursor, sp
+                                    );
+                                }
+                            }
                             // Limite de traps logados (`EMU_TRAP_MAX`); 0 = sem limite.
                             let trap_max: u64 = std::env::var("EMU_TRAP_MAX")
                                 .ok()
@@ -3414,18 +3539,46 @@ impl Machine {
                 if std::env::var("EMU_SEH_TRACE").is_ok() {
                     eprintln!("[seh] code={code:#x} handler={handler:#x} frame={seh:#x}");
                 }
-                let ret = self
-                    .call_guest(handler, &[exc, seh, ctx, disp])
-                    .unwrap_or(0);
-                // O handler pode ter ajustado o `eip` no ContextRecord.
-                let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
-                if std::env::var("EMU_SEH_TRACE").is_ok() {
-                    eprintln!("[seh] code={code:#x} ret={ret:#x} new_eip={new_eip:#x}");
-                }
-                if ret == 1 && new_eip != 0 && new_eip != self.regs.eip {
-                    // Handler tratou e forneceu um ponto de retomada.
-                    self.regs.eip = new_eip;
-                    return true;
+                // Chama o handler via `call_guest` (pode chamar de volta o HLE).
+                // - ret 0 (ExceptionContinueExecution): retoma no Context.Eip
+                //   (um filtro devolveu CONTINUE_EXECUTION; o handler pode ter
+                //   avançado o eip para pular a instrução que falhou).
+                // - ret 1 (ExceptionContinueSearch) + ContextRecord com eip
+                //   novo: o handler achou o __except (`_except_handler3`
+                //   escreve o endereço do handler em Context.Eip e o ebp do
+                //   frame em Context.Ebp) e o fluxo vai para lá.
+                // - qualquer outro valor / falha na chamada: continua a busca
+                //   no próximo frame.
+                let eip_before = self.regs.eip;
+                match self.call_guest(handler, &[exc, seh, ctx, disp]) {
+                    Ok(0) => {
+                        let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
+                        if new_eip != 0 {
+                            self.regs.eip = new_eip;
+                        }
+                        return true;
+                    }
+                    Ok(1) => {
+                        let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
+                        if std::env::var("EMU_SEH_TRACE").is_ok() {
+                            eprintln!("[seh] code={code:#x} ret=1 new_eip={new_eip:#x}");
+                        }
+                        if new_eip != 0 && new_eip != eip_before {
+                            // Handler tratou e forneceu um ponto de retomada.
+                            self.regs.eip = new_eip;
+                            let new_ebp = self.mem.read_u32(ctx + 0xB4).unwrap_or(0);
+                            if new_ebp != 0 {
+                                self.regs.ebp = new_ebp;
+                            }
+                            return true;
+                        }
+                    }
+                    Ok(ret) => {
+                        if std::env::var("EMU_SEH_TRACE").is_ok() {
+                            eprintln!("[seh] code={code:#x} ret={ret:#x} (ignorado)");
+                        }
+                    }
+                    Err(_) => {}
                 }
                 // Mesmo retornando 1, se não deu um eip novo, seguimos a cadeia.
             }
@@ -3664,10 +3817,10 @@ impl HleContext for Machine {
             handle,
             regs,
             state: 0,
+            suspend_count: 0,
             stack_base: stack,
             sentinel,
             wait_handle: 0,
-            wait_deadline_micros: 0,
             teb,
         });
         handle
@@ -3681,16 +3834,6 @@ impl HleContext for Machine {
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
             t.wait_handle = handle;
-            t.wait_deadline_micros = 0;
-        }
-        self.thread_yield = true;
-    }
-
-    fn block_current_thread_timeout(&mut self, handle: u32, deadline_micros: u64) {
-        if let Some(t) = self.threads.get_mut(self.cur_thread) {
-            t.state = 1;
-            t.wait_handle = handle;
-            t.wait_deadline_micros = deadline_micros;
         }
         self.thread_yield = true;
     }
@@ -3721,9 +3864,51 @@ impl HleContext for Machine {
             if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                 t.state = 0;
                 t.wait_handle = 0;
-                t.wait_deadline_micros = 0;
             }
         }
+    }
+
+    fn suspend_thread(&mut self, handle: u32) -> u32 {
+        // Pseudo-handle GetCurrentThread() (-2) = a thread atual.
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else {
+            return 0xFFFF_FFFF;
+        };
+        if self.threads[idx].state == 2 {
+            return 0xFFFF_FFFF; // terminada
+        }
+        let prev = self.threads[idx].suspend_count;
+        self.threads[idx].suspend_count += 1;
+        if idx == self.cur_thread {
+            // Suspender a si mesma: cede a vez; o escalonador troca na
+            // próxima parada (se houver outra thread pronta).
+            self.thread_yield = true;
+        }
+        prev
+    }
+
+    fn resume_thread(&mut self, handle: u32) -> u32 {
+        // Pseudo-handle GetCurrentThread() (-2) = a thread atual.
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else {
+            return 0xFFFF_FFFF;
+        };
+        if self.threads[idx].state == 2 {
+            return 0xFFFF_FFFF; // terminada
+        }
+        let prev = self.threads[idx].suspend_count;
+        if prev > 0 {
+            self.threads[idx].suspend_count -= 1;
+        }
+        prev
     }
 
     fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32 {
@@ -3792,7 +3977,6 @@ impl HleContext for Machine {
                 if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                     t.state = 0;
                     t.wait_handle = 0;
-                    t.wait_deadline_micros = 0;
                 }
             }
             true
@@ -4248,6 +4432,37 @@ impl HleContext for Machine {
         // instruções por microssegundo (ordem de grandeza de um x86 rápido).
         // Isso destrava waits por timeout (`Sleep`, `timeGetTime`).
         self.clock_micros.max(self.instructions / 3)
+    }
+
+    fn timer_set_event(&mut self, delay_ms: u32, callback: u32, user: u32, flags: u32) -> u32 {
+        let delay_ms = delay_ms.max(1);
+        let kind = match flags & 0x30 {
+            0x10 => TimerKind::EventSet,
+            0x20 => TimerKind::EventPulse,
+            _ => TimerKind::Function,
+        };
+        let id = self.next_timer_id;
+        self.next_timer_id += 1;
+        let next_fire = self.now_micros() + delay_ms as u64 * 1000;
+        self.timers.push(TimeEvent {
+            id,
+            delay_ms,
+            callback,
+            user,
+            periodic: flags & 1 != 0,
+            kind,
+            next_fire,
+        });
+        id
+    }
+
+    fn timer_kill_event(&mut self, id: u32) -> bool {
+        if let Some(i) = self.timers.iter().position(|t| t.id == id) {
+            self.timers.remove(i);
+            true
+        } else {
+            false
+        }
     }
 
     fn tick_count(&self) -> u32 {

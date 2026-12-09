@@ -1831,10 +1831,20 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // e a thread principal ficava bloqueada para sempre dentro do que deveria
     // ser um teste instantâneo — enquanto a worker esvaziava a fila e o jogo
     // nunca avançava para a próxima cena.
-    // (Timeouts finitos != 0 bloqueiam com deadline virtual (fix 58):
-    // o escalonador acorda a thread com `WAIT_TIMEOUT` quando o relógio
-    // virtual passa da deadline — sem isto a thread de input do Batman
-    // ficava bloqueada para sempre no `WaitForSingleObject(stop, 16ms)`.)
+    // (Timeouts finitos != 0 continuam com o comportamento antigo — bloquear
+    // até o objeto ser sinalizado — pois o escalonador cooperativo não tem
+    // wake por timeout; o jogo só usa 0 e INFINITE, então o poll é o caso
+    // que importa.)
+    // NOTA (Batman, 2026-12-09): o fix 58 tentou implementar wake por
+    // timeout finito (deadline virtual) para destravar a thread de input
+    // do input_vf.dll, e funcionou (poll 1→1879×) — mas QUEBROU o boot do
+    // Batman (frames=2, Base_vf strcmp lendo [edi+0x18]=3/4/5; bisect
+    // provou que sem o fix 58 o boot volta ao normal). Provável causa: o
+    // relógio virtual (instruções/3) faz timeouts curtos expirarem antes
+    // da thread sinalizadora ganhar uma fatia, e o jogo prossegue com
+    // dados não inicializados. NÃO reativar sem um mecanismo que dê à
+    // thread sinalizadora uma chance de rodar antes do timeout (ex.: só
+    // expirar a deadline depois de ceder a vez às outras threads).
     if timeout == 0 {
         // Thread viva: não sinalizada.
         if ctx.thread_state(handle) == Some(0) {
@@ -1851,25 +1861,8 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(0);
     }
     // Thread viva: cede a vez até ela terminar.
-    // (Fix 58, Batman: timeout finito bloqueia com deadline virtual —
-    // sem isto a thread de input do input_vf.dll ficava bloqueada para
-    // sempre no `WaitForSingleObject(stop_event, 16-elapsed)`, e o poll
-    // só rodava 1× em 700M. O escalonador acorda com `WAIT_TIMEOUT`.)
-    const INFINITE: u32 = 0xFFFF_FFFF;
-    let deadline = if timeout != INFINITE {
-        Some(ctx.now_micros() + timeout as u64 * 1000)
-    } else {
-        None
-    };
-    let block = |ctx: &mut dyn HleContext| {
-        if let Some(d) = deadline {
-            ctx.block_current_thread_timeout(handle, d);
-        } else {
-            ctx.block_current_thread(handle);
-        }
-    };
     if ctx.thread_state(handle) == Some(0) {
-        block(ctx);
+        ctx.block_current_thread(handle);
         return Ok(0);
     }
     // Objeto de sincronização: tenta **consumir** uma unidade (semáforo/mutex).
@@ -1879,7 +1872,7 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         if ctx.try_acquire_sync(handle) {
             return Ok(0); // WAIT_OBJECT_0
         }
-        block(ctx);
+        ctx.block_current_thread(handle);
         return Ok(0);
     }
     // Thread terminada, ou objeto não-thread: sinalizado.
@@ -1889,6 +1882,31 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// Prioridade por thread (handle -> prioridade; NORMAL = 0 por padrão).
 static THREAD_PRIORITY: std::sync::Mutex<std::collections::BTreeMap<u32, i32>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn suspend_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DWORD SuspendThread(HANDLE hThread): devolve o contador de suspensão
+    // anterior, ou 0xFFFFFFFF se o handle é inválido. O pseudo-handle -2
+    // (GetCurrentThread()) é a thread atual. Suspender a si mesma cede a
+    // vez; o escalonador não roda a thread enquanto o contador > 0.
+    let handle = ctx.arg32(0)?;
+    let prev = ctx.suspend_thread(handle);
+    if prev == 0xFFFF_FFFF {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+    }
+    Ok(prev)
+}
+
+fn resume_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DWORD ResumeThread(HANDLE hThread): decrementa o contador de
+    // suspensão e devolve o valor anterior (0 se já era 0), ou
+    // 0xFFFFFFFF se o handle é inválido.
+    let handle = ctx.arg32(0)?;
+    let prev = ctx.resume_thread(handle);
+    if prev == 0xFFFF_FFFF {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+    }
+    Ok(prev)
+}
 
 fn set_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // BOOL SetThreadPriority(HANDLE hThread, int nPriority).
@@ -2897,8 +2915,8 @@ pub fn module() -> HleModule {
             f("Sleep", 1, sleep_ms),
             // threads (cooperativas/síncronas)
             f("CreateThread", 6, create_thread),
-            f("ResumeThread", 1, unimplemented_stub),
-            f("SuspendThread", 1, unimplemented_stub),
+            f("ResumeThread", 1, resume_thread),
+            f("SuspendThread", 1, suspend_thread),
             f("SetThreadPriority", 2, set_thread_priority),
             f("GetThreadPriority", 1, get_thread_priority),
             f("TerminateProcess", 2, exit_process),
@@ -3235,9 +3253,168 @@ fn crt_abort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn crt_except_handler3(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // __except_handler3: filtro de exceção do SEH. Devolve "continuar busca".
-    Ok(1)
+/// Disposições do SEH (`EXCEPTION_DISPOSITION`).
+const EXCEPTION_CONTINUE_EXECUTION: u32 = 0;
+const EXCEPTION_CONTINUE_SEARCH: u32 = 1;
+
+/// Nível "fim" da scope table MSVC (`TRYLEVEL_END`).
+const SEH_TRYLEVEL_END: i32 = -1;
+
+fn crt_xcpt_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int _XcptFilter(unsigned long xcptnum, PEXCEPTION_POINTERS pxcptinfo).
+    // Filtro do CRT (MSVC, espelhado no Wine): devolve
+    // EXCEPTION_EXECUTE_HANDLER (1) para os códigos de exceção de hardware
+    // que o CRT sabe tratar, e EXCEPTION_CONTINUE_SEARCH (0) para os
+    // demais (ex.: a exceção C++ 0xE06D7363 e códigos de RaiseException do
+    // usuário). O pxcptinfo não afeta a decisão.
+    let code = ctx.arg32(0)?;
+    Ok(match code {
+        0x8000_0001 // EXCEPTION_GUARD_PAGE
+        | 0x8000_0002 // EXCEPTION_DATATYPE_MISALIGNMENT
+        | 0x8000_0003 // EXCEPTION_BREAKPOINT
+        | 0x8000_0004 // EXCEPTION_SINGLE_STEP
+        | 0xC000_0005 // EXCEPTION_ACCESS_VIOLATION
+        | 0xC000_0008 // EXCEPTION_INVALID_HANDLE
+        | 0xC000_001D // EXCEPTION_ILLEGAL_INSTRUCTION
+        | 0xC000_0025 // EXCEPTION_NONCONTINUABLE_EXCEPTION
+        | 0xC000_0026 // EXCEPTION_INVALID_DISPOSITION
+        | 0xC000_008C // EXCEPTION_ARRAY_BOUNDS_EXCEEDED
+        | 0xC000_008D // EXCEPTION_FLT_DENORMAL_OPERAND
+        | 0xC000_008E // EXCEPTION_FLT_DIVIDE_BY_ZERO
+        | 0xC000_008F // EXCEPTION_FLT_INEXACT_RESULT
+        | 0xC000_0090 // EXCEPTION_FLT_INVALID_OPERATION
+        | 0xC000_0091 // EXCEPTION_FLT_OVERFLOW
+        | 0xC000_0092 // EXCEPTION_FLT_STACK_CHECK
+        | 0xC000_0093 // EXCEPTION_FLT_UNDERFLOW
+        | 0xC000_0094 // EXCEPTION_INT_DIVIDE_BY_ZERO
+        | 0xC000_0095 // EXCEPTION_INT_OVERFLOW
+        | 0xC000_0096 // EXCEPTION_PRIV_INSTRUCTION
+        | 0xC000_00FD // EXCEPTION_STACK_OVERFLOW
+        => 1, // EXCEPTION_EXECUTE_HANDLER
+        _ => 0, // EXCEPTION_CONTINUE_SEARCH
+    })
+}
+
+/// Desenrola os níveis SEH de `frame` até `target` (exclusivo), chamando
+/// os handlers `__finally` (entradas com Filter == 0) de cada nível.
+/// É o `msvcrt_local_unwind2` do ReactOS: lê o trylevel atual do frame,
+/// avança para o nível envolvente e chama o handler antes de passar ao
+/// próximo. O trylevel é atualizado ANTES da chamada (o handler pode
+/// lançar). Limitado a 64 níveis (tabela corrompida não trava).
+fn seh_local_unwind(
+    ctx: &mut dyn HleContext,
+    frame: u32,
+    scope_table: u32,
+    target: i32,
+    frame_ebp: u32,
+) -> EmuResult<()> {
+    for _ in 0..64 {
+        let cur = ctx.memory_read_u32(frame + 12)? as i32;
+        if cur == SEH_TRYLEVEL_END || cur == target || cur < 0 {
+            break;
+        }
+        let entry = scope_table + (cur as u32) * 12;
+        let enclosing = ctx.memory_read_u32(entry)? as i32;
+        let filter = ctx.memory_read_u32(entry + 4)?;
+        let handler = ctx.memory_read_u32(entry + 8)?;
+        // Avança o trylevel antes de chamar o handler.
+        ctx.memory_write_u32(frame + 12, enclosing as u32)?;
+        if filter == 0 && handler != 0 {
+            // __finally: roda com ebp = ebp do frame (acessa os locais
+            // da função). call_guest restaura o ebp depois.
+            ctx.regs_mut().ebp = frame_ebp;
+            let _ = ctx.call_guest(handler, &[]);
+        }
+        if enclosing == cur {
+            break; // tabela corrompida (sem progresso): para aqui
+        }
+    }
+    Ok(())
+}
+
+fn crt_except_handler3(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int _except_handler3(PEXCEPTION_RECORD rec, PEXCEPTION_REGISTRATION frame,
+    //                      PCONTEXT context, PVOID dispatcher).
+    // Handler SEH3 do MSVC (ReactOS dll/win32/msvcrt/except_i386.c).
+    // O frame é MSVCRT_EXCEPTION_FRAME {Next(+0), Handler(+4),
+    // ScopeTable(+8), TryLevel(+12), _ebp(+16)}; cada entrada da scope
+    // table tem 12 bytes {EnclosingLevel, Filter, Handler}.
+    //
+    // No Windows real, ao achar o __except o handler NÃO retorna: ele
+    // salta direto para o handler. Aqui o handler é chamado via
+    // `call_guest` (que restaura os regs ao voltar), então a transferência
+    // é sinalizada pelo CONTEXT: `_except_handler3` escreve o endereço do
+    // handler em Context.Eip (+0xB8) e o ebp do frame em Context.Ebp
+    // (+0xB4) e devolve ExceptionContinueSearch (1); `dispatch_exception`
+    // aplica os dois.
+    let rec = ctx.arg32(0)?;
+    let frame = ctx.arg32(1)?;
+    let context = ctx.arg32(2)?;
+    let flags = ctx.memory_read_u32(rec + 4)?;
+    let scope_table = ctx.memory_read_u32(frame + 8)?;
+    let frame_ebp = ctx.memory_read_u32(frame + 16)?;
+    // Fase de unwind (EXCEPTION_UNWINDING): roda os __finally de todos
+    // os níveis e continua a busca.
+    if flags & 0x2 != 0 {
+        seh_local_unwind(ctx, frame, scope_table, SEH_TRYLEVEL_END, frame_ebp)?;
+        return Ok(EXCEPTION_CONTINUE_SEARCH);
+    }
+    // Fase de busca: EXCEPTION_POINTERS {rec, context} para os filtros.
+    let except_ptrs = ctx.guest_alloc(8, 4);
+    ctx.memory_write_u32(except_ptrs, rec)?;
+    ctx.memory_write_u32(except_ptrs + 4, context)?;
+    let mut level = ctx.memory_read_u32(frame + 12)? as i32;
+    let mut guard = 0;
+    while level != SEH_TRYLEVEL_END && level >= 0 && guard < 64 {
+        guard += 1;
+        let entry = scope_table + (level as u32) * 12;
+        let enclosing = ctx.memory_read_u32(entry)? as i32;
+        let filter = ctx.memory_read_u32(entry + 4)?;
+        let handler = ctx.memory_read_u32(entry + 8)?;
+        if filter == 0 {
+            // __finally: não participa da busca; tenta o nível envolvente.
+            level = enclosing;
+            continue;
+        }
+        // Avalia o filtro: constante (1 = EXECUTE_HANDLER,
+        // 0xFFFFFFFF = CONTINUE_EXECUTION) ou função do guest, que devolve
+        // a disposição (0 = CONTINUE_SEARCH, 1 = EXECUTE_HANDLER,
+        // -1 = CONTINUE_EXECUTION).
+        let disposition: i32 = match filter {
+            1 => 1, // EXECUTE_HANDLER (constante)
+            0xFFFF_FFFF => -1, // CONTINUE_EXECUTION (constante)
+            f => {
+                // Filtro do guest: int filter(PEXCEPTION_POINTERS), com
+                // ebp = ebp do frame (o filtro acessa os locais da função).
+                ctx.regs_mut().ebp = frame_ebp;
+                ctx.call_guest(f, &[except_ptrs]).unwrap_or(0) as i32
+            }
+        };
+        match disposition {
+            1 => {
+                // EXECUTE_HANDLER: desenrola os __finally acima do nível
+                // achado, aponta o trylevel para o nível envolvente e
+                // transfere o controle para o handler via o CONTEXT.
+                seh_local_unwind(ctx, frame, scope_table, level, frame_ebp)?;
+                ctx.memory_write_u32(frame + 12, enclosing as u32)?;
+                ctx.memory_write_u32(context + 0xB8, handler)?;
+                ctx.memory_write_u32(context + 0xB4, frame_ebp)?;
+                ctx.guest_free(except_ptrs);
+                return Ok(EXCEPTION_CONTINUE_SEARCH);
+            }
+            -1 => {
+                // CONTINUE_EXECUTION: retoma na instrução que falhou.
+                ctx.guest_free(except_ptrs);
+                return Ok(EXCEPTION_CONTINUE_EXECUTION);
+            }
+            _ => {
+                // CONTINUE_SEARCH: tenta o nível envolvente.
+                level = enclosing;
+            }
+        }
+    }
+    ctx.guest_free(except_ptrs);
+    Ok(EXCEPTION_CONTINUE_SEARCH)
 }
 
 // --- wrappers de string/memória ---
@@ -5479,7 +5656,7 @@ pub fn msvcrt_module() -> HleModule {
             g("__set_app_type", 1, crt_set_app_type),
             g("_controlfp", 2, crt_controlfp),
             g("abort", 0, crt_abort),
-            g("_XcptFilter", 0, crt_except_handler3),
+            g("_XcptFilter", 2, crt_xcpt_filter),
             g("_exit", 1, crt_exit),
             g("exit", 1, crt_exit),
             g("free", 1, crt_free),
