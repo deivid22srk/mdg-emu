@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,14 +25,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +42,7 @@ import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.ui.components.GamepadOverlay
-import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.SectionCard
-import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.data.CpuMode
@@ -152,56 +148,7 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.controls_layout)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_controls_enabled),
-                summary = stringResource(R.string.settings_controls_enabled_summary),
-                checked = settings.touchControlsEnabled,
-                onCheckedChange = viewModel::setTouchControlsEnabled,
-            )
-            SettingsDivider()
-            var opacity by remember(settings.touchOpacity) {
-                mutableFloatStateOf(settings.touchOpacity)
-            }
-            LabeledSlider(
-                label = stringResource(R.string.settings_touch_opacity),
-                valueLabel = "${(opacity * 100).toInt()}%",
-            ) {
-                Slider(
-                    value = opacity,
-                    onValueChange = { opacity = it },
-                    onValueChangeFinished = { viewModel.setTouchOpacity(opacity) },
-                    valueRange = 0.15f..1f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            var scale by remember(settings.touchScale) { mutableFloatStateOf(settings.touchScale) }
-            LabeledSlider(
-                label = stringResource(R.string.settings_touch_scale),
-                valueLabel = "${(scale * 100).toInt()}%",
-            ) {
-                Slider(
-                    value = scale,
-                    onValueChange = { scale = it },
-                    onValueChangeFinished = { viewModel.setTouchScale(scale) },
-                    valueRange = 0.75f..1.5f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            SettingsDivider()
-            SwitchRow(
-                title = stringResource(R.string.settings_left_handed),
-                summary = stringResource(R.string.settings_left_handed_summary),
-                checked = settings.leftHanded,
-                onCheckedChange = viewModel::setLeftHanded,
-            )
-            SettingsDivider()
-            SwitchRow(
-                title = stringResource(R.string.settings_haptics),
-                summary = stringResource(R.string.settings_haptics_summary),
-                checked = settings.haptics,
-                onCheckedChange = viewModel::setHaptics,
-            )
-            SettingsDivider()
+            TouchBasicRows(settings, viewModel)
             SwitchRow(
                 title = stringResource(R.string.settings_analog_sticks),
                 summary = stringResource(R.string.settings_analog_sticks_summary),
@@ -216,7 +163,7 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Filled.Gamepad, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
+                    Spacer(Modifier.width(MaterialTheme.spacing.lg))
                     Text(
                         text = stringResource(R.string.controls_gamepad_none),
                         style = MaterialTheme.typography.bodyMedium,
@@ -230,7 +177,7 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Filled.Gamepad, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
+                        Spacer(Modifier.width(MaterialTheme.spacing.lg))
                         Text(
                             text = stringResource(R.string.controls_gamepad_connected, name),
                             style = MaterialTheme.typography.bodyMedium,
@@ -246,7 +193,7 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
         ) {
             Row(Modifier.padding(MaterialTheme.spacing.lg), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Info, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
+                Spacer(Modifier.width(MaterialTheme.spacing.lg))
                 Text(
                     text = stringResource(R.string.controls_input_limitation),
                     style = MaterialTheme.typography.bodySmall,

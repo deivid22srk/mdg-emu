@@ -48,7 +48,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,7 +56,6 @@ import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,7 +73,6 @@ import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.Resolution
-import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
@@ -577,54 +574,7 @@ private fun ControlsSection(
     onOpenControls: () -> Unit,
 ) {
     SectionCard {
-        SwitchRow(
-            title = stringResource(R.string.settings_controls_enabled),
-            summary = stringResource(R.string.settings_controls_enabled_summary),
-            checked = settings.touchControlsEnabled,
-            onCheckedChange = viewModel::setTouchControlsEnabled,
-        )
-        SettingsDivider()
-        var opacity by remember(settings.touchOpacity) { mutableFloatStateOf(settings.touchOpacity) }
-        LabeledSlider(
-            label = stringResource(R.string.settings_touch_opacity),
-            valueLabel = "${(opacity * 100).toInt()}%",
-        ) {
-            Slider(
-                value = opacity,
-                onValueChange = { opacity = it },
-                onValueChangeFinished = { viewModel.setTouchOpacity(opacity) },
-                valueRange = 0.15f..1f,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        var scale by remember(settings.touchScale) { mutableFloatStateOf(settings.touchScale) }
-        LabeledSlider(
-            label = stringResource(R.string.settings_touch_scale),
-            valueLabel = "${(scale * 100).toInt()}%",
-        ) {
-            Slider(
-                value = scale,
-                onValueChange = { scale = it },
-                onValueChangeFinished = { viewModel.setTouchScale(scale) },
-                valueRange = 0.75f..1.5f,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        SettingsDivider()
-        SwitchRow(
-            title = stringResource(R.string.settings_left_handed),
-            summary = stringResource(R.string.settings_left_handed_summary),
-            checked = settings.leftHanded,
-            onCheckedChange = viewModel::setLeftHanded,
-        )
-        SettingsDivider()
-        SwitchRow(
-            title = stringResource(R.string.settings_haptics),
-            summary = stringResource(R.string.settings_haptics_summary),
-            checked = settings.haptics,
-            onCheckedChange = viewModel::setHaptics,
-        )
-        SettingsDivider()
+        TouchBasicRows(settings, viewModel)
         ValueRow(
             title = stringResource(R.string.settings_gamepad),
             value = stringResource(R.string.about_open),
