@@ -54,7 +54,7 @@ object Iso9660Writer {
         onProgress: (Long) -> Unit = {},
     ): Long {
         val tree = DirTree.build(files)
-        val layout = Layout.plan(volumeLabel, tree)
+        val layout = LayoutFactory.plan(volumeLabel, tree)
         val writer = ImageWriter(layout, out, onProgress)
         writer.writeAll()
         return layout.totalBytes
@@ -210,7 +210,7 @@ object Iso9660Writer {
         val totalBytes: Long get() = totalSectors * SECTOR_SIZE
     }
 
-    private object Layout {
+    private object LayoutFactory {
         fun plan(volumeLabel: String, root: DirNode): Layout {
             val allDirs = ArrayList<DirNode>()
             fun collect(n: DirNode) {
