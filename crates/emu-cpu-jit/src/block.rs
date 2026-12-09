@@ -888,11 +888,13 @@ fn sse_supported(s: &Sse) -> bool {
         | MinMaxFp { mem, .. }
         | SqrtFp { mem, .. }
         | RsqrtRcp { mem, .. }
-        | MovLps { mem, .. }
-        | Pinsrw { mem, .. } => sse_mem_ok_opt(mem),
+        | MovLps { mem, .. } => sse_mem_ok_opt(mem),
         Pshuf { kind, mem, .. } => *kind != 0 && sse_mem_ok_opt(mem),
         MovsdStore { mem, .. } | MovdStore { mem, .. } => sse_mem_ok(mem),
         Pextrw { mmx, .. } => !mmx,
+        // `pinsrw` MMX (0F C4 sem 66) fica no interpretador, como o
+        // `pextrw` vizinho: o `emit_sse` só escreve no XMM.
+        Pinsrw { mmx, mem, .. } => !mmx && sse_mem_ok_opt(mem),
         PshiftDQ { .. } => true,
         MovdGpr { .. } | MovdToGpr { .. } | MovQ2 { .. } => true,
         MovqXmm { mem, .. } => sse_mem_ok_opt(mem),

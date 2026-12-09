@@ -10,6 +10,7 @@
 use emu_api::cpu::{CpuBackend, Registers, StepResult};
 use emu_api::memory::GuestMemory;
 use emu_cpu::decode::{decode, Insn};
+use emu_cpu::sse::Sse;
 
 const CODE_AT: u32 = 0x1000;
 const DATA_AT: u32 = 0x1100;
@@ -573,4 +574,54 @@ fn sse_movmsk_pextrw_pinsrw() {
     let data = vec![(DATA_AT, vec![0x34, 0x12, 0, 0, 0, 0, 0, 0])];
     let dref = data_fp_ref(&data);
     compare_sse(&[0x66, 0x0F, 0xC4, 0x05, 0x00, 0x11, 0x00, 0x00, 0x05], regs_int(), &dref);
+}
+
+#[test]
+fn sse_pinsrw_mmx_cai_no_interpretador() {
+    // `pinsrw mm0, eax, 2` (0F C4 sem 66): forma MMX — o JIT NÃO pode
+    // compilá-la como SSE2 (bug M1 da revisão: o gate não testava `mmx`
+    // e o `emit_sse` escrevia no xmm0 sem tocar o mm0). O bloco termina
+    // antes dela e o interpretador assume.
+    let code = [0x0F, 0xC4, 0xC0, 0x02];
+    let (insn, n) = decode(&code, &Registers::default()).unwrap();
+    assert_eq!(n, 4, "pinsrw MMX não decodificou em 4 bytes");
+    assert!(
+        matches!(insn, Insn::Sse(Sse::Pinsrw { mmx: true, .. })),
+        "pinsrw sem 66 decodificou como {insn:?}, esperado Pinsrw mmx=true"
+    );
+    let blk = emu_cpu_jit::block::translate(&code, CODE_AT, &Registers::default(), false);
+    assert!(
+        matches!(blk, Err(emu_cpu_jit::block::BlockError::Empty)),
+        "JIT aceitou o pinsrw MMX (bug M1: compilaria como SSE2)"
+    );
+    // Semântica correta (interpretador): escreve a word no mm0, xmm intacto.
+    // mm0 = 0x1111222233334444, imm 2 → word 2 (bits 32..48, 0x2222) = 0xABCD.
+    let mut r = regs_int();
+    r.eax = 0x0000_ABCD;
+    r.mm[0] = 0x1111_2222_3333_4444;
+    let xmm0 = r.xmm[0];
+    let (ir, _) = run_interp(&code, &[], 1, r);
+    assert_eq!(
+        ir.mm[0], 0x1111_ABCD_3333_4444,
+        "pinsrw MMX não escreveu a word 2 do mm0"
+    );
+    assert_eq!(ir.xmm[0], xmm0, "pinsrw MMX tocou o xmm0");
+    // Sob QEMU, o caminho real também recusa: `try_run` devolve false.
+    if exec_enabled() {
+        let arena = mk_arena(&code, &[]);
+        let mut r = regs_int();
+        r.eax = 0x0000_ABCD;
+        r.mm[0] = 0x1111_2222_3333_4444;
+        r.eip = CODE_AT;
+        let mut jit = emu_cpu_jit::Jit::new();
+        jit.set_enabled_raw(true);
+        let mut buf = [0u8; 64];
+        let _ = arena.read(r.eip, &mut buf);
+        let mut covered = 0u32;
+        let base = arena.base() as *mut u8;
+        let mut bo = false;
+        let ran =
+            unsafe { jit.try_run(&mut r, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        assert!(!ran, "try_run aceitou o bloco com pinsrw MMX");
+    }
 }
