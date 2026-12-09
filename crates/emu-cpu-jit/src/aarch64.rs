@@ -616,6 +616,533 @@ impl Asm {
         self.emit(0xD53B_4200 | rt);
     }
 
+    // ---- NEON / SIMD (128 bits) ----
+    //
+    // Codificações verificadas contra `aarch64-linux-gnu-as`
+    // (ver `out-neon-probe.s` / `out-neon-probe.o` no worktree
+    // `impl/jit-sse-work`): cada função abaixo tem a palavra exata
+    // conferida no `objdump` da sonda. Os helpers `v3`/`v2` emitem as
+    // formas de 3/2 registradores com os campos `rm`/`rn`/`rd` nas
+    // posições padrão.
+
+    fn v3(&mut self, base: u32, rd: u32, rn: u32, rm: u32) {
+        self.emit(base | (rm << 16) | (rn << 5) | rd);
+    }
+
+    fn v2(&mut self, base: u32, rd: u32, rn: u32) {
+        self.emit(base | (rn << 5) | rd);
+    }
+
+    /// `LDR Qt, [Xn, #imm]` (imm múltiplo de 16, 0..=32760).
+    pub fn ldr_q(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 16 == 0 && imm <= 32760);
+        self.emit(0x3DC0_0000 | ((imm / 16) << 10) | (rn << 5) | rt);
+    }
+
+    /// `STR Qt, [Xn, #imm]` (imm múltiplo de 16, 0..=32760).
+    pub fn str_q(&mut self, rt: u32, rn: u32, imm: u32) {
+        debug_assert!(imm % 16 == 0 && imm <= 32760);
+        self.emit(0x3D80_0000 | ((imm / 16) << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDR Qt, [Xn, Xm]` (offset por registrador).
+    pub fn ldr_q_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x3CE0_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STR Qt, [Xn, Xm]` (offset por registrador).
+    pub fn str_q_reg(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0x3CA0_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `FADD Vd.4S, Vn.4S, Vm.4S` / `Vd.2D, Vn.2D, Vm.2D`.
+    /// `double=false` → 4S, `true` → 2D.
+    pub fn fadd_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x4E60_D400 } else { 0x4E20_D400 }, rd, rn, rm);
+    }
+
+    /// `FSUB` vetorial (mesma convenção do `fadd_v`).
+    pub fn fsub_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x4EE0_D400 } else { 0x4EA0_D400 }, rd, rn, rm);
+    }
+
+    /// `FMUL` vetorial (mesma convenção do `fadd_v`).
+    pub fn fmul_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x6E60_DC00 } else { 0x6E20_DC00 }, rd, rn, rm);
+    }
+
+    /// `FDIV` vetorial (mesma convenção do `fadd_v`).
+    pub fn fdiv_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x6E60_FC00 } else { 0x6E20_FC00 }, rd, rn, rm);
+    }
+
+    /// `FSQRT Vd.4S/2D, Vn.4S/2D`.
+    pub fn fsqrt_v(&mut self, rd: u32, rn: u32, double: bool) {
+        self.v2(if double { 0x6EE1_F800 } else { 0x6EA1_F800 }, rd, rn);
+    }
+
+    /// `FMIN` vetorial.
+    pub fn fmin_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x4EE0_F400 } else { 0x4EA0_F400 }, rd, rn, rm);
+    }
+
+    /// `FMAX` vetorial.
+    pub fn fmax_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x4E60_F400 } else { 0x4E20_F400 }, rd, rn, rm);
+    }
+
+    /// `FCMEQ` vetorial (0 = igual, por lane).
+    pub fn fcmeq_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x4E60_E400 } else { 0x4E20_E400 }, rd, rn, rm);
+    }
+
+    /// `FCMGT` vetorial (`Vn > Vm`, por lane).
+    pub fn fcmgt_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x6EE0_E400 } else { 0x6EA0_E400 }, rd, rn, rm);
+    }
+
+    /// `FCMGE` vetorial (`Vn >= Vm`, por lane).
+    pub fn fcmge_v(&mut self, rd: u32, rn: u32, rm: u32, double: bool) {
+        self.v3(if double { 0x6E60_E400 } else { 0x6E20_E400 }, rd, rn, rm);
+    }
+
+    /// `FADD Sd, Sn, Sm` (single).
+    pub fn fadd_s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E22_2800, rd, rn, rm);
+    }
+
+    /// `FSUB Sd, Sn, Sm` (single).
+    pub fn fsub_s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E22_3800, rd, rn, rm);
+    }
+
+    /// `FMUL Sd, Sn, Sm` (single).
+    pub fn fmul_s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E22_0800, rd, rn, rm);
+    }
+
+    /// `FDIV Sd, Sn, Sm` (single).
+    pub fn fdiv_s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E22_1800, rd, rn, rm);
+    }
+
+    /// `FSUB Dd, Dn, Dm` (double) — par do `fadd_d` existente.
+    pub fn fsub_d2(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E60_3800, rd, rn, rm);
+    }
+
+    /// `FMUL Dd, Dn, Dm` (double) — par do `fadd_d` existente.
+    pub fn fmul_d2(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x1E60_0800, rd, rn, rm);
+    }
+
+    /// `FSQRT Sd, Sn` (single).
+    pub fn fsqrt_s(&mut self, rd: u32, rn: u32) {
+        self.v2(0x1E21_C000, rd, rn);
+    }
+
+    /// `FCMP Sn, Sm` (single) — grava NZCV.
+    pub fn fcmp_s(&mut self, rn: u32, rm: u32) {
+        self.emit(0x1E21_2000 | (rm << 16) | (rn << 5));
+    }
+
+    /// `FCMP Sn, #0.0` (single).
+    pub fn fcmpz_s(&mut self, rn: u32) {
+        self.emit(0x1E20_2008 | (rn << 5));
+    }
+
+    /// `FCSEL Sd, Sn, Sm, cond` (single).
+    pub fn fcsel_s(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
+        self.emit(0x1E22_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+    }
+
+    /// `FCSEL Dd, Dn, Dm, cond` (double).
+    pub fn fcsel_d(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
+        self.emit(0x1E62_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+    }
+
+    /// `AND Vd.16B, Vn.16B, Vm.16B`.
+    pub fn and_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4E20_1C00, rd, rn, rm);
+    }
+
+    /// `ORR Vd.16B, Vn.16B, Vm.16B`.
+    pub fn orr_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4EA0_1C00, rd, rn, rm);
+    }
+
+    /// `EOR Vd.16B, Vn.16B, Vm.16B`.
+    pub fn eor_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x6E20_1C00, rd, rn, rm);
+    }
+
+    /// `BIC Vd.16B, Vn.16B, Vm.16B` (`Rd = Rn & ~Rm`).
+    pub fn bic_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4E60_1C00, rd, rn, rm);
+    }
+
+    /// `BSL Vd.16B, Vn.16B, Vm.16B` — `Vd = (Vd & Vn) | (~Vd & Vm)`.
+    /// A máscara vai em `Vd` (que é lida e escrita).
+    pub fn bsl_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x6E60_1C00, rd, rn, rm);
+    }
+
+    /// `MVN Vd.16B, Vn.16B` (NOT vetorial).
+    pub fn mvn_v(&mut self, rd: u32, rn: u32) {
+        self.v2(0x6E20_5800, rd, rn);
+    }
+
+    /// Soma/subtração inteira vetorial.
+    ///
+    /// `size`: 0 = 16B, 1 = 8H, 2 = 4S, 3 = 2D. `sub=false` → ADD,
+    /// `true` → SUB.
+    pub fn addsub_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32, sub: bool) {
+        let base = if sub { 0x6E20_8400 } else { 0x4E20_8400 } | (size << 22);
+        self.v3(base, rd, rn, rm);
+    }
+
+    /// `CMEQ` vetorial (igualdade por elemento). `size` como em `addsub_v`.
+    pub fn cmeq_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x6E20_8C00 | (size << 22), rd, rn, rm);
+    }
+
+    /// `CMGT` vetorial (maior-que com sinal, por elemento).
+    pub fn cmgt_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x4E20_3400 | (size << 22), rd, rn, rm);
+    }
+
+    /// `UMIN`/`UMAX` vetorial (sem sinal). `size` como em `addsub_v`.
+    pub fn uminmax_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32, is_max: bool) {
+        let base = if is_max { 0x6E20_6400 } else { 0x6E20_6C00 } | (size << 22);
+        self.v3(base, rd, rn, rm);
+    }
+
+    /// `SMIN`/`SMAX` vetorial (com sinal). `size` como em `addsub_v`.
+    pub fn sminmax_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32, is_max: bool) {
+        let base = if is_max { 0x4E20_6400 } else { 0x4E20_6C00 } | (size << 22);
+        self.v3(base, rd, rn, rm);
+    }
+
+    /// Soma/subtração inteira vetorial com saturação.
+    ///
+    /// `size`: 0 = 16B, 1 = 8H. `sub`/`unsigned` escolhem SQADD/UQADD/
+    /// SQSUB/UQSUB.
+    pub fn sataddsub_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32, sub: bool, unsigned: bool) {
+        let base = match (sub, unsigned) {
+            (false, false) => 0x4E20_0C00,
+            (false, true) => 0x6E20_0C00,
+            (true, false) => 0x4E20_2C00,
+            (true, true) => 0x6E20_2C00,
+        } | (size << 22);
+        self.v3(base, rd, rn, rm);
+    }
+
+    /// `URHADD` vetorial — média com arredondamento p/ cima
+    /// (`(a+b+1)>>1`). `size`: 0 = 16B, 1 = 8H.
+    pub fn urhadd_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x6E20_1400 | (size << 22), rd, rn, rm);
+    }
+
+    /// `MUL Vd.8H, Vn.8H, Vm.8H` (low 16 bits do produto).
+    pub fn mul_v8h(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4E60_9C00, rd, rn, rm);
+    }
+
+    /// `SMULL`/`UMULL` (low) ou `SMULL2`/`UMULL2` (high):
+    /// multiplica 4H→4S (`wide=false`) ou 2S→2D (`wide=true`).
+    /// `high=false` → parte baixa, `true` → parte alta.
+    pub fn mull_v(&mut self, rd: u32, rn: u32, rm: u32, wide: bool, high: bool, unsigned: bool) {
+        let base = match (wide, high, unsigned) {
+            (false, false, false) => 0x0E60_C000,
+            (false, true, false) => 0x4E60_C000,
+            (false, false, true) => 0x2E60_C000,
+            (false, true, true) => 0x6E60_C000,
+            (true, false, false) => 0x0EA0_C000,
+            (true, true, false) => 0x4EA0_C000,
+            (true, false, true) => 0x2EA0_C000,
+            (true, true, true) => 0x6EA0_C000,
+        };
+        self.v3(base, rd, rn, rm);
+    }
+
+    /// `ADDP Vd.4S, Vn.4S, Vm.4S` (soma de pares adjacentes).
+    pub fn addp_v4s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4EA0_BC00, rd, rn, rm);
+    }
+
+    /// `SQXTN` (metade baixa) / `SQXTN2` (metade alta): estreita com
+    /// saturação com sinal. `wide=false` → 4S→4H/8H; `true` → 2D→2S/4S.
+    pub fn sqxtn_v(&mut self, rd: u32, rn: u32, wide: bool, high: bool) {
+        let base = match (wide, high) {
+            (false, false) => 0x0E61_4800,
+            (false, true) => 0x4E61_4800,
+            (true, false) => 0x0EA1_4800,
+            (true, true) => 0x4EA1_4800,
+        };
+        self.v2(base, rd, rn);
+    }
+
+    /// `SQXTUN`/`SQXTUN2` (saturação sem sinal). Só a forma 4S→4H/8H
+    /// é usada (`packuswb`).
+    pub fn sqxtun_v(&mut self, rd: u32, rn: u32, high: bool) {
+        self.v2(if high { 0x6E61_2800 } else { 0x2E61_2800 }, rd, rn);
+    }
+
+    /// `XTN` (metade baixa) / `XTN2` (metade alta): estreita sem
+    /// saturação (pega os bits baixos). `wide=false` → 4S→4H/8H;
+    /// `true` → 2D→2S/4S.
+    pub fn xtn_v(&mut self, rd: u32, rn: u32, wide: bool, high: bool) {
+        let base = match (wide, high) {
+            (false, false) => 0x0E61_2800,
+            (false, true) => 0x4E61_2800,
+            (true, false) => 0x0EA1_2800,
+            (true, true) => 0x4EA1_2800,
+        };
+        self.v2(base, rd, rn);
+    }
+
+    /// `SCVTF Vd.4S, Vn.4S` / `Vd.2D, Vn.2D` (int→float vetorial).
+    pub fn scvtf_v(&mut self, rd: u32, rn: u32, double: bool) {
+        self.v2(if double { 0x4E61_D800 } else { 0x4E21_D800 }, rd, rn);
+    }
+
+    /// `FCVTZS Vd.4S, Vn.4S` / `Vd.2D, Vn.2D` (float→int vetorial,
+    /// trunca e **satura** — o chamador corrige inválido p/ 0x80000000).
+    pub fn fcvtzs_v(&mut self, rd: u32, rn: u32, double: bool) {
+        self.v2(if double { 0x4EE1_B800 } else { 0x4EA1_B800 }, rd, rn);
+    }
+
+    /// `SXTL Vd.2D, Vn.2S` (estende 2×i32 → 2×i64 com sinal).
+    pub fn sxtl_v2d(&mut self, rd: u32, rn: u32) {
+        self.v2(0x0F20_A400, rd, rn);
+    }
+
+    /// `FCVTL Vd.2D, Vn.2S` (alarga 2×f32 → 2×f64).
+    pub fn fcvtl_v2d(&mut self, rd: u32, rn: u32) {
+        self.v2(0x0E61_7800, rd, rn);
+    }
+
+    /// `FCVTN Vd.2S, Vn.2D` (estreita 2×f64 → 2×f32, lanes baixas).
+    pub fn fcvtn_v2s(&mut self, rd: u32, rn: u32) {
+        self.v2(0x0E61_6800, rd, rn);
+    }
+
+    /// Arredondamento escalar (`FRINTN`/`FRINTM`/`FRINTP`/`FRINTZ`).
+    /// `mode`: 0 = nearest-even, 1 = floor, 2 = ceil, 3 = trunc.
+    /// `double=false` → S, `true` → D.
+    pub fn frint_s(&mut self, rd: u32, rn: u32, mode: u32, double: bool) {
+        let base = match (double, mode) {
+            (false, 0) => 0x1E24_4000,
+            (false, 1) => 0x1E25_4000,
+            (false, 2) => 0x1E24_C000,
+            (false, _) => 0x1E25_C000,
+            (true, 0) => 0x1E64_4000,
+            (true, 1) => 0x1E65_4000,
+            (true, 2) => 0x1E64_C000,
+            (true, _) => 0x1E65_C000,
+        };
+        self.v2(base, rd, rn);
+    }
+
+    /// Arredondamento vetorial (`FRINT* Vd.4S/2D, Vn.4S/2D`).
+    /// `mode` como em `frint_s`.
+    pub fn frint_v(&mut self, rd: u32, rn: u32, mode: u32, double: bool) {
+        let base = match (double, mode) {
+            (false, 0) => 0x4E21_8800,
+            (false, 1) => 0x4E21_9800,
+            (false, 2) => 0x4EA1_8800,
+            (false, _) => 0x4EA1_9800,
+            (true, 0) => 0x4E61_8800,
+            (true, 1) => 0x4E61_9800,
+            (true, 2) => 0x4EE1_8800,
+            (true, _) => 0x4EE1_9800,
+        };
+        self.v2(base, rd, rn);
+    }
+
+    /// `FMOV Sd, Wn`.
+    pub fn fmov_s_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E27_0000 | (rn << 5) | rd);
+    }
+
+    /// `FMOV Wd, Sn`.
+    pub fn fmov_w_s(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E26_0000 | (rn << 5) | rd);
+    }
+
+    /// `FMOV Sd, Sn`.
+    pub fn fmov_s_s(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E20_4000 | (rn << 5) | rd);
+    }
+
+    /// `FMOV Dd, Dn`.
+    pub fn fmov_d_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E60_4000 | (rn << 5) | rd);
+    }
+
+    /// `SCVTF Sd, Wn`.
+    pub fn scvtf_s_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E22_0000 | (rn << 5) | rd);
+    }
+
+    /// `SCVTF Sd, Xn`.
+    pub fn scvtf_s_x(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E22_0000 | (rn << 5) | rd);
+    }
+
+    /// `FCVTZS Wd, Sn`.
+    pub fn fcvtzs_w_s(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E38_0000 | (rn << 5) | rd);
+    }
+
+    /// `FCVTZS Xd, Sn`.
+    pub fn fcvtzs_x_s(&mut self, rd: u32, rn: u32) {
+        self.emit(0x9E38_0000 | (rn << 5) | rd);
+    }
+
+    /// Codificação `imm5` do índice de elemento (`DUP`/`INS`/`UMOV`):
+    /// `imm5 = (idx << (k+1)) | (1 << k)`, `k = log2(tamanho em bytes)`.
+    /// `size_log`: 0 = B, 1 = H, 2 = S, 3 = D.
+    fn elem_imm5(idx: u32, size_log: u32) -> u32 {
+        (idx << (size_log + 1)) | (1 << size_log)
+    }
+
+    /// `DUP Vd.8H/4S/2D, Wn/Xn` (broadcast do GPR).
+    /// `size_log`: 1 = H (de W), 2 = S (de W), 3 = D (de X).
+    pub fn dup_v_gpr(&mut self, rd: u32, rn: u32, size_log: u32) {
+        let imm5 = 1 << size_log;
+        self.emit(0x4E00_0C00 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `DUP Vd.4S/2D, Vn.S/D[0]` (broadcast do lane 0).
+    /// `size_log`: 2 = S, 3 = D.
+    pub fn dup_v_lane0(&mut self, rd: u32, rn: u32, size_log: u32) {
+        let imm5 = 1 << size_log;
+        self.emit(0x4E00_0400 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `INS Vd.H/S/D[idx], Wn/Xn` (insere o GPR num lane).
+    /// `size_log`: 1 = H, 2 = S, 3 = D.
+    pub fn ins_v_gpr(&mut self, rd: u32, idx: u32, rn: u32, size_log: u32) {
+        let imm5 = Self::elem_imm5(idx, size_log);
+        self.emit(0x4E00_1C00 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `INS Vd.S/D[dst_idx], Vn.S/D[0]` (copia o lane 0 de `Vn`).
+    /// `size_log`: 2 = S, 3 = D.
+    pub fn ins_v_lane0(&mut self, rd: u32, dst_idx: u32, rn: u32, size_log: u32) {
+        let imm5 = Self::elem_imm5(dst_idx, size_log);
+        self.emit(0x6E00_0400 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `UMOV Wd, Vn.H/S[idx]` (extrai lane com zero-extend, 32 bits).
+    /// `size_log`: 1 = H, 2 = S.
+    pub fn umov_w(&mut self, rd: u32, rn: u32, idx: u32, size_log: u32) {
+        let imm5 = Self::elem_imm5(idx, size_log);
+        self.emit(0x0E00_3C00 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `UMOV Xd, Vn.D[idx]` (extrai lane de 64 bits).
+    pub fn umov_x(&mut self, rd: u32, rn: u32, idx: u32) {
+        let imm5 = Self::elem_imm5(idx, 3);
+        self.emit(0x4E00_3C00 | (imm5 << 16) | (rn << 5) | rd);
+    }
+
+    /// `ZIP1` vetorial (intercala as metades baixas).
+    /// `size`: 0 = 16B, 1 = 8H, 2 = 4S, 3 = 2D.
+    pub fn zip1_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x4E02_3800 | (size << 22), rd, rn, rm);
+    }
+
+    /// `ZIP2` vetorial (intercala as metades altas).
+    pub fn zip2_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x4E02_7800 | (size << 22), rd, rn, rm);
+    }
+
+    /// `UZP1 Vd.4S, Vn.4S, Vm.4S` (elementos pares de `Vn`/`Vm`).
+    pub fn uzp1_v4s(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x4E82_1800, rd, rn, rm);
+    }
+
+    /// `EXT Vd.16B, Vn.16B, Vm.16B, #imm` (extrai 16 bytes a partir de
+    /// `imm` na concatenação `Vm:Vn`).
+    pub fn ext_v(&mut self, rd: u32, rn: u32, rm: u32, imm: u32) {
+        self.emit(0x6E00_0000 | (rm << 16) | (imm << 11) | (rn << 5) | rd);
+    }
+
+    /// `USHR` vetorial por imediato (`shift` 1..=bits).
+    /// `size_log`: 0 = B (esize 8), 1 = H (16), 2 = S (32), 3 = D (64).
+    pub fn ushr_v_imm(&mut self, rd: u32, rn: u32, shift: u32, size_log: u32) {
+        let esize = 8u32 << size_log;
+        debug_assert!((1..=esize).contains(&shift));
+        let imm = 2 * esize - shift;
+        self.emit(0x6F00_0400 | (imm << 16) | (rn << 5) | rd);
+    }
+
+    /// `SSHR` vetorial por imediato (mesma convenção do `ushr_v_imm`).
+    pub fn sshr_v_imm(&mut self, rd: u32, rn: u32, shift: u32, size_log: u32) {
+        let esize = 8u32 << size_log;
+        debug_assert!((1..=esize).contains(&shift));
+        let imm = 2 * esize - shift;
+        self.emit(0x4F00_0400 | (imm << 16) | (rn << 5) | rd);
+    }
+
+    /// `SHL` vetorial por imediato (`shift` 0..bits-1).
+    pub fn shl_v_imm(&mut self, rd: u32, rn: u32, shift: u32, size_log: u32) {
+        let esize = 8u32 << size_log;
+        debug_assert!(shift < esize);
+        let imm = esize + shift;
+        self.emit(0x4F00_5400 | (imm << 16) | (rn << 5) | rd);
+    }
+
+    /// `USHL` vetorial por registrador (contagem por lane, com sinal).
+    /// `size`: 0 = 16B, 1 = 8H, 2 = 4S, 3 = 2D.
+    pub fn ushl_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x6E22_4400 | (size << 22), rd, rn, rm);
+    }
+
+    /// `SSHL` vetorial por registrador. `size` como em `ushl_v`.
+    pub fn sshl_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x4E22_4400 | (size << 22), rd, rn, rm);
+    }
+
+    /// `UABD` vetorial (diferença absoluta). `size` como em `ushl_v`.
+    pub fn uabd_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
+        self.v3(0x6E20_7400 | (size << 22), rd, rn, rm);
+    }
+
+    /// `UADDLP` vetorial (soma de pares adjacentes, alargando).
+    /// `to`: 0 = 16B→8H, 1 = 8H→4S, 2 = 4S→2D.
+    pub fn uaddlp_v(&mut self, rd: u32, rn: u32, to: u32) {
+        self.v2(0x6E20_2800 | (to << 22), rd, rn);
+    }
+
+    /// `MOVI Vd.4S, #0x80, LSL #24` — 0x80000000 em cada lane.
+    pub fn movi_v4s_min(&mut self, rd: u32) {
+        self.emit(0x4F04_6400 | rd);
+    }
+
+    /// `UBFM Xd, Xn, #immr, #imms`.
+    pub fn ubfm_x(&mut self, rd: u32, rn: u32, immr: u32, imms: u32) {
+        self.emit(0xD340_0000 | ((immr & 0x3F) << 16) | ((imms & 0x3F) << 10) | (rn << 5) | rd);
+    }
+
+    /// `LSR Xd, Xn, #shift`.
+    pub fn lsr_imm_x(&mut self, rd: u32, rn: u32, shift: u32) {
+        self.ubfm_x(rd, rn, shift, 63);
+    }
+
+    /// `CMP Xn, #imm` (64 bits).
+    pub fn cmp_imm_x(&mut self, rn: u32, imm: u32) {
+        self.emit(0xF100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | WZR);
+    }
+
+    /// `MUL Xd, Xn, Xm` (64 bits baixos do produto).
+    pub fn mul_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x9B00_7C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
+
     /// Lê as flags para `X12` (atalho usado pelo tradutor).
     pub fn mrs_nzcv_to_x12(&mut self) {
         self.mrs_nzcv(X12);
