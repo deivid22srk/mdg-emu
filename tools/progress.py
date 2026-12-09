@@ -215,7 +215,7 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                       'CreateAdditionalSwapChain': {'note': 'Real COM object; back-buffer size '
                                                             'stored for `GetBackBuffer`',
                                                     'status': 'done'},
-                      'CreateCubeTexture': {'note': 'Full HLE object model (6 faces, per-face LockRect/UnlockRect, GetCubeMapSurface) with parameter validation (edge 0, edge > 4096, pool > 3, unknown format, NULL out -> D3DERR_INVALIDCALL) and clamped mip chain (levels=0 -> full chain); GPU: cube-compatible image (VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 6 layers, CUBE view) + textureCube sampling + reflection-vector texcoords. Verified by unit tests and the generic D3D8 cube/volume test program.',
+                      'CreateCubeTexture': {'note': 'Full HLE object model (6 faces, per-face LockRect/UnlockRect, GetCubeMapSurface) with parameter validation (edge 0, edge > 4096, pool > 3, unknown format, NULL out -> D3DERR_INVALIDCALL) and clamped mip chain (levels=0 -> full chain); GPU: cube-compatible image (VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 6 layers, CUBE view) + textureCube sampling + reflection-vector texcoords. Verified by unit tests and the generic D3D8 cube/volume test program. Limitation: Usage=RENDERTARGET is accepted and stored, but render-to-cube-face is not supported (no SetRenderTarget to a cube face).',
                                             'status': 'done'},
                       'CreateDepthStencilSurface': {'note': 'Real surface with the requested w/h/format (D24S8=75)', 'status': 'done'},
                       'CreateImageSurface': {'note': 'Real surface with w/h/format and a guest pixel buffer (SYSTEMMEM)', 'status': 'done'},
@@ -359,7 +359,9 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                       'TestCooperativeLevel': {'note': 'D3D_OK — the device is never lost',
                                                'status': 'done'},
                       'UpdateTexture': {'note': 'Copies level 0 (HLE + GPU upload); the game '
-                                                'itself never calls it — it uses `LockRect`',
+                                                'itself never calls it — it uses `LockRect`; '
+                                                'for cube/volume textures only face/slice 0 is '
+                                                'copied',
                                         'status': 'done'},
                       'ValidateDevice': {'note': 'Writes *pNumPasses=1 (single pass)', 'status': 'done'}},
  'IDirect3DIndexBuffer8': {'FreePrivateData': {'note': 'Removes the GUID-keyed private-data entry', 'status': 'done'},
