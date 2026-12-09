@@ -793,6 +793,104 @@
     ],
     "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) \u2014 see MISSING in tools/progress.py."
   },
+  "cpu_instructions": {
+    "total": {
+      "total": 902,
+      "implemented": 544,
+      "partial": 29,
+      "stub": 2,
+      "percent": 60
+    },
+    "families": [
+      {
+        "name": "base (1 byte)",
+        "total": 236,
+        "implemented": 187,
+        "partial": 0,
+        "stub": 0,
+        "percent": 79,
+        "note": "196/256 one-byte opcodes have a decode arm (11 are prefixes); 49 without an arm are mostly segment push/pop, BCD (DAA/DAS/AAA/AAS/AAM/AAD), BOUND, ARPL, INS/OUTS, LES/LDS, RETF/CALLF/JMPF, INTO/IRET, LOOPcc, IN/OUT, INT1, CMC/CLC/STC/CLI/STI, SALC, MOV seg, POP Ev \u2014 none emitted by a normal compiler."
+      },
+      {
+        "name": "prefixos",
+        "total": 11,
+        "implemented": 11,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100,
+        "note": "All 11 prefixes consumed in the decode loop; FS:/GS: applied (TEB access works)."
+      },
+      {
+        "name": "0F (2-byte)",
+        "total": 256,
+        "implemented": 124,
+        "partial": 0,
+        "stub": 0,
+        "percent": 48,
+        "note": "124/256 op2 covered (57 in decode() + 67 in decode_sse()); 132 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes."
+      },
+      {
+        "name": "x87",
+        "total": 88,
+        "implemented": 84,
+        "partial": 2,
+        "stub": 2,
+        "percent": 95,
+        "note": "84/88. Holes: FLD/FSTP m80 and FBLD/FBSTP (no F80/BCD \u2014 FSTP m80 decodes as Load F64, store becomes load; FBSTP as FISTP m64); FIST/FISTP ignore the rounding mode (always truncate). decode_x87() never returns Unknown \u2014 invalid (opcode,/reg) combos execute as silent NOP."
+      },
+      {
+        "name": "MMX",
+        "total": 57,
+        "implemented": 54,
+        "partial": 0,
+        "stub": 0,
+        "percent": 94,
+        "note": "54/57. All 47 original MMX opcodes work; only the 3 MMX+ (SSE) ones are missing: PSHUFW, PINSRW, PEXTRW."
+      },
+      {
+        "name": "SSE",
+        "total": 70,
+        "implemented": 21,
+        "partial": 9,
+        "stub": 0,
+        "percent": 30,
+        "note": "21/70 \u2014 THE biggest hole. 9 partial = scalar forms decoded as packed (ADDSS/MULSS/SUBSS/DIVSS as ADDPS/..., CVTSI2SS as CVTSI2SD) \u2014 ~520 occurrences in the games compute WRONG silently. Missing: MOVLPS/MOVHPS (Game.exe 276x, osr_dx8 287x \u2014 certain death when the 3D path runs), ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP (PS+SS), MIN/MAX (PS+SS), PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE, PREFETCH, FXSAVE/FXRSTOR."
+      },
+      {
+        "name": "SSE2",
+        "total": 144,
+        "implemented": 62,
+        "partial": 18,
+        "stub": 0,
+        "percent": 43,
+        "note": "62/144 (total = canonical Wikipedia count; mnemonic enumeration reaches ~132 \u2014 counting convention, implemented is verified instruction by instruction). 18 partial = double forms decoded as float/packed (ADDSD as ADDPS, MOVSD as MOVUPS 128-bit, MOVDQU as MOVQ 64-bit, SHUFPD as SHUFPS). Missing: MOVLPD/MOVHPD, UNPCKLPD/UNPCKHPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/PUNPCKHQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, LFENCE/MFENCE, CLFLUSH."
+      },
+      {
+        "name": "SSE3",
+        "total": 13,
+        "implemented": 1,
+        "partial": 0,
+        "stub": 0,
+        "percent": 7,
+        "note": "1/13 \u2014 only FISTTP (correct by accident: write_x87 always truncates). Missing: HADDPS/HSUBPS, ADDSUBPS, MOVDDUP/MOVSHDUP/MOVSLDUP, LDDQU, MONITOR/MWAIT (2004, end of the era)."
+      },
+      {
+        "name": "3DNow!",
+        "total": 27,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 0,
+        "percent": 0,
+        "note": "0/27 \u2014 in BOTH 3D games (~2,744x in Game.exe, ~2,874x in osr_dx8_vf.dll) in a real 3D math routine (pfmul/pfadd/pfsub/pfacc + femms). Not executed today because CPUID does not announce 3DNow! (extended CPUID returns 0) \u2014 but the SSE path the games take uses SSE1 instructions that also do not exist."
+      }
+    ],
+    "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (0 Sse variants compiled) and lives only in the findings.",
+    "generated_from": [
+      "out/validate-render/opcode-coverage-audit-findings.md (opcode-coverage audit 2026-12-09, agent 3fe2487e, HEAD 24035d0)",
+      "crates/emu-cpu/src/decode.rs (decode/decode_sse/decode_x87, mechanical extraction)",
+      "crates/emu-cpu/src/interp.rs, sse.rs, x87.rs; crates/emu-cpu-jit/src/block.rs (JIT coverage, findings only)"
+    ]
+  },
   "full_surface": {
     "win32": {
       "kernel32": 1406,
@@ -948,6 +1046,7 @@
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
     "Win32 HLE: 446 unique functions across 10 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
-    "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only."
+    "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
+    "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."
   ]
 }

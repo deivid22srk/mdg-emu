@@ -6,8 +6,9 @@ the DirectInput/DirectSound vtable tables from the code, combines them with
 the per-method/per-function implementation status in the DATA tables below,
 and writes:
 
-  docs/progress.svg   treemap image (embedded in README.md): D3D8, Win32 HLE
-                      and DirectInput/DirectSound panels
+  docs/progress.svg   treemap image (embedded in README.md): D3D8, Win32 HLE,
+                      DirectInput/DirectSound, Missing APIs and CPU
+                      instructions panels
   docs/progress.json  raw numbers behind the map
   docs/progress.md    full per-method/per-function tables
 
@@ -71,6 +72,20 @@ denominator; the audited percentages are NOT "percent of Windows". A DLL
 with no HLE module at all (DirectDraw, DirectPlay, DirectMusic, OLEAUT32,
 COMCTL32, WSOCK32, ...) is invisible to the audited scope — it only
 appears in MISSING, with 0 implemented.
+
+The CPU section (CPU_INSTRUCTIONS) tracks the x86 opcode map, not an API:
+total = the complete researched ISA map (Intel SDM / Linux kernel
+x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual), implemented
+= what the INTERPRETER decodes AND executes correctly (prefixes included),
+partial = decodes but with wrong semantics (the silent mis-decodes — e.g.
+ADDSS decoded as ADDPS because decode_sse() ignores F2/F3/66), stub =
+decodes to a no-op (x87 m80/BCD). The families OVERLAP by design: "0F
+(2-byte)" counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2),
+so the total 902 is a sum of families, not a partition of the ISA. The JIT
+compiles fewer instructions than the interpreter (by design — 0 Sse
+variants), so JIT coverage lives only in the findings, not here. See
+out/validate-render/opcode-coverage-audit-findings.md and the
+cpu_instructions key in progress.json.
 
 To update the map when a method is implemented: move that method's entry
 in the data tables to ``"done"`` (or ``"partial"``), adjust its ``note`` if
@@ -1404,6 +1419,29 @@ MISSING = [
     ("dxdiagn", 4, 0, "DirectX diagnostics (DxDiag). No game in the set imports it."),
 ]
 
+# CPU_INSTRUCTIONS — x86 opcode coverage (interpreter decoder), from the
+# opcode-coverage audit 2026-12-09 (out/validate-render/opcode-coverage-audit-findings.md,
+# fragment out/validate-render/opcode-coverage-map.json).
+# Each entry: (name, researched total, implemented, partial, stub, note).
+# implemented = decodes AND executes correctly (prefixes included).
+# partial = decodes but with WRONG semantics (silent mis-decode — worse than
+# missing: the game computes wrong instead of dying). stub = decodes to a
+# no-op. Families OVERLAP by design ("0F (2-byte)" counts all 256 op2,
+# including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of
+# families, NOT a partition of the ISA. JIT coverage is lower by design
+# (0 Sse variants compiled) and lives only in the findings.
+CPU_INSTRUCTIONS = [
+    ("base (1 byte)", 236, 187, 0, 0, "196/256 one-byte opcodes have a decode arm (11 are prefixes); 49 without an arm are mostly segment push/pop, BCD (DAA/DAS/AAA/AAS/AAM/AAD), BOUND, ARPL, INS/OUTS, LES/LDS, RETF/CALLF/JMPF, INTO/IRET, LOOPcc, IN/OUT, INT1, CMC/CLC/STC/CLI/STI, SALC, MOV seg, POP Ev — none emitted by a normal compiler."),
+    ("prefixos", 11, 11, 0, 0, "All 11 prefixes consumed in the decode loop; FS:/GS: applied (TEB access works)."),
+    ("0F (2-byte)", 256, 124, 0, 0, "124/256 op2 covered (57 in decode() + 67 in decode_sse()); 132 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes."),
+    ("x87", 88, 84, 2, 2, "84/88. Holes: FLD/FSTP m80 and FBLD/FBSTP (no F80/BCD — FSTP m80 decodes as Load F64, store becomes load; FBSTP as FISTP m64); FIST/FISTP ignore the rounding mode (always truncate). decode_x87() never returns Unknown — invalid (opcode,/reg) combos execute as silent NOP."),
+    ("MMX", 57, 54, 0, 0, "54/57. All 47 original MMX opcodes work; only the 3 MMX+ (SSE) ones are missing: PSHUFW, PINSRW, PEXTRW."),
+    ("SSE", 70, 21, 9, 0, "21/70 — THE biggest hole. 9 partial = scalar forms decoded as packed (ADDSS/MULSS/SUBSS/DIVSS as ADDPS/..., CVTSI2SS as CVTSI2SD) — ~520 occurrences in the games compute WRONG silently. Missing: MOVLPS/MOVHPS (Game.exe 276x, osr_dx8 287x — certain death when the 3D path runs), ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP (PS+SS), MIN/MAX (PS+SS), PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE, PREFETCH, FXSAVE/FXRSTOR."),
+    ("SSE2", 144, 62, 18, 0, "62/144 (total = canonical Wikipedia count; mnemonic enumeration reaches ~132 — counting convention, implemented is verified instruction by instruction). 18 partial = double forms decoded as float/packed (ADDSD as ADDPS, MOVSD as MOVUPS 128-bit, MOVDQU as MOVQ 64-bit, SHUFPD as SHUFPS). Missing: MOVLPD/MOVHPD, UNPCKLPD/UNPCKHPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/PUNPCKHQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, LFENCE/MFENCE, CLFLUSH."),
+    ("SSE3", 13, 1, 0, 0, "1/13 — only FISTTP (correct by accident: write_x87 always truncates). Missing: HADDPS/HSUBPS, ADDSUBPS, MOVDDUP/MOVSHDUP/MOVSLDUP, LDDQU, MONITOR/MWAIT (2004, end of the era)."),
+    ("3DNow!", 27, 0, 0, 0, "0/27 — in BOTH 3D games (~2,744x in Game.exe, ~2,874x in osr_dx8_vf.dll) in a real 3D math routine (pfmul/pfadd/pfsub/pfacc + femms). Not executed today because CPUID does not announce 3DNow! (extended CPUID returns 0) — but the SSE path the games take uses SSE1 instructions that also do not exist."),
+]
+
 D3DX_EXPORTS = [
     ("D3DXCreateTexture", "IMPLEMENTED: creates the texture through the device (HleContext::d3d_create_texture bridge); validates device/out/dimensions/format (D3DERR_INVALIDCALL)"),
     ("D3DXCreateTextureFromFile", "IMPLEMENTED: reads the file via the VFS, decodes BMP/DDS (d3dx_image.rs), creates the FULL mip chain (box-filter 2x2 per level) and uploads every level; missing/undecodable file is D3DXERR_INVALIDDATA"),
@@ -1783,8 +1821,8 @@ def render_svg(panels):
     """Render the treemap SVG with one panel per section.
 
     panels: [(title, stats, totals, map_height)]. The D3D8 panel keeps the
-    original layout; the Win32, DirectInput/DirectSound and Missing-APIs
-    panels are stacked below it. DirectShow and the JIT do not fit a treemap
+    original layout; the Win32, DirectInput/DirectSound, Missing-APIs and
+    CPU-instructions panels are stacked below it. DirectShow and the JIT do not fit a treemap
     (a stub / a different metric) and are documented in progress.md; the
     D3DX8 full surface appears as a tile in the Missing-APIs panel.
     """
@@ -1964,6 +2002,35 @@ def render_json(sections):
             ],
             "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) — see MISSING in tools/progress.py.",
         },
+        "cpu_instructions": {
+            "total": {
+                "total": sum(total for _n, total, _i, _p, _s, _note in CPU_INSTRUCTIONS),
+                "implemented": sum(impl for _n, _t, impl, _p, _s, _note in CPU_INSTRUCTIONS),
+                "partial": sum(p for _n, _t, _i, p, _s, _note in CPU_INSTRUCTIONS),
+                "stub": sum(s for _n, _t, _i, _p, s, _note in CPU_INSTRUCTIONS),
+                "percent": sum(impl for _n, _t, impl, _p, _s, _note in CPU_INSTRUCTIONS)
+                * 100
+                // sum(total for _n, total, _i, _p, _s, _note in CPU_INSTRUCTIONS),
+            },
+            "families": [
+                {
+                    "name": name,
+                    "total": total,
+                    "implemented": impl,
+                    "partial": partial,
+                    "stub": stub,
+                    "percent": (impl * 100 // total) if total else 0,
+                    "note": note,
+                }
+                for name, total, impl, partial, stub, note in CPU_INSTRUCTIONS
+            ],
+            "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (0 Sse variants compiled) and lives only in the findings.",
+            "generated_from": [
+                "out/validate-render/opcode-coverage-audit-findings.md (opcode-coverage audit 2026-12-09, agent 3fe2487e, HEAD 24035d0)",
+                "crates/emu-cpu/src/decode.rs (decode/decode_sse/decode_x87, mechanical extraction)",
+                "crates/emu-cpu/src/interp.rs, sse.rs, x87.rs; crates/emu-cpu-jit/src/block.rs (JIT coverage, findings only)",
+            ],
+        },
         "full_surface": {
             "win32": dict(FULL_SURFACE_WIN32),
             "directinput": dict(FULL_SURFACE_DIRECTINPUT),
@@ -1997,6 +2064,7 @@ def render_json(sections):
             "DirectInput/DirectSound totals include the DLL entry points "
             "(DirectInput8Create, DirectSoundCreate8, ord#11).",
             f"The 'missing' section counts whole DLLs/components with no HLE module; its total ({missing_total}) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
+            "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'.",
         ],
     }
     return json.dumps(doc, indent=2) + "\n"
@@ -2065,7 +2133,8 @@ def render_md(sections):
         "from the repo root to regenerate this file, `progress.svg` and `progress.json`.",
         "",
         "> How to read the map: each rectangle is one D3D8 interface, one "
-        "Win32 DLL, or one DirectInput/DirectSound interface. Rectangle size "
+        "Win32 DLL, one DirectInput/DirectSound interface, one whole "
+        "DLL/component with no HLE module, or one x86 instruction family. Rectangle size "
         "= number of methods (or functions) in it; colour = % implemented — "
         "red (0%) → yellow (50%) → green (100%). Partial methods are not "
         "counted in the %. ✅ Implemented means the method does its real work; "
@@ -2093,9 +2162,14 @@ def render_md(sections):
         f"at all (DirectDraw, DirectPlay, DirectMusic, OLEAUT32, COMCTL32, "
         f"WSOCK32, ...) with their full-surface totals — "
         f"{sum(total for _n, total, _i, _note in MISSING)} functions, "
-        f"{sum(impl for _n, _t, impl, _note in MISSING)} implemented. See the "
-        f"`full_surface` / `missing` keys in `progress.json` and "
-        f"`out/validate-render/progress-map-full-audit-findings.md`.",
+        f"{sum(impl for _n, _t, impl, _note in MISSING)} implemented. The "
+        f"fifth SVG panel, **CPU instructions**, tracks the x86 opcode map "
+        f"(interpreter decoder): "
+        f"{sum(total for _n, total, _i, _p, _s, _note in CPU_INSTRUCTIONS)} "
+        f"encodings across 9 families, "
+        f"{sum(impl for _n, _t, impl, _p, _s, _note in CPU_INSTRUCTIONS)} "
+        f"implemented — see the `cpu_instructions` key in `progress.json` "
+        f"and `out/validate-render/opcode-coverage-audit-findings.md`.",
         "",
         "## D3D8",
         "",
@@ -2239,6 +2313,61 @@ def render_md(sections):
         f"**{missing_impl * 100 // missing_total}%** | |"
     )
     lines.append("")
+    lines.append("## CPU instructions (x86 opcode coverage — interpreter)")
+    lines.append("")
+    cpu_total = sum(total for _n, total, _i, _p, _s, _note in CPU_INSTRUCTIONS)
+    cpu_impl = sum(impl for _n, _t, impl, _p, _s, _note in CPU_INSTRUCTIONS)
+    cpu_partial = sum(p for _n, _t, _i, p, _s, _note in CPU_INSTRUCTIONS)
+    cpu_stub = sum(s for _n, _t, _i, _p, s, _note in CPU_INSTRUCTIONS)
+    lines.append(
+        f"**{cpu_impl}/{cpu_total} ({cpu_impl * 100 // cpu_total}%)** of the "
+        "researched x86 opcode map is decoded AND executed correctly by the "
+        "interpreter. Total = complete ISA map (Intel SDM / Linux kernel "
+        "`x86-opcode-map.txt` / Wikipedia SIMD list / AMD 3DNow! manual); "
+        "implemented = decodes and executes correctly (prefixes included). "
+        "**Partial here means something worse than 'does part of the work': "
+        "it decodes but with WRONG semantics** — the game computes wrong "
+        "instead of dying. The audit found a silent mis-decode of that "
+        "class: `decode_sse()` only checks the F3 prefix for `MOVSS` and "
+        "ignores F2/F3/66 everywhere else, so `ADDSS`/`MULSS`/`SUBSS`/`DIVSS` "
+        "execute as packed (`ADDPS`…), `ADDSD`/`MULSD`/`SUBSD`/`DIVSD` "
+        "execute as float instead of double, and `MOVSD` moves 128 bits "
+        "instead of 64 — ~520 occurrences in the games. Same class as the "
+        "`fild` bug (decoded `fild m64` as `fld m64`): the interpreter and "
+        "the JIT share the decoder, so `EMU_JIT_VERIFY` cannot catch it. "
+        "Stub = decodes to a no-op (x87 m80/BCD). **The families OVERLAP by "
+        "design:** '0F (2-byte)' counts all 256 op2 (including the "
+        "MMX/SSE/SSE2/SSE3/3DNow! op2), so the total 902 is a sum of "
+        "families, not a partition of the ISA. The JIT compiles fewer "
+        "instructions than the interpreter by design (0 `Sse` variants — "
+        "all 3D math runs in the interpreter even with JIT on), so JIT "
+        "coverage lives only in the findings. Why nothing killed the games "
+        "so far: the tested trajectories never reach real 3D (Madagascar "
+        "stays in the menu with draws=0, Batman on the language screen; "
+        "Antz is clean). The gaps below are landmines on the 3D path."
+    )
+    lines.append("")
+    lines.append("| Family | Total | Implemented | Partial | Stub | % | What is missing / what is wrong |")
+    lines.append("|---|---:|---:|---:|---:|---:|---|")
+    for name, total, impl, partial, stub, note in CPU_INSTRUCTIONS:
+        pct = (impl * 100 // total) if total else 0
+        lines.append(f"| `{name}` | {total} | {impl} | {partial} | {stub} | {pct}% | {note} |")
+    lines.append(
+        f"| **Total (sum of families, overlapping)** | **{cpu_total}** | "
+        f"**{cpu_impl}** | **{cpu_partial}** | **{cpu_stub}** | "
+        f"**{cpu_impl * 100 // cpu_total}%** | |"
+    )
+    lines.append("")
+    lines.append(
+        "Suggested implementation order (audit §7): (1) F2/F3/66 prefixes in "
+        "`decode_sse()` — fixes ~520 occurrences without a new instruction; "
+        "(2) missing SSE1 (~20 opcodes); (3) 0F integer (SHLD/SHRD, BT, "
+        "BSF/BSR, CMPXCHG, BSWAP); (4) 3DNow! (PFMUL/PFADD/PFSUB/PFACC/FEMMS "
+        "first); (5) semantic stubs (fences, prefetch); (6) SSE2 double; "
+        "(7) compile `Sse` in the JIT. Source: "
+        "`out/validate-render/opcode-coverage-audit-findings.md`."
+    )
+    lines.append("")
     lines.append("## JIT coverage")
     lines.append("")
     lines.append(
@@ -2294,8 +2423,9 @@ def main(argv):
         "directsound": {"stats": ds_stats, "totals": ds_totals},
         "d3d8_entry_points": compute_d3d8_entry_points(),
     }
-    # The SVG treemap has four panels: D3D8, Win32 HLE, the two COM
-    # audio/input APIs together, and the Missing APIs (full surface).
+    # The SVG treemap has five panels: D3D8, Win32 HLE, the two COM
+    # audio/input APIs together, the Missing APIs (full surface), and the
+    # CPU instructions (x86 opcode coverage — interpreter decoder).
     com_stats = sorted(di_stats + ds_stats, key=lambda s: (-s["total"], s["name"]))
     com_totals = {
         "total": sum(s["total"] for s in com_stats),
@@ -2327,11 +2457,38 @@ def main(argv):
     missing_totals["percent"] = round(
         100 * missing_totals["implemented"] / missing_totals["total"]
     )
+    # Fifth panel: x86 opcode coverage (interpreter). Total = complete
+    # researched ISA map; implemented = decodes AND executes correctly.
+    # Families overlap by design (see CPU_INSTRUCTIONS).
+    cpu_stats = [
+        {
+            "name": name,
+            "short": name,
+            "total": total,
+            "implemented": impl,
+            "partial": partial,
+            "stub": stub,
+            "percent": (impl * 100 // total) if total else 0,
+        }
+        for name, total, impl, partial, stub, _note in sorted(
+            CPU_INSTRUCTIONS, key=lambda c: -c[1]
+        )
+    ]
+    cpu_totals = {
+        "total": sum(s["total"] for s in cpu_stats),
+        "implemented": sum(s["implemented"] for s in cpu_stats),
+        "partial": sum(s["partial"] for s in cpu_stats),
+        "stub": sum(s["stub"] for s in cpu_stats),
+    }
+    cpu_totals["percent"] = round(
+        100 * cpu_totals["implemented"] / cpu_totals["total"]
+    )
     panels = [
         ("D3D8 interfaces", d3d8_stats, d3d8_totals, 300),
         ("Win32 HLE (by DLL)", win32_stats, win32_totals, 220),
         ("DirectInput / DirectSound", com_stats, com_totals, 180),
         ("Missing APIs (no HLE module — full surface)", missing_stats, missing_totals, 340),
+        ("CPU instructions (x86 opcode coverage — interpreter)", cpu_stats, cpu_totals, 200),
     ]
     outputs = {
         OUT_DIR / "progress.svg": render_svg(panels),
@@ -2367,6 +2524,11 @@ def main(argv):
     print(
         f"Missing APIs (no HLE module): {missing_totals['implemented']}/{missing_totals['total']} implemented "
         f"({missing_totals['percent']}%) — full official surface"
+    )
+    print(
+        f"CPU instructions (interpreter): {cpu_totals['implemented']}/{cpu_totals['total']} implemented "
+        f"({cpu_totals['percent']}%), {cpu_totals['partial']} partial (wrong semantics), "
+        f"{cpu_totals['stub']} stubs — families overlap, total is a sum"
     )
     print(
         f"JIT: ~{JIT_DATA['coverage_dynamic_pct']}% of boot instructions translated, "

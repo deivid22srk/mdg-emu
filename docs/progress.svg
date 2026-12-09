@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1228" width="1000" height="1228" role="img" aria-label="Progress map: D3D8 interfaces: 192/195 (98%); Win32 HLE (by DLL): 442/448 (99%); DirectInput / DirectSound: 103/106 (97%); Missing APIs (no HLE module — full surface): 12/6850 (0%)">
-<rect x="0" y="0" width="1000" height="1228" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1458" width="1000" height="1458" role="img" aria-label="Progress map: D3D8 interfaces: 192/195 (98%); Win32 HLE (by DLL): 442/448 (99%); DirectInput / DirectSound: 103/106 (97%); Missing APIs (no HLE module — full surface): 12/6850 (0%); CPU instructions (x86 opcode coverage — interpreter): 544/902 (60%)">
+<rect x="0" y="0" width="1000" height="1458" fill="#0d1117"/>
 <defs>
 <linearGradient id="scale" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#d73a49"/>
@@ -324,9 +324,52 @@
 <g><title>dxdiagn: 0/4 (0%) — 0 partial, 0 stub</title>
 <rect x="990.69" y="1138.69" width="9.31" height="21.31" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
 </g>
-<rect x="4" y="1174" width="180" height="14" fill="url(#scale)"/>
-<text x="4" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
-<text x="89" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
-<text x="184" y="1200" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
-<text x="200" y="1185" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface (or functions in the DLL) · Colour = % implemented · Partial methods are not counted in the %</text>
+<text x="4" y="1181" font-family="sans-serif" font-size="16" fill="#ffffff">CPU instructions (x86 opcode coverage — interpreter): 60% (544/902)</text>
+<g><title>0F (2-byte): 124/256 (48%) — 0 partial, 0 stub</title>
+<rect x="0.00" y="1190.00" width="283.81" height="200.00" fill="#e3ae41" stroke="#0d1117" stroke-width="2"/>
+<text x="5.00" y="1206.00" font-family="sans-serif" font-size="12" fill="#0d1117">0F (2-byte): 124/256 (48%)</text>
+<text x="5.00" y="1222.00" font-family="sans-serif" font-size="11" fill="#0d1117">0 partial · 0 stub</text>
+</g>
+<g><title>base (1 byte): 187/236 (79%) — 0 partial, 0 stub</title>
+<rect x="283.81" y="1190.00" width="261.64" height="200.00" fill="#7aa842" stroke="#0d1117" stroke-width="2"/>
+<text x="288.81" y="1206.00" font-family="sans-serif" font-size="12" fill="#ffffff">base (1 byte): 187/236 (79%)</text>
+<text x="288.81" y="1222.00" font-family="sans-serif" font-size="11" fill="#ffffff">0 partial · 0 stub</text>
+</g>
+<g><title>SSE2: 62/144 (43%) — 18 partial, 0 stub</title>
+<rect x="545.45" y="1190.00" width="159.65" height="200.00" fill="#e1a242" stroke="#0d1117" stroke-width="2"/>
+<text x="550.45" y="1206.00" font-family="sans-serif" font-size="12" fill="#0d1117">SSE2: 62/144 (43%)</text>
+<text x="550.45" y="1222.00" font-family="sans-serif" font-size="11" fill="#0d1117">18 partial · 0 stub</text>
+</g>
+<g><title>x87: 84/88 (95%) — 2 partial, 2 stub</title>
+<rect x="705.10" y="1190.00" width="175.17" height="111.39" fill="#40a243" stroke="#0d1117" stroke-width="2"/>
+<text x="710.10" y="1206.00" font-family="sans-serif" font-size="12" fill="#ffffff">x87: 84/88 (95%)</text>
+<text x="710.10" y="1222.00" font-family="sans-serif" font-size="11" fill="#ffffff">2 partial · 2 stub</text>
+</g>
+<g><title>SSE: 21/70 (30%) — 9 partial, 0 stub</title>
+<rect x="705.10" y="1301.39" width="175.17" height="88.61" fill="#de8344" stroke="#0d1117" stroke-width="2"/>
+<text x="710.10" y="1317.39" font-family="sans-serif" font-size="12" fill="#ffffff">SSE: 21/70 (30%)</text>
+<text x="710.10" y="1333.39" font-family="sans-serif" font-size="11" fill="#ffffff">9 partial · 0 stub</text>
+</g>
+<g><title>MMX: 54/57 (94%) — 0 partial, 0 stub</title>
+<rect x="880.27" y="1190.00" width="119.73" height="105.56" fill="#44a243" stroke="#0d1117" stroke-width="2"/>
+<text x="885.27" y="1206.00" font-family="sans-serif" font-size="12" fill="#ffffff">MMX</text>
+<text x="885.27" y="1222.00" font-family="sans-serif" font-size="12" fill="#ffffff">54/57 (94%)</text>
+</g>
+<g><title>3DNow!: 0/27 (0%) — 0 partial, 0 stub</title>
+<rect x="880.27" y="1295.56" width="63.39" height="94.44" fill="#d73a49" stroke="#0d1117" stroke-width="2"/>
+<text x="885.27" y="1311.56" font-family="sans-serif" font-size="12" fill="#ffffff">0/27</text>
+</g>
+<g><title>SSE3: 1/13 (7%) — 0 partial, 0 stub</title>
+<rect x="943.65" y="1295.56" width="56.35" height="51.16" fill="#d94b48" stroke="#0d1117" stroke-width="2"/>
+<text x="948.65" y="1311.56" font-family="sans-serif" font-size="12" fill="#ffffff">1/13</text>
+</g>
+<g><title>prefixos: 11/11 (100%) — 0 partial, 0 stub</title>
+<rect x="943.65" y="1346.71" width="56.35" height="43.29" fill="#2ea043" stroke="#0d1117" stroke-width="2"/>
+<text x="948.65" y="1362.71" font-family="sans-serif" font-size="12" fill="#ffffff">11/11</text>
+</g>
+<rect x="4" y="1404" width="180" height="14" fill="url(#scale)"/>
+<text x="4" y="1430" font-family="sans-serif" font-size="11" fill="#ffffff">0%</text>
+<text x="89" y="1430" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">50%</text>
+<text x="184" y="1430" font-family="sans-serif" font-size="11" fill="#ffffff" text-anchor="end">100% implemented</text>
+<text x="200" y="1415" font-family="sans-serif" font-size="11" fill="#ffffff">Rectangle size = methods in the interface (or functions in the DLL) · Colour = % implemented · Partial methods are not counted in the %</text>
 </svg>
