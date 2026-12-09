@@ -63,14 +63,14 @@ pub struct Jit {
     /// Cache direto `eip -> índice em `blocks`` (tabela de tamanho fixo,
     /// indexada por um hash do `eip`). Evita o custo de um `HashMap`.
     table: Vec<u32>,
-    /// Chunks de memória executável: `(base, tamanho)`.
+    /// Chunks de memória executável (mapeamento duplo W^X — ver `ExecChunk`).
     ///
     /// O código gerado é alocado num *bump allocator* sobre chunks grandes
     /// (1 MiB). Antes cada bloco fazia seu próprio `mmap` de 4 KiB — com ~1,6
     /// instrução por bloco isso virava **gigabytes** de RSS e derrubava o
     /// processo/SO. Agora os blocos compartilham poucos chunks.
     #[cfg(target_arch = "aarch64")]
-    chunks: Vec<(*mut u8, usize)>,
+    chunks: Vec<ExecChunk>,
     /// Offset livre dentro do chunk atual.
     #[cfg(target_arch = "aarch64")]
     chunk_used: usize,
@@ -288,11 +288,13 @@ unsafe extern "C" fn chain_resolve(
         // remenda — o `br` do caminho não-remendado ainda funciona.
         let word = core::ptr::read_unaligned(bl_addr as *const u32);
         if (word >> 26) == 0b100101 {
-            // É um `bl`: remenda.
+            // É um `bl`: remenda. `bl_addr` é um endereço de EXECUÇÃO — o
+            // remendo é escrito via o mapeamento RW do chunk.
             let off = (target as isize - bl_addr as isize) / 4;
             if (-(1 << 25)..(1 << 25)).contains(&off) {
                 let b = 0x1400_0000u32 | ((off as u32) & 0x03FF_FFFF);
-                core::ptr::write_unaligned(bl_addr as *mut u32, b);
+                let waddr = jit.write_ptr(bl_addr as *mut u8);
+                core::ptr::write_unaligned(waddr as *mut u32, b);
                 flush_icache(bl_addr as *mut u8, 4);
             }
         } else if (word >> 26) == 0b000101 {
@@ -395,11 +397,12 @@ fn slot(eip: u32) -> usize {
 
 /// `true` se este dispositivo/host permite executar memória gerada.
 ///
-/// Muitos aparelhos Android bloqueiam JIT de apps (SELinux/execmem): mapear a
-/// memória funciona, mas executá-la dispara SIGSEGV/SIGBUS/SIGILL. Em vez de
-/// arriscar o processo, fazemos a sondagem num **processo filho** (`fork`): o
-/// filho tenta executar um bloco mínimo; se ele morrer por sinal, o pai
-/// detecta no `waitpid` e conclui que o JIT não é suportado.
+/// Muitos aparelhos Android bloqueiam JIT de apps (SELinux/execmem): mapear
+/// memória RWX é negado (`mmap` falha com EACCES). Por isso o JIT usa
+/// mapeamento duplo (W^X) — ver `map_exec_chunk` — e a sondagem testa esse
+/// mesmo caminho num **processo filho** (`fork`): o filho tenta executar um
+/// bloco mínimo; se ele morrer por sinal, o pai detecta no `waitpid` e
+/// conclui que o JIT não é suportado.
 #[cfg(target_arch = "aarch64")]
 pub fn probe_exec_support() -> bool {
     // No Android o `fork` pode falhar por restrições do aparelho; nesse caso
@@ -430,29 +433,27 @@ pub fn probe_exec_support() -> bool {
 /// Executa um bloco mínimo num processo separado. Devolve `true` se rodou.
 #[cfg(target_arch = "aarch64")]
 fn child_probe() -> bool {
-    // SAFETY: mmap/mprotect/munmap do próprio processo filho.
+    // SAFETY: mmap/munmap/close do próprio processo filho.
     unsafe {
-        let mem = libc::mmap(
-            std::ptr::null_mut(),
-            4096,
-            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        if mem == libc::MAP_FAILED {
+        // Usa o MESMO caminho do alocador real (mapeamento duplo W^X): se o
+        // dispositivo negar a execução aqui, negaria no JIT também.
+        let Some(chunk) = map_exec_chunk(4096) else {
+            eprintln!(
+                "[jit] probe: nenhum método de mapeamento executável funcionou (memfd/ashmem/rwx)"
+            );
             return false;
-        }
-        let w = mem as *mut u32;
+        };
+        eprintln!("[jit] probe: mapeamento executável via {}", chunk.method);
+        let w = chunk.write_base as *mut u32;
         std::ptr::write_unaligned(w, 0xD2800020); // mov x0, #1
         std::ptr::write_unaligned(w.add(1), 0xD65F03C0); // ret (X30)
                                                          // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
                                                          // confiável; sem o flush I/D a execução é não-determinística
                                                          // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
-        flush_icache(mem as *mut u8, 4096);
-        let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(mem);
+        flush_icache(chunk.exec_base, 4096);
+        let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(chunk.exec_base);
         let r = f();
-        libc::munmap(mem, 4096);
+        chunk.unmap();
         r == 1
     }
 }
@@ -491,6 +492,210 @@ pub unsafe fn flush_icache(p: *mut u8, len: usize) {
 #[cfg(not(target_arch = "aarch64"))]
 pub fn probe_exec_support() -> bool {
     false
+}
+
+/// Um chunk de código com mapeamento duplo (W^X): a mesma memória física
+/// aparece duas vezes — uma RW (para o JIT escrever) e uma RX (para a CPU
+/// executar). A memória nunca é RWX.
+///
+/// No Android, `mmap` RWX é negado pelo SELinux (`execmem` — apps não podem
+/// executar memória que também é gravável). Era por isso que o JIT nunca
+/// engajava no celular: o probe (`child_probe`) e o alocador (`alloc_code`)
+/// usavam RWX, o `mmap` falhava com EACCES e o emulador caía sempre no
+/// interpretador (`effective=interpreter` em todos os testes no aparelho,
+/// mesmo com `requested=jit` e `jitSupported=true`).
+#[cfg(target_arch = "aarch64")]
+struct ExecChunk {
+    /// Base do mapeamento RW (escrita do JIT).
+    write_base: *mut u8,
+    /// Base do mapeamento RX (execução). É este endereço que vai para
+    /// `Compiled.ptr` e que o código gerado usa.
+    exec_base: *mut u8,
+    len: usize,
+    /// fd do memfd/ashmem que ancora os dois mapeamentos (-1 no fallback
+    /// RWX, que é um único mapeamento anônimo).
+    fd: libc::c_int,
+    /// Método que criou o chunk ("memfd", "ashmem" ou "rwx") — diagnóstico.
+    method: &'static str,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl ExecChunk {
+    /// Desmapeia os dois mapeamentos e fecha o fd (se houver).
+    fn unmap(self) {
+        // SAFETY: os dois mapeamentos foram criados por nós com este tamanho.
+        unsafe {
+            libc::munmap(self.write_base as *mut libc::c_void, self.len);
+            if self.exec_base != self.write_base {
+                libc::munmap(self.exec_base as *mut libc::c_void, self.len);
+            }
+            if self.fd >= 0 {
+                libc::close(self.fd);
+            }
+        }
+    }
+}
+
+/// Mapeia `len` bytes de memória executável com mapeamento duplo (W^X).
+///
+/// Tenta, nesta ordem:
+/// 1. **memfd** (via syscall — evita o símbolo `memfd_create` da libc, que
+///    só existe na API 30+): `ftruncate` + dois `mmap` MAP_SHARED do mesmo
+///    fd (um RW, um RX). É o caminho do ART/V8 no Android.
+/// 2. **ashmem** (`/dev/ashmem`): funciona em todas as APIs do Android.
+/// 3. **RWX anônimo** (o comportamento antigo): funciona em hosts Linux/
+///    QEMU, onde o SELinux não bloqueia — preserva o comportamento local.
+///
+/// Devolve `None` se nenhum método funcionar (aí o probe falha e o JIT fica
+/// desligado, como antes).
+#[cfg(target_arch = "aarch64")]
+fn map_exec_chunk(len: usize) -> Option<ExecChunk> {
+    if let Some(c) = map_exec_chunk_memfd(len) {
+        return Some(c);
+    }
+    if let Some(c) = map_exec_chunk_ashmem(len) {
+        return Some(c);
+    }
+    map_exec_chunk_rwx(len)
+}
+
+/// Dois `mmap` MAP_SHARED do mesmo fd: um RW e um RX. `None` se algum falhar
+/// (desfaz o que já foi mapeado). MAP_SHARED é obrigatório: com MAP_PRIVATE
+/// as escritas via RW não seriam visíveis no mapeamento RX (copy-on-write).
+#[cfg(target_arch = "aarch64")]
+fn map_fd_twice(fd: libc::c_int, len: usize) -> Option<(*mut u8, *mut u8)> {
+    // SAFETY: mmap/munmap de fd próprio.
+    unsafe {
+        let w = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        );
+        if w == libc::MAP_FAILED {
+            return None;
+        }
+        let x = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        );
+        if x == libc::MAP_FAILED {
+            libc::munmap(w, len);
+            return None;
+        }
+        Some((w as *mut u8, x as *mut u8))
+    }
+}
+
+/// memfd via syscall direta (`SYS_memfd_create` = 279 no aarch64).
+#[cfg(target_arch = "aarch64")]
+fn map_exec_chunk_memfd(len: usize) -> Option<ExecChunk> {
+    // SAFETY: syscall/ftruncate/mmap/close com fd próprio.
+    unsafe {
+        let name = b"mdgemu-jit\0";
+        // MFD_EXEC (0x0010, Linux 6.3+): sem ele, kernels novos selam o memfd
+        // como não-executável por padrão. Kernels antigos não conhecem o flag
+        // (EINVAL) — nesse caso tenta sem ele.
+        let mut fd = libc::syscall(
+            libc::SYS_memfd_create,
+            name.as_ptr() as *const libc::c_char,
+            0x0010u32,
+        ) as libc::c_int;
+        if fd < 0 {
+            fd = libc::syscall(
+                libc::SYS_memfd_create,
+                name.as_ptr() as *const libc::c_char,
+                0u32,
+            ) as libc::c_int;
+        }
+        if fd < 0 {
+            return None;
+        }
+        if libc::ftruncate(fd, len as libc::off_t) != 0 {
+            libc::close(fd);
+            return None;
+        }
+        let Some((w, x)) = map_fd_twice(fd, len) else {
+            libc::close(fd);
+            return None;
+        };
+        Some(ExecChunk {
+            write_base: w,
+            exec_base: x,
+            len,
+            fd,
+            method: "memfd",
+        })
+    }
+}
+
+/// ashmem (`/dev/ashmem`) — o caminho clássico do Android, funciona em
+/// todas as APIs.
+#[cfg(target_arch = "aarch64")]
+fn map_exec_chunk_ashmem(len: usize) -> Option<ExecChunk> {
+    // SAFETY: open/ioctl/mmap/close com fd próprio.
+    unsafe {
+        let fd = libc::open(
+            b"/dev/ashmem\0".as_ptr() as *const libc::c_char,
+            libc::O_RDWR,
+        );
+        if fd < 0 {
+            return None;
+        }
+        // ASHMEM_SET_NAME = _IOW(0x77, 1, char[256]) = 0x41007701.
+        // ASHMEM_SET_SIZE = _IOW(0x77, 3, size_t) = 0x40087703.
+        let name = b"mdgemu-jit\0";
+        libc::ioctl(fd, 0x41007701, name.as_ptr());
+        if libc::ioctl(fd, 0x40087703, len) != 0 {
+            libc::close(fd);
+            return None;
+        }
+        let Some((w, x)) = map_fd_twice(fd, len) else {
+            libc::close(fd);
+            return None;
+        };
+        Some(ExecChunk {
+            write_base: w,
+            exec_base: x,
+            len,
+            fd,
+            method: "ashmem",
+        })
+    }
+}
+
+/// Fallback: um único mapeamento anônimo RWX (o comportamento antigo).
+/// Funciona em hosts Linux/QEMU; no Android é negado pelo SELinux.
+#[cfg(target_arch = "aarch64")]
+fn map_exec_chunk_rwx(len: usize) -> Option<ExecChunk> {
+    // SAFETY: mmap anônimo próprio.
+    unsafe {
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if p == libc::MAP_FAILED {
+            return None;
+        }
+        let base = p as *mut u8;
+        Some(ExecChunk {
+            write_base: base,
+            exec_base: base,
+            len,
+            fd: -1,
+            method: "rwx",
+        })
+    }
 }
 
 impl Jit {
@@ -636,11 +841,8 @@ impl Jit {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            for (base, len) in self.chunks.drain(..) {
-                // SAFETY: cada chunk foi mapeado por nós com este tamanho.
-                unsafe {
-                    libc::munmap(base as *mut libc::c_void, len);
-                }
+            for chunk in self.chunks.drain(..) {
+                chunk.unmap();
             }
             self.chunk_used = CHUNK_SIZE;
         }
@@ -968,11 +1170,7 @@ impl Jit {
         // stub de `jcc` tomado (o caminho reto após o salto não executou).
         // `insn_count` (total traduzido) só serve de fallback defensivo.
         let executed = regarray[14];
-        *covered = if executed != 0 {
-            executed
-        } else {
-            insn_count
-        };
+        *covered = if executed != 0 { executed } else { insn_count };
         // `writes_mem` é lido pelo chamador via `block_writes_mem` antes de
         // rodar; aqui só mantemos o parâmetro para simetria do cache.
         let _ = writes_mem;
@@ -1041,46 +1239,36 @@ impl Jit {
     #[cfg(not(target_arch = "aarch64"))]
     pub fn install_fault_handler() {}
 
-    /// Aloca `bytes` de código executável dentro de um chunk RWX.
+    /// Aloca `bytes` de código executável dentro de um chunk (W^X).
     ///
-    /// Os chunks são mapeados RWX e permanecem vivos até o `Jit` cair (ou
-    /// `invalidate`). O `flush_icache` é feito pelo chamador, por bloco.
+    /// Devolve `(exec, write)`: `exec` é o endereço que vai para
+    /// `Compiled.ptr` (e que o código gerado usa); `write` é o endereço do
+    /// mapeamento RW, por onde o JIT escreve o código. Os chunks permanecem
+    /// vivos até o `Jit` cair (ou `invalidate`). O `flush_icache` é feito
+    /// pelo chamador, por bloco (sobre o endereço de execução).
     #[cfg(target_arch = "aarch64")]
-    fn alloc_code(&mut self, bytes: usize) -> Result<*mut u8, JitError> {
+    fn alloc_code(&mut self, bytes: usize) -> Result<(*mut u8, *mut u8), JitError> {
         let need = (bytes + BLOCK_ALIGN - 1) & !(BLOCK_ALIGN - 1);
         if self.chunk_used + need > CHUNK_SIZE {
-            // Novo chunk.
-            let ptr = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    CHUNK_SIZE,
-                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                    -1,
-                    0,
-                )
-            };
-            if ptr == libc::MAP_FAILED {
-                return Err(JitError::Alloc);
-            }
-            self.chunks.push((ptr as *mut u8, CHUNK_SIZE));
+            // Novo chunk (mapeamento duplo: RW para escrever, RX para executar).
+            let chunk = map_exec_chunk(CHUNK_SIZE).ok_or(JitError::Alloc)?;
             // Trampolim de encadeamento nos primeiros 16 bytes do chunk
             // (ver `TRAMPOLINE_*`): `ldr x9, [x0, #72]` + `br x9`. Nenhum
-            // bloco é alocado ali (`chunk_used` começa em 16).
+            // bloco é alocado ali (`chunk_used` começa em 16). Escreve via o
+            // mapeamento RW; o flush é sobre o endereço de execução.
             unsafe {
-                core::ptr::write_unaligned(ptr as *mut u32, TRAMPOLINE_LDR);
-                core::ptr::write_unaligned(
-                    (ptr as *mut u32).add(1),
-                    TRAMPOLINE_BR,
-                );
-                flush_icache(ptr as *mut u8, TRAMPOLINE_SIZE);
+                core::ptr::write_unaligned(chunk.write_base as *mut u32, TRAMPOLINE_LDR);
+                core::ptr::write_unaligned((chunk.write_base as *mut u32).add(1), TRAMPOLINE_BR);
+                flush_icache(chunk.exec_base, TRAMPOLINE_SIZE);
             }
+            self.chunks.push(chunk);
             self.chunk_used = TRAMPOLINE_SIZE;
         }
-        let (base, _) = *self.chunks.last().unwrap();
-        let p = unsafe { base.add(self.chunk_used) };
+        let c = self.chunks.last().unwrap();
+        let exec = unsafe { c.exec_base.add(self.chunk_used) };
+        let write = unsafe { c.write_base.add(self.chunk_used) };
         self.chunk_used += need;
-        Ok(p)
+        Ok((exec, write))
     }
 
     /// Trampolim de encadeamento do chunk que contém `addr` (a base do
@@ -1089,14 +1277,30 @@ impl Jit {
     #[cfg(target_arch = "aarch64")]
     fn trampoline_for(&self, addr: *mut u8) -> *mut u8 {
         let a = addr as usize;
-        for &(base, size) in &self.chunks {
-            let b = base as usize;
-            if a >= b && a < b + size {
-                return base;
+        for c in &self.chunks {
+            let b = c.exec_base as usize;
+            if a >= b && a < b + c.len {
+                return c.exec_base;
             }
         }
         // Não achou (não deveria acontecer): usa o último chunk.
-        self.chunks.last().map(|&(b, _)| b).unwrap_or(addr)
+        self.chunks.last().map(|c| c.exec_base).unwrap_or(addr)
+    }
+
+    /// Converte um endereço de EXECUÇÃO (mapeamento RX) para o endereço de
+    /// ESCRITA correspondente (mapeamento RW do mesmo chunk). No fallback RWX
+    /// os dois são o mesmo endereço, então devolver `exec` é correto.
+    #[cfg(target_arch = "aarch64")]
+    fn write_ptr(&self, exec: *mut u8) -> *mut u8 {
+        let a = exec as usize;
+        for c in &self.chunks {
+            let b = c.exec_base as usize;
+            if a >= b && a < b + c.len {
+                // SAFETY: mesmo chunk, mesmo offset.
+                return unsafe { c.write_base.add(a - b) };
+            }
+        }
+        exec
     }
 
     /// Desfaz os remendos de encadeamento que apontam para o bloco em
@@ -1139,13 +1343,15 @@ impl Jit {
                 if target < start || target >= end {
                     continue;
                 }
-                // Restaura o `bl` ao trampolim do chunk deste bloco.
+                // Restaura o `bl` ao trampolim do chunk deste bloco. `addr`
+                // é um endereço de EXECUÇÃO — escreve via o mapeamento RW.
                 let trampoline = self.trampoline_for(addr as *mut u8) as usize;
                 let bl_off = (trampoline as isize - addr as isize) / 4;
                 if (-(1 << 25)..(1 << 25)).contains(&bl_off) {
                     let bl = 0x9400_0000u32 | ((bl_off as u32) & 0x03FF_FFFF);
                     unsafe {
-                        core::ptr::write_unaligned(addr as *mut u32, bl);
+                        let waddr = self.write_ptr(addr as *mut u8);
+                        core::ptr::write_unaligned(waddr as *mut u32, bl);
                         flush_icache(addr as *mut u8, 4);
                     }
                     restored += 1;
@@ -1175,11 +1381,13 @@ impl Jit {
         chain_links: &[(usize, usize)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
-        // Aloca o bloco num *chunk* RWX grande (bump allocator), em vez de um
-        // `mmap` por bloco. Isso mantém o RSS baixo (poucos chunks) mesmo com
-        // centenas de milhares de blocos.
-        let ptr = self.alloc_code(bytes)?;
-        let dst = ptr as *mut u32;
+        // Aloca o bloco num *chunk* grande (bump allocator, mapeamento duplo
+        // W^X), em vez de um `mmap` por bloco. Isso mantém o RSS baixo
+        // (poucos chunks) mesmo com centenas de milhares de blocos.
+        // `ptr` é o endereço de EXECUÇÃO (vai para `Compiled.ptr`);
+        // `dst` é o endereço de ESCRITA do mesmo trecho (mapeamento RW).
+        let (ptr, write_ptr) = self.alloc_code(bytes)?;
+        let dst = write_ptr as *mut u32;
         for (i, w) in code.iter().enumerate() {
             // SAFETY: dentro do chunk recém-alocado.
             unsafe { std::ptr::write_unaligned(dst.add(i), *w) };
@@ -1197,8 +1405,12 @@ impl Jit {
         // sem encadear).
         let trampoline = self.trampoline_for(ptr) as usize;
         for &(bl_pos, ret_pos) in chain_links {
-            let bl_addr = unsafe { dst.add(bl_pos) };
-            let off = (trampoline as isize - bl_addr as isize) / 4;
+            // O offset do `bl` é relativo ao endereço de EXECUÇÃO do `bl`
+            // (`ptr` + posição); a escrita vai para o endereço de ESCRITA
+            // (`dst` + posição) — os dois mapeamentos têm bases diferentes,
+            // então não podem ser misturados no cálculo do offset.
+            let bl_exec = unsafe { (ptr as *mut u32).add(bl_pos) };
+            let off = (trampoline as isize - bl_exec as isize) / 4;
             let word = if (-(1 << 25)..(1 << 25)).contains(&off) {
                 0x9400_0000u32 | ((off as u32) & 0x03FF_FFFF)
             } else {
@@ -1206,6 +1418,7 @@ impl Jit {
                 let b_off = (ret_pos as i32 - bl_pos as i32) as u32 & 0x03FF_FFFF;
                 0x1400_0000u32 | b_off
             };
+            let bl_addr = unsafe { dst.add(bl_pos) };
             unsafe { std::ptr::write_unaligned(bl_addr, word) };
         }
         // No ARM o kernel invalida o cache de instruções ao conceder PROT_EXEC
@@ -1327,8 +1540,7 @@ fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
     fpu.top = (a[W_FPU_TOP] & 7) as u8;
     for p in 0..8usize {
         let i = (p + 8 - fpu.top as usize) & 7;
-        let bits =
-            (a[W_FPU_REGS + 2 * p] as u64) | ((a[W_FPU_REGS + 2 * p + 1] as u64) << 32);
+        let bits = (a[W_FPU_REGS + 2 * p] as u64) | ((a[W_FPU_REGS + 2 * p + 1] as u64) << 32);
         if (a[W_FPU_TAGS] >> p) & 1 != 0 {
             fpu.free(i as u8);
         } else {
