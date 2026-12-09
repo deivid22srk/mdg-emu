@@ -156,8 +156,13 @@ impl IsoImage {
     /// `.exe` cujo nome casa com a pasta imediata (fora pastas de dados)
     /// ou com o rótulo do volume; entre os candidatos, o mais próximo da
     /// raiz, depois o maior, desempate alfabético. Sem nome igual, vale o
-    /// maior `.exe`. Se todos forem excluídos, volta o maior `.exe` de
-    /// qualquer forma (para nunca falhar quando há um `.exe` no ISO).
+    /// maior `.exe`. Se todos forem excluídos, devolve `None` — nunca
+    /// devolve um launcher/instalador excluído (antes voltava o maior
+    /// `.exe` de qualquer forma, e o `launch.exe` do Antz era escolhido
+    /// quando o ISO não tinha o `antzextremeracing.exe`, quebrando com
+    /// `lstrcmpiW` e depois com o `ThunRTMain` do VB6, que não é
+    /// implementável; melhor um erro claro "nenhum .exe encontrado no
+    /// ISO" do que rodar um launcher que não funciona).
     pub fn game_exe(&self) -> Option<&IsoFile> {
         let mut exes: Vec<&IsoFile> = self
             .files
@@ -172,9 +177,14 @@ impl IsoImage {
             .copied()
             .filter(|f| !is_excluded_exe(f))
             .collect();
-        if !kept.is_empty() {
-            exes = kept;
+        if kept.is_empty() {
+            // Todos os .exe são launchers/instaladores excluídos — não há
+            // executável de jogo neste ISO. Devolver o maior excluído só
+            // levaria a um erro confuso depois (ex.: launch.exe do Antz
+            // quebrando no lstrcmpiW/ThunRTMain do VB6).
+            return None;
         }
+        exes = kept;
         // Nome casa com a pasta imediata (fora pastas de dados) ou com o
         // rótulo do volume.
         let label_norm = normalized(&self.volume_label);
@@ -668,6 +678,27 @@ mod tests {
             is_dir: false,
         });
         assert_eq!(img.game_exe().map(|f| f.path.as_str()), Some("Data/Game.exe"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn game_exe_todos_excluidos_devolve_none() {
+        // ISO com só o launch.exe do Antz (launcher VB6, excluído): o
+        // seletor NÃO deve devolver o launcher — devolve None para o
+        // chamador dar o erro claro "nenhum .exe encontrado no ISO".
+        // Antes, o fallback devolvia o maior .exe excluído e o launch.exe
+        // era escolhido quando o ISO não tinha o antzextremeracing.exe,
+        // quebrando com lstrcmpiW e depois com o ThunRTMain do VB6.
+        let path = build_test_iso(true);
+        let mut img = IsoImage::open(&path).unwrap();
+        img.files.retain(|f| !f.path.ends_with(".exe"));
+        img.files.push(IsoFile {
+            path: "launch.exe".to_string(),
+            size: 974_848,
+            lba: 0,
+            is_dir: false,
+        });
+        assert!(img.game_exe().is_none());
         let _ = std::fs::remove_file(&path);
     }
 
