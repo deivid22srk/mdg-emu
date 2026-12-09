@@ -904,21 +904,13 @@ fn sse_supported(s: &Sse) -> bool {
 
 /// `true` se a variante SSE usa `FCMP` (destrói o NZCV do host).
 ///
-/// Só as formas escalares que comparam ou selecionam por comparação:
-/// `Comis` (sempre escalar), `SqrtFp`/`MinMaxFp`/`CmpFp` escalar
-/// (`kind` 1/3), `RsqrtRcp` escalar. As formas packed usam `FCMEQ`/
-/// `FCMGT` vetoriais (que não tocam em NZCV) e as conversões usam
-/// `CBZ` no ramo de arredondamento (que também não toca em NZCV).
+/// Só o `Comis` (que seta EFLAGS a partir do `FCMP`). As formas
+/// escalares de MinMax/Sqrt/Rsqrt/Cmp usam máscaras vetoriais
+/// (`FCMEQ`/`FCMGT` + `BSL`) e `INS` de volta — não tocam em NZCV —,
+/// então um `jcc` seguinte ainda pode usar as flags do bloco.
 fn sse_uses_fcmp(s: &Sse) -> bool {
     use Sse::*;
-    match s {
-        Comis { .. } => true,
-        SqrtFp { kind, .. } | MinMaxFp { kind, .. } | CmpFp { kind, .. } => {
-            *kind == 1 || *kind == 3
-        }
-        RsqrtRcp { scalar, .. } => *scalar,
-        _ => false,
-    }
+    matches!(s, Comis { .. })
 }
 
 /// A variante SSE toca (lê ou escreve) memória do guest?
@@ -2014,6 +2006,47 @@ fn emit_fp_arith_vec(
     emit_xmm_store_q(asm, Q_A, dst);
 }
 
+/// Carrega o operando-fonte escalar (lane 0) em `q` (resto zerado):
+/// memória → load de 32 bits (`single`) ou 64 bits; registrador →
+/// load do Q inteiro (só a lane 0 é usada). Evita ler 128 bits de um
+/// operando de 32/64 bits (falharia no fim de uma página mapeada).
+fn emit_fp_src_scalar(asm: &mut Asm, q: u32, src: u8, mem: &Option<MemOperand>, single: bool) {
+    match mem {
+        Some(m) => {
+            emit_ea(asm, m);
+            if single {
+                asm.ldr_w(X10, X_EA, 0);
+                asm.fmov_s_w(q, X10);
+            } else {
+                asm.ldr_x(X10, X_EA, 0);
+                asm.fmov_d_x(q, X10);
+            }
+        }
+        None => emit_xmm_load_q(asm, q, src),
+    }
+}
+
+/// Preenche `q` com o QNaN indefinido em todas as lanes
+/// (`0xFFC00000` f32 / `0xFFF8000000000000` f64).
+fn emit_qnan_vec(asm: &mut Asm, q: u32, double: bool) {
+    if double {
+        asm.mov_imm_x64(X10, 0xFFF8_0000_0000_0000);
+        asm.fmov_d_x(q, X10);
+        asm.dup_v_lane0(q, q, 3);
+    } else {
+        asm.mov_imm_w(X10, 0xFFC0_0000);
+        asm.fmov_s_w(q, X10);
+        asm.dup_v_lane0(q, q, 2);
+    }
+}
+
+/// Preenche `q` com 1.0f em todas as lanes (p/ RCP/RSQRT).
+fn emit_one_vec(asm: &mut Asm, q: u32) {
+    asm.mov_imm_w(X10, 0x3F80_0000);
+    asm.fmov_s_w(q, X10);
+    asm.dup_v_lane0(q, q, 2);
+}
+
 /// Aritmética FP escalar (`ArithFp` kind 1 = ss / kind 3 = sd).
 ///
 /// Escrever em S/D zera a parte alta do V (probe em
@@ -2029,7 +2062,7 @@ fn emit_fp_arith_scalar(
     mem: &Option<MemOperand>,
 ) {
     emit_xmm_load_q(asm, Q_A, dst);
-    emit_xmm_src(asm, Q_B, src, mem);
+    emit_fp_src_scalar(asm, Q_B, src, mem, single);
     if single {
         match op {
             0 => asm.fadd_s(Q_C, Q_A, Q_B),
@@ -2048,6 +2081,180 @@ fn emit_fp_arith_scalar(
         asm.ins_v_lane0(Q_A, 0, Q_C, 3);
     }
     emit_xmm_store_q(asm, Q_A, dst);
+}
+
+/// `minps`/`maxps`/`minpd`/`maxpd` (+ formas escalares): semântica
+/// Intel — NaN em qualquer lado ou ambos ±0.0 → 2º operando.
+/// `is_max`: FMAX vs FMIN. `scalar`: só a lane 0, com `INS` de volta
+/// (preserva as lanes altas do destino).
+fn emit_minmax_fp(
+    asm: &mut Asm,
+    is_max: bool,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    if scalar {
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    if is_max {
+        asm.fmax_v(Q_C, Q_A, Q_B, double);
+    } else {
+        asm.fmin_v(Q_C, Q_A, Q_B, double);
+    }
+    // pick = isnan(a) | isnan(b) | (a==0 & b==0) → b, senão FMIN/FMAX.
+    asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+    asm.mvn_v(Q_D, Q_D);
+    asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+    asm.mvn_v(Q_E, Q_E);
+    asm.orr_v(Q_D, Q_D, Q_E);
+    asm.eor_v(Q_H, Q_H, Q_H);
+    asm.fcmeq_v(Q_E, Q_A, Q_H, double);
+    asm.fcmeq_v(Q_F, Q_B, Q_H, double);
+    asm.and_v(Q_E, Q_E, Q_F);
+    asm.orr_v(Q_D, Q_D, Q_E);
+    asm.bsl_v(Q_C, Q_D, Q_B);
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// `sqrtps`/`sqrtss`/`sqrtpd`/`sqrtsd`: raiz exata; negativo (exceto
+/// -0.0) vira o QNaN indefinido (o `FSQRT` do ARM devolve o NaN
+/// padrão `0x7FC00000`, não o indefinido).
+fn emit_sqrt_fp(
+    asm: &mut Asm,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    if scalar {
+        emit_xmm_load_q(asm, Q_A, dst);
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    asm.fsqrt_v(Q_C, Q_B, double);
+    asm.eor_v(Q_H, Q_H, Q_H);
+    asm.fcmgt_v(Q_D, Q_H, Q_B, double); // 0 > x ⟺ x < 0
+    emit_qnan_vec(asm, Q_E, double);
+    asm.bsl_v(Q_C, Q_D, Q_E);
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// `rsqrtps`/`rsqrtss`/`rcpps`/`rcpss`: o interpretador usa o valor
+/// corretamente arredondado (`1/sqrt(x)` / `1/x`), não a aproximação
+/// de 12 bits do hardware — `FDIV` do ARM dá o mesmo valor. Casos de
+/// borda: NaN → preservado (rsqrt), negativo → QNaN indefinido
+/// (rsqrt); 0 → ±inf, ±inf → ±0 (vêm da divisão).
+fn emit_rsqrt_rcp(
+    asm: &mut Asm,
+    is_rcp: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    if scalar {
+        emit_xmm_load_q(asm, Q_A, dst);
+        emit_fp_src_scalar(asm, Q_B, src, mem, true);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    if is_rcp {
+        emit_one_vec(asm, Q_D);
+        asm.fdiv_v(Q_C, Q_D, Q_B, false);
+    } else {
+        asm.fsqrt_v(Q_C, Q_B, false);
+        emit_one_vec(asm, Q_D);
+        asm.fdiv_v(Q_C, Q_D, Q_C, false);
+        // isnan(x) → x (preserva o payload do NaN).
+        asm.fcmeq_v(Q_E, Q_B, Q_B, false);
+        asm.mvn_v(Q_E, Q_E);
+        asm.bsl_v(Q_C, Q_E, Q_B);
+        // x < 0 → QNaN indefinido.
+        asm.eor_v(Q_H, Q_H, Q_H);
+        asm.fcmgt_v(Q_E, Q_H, Q_B, false);
+        emit_qnan_vec(asm, Q_F, false);
+        asm.bsl_v(Q_C, Q_E, Q_F);
+    }
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// Comparação FP (`cmpps`/`cmpss`/`cmppd`/`cmpsd`): `imm & 7` é o
+/// predicado (0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD).
+/// Formas escalares escrevem só a lane 0 (com `INS` de volta).
+fn emit_cmp_fp(
+    asm: &mut Asm,
+    imm: u8,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    if scalar {
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    match imm & 7 {
+        0 => asm.fcmeq_v(Q_C, Q_A, Q_B, double),
+        1 => asm.fcmgt_v(Q_C, Q_B, Q_A, double),
+        2 => asm.fcmge_v(Q_C, Q_B, Q_A, double),
+        3 => {
+            // UNORD = !(a==a & b==b).
+            asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+            asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+            asm.and_v(Q_D, Q_D, Q_E);
+            asm.mvn_v(Q_C, Q_D);
+        }
+        4 => {
+            asm.fcmeq_v(Q_C, Q_A, Q_B, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        5 => {
+            asm.fcmgt_v(Q_C, Q_B, Q_A, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        6 => {
+            asm.fcmge_v(Q_C, Q_B, Q_A, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        _ => {
+            // ORD = a==a & b==b.
+            asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+            asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+            asm.and_v(Q_C, Q_D, Q_E);
+        }
+    }
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
 }
 
 /// Emite uma instrução SSE (`Sse`) — só chamada para variantes que o
@@ -2514,6 +2721,54 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             emit_xmm_src(asm, Q_B, *src, mem);
             asm.urhadd_v(Q_A, Q_A, Q_B, sse_size_log(*size));
             emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        // -- (d) FP misc: MinMax/Sqrt/Rsqrt/Cmp/Comis -----------------
+        MinMaxFp { dst, src, mem, is_max, kind } => match kind {
+            0 => emit_minmax_fp(asm, *is_max, false, false, *dst, *src, mem),
+            1 => emit_minmax_fp(asm, *is_max, false, true, *dst, *src, mem),
+            2 => emit_minmax_fp(asm, *is_max, true, false, *dst, *src, mem),
+            _ => emit_minmax_fp(asm, *is_max, true, true, *dst, *src, mem),
+        },
+        SqrtFp { dst, src, mem, kind } => match kind {
+            0 => emit_sqrt_fp(asm, false, false, *dst, *src, mem),
+            1 => emit_sqrt_fp(asm, false, true, *dst, *src, mem),
+            2 => emit_sqrt_fp(asm, true, false, *dst, *src, mem),
+            _ => emit_sqrt_fp(asm, true, true, *dst, *src, mem),
+        },
+        RsqrtRcp { dst, src, mem, is_rcp, scalar } => {
+            emit_rsqrt_rcp(asm, *is_rcp, *scalar, *dst, *src, mem)
+        }
+        CmpFp { dst, src, mem, imm, kind } => match kind {
+            0 => emit_cmp_fp(asm, *imm, false, false, *dst, *src, mem),
+            1 => emit_cmp_fp(asm, *imm, false, true, *dst, *src, mem),
+            2 => emit_cmp_fp(asm, *imm, true, false, *dst, *src, mem),
+            _ => emit_cmp_fp(asm, *imm, true, true, *dst, *src, mem),
+        },
+        Comis { dst, src, mem, double } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_fp_src_scalar(asm, Q_B, *src, mem, !double);
+            if *double {
+                asm.fcmp_d(Q_A, Q_B);
+            } else {
+                asm.fcmp_s(Q_A, Q_B);
+            }
+            // `W_RES` = CF(1) | PF(4) | ZF(64), a partir do NZCV do
+            // `FCMP` (N = menor, Z = igual, V = não-ordenado):
+            // ZF = EQ | VS, CF = MI | VS, PF = VS.
+            use crate::aarch64::cond;
+            asm.mov_imm_w(X11, 64);
+            asm.csel_w(X12, X11, 31, cond::EQ);
+            asm.csel_w(X12, X11, X12, cond::VS);
+            asm.mov_imm_w(X11, 4);
+            asm.csel_w(X13, X11, 31, cond::VS);
+            asm.mov_imm_w(X11, 1);
+            asm.csel_w(X14, X11, 31, cond::MI);
+            asm.csel_w(X14, X11, X14, cond::VS);
+            asm.orr_reg_w(X10, X12, X13);
+            asm.orr_reg_w(X10, X10, X14);
+            asm.str_w(X10, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_COMIS);
+            asm.str_w(X10, X0, W_KIND * 4);
         }
         _ => unreachable!("variante Sse aceita sem codegen: {s:?}"),
     }
