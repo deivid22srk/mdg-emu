@@ -262,18 +262,6 @@ unsafe extern "C" fn chain_resolve(
         {
             return core::ptr::null_mut();
         }
-        // Alvo com x87: NUNCA encadeia, mesmo quando o despacho atual
-        // sincronizou a FPU. O elo remendado (`b`) sobreviveria ao despacho
-        // e seria atravessado depois por um despacho que entra no bloco de
-        // origem (sem x87, sem sync) — o bloco-alvo executaria x87 com os
-        // slots da FPU zerados/obsoletos. Recusar sempre mantém o invariante
-        // "x87 só roda com sync": todo bloco com x87 é entrado pelo
-        // despachante, que sincroniza (ver `try_run_inner`). Custo: um
-        // despacho por entrada em bloco x87; o ganho é não sincronizar a
-        // FPU nos ~97% dos despachos que nunca tocam x87.
-        if c.has_x87 {
-            return core::ptr::null_mut();
-        }
         // Época da página do alvo: se o jogo reescreveu o código desde a
         // compilação, o bloco está obsoleto (auto-patch). Sem tabela
         // (testes), pula a checagem — a arena é estática no teste.
@@ -1380,13 +1368,6 @@ impl Jit {
                     let sets_flags = c.sets_flags;
                     let writes_mem = c.writes_mem;
                     let touches_mem = c.touches_mem;
-                    // Sync da FPU só quando o bloco de entrada tem x87: o
-                    // código gerado só lê/escreve os slots da FPU nesses
-                    // blocos, e `chain_resolve` nunca encadeia PARA um bloco
-                    // com x87 — então nenhum bloco da cadeia precisa da FPU
-                    // quando a entrada não tem x87. Sem isso, todo despacho
-                    // pagava `fpu_to_array` + `array_to_fpu` (~16 cópias).
-                    let has_x87 = c.has_x87;
                     return unsafe {
                         self.run_block(
                             ptr,
@@ -1398,7 +1379,7 @@ impl Jit {
                             mem_base,
                             covered,
                             bailout,
-                            if has_x87 { fpu.as_deref_mut() } else { None },
+                            fpu.as_deref_mut(),
                         )
                     };
                 }
@@ -1433,7 +1414,7 @@ impl Jit {
             &blk.chain_links,
         )?;
         self.table[s] = idx as u32;
-        let (ptr, insn_count, sets_flags, writes_mem, touches_mem, has_x87) = {
+        let (ptr, insn_count, sets_flags, writes_mem, touches_mem) = {
             let c = &self.blocks[idx];
             (
                 c.ptr,
@@ -1441,7 +1422,6 @@ impl Jit {
                 c.sets_flags,
                 c.writes_mem,
                 c.touches_mem,
-                c.has_x87,
             )
         };
         unsafe {
@@ -1455,7 +1435,7 @@ impl Jit {
                 mem_base,
                 covered,
                 bailout,
-                if has_x87 { fpu.as_deref_mut() } else { None },
+                fpu.as_deref_mut(),
             )
         }
     }
@@ -1486,10 +1466,8 @@ impl Jit {
         // bloco e daria falso positivo quando a cadeia escreve memória.
         self.chain_wrote_mem.set(writes_mem);
         let mut regarray = regs_to_array(regs);
-        // Estado da FPU (só quando `try_run_inner` o fornece — isto é, só
-        // quando o bloco de entrada tem x87; ver o gating lá e a recusa de
-        // alvos com x87 em `chain_resolve`): o código gerado lê/escreve os
-        // slots 22..=44 do array.
+        // Estado da FPU (só quando o chamador o fornece — `try_run_fpu`):
+        // o código gerado lê/escreve os slots 22..=44 do array.
         if let Some(f) = fpu.as_deref_mut() {
             fpu_to_array(f, &mut regarray);
         }
