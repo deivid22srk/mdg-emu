@@ -1068,6 +1068,14 @@ fn emissor_neon_mul_narrow() {
     assert_eq!(a.code[10], 0x0E61_2820);
     a.xtn_v(0, 1, true, false);
     assert_eq!(a.code[11], 0x0EA1_2820);
+    a.sqxtn_v8b(0, 1, false);
+    assert_eq!(a.code[12], 0x0E21_4820);
+    a.sqxtn_v8b(0, 1, true);
+    assert_eq!(a.code[13], 0x4E21_4820);
+    a.sqxtun_v8b(0, 1, false);
+    assert_eq!(a.code[14], 0x2E21_2820);
+    a.sqxtun_v8b(0, 1, true);
+    assert_eq!(a.code[15], 0x6E21_2820);
 }
 
 #[test]

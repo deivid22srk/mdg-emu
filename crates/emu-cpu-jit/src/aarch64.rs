@@ -882,10 +882,22 @@ impl Asm {
         self.v2(base, rd, rn);
     }
 
-    /// `SQXTUN`/`SQXTUN2` (saturação sem sinal). Só a forma 4S→4H/8H
-    /// é usada (`packuswb`).
+    /// `SQXTUN`/`SQXTUN2` (saturação sem sinal), forma 4S→4H/8H.
+    /// (`packuswb` usa a forma 8H→8B, `sqxtun_v8b`.)
     pub fn sqxtun_v(&mut self, rd: u32, rn: u32, high: bool) {
         self.v2(if high { 0x6E61_2800 } else { 0x2E61_2800 }, rd, rn);
+    }
+
+    /// `SQXTN` (metade baixa) / `SQXTN2` (metade alta): estreita
+    /// 8H→8B/16B com saturação com sinal (`packsswb`).
+    pub fn sqxtn_v8b(&mut self, rd: u32, rn: u32, high: bool) {
+        self.v2(if high { 0x4E21_4800 } else { 0x0E21_4800 }, rd, rn);
+    }
+
+    /// `SQXTUN`/`SQXTUN2`: estreita 8H→8B/16B com saturação sem
+    /// sinal (`packuswb`).
+    pub fn sqxtun_v8b(&mut self, rd: u32, rn: u32, high: bool) {
+        self.v2(if high { 0x6E21_2800 } else { 0x2E21_2800 }, rd, rn);
     }
 
     /// `XTN` (metade baixa) / `XTN2` (metade alta): estreita sem
