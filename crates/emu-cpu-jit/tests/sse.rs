@@ -303,6 +303,26 @@ fn sse_fp_logic_shuffle() {
     compare_sse(&[0x0F, 0xC6, 0xC1, 0x1B], regs_fp(), &[]);
     // shufpd xmm0, xmm1, 0x02
     compare_sse(&[0x66, 0x0F, 0xC6, 0xC1, 0x02], regs_fp(), &[]);
+    // shufpd xmm0, xmm1, 0x01 / 0x03 (SDM: lo = double ALTO da fonte
+    // quando imm&1; bug M2 da revisão: o interpretador usava o double
+    // baixo). xmm0=[1,2,3,4], xmm1=[5,6,7,8] → imm 1: [7,8,3,4],
+    // imm 3: [7,8,7,8].
+    compare_sse(&[0x66, 0x0F, 0xC6, 0xC1, 0x01], regs_fp(), &[]);
+    compare_sse(&[0x66, 0x0F, 0xC6, 0xC1, 0x03], regs_fp(), &[]);
+    // Pinça o bug no host também (sem QEMU o compare_sse só roda o
+    // interpretador): o valor esperado é o do SDM, não o do bug.
+    let (ir, _) = run_interp(&[0x66, 0x0F, 0xC6, 0xC1, 0x01], &[], 1, regs_fp());
+    assert_eq!(
+        ir.xmm[0],
+        [0x40E0_0000, 0x4100_0000, 0x4040_0000, 0x4080_0000],
+        "shufpd imm 1: lo deve ser o double alto da fonte"
+    );
+    let (ir, _) = run_interp(&[0x66, 0x0F, 0xC6, 0xC1, 0x03], &[], 1, regs_fp());
+    assert_eq!(
+        ir.xmm[0],
+        [0x40E0_0000, 0x4100_0000, 0x40E0_0000, 0x4100_0000],
+        "shufpd imm 3: lo e hi devem ser o double alto da fonte"
+    );
     // pshufd xmm0, xmm1, 0x1B / pshuflw / pshufhw
     compare_sse(&[0x66, 0x0F, 0x70, 0xC1, 0x1B], regs_int(), &[]);
     compare_sse(&[0xF2, 0x0F, 0x70, 0xC1, 0xB1], regs_int(), &[]);

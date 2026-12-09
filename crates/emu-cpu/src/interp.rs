@@ -1759,7 +1759,10 @@ impl Interpreter {
             } => {
                 let b = xmm_src(regs, mem, src, &m)?;
                 let a = regs.xmm[dst as usize];
-                let lo = if imm & 1 != 0 { [b[0], b[1]] } else { [a[0], a[1]] };
+                // SDM (SHUFPD): DEST[63:0] = imm[0] ? SRC[127:64] : DEST[63:0];
+                // o double baixo do resultado é o double ALTO da fonte
+                // quando imm&1 (não o baixo — bug M2 da revisão JIT SSE).
+                let lo = if imm & 1 != 0 { [b[2], b[3]] } else { [a[0], a[1]] };
                 let hi = if imm & 2 != 0 { [b[2], b[3]] } else { [a[2], a[3]] };
                 regs.xmm[dst as usize] = [lo[0], lo[1], hi[0], hi[1]];
             }
