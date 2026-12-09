@@ -796,10 +796,10 @@
   "cpu_instructions": {
     "total": {
       "total": 902,
-      "implemented": 692,
+      "implemented": 754,
       "partial": 2,
       "stub": 2,
-      "percent": 76
+      "percent": 83
     },
     "families": [
       {
@@ -823,11 +823,11 @@
       {
         "name": "0F (2-byte)",
         "total": 256,
-        "implemented": 164,
+        "implemented": 192,
         "partial": 0,
         "stub": 0,
-        "percent": 64,
-        "note": "164/256 op2 covered (57 in decode() + 107 in decode_sse(), was 57+67=124); 92 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes. SSE work (impl/sse, 2026-12-09): +40 op2 in decode_sse()."
+        "percent": 75,
+        "note": "192/256 op2 covered (85 in decode() + 107 in decode_sse(); re-audit do merge 2026-12-09 com extract_coverage2.py na arvore mergeada: uniao real, sem sobreposicao \u2014 85+107=192; a soma ingenua 692+609-544=757 esta errada porque as familias se sobrepoem). 64 without coverage, mostly system opcodes (0x00-0x0A, 0x19-0x1F, 0x20-0x27, 0x30-0x3F) + 0x78-0x7D (HADD/HSUB, EXTRQ/INSERTQ, VMLOAD), 0xA0/A1 (PUSH/POP FS), 0xA6-0xAA, 0xB2/B4/B5 (LSS/LFS/LGS), 0xB8/B9, 0xC3 (MOVNTI), 0xD0 (ADDSUBPS/PD), 0xF7 (MASKMOVQ), 0xFF (UD0). Added 2026-12-09: impl/sse +40 op2 em decode_sse(); impl/0f-3dnow +28 op2 em decode() (SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!)."
       },
       {
         "name": "x87",
@@ -850,20 +850,20 @@
       {
         "name": "SSE",
         "total": 70,
-        "implemented": 62,
+        "implemented": 68,
         "partial": 0,
         "stub": 0,
-        "percent": 88,
-        "note": "62/70 (88%). Trabalho impl/sse (2026-12-09): os 9 partial corrigidos p/ done (ADDSS/MULSS/SUBSS/DIVSS, CVTPI2PS, CVTPS2PI, CVTTPS2PI, CVTSI2SS, CVTTSS2SI \u2014 escalares agora preservam lanes 1\u20133, ~520 ocorr\u00eancias nos jogos calculavam errado) + 32 formas novas do ausente (MOVLPS/MOVHPS load+store, MOVLHPS, ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP PS+SS, MIN/MAX PS+SS, PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE) + PMOVMSKB (a auditoria contava como implementado, mas 0F D7 retornava None). Restam 8: PREFETCHT0/T1/T2/NTA, FXSAVE, FXRSTOR, MASKMOVQ + 1 unidade de folga (as listas da auditoria somam 69, n\u00e3o 70)."
+        "percent": 97,
+        "note": "68/70 (97%). Trabalho impl/sse (2026-12-09): os 9 partial corrigidos p/ done (ADDSS/MULSS/SUBSS/DIVSS, CVTPI2PS, CVTPS2PI, CVTTPS2PI, CVTSI2SS, CVTTSS2SI \u2014 escalares agora preservam lanes 1\u20133, ~520 ocorr\u00eancias nos jogos calculavam errado) + 32 formas novas do ausente (MOVLPS/MOVHPS load+store, MOVLHPS, ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP PS+SS, MIN/MAX PS+SS, PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE) + PMOVMSKB (a auditoria contava como implementado, mas 0F D7 retornava None). Trabalho impl/0f-3dnow (2026-12-09): +6 (PREFETCHT0/T1/T2/NTA, FXSAVE, FXRSTOR). Restam 2: MASKMOVQ + 1 unidade de folga (as listas da auditoria somam 69, n\u00e3o 70)."
       },
       {
         "name": "SSE2",
         "total": 144,
-        "implemented": 125,
+        "implemented": 126,
         "partial": 0,
         "stub": 0,
-        "percent": 86,
-        "note": "125/144 (86%). Trabalho impl/sse (2026-12-09): os 18 partial corrigidos p/ done (MOVSD load+store, ADDPD/ADDSD/MULPD/MULSD/SUBPD/SUBSD/DIVPD/DIVSD, SHUFPD, MOVDQU load+store, CVTPI2PD, CVTTPD2PI, CVTPD2PI, CVTSD2SI, PSRLDQ) + 43 formas novas do ausente (MOVLPD/MOVHPD load+store, UNPCKLPD/HPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/HQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, PINSRW/PEXTRW forma 66, MOVMSKPD, LFENCE/MFENCE, SQRTPD/SQRTSD, MIN/MAX PD/SD) + PSUBQ-66 (o bra\u00e7o antigo era F8..=FA, sem FB) + corre\u00e7\u00f5es do cluster E em 128 bits e do MOVD (66 0F 6E lia de xmm, 66 0F 7E escrevia em xmm0). Corre\u00e7\u00e3o da linha de base: a auditoria contava 62 como implementado, mas 10 formas 128-bit do cluster E estavam mis-decodificadas e 4 (PMOVMSKB, PSUBQ, PADDSW, PMAXSW em 66) ausentes \u2014 linha de base verdadeira ~46\u201347 + ~32 partial (recontagem da revis\u00e3o cruzada; a decomposi\u00e7\u00e3o anterior '48 + 28' n\u00e3o fecha \u2014 a diferen\u00e7a inclui o EMMS, sem forma 128-bit, e a conven\u00e7\u00e3o de contagem load/store); o '57' de formas MMX 128-bit da auditoria conta uma a mais (EMMS n\u00e3o tem forma 128-bit). Corre\u00e7\u00e3o da revis\u00e3o (follow-up, 2026-12-09): MOVNTPD (66 0F 2B) e MOVNTDQ (66 0F E7) j\u00e1 eram implementados (Store 128-bit) mas n\u00e3o contados \u2014 +2; MOVQ xmm agora completo (F3 0F 7E decodifica como MovqXmm; antes s\u00f3 66 0F D6 funcionava e a forma F3 ca\u00eda no bra\u00e7o MMX de MOVD). Total 125 = 62 + 18 + 43 + 2. Restam 19: MOVNTI, CLFLUSH, MASKMOVDQU, PAUSE + 15 n\u00e3o enumerados na lista de ausentes da auditoria (\u00a72.6 enumera 48 formas, a aritm\u00e9tica da fam\u00edlia implica 64)."
+        "percent": 87,
+        "note": "126/144 (87%). Trabalho impl/sse (2026-12-09): os 18 partial corrigidos p/ done (MOVSD load+store, ADDPD/ADDSD/MULPD/MULSD/SUBPD/SUBSD/DIVPD/DIVSD, SHUFPD, MOVDQU load+store, CVTPI2PD, CVTTPD2PI, CVTPD2PI, CVTSD2SI, PSRLDQ) + 43 formas novas do ausente (MOVLPD/MOVHPD load+store, UNPCKLPD/HPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/HQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, PINSRW/PEXTRW forma 66, MOVMSKPD, LFENCE/MFENCE, SQRTPD/SQRTSD, MIN/MAX PD/SD) + PSUBQ-66 (o bra\u00e7o antigo era F8..=FA, sem FB) + corre\u00e7\u00f5es do cluster E em 128 bits e do MOVD (66 0F 6E lia de xmm, 66 0F 7E escrevia em xmm0). Corre\u00e7\u00e3o da linha de base: a auditoria contava 62 como implementado, mas 10 formas 128-bit do cluster E estavam mis-decodificadas e 4 (PMOVMSKB, PSUBQ, PADDSW, PMAXSW em 66) ausentes \u2014 linha de base verdadeira ~46\u201347 + ~32 partial (recontagem da revis\u00e3o cruzada; a decomposi\u00e7\u00e3o anterior '48 + 28' n\u00e3o fecha \u2014 a diferen\u00e7a inclui o EMMS, sem forma 128-bit, e a conven\u00e7\u00e3o de contagem load/store); o '57' de formas MMX 128-bit da auditoria conta uma a mais (EMMS n\u00e3o tem forma 128-bit). Corre\u00e7\u00e3o da revis\u00e3o (follow-up, 2026-12-09): MOVNTPD (66 0F 2B) e MOVNTDQ (66 0F E7) j\u00e1 eram implementados (Store 128-bit) mas n\u00e3o contados \u2014 +2; MOVQ xmm agora completo (F3 0F 7E decodifica como MovqXmm; antes s\u00f3 66 0F D6 funcionava e a forma F3 ca\u00eda no bra\u00e7o MMX de MOVD). Total 125 = 62 + 18 + 43 + 2. Trabalho impl/0f-3dnow (2026-12-09): +1 (CLFLUSH). Total 126. Restam 18: MOVNTI, MASKMOVDQU, PAUSE + 15 n\u00e3o enumerados na lista de ausentes da auditoria (\u00a72.6 enumera 48 formas, a aritm\u00e9tica da fam\u00edlia implica 64)."
       },
       {
         "name": "SSE3",
