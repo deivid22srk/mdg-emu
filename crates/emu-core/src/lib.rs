@@ -5018,3 +5018,58 @@ impl HleContext for Machine {
         self.module_path.clone()
     }
 }
+
+#[cfg(test)]
+mod opstats_tests {
+    use super::*;
+    use emu_api::memory::GuestMemory;
+
+    fn machine_with_code(code: &[u8]) -> Machine {
+        let mut m = Machine::new().unwrap();
+        m.mem
+            .map_region(
+                0x1000,
+                0x1000,
+                emu_api::memory::perms::READ
+                    | emu_api::memory::perms::WRITE
+                    | emu_api::memory::perms::EXEC,
+            )
+            .unwrap();
+        m.mem.write(0x1000, code).unwrap();
+        m.regs.eip = 0x1000;
+        m
+    }
+
+    #[test]
+    fn is_sse_op2_cobre_os_bracos_do_decode_sse() {
+        for op2 in [
+            0x10, 0x11, 0x28, 0x2C, 0x2E, 0x58, 0x5D, 0x5F, 0x6F, 0x70, 0xAE, 0xC6, 0xD1,
+            0xEF, 0xF6, 0xFB,
+        ] {
+            assert!(is_sse_op2(op2), "op2 {op2:#04x} devia ser SSE");
+        }
+        // Fora: EMMS, PREFETCH, MASKMOVQ, jcc/setcc/movzx.
+        for op2 in [0x0D, 0x18, 0x1F, 0x77, 0x80, 0x8F, 0x90, 0xB6, 0xF7, 0xFF] {
+            assert!(!is_sse_op2(op2), "op2 {op2:#04x} nao devia ser SSE");
+        }
+    }
+
+    #[test]
+    fn mnemonic_detalha_sse_com_e_sem_prefixo() {
+        // movaps xmm0, [mem] (0F 28) — sem prefixo.
+        let m = machine_with_code(&[0x0F, 0x28, 0x05, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("sse:--_28"));
+        // movdqa xmm0, [mem] (66 0F 6F).
+        let m = machine_with_code(&[0x66, 0x0F, 0x6F, 0x05, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("sse:66_6f"));
+        // addss xmm0, xmm1 (F3 0F 58 C1).
+        let m = machine_with_code(&[0xF3, 0x0F, 0x58, 0xC1]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("sse:f3_58"));
+        // jcc rel32 (0F 80) continua no agregado.
+        let m = machine_with_code(&[0x0F, 0x80, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte"));
+        // mov 16 bits (66 89) continua op_66.
+        let m = machine_with_code(&[0x66, 0x89, 0xC3]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("op_66"));
+    }
+}
