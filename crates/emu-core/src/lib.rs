@@ -1855,6 +1855,11 @@ impl Machine {
             id,
             kind,
             this,
+            // Nasce em 1; AddRef incrementa, Release decrementa (ver o
+            // intercept em d3d8.rs `dispatch`). O objeto NÃO é removido
+            // do registro no Release — o refcount só decide se o recurso
+            // conta como vivo para o `Reset` (`has_default_pool_resource`).
+            refcount: 1,
             methods: methods.to_vec(),
             data,
         });
@@ -2602,47 +2607,6 @@ impl Machine {
                             let sp = self.regs.esp;
                             self.trap_hits += 1;
                             self.trap_last_esp = sp;
-                            // TEMP-DIAG-MENU6 (round 3): crash do VB nulo em 0x4ff0b0
-                            // + ponto de checagem da fase 2 (0x434d09). Gate:
-                            // MENU6_SCAN=1. (a) t == 0x4ff0b0: loga os globais
-                            // [0x62d7f0] (flag), [0x62d7f8] (VB), [0x62d800]
-                            // (IB), [0x62d7f4] (indice) no momento do crash.
-                            // (b) t == 0x434d09: count = mem[esp+0x1c] (u32 #2),
-                            // base=[0x61f88c], cursor=[0x61f888], title?.
-                            if std::env::var("MENU6_SCAN").is_ok()
-                                && (t == 0x4ff0b0 || t == 0x434d09)
-                            {
-                                if t == 0x4ff0b0 {
-                                    let flag = self.mem.read_u32(0x62d7f0).unwrap_or(0);
-                                    let vb = self.mem.read_u32(0x62d7f8).unwrap_or(0);
-                                    let ib = self.mem.read_u32(0x62d800).unwrap_or(0);
-                                    let idx = self.mem.read_u32(0x62d7f4).unwrap_or(0);
-                                    eprintln!(
-                                        "[menu6] CRASH-SITE flag={} vb={:#x} ib={:#x} idx={} esp={:#x}",
-                                        flag, vb, ib, idx, sp
-                                    );
-                                } else {
-                                    let base = self.mem.read_u32(0x61f88c).unwrap_or(0);
-                                    let cursor = self.mem.read_u32(0x61f888).unwrap_or(0);
-                                    let count =
-                                        self.mem.read_u32(sp.wrapping_add(0x1c)).unwrap_or(0);
-                                    let mut is_title = 0u64;
-                                    if base > 0x1000 {
-                                        if let Ok(s) = self
-                                            .mem
-                                            .read_cstr(base.wrapping_add(0x2e3386), 12)
-                                        {
-                                            if s == b"Press START" {
-                                                is_title = 1;
-                                            }
-                                        }
-                                    }
-                                    eprintln!(
-                                        "[menu6] loader base={:#x} title={} count={} cursor={:#x} esp={:#x}",
-                                        base, is_title, count, cursor, sp
-                                    );
-                                }
-                            }
                             // Limite de traps logados (`EMU_TRAP_MAX`); 0 = sem limite.
                             let trap_max: u64 = std::env::var("EMU_TRAP_MAX")
                                 .ok()

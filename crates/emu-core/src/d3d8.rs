@@ -1582,6 +1582,7 @@ fn resource_type(m: &Machine, this: Address) -> u32 {
     }
 }
 
+/// Libera o recurso GPU de um objeto COM destruído (`Release` com
 /// Dispatcher de um método COM D3D8.
 ///
 /// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
@@ -1594,6 +1595,35 @@ pub fn dispatch(
     this: Address,
     args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
+    // AddRef/Release centralizados com refcount (IUnknown). O `Release`
+    // antigo era no-op em todos os handlers por-kind e os objetos
+    // acumulavam no registro para sempre — o `Reset` então via os zumbis
+    // POOL_DEFAULT (`has_default_pool_resource`) e falhava com
+    // D3DERR_INVALIDCALL, e o Madagascar crashava em 0x4ff0b0 num VB
+    // nulo (o jogo liberava o VB/IB, o Reset falhava, e o jogo usava o
+    // VB achando que existia). AddRef devolve o novo refcount; Release
+    // devolve o novo refcount. **O objeto NÃO é removido do registro
+    // quando o refcount chega a 0** — o Antz quebra se remover (o
+    // agente do Antz bissectou: binários com a remoção falham no boot
+    // com eip=0x00000000, frames=0; o jogo chama métodos em objetos já
+    // liberados, o que no Windows real funciona porque a memória do
+    // objeto geralmente continua lá). Em vez de remover, o
+    // `has_default_pool_resource` ignora objetos com refcount == 0
+    // (liberados) — o Reset volta a funcionar sem quebrar o Antz.
+    // Objetos fora do registro caem no handler por-kind (comportamento
+    // antigo).
+    if index == 1 || index == 2 {
+        if let Some(pos) = m.com.objects.iter().position(|o| o.this == this) {
+            if index == 1 {
+                let n = m.com.objects[pos].refcount.saturating_add(1);
+                m.com.objects[pos].refcount = n;
+                return Ok((n, 0));
+            }
+            let n = m.com.objects[pos].refcount.saturating_sub(1);
+            m.com.objects[pos].refcount = n;
+            return Ok((n, 0));
+        }
+    }
     match kind {
         "IDirect3D8" => idirect3d8(m, index, this, args),
         "IDirect3DDevice8" => device8(m, index, this, args),
@@ -4191,6 +4221,13 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
     };
     let accept = guid == IID_IUNKNOWN || primary.is_some_and(|p| p == guid) || riid == 0;
     if accept {
+        // QueryInterface devolve uma NOVA referência ao mesmo objeto:
+        // AddRef (o chamador vai dar Release nela). Sem isso o refcount
+        // cairia a 0 no primeiro Release e o objeto sumiria do registro
+        // enquanto o jogo ainda guarda o ponteiro original.
+        if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == this) {
+            o.refcount = o.refcount.saturating_add(1);
+        }
         if out != 0 {
             m.memory_write_u32(out, this)?;
         }
@@ -7050,9 +7087,17 @@ fn copy_front_buffer_into_surface(
 
 /// Algum recurso em `D3DPOOL_DEFAULT` (pool 0) vivo neste device?
 /// Texturas: `[8]`=device, `[13]`=pool; VB/IB: `[5]`=device, `[9]`=pool.
-/// O `Reset` real falha enquanto eles existirem.
+/// O `Reset` real falha enquanto eles existirem. Objetos com
+/// `refcount == 0` foram liberados pelo jogo e NÃO contam — sem isso o
+/// `Reset` falha para sempre (o `Release` antigo era no-op e os zumbis
+/// acumulavam). Os objetos NÃO são removidos do registro no Release
+/// (o Antz quebra se remover — o jogo chama métodos em objetos já
+/// liberados); só o refcount decide se o recurso está vivo.
 fn has_default_pool_resource(m: &Machine, device: Address) -> bool {
     m.com.objects.iter().any(|o| {
+        if o.refcount == 0 {
+            return false;
+        }
         let is_tex = o.kind == "IDirect3DTexture8"
             || o.kind == "IDirect3DVolumeTexture8"
             || o.kind == "IDirect3DCubeTexture8";

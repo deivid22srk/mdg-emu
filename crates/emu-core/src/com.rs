@@ -21,6 +21,16 @@ pub struct ComObject {
     pub kind: &'static str,
     /// Endereço do `this` no guest.
     pub this: Address,
+    /// Contagem de referências COM (IUnknown). Nasce em 1
+    /// (`create_com_object`); `AddRef` incrementa, `Release` decrementa.
+    /// O objeto NÃO é removido do registro ao chegar a 0 (o Antz quebra
+    /// se remover — o jogo chama métodos em objetos já liberados);
+    /// o refcount só decide se o recurso conta como vivo para o
+    /// `Reset` (`has_default_pool_resource` ignora refcount == 0).
+    /// Antes o `Release` era no-op e os objetos acumulavam — o `Reset`
+    /// via os zumbis POOL_DEFAULT e falhava com D3DERR_INVALIDCALL, e
+    /// o Madagascar crashava em 0x4ff0b0 num VB nulo.
+    pub refcount: u32,
     /// Nome completo de cada método (na ordem da vtable).
     pub methods: Vec<&'static str>,
     /// Dados do objeto (alguns campos numéricos ou ponteiros).
