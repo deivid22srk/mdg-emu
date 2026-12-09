@@ -2624,6 +2624,76 @@ pub fn gdi_module() -> HleModule {
                 stack_args: 1,
                 handler: swap_buffers,
             },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextExtentPointA",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: get_text_extent_point_a,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextExtentPoint32A",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: get_text_extent_point_a,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextExtentPointW",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: get_text_extent_point_w,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextExtentPoint32W",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: get_text_extent_point_w,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextMetricsA",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: get_text_metrics_a,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "GetTextMetricsW",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: get_text_metrics_a,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "TextOutA",
+                convention: CallingConvention::Stdcall,
+                stack_args: 5,
+                handler: text_out,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "TextOutW",
+                convention: CallingConvention::Stdcall,
+                stack_args: 5,
+                handler: text_out,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "ExtTextOutA",
+                convention: CallingConvention::Stdcall,
+                stack_args: 8,
+                handler: text_out,
+            },
+            HleFunction {
+                dll: "gdi32.dll",
+                name: "ExtTextOutW",
+                convention: CallingConvention::Stdcall,
+                stack_args: 8,
+                handler: text_out,
+            },
         ],
     }
 }
@@ -2676,6 +2746,151 @@ fn set_pixel_format(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// `SwapBuffers(hdc)`: devolve TRUE — não há contexto GL para trocar (o
 /// Present do D3D8 faz a apresentação real); FALSE com hdc NULL.
 fn swap_buffers(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    Ok(if hdc != 0 { 1 } else { 0 })
+}
+
+/// Métricas da fonte padrão do sistema (fonte virtual, 8pt a 96 DPI).
+/// O HLE não carrega fontes reais: `GetTextExtentPointA`/`GetTextMetricsA`
+/// medem com estas métricas fixas — plausíveis para layout de UI (o
+/// `launch.exe` do Antz, VB6, mede texto para posicionar controles) e
+/// autoconsistentes (ascent + descent = height; o internal leading vive
+/// dentro do ascent). A largura é por caractere médio: a métrica exata
+/// não importa para um launcher, só precisa ser plausível e crescer com
+/// o tamanho da string.
+const TEXT_AVE_CHAR_WIDTH: i64 = 8;
+const TEXT_MAX_CHAR_WIDTH: i32 = 16;
+const TEXT_HEIGHT: i32 = 16;
+const TEXT_ASCENT: i32 = 12;
+const TEXT_DESCENT: i32 = 4;
+const TEXT_INTERNAL_LEADING: i32 = 2;
+
+/// Largura de uma string com `nchars` caracteres na fonte padrão,
+/// saturada em `i32::MAX` (um `cbString` enorme não pode estourar).
+fn text_width(nchars: i64) -> i32 {
+    (nchars * TEXT_AVE_CHAR_WIDTH).clamp(0, i32::MAX as i64) as i32
+}
+
+/// Nº de caracteres de uma string ANSI para `GetTextExtentPointA`:
+/// `cb == -1` lê até o NUL (`memory_read_cstr`, no máximo 4096 bytes);
+/// `cb >= 0` é o nº de bytes (não lê o conteúdo — a largura só depende
+/// do nº de caracteres); outro negativo é tratado como 0. Ponteiro NULL
+/// é string vazia (defensivo, como o `lstrcmp`).
+fn text_len_a(ctx: &mut dyn HleContext, s: u32, cb: i32) -> EmuResult<i64> {
+    if s == 0 {
+        return Ok(0);
+    }
+    if cb == -1 {
+        Ok(ctx.memory_read_cstr(s, 4096)?.len() as i64)
+    } else if cb >= 0 {
+        Ok(cb as i64)
+    } else {
+        Ok(0)
+    }
+}
+
+/// Nº de caracteres de uma string wide para `GetTextExtentPointW`:
+/// igual ao `text_len_a`, em unidades UTF-16 (`cb` é o nº de caracteres,
+/// não de bytes).
+fn text_len_w(ctx: &mut dyn HleContext, s: u32, cb: i32) -> EmuResult<i64> {
+    if s == 0 {
+        return Ok(0);
+    }
+    if cb == -1 {
+        Ok(ctx.memory_read_wide(s, 4096)?.len() as i64)
+    } else if cb >= 0 {
+        Ok(cb as i64)
+    } else {
+        Ok(0)
+    }
+}
+
+/// Escreve um SIZE {cx, cy} (dois LONGs, 8 bytes) em `addr`.
+fn write_size(ctx: &mut dyn HleContext, addr: u32, cx: i32, cy: i32) -> EmuResult<()> {
+    let mut buf = [0u8; 8];
+    buf[0..4].copy_from_slice(&cx.to_le_bytes());
+    buf[4..8].copy_from_slice(&cy.to_le_bytes());
+    ctx.memory_write_buf(addr, &buf)
+}
+
+/// `BOOL GetTextExtentPointA(HDC hdc, LPCSTR lpString, int cbString,
+/// LPSIZE lpSize)`: mede a largura e a altura de uma string na fonte
+/// padrão. A altura é sempre `TEXT_HEIGHT` (não depende do conteúdo,
+/// nem da string vazia); a largura é `nchars * TEXT_AVE_CHAR_WIDTH`.
+/// Devolve TRUE; 0 com hdc/lpSize NULL. O `launch.exe` do Antz (VB6,
+/// via MSVBVM60.DLL) é o import que faltava depois do `lstrcmpiW`.
+fn get_text_extent_point_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let s = ctx.arg32(1)?;
+    let cb = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    if hdc == 0 || out == 0 {
+        return Ok(0);
+    }
+    let nchars = text_len_a(ctx, s, cb)?;
+    write_size(ctx, out, text_width(nchars), TEXT_HEIGHT)?;
+    Ok(1)
+}
+
+/// `BOOL GetTextExtentPointW(HDC hdc, LPCWSTR lpString, int cbString,
+/// LPSIZE lpSize)`: igual ao `GetTextExtentPointA`, em UTF-16.
+fn get_text_extent_point_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let s = ctx.arg32(1)?;
+    let cb = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    if hdc == 0 || out == 0 {
+        return Ok(0);
+    }
+    let nchars = text_len_w(ctx, s, cb)?;
+    write_size(ctx, out, text_width(nchars), TEXT_HEIGHT)?;
+    Ok(1)
+}
+
+/// `BOOL GetTextMetricsA(HDC hdc, LPTEXTMETRICA lptm)`: preenche um
+/// TEXTMETRIC (56 bytes) com as métricas da fonte padrão do sistema
+/// (ver `TEXT_*`); 0 com hdc/lptm NULL. O `GetTextMetricsW` usa o
+/// mesmo layout (os campos de caractere são BYTE nas duas versões).
+fn get_text_metrics_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let tm = ctx.arg32(1)?;
+    if hdc == 0 || tm == 0 {
+        return Ok(0);
+    }
+    let mut b = [0u8; 56];
+    let put = |b: &mut [u8; 56], off: usize, v: i32| {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    put(&mut b, 0, TEXT_HEIGHT); // tmHeight
+    put(&mut b, 4, TEXT_ASCENT); // tmAscent
+    put(&mut b, 8, TEXT_DESCENT); // tmDescent
+    put(&mut b, 12, TEXT_INTERNAL_LEADING); // tmInternalLeading
+    put(&mut b, 16, 0); // tmExternalLeading
+    put(&mut b, 20, TEXT_AVE_CHAR_WIDTH as i32); // tmAveCharWidth
+    put(&mut b, 24, TEXT_MAX_CHAR_WIDTH); // tmMaxCharWidth
+    put(&mut b, 28, 400); // tmWeight (FW_NORMAL)
+    put(&mut b, 32, 0); // tmOverhang
+    put(&mut b, 36, 96); // tmDigitizedAspectX (96 DPI)
+    put(&mut b, 40, 96); // tmDigitizedAspectY (96 DPI)
+    b[44] = 32; // tmFirstChar (' ')
+    b[45] = 255; // tmLastChar
+    b[46] = 63; // tmDefaultChar ('?')
+    b[47] = 32; // tmBreakChar (' ')
+    b[48] = 0; // tmItalic
+    b[49] = 0; // tmUnderlined
+    b[50] = 0; // tmStruckOut
+    b[51] = 0x31; // tmPitchAndFamily (VARIABLE_PITCH | FF_SWISS)
+    b[52] = 0; // tmCharSet (ANSI_CHARSET)
+    ctx.memory_write_buf(tm, &b)?;
+    Ok(1)
+}
+
+/// `TextOutA`/`TextOutW`/`ExtTextOutA`/`ExtTextOutW`: headless — não
+/// há onde desenhar texto; devolve TRUE (o desenho "acontece" para o
+/// launcher seguir o layout). 0 com hdc NULL. O handler só lê o hdc
+/// (arg 0), comum às 4 assinaturas (5 args no `TextOut`, 8 no
+/// `ExtTextOut`).
+fn text_out(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hdc = ctx.arg32(0)?;
     Ok(if hdc != 0 { 1 } else { 0 })
 }
