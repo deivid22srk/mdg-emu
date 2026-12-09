@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -57,6 +56,7 @@ import com.mdgemu.install.ConvertState
 import com.mdgemu.install.GameInstaller
 import com.mdgemu.install.InstallKind
 import com.mdgemu.install.IsoConverter
+import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -157,12 +157,12 @@ private fun ConvertEditing(
     LazyColumn(
         modifier = modifier,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 8.dp,
-            bottom = 96.dp,
+            start = MaterialTheme.spacing.xl,
+            end = MaterialTheme.spacing.xl,
+            top = MaterialTheme.spacing.sm,
+            bottom = MaterialTheme.spacing.sectionXl,
         ),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_source") {
             Column {
@@ -194,7 +194,7 @@ private fun ConvertEditing(
                     text = stringResource(R.string.convert_name_label),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 OutlinedTextField(
                     value = state.gameName,
                     onValueChange = { viewModel.setConvertName(it) },
@@ -202,7 +202,7 @@ private fun ConvertEditing(
                     singleLine = true,
                     placeholder = { Text(state.detectedName) },
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.xs))
                 Text(
                     text = stringResource(R.string.convert_name_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -216,14 +216,14 @@ private fun ConvertEditing(
                     text = stringResource(R.string.convert_cover_label),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Row(verticalAlignment = Alignment.Top) {
                     if (state.coverUri != null) {
                         ConvertCoverPreview(
                             uri = state.coverUri,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier.width(120.dp), // Largura do preview da capa (dimensão de componente, proporção 3:4) — não é espaçamento.
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(MaterialTheme.spacing.md))
                     }
                     Column {
                         OutlinedButton(
@@ -233,7 +233,7 @@ private fun ConvertEditing(
                             Text(stringResource(R.string.convert_cover_choose))
                         }
                         if (state.coverUri != null) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(MaterialTheme.spacing.sm))
                             TextButton(
                                 onClick = { viewModel.setConvertCover(null) },
                                 enabled = !coverResizing,
@@ -242,7 +242,7 @@ private fun ConvertEditing(
                             }
                         }
                         if (coverResizing) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(MaterialTheme.spacing.sm))
                             Text(
                                 text = stringResource(R.string.convert_cover_resizing),
                                 style = MaterialTheme.typography.bodySmall,
@@ -251,7 +251,7 @@ private fun ConvertEditing(
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.xs))
                 Text(
                     text = stringResource(R.string.convert_cover_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -265,7 +265,7 @@ private fun ConvertEditing(
                     text = stringResource(R.string.convert_output_label),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = state.outputIso.name,
                     style = MaterialTheme.typography.bodyMedium,
@@ -311,12 +311,12 @@ private fun ConvertRunning(
     LazyColumn(
         modifier = modifier,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 8.dp,
-            bottom = 96.dp,
+            start = MaterialTheme.spacing.xl,
+            end = MaterialTheme.spacing.xl,
+            top = MaterialTheme.spacing.sm,
+            bottom = MaterialTheme.spacing.sectionXl,
         ),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_running") {
             Column {
@@ -324,7 +324,7 @@ private fun ConvertRunning(
                     text = stringResource(R.string.convert_running_title, state.item.name),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.md))
                 Text(
                     text = stringResource(
                         when (progress.phase) {
@@ -334,12 +334,12 @@ private fun ConvertRunning(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.md))
                 LinearProgressIndicator(
                     progress = { progress.fraction },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(
                         R.string.install_progress_bytes,
@@ -363,7 +363,7 @@ private fun ConvertRunning(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.lg))
                 OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.action_cancel))
                 }
@@ -381,33 +381,33 @@ private fun ConvertDone(
     LazyColumn(
         modifier = modifier,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 8.dp,
-            bottom = 96.dp,
+            start = MaterialTheme.spacing.xl,
+            end = MaterialTheme.spacing.xl,
+            top = MaterialTheme.spacing.sm,
+            bottom = MaterialTheme.spacing.sectionXl,
         ),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_done") {
             Column {
                 Icon(
                     Icons.Filled.CheckCircle,
                     contentDescription = null,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(48.dp), // Ícone de estado vazio (48dp — exceção documentada em DESIGN_RULES.md).
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.md))
                 Text(
                     text = stringResource(R.string.convert_done, state.item.name),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = state.outputIso.name,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.lg))
                 Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.convert_back_to_library))
                 }
@@ -425,12 +425,12 @@ private fun ConvertFailed(
     LazyColumn(
         modifier = modifier,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 8.dp,
-            bottom = 96.dp,
+            start = MaterialTheme.spacing.xl,
+            end = MaterialTheme.spacing.xl,
+            top = MaterialTheme.spacing.sm,
+            bottom = MaterialTheme.spacing.sectionXl,
         ),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_failed") {
             Column {
@@ -438,13 +438,13 @@ private fun ConvertFailed(
                     text = stringResource(R.string.convert_failed_title),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = state.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.lg))
                 Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.action_back))
                 }
@@ -469,7 +469,7 @@ private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .aspectRatio(3f / 4f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
@@ -484,7 +484,7 @@ private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
             Icon(
                 Icons.Filled.Image,
                 contentDescription = null,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(32.dp), // Ícone do placeholder da capa (tamanho de ícone, não espaçamento).
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

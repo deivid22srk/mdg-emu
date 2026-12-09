@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -37,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
@@ -50,6 +48,7 @@ import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.theme.spacing
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.Resolution
@@ -83,8 +82,8 @@ fun ControlsScreen(
             val wide = maxWidth >= 840.dp
             if (wide) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    modifier = Modifier.fillMaxSize().padding(MaterialTheme.spacing.xl),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xxl),
                 ) {
                     Column(Modifier.weight(1.1f)) {
                         ControlsPreview(effective)
@@ -98,12 +97,12 @@ fun ControlsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
+                        .padding(MaterialTheme.spacing.xl),
                 ) {
                     ControlsPreview(effective)
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.xl))
                     ControlsSettings(settings, viewModel)
-                    Spacer(Modifier.height(80.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
                 }
             }
         }
@@ -116,20 +115,20 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
         Text(
             text = stringResource(R.string.controls_preview),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = 8.dp),
+            modifier = Modifier.padding(bottom = MaterialTheme.spacing.sm),
         )
         Surface(
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
             shape = MaterialTheme.shapes.extraLarge,
-            color = Color(0xFF101014),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF181822)),
+                        .padding(MaterialTheme.spacing.sm)
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
                 )
                 GamepadOverlay(
                     settings = effective,
@@ -138,7 +137,7 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.sm))
         Text(
             text = stringResource(R.string.controls_note_input),
             style = MaterialTheme.typography.bodySmall,
@@ -151,7 +150,7 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
 private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
     val gamepads = remember { connectedGamepads() }
 
-    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.controls_layout)) {
             SwitchRow(
                 title = stringResource(R.string.settings_controls_enabled),
@@ -213,11 +212,11 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
         SectionCard(title = stringResource(R.string.settings_gamepad)) {
             if (gamepads.isEmpty()) {
                 Row(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(MaterialTheme.spacing.xl),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Filled.Gamepad, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = 8.dp))
+                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
                     Text(
                         text = stringResource(R.string.controls_gamepad_none),
                         style = MaterialTheme.typography.bodyMedium,
@@ -227,11 +226,11 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
             } else {
                 gamepads.forEach { name ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Filled.Gamepad, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 8.dp))
+                        Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
                         Text(
                             text = stringResource(R.string.controls_gamepad_connected, name),
                             style = MaterialTheme.typography.bodyMedium,
@@ -245,9 +244,9 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         ) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(MaterialTheme.spacing.lg), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Info, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 8.dp))
+                Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.controls_input_limitation),
                     style = MaterialTheme.typography.bodySmall,

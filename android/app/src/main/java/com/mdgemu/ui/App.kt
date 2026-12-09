@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.mdgemu.ui
 
 import androidx.compose.animation.EnterTransition
@@ -32,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.rememberWideNavigationRailState
+import androidx.compose.material3.tokens.MotionTokens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -62,6 +65,7 @@ import com.mdgemu.ui.screens.SavesScreen
 import com.mdgemu.ui.screens.SettingsCategory
 import com.mdgemu.ui.screens.SettingsCategoryScreen
 import com.mdgemu.ui.screens.SettingsScreen
+import com.mdgemu.ui.theme.spacing
 
 object Routes {
     const val LIBRARY = "library"
@@ -91,8 +95,10 @@ private val topDestinations = listOf(
     TopDestination(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings),
 )
 
-// Transições globais leves: fade curto + deslize discreto. As telas de detalhes
-// e do jogo mantêm as transições próprias (scale/fade) declaradas abaixo.
+// Transições globais leves: fade curto + deslize discreto, com durações e
+// easing dos tokens do Material 3 (MotionTokens.DurationShort3/Short4 +
+// EasingStandardCubicBezier). As telas de detalhes e do jogo mantêm as
+// transições próprias (scale/fade) declaradas abaixo.
 //
 // Regra de simetria: cada transição de volta é o espelho exato da ida —
 // entrar desliza da direita e sair desliza para a esquerda; ao voltar, a
@@ -100,24 +106,22 @@ private val topDestinations = listOf(
 // ida tinha deslize mas a volta não (popEnter era só fade e exit era só
 // fade), então a tela anterior "materializava" parada no lugar em vez de
 // voltar da borda esquerda — era o aspecto estranho do voltar.
-private const val NAV_FADE_MS = 160
-private const val NAV_SLIDE_MS = 220
 
 private fun defaultEnterTransition(): EnterTransition =
-    fadeIn(tween(NAV_FADE_MS)) +
-        slideInHorizontally(tween(NAV_SLIDE_MS)) { width -> width / 24 }
+    fadeIn(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
+        slideInHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> width / 24 }
 
 private fun defaultExitTransition(): ExitTransition =
-    fadeOut(tween(NAV_FADE_MS)) +
-        slideOutHorizontally(tween(NAV_SLIDE_MS)) { width -> -width / 24 }
+    fadeOut(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
+        slideOutHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> -width / 24 }
 
 private fun defaultPopEnterTransition(): EnterTransition =
-    fadeIn(tween(NAV_FADE_MS)) +
-        slideInHorizontally(tween(NAV_SLIDE_MS)) { width -> -width / 24 }
+    fadeIn(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
+        slideInHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> -width / 24 }
 
 private fun defaultPopExitTransition(): ExitTransition =
-    fadeOut(tween(NAV_FADE_MS)) +
-        slideOutHorizontally(tween(NAV_SLIDE_MS)) { width -> width / 24 }
+    fadeOut(tween(durationMillis = MotionTokens.DurationShort3.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) +
+        slideOutHorizontally(tween(durationMillis = MotionTokens.DurationShort4.toInt(), easing = MotionTokens.EasingStandardCubicBezier)) { width -> width / 24 }
 
 @Composable
 fun MdgApp(
@@ -145,7 +149,7 @@ private fun BootScreen() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             AppLogo(contentDescription = stringResource(R.string.app_name))
-            LinearWavyProgressIndicator(Modifier.width(160.dp).padding(top = 24.dp))
+            LinearWavyProgressIndicator(Modifier.width(160.dp).padding(top = MaterialTheme.spacing.xxl)) // width 160dp: largura do indicador de boot (dimensão de componente, não espaçamento).
         }
     }
 }
@@ -194,7 +198,7 @@ private fun MainShell(
                         state = railState,
                         header = {
                             AppLogo(
-                                modifier = Modifier.padding(12.dp).size(56.dp),
+                                modifier = Modifier.padding(MaterialTheme.spacing.md).size(56.dp), // size 56dp: logo no rail (dimensão de componente, não espaçamento).
                                 contentDescription = stringResource(R.string.app_name),
                             )
                         },

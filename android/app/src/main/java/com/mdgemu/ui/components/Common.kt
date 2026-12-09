@@ -46,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.toShape
 import com.mdgemu.R
+import com.mdgemu.ui.theme.spacing
 
 /** Marca do app: uma forma expressiva que remete a um botão de gamepad. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -55,6 +56,7 @@ fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
     // composição. Um val top-level com ele não compila (foi o que quebrou
     // o build na otimização da UI).
     val shape = MaterialShapes.Clover4Leaf.toShape()
+    // Tamanho do logo (96dp — dimensão de componente, não espaçamento).
     Box(
         modifier = modifier
             .size(96.dp)
@@ -91,7 +93,7 @@ fun SectionCard(
         if (title != null) {
             Text(
                 text = title,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = MaterialTheme.spacing.sm, end = MaterialTheme.spacing.sm, bottom = MaterialTheme.spacing.sm),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -99,7 +101,7 @@ fun SectionCard(
         if (subtitle != null) {
             Text(
                 text = subtitle,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = MaterialTheme.spacing.sm, end = MaterialTheme.spacing.sm, bottom = MaterialTheme.spacing.sm),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -118,7 +120,7 @@ fun SectionCard(
 @Composable
 fun SettingsDivider(modifier: Modifier = Modifier) {
     HorizontalDivider(
-        modifier = modifier.padding(start = 20.dp, end = 20.dp),
+        modifier = modifier.padding(start = MaterialTheme.spacing.xl, end = MaterialTheme.spacing.xl),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
     )
 }
@@ -161,12 +163,12 @@ fun ValueRow(
     val trailing: @Composable () -> Unit = {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
         ) {
             if (value.isNotEmpty()) {
                 Text(
                     text = value,
-                    modifier = Modifier.widthIn(max = 156.dp),
+                    modifier = Modifier.widthIn(max = 156.dp), // Limite de leitura da coluna de valor, não espaçamento.
                     style = MaterialTheme.typography.labelLarge,
                     color = if (onClick != null) {
                         MaterialTheme.colorScheme.primary
@@ -225,9 +227,9 @@ fun InfoPill(
         contentColor = contentColor,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -260,7 +262,7 @@ fun LoadingState(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(32.dp),
+        modifier = modifier.fillMaxWidth().padding(MaterialTheme.spacing.xxxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -268,7 +270,7 @@ fun LoadingState(
             modifier = Modifier.size(56.dp),
             color = MaterialTheme.colorScheme.primary,
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xl))
         Text(
             text = message,
             style = MaterialTheme.typography.bodyLarge,
@@ -281,7 +283,7 @@ fun LoadingState(
 fun ScanProgress(modifier: Modifier = Modifier, label: String) {
     Column(modifier = modifier.fillMaxWidth()) {
         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
@@ -300,7 +302,7 @@ fun EmptyState(
     onAction: (() -> Unit)? = null,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xxxl, vertical = MaterialTheme.spacing.sectionMd),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Surface(
@@ -311,16 +313,16 @@ fun EmptyState(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.padding(20.dp).size(40.dp),
+                modifier = Modifier.padding(MaterialTheme.spacing.xl).size(40.dp), // Ícone do estado vazio (40dp — dimensão de componente, não espaçamento).
             )
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xl))
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.sm))
         Text(
             text = body,
             style = MaterialTheme.typography.bodyMedium,
@@ -328,7 +330,7 @@ fun EmptyState(
             textAlign = TextAlign.Center,
         )
         if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.xxl))
             Button(onClick = onAction) { Text(actionLabel) }
         }
     }
@@ -343,22 +345,22 @@ fun ErrorState(
     retryLabel: String = androidx.compose.ui.res.stringResource(R.string.action_retry),
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xxxl, vertical = MaterialTheme.spacing.sectionMd),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = Icons.Filled.Warning,
             contentDescription = null,
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier.size(48.dp), // Ícone de estado vazio (48dp — exceção documentada em DESIGN_RULES.md).
             tint = MaterialTheme.colorScheme.error,
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.lg))
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.sm))
         Text(
             text = body,
             style = MaterialTheme.typography.bodyMedium,
@@ -366,7 +368,7 @@ fun ErrorState(
             textAlign = TextAlign.Center,
         )
         if (onRetry != null) {
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.xxl))
             Button(onClick = onRetry) { Text(retryLabel) }
         }
     }
@@ -385,8 +387,8 @@ fun OptionPillRow(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = MaterialTheme.spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
     ) {
         options.forEachIndexed { index, label ->
             key(index, label) {
@@ -409,7 +411,7 @@ fun LabeledSlider(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+    Column(modifier = modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.sm)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -422,7 +424,7 @@ fun LabeledSlider(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xs))
         content()
     }
 }

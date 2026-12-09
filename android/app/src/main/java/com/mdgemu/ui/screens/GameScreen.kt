@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +79,8 @@ import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.theme.spacing
+import com.mdgemu.ui.theme.warning
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -155,7 +158,7 @@ fun GameScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(12.dp),
+                    .padding(MaterialTheme.spacing.md),
             )
         }
 
@@ -165,7 +168,7 @@ fun GameScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = 10.dp),
+                    .padding(top = MaterialTheme.spacing.md),
             ) {
                 IconButton(onClick = {
                     pauseSheet = true
@@ -340,7 +343,7 @@ private fun StatsPill(
         color = Color.Black.copy(alpha = 0.55f),
         contentColor = Color.White,
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm)) {
             Text(
                 text = stringResource(R.string.overlay_fps_format, stats.fps),
                 style = MaterialTheme.typography.titleSmall,
@@ -363,7 +366,7 @@ private fun StatsPill(
                 Text(
                     text = stringResource(R.string.game_paused),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFFFD54F),
+                    color = MaterialTheme.colorScheme.warning,
                 )
             }
         }
@@ -386,17 +389,17 @@ private fun GameOverlayMessage(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(MaterialTheme.spacing.xxl),
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(MaterialTheme.spacing.xxl),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (showSpinner) {
                     com.mdgemu.ui.components.LoadingState(message = title)
                 } else {
                     Text(text = title, style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sm))
                     Text(
                         text = body,
                         style = MaterialTheme.typography.bodyMedium,
@@ -404,7 +407,7 @@ private fun GameOverlayMessage(
                     )
                 }
                 if (actionLabel != null && onAction != null) {
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.lg))
                     Button(onClick = onAction) { Text(actionLabel) }
                 }
             }
@@ -435,33 +438,33 @@ private fun GameErrorOverlay(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(MaterialTheme.spacing.xxl),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
         ) {
-            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.padding(MaterialTheme.spacing.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.md))
                 Text(text = title, style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(text = body, style = MaterialTheme.typography.bodyMedium)
                 if (!detail.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sm))
                     Text(
                         text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
                     )
                 }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.xl))
                 if (kind == GameErrorKind.FOLDER_LOST) {
                     Button(onClick = onOpenAllFiles) {
                         Text(stringResource(R.string.folders_grant_access))
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                     Button(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                     FilledTonalButton(onClick = onExit) {
                         Text(stringResource(R.string.action_back))
@@ -491,8 +494,8 @@ private fun PauseSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -529,7 +532,7 @@ private fun PauseSheetContent(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 PauseStat(stringResource(R.string.overlay_fps_format, stats.fps))
@@ -538,21 +541,21 @@ private fun PauseSheetContent(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
             Button(onClick = onResume, modifier = Modifier.weight(1f)) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 4.dp))
+                Spacer(Modifier.width(MaterialTheme.spacing.xs))
                 Text(stringResource(R.string.action_resume))
             }
             FilledTonalButton(onClick = onExit) {
                 Icon(Icons.Filled.ExitToApp, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 4.dp))
+                Spacer(Modifier.width(MaterialTheme.spacing.xs))
                 Text(stringResource(R.string.action_quit_game))
             }
         }
 
         SectionCard(title = stringResource(R.string.pause_quick_settings)) {
-            Column(Modifier.padding(20.dp)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -563,7 +566,7 @@ private fun PauseSheetContent(
                     )
                     RestartBadge()
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 val jitLabel = stringResource(R.string.settings_cpu_jit)
                 val interpLabel = stringResource(R.string.settings_cpu_interp)
                 ButtonGroup(
@@ -583,12 +586,12 @@ private fun PauseSheetContent(
                         weight = 1f,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.lg))
                 Text(
                     text = stringResource(R.string.settings_fps_limit),
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 com.mdgemu.ui.components.OptionPillRow(
                     options = listOf(
                         "30", "45", "60", "90", "120",
@@ -597,18 +600,18 @@ private fun PauseSheetContent(
                     selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
                     onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.lg))
                 Text(
                     text = stringResource(R.string.settings_resolution),
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 com.mdgemu.ui.components.OptionPillRow(
                     options = Resolution.entries.map { resolutionLabel(it) },
                     selectedIndex = Resolution.entries.indexOf(settings.resolution),
                     onSelected = { index -> viewModel.setResolution(Resolution.entries[index]) },
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.settings_apply_restart_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -638,10 +641,10 @@ private fun PauseSheetContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(Icons.Filled.Settings, contentDescription = null)
-            Spacer(Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.width(MaterialTheme.spacing.xs))
             Text(stringResource(R.string.game_settings))
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxl))
     }
 }
 

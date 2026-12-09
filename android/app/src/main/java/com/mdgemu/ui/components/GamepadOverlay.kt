@@ -53,9 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mdgemu.EmuInput
 import com.mdgemu.data.EffectiveSettings
+import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -81,7 +81,7 @@ fun GamepadOverlay(
     val stroke = Color.White.copy(alpha = 0.65f)
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.md),
     ) {
         // Em paisagem sobra espaço; na prévia em retrato, 3 botões de 54dp de
         // cada lado se sobrepõem. Limita pelo menor eixo disponível.
@@ -187,8 +187,8 @@ fun GamepadOverlay(
         }
 
         Row(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MaterialTheme.spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
         ) {
             HoldControl(
                 control = EmuInput.SELECT,
@@ -378,8 +378,8 @@ private fun HoldControl(
                 text = label,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = if (label.length > 2) 10.sp else 18.sp,
-                style = MaterialTheme.typography.labelLarge,
+                style = if (label.length > 2) MaterialTheme.typography.labelSmall
+                else MaterialTheme.typography.titleMedium,
             )
         }
     }

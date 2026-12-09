@@ -5,6 +5,7 @@
 
 package com.mdgemu.ui.screens
 
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,6 +100,7 @@ import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.ScanProgress
 import com.mdgemu.ui.rememberFolderPicker
 import com.mdgemu.ui.theme.MdgTheme
+import com.mdgemu.ui.theme.spacing
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
 
@@ -267,9 +269,15 @@ fun LibraryScreen(
             columns = GridCells.Adaptive(if (wide) 190.dp else 154.dp),
             state = gridState,
             modifier = Modifier.fillMaxSize().padding(inner),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(
+                start = MaterialTheme.spacing.lg,
+                end = MaterialTheme.spacing.lg,
+                // Folga para o FAB — 120.dp é intencional, não é espaçamento da grade de 4dp.
+                bottom = 120.dp,
+                top = MaterialTheme.spacing.sm,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
         ) {
             item(key = "library_search", span = { GridItemSpan(maxLineSpan) }) {
                 LibrarySearchAndFilters(
@@ -310,7 +318,7 @@ fun LibraryScreen(
                 }
                 LibraryState.Loading -> {
                     item(key = "library_loading", span = { GridItemSpan(maxLineSpan) }) {
-                        Column(Modifier.padding(24.dp)) {
+                        Column(Modifier.padding(MaterialTheme.spacing.xxl)) {
                             LoadingState(message = stringResource(R.string.library_scanning))
                             ScanProgress(label = stringResource(R.string.library_scanning_hint))
                         }
@@ -383,9 +391,9 @@ private fun InstallablesSection(
         Text(
             text = stringResource(R.string.install_section_title),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = MaterialTheme.spacing.xs, bottom = MaterialTheme.spacing.sm),
         )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
             installables.forEach { item ->
                 InstallableCard(
                     item = item,
@@ -394,7 +402,7 @@ private fun InstallablesSection(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.sm))
     }
 }
 
@@ -417,7 +425,7 @@ private fun InstallableCard(
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -429,11 +437,11 @@ private fun InstallableCard(
                     Icon(
                         Icons.Filled.Archive,
                         contentDescription = null,
-                        modifier = Modifier.padding(10.dp).size(22.dp),
+                        modifier = Modifier.padding(MaterialTheme.spacing.md).size(24.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(MaterialTheme.spacing.md))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = item.name,
@@ -455,15 +463,15 @@ private fun InstallableCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(MaterialTheme.spacing.sm))
                 Button(onClick = onInstall) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(MaterialTheme.spacing.sm))
                     Text(stringResource(R.string.install_button))
                 }
             }
             if (item.kind == InstallKind.BIN_CUE || item.kind == InstallKind.ISO) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.xs))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -488,7 +496,7 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                 text = {
                     Column {
                         Text(stringResource(R.string.install_calculating))
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.lg))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                 },
@@ -516,7 +524,7 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                                 estimate.dirName,
                             ),
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -567,12 +575,12 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         LinearProgressIndicator(
                             progress = { progress.fraction },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.sm))
                         Text(
                             text = stringResource(
                                 R.string.install_progress_bytes,
@@ -659,10 +667,10 @@ private fun LibrarySearchAndFilters(
                 ListSearchHint()
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val allLabel = stringResource(R.string.filter_all)
@@ -688,7 +696,7 @@ private fun LibrarySearchAndFilters(
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.sm))
         OptionPillRow(
             options = listOf(
                 stringResource(R.string.sort_name),
@@ -704,7 +712,7 @@ private fun LibrarySearchAndFilters(
 
 @Composable
 private fun ListSearchHint() {
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(16.dp)) {
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
         Text(
             text = stringResource(R.string.library_search_hint_long),
             style = MaterialTheme.typography.bodyMedium,
@@ -721,9 +729,9 @@ private fun NativeMissingBanner() {
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
     ) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(MaterialTheme.spacing.lg), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.FolderOpen, contentDescription = null)
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(MaterialTheme.spacing.md))
             Column {
                 Text(
                     text = stringResource(R.string.game_native_missing_title),
@@ -745,14 +753,14 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
         Text(
             text = stringResource(R.string.library_recent),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = MaterialTheme.spacing.xs, bottom = MaterialTheme.spacing.sm),
         )
         HorizontalMultiBrowseCarousel(
             state = state,
             preferredItemWidth = 132.dp,
             modifier = Modifier.fillMaxWidth().height(196.dp),
-            itemSpacing = 10.dp,
-            contentPadding = PaddingValues(horizontal = 4.dp),
+            itemSpacing = MaterialTheme.spacing.md,
+            contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.xs),
         ) { index ->
             val game = games[index]
             Card(
@@ -771,7 +779,7 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
                 )
                 Text(
                     text = game.name,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -798,20 +806,20 @@ private fun GameCard(
             GameCover(game = game, modifier = Modifier.fillMaxWidth(), cornerRadius = 22)
             if (favorite) {
                 Surface(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(MaterialTheme.spacing.sm),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
                 ) {
                     Icon(
                         Icons.Filled.Favorite,
                         contentDescription = stringResource(R.string.filter_favorites),
-                        modifier = Modifier.padding(6.dp).size(16.dp),
+                        modifier = Modifier.padding(MaterialTheme.spacing.sm).size(16.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
             }
         }
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.md)) {
             Text(
                 text = game.name,
                 style = MaterialTheme.typography.titleSmall,
@@ -860,11 +868,12 @@ private fun LibraryErrorState(state: LibraryState.Error, onChooseFolder: () -> U
 }
 
 @Preview(name = "Biblioteca — card", widthDp = 390, heightDp = 844)
+@Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 390, heightDp = 844)
 @Composable
 private fun GameCardPreview() {
     MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
         Surface {
-            androidx.compose.foundation.layout.Box(Modifier.padding(20.dp)) {
+            androidx.compose.foundation.layout.Box(Modifier.padding(MaterialTheme.spacing.xl)) {
                 GameCard(
                     game = GameEntry(name = "Madagascar", relativeExe = "Game Files/Game/Game.exe"),
                     favorite = true,
