@@ -717,9 +717,33 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         // em flags com operandos de memória continuam no interpretador até o
         // cálculo de flags do host cobrir todos os casos com exatidão.
         Insn::Mov { dst, src } => {
-            (reg_or_imm(dst) || mem32(dst))
-                && (reg_or_imm(src) || mem32(src))
-                && !(mem32(dst) && mem32(src))
+            // `mov` não mexe em flags, então as formas 8/16 bits são seguras:
+            // o valor é extraído com `ubfm` / inserido com RMW e a memória
+            // usa `ldrb`/`ldrh`/`strb`/`strh` (ver `load_op`/`store_op`).
+            // Os tamanhos dos dois lados têm que coincidir; imediato é
+            // agnóstico (já vem estendido pelo decoder e o store mascara).
+            let reg_any = |o: &Operand| {
+                matches!(
+                    o,
+                    Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
+                ) || imm(o).is_some()
+            };
+            let mem_any = |o: &Operand| {
+                matches!(o, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4)
+            };
+            let size_ok = match (op_size(dst), op_size(src)) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            // Imediato como destino não existe no x86 (o decoder nunca o
+            // produz); rejeitado aqui para o `store_op` nunca receber um.
+            (matches!(
+                dst,
+                Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
+            ) || mem_any(dst))
+                && (reg_any(src) || mem_any(src))
+                && size_ok
+                && !(mem_any(dst) && mem_any(src))
         }
         Insn::Lea { mem, .. } => mem.seg == 0 || mem.seg == 0x64,
         // `push`/`pop`/`leave`: só mexem em `esp`/`ebp` e na pilha; não alteram
@@ -3148,6 +3172,21 @@ fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8) {
 fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
     match op {
         Operand::Reg32(i) => asm.ldr_w(dst, X0, *i as u32 * 4),
+        // `Reg8` idx 4..7 (ah/ch/dh/bh) é bits [15:8] do registrador
+        // correspondente (mesmo padrão do `movzx`).
+        Operand::Reg8(i) => {
+            let (reg, immr, imms) = if *i < 4 {
+                (*i, 0, 7)
+            } else {
+                (*i - 4, 8, 15)
+            };
+            asm.ldr_w(dst, X0, reg as u32 * 4);
+            asm.ubfm_w(dst, dst, immr, imms);
+        }
+        Operand::Reg16(i) => {
+            asm.ldr_w(dst, X0, *i as u32 * 4);
+            asm.ubfm_w(dst, dst, 0, 15);
+        }
         Operand::Imm(v, _) => asm.mov_imm_w(dst, *v as u32),
         Operand::Mem(m) => {
             let size = m.size;
@@ -3163,14 +3202,40 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
                 _ => asm.ldr_w(dst, X_EA, 0),
             }
         }
-        _ => asm.mov_imm_w(dst, 0),
     }
 }
 
 /// Guarda `W src` em `op` (registrador ou memória).
+///
+/// `Reg8`/`Reg16` fazem read-modify-write no slot de 32 bits (preservam os
+/// outros bytes do registrador). `src` é sempre `X_VAL` nos call sites (nunca
+/// `X_VAL2`); o rascunho é `X_VAL2` e a máscara é `X10` (morto no caminho do
+/// `mov` — e os braços novos só são alcançáveis pelo `mov`, pois `supported`
+/// só aceita `Reg8`/`Reg16` nele).
 fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
     match op {
         Operand::Reg32(i) => asm.str_w(src, X0, *i as u32 * 4),
+        Operand::Reg8(i) => {
+            let (reg, shift) = if *i < 4 { (*i, 0) } else { (*i - 4, 8) };
+            let mask: u32 = if shift == 0 { 0xFF } else { 0xFF00 };
+            asm.ldr_w(X_VAL2, X0, reg as u32 * 4);
+            asm.mov_imm_w(X10, mask);
+            asm.bic_reg_w(X_VAL2, X_VAL2, X10);
+            if shift != 0 {
+                asm.lsl_imm_w(src, src, shift);
+            }
+            asm.and_reg_w(src, src, X10);
+            asm.orr_reg_w(X_VAL2, X_VAL2, src);
+            asm.str_w(X_VAL2, X0, reg as u32 * 4);
+        }
+        Operand::Reg16(i) => {
+            asm.ldr_w(X_VAL2, X0, *i as u32 * 4);
+            asm.mov_imm_w(X10, 0xFFFF);
+            asm.bic_reg_w(X_VAL2, X_VAL2, X10);
+            asm.and_reg_w(src, src, X10);
+            asm.orr_reg_w(X_VAL2, X_VAL2, src);
+            asm.str_w(X_VAL2, X0, *i as u32 * 4);
+        }
         Operand::Mem(m) => {
             let size = m.size;
             if let Some((base, disp)) = mem_ldur_form(m) {
@@ -3185,7 +3250,8 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
                 _ => asm.str_w(src, X_EA, 0),
             }
         }
-        _ => {}
+        // Imediato como destino não existe (`supported` rejeita); inalcançável.
+        Operand::Imm(_, _) => {}
     }
 }
 
@@ -3227,6 +3293,18 @@ fn emit_ea(asm: &mut Asm, m: &MemOperand) {
 
 fn is_reg32(op: &Operand) -> bool {
     matches!(op, Operand::Reg32(_))
+}
+
+/// Tamanho em bytes de um operando com tamanho fixo (`None` para imediato,
+/// que já vem estendido pelo decoder e é agnóstico ao tamanho do destino).
+fn op_size(op: &Operand) -> Option<u32> {
+    match op {
+        Operand::Reg32(_) => Some(4),
+        Operand::Reg16(_) => Some(2),
+        Operand::Reg8(_) => Some(1),
+        Operand::Mem(m) => Some(m.size as u32),
+        Operand::Imm(_, _) => None,
+    }
 }
 
 /// Operando de memória?
