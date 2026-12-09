@@ -1117,6 +1117,15 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
 ///
 /// O jogo lê `HKCU\Software\Activision\Madagascar\Settings\...` no boot; se as
 /// chaves não existirem, ele pode desistir. Semeamos os padrões usuais.
+///
+/// O Antz lê `HKLM\SOFTWARE\Empire Interactive\antz extreme racing\CDroot`
+/// (REG_SZ) no boot com `-C2`: o valor é a base do path do áudio de CD — o
+/// jogo concatena essa base (sem separador) com a entrada da tabela
+/// (`CDAUDIO\CHASE4.WAV`). Sem o seed, o helper do jogo devolve o default
+/// hardcoded `c:\antz` (sem `\` final), o path sai `c:\antzCDAUDIO\...`,
+/// o buffer de CD nunca é criado e o jogo dá fault em ~3B quando a faixa 4
+/// começa. O valor semeado é a raiz do jogo como o guest a vê, terminada em
+/// `\` — como o instalador escreve no hardware real.
 pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
     use std::collections::HashMap;
     let mut r: HashMap<String, (u32, Vec<u8>)> = HashMap::new();
@@ -1132,6 +1141,28 @@ pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
     set(&mut r, format!("{base}\\display\\distanceclipping"), 1);
     set(&mut r, format!("{base}\\display\\distance"), 100);
     set(&mut r, format!("{base}\\display\\detailedshadows"), 1);
+    // Antz Extreme Racing: CDroot (REG_SZ = tipo 1, com NUL final).
+    // Qualquer valor sem `\` final reproduz o bug da concatenação cega.
+    let set_sz = |r: &mut HashMap<String, (u32, Vec<u8>)>, path: &str, v: &str| {
+        let mut bytes = v.as_bytes().to_vec();
+        bytes.push(0);
+        r.insert(path.to_ascii_lowercase(), (1u32, bytes));
+    };
+    set_sz(
+        &mut r,
+        "software\\empire interactive\\antz extreme racing\\cdroot",
+        "C:\\",
+    );
+    // A mesma chave pelo caminho que o jogo REALMENTE consulta: o leitor do
+    // Antz abre a chave em dois passos (`SOFTWARE\Empire Interactive` e
+    // depois `antz extreme racing`, aninhado ao handle anterior), e o HLE
+    // de registry trata opens aninhados como caminho absoluto (ignora o
+    // handle pai) — então a consulta cai em `antz extreme racing\cdroot`.
+    // Semear só o caminho completo não basta no runtime (o jogo pedia
+    // `c:\antzCDAUDIO\...` mesmo com o seed completo). O caminho completo
+    // fica semeado também para o caso de o HLE passar a resolver opens
+    // aninhados de forma relativa (semântica real do Win32).
+    set_sz(&mut r, "antz extreme racing\\cdroot", "C:\\");
     r
 }
 
