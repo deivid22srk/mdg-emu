@@ -135,8 +135,10 @@ impl Builder {
 ///
 /// Entradas: `location 0` = `vec4` posição, `location 1` = `vec4` cor
 /// difusa (atributo `B8G8R8A8_UNORM` — o formato já entrega RGBA na
-/// ordem certa), `location 2` = `vec2` UV. A coordenada de textura é
-/// repassada ao FS (só load/store — ver o aviso sobre aritmética abaixo).
+/// ordem certa), `location 2` = UV (`vec2` no `passthrough_vs`, `vec3`
+/// no `passthrough_vs3` — cubos e volumes amostram com coordenada
+/// 3D). A coordenada de textura é repassada ao FS (só load/store —
+/// ver o aviso sobre aritmética abaixo).
 ///
 /// Saídas: `gl_Position`, a cor difusa em `location 0` e o UV em
 /// `location 1`.
@@ -155,6 +157,19 @@ impl Builder {
 /// o VS com matemática funcionaria, mas o caminho único (CPU + VS
 /// trivial) vale para todas.
 pub fn passthrough_vs() -> Vec<u32> {
+    passthrough_vs_impl(2)
+}
+
+/// Vertex shader passthrough com coordenada de textura `vec3`
+/// (cubos/volumes): idêntico ao `passthrough_vs`, mas o UV de entrada
+/// (`location 2`) e de saída (`location 1`) é `vec3`. A geração do
+/// vetor (reflexão, normal, posição, ou o `vec3` do vértice) é feita
+/// na CPU em `prepara_vertices` — o VS continua só load/store.
+pub fn passthrough_vs3() -> Vec<u32> {
+    passthrough_vs_impl(3)
+}
+
+fn passthrough_vs_impl(uv_dim: u32) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
@@ -162,11 +177,11 @@ pub fn passthrough_vs() -> Vec<u32> {
     let void = b.id();
     let float = b.id();
     let vec4 = b.id();
-    let vec2 = b.id();
+    let vec_uv = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_vec2 = b.id();
+    let ptr_in_vec_uv = b.id();
     let ptr_out_vec4 = b.id();
-    let ptr_out_vec2 = b.id();
+    let ptr_out_vec_uv = b.id();
     let fn_ty = b.id();
     let in_pos = b.id();
     let in_col = b.id();
@@ -194,19 +209,19 @@ pub fn passthrough_vs() -> Vec<u32> {
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_VECTOR, &[vec_uv, float, uv_dim]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec_uv, storage::INPUT, vec_uv]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_out_vec2, storage::OUTPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec_uv, storage::OUTPUT, vec_uv]);
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
-    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec_uv, in_uv, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
-    b.instr(op::VARIABLE, &[ptr_out_vec2, out_uv, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec_uv, out_uv, storage::OUTPUT]);
 
     b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
     let label = b.id();
@@ -216,7 +231,7 @@ pub fn passthrough_vs() -> Vec<u32> {
     let col = b.id();
     b.instr(op::LOAD, &[vec4, col, in_col]);
     let uv = b.id();
-    b.instr(op::LOAD, &[vec2, uv, in_uv]);
+    b.instr(op::LOAD, &[vec_uv, uv, in_uv]);
     // gl_Position = in_pos (já em NDC — pré-transformado na CPU).
     b.instr(op::STORE, &[out_pos, pos]);
     b.instr(op::STORE, &[out_col, col]);
@@ -295,6 +310,33 @@ pub fn diffuse_fs() -> Vec<u32> {
 /// Entradas: `location 0` = cor difusa, `location 1` = UV; o sampler
 /// combinado vive no set 0, binding 0.
 pub fn textured_fs() -> Vec<u32> {
+    sampled_fs(1)
+}
+
+/// Fragment shader para cubemap: amostra a imagem Cube com a
+/// coordenada `vec3` em `location 1` (o vetor de reflexão, gerado na
+/// CPU em `prepara_vertices` a partir do `D3DTSS_TCI_` do stage 0).
+/// Só load/store + amostragem pelo hardware — sem aritmética float
+/// (regra do llvmpipe, ver `textured_fs`).
+pub fn cube_fs() -> Vec<u32> {
+    sampled_fs(3)
+}
+
+/// Fragment shader para volume 3D: amostra a imagem 3D com a
+/// coordenada `vec3` (u, v, w) em `location 1`. Só load/store +
+/// amostragem, como o `cube_fs`.
+pub fn volume_fs() -> Vec<u32> {
+    sampled_fs(2)
+}
+
+/// FS texturizado genérico: `dim` é a dimensão SPIR-V da imagem
+/// (1 = 2D, 2 = 3D, 3 = Cube); a coordenada é `vec2` para 2D e
+/// `vec3` para 3D/Cube. A view da textura ligada tem que ter o mesmo
+/// tipo (`TYPE_2D`/`TYPE_3D`/`TYPE_CUBE`) — o Vulkan valida na
+/// criação do pipeline.
+fn sampled_fs(dim: u32) -> Vec<u32> {
+    debug_assert!((1..=3).contains(&dim));
+    let coord_dim = if dim == 1 { 2 } else { 3 };
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
@@ -302,13 +344,13 @@ pub fn textured_fs() -> Vec<u32> {
     let void = b.id();
     let float = b.id();
     let vec4 = b.id();
-    let vec2 = b.id();
-    // OpTypeImage: Sampled Type=float, Dim=2D(1), Depth=0, Arrayed=0,
+    let vec_coord = b.id();
+    // OpTypeImage: Sampled Type=float, Dim=dim, Depth=0, Arrayed=0,
     // MS=0, Sampled=1, Image Format=Unknown(0).
     let image = b.id();
     let sampled_image = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_vec2 = b.id();
+    let ptr_in_vec_coord = b.id();
     let ptr_out_vec4 = b.id();
     let ptr_sampled_image = b.id();
     let fn_ty = b.id();
@@ -338,11 +380,14 @@ pub fn textured_fs() -> Vec<u32> {
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
-    b.instr(op::TYPE_IMAGE, &[image, float, 1, 0, 0, 0, 1, 0]);
+    b.instr(op::TYPE_VECTOR, &[vec_coord, float, coord_dim]);
+    b.instr(op::TYPE_IMAGE, &[image, float, dim, 0, 0, 0, 1, 0]);
     b.instr(op::TYPE_SAMPLED_IMAGE, &[sampled_image, image]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_in_vec_coord, storage::INPUT, vec_coord],
+    );
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     b.instr(
         op::TYPE_POINTER,
@@ -351,7 +396,7 @@ pub fn textured_fs() -> Vec<u32> {
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
-    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec_coord, in_uv, storage::INPUT]);
     b.instr(
         op::VARIABLE,
         &[ptr_sampled_image, tex, storage::UNIFORM_CONSTANT],
@@ -366,7 +411,7 @@ pub fn textured_fs() -> Vec<u32> {
     let _col = b.id();
     b.instr(op::LOAD, &[vec4, _col, in_col]);
     let uv = b.id();
-    b.instr(op::LOAD, &[vec2, uv, in_uv]);
+    b.instr(op::LOAD, &[vec_coord, uv, in_uv]);
     // O descriptor é `COMBINED_IMAGE_SAMPLER`: o load devolve a sampled
     // image direto, sem `OpSampledImage` (que só combina image + sampler
     // separados).
@@ -526,6 +571,61 @@ mod tests {
     }
 
     #[test]
+    fn fs_cubo_e_volume_sao_estruturalmente_validos() {
+        // `OpTypeImage` (25): operandos [result, sampled_type, Dim, ...] —
+        // o Dim é a 3ª palavra depois do id do resultado.
+        let dim_of = |words: &[u32]| -> Option<u32> {
+            let mut i = 5;
+            while i < words.len() {
+                let wc = (words[i] >> 16) as usize;
+                let opcode = (words[i] & 0xffff) as u16;
+                if wc == 0 || i + wc > words.len() {
+                    return None;
+                }
+                if opcode == op::TYPE_IMAGE && wc >= 4 {
+                    return Some(words[i + 3]);
+                }
+                i += wc;
+            }
+            None
+        };
+        let has = |words: &[u32], op: u16| words.iter().any(|w| (*w & 0xffff) as u16 == op);
+        for (words, dim) in [(cube_fs(), 3), (volume_fs(), 2)] {
+            validate_module(&words).unwrap();
+            assert_eq!(dim_of(&words), Some(dim), "Dim da imagem deve ser {dim}");
+            assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
+            // Sem aritmética float no FS (regra do llvmpipe): o FS só
+            // amostra e devolve o texel.
+            assert!(!has(&words, 132), "OpFMul (132) não pode aparecer no FS");
+        }
+        // O 2D continua Dim=1 (regressão do refactor).
+        assert_eq!(dim_of(&textured_fs()), Some(1));
+    }
+
+    #[test]
+    fn vs_passthrough_vec3_e_estruturalmente_valido() {
+        let words = passthrough_vs3();
+        validate_module(&words).unwrap();
+        // O UV é `vec3`: existe um `OpTypeVector [id, float, 3]`.
+        let mut i = 5;
+        let mut has_vec3 = false;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            let opcode = (words[i] & 0xffff) as u16;
+            if wc == 0 || i + wc > words.len() {
+                break;
+            }
+            if opcode == op::TYPE_VECTOR && wc >= 4 && words[i + 3] == 3 {
+                has_vec3 = true;
+            }
+            i += wc;
+        }
+        assert!(has_vec3, "passthrough_vs3 deve declarar um vec3 (o UV)");
+        // E o vec2 continua no `passthrough_vs` (regressão do refactor).
+        assert!(validate_module(&passthrough_vs()).is_ok());
+    }
+
+    #[test]
     fn validate_module_rejeita_lixo() {
         assert!(validate_module(&[]).is_err());
         assert!(validate_module(&[0x0723_0203, 0x0001_0000, 0, 1, 0]).is_err());
@@ -575,7 +675,10 @@ mod tests {
         );
         b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
         b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
-        b.instr(op::VARIABLE, &[ptr_uni_float, uni, storage::UNIFORM_CONSTANT]);
+        b.instr(
+            op::VARIABLE,
+            &[ptr_uni_float, uni, storage::UNIFORM_CONSTANT],
+        );
         b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
         b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
         let label = b.id();
@@ -586,8 +689,8 @@ mod tests {
         b.instr(op::RETURN, &[]);
         b.instr(op::FUNCTION_END, &[]);
         let words = b.finish();
-        let err = validate_module(&words)
-            .expect_err("UniformConstant na interface deve ser rejeitado");
+        let err =
+            validate_module(&words).expect_err("UniformConstant na interface deve ser rejeitado");
         assert!(err.contains("storage class"), "erro inesperado: {err}");
     }
 }
