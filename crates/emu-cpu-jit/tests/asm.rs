@@ -920,3 +920,339 @@ fn tradutor_x87_fcom_no_bloco() {
     assert!(blk.has_x87);
     assert_eq!(blk.insn_count, 3);
 }
+
+// ---------------------------------------------------------------------------
+// Emissores NEON/SSE (JIT SSE, 2026-12-09).
+//
+// Cada palavra foi conferida contra `aarch64-linux-gnu-as` (ver
+// `out-neon-probe.s` / `out-neon-probe.o`): a sonda monta o mnemônico e o
+// `objdump` dá a palavra exata. Se um emissor mudar, estes testes quebram
+// antes de qualquer divergência em jogo.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn emissor_neon_load_store_q() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.ldr_q(0, 0, 192);
+    assert_eq!(a.code[0], 0x3DC0_3000);
+    a.str_q(1, 0, 304);
+    assert_eq!(a.code[1], 0x3D80_4C01);
+    a.ldr_q_reg(4, 0, 3);
+    assert_eq!(a.code[2], 0x3CE3_6804);
+    a.str_q_reg(5, 0, 3);
+    assert_eq!(a.code[3], 0x3CA3_6805);
+}
+
+#[test]
+fn emissor_neon_fp_arit_vetor() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.fadd_v(0, 1, 2, false);
+    assert_eq!(a.code[0], 0x4E22_D420);
+    a.fsub_v(0, 1, 2, false);
+    assert_eq!(a.code[1], 0x4EA2_D420);
+    a.fmul_v(0, 1, 2, false);
+    assert_eq!(a.code[2], 0x6E22_DC20);
+    a.fdiv_v(0, 1, 2, false);
+    assert_eq!(a.code[3], 0x6E22_FC20);
+    a.fadd_v(0, 1, 2, true);
+    assert_eq!(a.code[4], 0x4E62_D420);
+    a.fdiv_v(0, 1, 2, true);
+    assert_eq!(a.code[5], 0x6E62_FC20);
+    a.fsqrt_v(0, 1, false);
+    assert_eq!(a.code[6], 0x6EA1_F820);
+    a.fsqrt_v(0, 1, true);
+    assert_eq!(a.code[7], 0x6EE1_F820);
+    a.fmin_v(0, 1, 2, false);
+    assert_eq!(a.code[8], 0x4EA2_F420);
+    a.fmax_v(0, 1, 2, true);
+    assert_eq!(a.code[9], 0x4E62_F420);
+}
+
+#[test]
+fn emissor_neon_fp_compara() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.fcmeq_v(0, 1, 2, false);
+    assert_eq!(a.code[0], 0x4E22_E420);
+    a.fcmgt_v(0, 1, 2, false);
+    assert_eq!(a.code[1], 0x6EA2_E420);
+    a.fcmge_v(0, 1, 2, true);
+    assert_eq!(a.code[2], 0x6E62_E420);
+    a.fcmp_s(0, 1);
+    assert_eq!(a.code[3], 0x1E21_2000);
+    a.fcmpz_s(0);
+    assert_eq!(a.code[4], 0x1E20_2008);
+    a.fcsel_s(0, 1, 2, 4);
+    assert_eq!(a.code[5], 0x1E22_4C20);
+    a.fcsel_d(0, 1, 2, 6);
+    assert_eq!(a.code[6], 0x1E62_6C20);
+}
+
+#[test]
+fn emissor_neon_logico_inteiro() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.and_v(0, 1, 2);
+    assert_eq!(a.code[0], 0x4E22_1C20);
+    a.orr_v(0, 1, 2);
+    assert_eq!(a.code[1], 0x4EA2_1C20);
+    a.eor_v(0, 1, 2);
+    assert_eq!(a.code[2], 0x6E22_1C20);
+    a.bic_v(0, 1, 2);
+    assert_eq!(a.code[3], 0x4E62_1C20);
+    a.bsl_v(0, 1, 2);
+    assert_eq!(a.code[4], 0x6E62_1C20);
+    // `BIT` é o select usual (seletor = `Vm`): `bit_v(qout, valor,
+    // máscara)` = máscara ? valor : qout. (`BSL` tem o seletor no
+    // próprio destino — não usar p/ esse padrão.)
+    a.bit_v(0, 1, 1);
+    assert_eq!(a.code[5], 0x6EA1_1C20);
+    a.bit_v(0, 1, 2);
+    assert_eq!(a.code[6], 0x6EA2_1C20);
+    a.mvn_v(0, 1);
+    assert_eq!(a.code[7], 0x6E20_5820);
+    a.addsub_v(0, 1, 2, 0, false);
+    assert_eq!(a.code[8], 0x4E22_8420);
+    a.addsub_v(0, 1, 2, 1, true);
+    assert_eq!(a.code[9], 0x6E62_8420);
+    a.addsub_v(0, 1, 2, 3, false);
+    assert_eq!(a.code[10], 0x4EE2_8420);
+    a.cmeq_v(0, 1, 2, 2);
+    assert_eq!(a.code[11], 0x6EA2_8C20);
+    a.cmgt_v(0, 1, 2, 1);
+    assert_eq!(a.code[12], 0x4E62_3420);
+}
+
+#[test]
+fn emissor_neon_fp_escalar() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    // `rm=1` (e não 2): as bases antigas tinham `rm=2` embutido e o
+    // teste com `rm=2` não pegava o bug (ver probe-bases.s).
+    a.fadd_s(0, 1, 1);
+    assert_eq!(a.code[0], 0x1E21_2820);
+    a.fsub_s(0, 1, 1);
+    assert_eq!(a.code[1], 0x1E21_3820);
+    a.fmul_s(0, 1, 1);
+    assert_eq!(a.code[2], 0x1E21_0820);
+    a.fdiv_s(0, 1, 1);
+    assert_eq!(a.code[3], 0x1E21_1820);
+    a.fadd_d(0, 1, 1);
+    assert_eq!(a.code[4], 0x1E61_2820);
+    a.fdiv_d(0, 1, 1);
+    assert_eq!(a.code[5], 0x1E61_1820);
+}
+
+#[test]
+fn emissor_neon_minmax_sat_avg() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.uminmax_v(0, 1, 2, 0, false);
+    assert_eq!(a.code[0], 0x6E22_6C20);
+    a.uminmax_v(0, 1, 2, 1, true);
+    assert_eq!(a.code[1], 0x6E62_6420);
+    a.sminmax_v(0, 1, 2, 1, false);
+    assert_eq!(a.code[2], 0x4E62_6C20);
+    a.sminmax_v(0, 1, 2, 0, true);
+    assert_eq!(a.code[3], 0x4E22_6420);
+    a.sataddsub_v(0, 1, 2, 0, false, false);
+    assert_eq!(a.code[4], 0x4E22_0C20);
+    a.sataddsub_v(0, 1, 2, 1, true, true);
+    assert_eq!(a.code[5], 0x6E62_2C20);
+    a.urhadd_v(0, 1, 2, 0);
+    assert_eq!(a.code[6], 0x6E22_1420);
+    a.urhadd_v(0, 1, 2, 1);
+    assert_eq!(a.code[7], 0x6E62_1420);
+}
+
+#[test]
+fn emissor_neon_mul_narrow() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.mul_v8h(0, 1, 2);
+    assert_eq!(a.code[0], 0x4E62_9C20);
+    a.mull_v(0, 1, 2, false, false, false);
+    assert_eq!(a.code[1], 0x0E62_C020);
+    a.mull_v(0, 1, 2, false, true, true);
+    assert_eq!(a.code[2], 0x6E62_C020);
+    a.mull_v(0, 1, 2, true, false, true);
+    assert_eq!(a.code[3], 0x2EA2_C020);
+    a.addp_v4s(0, 1, 2);
+    assert_eq!(a.code[4], 0x4EA2_BC20);
+    a.sqxtn_v(0, 1, false, false);
+    assert_eq!(a.code[5], 0x0E61_4820);
+    a.sqxtn_v(0, 1, false, true);
+    assert_eq!(a.code[6], 0x4E61_4820);
+    a.sqxtn_v(0, 1, true, true);
+    assert_eq!(a.code[7], 0x4EA1_4820);
+    a.sqxtun_v(0, 1, false);
+    assert_eq!(a.code[8], 0x2E61_2820);
+    a.sqxtun_v(0, 1, true);
+    assert_eq!(a.code[9], 0x6E61_2820);
+    a.xtn_v(0, 1, false, false);
+    assert_eq!(a.code[10], 0x0E61_2820);
+    a.xtn_v(0, 1, true, false);
+    assert_eq!(a.code[11], 0x0EA1_2820);
+    a.sqxtn_v8b(0, 1, false);
+    assert_eq!(a.code[12], 0x0E21_4820);
+    a.sqxtn_v8b(0, 1, true);
+    assert_eq!(a.code[13], 0x4E21_4820);
+    a.sqxtun_v8b(0, 1, false);
+    assert_eq!(a.code[14], 0x2E21_2820);
+    a.sqxtun_v8b(0, 1, true);
+    assert_eq!(a.code[15], 0x6E21_2820);
+}
+
+#[test]
+fn emissor_neon_conversao() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.scvtf_v(0, 1, false);
+    assert_eq!(a.code[0], 0x4E21_D820);
+    a.scvtf_v(0, 1, true);
+    assert_eq!(a.code[1], 0x4E61_D820);
+    a.fcvtzs_v(0, 1, false);
+    assert_eq!(a.code[2], 0x4EA1_B820);
+    a.fcvtzs_v(0, 1, true);
+    assert_eq!(a.code[3], 0x4EE1_B820);
+    a.sxtl_v2d(0, 1);
+    assert_eq!(a.code[4], 0x0F20_A420);
+    a.fcvtl_v2d(0, 1);
+    assert_eq!(a.code[5], 0x0E61_7820);
+    a.fcvtn_v2s(0, 1);
+    assert_eq!(a.code[6], 0x0E61_6820);
+    a.scvtf_s_w(0, 10);
+    assert_eq!(a.code[7], 0x1E22_0140);
+    a.scvtf_s_x(0, 10);
+    assert_eq!(a.code[8], 0x9E22_0140);
+    a.fcvtzs_w_s(10, 0);
+    assert_eq!(a.code[9], 0x1E38_000A);
+    a.fcvtzs_x_s(10, 0);
+    assert_eq!(a.code[10], 0x9E38_000A);
+    a.fmov_s_w(0, 10);
+    assert_eq!(a.code[11], 0x1E27_0140);
+    a.fmov_w_s(10, 0);
+    assert_eq!(a.code[12], 0x1E26_000A);
+}
+
+#[test]
+fn emissor_neon_frint() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.frint_s(0, 1, 0, false);
+    assert_eq!(a.code[0], 0x1E24_4020);
+    a.frint_s(0, 1, 1, false);
+    assert_eq!(a.code[1], 0x1E25_4020);
+    a.frint_s(0, 1, 2, false);
+    assert_eq!(a.code[2], 0x1E24_C020);
+    a.frint_s(0, 1, 3, true);
+    assert_eq!(a.code[3], 0x1E65_C020);
+    a.frint_v(0, 1, 0, false);
+    assert_eq!(a.code[4], 0x4E21_8820);
+    a.frint_v(0, 1, 1, false);
+    assert_eq!(a.code[5], 0x4E21_9820);
+    a.frint_v(0, 1, 2, true);
+    assert_eq!(a.code[6], 0x4EE1_8820);
+    a.frint_v(0, 1, 3, true);
+    assert_eq!(a.code[7], 0x4EE1_9820);
+}
+
+#[test]
+fn emissor_neon_dup_ins_umov() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.dup_v_lane0(0, 1, 2);
+    assert_eq!(a.code[0], 0x4E04_0420);
+    a.dup_v_lane0(0, 1, 3);
+    assert_eq!(a.code[1], 0x4E08_0420);
+    a.dup_v_gpr(0, 10, 1);
+    assert_eq!(a.code[2], 0x4E02_0D40);
+    a.dup_v_gpr(0, 10, 2);
+    assert_eq!(a.code[3], 0x4E04_0D40);
+    a.dup_v_gpr(0, 10, 3);
+    assert_eq!(a.code[4], 0x4E08_0D40);
+    a.ins_v_lane0(0, 1, 1, 2);
+    assert_eq!(a.code[5], 0x6E0C_0420);
+    a.ins_v_lane0(0, 1, 1, 3);
+    assert_eq!(a.code[6], 0x6E18_0420);
+    a.ins_v_gpr(0, 3, 10, 1);
+    assert_eq!(a.code[7], 0x4E0E_1D40);
+    a.ins_v_gpr(0, 2, 10, 2);
+    assert_eq!(a.code[8], 0x4E14_1D40);
+    a.ins_v_gpr(0, 0, 10, 3);
+    assert_eq!(a.code[9], 0x4E08_1D40);
+    a.umov_w(10, 1, 2, 2);
+    assert_eq!(a.code[10], 0x0E14_3C2A);
+    a.umov_w(10, 1, 5, 1);
+    assert_eq!(a.code[11], 0x0E16_3C2A);
+    a.umov_x(10, 1, 1);
+    assert_eq!(a.code[12], 0x4E18_3C2A);
+}
+
+#[test]
+fn emissor_neon_zip_ext_shift() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    // `rm=1` (e não 2): a base poluída com `rm=2` dá o mesmo word p/
+    // `rm=2` — o teste antigo não pegava o bug (ver probe-bases.s).
+    a.zip1_v(0, 1, 1, 0);
+    assert_eq!(a.code[0], 0x4E01_3820);
+    a.zip2_v(0, 1, 1, 3);
+    assert_eq!(a.code[1], 0x4EC1_7820);
+    a.uzp1_v4s(0, 1, 1);
+    assert_eq!(a.code[2], 0x4E81_1820);
+    a.ext_v(0, 1, 2, 3);
+    assert_eq!(a.code[3], 0x6E02_1820);
+    a.ext_v(0, 1, 2, 13);
+    assert_eq!(a.code[4], 0x6E02_6820);
+    a.ushr_v_imm(0, 1, 7, 0);
+    assert_eq!(a.code[5], 0x6F09_0420);
+    a.ushr_v_imm(0, 1, 15, 1);
+    assert_eq!(a.code[6], 0x6F11_0420);
+    a.sshr_v_imm(0, 1, 31, 2);
+    assert_eq!(a.code[7], 0x4F21_0420);
+    a.shl_v_imm(0, 1, 3, 1);
+    assert_eq!(a.code[8], 0x4F13_5420);
+    a.ushl_v(0, 1, 1, 1);
+    assert_eq!(a.code[9], 0x6E61_4420);
+    a.sshl_v(0, 1, 1, 2);
+    assert_eq!(a.code[10], 0x4EA1_4420);
+    a.uabd_v(0, 1, 2, 0);
+    assert_eq!(a.code[11], 0x6E22_7420);
+    a.uaddlp_v(0, 1, 0);
+    assert_eq!(a.code[12], 0x6E20_2820);
+    a.uaddlp_v(0, 1, 2);
+    assert_eq!(a.code[13], 0x6EA0_2820);
+    a.movi_v4s_min(0);
+    assert_eq!(a.code[14], 0x4F04_6400);
+    a.lsr_imm_x(10, 11, 56);
+    assert_eq!(a.code[15], 0xD378_FD6A);
+    a.cmp_imm_x(10, 255);
+    assert_eq!(a.code[16], 0xF103_FD5F);
+    a.mul_x(10, 11, 12);
+    assert_eq!(a.code[17], 0x9B0C_7D6A);
+}
+
+#[test]
+fn emissor_neon_conversao_escalar() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.fcvtzs_w_d(10, 0);
+    assert_eq!(a.code[0], 0x1E78_000A);
+    a.fcvtzs_x_d(10, 0);
+    assert_eq!(a.code[1], 0x9E78_000A);
+    a.scvtf_d_w(0, 1);
+    assert_eq!(a.code[2], 0x1E62_0020);
+    a.scvtf_d_x(0, 1);
+    assert_eq!(a.code[3], 0x9E62_0020);
+    a.fcvt_d_s(0, 1);
+    assert_eq!(a.code[4], 0x1E22_C020);
+    a.fcvt_s_d(0, 1);
+    assert_eq!(a.code[5], 0x1E62_4020);
+    a.and_reg_x(10, 11, 12);
+    assert_eq!(a.code[6], 0x8A0C_016A);
+    a.orr_reg_x(10, 11, 12);
+    assert_eq!(a.code[7], 0xAA0C_016A);
+}

@@ -1475,7 +1475,11 @@ D3DX_EXPORTS = [
 # that routes the FPU state through `try_run_fpu` — see
 # out/validate-render/jit-x87-findings.md §6). The x87 differential tests
 # (22, `crates/emu-cpu-jit/tests/x87.rs`) run the JIT under QEMU and match
-# the interpreter bit-for-bit. Speed (Madagascar 500M, round 3 block
+# the interpreter bit-for-bit. SSE now compiles too (57/65 `Sse` variants,
+# `impl/jit-sse`; MMX stays in the interpreter) — 21 of the 57 are partial
+# (an MMX form / a kind stays in the interpreter); it is 0.00% of the
+# Madagascar boot histogram (1023/499768221 insns), so the total does not
+# move; the value is on the 3D path, not the boot. Speed (Madagascar 500M, round 3 block
 # chaining): QEMU 151 s (3.31M inst/s); real ARM (GitHub Actions
 # ubuntu-24.04-arm, game-arm run 48055356958, 2026-12-08) 13.2 s
 # (37.8M inst/s) — at that speed the 1.5B boot takes ~40 s, under the 60 s
@@ -1515,7 +1519,8 @@ JIT_DATA = {
         ("shr/sar/shl $imm", 0.64, True),
         ("sub/xor", 0.49, True),
         ("movsx", 0.08, True),
-        ("setcc / sbb / div / string ops / shifts by %cl / 1-operand mul / SSE", 0.30, False),
+        ("SSE (Sse moves/FP/int/conversões — 57/65 variantes, 21 parciais; MMX fica no interpretador)", 0.00, True),
+        ("setcc / sbb / div / string ops / shifts by %cl / 1-operand mul", 0.30, False),
     ],
 }
 
@@ -2026,7 +2031,7 @@ def render_json(sections):
                 }
                 for name, total, impl, partial, stub, note in CPU_INSTRUCTIONS
             ],
-            "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (0 Sse variants compiled) and lives only in the findings.",
+            "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (57/65 Sse variants compiled, 21 partial, MMX stays in the interpreter) and lives only in the findings.",
             "generated_from": [
                 "out/validate-render/opcode-coverage-audit-findings.md (opcode-coverage audit 2026-12-09, agent 3fe2487e, HEAD 24035d0)",
                 "crates/emu-cpu/src/decode.rs (decode/decode_sse/decode_x87, mechanical extraction)",
@@ -2341,8 +2346,8 @@ def render_md(sections):
         "design:** '0F (2-byte)' counts all 256 op2 (including the "
         "MMX/SSE/SSE2/SSE3/3DNow! op2), so the total 902 is a sum of "
         "families, not a partition of the ISA. The JIT compiles fewer "
-        "instructions than the interpreter by design (0 `Sse` variants — "
-        "all 3D math runs in the interpreter even with JIT on), so JIT "
+        "instructions than the interpreter by design (57/65 `Sse` variants "
+        "compile — 21 partial, MMX stays in the interpreter), so JIT "
         "coverage lives only in the findings. Why nothing killed the games "
         "so far: the tested trajectories never reach real 3D (Madagascar "
         "stays in the menu with draws=0, Batman on the language screen; "

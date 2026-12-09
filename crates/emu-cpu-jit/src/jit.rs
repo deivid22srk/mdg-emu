@@ -8,7 +8,7 @@ use emu_api::cpu::Registers;
 
 use crate::block::translate;
 use crate::block::{
-    KIND_ADD, KIND_DEC, KIND_IMUL, KIND_INC, KIND_LOGIC, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
+    KIND_ADD, KIND_COMIS, KIND_DEC, KIND_IMUL, KIND_INC, KIND_LOGIC, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
     KIND_SHIFT_SHR, KIND_SUB,
 };
 
@@ -128,7 +128,26 @@ const W_CHAIN_WROTE_MEM: usize = 20;
 /// Slots 0..=21: como antes (GPRs, eip, eflags, área de trabalho de flags,
 /// LR salvo, endereço do resolvedor, flag de escrita da cadeia).
 /// Slots 22..=44: estado da FPU x87 (ver `fpu_to_array`/`array_to_fpu`).
-const REGARRAY_LEN: usize = 45;
+/// Slots 45..=47: livres.
+/// Slots 48..=79: registradores XMM (`xmm[i]` em 4 slots little-endian:
+/// slot `48+4i+j` = palavra `j` de `xmm[i]`). A base 48 põe o byte 192
+/// (múltiplo de 16) no início, então `LDR`/`STR Q` com imediato cobre
+/// todos os XMM (192..=304) sem precisar de offset por registrador.
+/// Slots 80..=95: registradores MMX (`mm[i]` em 2 slots little-endian:
+/// baixo em `80+2i`, alto em `81+2i`).
+/// Slot 96: `MXCSR`.
+///
+/// O XMM/MMX/MXCSR é sincronizado **sempre** (`regs_to_array`/
+/// `array_to_regs`), ao contrário da FPU (só via `try_run_fpu`): um bloco
+/// com SSE executa tanto pelo `try_run` quanto pelo `try_run_fpu`, e o
+/// estado parcial num fault também volta certo.
+const REGARRAY_LEN: usize = 97;
+/// Slots 48..=79: os 8 registradores XMM, cada um em 4 slots.
+const W_XMM_REGS: usize = 48;
+/// Slots 80..=95: os 8 registradores MMX, cada um em 2 slots.
+const W_MM_REGS: usize = 80;
+/// Slot 96: `MXCSR`.
+const W_MXCSR: usize = 96;
 /// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
 /// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
 const W_FPU_REGS: usize = 22;
@@ -1895,6 +1914,16 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     a[7] = regs.edi;
     a[8] = regs.eip;
     a[9] = regs.eflags;
+    // XMM/MMX/MXCSR: sincronizados sempre (ver `REGARRAY_LEN`).
+    for i in 0..8usize {
+        for j in 0..4usize {
+            a[W_XMM_REGS + 4 * i + j] = regs.xmm[i][j];
+        }
+        let mm = regs.mm[i];
+        a[W_MM_REGS + 2 * i] = mm as u32;
+        a[W_MM_REGS + 2 * i + 1] = (mm >> 32) as u32;
+    }
+    a[W_MXCSR] = regs.mxcsr;
     a
 }
 
@@ -1910,6 +1939,13 @@ fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers) {
     regs.edi = a[7];
     regs.eip = a[8];
     regs.eflags = a[9];
+    for i in 0..8usize {
+        for j in 0..4usize {
+            regs.xmm[i][j] = a[W_XMM_REGS + 4 * i + j];
+        }
+        regs.mm[i] = (a[W_MM_REGS + 2 * i] as u64) | ((a[W_MM_REGS + 2 * i + 1] as u64) << 32);
+    }
+    regs.mxcsr = a[W_MXCSR];
 }
 
 /// Copia o estado da FPU (`Interpreter.fpu`) para os slots 22..=44 do array.
@@ -2003,6 +2039,19 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
         KIND_IMUL => {
             // imul: `aa`/`bb` = operandos; só CF/OF mudam.
             set_imul_flags(&mut f, aa, bb);
+        }
+        KIND_COMIS => {
+            // comis: `W_RES` guarda os bits CF=1, PF=4, ZF=64 já
+            // computados pelo código gerado (via `FCMP` + `CSEL`s);
+            // OF/SF/AF são sempre 0. O interpretador (`exec_sse`,
+            // `Comis`) limpa os mesmos 6 bits e seta os mesmos 3.
+            const COMIS_CLEAR: u32 = EFlags::CF.bits()
+                | EFlags::PF.bits()
+                | EFlags::AF.bits()
+                | EFlags::ZF.bits()
+                | EFlags::SF.bits()
+                | EFlags::OF.bits();
+            f = (f & !COMIS_CLEAR) | (r & 0x45);
         }
         _ => {}
     }

@@ -359,8 +359,8 @@ fn movdqu_reg_reg() {
 
 #[test]
 fn shufpd_seleciona_doubles() {
-    // shufpd xmm0, xmm1, 0x01 (66 0F C6 C1 01): baixo = src baixo
-    // (bit0=1), alto = dst alto (bit1=0).
+    // shufpd xmm0, xmm1, 0x01 (66 0F C6 C1 01): SDM — baixo = src ALTO
+    // (bit0=1 → SRC[127:64]), alto = dst alto (bit1=0).
     let code = [0x66, 0x0F, 0xC6, 0xC1, 0x01];
     let (regs, _) = run_seq(
         &code,
@@ -375,7 +375,7 @@ fn shufpd_seleciona_doubles() {
         ),
         1,
     );
-    let lo = f64w(3.0);
+    let lo = f64w(4.0);
     let hi = f64w(2.0);
     assert_eq!(regs.xmm[0], [lo[0], lo[1], hi[0], hi[1]]);
     // shufpd xmm0, xmm1, 0x02: baixo = dst baixo, alto = src alto.

@@ -17,6 +17,7 @@
 use emu_api::cpu::Registers;
 use emu_cpu::decode::{decode, Insn, MemOperand, Operand, ShiftCount};
 use emu_cpu::flags::Cond;
+use emu_cpu::sse::Sse;
 use emu_cpu::x87::{BinOp, X87, X87MemKind};
 
 use crate::aarch64::*;
@@ -173,6 +174,26 @@ const FPU_C0: u32 = 1 << 8;
 const FPU_C2: u32 = 1 << 10;
 const FPU_C3: u32 = 1 << 14;
 
+/// Slots do SSE no array (devem bater com `jit.rs`):
+/// 48..=79 = os 8 registradores XMM (`xmm[i]` em 4 slots little-endian:
+/// byte `192 + 16*i`); 80..=95 = os 8 registradores MMX (`mm[i]` em 2
+/// slots little-endian: byte `320 + 8*i`); 96 = `MXCSR` (byte 384).
+/// Slots 45..=47 ficam livres.
+const W_XMM_REGS: usize = 48;
+const W_MM_REGS: usize = 80;
+const W_MXCSR: usize = 96;
+
+/// Registradores NEON de rascunho (Q0..=Q7, caller-saved). São mortos
+/// entre instruções — o estado vivo mora no array —, a mesma regra dos
+/// rascunhos D0..=D2 do x87 (que sobrepõem V0..=V2).
+const Q_A: u32 = 0;
+const Q_B: u32 = 1;
+const Q_C: u32 = 2;
+const Q_D: u32 = 3;
+const Q_E: u32 = 4;
+const Q_F: u32 = 5;
+const Q_H: u32 = 7;
+
 /// Registradores FP temporários (rascunho morto entre instruções x87 — o
 /// estado da FPU vive no array, nunca em `D0..D2` através de um salto).
 const D_VAL: u32 = 0;
@@ -213,6 +234,9 @@ pub const KIND_SHIFT_SAR: u32 = 8;
 /// `imul` 2/3 operandos: `W_OPA`/`W_OPB` = operandos com sinal; só CF/OF
 /// mudam (overflow do produto). Ver `set_imul_flags`.
 pub const KIND_IMUL: u32 = 9;
+/// Comparação SSE (`comiss`/`comisd`/`ucomiss`/`ucomisd`): `W_RES` guarda
+/// os bits CF=1, PF=4, ZF=64 já computados pelo codegen. OF/SF/AF = 0.
+pub const KIND_COMIS: u32 = 10;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -479,6 +503,10 @@ pub fn translate(
             // `FCMP` e destrói o NZCV — um `jcc` seguinte não pode usar as
             // flags do bloco. As outras x87 não tocam em NZCV.
             Insn::X87(x) if x87_uses_fcmp(x) => last_flag = None,
+            // SSE escalar que usa `FCMP` destrói o NZCV do mesmo jeito.
+            // As formas packed e as demais não tocam em NZCV (o ramo de
+            // arredondamento do MXCSR usa `CBZ`, que não mexe em flags).
+            Insn::Sse(s) if sse_uses_fcmp(s) => last_flag = None,
             _ => {}
         }
         let touch = insn_touches_mem(&insn);
@@ -721,6 +749,7 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
                     || matches!(src, Operand::Mem(m) if m.size == 1 || m.size == 2))
         }
         Insn::X87(x) => has_fpu && x87_supported(x),
+        Insn::Sse(s) => sse_supported(s),
         _ => false,
     }
 }
@@ -775,6 +804,187 @@ fn x87_uses_fcmp(x: &X87) -> bool {
     )
 }
 
+/// Operando de memória SSE válido: o `emit_ea` só soma a base FS
+/// (`seg == 0x64`); GS (`0x65`) não é suportado e o bloco termina.
+fn sse_mem_ok(m: &MemOperand) -> bool {
+    m.seg == 0 || m.seg == 0x64
+}
+
+/// Tamanho de elemento em bytes (1/2/4/8) → log2 (0/1/2/3) dos
+/// emissores NEON (`ADD V.16B/8H/4S/2D`, `CMEQ`, ...).
+fn sse_size_log(size: u8) -> u32 {
+    match size {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    }
+}
+
+/// Como `sse_mem_ok`, para operandos opcionais (reg-reg não tem memória).
+fn sse_mem_ok_opt(m: &Option<MemOperand>) -> bool {
+    m.as_ref().map_or(true, sse_mem_ok)
+}
+
+/// `true` se a variante SSE é traduzível.
+///
+/// Traduzimos as formas SSE/SSE2 (128 bits, `regs.xmm`) e as que tocam o
+/// arquivo MMX por acidente de infra compartilhada (`MovQ2`, `CvtPi2P`,
+/// `CvtP2Pi` — documentadas no `emit_sse`). NÃO traduzimos (o bloco
+/// termina e o interpretador assume):
+/// * As formas MMX (`mmx=true` e as variantes `Movq`/`MovqStore`/
+///   `MmxMovd*`): fora do escopo desta frente (só `Sse`, e MMX é a frente
+///   `Mmx` — o decoder as separa pelo prefixo `66`).
+/// * `LoadDqa`/`StoreDqa` (movdqa/movdqu): 0 ocorrências em produção; a
+///   semântica é idêntica a `Load`/`Store` e pode ser ligada depois.
+/// * `Movmsk` kind 2 (`pmovmskb` MMX) e `Pshuf` kind 0 (`pshufw` MMX).
+/// * `Other` (instrução SSE não tratada pelo decoder).
+fn sse_supported(s: &Sse) -> bool {
+    use Sse::*;
+    match s {
+        Load { mem, .. } | Store { mem, .. } => sse_mem_ok(mem),
+        MovReg { .. } => true,
+        Movd { mem, .. } => sse_mem_ok_opt(mem),
+        Movq { .. } | MovqStore { .. } => false,
+        MovssLoad { mem, .. } => sse_mem_ok_opt(mem),
+        MovssStore { mem, .. } => sse_mem_ok(mem),
+        Shufps { mem, .. }
+        | Addps { mem, .. }
+        | Mulps { mem, .. }
+        | Subps { mem, .. }
+        | Divps { mem, .. } => sse_mem_ok_opt(mem),
+        Movhlps { .. } => true,
+        Pxor { mmx, mem, .. }
+        | Pand { mmx, mem, .. }
+        | Por { mmx, mem, .. }
+        | Pandn { mmx, mem, .. }
+        | Pcmpeq { mmx, mem, .. }
+        | Padd { mmx, mem, .. }
+        | Psub { mmx, mem, .. }
+        | Punpck { mmx, mem, .. }
+        | Pack { mmx, mem, .. }
+        | Pcmpgt { mmx, mem, .. }
+        | Psat { mmx, mem, .. }
+        | Pmul { mmx, mem, .. }
+        | PminMax { mmx, mem, .. }
+        | Psadbw { mmx, mem, .. }
+        | PshiftReg { mmx, mem, .. }
+        | Pavg { mmx, mem, .. } => !mmx && sse_mem_ok_opt(mem),
+        MmxMovd { .. } | MmxMovdStore { .. } | MmxMovdToGpr { .. } => false,
+        Pshift { mmx, .. } => !mmx,
+        LoadDqa { .. } | StoreDqa { .. } => false,
+        Movmsk { kind, .. } => *kind != 2,
+        Cvtsi2s { mem, .. }
+        | Cvt2si { mem, .. }
+        | CvtFp { mem, .. }
+        | ArithFp { mem, .. }
+        | MovsdLoad { mem, .. }
+        | Shufpd { mem, .. }
+        | CvtPi2P { mem, .. }
+        | CvtP2Pi { mem, .. }
+        | CmpFp { mem, .. }
+        | Comis { mem, .. }
+        | MinMaxFp { mem, .. }
+        | SqrtFp { mem, .. }
+        | RsqrtRcp { mem, .. }
+        | MovLps { mem, .. } => sse_mem_ok_opt(mem),
+        Pshuf { kind, mem, .. } => *kind != 0 && sse_mem_ok_opt(mem),
+        MovsdStore { mem, .. } | MovdStore { mem, .. } => sse_mem_ok(mem),
+        Pextrw { mmx, .. } => !mmx,
+        // `pinsrw` MMX (0F C4 sem 66) fica no interpretador, como o
+        // `pextrw` vizinho: o `emit_sse` só escreve no XMM.
+        Pinsrw { mmx, mem, .. } => !mmx && sse_mem_ok_opt(mem),
+        PshiftDQ { .. } => true,
+        MovdGpr { .. } | MovdToGpr { .. } | MovQ2 { .. } => true,
+        MovqXmm { mem, .. } => sse_mem_ok_opt(mem),
+        Ldmxcsr(m) | Stmxcsr(m) => sse_mem_ok(m),
+        Fence => true,
+        Other => false,
+    }
+}
+
+/// `true` se a variante SSE usa `FCMP` (destrói o NZCV do host).
+///
+/// Só o `Comis` (que seta EFLAGS a partir do `FCMP`). As formas
+/// escalares de MinMax/Sqrt/Rsqrt/Cmp usam máscaras vetoriais
+/// (`FCMEQ`/`FCMGT` + `BSL`) e `INS` de volta — não tocam em NZCV —,
+/// então um `jcc` seguinte ainda pode usar as flags do bloco.
+fn sse_uses_fcmp(s: &Sse) -> bool {
+    use Sse::*;
+    matches!(s, Comis { .. })
+}
+
+/// A variante SSE toca (lê ou escreve) memória do guest?
+fn sse_touches_mem(s: &Sse) -> bool {
+    use Sse::*;
+    match s {
+        Load { .. } | Store { .. } | LoadDqa { .. } | StoreDqa { .. } => true,
+        MovqStore { .. } | MovssStore { .. } | MovsdStore { .. } | MovdStore { .. }
+        | MmxMovdStore { .. } => true,
+        Movd { mem, .. }
+        | Movq { mem, .. }
+        | MovssLoad { mem, .. }
+        | Shufps { mem, .. }
+        | Addps { mem, .. }
+        | Mulps { mem, .. }
+        | Subps { mem, .. }
+        | Divps { mem, .. }
+        | Pxor { mem, .. }
+        | Pand { mem, .. }
+        | Por { mem, .. }
+        | Pandn { mem, .. }
+        | Pcmpeq { mem, .. }
+        | Padd { mem, .. }
+        | Psub { mem, .. }
+        | Punpck { mem, .. }
+        | Pack { mem, .. }
+        | Pcmpgt { mem, .. }
+        | Psat { mem, .. }
+        | Pmul { mem, .. }
+        | PminMax { mem, .. }
+        | Psadbw { mem, .. }
+        | MmxMovd { mem, .. }
+        | Cvtsi2s { mem, .. }
+        | Cvt2si { mem, .. }
+        | CvtFp { mem, .. }
+        | ArithFp { mem, .. }
+        | MovsdLoad { mem, .. }
+        | Shufpd { mem, .. }
+        | CvtPi2P { mem, .. }
+        | CvtP2Pi { mem, .. }
+        | CmpFp { mem, .. }
+        | Comis { mem, .. }
+        | MinMaxFp { mem, .. }
+        | SqrtFp { mem, .. }
+        | RsqrtRcp { mem, .. }
+        | MovLps { mem, .. }
+        | Pinsrw { mem, .. }
+        | Pshuf { mem, .. }
+        | PshiftReg { mem, .. }
+        | Pavg { mem, .. }
+        | MovqXmm { mem, .. } => mem.is_some(),
+        Ldmxcsr(_) | Stmxcsr(_) => true,
+        _ => false,
+    }
+}
+
+/// A variante SSE escreve na memória do guest?
+fn sse_writes_mem(s: &Sse) -> bool {
+    use Sse::*;
+    match s {
+        Store { .. }
+        | StoreDqa { .. }
+        | MovqStore { .. }
+        | MovssStore { .. }
+        | MovsdStore { .. }
+        | MovdStore { .. }
+        | MmxMovdStore { .. } => true,
+        MovLps { store, .. } => *store,
+        Stmxcsr(_) => true,
+        _ => false,
+    }
+}
+
 /// A instrução escreve flags?
 fn sets_flags_insn(insn: &Insn) -> bool {
     matches!(
@@ -792,6 +1002,7 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Shr { .. }
             | Insn::Sar { .. }
             | Insn::Imul { .. }
+            | Insn::Sse(Sse::Comis { .. })
     )
 }
 
@@ -810,6 +1021,7 @@ fn flag_kind(insn: &Insn) -> u32 {
         Insn::Shr { .. } => KIND_SHIFT_SHR,
         Insn::Sar { .. } => KIND_SHIFT_SAR,
         Insn::Imul { .. } => KIND_IMUL,
+        Insn::Sse(Sse::Comis { .. }) => KIND_COMIS,
         _ => 0,
     }
 }
@@ -982,6 +1194,19 @@ fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
             | X87::StorePop { mem, .. }
             | X87::StoreStatusMem(mem)
             | X87::StoreControlMem(mem) => Some(mem),
+            _ => None,
+        },
+        // Stores SSE (mesmo risco residual).
+        Insn::Sse(s) => match s {
+            Sse::Store { mem, .. }
+            | Sse::StoreDqa { mem, .. }
+            | Sse::MovqStore { mem, .. }
+            | Sse::MovssStore { mem, .. }
+            | Sse::MovsdStore { mem, .. }
+            | Sse::MovdStore { mem, .. }
+            | Sse::MmxMovdStore { mem, .. }
+            | Sse::Stmxcsr(mem) => Some(mem),
+            Sse::MovLps { mem, store, .. } if *store => mem.as_ref(),
             _ => None,
         },
         _ => None,
@@ -1712,7 +1937,1185 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X3, X0, 4 * 4);
         }
         Insn::X87(x) => emit_x87(asm, x),
+        Insn::Sse(s) => emit_sse(asm, s),
         _ => {}
+    }
+}
+
+/// Byte offset no array do XMM `i` (slot `48+4i`).
+fn xmm_off(i: u8) -> u32 {
+    (W_XMM_REGS + 4 * i as usize) as u32 * 4
+}
+
+/// Byte offset no array do MM `i` (slot `80+2i`).
+fn mm_off(i: u8) -> u32 {
+    (W_MM_REGS + 2 * i as usize) as u32 * 4
+}
+
+/// Byte offset do MXCSR (slot 96).
+const MXCSR_OFF: u32 = W_MXCSR as u32 * 4;
+
+/// Carrega o XMM `i` em `q`.
+fn emit_xmm_load_q(asm: &mut Asm, q: u32, i: u8) {
+    asm.ldr_q(q, X0, xmm_off(i));
+}
+
+/// Grava `q` no XMM `i`.
+fn emit_xmm_store_q(asm: &mut Asm, q: u32, i: u8) {
+    asm.str_q(q, X0, xmm_off(i));
+}
+
+/// Carrega o operando-fonte (XMM `src` ou memória) em `q`. Destroi
+/// `W3`/`W4` (via `emit_ea`) no caso de memória.
+fn emit_xmm_src(asm: &mut Asm, q: u32, src: u8, mem: &Option<MemOperand>) {
+    match mem {
+        Some(m) => {
+            emit_ea(asm, m);
+            asm.ldr_q(q, X_EA, 0);
+        }
+        None => emit_xmm_load_q(asm, q, src),
+    }
+}
+
+/// Zera as palavras `first..=3` do XMM `dst` (`X10` é zerado e reusado).
+fn emit_xmm_zero_words(asm: &mut Asm, dst: u8, first: u32) {
+    asm.mov_imm_w(X10, 0);
+    for w in first..4 {
+        asm.str_w(X10, X0, xmm_off(dst) + w * 4);
+    }
+}
+
+/// Aritmética FP packed (`Addps`/`Mulps`/`Subps`/`Divps` ou `ArithFp`
+/// kind 0 = ps / kind 2 = pd): `op` 0=add, 1=mul, 2=sub, 3=div.
+/// `double=false` = 4×f32, `true` = 2×f64.
+fn emit_fp_arith_vec(
+    asm: &mut Asm,
+    op: u8,
+    double: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    emit_xmm_src(asm, Q_B, src, mem);
+    match op {
+        0 => asm.fadd_v(Q_A, Q_A, Q_B, double),
+        1 => asm.fmul_v(Q_A, Q_A, Q_B, double),
+        2 => asm.fsub_v(Q_A, Q_A, Q_B, double),
+        _ => asm.fdiv_v(Q_A, Q_A, Q_B, double),
+    }
+    emit_xmm_store_q(asm, Q_A, dst);
+}
+
+/// Carrega o operando-fonte escalar (lane 0) em `q` (resto zerado):
+/// memória → load de 32 bits (`single`) ou 64 bits; registrador →
+/// load do Q inteiro (só a lane 0 é usada). Evita ler 128 bits de um
+/// operando de 32/64 bits (falharia no fim de uma página mapeada).
+fn emit_fp_src_scalar(asm: &mut Asm, q: u32, src: u8, mem: &Option<MemOperand>, single: bool) {
+    match mem {
+        Some(m) => {
+            emit_ea(asm, m);
+            if single {
+                asm.ldr_w(X10, X_EA, 0);
+                asm.fmov_s_w(q, X10);
+            } else {
+                asm.ldr_x(X10, X_EA, 0);
+                asm.fmov_d_x(q, X10);
+            }
+        }
+        None => emit_xmm_load_q(asm, q, src),
+    }
+}
+
+/// Preenche `q` com o QNaN indefinido em todas as lanes
+/// (`0xFFC00000` f32 / `0xFFF8000000000000` f64).
+fn emit_qnan_vec(asm: &mut Asm, q: u32, double: bool) {
+    if double {
+        asm.mov_imm_x64(X10, 0xFFF8_0000_0000_0000);
+        asm.fmov_d_x(q, X10);
+        asm.dup_v_lane0(q, q, 3);
+    } else {
+        asm.mov_imm_w(X10, 0xFFC0_0000);
+        asm.fmov_s_w(q, X10);
+        asm.dup_v_lane0(q, q, 2);
+    }
+}
+
+/// Preenche `q` com 1.0f em todas as lanes (p/ RCP/RSQRT).
+fn emit_one_vec(asm: &mut Asm, q: u32) {
+    asm.mov_imm_w(X10, 0x3F80_0000);
+    asm.fmov_s_w(q, X10);
+    asm.dup_v_lane0(q, q, 2);
+}
+
+/// Aritmética FP escalar (`ArithFp` kind 1 = ss / kind 3 = sd).
+///
+/// Escrever em S/D zera a parte alta do V (probe em
+/// `out/scalar-preserve.s`: `FADD S0` zerou `[127:32]`, `FADD D0` zerou
+/// `[127:64]`), então a lane 0 é computada num scratch (Q_C) e volta
+/// com `INS` — as lanes altas do destino são preservadas.
+fn emit_fp_arith_scalar(
+    asm: &mut Asm,
+    op: u8,
+    single: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    emit_fp_src_scalar(asm, Q_B, src, mem, single);
+    if single {
+        match op {
+            0 => asm.fadd_s(Q_C, Q_A, Q_B),
+            1 => asm.fmul_s(Q_C, Q_A, Q_B),
+            2 => asm.fsub_s(Q_C, Q_A, Q_B),
+            _ => asm.fdiv_s(Q_C, Q_A, Q_B),
+        }
+        asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+    } else {
+        match op {
+            0 => asm.fadd_d(Q_C, Q_A, Q_B),
+            1 => asm.fmul_d(Q_C, Q_A, Q_B),
+            2 => asm.fsub_d(Q_C, Q_A, Q_B),
+            _ => asm.fdiv_d(Q_C, Q_A, Q_B),
+        }
+        asm.ins_v_lane0(Q_A, 0, Q_C, 3);
+    }
+    emit_xmm_store_q(asm, Q_A, dst);
+}
+
+/// `minps`/`maxps`/`minpd`/`maxpd` (+ formas escalares): semântica
+/// Intel — NaN em qualquer lado ou ambos ±0.0 → 2º operando.
+/// `is_max`: FMAX vs FMIN. `scalar`: só a lane 0, com `INS` de volta
+/// (preserva as lanes altas do destino).
+fn emit_minmax_fp(
+    asm: &mut Asm,
+    is_max: bool,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    if scalar {
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    if is_max {
+        asm.fmax_v(Q_C, Q_A, Q_B, double);
+    } else {
+        asm.fmin_v(Q_C, Q_A, Q_B, double);
+    }
+    // pick = isnan(a) | isnan(b) | (a==0 & b==0) → b, senão FMIN/FMAX.
+    asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+    asm.mvn_v(Q_D, Q_D);
+    asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+    asm.mvn_v(Q_E, Q_E);
+    asm.orr_v(Q_D, Q_D, Q_E);
+    asm.eor_v(Q_H, Q_H, Q_H);
+    asm.fcmeq_v(Q_E, Q_A, Q_H, double);
+    asm.fcmeq_v(Q_F, Q_B, Q_H, double);
+    asm.and_v(Q_E, Q_E, Q_F);
+    asm.orr_v(Q_D, Q_D, Q_E);
+    // `BIT`: lanes com pick=1 pegam `b` (Q_B), as demais mantêm o
+    // FMIN/FMAX (Q_C). (`BSL` não serve aqui: o seletor dele é o
+    // próprio destino — ver `bit_v`.)
+    asm.bit_v(Q_C, Q_B, Q_D);
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// `sqrtps`/`sqrtss`/`sqrtpd`/`sqrtsd`: raiz exata; negativo (exceto
+/// -0.0) vira o QNaN indefinido (o `FSQRT` do ARM devolve o NaN
+/// padrão `0x7FC00000`, não o indefinido).
+fn emit_sqrt_fp(
+    asm: &mut Asm,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    if scalar {
+        emit_xmm_load_q(asm, Q_A, dst);
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    asm.fsqrt_v(Q_C, Q_B, double);
+    asm.eor_v(Q_H, Q_H, Q_H);
+    asm.fcmgt_v(Q_D, Q_H, Q_B, double); // 0 > x ⟺ x < 0
+    emit_qnan_vec(asm, Q_E, double);
+    // `BIT`: lanes com x<0 pegam o QNaN indefinido (Q_E).
+    asm.bit_v(Q_C, Q_E, Q_D);
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// `rsqrtps`/`rsqrtss`/`rcpps`/`rcpss`: o interpretador usa o valor
+/// corretamente arredondado (`1/sqrt(x)` / `1/x`), não a aproximação
+/// de 12 bits do hardware — `FDIV` do ARM dá o mesmo valor. Casos de
+/// borda: NaN → preservado (rsqrt), negativo → QNaN indefinido
+/// (rsqrt); 0 → ±inf, ±inf → ±0 (vêm da divisão).
+fn emit_rsqrt_rcp(
+    asm: &mut Asm,
+    is_rcp: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    if scalar {
+        emit_xmm_load_q(asm, Q_A, dst);
+        emit_fp_src_scalar(asm, Q_B, src, mem, true);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    if is_rcp {
+        emit_one_vec(asm, Q_D);
+        asm.fdiv_v(Q_C, Q_D, Q_B, false);
+    } else {
+        asm.fsqrt_v(Q_C, Q_B, false);
+        emit_one_vec(asm, Q_D);
+        asm.fdiv_v(Q_C, Q_D, Q_C, false);
+        // isnan(x) → x (preserva o payload do NaN).
+        asm.fcmeq_v(Q_E, Q_B, Q_B, false);
+        asm.mvn_v(Q_E, Q_E);
+        asm.bit_v(Q_C, Q_B, Q_E);
+        // x < 0 → QNaN indefinido.
+        asm.eor_v(Q_H, Q_H, Q_H);
+        asm.fcmgt_v(Q_E, Q_H, Q_B, false);
+        emit_qnan_vec(asm, Q_F, false);
+        asm.bit_v(Q_C, Q_F, Q_E);
+    }
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// Comparação FP (`cmpps`/`cmpss`/`cmppd`/`cmpsd`): `imm & 7` é o
+/// predicado (0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD).
+/// Formas escalares escrevem só a lane 0 (com `INS` de volta).
+fn emit_cmp_fp(
+    asm: &mut Asm,
+    imm: u8,
+    double: bool,
+    scalar: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    if scalar {
+        emit_fp_src_scalar(asm, Q_B, src, mem, !double);
+    } else {
+        emit_xmm_src(asm, Q_B, src, mem);
+    }
+    match imm & 7 {
+        0 => asm.fcmeq_v(Q_C, Q_A, Q_B, double),
+        1 => asm.fcmgt_v(Q_C, Q_B, Q_A, double),
+        2 => asm.fcmge_v(Q_C, Q_B, Q_A, double),
+        3 => {
+            // UNORD = !(a==a & b==b).
+            asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+            asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+            asm.and_v(Q_D, Q_D, Q_E);
+            asm.mvn_v(Q_C, Q_D);
+        }
+        4 => {
+            asm.fcmeq_v(Q_C, Q_A, Q_B, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        5 => {
+            asm.fcmgt_v(Q_C, Q_B, Q_A, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        6 => {
+            asm.fcmge_v(Q_C, Q_B, Q_A, double);
+            asm.mvn_v(Q_C, Q_C);
+        }
+        _ => {
+            // ORD = a==a & b==b.
+            asm.fcmeq_v(Q_D, Q_A, Q_A, double);
+            asm.fcmeq_v(Q_E, Q_B, Q_B, double);
+            asm.and_v(Q_C, Q_D, Q_E);
+        }
+    }
+    if scalar {
+        asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
+        emit_xmm_store_q(asm, Q_A, dst);
+    } else {
+        emit_xmm_store_q(asm, Q_C, dst);
+    }
+}
+
+/// Aplica o arredondamento do MXCSR ao escalar em `qsrc` e deixa o
+/// resultado em `qdst` (S se `single`, D se não). `trunc=true` usa
+/// `FRINTZ` direto; senão o modo vem dos bits 13-14 do MXCSR
+/// (0=nearest-even, 1=down, 2=up, 3=zero). Usa `CBZ` (não toca em
+/// NZCV) e remenda os desvios com `patch_bcond`/`patch_branch`.
+fn emit_frint_mxcsr_scalar(asm: &mut Asm, qdst: u32, qsrc: u32, single: bool, trunc: bool) {
+    let dbl = !single;
+    if trunc {
+        asm.frint_s(qdst, qsrc, 3, dbl);
+        return;
+    }
+    asm.ldr_w(X10, X0, MXCSR_OFF);
+    asm.ubfm_x(X10, X10, 13, 14);
+    let cbz0 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.sub_imm_w(X10, X10, 1);
+    let cbz1 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.sub_imm_w(X10, X10, 1);
+    let cbz2 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.frint_s(qdst, qsrc, 3, dbl);
+    let b0 = asm.len();
+    asm.b(0);
+    let l_nearest = asm.len();
+    asm.frint_s(qdst, qsrc, 0, dbl);
+    let b1 = asm.len();
+    asm.b(0);
+    let l_down = asm.len();
+    asm.frint_s(qdst, qsrc, 1, dbl);
+    let b2 = asm.len();
+    asm.b(0);
+    let l_up = asm.len();
+    asm.frint_s(qdst, qsrc, 2, dbl);
+    let l_end = asm.len();
+    asm.patch_bcond(cbz0, l_nearest);
+    asm.patch_bcond(cbz1, l_down);
+    asm.patch_bcond(cbz2, l_up);
+    asm.patch_branch(b0, l_end);
+    asm.patch_branch(b1, l_end);
+    asm.patch_branch(b2, l_end);
+}
+
+/// Como `emit_frint_mxcsr_scalar`, na forma vetorial (4S ou 2D).
+fn emit_frint_mxcsr_vec(asm: &mut Asm, qdst: u32, qsrc: u32, double: bool, trunc: bool) {
+    if trunc {
+        asm.frint_v(qdst, qsrc, 3, double);
+        return;
+    }
+    asm.ldr_w(X10, X0, MXCSR_OFF);
+    asm.ubfm_x(X10, X10, 13, 14);
+    let cbz0 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.sub_imm_w(X10, X10, 1);
+    let cbz1 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.sub_imm_w(X10, X10, 1);
+    let cbz2 = asm.len();
+    asm.cbz_w(X10, 0);
+    asm.frint_v(qdst, qsrc, 3, double);
+    let b0 = asm.len();
+    asm.b(0);
+    let l_nearest = asm.len();
+    asm.frint_v(qdst, qsrc, 0, double);
+    let b1 = asm.len();
+    asm.b(0);
+    let l_down = asm.len();
+    asm.frint_v(qdst, qsrc, 1, double);
+    let b2 = asm.len();
+    asm.b(0);
+    let l_up = asm.len();
+    asm.frint_v(qdst, qsrc, 2, double);
+    let l_end = asm.len();
+    asm.patch_bcond(cbz0, l_nearest);
+    asm.patch_bcond(cbz1, l_down);
+    asm.patch_bcond(cbz2, l_up);
+    asm.patch_branch(b0, l_end);
+    asm.patch_branch(b1, l_end);
+    asm.patch_branch(b2, l_end);
+}
+
+/// Máscara de inválido (NaN, >= 2^31 ou < -2^31) dos valores float
+/// FRINTados em `q`: devolve em `qmask` (lanes all-ones/zero).
+/// `double`: 2D vs 4S. Usa Q_E/Q_F como scratch. O limite inferior
+/// é necessário no caminho 2D: o `FCVTZS V.2D` satura p/ i64 (e o
+/// `XTN` pega os 32 bits baixos — um valor < -2^31 vira 0 em vez de
+/// `0x80000000`); no caminho 4S o `FCVTZS` já satura p/ i32, mas a
+/// máscara dá o mesmo resultado, então o check é uniforme.
+fn emit_fp2int_invalid_mask(asm: &mut Asm, q: u32, qmask: u32, double: bool) {
+    if double {
+        asm.mov_imm_x64(X10, 0x41E0_0000_0000_0000);
+        asm.fmov_d_x(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 3);
+    } else {
+        asm.mov_imm_w(X10, 0x4F00_0000);
+        asm.fmov_s_w(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 2);
+    }
+    asm.fcmeq_v(qmask, q, q, double);
+    asm.mvn_v(qmask, qmask);
+    asm.fcmge_v(Q_F, q, Q_E, double);
+    asm.orr_v(qmask, qmask, Q_F);
+    // Limite inferior: q < -2^31 (o valor -2^31 em si é válido).
+    if double {
+        asm.mov_imm_x64(X10, 0xC1E0_0000_0000_0000);
+        asm.fmov_d_x(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 3);
+    } else {
+        asm.mov_imm_w(X10, 0xCF00_0000);
+        asm.fmov_s_w(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 2);
+    }
+    asm.fcmgt_v(Q_F, Q_E, q, double);
+    asm.orr_v(qmask, qmask, Q_F);
+}
+
+/// Aplica a máscara de inválido ao resultado inteiro em `qout`:
+/// lanes inválidas viram `0x80000000`. `double`: a máscara é 2D
+/// (precisa de `XTN` p/ 2S antes do `BSL`) vs 4S.
+fn emit_fp2int_apply_mask(asm: &mut Asm, qout: u32, qmask: u32, double: bool) {
+    asm.mov_imm_w(X10, 0x8000_0000);
+    asm.dup_v_gpr(Q_F, X10, 2);
+    // `BIT`: lanes inválidas pegam 0x80000000 (Q_F), as demais mantêm
+    // o valor convertido (qout).
+    if double {
+        asm.xtn_v(Q_E, qmask, true, false);
+        asm.bit_v(qout, Q_F, Q_E);
+    } else {
+        asm.bit_v(qout, Q_F, qmask);
+    }
+}
+
+/// Emite uma instrução SSE (`Sse`) — só chamada para variantes que o
+/// `sse_supported` aceita (o `translate` quebra o bloco antes das demais).
+/// Convenções: o estado vivo mora no array; Q0..=Q7 são rascunho morto
+/// entre instruções; `X10` é o temporário GPR; `X_EA` (`X5`) é o endereço
+/// efetivo (via `emit_ea`, que destrói `W3`/`W4`).
+///
+/// Ordem de acesso à memória (precise resume): os operandos são lidos
+/// primeiro e o destino só é escrito depois — se um load faltar, nada foi
+/// mutado e o interpretador reexecuta a instrução do zero.
+fn emit_sse(asm: &mut Asm, s: &Sse) {
+    use Sse::*;
+    match s {
+        // -- (a) moves -------------------------------------------------
+        Load { dst, mem, .. } => {
+            emit_ea(asm, mem);
+            asm.ldr_q(Q_A, X_EA, 0);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Store { src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            emit_ea(asm, mem);
+            asm.str_q(Q_A, X_EA, 0);
+        }
+        MovReg { dst, src } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Movd { dst, mem, src_xmm } => {
+            if let Some(m) = mem {
+                emit_ea(asm, m);
+                asm.ldr_w(X10, X_EA, 0);
+                asm.str_w(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 1);
+            } else if let Some(sx) = src_xmm {
+                emit_xmm_load_q(asm, Q_A, *sx);
+                asm.umov_w(X10, Q_A, 0, 2);
+                asm.str_w(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 1);
+            }
+            // Sem fonte (nem mem nem reg): o interpretador não faz nada.
+        }
+        MovssLoad { dst, src_xmm, mem } => {
+            if let Some(sx) = src_xmm {
+                // reg-reg: só a lane 0 muda; lanes 1..3 preservadas.
+                emit_xmm_load_q(asm, Q_A, *sx);
+                asm.umov_w(X10, Q_A, 0, 2);
+                asm.str_w(X10, X0, xmm_off(*dst));
+            } else if let Some(m) = mem {
+                // de memória: lane 0 = m32, lanes 1..3 zeradas.
+                emit_ea(asm, m);
+                asm.ldr_w(X10, X_EA, 0);
+                asm.str_w(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 1);
+            }
+        }
+        MovssStore { src, mem } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            asm.umov_w(X10, Q_A, 0, 2);
+            emit_ea(asm, mem);
+            asm.str_w(X10, X_EA, 0);
+        }
+        MovsdLoad { dst, src_xmm, mem } => {
+            if let Some(sx) = src_xmm {
+                // reg-reg: só o double baixo muda; o alto é preservado.
+                emit_xmm_load_q(asm, Q_A, *sx);
+                asm.umov_x(X10, Q_A, 0);
+                asm.str_x(X10, X0, xmm_off(*dst));
+            } else if let Some(m) = mem {
+                // de memória: double baixo = m64, double alto zerado.
+                emit_ea(asm, m);
+                asm.ldr_x(X10, X_EA, 0);
+                asm.str_x(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 2);
+            }
+        }
+        MovsdStore { src, mem } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            asm.umov_x(X10, Q_A, 0);
+            emit_ea(asm, mem);
+            asm.str_x(X10, X_EA, 0);
+        }
+        MovLps { dst, src, mem, high, store } => {
+            let half = u32::from(*high);
+            if *store {
+                // Store de 64 bits (metade baixa ou alta da fonte).
+                if let Some(m) = mem {
+                    emit_xmm_load_q(asm, Q_A, *src);
+                    asm.umov_x(X10, Q_A, half);
+                    emit_ea(asm, m);
+                    asm.str_x(X10, X_EA, 0);
+                }
+            } else if let Some(m) = mem {
+                // Load de 64 bits; a outra metade é preservada.
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_ea(asm, m);
+                asm.ldr_x(X10, X_EA, 0);
+                asm.ins_v_gpr(Q_A, half, X10, 3);
+                emit_xmm_store_q(asm, Q_A, *dst);
+            } else {
+                // reg-reg `movlhps`: dst[2..3] = src[0..1].
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_xmm_load_q(asm, Q_B, *src);
+                asm.ins_v_lane0(Q_A, 1, Q_B, 3);
+                emit_xmm_store_q(asm, Q_A, *dst);
+            }
+        }
+        Movhlps { dst, src } => {
+            // dst[0..1] = src[2..3]; dst[2..3] preservado.
+            emit_xmm_load_q(asm, Q_A, *src);
+            asm.umov_w(X10, Q_A, 2, 2);
+            asm.str_w(X10, X0, xmm_off(*dst));
+            asm.umov_w(X10, Q_A, 3, 2);
+            asm.str_w(X10, X0, xmm_off(*dst) + 4);
+        }
+        MovdGpr { dst, src_gpr } => {
+            asm.ldr_w(X10, X0, *src_gpr as u32 * 4);
+            asm.str_w(X10, X0, xmm_off(*dst));
+            emit_xmm_zero_words(asm, *dst, 1);
+        }
+        MovdToGpr { dst_gpr, src } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            asm.umov_w(X10, Q_A, 0, 2);
+            asm.str_w(X10, X0, *dst_gpr as u32 * 4);
+        }
+        MovdStore { src, mem } => {
+            emit_xmm_load_q(asm, Q_A, *src);
+            asm.umov_w(X10, Q_A, 0, 2);
+            emit_ea(asm, mem);
+            asm.str_w(X10, X_EA, 0);
+        }
+        MovQ2 { dst, src, to_xmm } => {
+            if *to_xmm {
+                // `movq2dq`: xmm = zero-ext(mm).
+                asm.ldr_x(X10, X0, mm_off(*src));
+                asm.str_x(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 2);
+            } else {
+                // `movdq2q`: mm = low64(xmm).
+                emit_xmm_load_q(asm, Q_A, *src);
+                asm.umov_x(X10, Q_A, 0);
+                asm.str_x(X10, X0, mm_off(*dst));
+            }
+        }
+        MovqXmm { dst, src_xmm, mem } => {
+            if let Some(m) = mem {
+                emit_ea(asm, m);
+                asm.ldr_x(X10, X_EA, 0);
+                asm.str_x(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 2);
+            } else if let Some(sx) = src_xmm {
+                emit_xmm_load_q(asm, Q_A, *sx);
+                asm.umov_x(X10, Q_A, 0);
+                asm.str_x(X10, X0, xmm_off(*dst));
+                emit_xmm_zero_words(asm, *dst, 2);
+            }
+            // Sem fonte: o interpretador não faz nada.
+        }
+        Ldmxcsr(m) => {
+            emit_ea(asm, m);
+            asm.ldr_w(X10, X_EA, 0);
+            asm.str_w(X10, X0, MXCSR_OFF);
+        }
+        Stmxcsr(m) => {
+            asm.ldr_w(X10, X0, MXCSR_OFF);
+            emit_ea(asm, m);
+            asm.str_w(X10, X_EA, 0);
+        }
+        Fence => {}
+        // -- (b) aritmética FP, lógicas, shuffles --------------------
+        Addps { dst, src, mem } => emit_fp_arith_vec(asm, 0, false, *dst, *src, mem),
+        Mulps { dst, src, mem } => emit_fp_arith_vec(asm, 1, false, *dst, *src, mem),
+        Subps { dst, src, mem } => emit_fp_arith_vec(asm, 2, false, *dst, *src, mem),
+        Divps { dst, src, mem } => emit_fp_arith_vec(asm, 3, false, *dst, *src, mem),
+        ArithFp { dst, src, mem, op, kind } => match kind {
+            0 => emit_fp_arith_vec(asm, *op, false, *dst, *src, mem),
+            1 => emit_fp_arith_scalar(asm, *op, true, *dst, *src, mem),
+            2 => emit_fp_arith_vec(asm, *op, true, *dst, *src, mem),
+            _ => emit_fp_arith_scalar(asm, *op, false, *dst, *src, mem),
+        },
+        Pxor { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.eor_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pand { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.and_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Por { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.orr_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pandn { dst, src, mem, .. } => {
+            // `dst = ~dst & src` = `BIC(src, dst)`.
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.bic_v(Q_A, Q_B, Q_A);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Shufps { dst, src, mem, imm } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            for i in 0..4u32 {
+                let q = if i < 2 { Q_A } else { Q_B };
+                let sel = (imm >> (2 * i)) & 3;
+                asm.umov_w(X10, q, sel as u32, 2);
+                asm.ins_v_gpr(Q_C, i, X10, 2);
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        Shufpd { dst, src, mem, imm } => {
+            // lo = (imm&1) ? src.D1 : dst.D0; hi = (imm&2) ? src.D1
+            // : dst.D1. Q_C começa como cópia do destino.
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.orr_v(Q_C, Q_A, Q_A);
+            if imm & 1 != 0 {
+                asm.umov_x(X10, Q_B, 1);
+                asm.ins_v_gpr(Q_C, 0, X10, 3);
+            }
+            if imm & 2 != 0 {
+                asm.umov_x(X10, Q_B, 1);
+                asm.ins_v_gpr(Q_C, 1, X10, 3);
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        Pshuf { dst, src, mem, imm, kind } => match kind {
+            // `pshufd`: 4 dwords da fonte.
+            1 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, sel as u32, 2);
+                    asm.ins_v_gpr(Q_C, i, X10, 2);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `pshuflw`: words baixas da fonte; altas preservadas.
+            2 => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.orr_v(Q_C, Q_A, Q_A);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, sel as u32, 1);
+                    asm.ins_v_gpr(Q_C, i, X10, 1);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `pshufhw`: words altas da fonte; baixas preservadas.
+            _ => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.orr_v(Q_C, Q_A, Q_A);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, 4 + sel as u32, 1);
+                    asm.ins_v_gpr(Q_C, 4 + i, X10, 1);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+        },
+        // -- (c) vetores inteiros --------------------------------------
+        Padd { dst, src, mem, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.addsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), false);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Psub { dst, src, mem, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.addsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), true);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pcmpeq { dst, src, mem, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.cmeq_v(Q_A, Q_A, Q_B, sse_size_log(*size));
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pcmpgt { dst, src, mem, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.cmgt_v(Q_A, Q_A, Q_B, sse_size_log(*size));
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Punpck { dst, src, mem, high, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            let sl = sse_size_log(*size);
+            if *high {
+                asm.zip2_v(Q_A, Q_A, Q_B, sl);
+            } else {
+                asm.zip1_v(Q_A, Q_A, Q_B, sl);
+            }
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pack { dst, src, mem, op, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            match op {
+                // `packsswb`: 8H→8B com sinal.
+                0 => {
+                    asm.sqxtn_v8b(Q_C, Q_A, false);
+                    asm.sqxtn_v8b(Q_C, Q_B, true);
+                }
+                // `packssdw`: 4S→4H com sinal.
+                1 => {
+                    asm.sqxtn_v(Q_C, Q_A, false, false);
+                    asm.sqxtn_v(Q_C, Q_B, false, true);
+                }
+                // `packuswb`: 8H→8B sem sinal.
+                _ => {
+                    asm.sqxtun_v8b(Q_C, Q_A, false);
+                    asm.sqxtun_v8b(Q_C, Q_B, true);
+                }
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        Psat { dst, src, mem, size, is_sub, signed, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.sataddsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), *is_sub, !signed);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pmul { dst, src, mem, kind, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            match kind {
+                // `pmullw`: low 16 bits do produto.
+                0 => {
+                    asm.mul_v8h(Q_A, Q_A, Q_B);
+                    emit_xmm_store_q(asm, Q_A, *dst);
+                }
+                // `pmulhw`/`pmulhuw`: high 16 bits do produto.
+                1 | 3 => {
+                    let unsigned = *kind == 3;
+                    asm.mull_v(Q_C, Q_A, Q_B, false, false, unsigned);
+                    asm.mull_v(Q_D, Q_A, Q_B, false, true, unsigned);
+                    asm.ushr_v_imm(Q_C, Q_C, 16, 2);
+                    asm.ushr_v_imm(Q_D, Q_D, 16, 2);
+                    asm.xtn_v(Q_E, Q_C, false, false);
+                    asm.xtn_v(Q_E, Q_D, false, true);
+                    emit_xmm_store_q(asm, Q_E, *dst);
+                }
+                // `pmaddwd`: multiplica pares e soma (com wrap).
+                2 => {
+                    asm.mull_v(Q_C, Q_A, Q_B, false, false, false);
+                    asm.mull_v(Q_D, Q_A, Q_B, false, true, false);
+                    asm.addp_v4s(Q_E, Q_C, Q_D);
+                    emit_xmm_store_q(asm, Q_E, *dst);
+                }
+                // `pmuludq`: dwords pares sem sinal → 64 bits.
+                _ => {
+                    asm.uzp1_v4s(Q_C, Q_A, Q_A);
+                    asm.uzp1_v4s(Q_D, Q_B, Q_B);
+                    asm.mull_v(Q_E, Q_C, Q_D, true, false, true);
+                    emit_xmm_store_q(asm, Q_E, *dst);
+                }
+            }
+        }
+        PminMax { dst, src, mem, is_max, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            if *size == 2 {
+                // words com sinal.
+                asm.sminmax_v(Q_A, Q_A, Q_B, 1, *is_max);
+            } else {
+                // bytes sem sinal.
+                asm.uminmax_v(Q_A, Q_A, Q_B, 0, *is_max);
+            }
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Psadbw { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.uabd_v(Q_C, Q_A, Q_B, 0);
+            asm.uaddlp_v(Q_D, Q_C, 0);
+            asm.uaddlp_v(Q_E, Q_D, 1);
+            // `UADDLP V.2D`: soma os pares de 32 bits → as somas de
+            // 8 bytes em cada double (palavras altas zeradas).
+            asm.uaddlp_v(Q_F, Q_E, 2);
+            emit_xmm_store_q(asm, Q_F, *dst);
+        }
+        Pshift { dst, imm, op, size, .. } => {
+            let bits = 8 * (*size as u32);
+            let cnt = *imm as u32;
+            let sl = sse_size_log(*size);
+            emit_xmm_load_q(asm, Q_A, *dst);
+            if cnt == 0 {
+                // no-op.
+            } else if cnt >= bits {
+                match op {
+                    // `psra`: count >= bits preenche com o sinal.
+                    1 => asm.sshr_v_imm(Q_A, Q_A, bits - 1, sl),
+                    _ => asm.eor_v(Q_A, Q_A, Q_A),
+                }
+            } else {
+                match op {
+                    0 => asm.ushr_v_imm(Q_A, Q_A, cnt, sl),
+                    1 => asm.sshr_v_imm(Q_A, Q_A, cnt, sl),
+                    _ => asm.shl_v_imm(Q_A, Q_A, cnt, sl),
+                }
+            }
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        PshiftDQ { dst, imm, left } => {
+            let n = *imm as u32;
+            if n == 0 {
+                // no-op.
+            } else if n >= 16 {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                asm.eor_v(Q_A, Q_A, Q_A);
+                emit_xmm_store_q(asm, Q_A, *dst);
+            } else {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                asm.eor_v(Q_H, Q_H, Q_H);
+                // `EXT` extrai 16 bytes a partir de `imm` na
+                // concatenação `Vm:Vn` (Vn = metade baixa).
+                // Direita (`psrldq`, n): [old[n..15], 0×n] → Vn=old,
+                // Vm=zero, imm=n. Esquerda (`pslldq`, n): [0×n,
+                // old[0..15-n]] → Vn=zero, Vm=old, imm=16-n.
+                if *left {
+                    asm.ext_v(Q_C, Q_H, Q_A, 16 - n);
+                } else {
+                    asm.ext_v(Q_C, Q_A, Q_H, n);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+        }
+        PshiftReg { dst, src, mem, op, size, .. } => {
+            // Count = 64 bits baixos da fonte. O interpretador limita a
+            // 255; o `USHL`/`SSHL` lê o count como **byte baixo com
+            // sinal** (probe `out/neon-semantics.s`: 0xFF01 → +1), então
+            // limitar a 127 dá o mesmo resultado que 255 (128..255 e
+            // 127 saturam igual: 0 p/ esquerda e lógico, sinal p/
+            // aritmético — probe `out/neon-shift-sat.s`).
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.umov_x(X10, Q_B, 0);
+            asm.mov_imm_x64(X11, 127);
+            asm.cmp_imm_x(X10, 127);
+            asm.csel_x(X10, X10, X11, crate::aarch64::cond::LS);
+            if *op != 2 {
+                // Shifts p/ direita: `USHL`/`SSHL` usam count negativo.
+                asm.sub_reg_x(X10, 31, X10);
+            }
+            let sl = sse_size_log(*size);
+            asm.dup_v_gpr(Q_C, X10, sl);
+            match op {
+                0 => asm.ushl_v(Q_A, Q_A, Q_C, sl),
+                1 => asm.sshl_v(Q_A, Q_A, Q_C, sl),
+                _ => asm.ushl_v(Q_A, Q_A, Q_C, sl),
+            }
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pavg { dst, src, mem, size, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.urhadd_v(Q_A, Q_A, Q_B, sse_size_log(*size));
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        // -- (d) FP misc: MinMax/Sqrt/Rsqrt/Cmp/Comis -----------------
+        MinMaxFp { dst, src, mem, is_max, kind } => match kind {
+            0 => emit_minmax_fp(asm, *is_max, false, false, *dst, *src, mem),
+            1 => emit_minmax_fp(asm, *is_max, false, true, *dst, *src, mem),
+            2 => emit_minmax_fp(asm, *is_max, true, false, *dst, *src, mem),
+            _ => emit_minmax_fp(asm, *is_max, true, true, *dst, *src, mem),
+        },
+        SqrtFp { dst, src, mem, kind } => match kind {
+            0 => emit_sqrt_fp(asm, false, false, *dst, *src, mem),
+            1 => emit_sqrt_fp(asm, false, true, *dst, *src, mem),
+            2 => emit_sqrt_fp(asm, true, false, *dst, *src, mem),
+            _ => emit_sqrt_fp(asm, true, true, *dst, *src, mem),
+        },
+        RsqrtRcp { dst, src, mem, is_rcp, scalar } => {
+            emit_rsqrt_rcp(asm, *is_rcp, *scalar, *dst, *src, mem)
+        }
+        CmpFp { dst, src, mem, imm, kind } => match kind {
+            0 => emit_cmp_fp(asm, *imm, false, false, *dst, *src, mem),
+            1 => emit_cmp_fp(asm, *imm, false, true, *dst, *src, mem),
+            2 => emit_cmp_fp(asm, *imm, true, false, *dst, *src, mem),
+            _ => emit_cmp_fp(asm, *imm, true, true, *dst, *src, mem),
+        },
+        Comis { dst, src, mem, double } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_fp_src_scalar(asm, Q_B, *src, mem, !double);
+            if *double {
+                asm.fcmp_d(Q_A, Q_B);
+            } else {
+                asm.fcmp_s(Q_A, Q_B);
+            }
+            // `W_RES` = CF(1) | PF(4) | ZF(64), a partir do NZCV do
+            // `FCMP` (N = menor, Z = igual, V = não-ordenado):
+            // ZF = EQ | VS, CF = MI | VS, PF = VS.
+            use crate::aarch64::cond;
+            asm.mov_imm_w(X11, 64);
+            asm.csel_w(X12, X11, 31, cond::EQ);
+            asm.csel_w(X12, X11, X12, cond::VS);
+            asm.mov_imm_w(X11, 4);
+            asm.csel_w(X13, X11, 31, cond::VS);
+            asm.mov_imm_w(X11, 1);
+            asm.csel_w(X14, X11, 31, cond::MI);
+            asm.csel_w(X14, X11, X14, cond::VS);
+            asm.orr_reg_w(X10, X12, X13);
+            asm.orr_reg_w(X10, X10, X14);
+            asm.str_w(X10, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_COMIS);
+            asm.str_w(X10, X0, W_KIND * 4);
+        }
+        // -- (e) conversões, Movmsk/Pextrw/Pinsrw --------------------
+        Cvtsi2s { dst, src, mem, single, .. } => {
+            // Fonte i32 (o interpretador lê m32 mesmo no `cvtsi2sd`;
+            // o campo `width` é ignorado): GPR ou memória.
+            match mem {
+                Some(m) => {
+                    emit_ea(asm, m);
+                    asm.ldr_w(X10, X_EA, 0);
+                }
+                None => asm.ldr_w(X10, X0, *src as u32 * 4),
+            }
+            emit_xmm_load_q(asm, Q_A, *dst);
+            if *single {
+                asm.scvtf_s_w(Q_C, X10);
+                asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+            } else {
+                asm.scvtf_d_w(Q_C, X10);
+                asm.ins_v_lane0(Q_A, 0, Q_C, 3);
+            }
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Cvt2si { dst, src, mem, trunc, single } => {
+            emit_fp_src_scalar(asm, Q_B, *src, mem, *single);
+            emit_frint_mxcsr_scalar(asm, Q_C, Q_B, *single, *trunc);
+            // Máscara de inválido ANTES do `FCVTZS` (a máscara usa
+            // `X10`, que vai guardar o resultado da conversão).
+            emit_fp2int_invalid_mask(asm, Q_C, Q_D, !single);
+            if *single {
+                asm.fcvtzs_w_s(X10, Q_C);
+            } else {
+                asm.fcvtzs_w_d(X10, Q_C);
+            }
+            // Inválido (NaN, ±inf, fora de [-2^31, 2^31)) → 0x80000000.
+            asm.umov_w(X11, Q_D, 0, 2);
+            asm.mov_imm_w(X12, 0x8000_0000);
+            asm.and_reg_w(X12, X12, X11);
+            asm.bic_reg_w(X10, X10, X11);
+            asm.orr_reg_w(X10, X10, X12);
+            asm.str_w(X10, X0, *dst as u32 * 4);
+        }
+        CvtFp { dst, src, mem, op } => match op {
+            // `cvtps2pd`: 2×f32 (baixos) → 2×f64.
+            0 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.fcvtl_v2d(Q_C, Q_B);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `cvtpd2ps`: 2×f64 → 2×f32 (baixos), altos zerados.
+            1 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.fcvtn_v2s(Q_C, Q_B);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `cvtss2sd`: f32 → f64 no double baixo, alto preservado.
+            2 => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_fp_src_scalar(asm, Q_B, *src, mem, true);
+                asm.fcvt_d_s(Q_C, Q_B);
+                asm.ins_v_lane0(Q_A, 0, Q_C, 3);
+                emit_xmm_store_q(asm, Q_A, *dst);
+            }
+            // `cvtsd2ss`: f64 → f32 na lane 0, lanes 1..3 preservadas.
+            3 => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_fp_src_scalar(asm, Q_B, *src, mem, false);
+                asm.fcvt_s_d(Q_C, Q_B);
+                asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+                emit_xmm_store_q(asm, Q_A, *dst);
+            }
+            // `cvtdq2ps`: 4×i32 → 4×f32.
+            4 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.scvtf_v(Q_C, Q_B, false);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `cvtps2dq` (rounding MXCSR) / `cvttps2dq` (trunca).
+            5 | 6 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                emit_frint_mxcsr_vec(asm, Q_C, Q_B, false, *op == 6);
+                emit_fp2int_invalid_mask(asm, Q_C, Q_D, false);
+                asm.fcvtzs_v(Q_C, Q_C, false);
+                emit_fp2int_apply_mask(asm, Q_C, Q_D, false);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `cvtpd2dq` (rounding MXCSR) / `cvttpd2dq` (trunca):
+            // 2×f64 → 2×i32 (baixos), altos zerados.
+            7 | 8 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                emit_frint_mxcsr_vec(asm, Q_C, Q_B, true, *op == 8);
+                emit_fp2int_invalid_mask(asm, Q_C, Q_D, true);
+                asm.fcvtzs_v(Q_C, Q_C, true);
+                asm.xtn_v(Q_C, Q_C, true, false);
+                emit_fp2int_apply_mask(asm, Q_C, Q_D, true);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `cvtdq2pd`: 2×i32 (baixos) → 2×f64.
+            _ => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.sxtl_v2d(Q_C, Q_B);
+                asm.scvtf_v(Q_C, Q_C, true);
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+        },
+        CvtPi2P { dst, src_mm, mem, to_double } => {
+            // Fonte: 64 bits do `mm` ou da memória.
+            match mem {
+                Some(m) => {
+                    emit_ea(asm, m);
+                    asm.ldr_x(X10, X_EA, 0);
+                }
+                None => asm.ldr_x(X10, X0, mm_off(*src_mm)),
+            }
+            asm.fmov_d_x(Q_B, X10);
+            if *to_double {
+                asm.sxtl_v2d(Q_C, Q_B);
+                asm.scvtf_v(Q_C, Q_C, true);
+            } else {
+                asm.scvtf_v(Q_C, Q_B, false);
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        CvtP2Pi { dst_mm, src, mem, trunc, double } => {
+            emit_xmm_src(asm, Q_B, *src, mem);
+            if *double {
+                emit_frint_mxcsr_vec(asm, Q_C, Q_B, true, *trunc);
+                emit_fp2int_invalid_mask(asm, Q_C, Q_D, true);
+                asm.fcvtzs_v(Q_C, Q_C, true);
+                asm.xtn_v(Q_C, Q_C, true, false);
+                emit_fp2int_apply_mask(asm, Q_C, Q_D, true);
+            } else {
+                emit_frint_mxcsr_vec(asm, Q_C, Q_B, false, *trunc);
+                emit_fp2int_invalid_mask(asm, Q_C, Q_D, false);
+                asm.fcvtzs_v(Q_C, Q_C, false);
+                emit_fp2int_apply_mask(asm, Q_C, Q_D, false);
+            }
+            // `mm` = low64 do resultado (2×i32 nos S lanes 0-1).
+            asm.umov_x(X10, Q_C, 0);
+            asm.str_x(X10, X0, mm_off(*dst_mm));
+        }
+        Movmsk { dst, src, kind } => {
+            emit_xmm_load_q(asm, Q_B, *src);
+            match kind {
+                // `movmskps`: bit de sinal dos 4 floats.
+                0 => {
+                    asm.mov_imm_w(X10, 0);
+                    for i in 0..4u32 {
+                        asm.umov_w(X11, Q_B, i, 2);
+                        asm.lsr_imm_w(X11, X11, 31);
+                        asm.lsl_imm_w(X11, X11, i);
+                        asm.orr_reg_w(X10, X10, X11);
+                    }
+                }
+                // `movmskpd`: bit de sinal dos 2 doubles (bit 31
+                // das palavras altas, lanes 1 e 3).
+                1 => {
+                    asm.umov_w(X10, Q_B, 1, 2);
+                    asm.lsr_imm_w(X10, X10, 31);
+                    asm.umov_w(X11, Q_B, 3, 2);
+                    asm.lsr_imm_w(X11, X11, 31);
+                    asm.lsl_imm_w(X11, X11, 1);
+                    asm.orr_reg_w(X10, X10, X11);
+                }
+                // `pmovmskb` SSE2: MSB de cada byte do `xmm`.
+                // Truque por metade de 64 bits: ((w & 0x8080..) >> 7)
+                // * 0x0102040810204080 >> 56 (sem carry: cada byte
+                // do produto fica < 256 — truque clássico de
+                // Hacker's Delight).
+                _ => {
+                    asm.mov_imm_x64(X12, 0x8080_8080_8080_8080);
+                    asm.mov_imm_x64(X13, 0x0102_0408_1020_4080);
+                    asm.umov_x(X11, Q_B, 0);
+                    asm.and_reg_x(X11, X11, X12);
+                    asm.lsr_imm_x(X11, X11, 7);
+                    asm.mul_x(X11, X11, X13);
+                    asm.lsr_imm_x(X11, X11, 56);
+                    asm.umov_x(X14, Q_B, 1);
+                    asm.and_reg_x(X14, X14, X12);
+                    asm.lsr_imm_x(X14, X14, 7);
+                    asm.mul_x(X14, X14, X13);
+                    asm.lsr_imm_x(X14, X14, 56);
+                    // X14 < 256: o shift de 32 bits basta (o alto
+                    // de X14 já é 0).
+                    asm.lsl_imm_w(X14, X14, 8);
+                    asm.orr_reg_x(X10, X11, X14);
+                }
+            }
+            asm.str_w(X10, X0, *dst as u32 * 4);
+        }
+        Pextrw { dst_gpr, src, imm, .. } => {
+            emit_xmm_load_q(asm, Q_B, *src);
+            asm.umov_w(X10, Q_B, (imm & 7) as u32, 1);
+            asm.str_w(X10, X0, *dst_gpr as u32 * 4);
+        }
+        Pinsrw { dst, src_gpr, mem, imm, .. } => {
+            match mem {
+                Some(m) => {
+                    emit_ea(asm, m);
+                    asm.ldrh_w(X10, X_EA, 0);
+                }
+                None => asm.ldr_w(X10, X0, *src_gpr as u32 * 4),
+            }
+            emit_xmm_load_q(asm, Q_A, *dst);
+            asm.ins_v_gpr(Q_A, (imm & 7) as u32, X10, 1);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        _ => unreachable!("variante Sse aceita sem codegen: {s:?}"),
     }
 }
 
@@ -1864,6 +3267,7 @@ fn insn_touches_mem(insn: &Insn) -> bool {
                 | X87::StoreControlMem(_)
                 | X87::LoadControlMem(_)
         ),
+        Insn::Sse(s) => sse_touches_mem(s),
         _ => false,
     }
 }
@@ -1894,6 +3298,7 @@ fn insn_writes_mem(insn: &Insn) -> bool {
                 | X87::StoreStatusMem(_)
                 | X87::StoreControlMem(_)
         ),
+        Insn::Sse(s) => sse_writes_mem(s),
         _ => false,
     }
 }
