@@ -122,10 +122,10 @@
       {
         "name": "user32",
         "total": 83,
-        "implemented": 72,
-        "partial": 10,
-        "stub": 1,
-        "percent": 87
+        "implemented": 83,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "winmm",
@@ -186,10 +186,10 @@
     ],
     "total": {
       "total": 432,
-      "implemented": 415,
-      "partial": 16,
-      "stub": 1,
-      "percent": 96
+      "implemented": 426,
+      "partial": 6,
+      "stub": 0,
+      "percent": 99
     }
   },
   "directinput": {

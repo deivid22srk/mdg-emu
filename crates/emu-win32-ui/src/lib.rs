@@ -115,6 +115,273 @@ fn window_title(hwnd: u32) -> String {
         .unwrap_or_default()
 }
 
+// ---------------------------------------------------------------------------
+// Round 8 — registros reais (classes, DCs, recursos, foco/ativo, controles
+// de diálogo, modo de display). Antes estes itens devolviam handles fixos
+// ou valores enlatados; agora cada um guarda o seu estado de verdade
+// (o mesmo padrão dos statics `WINDOWS`/`HOOKS` acima).
+// ---------------------------------------------------------------------------
+
+/// Uma classe de janela registrada (`RegisterClassA`/`RegisterClassExA`).
+struct WndClass {
+    /// `style` da WNDCLASS/WNDCLASSEX.
+    style: u32,
+    /// `lpfnWndProc` (também instalado via `ctx.set_wndproc`).
+    wndproc: u32,
+    /// `hInstance` que registrou a classe.
+    hinstance: u32,
+    /// `hIcon`, `hCursor`, `hbrBackground`.
+    hicon: u32,
+    hcursor: u32,
+    hbr_background: u32,
+    /// Nome do menu (`lpszMenuName`, pode ser vazio).
+    menu_name: String,
+    /// Nome da classe (`lpszClassName`).
+    class_name: String,
+}
+
+/// Classes registradas: atom -> classe.
+static CLASSES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, WndClass>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// Nome da classe -> atom (para detectar registro duplicado).
+static CLASS_BY_NAME: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// Próximo atom de classe (o primeiro é 0xC001, como o atom sintético
+/// antigo — `FindWindowA` e `CreateWindowExA` aceitam atom).
+static NEXT_ATOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xC001);
+
+/// Lê um nome de classe/recurso (cstr) da memória do guest.
+fn read_guest_cstr(ctx: &mut dyn HleContext, ptr: u32, max: usize) -> Option<String> {
+    if ptr == 0 {
+        return None;
+    }
+    ctx.memory_read_cstr(ptr, max)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Registra uma classe (corpo comum de `RegisterClassA` e
+/// `RegisterClassExA`). `wc` aponta para a WNDCLASS/WNDCLASSEX;
+/// `wndproc_off`/`class_name_off` são os offsets do `lpfnWndProc` e do
+/// `lpszClassName` na struct. Devolve o atom, ou 0 se a classe já
+/// existe / o nome é inválido.
+#[allow(clippy::too_many_arguments)]
+fn register_class_inner(
+    ctx: &mut dyn HleContext,
+    wc: u32,
+    wndproc_off: u32,
+    class_name_off: u32,
+) -> EmuResult<u32> {
+    if wc == 0 {
+        return Ok(0);
+    }
+    // `style` fica 4 bytes antes do `lpfnWndProc` (WNDCLASS: +0,
+    // WNDCLASSEX: +4).
+    let style = ctx.memory_read_u32(wc + wndproc_off - 4)?;
+    let wndproc = ctx.memory_read_u32(wc + wndproc_off).unwrap_or(0);
+    // hInstance/hIcon/hCursor/hbrBackground têm offsets diferentes em
+    // WNDCLASS (16/20/24/28) e WNDCLASSEX (20/24/28/32); o chamador passa
+    // o offset base via `wndproc_off` (4 = WNDCLASS, 8 = WNDCLASSEX).
+    let base = wndproc_off + 12;
+    let hinstance = ctx.memory_read_u32(wc + base).unwrap_or(0);
+    let hicon = ctx.memory_read_u32(wc + base + 4).unwrap_or(0);
+    let hcursor = ctx.memory_read_u32(wc + base + 8).unwrap_or(0);
+    let hbr_background = ctx.memory_read_u32(wc + base + 12).unwrap_or(0);
+    let menu_ptr = ctx.memory_read_u32(wc + base + 16).unwrap_or(0);
+    let name_ptr = ctx.memory_read_u32(wc + class_name_off).unwrap_or(0);
+    let class_name = match read_guest_cstr(ctx, name_ptr, 256) {
+        Some(n) => n,
+        None => return Ok(0),
+    };
+    let menu_name = read_guest_cstr(ctx, menu_ptr, 256).unwrap_or_default();
+    // Classe já registrada com este nome: falha (Win32 devolve 0 e
+    // ERROR_CLASS_ALREADY_EXISTS).
+    {
+        let by_name = CLASS_BY_NAME.lock().unwrap_or_else(|e| e.into_inner());
+        if by_name.contains_key(&class_name) {
+            return Ok(0);
+        }
+    }
+    let atom = NEXT_ATOM.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut by_name = CLASS_BY_NAME.lock().unwrap_or_else(|e| e.into_inner());
+        by_name.insert(class_name.clone(), atom);
+    }
+    {
+        let mut classes = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
+        classes.insert(
+            atom,
+            WndClass {
+                style,
+                wndproc,
+                hinstance,
+                hicon,
+                hcursor,
+                hbr_background,
+                menu_name,
+                class_name,
+            },
+        );
+    }
+    if wndproc != 0 {
+        ctx.set_wndproc(wndproc);
+    }
+    Ok(atom)
+}
+
+/// Uma operação de preenchimento registrada num DC (`FillRect`).
+#[derive(Debug, Clone, Copy)]
+struct FillOp {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    /// Handle do brush usado.
+    brush: u32,
+    /// Cor resolvida do brush (RGB), `None` = brush nulo/desconhecido.
+    color: Option<(u8, u8, u8)>,
+}
+
+/// Estado de um device context (`GetDC`/`BeginPaint`).
+struct DcState {
+    /// HWND dono do DC (0 = DC de tela, `GetDC(NULL)`).
+    hwnd: u32,
+    /// Preenchimentos feitos neste DC (`FillRect`).
+    fills: Vec<FillOp>,
+}
+
+/// DCs vivos: handle -> estado.
+static DCS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, DcState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// Próximo handle de DC (o primeiro é 0x0002_0000, o valor fixo antigo).
+static NEXT_DC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0002_0000);
+
+/// Aloca um DC para `hwnd` e devolve o handle.
+fn alloc_dc(hwnd: u32) -> u32 {
+    let hdc = NEXT_DC.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    dcs.insert(hdc, DcState { hwnd, fills: Vec::new() });
+    hdc
+}
+
+/// Cor de um brush de estoque (`GetStockObject`, id 0..=19). Só os
+/// brushes 0..=6 têm cor; o resto (pens, fontes, paleta) não é brush.
+fn stock_brush_color(id: u32) -> Option<(u8, u8, u8)> {
+    match id {
+        0 => Some((255, 255, 255)), // WHITE_BRUSH
+        1 => Some((192, 192, 192)), // LTGRAY_BRUSH
+        2 => Some((128, 128, 128)), // GRAY_BRUSH
+        3 => Some((64, 64, 64)),    // DKGRAY_BRUSH
+        4 => Some((0, 0, 0)),       // BLACK_BRUSH
+        _ => None,                  // NULL/HOLLOW_BRUSH (5, 6) e não-brush
+    }
+}
+
+/// Resolve a cor de um brush: brush de estoque (`0x0003_0000 + id`) ou
+/// `None` quando não dá para saber (brush criado por outro meio).
+fn brush_color(hbr: u32) -> Option<(u8, u8, u8)> {
+    if (0x0003_0000..=0x0003_0013).contains(&hbr) {
+        stock_brush_color(hbr - 0x0003_0000)
+    } else {
+        None
+    }
+}
+
+/// Nome de um recurso (`LoadIconA`/`LoadCursorA`/`LoadBitmapA`): id
+/// (`MAKEINTRESOURCE`, ponteiro < 0x10000) ou nome string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ResName {
+    Id(u32),
+    Name(String),
+}
+
+/// Recursos carregados: (tipo, hInstance, nome) -> handle. Tipo:
+/// 0 = ícone, 1 = cursor, 2 = bitmap.
+static RESOURCES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(u8, u32, ResName), u32>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// Próximo handle por tipo (faixas distintas, sem colisão entre tipos).
+static NEXT_ICON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_1000);
+static NEXT_CURSOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_2000);
+static NEXT_BITMAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_3000);
+
+/// Lê o nome de um recurso: id inteiro (`MAKEINTRESOURCE`) ou string.
+/// `None` = ponteiro nulo (inválido).
+fn read_res_name(ctx: &mut dyn HleContext, ptr: u32) -> Option<ResName> {
+    if ptr == 0 {
+        return None;
+    }
+    if ptr < 0x10000 {
+        Some(ResName::Id(ptr))
+    } else {
+        read_guest_cstr(ctx, ptr, 256).map(ResName::Name)
+    }
+}
+
+/// Carrega (ou devolve do cache) um recurso. `kind` 0/1/2 e `next` são o
+/// tipo e o contador de handles daquele tipo. O mesmo recurso devolve
+/// sempre o mesmo handle; recursos diferentes, handles diferentes.
+fn load_resource(
+    ctx: &mut dyn HleContext,
+    kind: u8,
+    next: &std::sync::atomic::AtomicU32,
+) -> EmuResult<u32> {
+    let hinstance = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let name = match read_res_name(ctx, name_ptr) {
+        Some(n) => n,
+        None => return Ok(0),
+    };
+    let key = (kind, hinstance, name);
+    {
+        let cache = RESOURCES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&h) = cache.get(&key) {
+            return Ok(h);
+        }
+    }
+    let h = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut cache = RESOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert(key, h);
+    Ok(h)
+}
+
+/// HWND com o foco de teclado (`SetFocus`/`GetFocus`); 0 = nenhum.
+static FOCUS_HWND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// HWND ativo (`SetActiveWindow`/`GetActiveWindow`); 0 = nenhum.
+static ACTIVE_HWND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Estado de um controle de diálogo (`SendDlgItemMessageA`).
+enum DlgControl {
+    /// Combo box: itens, seleção (-1 = nenhuma) e texto do edit.
+    Combo {
+        items: Vec<String>,
+        sel: i32,
+        text: String,
+    },
+    /// Botão/check: estado (BST_UNCHECKED=0, BST_CHECKED=1,
+    /// BST_INDETERMINATE=2).
+    Check { checked: u32 },
+    /// Edit: texto.
+    Edit { text: String },
+}
+
+/// Controles de diálogo: (hDlg, nIDDlgItem) -> controle.
+static DLG_CONTROLS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(u32, u32), DlgControl>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Modo de display corrente (`ChangeDisplaySettingsA`): (largura, altura,
+/// bits por pixel, frequência). `None` = nunca mudado (o padrão é
+/// 1280x720x32@60, o índice 3 da lista do `EnumDisplaySettingsA`).
+static CURRENT_DISPLAY_MODE: std::sync::LazyLock<std::sync::Mutex<Option<(u32, u32, u32, u32)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Última MessageBox (`MessageBoxA`): (texto, título, uType, resultado).
+static LAST_MSGBOX: std::sync::LazyLock<
+    std::sync::Mutex<Option<(String, String, u32, u32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
 /// Tabela virtual-key → scan code (Set 1 do PS/2) e → char (sem Shift).
 /// Só as teclas que os jogos usam (setas, Enter, Esc, Espaço, letras,
 /// dígitos, F1–F12, numpad).
@@ -222,7 +489,10 @@ fn vk_to_char(vk: u32) -> u32 {
 }
 
 fn get_active_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(if ctx.main_hwnd() != 0 {
+    let a = ACTIVE_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    Ok(if a != 0 {
+        a
+    } else if ctx.main_hwnd() != 0 {
         ctx.main_hwnd()
     } else {
         MAIN_HWND
@@ -238,39 +508,38 @@ fn register_class_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // hInstance(16), hIcon(20), hCursor(24), hbrBackground(28),
     // lpszMenuName(32), lpszClassName(36).
     //
-    // BUG (Batman, fix 57): esta função só devolvia o atom e NUNCA lia o
-    // `lpfnWndProc` nem chamava `set_wndproc` — então `ctx.wndproc()`
-    // ficava 0 quando o jogo registra a classe com `RegisterClassA` (e não
-    // `RegisterClassExA`). Com isso o fix 56 não funcionou: o
-    // `SetWindowLongA(GWL_WNDPROC)` devolvia 0 como "proc anterior", o
-    // osr_dx8 guardava 0 em [prev] e o `CallWindowProcA` engolia o
-    // WM_KEYDOWN — a tela de idioma não confirmava.
+    // A classe é GUARDADA no registro (`CLASSES`, por atom) e o
+    // `lpfnWndProc` é instalado via `set_wndproc` (fix 57 do Batman:
+    // antes esta função só devolvia o atom e nunca lia o WndProc, então
+    // o `SetWindowLongA(GWL_WNDPROC)` devolvia 0 e o `CallWindowProcA`
+    // engolia o WM_KEYDOWN). Registrar o mesmo nome duas vezes falha
+    // (devolve 0, como no Win32 real).
     let wc = ctx.arg32(0)?;
-    if wc != 0 {
-        if let Ok(proc) = ctx.memory_read_u32(wc + 4) {
-            ctx.set_wndproc(proc);
-        }
-    }
-    // Atom sintético não-zero = sucesso.
-    Ok(0xC001)
+    register_class_inner(ctx, wc, 4, 36)
 }
 
 fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // WNDCLASSEX: cbSize(0), style(4), lpfnWndProc(8), ...
+    // WNDCLASSEX: cbSize(0), style(4), lpfnWndProc(8), cbClsExtra(12),
+    // cbWndExtra(16), hInstance(20), hIcon(24), hCursor(28),
+    // hbrBackground(32), lpszMenuName(36), lpszClassName(40),
+    // hIconSm(44). Guarda a classe como o `RegisterClassA`.
     let wc = ctx.arg32(0)?;
     if wc != 0 {
-        if let Ok(proc) = ctx.memory_read_u32(wc + 8) {
-            if std::env::var("EMU_TRACE").is_ok() {
-                eprintln!("[RegisterClassExA] wc={wc:#x} wndproc={proc:#x}");
-            }
-            ctx.set_wndproc(proc);
+        if std::env::var("EMU_TRACE").is_ok() {
+            let proc = ctx.memory_read_u32(wc + 8).unwrap_or(0);
+            eprintln!("[RegisterClassExA] wc={wc:#x} wndproc={proc:#x}");
         }
     }
-    Ok(0xC001)
+    register_class_inner(ctx, wc, 8, 40)
 }
 
 fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(MAIN_HWND);
+    // A janela principal nasce com o foco e ativa (o `GetFocus` e o
+    // `GetActiveWindow` a devolvem até que `SetFocus`/`SetActiveWindow`
+    // mudem).
+    FOCUS_HWND.store(MAIN_HWND, std::sync::atomic::Ordering::SeqCst);
+    ACTIVE_HWND.store(MAIN_HWND, std::sync::atomic::Ordering::SeqCst);
     // Guarda classe/título/estilo/retângulo para o GetWindowLong,
     // GetWindowText, FindWindowA e GetWindowRect.
     // CreateWindowExA(exStyle, className, windowName, style, x, y, w, h,
@@ -335,6 +604,9 @@ fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn destroy_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(0);
+    // Sem janela principal, não há foco nem janela ativa.
+    FOCUS_HWND.store(0, std::sync::atomic::Ordering::SeqCst);
+    ACTIVE_HWND.store(0, std::sync::atomic::Ordering::SeqCst);
     Ok(1)
 }
 
@@ -556,11 +828,20 @@ fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         (1600, 900, 60),
         (1920, 1080, 60),
     ];
-    let idx = if mode_num == 0xFFFF_FFFF {
-        3
-    } else {
-        mode_num as usize
-    };
+    // ENUM_CURRENT_SETTINGS (0xFFFFFFFF) devolve o modo corrente
+    // (gravado pelo `ChangeDisplaySettingsA`, ou o padrão 1280x720).
+    if mode_num == 0xFFFF_FFFF {
+        let (w, h, bpp, hz) = {
+            let cur = CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner());
+            cur.unwrap_or((1280, 720, 32, 60))
+        };
+        ctx.memory_write_u32(mode.wrapping_add(0x68), bpp)?;
+        ctx.memory_write_u32(mode.wrapping_add(0x6c), w)?;
+        ctx.memory_write_u32(mode.wrapping_add(0x70), h)?;
+        ctx.memory_write_u32(mode.wrapping_add(0x78), hz)?;
+        return Ok(1);
+    }
+    let idx = mode_num as usize;
     // Fora da lista: não há mais modos — devolver 0. Antes caía no modo
     // nativo como "último recurso" e devolvia 1 para QUALQUER índice, então
     // o Batman enumerava modos para sempre (~2M chamadas de
@@ -578,8 +859,64 @@ fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn change_display_settings_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0) // DISP_CHANGE_SUCCESSFUL
+fn change_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ChangeDisplaySettingsA(lpDevMode, dwFlags): aplica o modo de
+    // display do DEVMODE e devolve DISP_CHANGE_SUCCESSFUL (0).
+    // DEVMODEA (mesmos offsets do `EnumDisplaySettingsA`):
+    // dmFields=+40, dmBitsPerPel=+0x68, dmPelsWidth=+0x6c,
+    // dmPelsHeight=+0x70, dmDisplayFrequency=+0x78.
+    // lpDevMode==NULL restaura o modo padrão. CDS_TEST (0x2) só testa
+    // (não aplica). O modo corrente fica em `CURRENT_DISPLAY_MODE` e o
+    // `EnumDisplaySettingsA(ENUM_CURRENT_SETTINGS)` passa a devolvê-lo.
+    const DISP_CHANGE_SUCCESSFUL: u32 = 0;
+    const DISP_CHANGE_BADMODE: u32 = 1;
+    const CDS_TEST: u32 = 0x2;
+    const DM_BITSPERPEL: u32 = 0x0004_0000;
+    const DM_PELSWIDTH: u32 = 0x0008_0000;
+    const DM_PELSHEIGHT: u32 = 0x0010_0000;
+    const DM_DISPLAYFREQUENCY: u32 = 0x0040_0000;
+    let mode = ctx.arg32(0)?;
+    let flags = ctx.arg32(1)?;
+    if mode == 0 {
+        // NULL = restaura o padrão.
+        *CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(DISP_CHANGE_SUCCESSFUL);
+    }
+    let (mut w, mut h, mut bpp, mut hz) = {
+        let cur = CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner());
+        cur.unwrap_or((1280, 720, 32, 60))
+    };
+    let fields = ctx.memory_read_u32(mode.wrapping_add(40)).unwrap_or(0);
+    if fields & DM_BITSPERPEL != 0 {
+        bpp = ctx.memory_read_u32(mode.wrapping_add(0x68)).unwrap_or(32);
+    }
+    if fields & DM_PELSWIDTH != 0 {
+        w = ctx.memory_read_u32(mode.wrapping_add(0x6c)).unwrap_or(0);
+    }
+    if fields & DM_PELSHEIGHT != 0 {
+        h = ctx.memory_read_u32(mode.wrapping_add(0x70)).unwrap_or(0);
+    }
+    if fields & DM_DISPLAYFREQUENCY != 0 {
+        hz = ctx.memory_read_u32(mode.wrapping_add(0x78)).unwrap_or(0);
+    }
+    // Validação: dimensões sãs, bpp conhecido, frequência sã (0 = "não
+    // importa", vira 60). Modo inválido -> DISP_CHANGE_BADMODE.
+    let bpp_ok = matches!(bpp, 0 | 8 | 16 | 24 | 32);
+    let hz_ok = hz == 0 || (50..=240).contains(&hz);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || !bpp_ok || !hz_ok {
+        return Ok(DISP_CHANGE_BADMODE);
+    }
+    if bpp == 0 {
+        bpp = 32;
+    }
+    if hz == 0 {
+        hz = 60;
+    }
+    if flags & CDS_TEST == 0 {
+        *CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((w, h, bpp, hz));
+    }
+    Ok(DISP_CHANGE_SUCCESSFUL)
 }
 
 fn show_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -767,17 +1104,39 @@ fn client_to_screen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn message_box_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Registra o texto para diagnóstico.
+    // MessageBoxA(hwnd, lpText, lpCaption, uType): sem UI real, o
+    // diálogo é "respondido" com o botão padrão do conjunto de botões
+    // do uType (o primeiro botão, ou o MB_DEFBUTTON2/3). O texto, o
+    // título, o tipo e o resultado ficam em `LAST_MSGBOX`.
+    // Botões: IDOK=1, IDCANCEL=2, IDABORT=3, IDRETRY=4, IDIGNORE=5,
+    // IDYES=6, IDNO=7, IDTRYAGAIN=10, IDCONTINUE=11.
     let text = ctx.arg32(1)?;
     let caption = ctx.arg32(2)?;
+    let utype = ctx.arg32(3)?;
     let t = ctx
         .memory_read_cstr(text, 512)
-        .map(|b| String::from_utf8_lossy(&b).into_owned());
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     let c = ctx
         .memory_read_cstr(caption, 512)
-        .map(|b| String::from_utf8_lossy(&b).into_owned());
-    eprintln!("[MessageBoxA] titulo={c:?} texto={t:?}");
-    Ok(1)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let buttons: &[u32] = match utype & 0xF {
+        0 => &[1],          // MB_OK
+        1 => &[1, 2],       // MB_OKCANCEL
+        2 => &[3, 4, 5],    // MB_ABORTRETRYIGNORE
+        3 => &[6, 7, 2],    // MB_YESNOCANCEL
+        4 => &[6, 7],       // MB_YESNO
+        5 => &[4, 2],       // MB_RETRYCANCEL
+        6 => &[2, 10, 11],  // MB_CANCELTRYCONTINUE
+        _ => &[1],
+    };
+    let def = ((utype >> 8) & 0x3) as usize;
+    let result = buttons.get(def).copied().unwrap_or(buttons[0]);
+    eprintln!("[MessageBoxA] titulo={c:?} texto={t:?} tipo={utype:#x} resultado={result}");
+    *LAST_MSGBOX.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((t, c, utype, result));
+    Ok(result)
 }
 
 fn show_cursor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1003,32 +1362,75 @@ fn is_iconic(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(if with_window(hwnd, |s| s.minimized) { 1 } else { 0 })
 }
 
-fn load_icon_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0001_0001)
+/// `LoadIconA(hInstance, lpIconName)`: o mesmo recurso devolve sempre
+/// o mesmo handle; recursos diferentes, handles diferentes (cache por
+/// (hInstance, nome)). Os bits do ícone não são carregados (headless —
+/// não há superfície para desenhá-los); o handle é opaco para o jogo.
+fn load_icon_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    load_resource(ctx, 0, &NEXT_ICON)
 }
 
-fn load_cursor_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0001_0002)
+/// `LoadCursorA(hInstance, lpCursorName)`: idem, cache por
+/// (hInstance, nome). O cursor devolvido é aceito pelo `SetCursor`.
+fn load_cursor_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    load_resource(ctx, 1, &NEXT_CURSOR)
 }
 
-/// `LoadBitmapA(hInstance, lpBitmapName)`: devolve um HBITMAP falso
-/// (o bitmap nunca é desenhado — o diálogo é headless).
-fn load_bitmap_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0001_0003)
+/// `LoadBitmapA(hInstance, lpBitmapName)`: devolve um HBITMAP por
+/// recurso (cache por (hInstance, nome)). Os bits do bitmap não são
+/// carregados (headless); o handle é opaco para o jogo.
+fn load_bitmap_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    load_resource(ctx, 2, &NEXT_BITMAP)
 }
 
-fn get_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0002_0000)
+fn get_dc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetDC(hwnd): aloca um DC real (com estado) e devolve o handle.
+    // O primeiro é 0x0002_0000 (o valor fixo antigo). O DC é liberado
+    // pelo `ReleaseDC`; `GetDC(NULL)` é o DC da tela (hwnd 0).
+    let hwnd = ctx.arg32(0)?;
+    Ok(alloc_dc(hwnd))
 }
 
-fn release_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // ReleaseDC(hwnd, hdc): devolve 1 — o DC é sintético (o GetDC
-    // devolve um handle fixo), então não há nada para liberar.
-    Ok(1)
+fn release_dc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ReleaseDC(hwnd, hdc): libera o DC e devolve 1; handle
+    // desconhecido (nunca alocado, ou já liberado) devolve 0.
+    let hdc = ctx.arg32(1)?;
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(if dcs.remove(&hdc).is_some() { 1 } else { 0 })
 }
 
-fn fill_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn fill_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FillRect(hDC, lprcRect, hbr): preenche o retângulo com o brush.
+    // Headless, não há framebuffer para desenhar — o preenchimento é
+    // registrado no log do DC (retângulo + cor resolvida do brush), e é
+    // isso que o teste e o diagnóstico observam. Devolve 1 (sucesso);
+    // DC inválido, retângulo nulo ou brush nulo devolvem 0.
+    let hdc = ctx.arg32(0)?;
+    let rc = ctx.arg32(1)?;
+    let hbr = ctx.arg32(2)?;
+    if rc == 0 || hbr == 0 {
+        return Ok(0);
+    }
+    let left = ctx.memory_read_u32(rc)? as i32;
+    let top = ctx.memory_read_u32(rc + 4)? as i32;
+    let right = ctx.memory_read_u32(rc + 8)? as i32;
+    let bottom = ctx.memory_read_u32(rc + 12)? as i32;
+    let color = brush_color(hbr);
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    match dcs.get_mut(&hdc) {
+        Some(dc) => {
+            dc.fills.push(FillOp {
+                left,
+                top,
+                right,
+                bottom,
+                brush: hbr,
+                color,
+            });
+            Ok(1)
+        }
+        None => Ok(0),
+    }
 }
 
 fn set_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1343,11 +1745,19 @@ fn end_dialog(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-/// `SendDlgItemMessageA(hDlg, nIDDlgItem, Msg, wParam, lParam)`: controles
-/// de diálogo não são janelas reais aqui — devolve valores plausíveis para
-/// os combos do diálogo de setup (CB_GETCURSEL=0 = primeiro item,
-/// CB_GETCOUNT=1, CB_ADDSTRING=0).
+/// `SendDlgItemMessageA(hDlg, nIDDlgItem, Msg, wParam, lParam)`: os
+/// controles do diálogo têm estado de verdade, chaveado por
+/// (hDlg, nIDDlgItem):
+/// - combo: `CB_ADDSTRING` anexa (lê a string do lParam; ponteiro
+///   inválido vira string vazia), `CB_GETCOUNT` = nº de itens,
+///   `CB_GETCURSEL` = seleção (-1 = nenhuma, `CB_ERR`), `CB_SETCURSEL`
+///   troca a seleção (devolve a anterior), `CB_GETLBTEXT`/`CB_GETLBTEXTLEN`
+///   leem o item, `CB_RESETCONTENT` limpa;
+/// - botão: `BM_GETCHECK`/`BM_SETCHECK` guardam o estado;
+/// - edit/combo: `WM_GETTEXT`/`WM_SETTEXT` guardam o texto.
 fn send_dlg_item_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdlg = ctx.arg32(0)?;
+    let id = ctx.arg32(1)?;
     let msg = ctx.arg32(2)?;
     let wparam = ctx.arg32(3)?;
     let lparam = ctx.arg32(4)?;
@@ -1355,36 +1765,184 @@ fn send_dlg_item_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     const CB_GETCOUNT: u32 = 0x146;
     const CB_GETCURSEL: u32 = 0x147;
     const CB_GETLBTEXT: u32 = 0x148;
-    const CB_SETCURSEL: u32 = 0x14E;
+    const CB_GETLBTEXTLEN: u32 = 0x149;
     const CB_RESETCONTENT: u32 = 0x14B;
+    const CB_SETCURSEL: u32 = 0x14E;
     const BM_GETCHECK: u32 = 0xF0;
     const BM_SETCHECK: u32 = 0xF1;
     const WM_GETTEXT: u32 = 0x0D;
     const WM_SETTEXT: u32 = 0x0C;
+    const CB_ERR: u32 = 0xFFFF_FFFF;
+    let mut ctrls = DLG_CONTROLS.lock().unwrap_or_else(|e| e.into_inner());
     Ok(match msg {
-        CB_GETCURSEL => 0,
-        CB_GETCOUNT => 1,
-        CB_ADDSTRING | CB_SETCURSEL | CB_RESETCONTENT | BM_GETCHECK | BM_SETCHECK => 0,
-        CB_GETLBTEXT => {
-            if lparam != 0 {
-                ctx.memory_write_buf(lparam, &[0])?;
+        CB_ADDSTRING => {
+            let s = ctx
+                .memory_read_cstr(lparam, 512)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let ctrl = ctrls.entry((hdlg, id)).or_insert(DlgControl::Combo {
+                items: Vec::new(),
+                sel: -1,
+                text: String::new(),
+            });
+            match ctrl {
+                DlgControl::Combo { items, .. } => {
+                    items.push(s);
+                    (items.len() - 1) as u32
+                }
+                _ => CB_ERR,
             }
-            0
+        }
+        CB_GETCOUNT => match ctrls.get(&(hdlg, id)) {
+            Some(DlgControl::Combo { items, .. }) => items.len() as u32,
+            _ => 0,
+        },
+        CB_GETCURSEL => match ctrls.get(&(hdlg, id)) {
+            Some(DlgControl::Combo { sel, .. }) => *sel as u32,
+            _ => CB_ERR,
+        },
+        CB_SETCURSEL => {
+            let ctrl = ctrls.entry((hdlg, id)).or_insert(DlgControl::Combo {
+                items: Vec::new(),
+                sel: -1,
+                text: String::new(),
+            });
+            match ctrl {
+                DlgControl::Combo { items, sel, .. } => {
+                    let w = wparam as i32;
+                    if w == -1 || (w >= 0 && (w as usize) < items.len()) {
+                        let prev = *sel;
+                        *sel = w;
+                        prev as u32
+                    } else {
+                        CB_ERR
+                    }
+                }
+                _ => CB_ERR,
+            }
+        }
+        CB_GETLBTEXT => match ctrls.get(&(hdlg, id)) {
+            Some(DlgControl::Combo { items, .. }) => {
+                let idx = wparam as usize;
+                match items.get(idx) {
+                    Some(s) => {
+                        if lparam != 0 {
+                            let bytes = s.as_bytes();
+                            ctx.memory_write_buf(lparam, bytes)?;
+                            ctx.memory_write_buf(lparam + bytes.len() as u32, &[0])?;
+                        }
+                        s.len() as u32
+                    }
+                    None => CB_ERR,
+                }
+            }
+            _ => CB_ERR,
+        },
+        CB_GETLBTEXTLEN => match ctrls.get(&(hdlg, id)) {
+            Some(DlgControl::Combo { items, .. }) => match items.get(wparam as usize) {
+                Some(s) => s.len() as u32,
+                None => CB_ERR,
+            },
+            _ => CB_ERR,
+        },
+        CB_RESETCONTENT => {
+            let ctrl = ctrls.entry((hdlg, id)).or_insert(DlgControl::Combo {
+                items: Vec::new(),
+                sel: -1,
+                text: String::new(),
+            });
+            match ctrl {
+                DlgControl::Combo { items, sel, text } => {
+                    items.clear();
+                    *sel = -1;
+                    text.clear();
+                    0
+                }
+                _ => CB_ERR,
+            }
+        }
+        BM_GETCHECK => match ctrls.get(&(hdlg, id)) {
+            Some(DlgControl::Check { checked }) => *checked,
+            _ => 0,
+        },
+        BM_SETCHECK => {
+            let ctrl = ctrls
+                .entry((hdlg, id))
+                .or_insert(DlgControl::Check { checked: 0 });
+            match ctrl {
+                DlgControl::Check { checked } => {
+                    *checked = wparam;
+                    0
+                }
+                _ => 0,
+            }
         }
         WM_GETTEXT => {
+            // Edit: o texto guardado. Combo: o item selecionado, ou o
+            // texto do edit quando não há seleção.
+            let text = match ctrls.get(&(hdlg, id)) {
+                Some(DlgControl::Edit { text }) => text.clone(),
+                Some(DlgControl::Combo { items, sel, text }) => {
+                    if *sel >= 0 {
+                        items.get(*sel as usize).cloned().unwrap_or_default()
+                    } else {
+                        text.clone()
+                    }
+                }
+                _ => String::new(),
+            };
             if lparam != 0 && wparam > 0 {
-                ctx.memory_write_buf(lparam, &[0])?;
+                let bytes = text.as_bytes();
+                let n = bytes.len().min(wparam as usize - 1);
+                ctx.memory_write_buf(lparam, &bytes[..n])?;
+                ctx.memory_write_buf(lparam + n as u32, &[0])?;
+                n as u32
+            } else {
+                0
             }
-            0
         }
-        WM_SETTEXT => 1,
+        WM_SETTEXT => {
+            let s = ctx
+                .memory_read_cstr(lparam, 4096)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let ctrl = ctrls.entry((hdlg, id)).or_insert(DlgControl::Edit {
+                text: String::new(),
+            });
+            match ctrl {
+                DlgControl::Edit { text } => *text = s,
+                DlgControl::Combo { text, .. } => *text = s,
+                _ => {}
+            }
+            1
+        }
         _ => 0,
     })
 }
 
-/// `SetFocus(hWnd)`: devolve o próprio HWND (não há foco real).
+/// `SetFocus(hWnd)`: guarda o foco e devolve o HWND que tinha o foco
+/// antes (0 = nenhum). Posta `WM_KILLFOCUS` na janela anterior e
+/// `WM_SETFOCUS` na nova. HWND inválido (não é janela conhecida nem a
+/// principal) devolve 0 sem mudar nada.
 fn set_focus(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.arg32(0)?)
+    let hwnd = ctx.arg32(0)?;
+    if hwnd != 0 && hwnd != MAIN_HWND && hwnd != ctx.main_hwnd() {
+        let known = WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&hwnd);
+        if !known {
+            return Ok(0);
+        }
+    }
+    let prev = FOCUS_HWND.swap(hwnd, std::sync::atomic::Ordering::SeqCst);
+    if prev != 0 && prev != hwnd {
+        ctx.post_msg(prev, 0x0008, 0, 0); // WM_KILLFOCUS
+    }
+    if hwnd != 0 {
+        ctx.post_msg(hwnd, 0x0007, 0, 0); // WM_SETFOCUS
+    }
+    Ok(prev)
 }
 
 /// `EnableWindow(hWnd, bEnable)`: guarda o estado e devolve TRUE quando a
@@ -1400,15 +1958,37 @@ fn enable_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(if was_enabled { 1 } else { 0 })
 }
 
-/// `SetActiveWindow(hWnd)`: devolve o HWND ativo anterior (a janela
-/// principal, ou 0 se ainda não criada).
+/// `SetActiveWindow(hWnd)`: guarda a janela ativa e devolve a ativa
+/// anterior (0 = nenhuma). Posta `WM_ACTIVATE` (WA_INACTIVE) na anterior
+/// e `WM_ACTIVATE` (WA_ACTIVE) na nova. HWND inválido devolve 0 sem
+/// mudar nada.
 fn set_active_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.main_hwnd())
+    let hwnd = ctx.arg32(0)?;
+    if hwnd == 0 {
+        return Ok(0);
+    }
+    if hwnd != MAIN_HWND && hwnd != ctx.main_hwnd() {
+        let known = WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&hwnd);
+        if !known {
+            return Ok(0);
+        }
+    }
+    let prev = ACTIVE_HWND.swap(hwnd, std::sync::atomic::Ordering::SeqCst);
+    if prev != 0 && prev != hwnd {
+        ctx.post_msg(prev, 0x0006, 0, 0); // WM_ACTIVATE, WA_INACTIVE
+    }
+    ctx.post_msg(hwnd, 0x0006, 1, 0); // WM_ACTIVATE, WA_ACTIVE
+    Ok(prev)
 }
 
-/// `GetFocus()`: devolve o HWND com foco (a janela principal, ou 0).
+/// `GetFocus()`: devolve o HWND com foco (o guardado pelo `SetFocus`;
+/// sem foco explícito, a janela principal).
 fn get_focus(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.main_hwnd())
+    let f = FOCUS_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    Ok(if f != 0 { f } else { ctx.main_hwnd() })
 }
 
 fn get_last_active_popup(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1688,6 +2268,9 @@ fn register_window_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn begin_paint(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hwnd = ctx.arg32(0)?;
     let paint = ctx.arg32(1)?;
+    // O DC do paint vem do registro (o primeiro é 0x0002_0000, o valor
+    // fixo antigo); o `EndPaint` o libera.
+    let hdc = alloc_dc(hwnd);
     if paint != 0 {
         let (w, h) = ctx.display_size();
         let erase = with_window(hwnd, |s| {
@@ -1695,7 +2278,7 @@ fn begin_paint(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             s.invalid = false;
             e
         });
-        ctx.memory_write_u32(paint, 0x0002_0000)?; // hdc (o mesmo do GetDC)
+        ctx.memory_write_u32(paint, hdc)?; // hdc (o mesmo do GetDC)
         ctx.memory_write_u32(paint + 4, if erase { 1 } else { 0 })?;
         ctx.memory_write_u32(paint + 8, 0)?; // rcPaint.left
         ctx.memory_write_u32(paint + 12, 0)?; // rcPaint.top
@@ -1707,12 +2290,19 @@ fn begin_paint(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             ctx.memory_write_u32(paint + 32 + i * 4, 0)?; // rgbReserved
         }
     }
-    Ok(0x0002_0000)
+    Ok(hdc)
 }
 
-fn end_paint(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn end_paint(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // EndPaint(hwnd, lpPaint): encerra o ciclo de pintura (o BeginPaint
-    // já validou a região); devolve TRUE.
+    // já validou a região) e libera o DC do paint; devolve TRUE.
+    let paint = ctx.arg32(1)?;
+    if paint != 0 {
+        if let Ok(hdc) = ctx.memory_read_u32(paint) {
+            let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+            dcs.remove(&hdc);
+        }
+    }
     Ok(1)
 }
 

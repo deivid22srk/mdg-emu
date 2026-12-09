@@ -161,8 +161,12 @@ fn invalidate_validate_update_window_paint_cycle() {
     assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 0]), 1);
     assert_eq!(m.peek_msg(), Some((MAIN_HWND, 0x000F, 0, 0)));
     // BeginPaint valida (fErase=1, rcPaint = cliente) e devolve o HDC.
+    // O valor exato depende da ordem dos testes no processo (o DC é
+    // alocado por chamada, round 8); o contrato é ser um handle válido
+    // e igual ao escrito na PAINTSTRUCT.
     let hdc = call(&mut m, "user32.dll", "BeginPaint", &[MAIN_HWND, SCRATCH]);
-    assert_eq!(hdc, 0x0002_0000);
+    assert!(hdc >= 0x0002_0000, "hdc={hdc:#x}");
+    assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), hdc); // PAINTSTRUCT.hdc
     assert_eq!(m.mem.read_u32(SCRATCH + 4).unwrap(), 1); // fErase
     assert_eq!(read_rect(&m, SCRATCH + 8), (0, 0, 1024, 768));
     assert_eq!(call(&mut m, "user32.dll", "EndPaint", &[MAIN_HWND, SCRATCH]), 1);
@@ -236,7 +240,13 @@ fn capture_set_foreground_bring_to_top() {
     assert_eq!(call(&mut m, "user32.dll", "ReleaseCapture", &[]), 1);
     assert_eq!(call(&mut m, "user32.dll", "SetForegroundWindow", &[MAIN_HWND]), 1);
     assert_eq!(call(&mut m, "user32.dll", "BringWindowToTop", &[MAIN_HWND]), 1);
-    assert_eq!(call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, 0x0002_0000]), 1);
+    // ReleaseDC: GetDC aloca, ReleaseDC libera (1); de novo é 0
+    // (round 8: o DC é real, não um handle fixo — o DC do BeginPaint
+    // já foi liberado pelo EndPaint no teste do ciclo de paint).
+    let hdc = call(&mut m, "user32.dll", "GetDC", &[MAIN_HWND]);
+    assert!(hdc >= 0x0002_0000);
+    assert_eq!(call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]), 1);
+    assert_eq!(call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]), 0);
 }
 
 #[test]

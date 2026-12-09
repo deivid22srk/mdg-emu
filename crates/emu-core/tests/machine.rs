@@ -447,13 +447,15 @@ fn dialog_box_param_a_headless() {
     let f = m.hle.resolve("user32.dll", "EndDialog").unwrap().handler;
     assert_eq!(f(&mut m).unwrap(), 1);
     assert_eq!(m.dialog_result, Some(7));
-    // SendDlgItemMessageA: valores plausíveis dos combos do diálogo.
+    // SendDlgItemMessageA: estado real dos controles do diálogo
+    // (round 8). Combo vazio: GETCOUNT 0, GETCURSEL CB_ERR (-1);
+    // ADDSTRING anexa e devolve o índice (lParam inválido vira "").
     let f = m
         .hle
         .resolve("user32.dll", "SendDlgItemMessageA")
         .unwrap()
         .handler;
-    for (msg, expected) in [(0x147u32, 0u32), (0x146, 1), (0x143, 0)] {
+    for (msg, expected) in [(0x147u32, 0xFFFF_FFFFu32), (0x146, 0), (0x143, 0)] {
         let mut sp = 0x0030_0000u32;
         for v in [0u32, 0, msg, 1000, 0x0000_C002] {
             sp -= 4;
@@ -499,14 +501,39 @@ fn heap_validate_returns_true() {
 }
 
 #[test]
-fn load_bitmap_a_returns_fake_handle() {
+fn load_bitmap_a_cache_por_recurso() {
+    // LoadBitmapA: mesmo recurso -> mesmo handle; outro recurso ->
+    // outro handle (round 8: cache por (hInstance, nome)).
     let mut m = emu_core::Machine::new().unwrap();
     let f = m
         .hle
         .resolve("user32.dll", "LoadBitmapA")
         .unwrap()
         .handler;
-    assert_eq!(f(&mut m).unwrap(), 0x0001_0003);
+    let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+        let mut sp = 0x0030_0000u32;
+        for &v in args.iter().rev() {
+            sp -= 4;
+            m.mem.write_u32(sp, v).unwrap();
+        }
+        sp -= 4;
+        m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+        m.regs.esp = sp;
+        f(m).unwrap()
+    };
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
+    let b1 = call(&mut m, &[0x0040_0000, 101]);
+    assert!(b1 >= 0x0001_3000, "bitmap={b1:#x}");
+    assert_eq!(call(&mut m, &[0x0040_0000, 101]), b1);
+    assert_ne!(call(&mut m, &[0x0040_0000, 102]), b1);
+    assert_eq!(call(&mut m, &[0x0040_0000, 0]), 0); // nome nulo
 }
 
 #[test]
@@ -547,12 +574,30 @@ fn enable_window_tracks_state() {
 
 #[test]
 fn set_active_window_returns_main_hwnd() {
+    // SetActiveWindow(NULL): 0, sem mudar nada (round 8: o handler lê
+    // o hwnd da pilha, então a pilha precisa existir).
     let mut m = emu_core::Machine::new().unwrap();
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
     let f = m
         .hle
         .resolve("user32.dll", "SetActiveWindow")
         .unwrap()
         .handler;
+    let mut sp = 0x0030_0000u32;
+    for &v in [0u32].iter().rev() {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
     assert_eq!(f(&mut m).unwrap(), 0);
 }
 

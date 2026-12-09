@@ -283,7 +283,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 |---|---:|---:|---:|---:|---:|
 | `kernel32` | 167 | 167 | 0 | 0 | 100% |
 | `msvcrt` | 136 | 136 | 0 | 0 | 100% |
-| `user32` | 83 | 72 | 10 | 1 | 87% |
+| `user32` | 83 | 83 | 0 | 0 | 100% |
 | `winmm` | 15 | 15 | 0 | 0 | 100% |
 | `opengl32` | 10 | 4 | 6 | 0 | 40% |
 | `advapi32` | 7 | 7 | 0 | 0 | 100% |
@@ -291,7 +291,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `ole32` | 5 | 5 | 0 | 0 | 100% |
 | `dinput` | 2 | 2 | 0 | 0 | 100% |
 | `shell32` | 1 | 1 | 0 | 0 | 100% |
-| **Total** | **432** | **415** | **16** | **1** | **96%** |
+| **Total** | **432** | **426** | **6** | **0** | **99%** |
 
 ### `kernel32` (167 functions — 167 implemented, 0 partial, 0 stubs)
 
@@ -606,17 +606,17 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `vsnprintf` | ✅ | Real format expansion via crt_format (va_list), truncated to n bytes (same handler as _vsnprintf) |
 | `vsprintf` | ✅ | Real format expansion via crt_format (va_list) |
 
-### `user32` (83 functions — 72 implemented, 10 partial, 1 stub)
+### `user32` (83 functions — 83 implemented, 0 partial, 0 stubs)
 
 | Function | Status | Note |
 |---|---|---|
 | `AdjustWindowRect` | ✅ | Real math: expands the client rect by the frame (thick 4 / dlg 3 / border 3), caption 24, scrollbars 16, menu 19 — same metrics as GetSystemMetrics |
 | `AdjustWindowRectEx` | ✅ | Same as AdjustWindowRect + WS_EX_CLIENTEDGE (2) / WS_EX_DLGMODALFRAME (3) |
-| `BeginPaint` | ✅ | Fills the 64-byte PAINTSTRUCT (synthetic HDC 0x0002_0000, fErase=1 when the region was invalid, rcPaint = full client rect) and validates the invalid region; returns the HDC |
+| `BeginPaint` | ✅ | Allocates a real DC from the DC registry, fills the 64-byte PAINTSTRUCT (hdc, fErase=1 when the region was invalid, rcPaint = full client rect) and validates the invalid region; returns the HDC (freed by EndPaint) |
 | `BringWindowToTop` | ✅ | Returns 1 — with a single window it is already on top of the Z-order |
 | `CallNextHookEx` | ✅ | Returns 0 — there is no next hook in the chain (the game's hook proc is never invoked; no Windows hook loop) |
 | `CallWindowProcA` | ✅ | Calls the guest WndProc at lpPrevWndFunc (subclassing chain) via call_guest and returns its LRESULT; 0 with a NULL proc |
-| `ChangeDisplaySettingsA` | 🟡 | Returns DISP_CHANGE_SUCCESSFUL (0) — no display mode is actually changed |
+| `ChangeDisplaySettingsA` | ✅ | Reads the DEVMODE (dmFields-gated width/height/bpp/frequency), validates it (DISP_CHANGE_BADMODE for an invalid mode), records the current mode (CDS_TEST does not apply); NULL restores the default; EnumDisplaySettingsA(ENUM_CURRENT_SETTINGS) returns the recorded mode |
 | `CharUpperA` | ✅ | Uppercases the string (or the single char) in place |
 | `ClientToScreen` | ✅ | No-op — correct: the window is fullscreen at (0,0), so client == screen coordinates |
 | `CreateWindowExA` | ✅ | Creates the main window (MAIN_HWND) and schedules WM_ACTIVATE/WM_SETFOCUS/WM_PAINT |
@@ -626,18 +626,18 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `DispatchMessageA` | ✅ | Reads the MSG struct and calls the WndProc with it |
 | `EnableWindow` | ✅ | Stores the enabled flag per window; returns TRUE if the window was previously enabled |
 | `EndDialog` | ✅ | Stores the dialog result |
-| `EndPaint` | ✅ | Returns 1 — ends the paint cycle (BeginPaint already validated the region) |
-| `EnumDisplaySettingsA` | ✅ | Writes a real DEVMODE from a list of 7 common modes (640x480..1920x1080) |
-| `FillRect` | ❌ | Returns 1 — nothing is drawn (the DC is a synthetic handle) |
+| `EndPaint` | ✅ | Ends the paint cycle (BeginPaint already validated the region) and frees the DC allocated by BeginPaint; returns 1 |
+| `EnumDisplaySettingsA` | ✅ | Writes a real DEVMODE from a list of 7 common modes (640x480..1920x1080); ENUM_CURRENT_SETTINGS returns the mode set by ChangeDisplaySettingsA (default 1280x720) |
+| `FillRect` | ✅ | Validates the DC (must be a live GetDC/BeginPaint handle) and the RECT/brush, resolves the brush colour (stock brushes), records the fill (rect + colour) in the DC draw log; returns 1 (0 for an invalid DC/rect/brush). Headless: no framebuffer to draw on, the DC log is the observable effect |
 | `FindWindowA` | ✅ | Returns MAIN_HWND when the class (string or atom 0xC001) and/or title match the main window (recorded by CreateWindowExA); NULL otherwise |
-| `GetActiveWindow` | ✅ | Returns the main window handle |
+| `GetActiveWindow` | ✅ | Returns the HWND stored by SetActiveWindow (the main window after CreateWindowExA) |
 | `GetAsyncKeyState` | ✅ | Returns the auto-key state (EMU_AUTOENTER pulses); 0 otherwise |
 | `GetClientRect` | ✅ | Writes the client rect (0,0,display_w,display_h) |
 | `GetCursorPos` | ✅ | Returns the position stored by SetCursorPos; never moved, returns the centre of the display |
-| `GetDC` | 🟡 | Returns a fixed DC handle 0x0002_0000 — no real device context |
+| `GetDC` | ✅ | Allocates a real DC (handle from 0x0002_0000, per-DC state with a draw log) for the hwnd (0 = screen DC); freed by ReleaseDC |
 | `GetDesktopWindow` | ✅ | Returns 0x0000_0001 — the conventional desktop-window handle |
 | `GetDlgItem` | ✅ | Always 0 — no dialog controls exist (correct) |
-| `GetFocus` | ✅ | Returns the main window — it is the only window, so it has focus |
+| `GetFocus` | ✅ | Returns the HWND stored by SetFocus (the main window after CreateWindowExA; 0 before any window) |
 | `GetForegroundWindow` | ✅ | Returns the main window handle |
 | `GetKeyState` | ✅ | Returns the auto-key state (EMU_AUTOENTER pulses); 0 otherwise |
 | `GetLastActivePopup` | ✅ | Returns the main window — there are no popups, so it is the active window |
@@ -654,30 +654,30 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `InvalidateRect` | ✅ | Marks the invalid region and posts WM_PAINT (once until painted); the region itself is not tracked (whole client area) |
 | `IsIconic` | ✅ | Returns 1 when the window is minimized (ShowWindow SW_MINIMIZE/SW_SHOWMINIMIZED) |
 | `IsWindow` | ✅ | Returns 1 for the desktop window (0x1) or a created window (in the store); 0 otherwise |
-| `LoadBitmapA` | 🟡 | Returns a fixed handle 0x0001_0003 — no bitmap is loaded |
-| `LoadCursorA` | 🟡 | Returns a fixed handle 0x0001_0002 — no cursor is loaded |
-| `LoadIconA` | 🟡 | Returns a fixed handle 0x0001_0001 — no icon is loaded |
+| `LoadBitmapA` | ✅ | Resource cache by (hInstance, name): the same resource always returns the same handle (0x0001_3000+), different resources get distinct handles; NULL name returns 0. The bitmap bits are not loaded (headless — no surface to draw on) |
+| `LoadCursorA` | ✅ | Resource cache by (hInstance, name): the same resource always returns the same handle (0x0001_2000+), different resources get distinct handles; the handle is accepted by SetCursor. The cursor bits are not loaded (headless) |
+| `LoadIconA` | ✅ | Resource cache by (hInstance, name): the same resource always returns the same handle (0x0001_1000+), different resources get distinct handles. The icon bits are not loaded (headless) |
 | `MapVirtualKeyA` | ✅ | Real table: VK_TO_VSC/VSC_TO_VK (PS/2 Set 1 scan codes for arrows/Enter/Esc/Space/letters/digits/F1-F12/numpad) and VK_TO_CHAR (unshifted char) |
-| `MessageBoxA` | 🟡 | Logs the text and returns IDOK (1) — no dialog is shown, the game proceeds as if OK was clicked |
+| `MessageBoxA` | ✅ | Parses uType (button set + MB_DEFBUTTON2/3) and returns the default button ID (MB_OK->IDOK, MB_OKCANCEL->IDOK, MB_YESNO->IDYES, MB_RETRYCANCEL->IDRETRY, ...); records text/caption/type/result (no dialog is shown, headless) |
 | `MoveWindow` | ✅ | Stores the window rect (GetWindowRect returns it); returns 1 |
 | `PeekMessageA` | ✅ | Respects wRemoveMsg: PM_REMOVE pops the queue, PM_NOREMOVE peeks (peek_msg) without consuming; EMU_AUTOENTER posts WM_KEYDOWN VK_RETURN to the queue instead of writing the struct directly |
 | `PeekMessageW` | ✅ | Same handler as PeekMessageA — respects wRemoveMsg |
 | `PostMessageA` | ✅ | Enqueues the message for PeekMessageA/DispatchMessageA |
 | `PostQuitMessage` | ✅ | Posts WM_QUIT to the queue; GetMessage returns 0 when it pops it |
 | `PtInRect` | ✅ | Real test: left <= x < right and top <= y < bottom (POINT passed by value = 2 dwords; registration fixed to 3 stack args) |
-| `RegisterClassA` | 🟡 | Returns a synthetic atom 0xC001 — the class is never stored |
-| `RegisterClassExA` | ✅ | Reads the WNDCLASSEX, stores the WndProc, returns the atom 0xC001 |
+| `RegisterClassA` | ✅ | Reads the WNDCLASS, stores the class (atom, style, WndProc, hInstance, icon/cursor/brush, menu, name) in the class registry and installs the WndProc; a duplicate class name returns 0 (ERROR_CLASS_ALREADY_EXISTS) |
+| `RegisterClassExA` | ✅ | Reads the WNDCLASSEX, stores the class (atom, style, WndProc, hInstance, icon/cursor/brush, menu, name) in the class registry and installs the WndProc; a duplicate class name returns 0 |
 | `RegisterWindowMessageA` | ✅ | Returns a deterministic unique message id in 0xC000..=0xFFFF (FNV-1a hash of the string — same string, same id; the Batman init uses it for a private message) |
 | `ReleaseCapture` | ✅ | Clears the mouse capture stored by SetCapture; returns 1 |
-| `ReleaseDC` | ✅ | Returns 1 — the DC handle is synthetic (GetDC returns a fixed handle), so there is nothing to release |
+| `ReleaseDC` | ✅ | Frees the DC allocated by GetDC/BeginPaint and returns 1; an unknown or already-freed handle returns 0 |
 | `ScreenToClient` | ✅ | No-op — correct: the window is fullscreen at (0,0), so screen == client coordinates |
-| `SendDlgItemMessageA` | 🟡 | Returns canned values per message (CB_GETCOUNT=1, CB_GETCURSEL=0, ...) — no real dialog state |
+| `SendDlgItemMessageA` | ✅ | Real dialog-control state per (hDlg, id): combo (CB_ADDSTRING/CB_GETCOUNT/CB_GETCURSEL/CB_SETCURSEL/CB_GETLBTEXT/CB_GETLBTEXTLEN/CB_RESETCONTENT), button (BM_GETCHECK/BM_SETCHECK), edit/combo text (WM_GETTEXT/WM_SETTEXT) |
 | `SendMessageA` | ✅ | Delivers the message synchronously to the WndProc (HWND_BROADCAST included) |
-| `SetActiveWindow` | 🟡 | Returns the main window — the active window is never actually changed |
+| `SetActiveWindow` | ✅ | Stores the active window, posts WM_ACTIVATE (WA_ACTIVE to the new one, WA_INACTIVE to the previous), returns the previous active window; an invalid hwnd returns 0 |
 | `SetCapture` | ✅ | Stores the capture hwnd; returns the previous capture hwnd (0 = none) |
 | `SetCursor` | ✅ | Stores the cursor handle; returns the previous one (starts as the default arrow 0x0001_0002) |
 | `SetCursorPos` | ✅ | Stores the position; GetCursorPos returns it |
-| `SetFocus` | 🟡 | Returns the hwnd argument — keyboard focus is never actually tracked |
+| `SetFocus` | ✅ | Stores the keyboard focus, posts WM_SETFOCUS/WM_KILLFOCUS, returns the previous focus window; an invalid hwnd returns 0 |
 | `SetForegroundWindow` | ✅ | Returns 1 — the main window is the only window, so it is already the foreground window |
 | `SetRect` | ✅ | Writes left/top/right/bottom into the RECT |
 | `SetWindowLongA` | ✅ | Stores the per-(hwnd, index) value and returns the previous one; GWL_WNDPROC also swaps the Machine WndProc (subclassing) |
