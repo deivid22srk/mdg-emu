@@ -202,10 +202,13 @@ pub enum Sse {
         signed: bool,
         mmx: bool,
     },
-    /// Multiplicação inteira (`pmullw`/`pmulhw`/`pmaddwd`).
+    /// Multiplicação inteira (`pmullw`/`pmulhw`/`pmaddwd`/`pmulhuw`/
+    /// `pmuludq`).
     ///
     /// `kind`: 0 = `pmullw` (low 16 bits), 1 = `pmulhw` (high 16
-    /// bits, com sinal), 2 = `pmaddwd` (multiplica pares e soma).
+    /// bits, com sinal), 2 = `pmaddwd` (multiplica pares e soma),
+    /// 3 = `pmulhuw` (high 16 bits, sem sinal), 4 = `pmuludq`
+    /// (dwords pares sem sinal → 64 bits).
     Pmul {
         dst: u8,
         src: u8,
@@ -213,12 +216,15 @@ pub enum Sse {
         kind: u8,
         mmx: bool,
     },
-    /// `pminub`/`pmaxub` (mínimo/máximo de bytes sem sinal).
+    /// `pminub`/`pmaxub` (bytes sem sinal) e `pminsw`/`pmaxsw`
+    /// (words com sinal). `size`: 1 = bytes sem sinal, 2 = words
+    /// com sinal.
     PminMax {
         dst: u8,
         src: u8,
         mem: Option<MemOperand>,
         is_max: bool,
+        size: u8,
         mmx: bool,
     },
     /// `pandn`: `dst = ~dst & src`.
@@ -258,7 +264,12 @@ pub enum Sse {
         src: u8,
         mem: MemOperand,
     },
-    /// `movmskps`/`pmovmskb`.
+    /// `movmskps`/`movmskpd`/`pmovmskb`.
+    ///
+    /// `kind`: 0 = `movmskps` (4 bits dos sinais dos floats do xmm),
+    /// 1 = `movmskpd` (2 bits dos sinais dos doubles do xmm),
+    /// 2 = `pmovmskb` MMX (8 bits dos MSBs dos bytes do mm),
+    /// 3 = `pmovmskb` SSE2 (16 bits dos MSBs dos bytes do xmm).
     Movmsk {
         dst: u8,
         src: u8,
@@ -280,12 +291,239 @@ pub enum Sse {
         trunc: bool,
         single: bool,
     },
-    /// `cvtsd2ss`/`cvtss2sd`.
+    /// `cvtsd2ss`/`cvtss2sd` e demais conversões FP (`0F 5A/5B/E6`).
+    ///
+    /// `op`: 0 = `cvtps2pd`, 1 = `cvtpd2ps`, 2 = `cvtss2sd`, 3 = `cvtsd2ss`,
+    /// 4 = `cvtdq2ps`, 5 = `cvtps2dq` (rounding do MXCSR), 6 = `cvttps2dq`
+    /// (truncamento), 7 = `cvtpd2dq` (rounding do MXCSR), 8 = `cvttpd2dq`
+    /// (truncamento), 9 = `cvtdq2pd`. Conversão FP→int inválida (NaN,
+    /// ±inf, fora de [-2^31, 2^31)) vira o inteiro indefinido `0x80000000`.
     CvtFp {
         dst: u8,
         src: u8,
         mem: Option<MemOperand>,
-        to_single: bool,
+        op: u8,
+    },
+    /// Aritmética escalar/packed-double (`F3`/`F2`/`66 0F 58/59/5C/5E`).
+    ///
+    /// `op`: 0 = add, 1 = mul, 2 = sub, 3 = div; `kind`: 0 = ps (4×f32),
+    /// 1 = ss (só a lane 0, f32), 2 = pd (2×f64), 3 = sd (só o double
+    /// baixo). As formas escalares preservam as lanes altas do destino.
+    ArithFp {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        op: u8,
+        kind: u8,
+    },
+    /// `movsd` load (`F2 0F 10`): de memória zera o double alto do
+    /// destino; reg-reg preserva o double alto. O mesmo variante
+    /// serve o store reg-reg (`F2 0F 11`, mod=3): só o double baixo
+    /// se move (`dst` = registrador `r/m`, `src_xmm` = fonte).
+    MovsdLoad {
+        dst: u8,
+        src_xmm: Option<u8>,
+        mem: Option<MemOperand>,
+    },
+    /// `movsd` store (`F2 0F 11`, memória): grava o double baixo.
+    MovsdStore {
+        src: u8,
+        mem: MemOperand,
+    },
+    /// `shufpd` (`66 0F C6`): embaralha os 2 doubles.
+    Shufpd {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        imm: u8,
+    },
+    /// `cvtpi2ps`/`cvtpi2pd` (`0F 2A` sem prefixo / com `66`): 2×i32
+    /// do `mm` fonte → 2×f32 (`to_double=false`) ou 2×f64 (`true`) no
+    /// `xmm` destino; lanes altas zeradas.
+    CvtPi2P {
+        dst: u8,
+        src_mm: u8,
+        mem: Option<MemOperand>,
+        to_double: bool,
+    },
+    /// `cvt(t)ps2pi`/`cvt(t)pd2pi` (`0F 2C/2D` sem prefixo / com `66`):
+    /// 2×f32 ou 2×f64 → 2×i32 no `mm` destino. `trunc=true` =
+    /// `cvtt*` (trunca); `false` = rounding do MXCSR. Inválido vira
+    /// `0x80000000` por lane.
+    CvtP2Pi {
+        dst_mm: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        trunc: bool,
+        double: bool,
+    },
+    /// Comparação FP packed/escalar (`0F C2`).
+    ///
+    /// `kind`: 0 = ps, 1 = ss, 2 = pd, 3 = sd. `imm & 7` é o predicado
+    /// (0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD). As
+    /// formas escalares só escrevem a lane 0 (ss) / o double baixo (sd)
+    /// e preservam o resto do destino.
+    CmpFp {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        imm: u8,
+        kind: u8,
+    },
+    /// `comiss`/`ucomiss`/`comisd`/`ucomisd` (`0F 2E/2F`, `66` =
+    /// double): compara o escalar baixo e seta EFLAGS (ZF/PF/CF;
+    /// OF/SF/AF = 0). A exceção #IA do `comiss` com NaN não é modelada
+    /// (só as flags, como o `CompareInt` do x87).
+    Comis {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        double: bool,
+    },
+    /// `minps`/`maxps` + `minss`/`maxss` + `minpd`/`maxpd` +
+    /// `minsd`/`maxsd` (`0F 5D/5F`, `F3`/`F2`/`66`).
+    ///
+    /// `kind`: 0 = ps, 1 = ss, 2 = pd, 3 = sd. Semântica Intel: se
+    /// ambos são ±0.0, retorna o segundo operando; se um só é NaN,
+    /// retorna o segundo operando; senão o menor/maior. A forma
+    /// escalar preserva as lanes altas do destino.
+    MinMaxFp {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        is_max: bool,
+        kind: u8,
+    },
+    /// `sqrtps`/`sqrtss`/`sqrtpd`/`sqrtsd` (`0F 51`, `F3`/`F2`/`66`).
+    /// `kind`: 0 = ps, 1 = ss, 2 = pd, 3 = sd. Raiz exata; negativo
+    /// (exceto -0.0) vira o QNaN indefinido do hardware.
+    SqrtFp {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        kind: u8,
+    },
+    /// `rsqrtps`/`rsqrtss`/`rcpps`/`rcpss` (`0F 52/53`, `F3` = escalar).
+    /// Aproximação de 12 bits no hardware; aqui o resultado é o `f32`
+    /// corretamente arredondado de `1/sqrt(x)` / `1/x` (erro relativo
+    /// < 2^-12 — tolerado pelos jogos), com os casos de borda exatos
+    /// (0 → ±inf, negativo → QNaN indefinido no rsqrt, ±inf → ±0).
+    RsqrtRcp {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        is_rcp: bool,
+        scalar: bool,
+    },
+    /// `movlps`/`movhps`/`movlpd`/`movhpd` (`0F 12/13/16/17`, `66` =
+    /// double — mesma operação de 64 bits).
+    ///
+    /// `store=false` + `mem=Some` = load (metade baixa se
+    /// `high=false`, alta se `high=true`; a outra metade do destino é
+    /// preservada); `store=true` = store de 64 bits da fonte `src`
+    /// (baixa se `high=false`, alta se `high=true`); `store=false` +
+    /// `mem=None` = reg-reg `movlhps` (`high=true`): dst[2..3] =
+    /// src[0..1]. `0F 12` reg-reg é `movhlps` (variante própria).
+    MovLps {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        high: bool,
+        store: bool,
+    },
+    /// `pextrw` (`0F C5`, `66` = xmm): extrai a word `imm` (2 bits
+    /// no MMX, 3 no SSE2) e a estende com zeros no GPR destino.
+    Pextrw {
+        dst_gpr: u8,
+        src: u8,
+        imm: u8,
+        mmx: bool,
+    },
+    /// `pinsrw` (`0F C4`, `66` = xmm): insere os 16 bits baixos da
+    /// fonte (GPR ou m16) na word `imm` do destino.
+    Pinsrw {
+        dst: u8,
+        src_gpr: u8,
+        mem: Option<MemOperand>,
+        imm: u8,
+        mmx: bool,
+    },
+    /// `pshufw`/`pshufd`/`pshuflw`/`pshufhw` (`0F 70`, `66`/`F2`/`F3`).
+    ///
+    /// `kind`: 0 = `pshufw` (mm, 4 words), 1 = `pshufd` (xmm, 4
+    /// dwords), 2 = `pshuflw` (words baixas do xmm; altas preservadas
+    /// do destino), 3 = `pshufhw` (words altas; baixas preservadas).
+    Pshuf {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        imm: u8,
+        kind: u8,
+    },
+    /// `psrldq`/`pslldq` (`66 0F 73 /3` e `/7`): desloca os 128 bits
+    /// por `imm` BYTES (`left=false` = p/ direita, `true` = p/
+    /// esquerda); count ≥ 16 zera o registrador.
+    PshiftDQ {
+        dst: u8,
+        imm: u8,
+        left: bool,
+    },
+    /// Deslocamentos por registrador (`psrlw/d/q`, `psraw/d`,
+    /// `psllw/d/q` — `0F D1/D2/D3/E1/E2/F1/F2/F3`).
+    ///
+    /// `op`: 0 = `psrl`, 1 = `psra`, 2 = `psll`; `size`: 2 (word),
+    /// 4 (dword), 8 (qword — desloca o valor inteiro). O count é o
+    /// valor de 64 bits da fonte (limitado a 255 — acima do tamanho
+    /// do elemento o resultado já é 0/preenchido, igual para
+    /// qualquer count maior).
+    PshiftReg {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        op: u8,
+        size: u8,
+        mmx: bool,
+    },
+    /// `pavgb`/`pavgw` (`0F E0/E3`): média com arredondamento p/
+    /// cima (`(a+b+1)>>1` por elemento). `size`: 1 = bytes, 2 = words.
+    Pavg {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        size: u8,
+        mmx: bool,
+    },
+    /// `movd xmm, r32` (`66 0F 6E`, mod=3): a fonte é um GPR (o
+    /// `Movd` existente lê de `xmm` no reg-reg — errado aqui).
+    MovdGpr {
+        dst: u8,
+        src_gpr: u8,
+    },
+    /// `movd r32, xmm` (`66 0F 7E`, mod=3): grava os 32 bits baixos
+    /// do `xmm` num GPR.
+    MovdToGpr {
+        dst_gpr: u8,
+        src: u8,
+    },
+    /// `movd m32, xmm` (`66 0F 7E`, memória): grava só os 32 bits
+    /// baixos (o `Store` genérico escreveria 128 bits).
+    MovdStore {
+        src: u8,
+        mem: MemOperand,
+    },
+    /// `movq2dq` (`F3 0F D6`, `to_xmm=true`: `xmm = zero-ext(mm)`) e
+    /// `movdq2q` (`F2 0F D6`, `to_xmm=false`: `mm = low64(xmm)`).
+    MovQ2 {
+        dst: u8,
+        src: u8,
+        to_xmm: bool,
+    },
+    /// `movq xmm, xmm/m64` (`66 0F D6` e `F3 0F 7E`): move 64 bits e
+    /// zera os 64 altos do destino.
+    MovqXmm {
+        dst: u8,
+        src_xmm: Option<u8>,
+        mem: Option<MemOperand>,
     },
     /// `ldmxcsr`/`stmxcsr`.
     Ldmxcsr(MemOperand),
@@ -481,8 +719,28 @@ pub fn psat_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize, is_sub: bool,
 }
 
 /// `pmullw` (kind 0: low 16 bits), `pmulhw` (kind 1: high 16 bits, com
-/// sinal), `pmaddwd` (kind 2: multiplica pares de words e soma).
+/// sinal), `pmaddwd` (kind 2: multiplica pares de words e soma),
+/// `pmulhuw` (kind 3: high 16 bits, sem sinal), `pmuludq` (kind 4:
+/// dwords pares sem sinal → 64 bits).
 pub fn pmul_bytes(out: &mut [u8], a: &[u8], b: &[u8], kind: u8) {
+    if kind == 3 {
+        // pmulhuw: 16x16 sem sinal -> 16 bits altos.
+        let n = out.len() / 2;
+        for i in 0..n {
+            let p = rd_u(a, i, 2) as u32 * rd_u(b, i, 2) as u32;
+            wr_u(out, i, 2, (p >> 16) as u64);
+        }
+        return;
+    }
+    if kind == 4 {
+        // pmuludq: só os dwords pares entram; resultado de 64 bits.
+        let n = out.len() / 8;
+        for i in 0..n {
+            let p = rd_u(a, 2 * i, 4) * rd_u(b, 2 * i, 4);
+            wr_u(out, i, 8, p);
+        }
+        return;
+    }
     if kind == 2 {
         // pmaddwd: 4 words -> 2 dwords (MMX) / 8 words -> 4 dwords (SSE2).
         let n = out.len() / 4;
@@ -514,6 +772,197 @@ pub fn pminmax_bytes(out: &mut [u8], a: &[u8], b: &[u8], is_max: bool) {
     for i in 0..out.len() {
         out[i] = if is_max { a[i].max(b[i]) } else { a[i].min(b[i]) };
     }
+}
+
+/// `pminsw`/`pmaxsw` (words com sinal).
+pub fn pminmax_words(out: &mut [u8], a: &[u8], b: &[u8], is_max: bool) {
+    let n = out.len() / 2;
+    for i in 0..n {
+        let av = rd_u(a, i, 2) as u16 as i16;
+        let bv = rd_u(b, i, 2) as u16 as i16;
+        let v = if is_max { av.max(bv) } else { av.min(bv) };
+        wr_u(out, i, 2, v as u16 as u64);
+    }
+}
+
+/// `pavgb`/`pavgw`: média com arredondamento p/ cima
+/// (`(a+b+1)>>1` por elemento). `size`: 1 = bytes, 2 = words.
+pub fn pavg_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize) {
+    let n = out.len() / size;
+    for i in 0..n {
+        let av = rd_u(a, i, size);
+        let bv = rd_u(b, i, size);
+        wr_u(out, i, size, (av.wrapping_add(bv).wrapping_add(1)) >> 1);
+    }
+}
+
+/// `pshufw`/`pshufd`: embaralha words (`size` 2) ou dwords (`size` 4)
+/// do vetor `a` pelo `imm` (2 bits por elemento).
+pub fn pshuf_bytes(out: &mut [u8], a: &[u8], imm: u8, size: usize) {
+    let n = out.len() / size;
+    for i in 0..n {
+        let sel = ((imm >> (2 * i)) & 3) as usize;
+        wr_u(out, i, size, rd_u(a, sel, size));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Ponto flutuante escalar (semântica Intel SDM).
+// ---------------------------------------------------------------------
+
+/// QNaN indefinido single (`0xFFC00000`) — resultado de `sqrt`/`rsqrt`
+/// de valor negativo no hardware.
+pub const QNAN_F32_INDEF: u32 = 0xFFC0_0000;
+/// QNaN indefinido double (`0xFFF8000000000000`).
+pub const QNAN_F64_INDEF: u64 = 0xFFF8_0000_0000_0000;
+
+/// Arredonda `v` segundo o MXCSR (bits 13-14: 0 = nearest-even,
+/// 1 = p/ baixo, 2 = p/ cima, 3 = trunca) — ou trunca sempre se
+/// `trunc` (instruções `cvtt*`).
+pub fn round_mxcsr(v: f64, mxcsr: u32, trunc: bool) -> f64 {
+    if trunc {
+        return v.trunc();
+    }
+    match (mxcsr >> 13) & 3 {
+        0 => v.round_ties_even(),
+        1 => v.floor(),
+        2 => v.ceil(),
+        _ => v.trunc(),
+    }
+}
+
+/// Converte `f64` → `i32` como as instruções `cvt*2si`/`cvt*2pi`/
+/// `cvt*2dq`: valor inválido (NaN, ±inf, fora de [-2^31, 2^31))
+/// vira o inteiro indefinido `0x80000000` (e não o saturado do
+/// `as` do Rust).
+pub fn cvt_f64_to_i32(v: f64, mxcsr: u32, trunc: bool) -> i32 {
+    if v.is_nan() {
+        return i32::MIN;
+    }
+    let r = round_mxcsr(v, mxcsr, trunc);
+    if r >= 2_147_483_648.0 || r < -2_147_483_648.0 {
+        return i32::MIN;
+    }
+    r as i32
+}
+
+/// Converte `f32` → `i32` (o `f32` vira `f64` sem perda).
+pub fn cvt_f32_to_i32(v: f32, mxcsr: u32, trunc: bool) -> i32 {
+    cvt_f64_to_i32(v as f64, mxcsr, trunc)
+}
+
+/// `minps`/`minss` de um par (a = SRC1/destino, b = SRC2/fonte), na
+/// semântica exata do Intel SDM: ambos ±0.0 → b; um só NaN → b;
+/// senão o menor. (O `f32::min` do Rust ignora NaN — errado aqui.)
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
+        b
+    } else if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `maxps`/`maxss` de um par (mesma regra do `min_f32`, com o maior).
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
+        b
+    } else if a < b {
+        b
+    } else {
+        a
+    }
+}
+
+/// `minpd`/`minsd` de um par (regra idêntica à do `min_f32`).
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
+        b
+    } else if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `maxpd`/`maxsd` de um par (regra idêntica à do `max_f32`).
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
+        b
+    } else if a < b {
+        b
+    } else {
+        a
+    }
+}
+
+/// Predicado de `cmpps`/`cmpss`/`cmppd`/`cmpsd` (`imm & 7`):
+/// 0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD.
+/// As comparações do Rust já devolvem `false` com NaN para
+/// `==`/`<`/`<=` e `true` para `!=`, que é exatamente a tabela.
+pub fn cmp_pred_f32(a: f32, b: f32, pred: u8) -> bool {
+    match pred & 7 {
+        0 => a == b,
+        1 => a < b,
+        2 => a <= b,
+        3 => a.is_nan() || b.is_nan(),
+        4 => a != b,
+        5 => !(a < b),
+        6 => !(a <= b),
+        _ => !a.is_nan() && !b.is_nan(),
+    }
+}
+
+/// Predicado de `cmppd`/`cmpsd` (mesma tabela do `cmp_pred_f32`).
+pub fn cmp_pred_f64(a: f64, b: f64, pred: u8) -> bool {
+    match pred & 7 {
+        0 => a == b,
+        1 => a < b,
+        2 => a <= b,
+        3 => a.is_nan() || b.is_nan(),
+        4 => a != b,
+        5 => !(a < b),
+        6 => !(a <= b),
+        _ => !a.is_nan() && !b.is_nan(),
+    }
+}
+
+/// `sqrtps`/`sqrtss` de um lane: raiz exata; negativo (exceto -0.0)
+/// vira o QNaN indefinido do hardware.
+pub fn sqrt_f32(x: f32) -> f32 {
+    if x < 0.0 {
+        return f32::from_bits(QNAN_F32_INDEF);
+    }
+    x.sqrt()
+}
+
+/// `sqrtpd`/`sqrtsd` de um lane (regra idêntica à do `sqrt_f32`).
+pub fn sqrt_f64(x: f64) -> f64 {
+    if x < 0.0 {
+        return f64::from_bits(QNAN_F64_INDEF);
+    }
+    x.sqrt()
+}
+
+/// `rsqrtps`/`rsqrtss` de um lane: `1/sqrt(x)` com os casos de borda
+/// exatos do hardware (0 → ±inf, negativo → QNaN indefinido,
+/// +inf → +0, NaN preservado). O valor é o `f32` corretamente
+/// arredondado, não a aproximação de 12 bits do hardware.
+pub fn rsqrt_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x < 0.0 {
+        return f32::from_bits(QNAN_F32_INDEF);
+    }
+    1.0f32 / x.sqrt()
+}
+
+/// `rcpps`/`rcpss` de um lane: `1/x` (a divisão do Rust já dá os
+/// casos de borda: ±0 → ±inf, ±inf → ±0, NaN → NaN).
+pub fn rcp_f32(x: f32) -> f32 {
+    1.0f32 / x
 }
 
 /// `psadbw`: soma das diferenças absolutas dos bytes. MMX: resultado

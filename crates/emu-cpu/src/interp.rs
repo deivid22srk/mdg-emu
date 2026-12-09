@@ -3,6 +3,44 @@
 use crate::decode::{decode, effective_address_seg, Insn, Operand, ShiftCount};
 use crate::flags::{set_add_sub_flags, set_logic_flags};
 
+/// Lê o escalar f32 fonte (registrador ou m32) de uma operação
+/// escalar SSE (`movss`/`addss`/`cmpss`/…).
+fn f32_src(
+    regs: &Registers,
+    mem: &mut dyn GuestMemory,
+    src: u8,
+    m: &Option<crate::decode::MemOperand>,
+) -> EmuResult<f32> {
+    match m {
+        Some(m) => {
+            let addr = effective_address_seg(m, regs);
+            Ok(f32::from_bits(mem.read_u32(addr)?))
+        }
+        None => Ok(f32::from_bits(regs.xmm[src as usize][0])),
+    }
+}
+
+/// Lê o escalar f64 fonte (registrador ou m64).
+fn f64_src(
+    regs: &Registers,
+    mem: &mut dyn GuestMemory,
+    src: u8,
+    m: &Option<crate::decode::MemOperand>,
+) -> EmuResult<f64> {
+    match m {
+        Some(m) => {
+            let addr = effective_address_seg(m, regs);
+            let lo = mem.read_u32(addr)?;
+            let hi = mem.read_u32(addr.wrapping_add(4))?;
+            Ok(crate::sse::f64_of(lo, hi))
+        }
+        None => Ok(crate::sse::f64_of(
+            regs.xmm[src as usize][0],
+            regs.xmm[src as usize][1],
+        )),
+    }
+}
+
 /// Lê um valor x87 de memória conforme o tipo.
 fn read_x87(
     mem: &mut dyn GuestMemory,
@@ -1295,13 +1333,28 @@ impl Interpreter {
                 src,
                 mem: m,
                 is_max,
+                size,
                 mmx,
             } => {
                 if mmx {
                     let b = mm_src(regs, mem, src, &m)?;
                     let a = regs.mm[dst as usize];
                     let mut out = [0u8; 8];
-                    crate::sse::pminmax_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), is_max);
+                    if size == 2 {
+                        crate::sse::pminmax_words(
+                            &mut out,
+                            &a.to_le_bytes(),
+                            &b.to_le_bytes(),
+                            is_max,
+                        );
+                    } else {
+                        crate::sse::pminmax_bytes(
+                            &mut out,
+                            &a.to_le_bytes(),
+                            &b.to_le_bytes(),
+                            is_max,
+                        );
+                    }
                     regs.mm[dst as usize] = u64::from_le_bytes(out);
                 } else {
                     let b = xmm_src(regs, mem, src, &m)?;
@@ -1313,7 +1366,11 @@ impl Interpreter {
                         bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
                     }
                     let mut out = [0u8; 16];
-                    crate::sse::pminmax_bytes(&mut out, &ab, &bb, is_max);
+                    if size == 2 {
+                        crate::sse::pminmax_words(&mut out, &ab, &bb, is_max);
+                    } else {
+                        crate::sse::pminmax_bytes(&mut out, &ab, &bb, is_max);
+                    }
                     for i in 0..4 {
                         regs.xmm[dst as usize][i] =
                             u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
@@ -1394,12 +1451,45 @@ impl Interpreter {
             Sse::MmxMovdToGpr { dst_gpr, src } => {
                 Self::gpr_set(regs, dst_gpr, regs.mm[src as usize] as u32);
             }
-            Sse::Movmsk { dst, src, .. } => {
-                let v = regs.xmm[src as usize];
-                let mask = ((v[0] >> 31) & 1)
-                    | (((v[1] >> 31) & 1) << 1)
-                    | (((v[2] >> 31) & 1) << 2)
-                    | (((v[3] >> 31) & 1) << 3);
+            Sse::Movmsk { dst, src, kind } => {
+                let mask = match kind {
+                    // `movmskps`: bit de sinal dos 4 floats.
+                    0 => {
+                        let v = regs.xmm[src as usize];
+                        ((v[0] >> 31) & 1)
+                            | (((v[1] >> 31) & 1) << 1)
+                            | (((v[2] >> 31) & 1) << 2)
+                            | (((v[3] >> 31) & 1) << 3)
+                    }
+                    // `movmskpd`: bit de sinal dos 2 doubles — bit 63
+                    // de cada double, i.e. bit 31 das lanes 1 e 3
+                    // (as palavras ALTAS dos doubles).
+                    1 => {
+                        let v = regs.xmm[src as usize];
+                        ((v[1] >> 31) & 1) | (((v[3] >> 31) & 1) << 1)
+                    }
+                    // `pmovmskb` MMX: MSB de cada byte do `mm`.
+                    2 => {
+                        let v = regs.mm[src as usize];
+                        let mut m = 0u32;
+                        for i in 0..8 {
+                            m |= (((v >> (8 * i + 7)) & 1) as u32) << i;
+                        }
+                        m
+                    }
+                    // `pmovmskb` SSE2: MSB de cada byte do `xmm`.
+                    _ => {
+                        let v = regs.xmm[src as usize];
+                        let mut m = 0u32;
+                        for i in 0..4 {
+                            for j in 0..4 {
+                                let byte = (v[i] >> (8 * j)) & 0xFF;
+                                m |= ((byte >> 7) & 1) << (i * 4 + j);
+                            }
+                        }
+                        m
+                    }
+                };
                 Self::gpr_set(regs, dst, mask);
             }
             Sse::Cvtsi2s {
@@ -1415,56 +1505,156 @@ impl Interpreter {
                 } else {
                     Self::gpr_get(regs, src) as i32 as f64
                 };
-                regs.xmm[dst as usize][0] = if single {
-                    (v as f32).to_bits()
+                if single {
+                    // `cvtsi2ss`: só a lane 0 muda; lanes 1..3
+                    // preservadas. (O código anterior zerava a lane 1.)
+                    regs.xmm[dst as usize][0] = (v as f32).to_bits();
                 } else {
-                    v.to_bits() as u32
-                };
-                regs.xmm[dst as usize][1] = if single {
-                    0
-                } else {
-                    (v.to_bits() >> 32) as u32
-                };
+                    // `cvtsi2sd`: o double baixo muda; o double alto
+                    // é preservado.
+                    let (lo, hi) = crate::sse::split_f64(v);
+                    regs.xmm[dst as usize][0] = lo;
+                    regs.xmm[dst as usize][1] = hi;
+                }
             }
             Sse::Cvt2si {
                 dst,
                 src,
                 mem: m,
                 single,
-                ..
+                trunc,
             } => {
-                let (lo, hi) = if let Some(m) = m {
-                    let addr = effective_address_seg(&m, regs);
-                    (mem.read_u32(addr)?, mem.read_u32(addr.wrapping_add(4))?)
-                } else {
-                    (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
-                };
+                // Lê só os bytes da forma escalar (m32 p/ f32, m64 p/
+                // f64): ler 8 bytes sempre podia falhar no fim de uma
+                // região mapeada.
                 let v = if single {
+                    let lo = if let Some(m) = m {
+                        let addr = effective_address_seg(&m, regs);
+                        mem.read_u32(addr)?
+                    } else {
+                        regs.xmm[src as usize][0]
+                    };
                     crate::sse::f32_of(lo) as f64
                 } else {
+                    let (lo, hi) = if let Some(m) = m {
+                        let addr = effective_address_seg(&m, regs);
+                        (
+                            mem.read_u32(addr)?,
+                            mem.read_u32(addr.wrapping_add(4))?,
+                        )
+                    } else {
+                        (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
+                    };
                     crate::sse::f64_of(lo, hi)
                 };
-                Self::gpr_set(regs, dst, v as i32 as u32);
+                // Inválido (NaN, ±inf, fora de [-2^31, 2^31)) vira o
+                // inteiro indefinido `0x80000000`; `cvtt*` trunca,
+                // `cvt*` usa o rounding do MXCSR. (O código anterior
+                // usava `v as i32`, que satura no Rust — NaN virava 0,
+                // +inf virava i32::MAX — e ignorava o campo `trunc`.)
+                let r = crate::sse::cvt_f64_to_i32(v, regs.mxcsr, trunc);
+                Self::gpr_set(regs, dst, r as u32);
             }
             Sse::CvtFp {
                 dst,
                 src,
                 mem: m,
-                to_single,
+                op,
             } => {
-                let (lo, hi) = if let Some(m) = m {
-                    let addr = effective_address_seg(&m, regs);
-                    (mem.read_u32(addr)?, mem.read_u32(addr.wrapping_add(4))?)
-                } else {
-                    (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
-                };
-                if to_single {
-                    let v = crate::sse::f64_of(lo, hi) as f32;
-                    regs.xmm[dst as usize] = [v.to_bits(), 0, 0, 0];
-                } else {
-                    let v = crate::sse::f32_of(lo) as f64;
-                    let (l, h) = crate::sse::split_f64(v);
-                    regs.xmm[dst as usize] = [l, h, 0, 0];
+                match op {
+                    // `cvtps2pd`: 2×f32 (baixos) → 2×f64.
+                    0 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let (l0, h0) = crate::sse::split_f64(f32::from_bits(b[0]) as f64);
+                        let (l1, h1) = crate::sse::split_f64(f32::from_bits(b[1]) as f64);
+                        regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                    }
+                    // `cvtpd2ps`: 2×f64 → 2×f32 (baixos), altos zerados.
+                    1 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        regs.xmm[dst as usize] = [
+                            (crate::sse::f64_of(b[0], b[1]) as f32).to_bits(),
+                            (crate::sse::f64_of(b[2], b[3]) as f32).to_bits(),
+                            0,
+                            0,
+                        ];
+                    }
+                    // `cvtss2sd`: f32 → f64 no double baixo, alto preservado.
+                    2 => {
+                        let lo = if let Some(m) = m {
+                            let addr = effective_address_seg(&m, regs);
+                            mem.read_u32(addr)?
+                        } else {
+                            regs.xmm[src as usize][0]
+                        };
+                        let (l, h) = crate::sse::split_f64(f32::from_bits(lo) as f64);
+                        regs.xmm[dst as usize][0] = l;
+                        regs.xmm[dst as usize][1] = h;
+                    }
+                    // `cvtsd2ss`: f64 → f32 na lane 0, lanes 1..3 preservadas.
+                    3 => {
+                        let (lo, hi) = if let Some(m) = m {
+                            let addr = effective_address_seg(&m, regs);
+                            (
+                                mem.read_u32(addr)?,
+                                mem.read_u32(addr.wrapping_add(4))?,
+                            )
+                        } else {
+                            (regs.xmm[src as usize][0], regs.xmm[src as usize][1])
+                        };
+                        regs.xmm[dst as usize][0] =
+                            (crate::sse::f64_of(lo, hi) as f32).to_bits();
+                    }
+                    // `cvtdq2ps`: 4×i32 → 4×f32.
+                    4 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = (b[i] as i32 as f32).to_bits();
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    // `cvtps2dq` (rounding MXCSR) / `cvttps2dq` (trunca).
+                    5 | 6 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let trunc = op == 6;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = crate::sse::cvt_f32_to_i32(
+                                f32::from_bits(b[i]),
+                                regs.mxcsr,
+                                trunc,
+                            ) as u32;
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    // `cvtpd2dq` (rounding MXCSR) / `cvttpd2dq` (trunca):
+                    // 2×f64 → 2×i32 (baixos), altos zerados.
+                    7 | 8 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let trunc = op == 8;
+                        regs.xmm[dst as usize] = [
+                            crate::sse::cvt_f64_to_i32(
+                                crate::sse::f64_of(b[0], b[1]),
+                                regs.mxcsr,
+                                trunc,
+                            ) as u32,
+                            crate::sse::cvt_f64_to_i32(
+                                crate::sse::f64_of(b[2], b[3]),
+                                regs.mxcsr,
+                                trunc,
+                            ) as u32,
+                            0,
+                            0,
+                        ];
+                    }
+                    // `cvtdq2pd`: 2×i32 (baixos) → 2×f64.
+                    _ => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let (l0, h0) = crate::sse::split_f64(b[0] as i32 as f64);
+                        let (l1, h1) = crate::sse::split_f64(b[1] as i32 as f64);
+                        regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                    }
                 }
             }
             Sse::Ldmxcsr(m) => {
@@ -1474,6 +1664,674 @@ impl Interpreter {
             Sse::Stmxcsr(m) => {
                 let addr = effective_address_seg(&m, regs);
                 mem.write_u32(addr, regs.mxcsr)?;
+            }
+            Sse::ArithFp {
+                dst,
+                src,
+                mem: m,
+                op,
+                kind,
+            } => {
+                // Aritmética escalar/packed-double. A forma packed-single
+                // (kind 0) não é produzida pelo decoder (usa Addps/…),
+                // mas fica aqui por completude.
+                let apply_f32 = |x: f32, y: f32| match op {
+                    0 => x + y,
+                    1 => x * y,
+                    2 => x - y,
+                    _ => x / y,
+                };
+                let apply_f64 = |x: f64, y: f64| match op {
+                    0 => x + y,
+                    1 => x * y,
+                    2 => x - y,
+                    _ => x / y,
+                };
+                let a = regs.xmm[dst as usize];
+                match kind {
+                    0 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = apply_f32(f32::from_bits(a[i]), f32::from_bits(b[i]))
+                                .to_bits();
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    1 => {
+                        let y = f32_src(regs, mem, src, &m)?;
+                        regs.xmm[dst as usize][0] =
+                            apply_f32(f32::from_bits(a[0]), y).to_bits();
+                    }
+                    2 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let (l0, h0) = crate::sse::split_f64(apply_f64(
+                            crate::sse::f64_of(a[0], a[1]),
+                            crate::sse::f64_of(b[0], b[1]),
+                        ));
+                        let (l1, h1) = crate::sse::split_f64(apply_f64(
+                            crate::sse::f64_of(a[2], a[3]),
+                            crate::sse::f64_of(b[2], b[3]),
+                        ));
+                        regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                    }
+                    _ => {
+                        let y = f64_src(regs, mem, src, &m)?;
+                        let (l, h) = crate::sse::split_f64(apply_f64(
+                            crate::sse::f64_of(a[0], a[1]),
+                            y,
+                        ));
+                        regs.xmm[dst as usize][0] = l;
+                        regs.xmm[dst as usize][1] = h;
+                    }
+                }
+            }
+            Sse::MovsdLoad {
+                dst,
+                src_xmm,
+                mem: m,
+            } => {
+                if let Some(sx) = src_xmm {
+                    // reg-reg: só o double baixo muda; o alto é preservado.
+                    regs.xmm[dst as usize][0] = regs.xmm[sx as usize][0];
+                    regs.xmm[dst as usize][1] = regs.xmm[sx as usize][1];
+                } else if let Some(m) = m {
+                    // de memória: double baixo = m64, double alto = 0.
+                    let addr = effective_address_seg(&m, regs);
+                    regs.xmm[dst as usize] = [
+                        mem.read_u32(addr)?,
+                        mem.read_u32(addr.wrapping_add(4))?,
+                        0,
+                        0,
+                    ];
+                }
+            }
+            Sse::MovsdStore { src, mem: m } => {
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u32(addr, regs.xmm[src as usize][0])?;
+                mem.write_u32(addr.wrapping_add(4), regs.xmm[src as usize][1])?;
+            }
+            Sse::Shufpd {
+                dst,
+                src,
+                mem: m,
+                imm,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let a = regs.xmm[dst as usize];
+                let lo = if imm & 1 != 0 { [b[0], b[1]] } else { [a[0], a[1]] };
+                let hi = if imm & 2 != 0 { [b[2], b[3]] } else { [a[2], a[3]] };
+                regs.xmm[dst as usize] = [lo[0], lo[1], hi[0], hi[1]];
+            }
+            Sse::CvtPi2P {
+                dst,
+                src_mm,
+                mem: m,
+                to_double,
+            } => {
+                let v = mm_src(regs, mem, src_mm, &m)?;
+                let i0 = v as u32 as i32;
+                let i1 = (v >> 32) as u32 as i32;
+                if to_double {
+                    let (l0, h0) = crate::sse::split_f64(i0 as f64);
+                    let (l1, h1) = crate::sse::split_f64(i1 as f64);
+                    regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                } else {
+                    regs.xmm[dst as usize] = [
+                        (i0 as f32).to_bits(),
+                        (i1 as f32).to_bits(),
+                        0,
+                        0,
+                    ];
+                }
+            }
+            Sse::CvtP2Pi {
+                dst_mm,
+                src,
+                mem: m,
+                trunc,
+                double,
+            } => {
+                let b = xmm_src(regs, mem, src, &m)?;
+                let (i0, i1) = if double {
+                    (
+                        crate::sse::cvt_f64_to_i32(
+                            crate::sse::f64_of(b[0], b[1]),
+                            regs.mxcsr,
+                            trunc,
+                        ),
+                        crate::sse::cvt_f64_to_i32(
+                            crate::sse::f64_of(b[2], b[3]),
+                            regs.mxcsr,
+                            trunc,
+                        ),
+                    )
+                } else {
+                    (
+                        crate::sse::cvt_f32_to_i32(
+                            f32::from_bits(b[0]),
+                            regs.mxcsr,
+                            trunc,
+                        ),
+                        crate::sse::cvt_f32_to_i32(
+                            f32::from_bits(b[1]),
+                            regs.mxcsr,
+                            trunc,
+                        ),
+                    )
+                };
+                regs.mm[dst_mm as usize] = (i0 as u32 as u64) | ((i1 as u32 as u64) << 32);
+            }
+            Sse::CmpFp {
+                dst,
+                src,
+                mem: m,
+                imm,
+                kind,
+            } => {
+                let a = regs.xmm[dst as usize];
+                match kind {
+                    // ps: 4 lanes f32.
+                    0 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = if crate::sse::cmp_pred_f32(
+                                f32::from_bits(a[i]),
+                                f32::from_bits(b[i]),
+                                imm,
+                            ) {
+                                0xFFFF_FFFF
+                            } else {
+                                0
+                            };
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    // ss: só a lane 0.
+                    1 => {
+                        let y = f32_src(regs, mem, src, &m)?;
+                        regs.xmm[dst as usize][0] = if crate::sse::cmp_pred_f32(
+                            f32::from_bits(a[0]),
+                            y,
+                            imm,
+                        ) {
+                            0xFFFF_FFFF
+                        } else {
+                            0
+                        };
+                    }
+                    // pd: 2 doubles.
+                    2 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let m0 = crate::sse::cmp_pred_f64(
+                            crate::sse::f64_of(a[0], a[1]),
+                            crate::sse::f64_of(b[0], b[1]),
+                            imm,
+                        );
+                        let m1 = crate::sse::cmp_pred_f64(
+                            crate::sse::f64_of(a[2], a[3]),
+                            crate::sse::f64_of(b[2], b[3]),
+                            imm,
+                        );
+                        let w0 = if m0 { 0xFFFF_FFFF } else { 0 };
+                        let w1 = if m1 { 0xFFFF_FFFF } else { 0 };
+                        regs.xmm[dst as usize] = [w0, w0, w1, w1];
+                    }
+                    // sd: só o double baixo.
+                    _ => {
+                        let y = f64_src(regs, mem, src, &m)?;
+                        let m0 = crate::sse::cmp_pred_f64(
+                            crate::sse::f64_of(a[0], a[1]),
+                            y,
+                            imm,
+                        );
+                        let w = if m0 { 0xFFFF_FFFF } else { 0 };
+                        regs.xmm[dst as usize][0] = w;
+                        regs.xmm[dst as usize][1] = w;
+                    }
+                }
+            }
+            Sse::Comis {
+                dst,
+                src,
+                mem: m,
+                double,
+            } => {
+                // Compara dst (SRC1) com a fonte (SRC2): flags =
+                // cmp(dst, src). ZF/PF/CF: maior → 0,0,0; menor →
+                // 0,0,1; igual → 1,0,0; não-ordenado → 1,1,1.
+                // OF/SF/AF = 0.
+                let (less, equal, unord) = if double {
+                    let a = crate::sse::f64_of(regs.xmm[dst as usize][0], regs.xmm[dst as usize][1]);
+                    let b = f64_src(regs, mem, src, &m)?;
+                    (a < b, a == b, a.is_nan() || b.is_nan())
+                } else {
+                    let a = f32::from_bits(regs.xmm[dst as usize][0]);
+                    let b = f32_src(regs, mem, src, &m)?;
+                    (a < b, a == b, a.is_nan() || b.is_nan())
+                };
+                let (cf, zf, pf) = if unord {
+                    (true, true, true)
+                } else if equal {
+                    (false, true, false)
+                } else if less {
+                    (true, false, false)
+                } else {
+                    (false, false, false)
+                };
+                set_cf(&mut regs.eflags, cf);
+                set_of(&mut regs.eflags, false);
+                set_flag(regs, EFlags::ZF, zf);
+                set_flag(regs, EFlags::PF, pf);
+                set_flag(regs, EFlags::SF, false);
+                set_flag(regs, EFlags::AF, false);
+            }
+            Sse::MinMaxFp {
+                dst,
+                src,
+                mem: m,
+                is_max,
+                kind,
+            } => {
+                let a = regs.xmm[dst as usize];
+                match kind {
+                    0 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            let x = f32::from_bits(a[i]);
+                            let y = f32::from_bits(b[i]);
+                            out[i] = if is_max {
+                                crate::sse::max_f32(x, y)
+                            } else {
+                                crate::sse::min_f32(x, y)
+                            }
+                            .to_bits();
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    1 => {
+                        let y = f32_src(regs, mem, src, &m)?;
+                        let x = f32::from_bits(a[0]);
+                        regs.xmm[dst as usize][0] = if is_max {
+                            crate::sse::max_f32(x, y)
+                        } else {
+                            crate::sse::min_f32(x, y)
+                        }
+                        .to_bits();
+                    }
+                    2 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let (l0, h0) = crate::sse::split_f64(if is_max {
+                            crate::sse::max_f64(
+                                crate::sse::f64_of(a[0], a[1]),
+                                crate::sse::f64_of(b[0], b[1]),
+                            )
+                        } else {
+                            crate::sse::min_f64(
+                                crate::sse::f64_of(a[0], a[1]),
+                                crate::sse::f64_of(b[0], b[1]),
+                            )
+                        });
+                        let (l1, h1) = crate::sse::split_f64(if is_max {
+                            crate::sse::max_f64(
+                                crate::sse::f64_of(a[2], a[3]),
+                                crate::sse::f64_of(b[2], b[3]),
+                            )
+                        } else {
+                            crate::sse::min_f64(
+                                crate::sse::f64_of(a[2], a[3]),
+                                crate::sse::f64_of(b[2], b[3]),
+                            )
+                        });
+                        regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                    }
+                    _ => {
+                        let y = f64_src(regs, mem, src, &m)?;
+                        let x = crate::sse::f64_of(a[0], a[1]);
+                        let (l, h) = crate::sse::split_f64(if is_max {
+                            crate::sse::max_f64(x, y)
+                        } else {
+                            crate::sse::min_f64(x, y)
+                        });
+                        regs.xmm[dst as usize][0] = l;
+                        regs.xmm[dst as usize][1] = h;
+                    }
+                }
+            }
+            Sse::SqrtFp {
+                dst,
+                src,
+                mem: m,
+                kind,
+            } => {
+                match kind {
+                    0 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = crate::sse::sqrt_f32(f32::from_bits(b[i])).to_bits();
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    1 => {
+                        let y = f32_src(regs, mem, src, &m)?;
+                        regs.xmm[dst as usize][0] = crate::sse::sqrt_f32(y).to_bits();
+                    }
+                    2 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let (l0, h0) = crate::sse::split_f64(crate::sse::sqrt_f64(
+                            crate::sse::f64_of(b[0], b[1]),
+                        ));
+                        let (l1, h1) = crate::sse::split_f64(crate::sse::sqrt_f64(
+                            crate::sse::f64_of(b[2], b[3]),
+                        ));
+                        regs.xmm[dst as usize] = [l0, h0, l1, h1];
+                    }
+                    _ => {
+                        let y = f64_src(regs, mem, src, &m)?;
+                        let (l, h) = crate::sse::split_f64(crate::sse::sqrt_f64(y));
+                        regs.xmm[dst as usize][0] = l;
+                        regs.xmm[dst as usize][1] = h;
+                    }
+                }
+            }
+            Sse::RsqrtRcp {
+                dst,
+                src,
+                mem: m,
+                is_rcp,
+                scalar,
+            } => {
+                let f = |x: f32| {
+                    if is_rcp {
+                        crate::sse::rcp_f32(x)
+                    } else {
+                        crate::sse::rsqrt_f32(x)
+                    }
+                };
+                if scalar {
+                    let y = f32_src(regs, mem, src, &m)?;
+                    regs.xmm[dst as usize][0] = f(y).to_bits();
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let mut out = [0u32; 4];
+                    for i in 0..4 {
+                        out[i] = f(f32::from_bits(b[i])).to_bits();
+                    }
+                    regs.xmm[dst as usize] = out;
+                }
+            }
+            Sse::MovLps {
+                dst,
+                src,
+                mem: m,
+                high,
+                store,
+            } => {
+                if store {
+                    // Store de 64 bits (metade baixa ou alta da fonte).
+                    // O decoder sempre fornece `mem` aqui.
+                    if let Some(m) = m {
+                        let addr = effective_address_seg(&m, regs);
+                        let v = regs.xmm[src as usize];
+                        let (lo, hi) = if high { (v[2], v[3]) } else { (v[0], v[1]) };
+                        mem.write_u32(addr, lo)?;
+                        mem.write_u32(addr.wrapping_add(4), hi)?;
+                    }
+                } else if let Some(m) = m {
+                    // Load de 64 bits; a outra metade é preservada.
+                    let addr = effective_address_seg(&m, regs);
+                    let lo = mem.read_u32(addr)?;
+                    let hi = mem.read_u32(addr.wrapping_add(4))?;
+                    if high {
+                        regs.xmm[dst as usize][2] = lo;
+                        regs.xmm[dst as usize][3] = hi;
+                    } else {
+                        regs.xmm[dst as usize][0] = lo;
+                        regs.xmm[dst as usize][1] = hi;
+                    }
+                } else {
+                    // reg-reg `movlhps`: dst[2..3] = src[0..1].
+                    regs.xmm[dst as usize][2] = regs.xmm[src as usize][0];
+                    regs.xmm[dst as usize][3] = regs.xmm[src as usize][1];
+                }
+            }
+            Sse::Pextrw {
+                dst_gpr,
+                src,
+                imm,
+                mmx,
+            } => {
+                let word = if mmx {
+                    let v = regs.mm[src as usize];
+                    ((v >> (16 * ((imm & 3) as u64))) & 0xFFFF) as u32
+                } else {
+                    let x = regs.xmm[src as usize];
+                    let idx = (imm & 7) as usize;
+                    let w = x[idx / 2];
+                    (w >> (16 * (idx % 2))) & 0xFFFF
+                };
+                Self::gpr_set(regs, dst_gpr, word);
+            }
+            Sse::Pinsrw {
+                dst,
+                src_gpr,
+                mem: m,
+                imm,
+                mmx,
+            } => {
+                let v = if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    mem.read_u16(addr)? as u32
+                } else {
+                    Self::gpr_get(regs, src_gpr) & 0xFFFF
+                };
+                if mmx {
+                    let idx = (imm & 3) as u64;
+                    let cur = regs.mm[dst as usize];
+                    let mask = !(0xFFFFu64 << (16 * idx));
+                    regs.mm[dst as usize] = (cur & mask) | ((v as u64) << (16 * idx));
+                } else {
+                    let idx = (imm & 7) as usize;
+                    let d = idx / 2;
+                    let shift = 16 * (idx % 2);
+                    let cur = regs.xmm[dst as usize][d];
+                    regs.xmm[dst as usize][d] =
+                        (cur & !(0xFFFF << shift)) | ((v & 0xFFFF) << shift);
+                }
+            }
+            Sse::Pshuf {
+                dst,
+                src,
+                mem: m,
+                imm,
+                kind,
+            } => {
+                match kind {
+                    // `pshufw`: 4 words do `mm` fonte.
+                    0 => {
+                        let v = mm_src(regs, mem, src, &m)?;
+                        let mut out = [0u8; 8];
+                        crate::sse::pshuf_bytes(&mut out, &v.to_le_bytes(), imm, 2);
+                        regs.mm[dst as usize] = u64::from_le_bytes(out);
+                    }
+                    // `pshufd`: 4 dwords do `xmm` fonte.
+                    1 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut out = [0u32; 4];
+                        for i in 0..4 {
+                            out[i] = b[((imm >> (2 * i)) & 3) as usize];
+                        }
+                        regs.xmm[dst as usize] = out;
+                    }
+                    // `pshuflw`: words baixas embaralhadas; altas
+                    // preservadas do destino.
+                    2 => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut sb = [0u8; 8];
+                        for i in 0..2 {
+                            sb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                        }
+                        let mut out = [0u8; 8];
+                        crate::sse::pshuf_bytes(&mut out, &sb, imm, 2);
+                        regs.xmm[dst as usize][0] =
+                            u32::from_le_bytes(out[0..4].try_into().unwrap());
+                        regs.xmm[dst as usize][1] =
+                            u32::from_le_bytes(out[4..8].try_into().unwrap());
+                    }
+                    // `pshufhw`: words altas embaralhadas; baixas
+                    // preservadas do destino.
+                    _ => {
+                        let b = xmm_src(regs, mem, src, &m)?;
+                        let mut sb = [0u8; 8];
+                        for i in 0..2 {
+                            sb[i * 4..i * 4 + 4].copy_from_slice(&b[i + 2].to_le_bytes());
+                        }
+                        let mut out = [0u8; 8];
+                        crate::sse::pshuf_bytes(&mut out, &sb, imm, 2);
+                        regs.xmm[dst as usize][2] =
+                            u32::from_le_bytes(out[0..4].try_into().unwrap());
+                        regs.xmm[dst as usize][3] =
+                            u32::from_le_bytes(out[4..8].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::PshiftDQ { dst, imm, left } => {
+                let v = regs.xmm[dst as usize];
+                let mut bytes = [0u8; 16];
+                for i in 0..4 {
+                    bytes[i * 4..i * 4 + 4].copy_from_slice(&v[i].to_le_bytes());
+                }
+                let n = imm as usize;
+                let mut out = [0u8; 16];
+                if n < 16 {
+                    if left {
+                        out[n..16].copy_from_slice(&bytes[0..16 - n]);
+                    } else {
+                        out[0..16 - n].copy_from_slice(&bytes[n..16]);
+                    }
+                }
+                for i in 0..4 {
+                    regs.xmm[dst as usize][i] =
+                        u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                }
+            }
+            Sse::PshiftReg {
+                dst,
+                src,
+                mem: m,
+                op,
+                size,
+                mmx,
+            } => {
+                // Count = valor de 64 bits da fonte (limitado a 255 —
+                // acima do tamanho do elemento o resultado já é
+                // 0/preenchido, igual para qualquer count maior).
+                let cnt = if mmx {
+                    let v = mm_src(regs, mem, src, &m)?;
+                    v.min(255) as u8
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    ((b[0] as u64) | ((b[1] as u64) << 32)).min(255) as u8
+                };
+                if mmx {
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pshift_bytes(&mut out, &a.to_le_bytes(), cnt, op, size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pshift_bytes(&mut out, &ab, cnt, op, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Pavg {
+                dst,
+                src,
+                mem: m,
+                size,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pavg_bytes(
+                        &mut out,
+                        &a.to_le_bytes(),
+                        &b.to_le_bytes(),
+                        size as usize,
+                    );
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pavg_bytes(&mut out, &ab, &bb, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::MovdGpr { dst, src_gpr } => {
+                regs.xmm[dst as usize] = [Self::gpr_get(regs, src_gpr), 0, 0, 0];
+            }
+            Sse::MovdToGpr { dst_gpr, src } => {
+                Self::gpr_set(regs, dst_gpr, regs.xmm[src as usize][0]);
+            }
+            Sse::MovdStore { src, mem: m } => {
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u32(addr, regs.xmm[src as usize][0])?;
+            }
+            Sse::MovQ2 { dst, src, to_xmm } => {
+                if to_xmm {
+                    // `movq2dq`: xmm = zero-ext(mm).
+                    let v = regs.mm[src as usize];
+                    regs.xmm[dst as usize] = [v as u32, (v >> 32) as u32, 0, 0];
+                } else {
+                    // `movdq2q`: mm = low64(xmm).
+                    let x = regs.xmm[src as usize];
+                    regs.mm[dst as usize] = (x[0] as u64) | ((x[1] as u64) << 32);
+                }
+            }
+            Sse::MovqXmm {
+                dst,
+                src_xmm,
+                mem: m,
+            } => {
+                if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    regs.xmm[dst as usize] = [
+                        mem.read_u32(addr)?,
+                        mem.read_u32(addr.wrapping_add(4))?,
+                        0,
+                        0,
+                    ];
+                } else if let Some(s) = src_xmm {
+                    regs.xmm[dst as usize] = [
+                        regs.xmm[s as usize][0],
+                        regs.xmm[s as usize][1],
+                        0,
+                        0,
+                    ];
+                }
             }
             Sse::Fence | Sse::Other => {}
         }
