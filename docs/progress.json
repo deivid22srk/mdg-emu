@@ -796,7 +796,7 @@
   "cpu_instructions": {
     "total": {
       "total": 902,
-      "implemented": 690,
+      "implemented": 692,
       "partial": 2,
       "stub": 2,
       "percent": 76
@@ -859,11 +859,11 @@
       {
         "name": "SSE2",
         "total": 144,
-        "implemented": 123,
+        "implemented": 125,
         "partial": 0,
         "stub": 0,
-        "percent": 85,
-        "note": "123/144 (85%). Trabalho impl/sse (2026-12-09): os 18 partial corrigidos p/ done (MOVSD load+store, ADDPD/ADDSD/MULPD/MULSD/SUBPD/SUBSD/DIVPD/DIVSD, SHUFPD, MOVDQU load+store, CVTPI2PD, CVTTPD2PI, CVTPD2PI, CVTSD2SI, PSRLDQ) + 43 formas novas do ausente (MOVLPD/MOVHPD load+store, UNPCKLPD/HPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/HQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, PINSRW/PEXTRW forma 66, MOVMSKPD, LFENCE/MFENCE, SQRTPD/SQRTSD, MIN/MAX PD/SD) + PSUBQ-66 (o bra\u00e7o antigo era F8..=FA, sem FB) + corre\u00e7\u00f5es do cluster E em 128 bits e do MOVD (66 0F 6E lia de xmm, 66 0F 7E escrevia em xmm0). Corre\u00e7\u00e3o da linha de base: a auditoria contava 62 como implementado, mas 10 formas 128-bit do cluster E estavam mis-decodificadas e 4 (PMOVMSKB, PSUBQ, PADDSW, PMAXSW em 66) ausentes \u2014 linha de base verdadeira 48 + 28 partial; o '57' de formas MMX 128-bit da auditoria conta uma a mais (EMMS n\u00e3o tem forma 128-bit). Restam 21: MOVNTPD, MOVNTI, CLFLUSH, MASKMOVDQU, PAUSE + 16 n\u00e3o enumerados na lista de ausentes da auditoria (\u00a72.6 enumera 48 formas, a aritm\u00e9tica da fam\u00edlia implica 64)."
+        "percent": 86,
+        "note": "125/144 (86%). Trabalho impl/sse (2026-12-09): os 18 partial corrigidos p/ done (MOVSD load+store, ADDPD/ADDSD/MULPD/MULSD/SUBPD/SUBSD/DIVPD/DIVSD, SHUFPD, MOVDQU load+store, CVTPI2PD, CVTTPD2PI, CVTPD2PI, CVTSD2SI, PSRLDQ) + 43 formas novas do ausente (MOVLPD/MOVHPD load+store, UNPCKLPD/HPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/HQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, PINSRW/PEXTRW forma 66, MOVMSKPD, LFENCE/MFENCE, SQRTPD/SQRTSD, MIN/MAX PD/SD) + PSUBQ-66 (o bra\u00e7o antigo era F8..=FA, sem FB) + corre\u00e7\u00f5es do cluster E em 128 bits e do MOVD (66 0F 6E lia de xmm, 66 0F 7E escrevia em xmm0). Corre\u00e7\u00e3o da linha de base: a auditoria contava 62 como implementado, mas 10 formas 128-bit do cluster E estavam mis-decodificadas e 4 (PMOVMSKB, PSUBQ, PADDSW, PMAXSW em 66) ausentes \u2014 linha de base verdadeira ~46\u201347 + ~32 partial (recontagem da revis\u00e3o cruzada; a decomposi\u00e7\u00e3o anterior '48 + 28' n\u00e3o fecha \u2014 a diferen\u00e7a inclui o EMMS, sem forma 128-bit, e a conven\u00e7\u00e3o de contagem load/store); o '57' de formas MMX 128-bit da auditoria conta uma a mais (EMMS n\u00e3o tem forma 128-bit). Corre\u00e7\u00e3o da revis\u00e3o (follow-up, 2026-12-09): MOVNTPD (66 0F 2B) e MOVNTDQ (66 0F E7) j\u00e1 eram implementados (Store 128-bit) mas n\u00e3o contados \u2014 +2; MOVQ xmm agora completo (F3 0F 7E decodifica como MovqXmm; antes s\u00f3 66 0F D6 funcionava e a forma F3 ca\u00eda no bra\u00e7o MMX de MOVD). Total 125 = 62 + 18 + 43 + 2. Restam 19: MOVNTI, CLFLUSH, MASKMOVDQU, PAUSE + 15 n\u00e3o enumerados na lista de ausentes da auditoria (\u00a72.6 enumera 48 formas, a aritm\u00e9tica da fam\u00edlia implica 64)."
       },
       {
         "name": "SSE3",
