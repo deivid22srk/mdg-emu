@@ -1004,18 +1004,45 @@ fn emissor_neon_logico_inteiro() {
     assert_eq!(a.code[3], 0x4E62_1C20);
     a.bsl_v(0, 1, 2);
     assert_eq!(a.code[4], 0x6E62_1C20);
+    // `BIT` é o select usual (seletor = `Vm`): `bit_v(qout, valor,
+    // máscara)` = máscara ? valor : qout. (`BSL` tem o seletor no
+    // próprio destino — não usar p/ esse padrão.)
+    a.bit_v(0, 1, 1);
+    assert_eq!(a.code[5], 0x6EA1_1C20);
+    a.bit_v(0, 1, 2);
+    assert_eq!(a.code[6], 0x6EA2_1C20);
     a.mvn_v(0, 1);
-    assert_eq!(a.code[5], 0x6E20_5820);
+    assert_eq!(a.code[7], 0x6E20_5820);
     a.addsub_v(0, 1, 2, 0, false);
-    assert_eq!(a.code[6], 0x4E22_8420);
+    assert_eq!(a.code[8], 0x4E22_8420);
     a.addsub_v(0, 1, 2, 1, true);
-    assert_eq!(a.code[7], 0x6E62_8420);
+    assert_eq!(a.code[9], 0x6E62_8420);
     a.addsub_v(0, 1, 2, 3, false);
-    assert_eq!(a.code[8], 0x4EE2_8420);
+    assert_eq!(a.code[10], 0x4EE2_8420);
     a.cmeq_v(0, 1, 2, 2);
-    assert_eq!(a.code[9], 0x6EA2_8C20);
+    assert_eq!(a.code[11], 0x6EA2_8C20);
     a.cmgt_v(0, 1, 2, 1);
-    assert_eq!(a.code[10], 0x4E62_3420);
+    assert_eq!(a.code[12], 0x4E62_3420);
+}
+
+#[test]
+fn emissor_neon_fp_escalar() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    // `rm=1` (e não 2): as bases antigas tinham `rm=2` embutido e o
+    // teste com `rm=2` não pegava o bug (ver probe-bases.s).
+    a.fadd_s(0, 1, 1);
+    assert_eq!(a.code[0], 0x1E21_2820);
+    a.fsub_s(0, 1, 1);
+    assert_eq!(a.code[1], 0x1E21_3820);
+    a.fmul_s(0, 1, 1);
+    assert_eq!(a.code[2], 0x1E21_0820);
+    a.fdiv_s(0, 1, 1);
+    assert_eq!(a.code[3], 0x1E21_1820);
+    a.fadd_d(0, 1, 1);
+    assert_eq!(a.code[4], 0x1E61_2820);
+    a.fdiv_d(0, 1, 1);
+    assert_eq!(a.code[5], 0x1E61_1820);
 }
 
 #[test]
@@ -1168,12 +1195,14 @@ fn emissor_neon_dup_ins_umov() {
 fn emissor_neon_zip_ext_shift() {
     use emu_cpu_jit::aarch64::Asm;
     let mut a = Asm::new();
-    a.zip1_v(0, 1, 2, 0);
-    assert_eq!(a.code[0], 0x4E02_3820);
-    a.zip2_v(0, 1, 2, 3);
-    assert_eq!(a.code[1], 0x4EC2_7820);
-    a.uzp1_v4s(0, 1, 2);
-    assert_eq!(a.code[2], 0x4E82_1820);
+    // `rm=1` (e não 2): a base poluída com `rm=2` dá o mesmo word p/
+    // `rm=2` — o teste antigo não pegava o bug (ver probe-bases.s).
+    a.zip1_v(0, 1, 1, 0);
+    assert_eq!(a.code[0], 0x4E01_3820);
+    a.zip2_v(0, 1, 1, 3);
+    assert_eq!(a.code[1], 0x4EC1_7820);
+    a.uzp1_v4s(0, 1, 1);
+    assert_eq!(a.code[2], 0x4E81_1820);
     a.ext_v(0, 1, 2, 3);
     assert_eq!(a.code[3], 0x6E02_1820);
     a.ext_v(0, 1, 2, 13);
@@ -1186,10 +1215,10 @@ fn emissor_neon_zip_ext_shift() {
     assert_eq!(a.code[7], 0x4F21_0420);
     a.shl_v_imm(0, 1, 3, 1);
     assert_eq!(a.code[8], 0x4F13_5420);
-    a.ushl_v(0, 1, 2, 1);
-    assert_eq!(a.code[9], 0x6E62_4420);
-    a.sshl_v(0, 1, 2, 2);
-    assert_eq!(a.code[10], 0x4EA2_4420);
+    a.ushl_v(0, 1, 1, 1);
+    assert_eq!(a.code[9], 0x6E61_4420);
+    a.sshl_v(0, 1, 1, 2);
+    assert_eq!(a.code[10], 0x4EA1_4420);
     a.uabd_v(0, 1, 2, 0);
     assert_eq!(a.code[11], 0x6E22_7420);
     a.uaddlp_v(0, 1, 0);

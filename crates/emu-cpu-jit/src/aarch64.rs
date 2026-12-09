@@ -718,22 +718,22 @@ impl Asm {
 
     /// `FADD Sd, Sn, Sm` (single).
     pub fn fadd_s(&mut self, rd: u32, rn: u32, rm: u32) {
-        self.v3(0x1E22_2800, rd, rn, rm);
+        self.v3(0x1E20_2800, rd, rn, rm);
     }
 
     /// `FSUB Sd, Sn, Sm` (single).
     pub fn fsub_s(&mut self, rd: u32, rn: u32, rm: u32) {
-        self.v3(0x1E22_3800, rd, rn, rm);
+        self.v3(0x1E20_3800, rd, rn, rm);
     }
 
     /// `FMUL Sd, Sn, Sm` (single).
     pub fn fmul_s(&mut self, rd: u32, rn: u32, rm: u32) {
-        self.v3(0x1E22_0800, rd, rn, rm);
+        self.v3(0x1E20_0800, rd, rn, rm);
     }
 
     /// `FDIV Sd, Sn, Sm` (single).
     pub fn fdiv_s(&mut self, rd: u32, rn: u32, rm: u32) {
-        self.v3(0x1E22_1800, rd, rn, rm);
+        self.v3(0x1E20_1800, rd, rn, rm);
     }
 
     /// `FSUB Dd, Dn, Dm` (double) — par do `fadd_d` existente.
@@ -791,10 +791,22 @@ impl Asm {
         self.v3(0x4E60_1C00, rd, rn, rm);
     }
 
-    /// `BSL Vd.16B, Vn.16B, Vm.16B` — `Vd = (Vd & Vn) | (~Vd & Vm)`.
-    /// A máscara vai em `Vd` (que é lida e escrita).
+    /// `BSL Vd.16B, Vn.16B, Vm.16B` — o seletor é o PRÓPRIO destino
+    /// (lido e escrito): `Vd = (Vd & Vn) | (~Vd & Vm)`, i.e.
+    /// `Vd[i] ? Vn[i] : Vm[i]`. NÃO é o "select" usual (`máscara ?
+    /// valor : antigo`) — para esse padrão use `bit_v` (o seletor é
+    /// `Vm`). Verificado por probe (`out/probe-bsl*.s`, QEMU).
     pub fn bsl_v(&mut self, rd: u32, rn: u32, rm: u32) {
         self.v3(0x6E60_1C00, rd, rn, rm);
+    }
+
+    /// `BIT Vd.16B, Vn.16B, Vm.16B` — `Vd = (Vm & Vn) | (~Vm & Vd)`,
+    /// i.e. `Vm[i] ? Vn[i] : Vd[i]`. É o "select" usual: com
+    /// `bit_v(qout, valor, máscara)`, lanes com a máscara em 1 pegam
+    /// `valor` e as demais mantêm `qout`. Verificado por probe
+    /// (`out/probe-bsl3.s`, QEMU).
+    pub fn bit_v(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.v3(0x6EA0_1C00, rd, rn, rm);
     }
 
     /// `MVN Vd.16B, Vn.16B` (NOT vetorial).
@@ -1073,17 +1085,17 @@ impl Asm {
     /// `ZIP1` vetorial (intercala as metades baixas).
     /// `size`: 0 = 16B, 1 = 8H, 2 = 4S, 3 = 2D.
     pub fn zip1_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
-        self.v3(0x4E02_3800 | (size << 22), rd, rn, rm);
+        self.v3(0x4E00_3800 | (size << 22), rd, rn, rm);
     }
 
     /// `ZIP2` vetorial (intercala as metades altas).
     pub fn zip2_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
-        self.v3(0x4E02_7800 | (size << 22), rd, rn, rm);
+        self.v3(0x4E00_7800 | (size << 22), rd, rn, rm);
     }
 
     /// `UZP1 Vd.4S, Vn.4S, Vm.4S` (elementos pares de `Vn`/`Vm`).
     pub fn uzp1_v4s(&mut self, rd: u32, rn: u32, rm: u32) {
-        self.v3(0x4E82_1800, rd, rn, rm);
+        self.v3(0x4E80_1800, rd, rn, rm);
     }
 
     /// `EXT Vd.16B, Vn.16B, Vm.16B, #imm` (extrai 16 bytes a partir de
@@ -1120,12 +1132,12 @@ impl Asm {
     /// `USHL` vetorial por registrador (contagem por lane, com sinal).
     /// `size`: 0 = 16B, 1 = 8H, 2 = 4S, 3 = 2D.
     pub fn ushl_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
-        self.v3(0x6E22_4400 | (size << 22), rd, rn, rm);
+        self.v3(0x6E20_4400 | (size << 22), rd, rn, rm);
     }
 
     /// `SSHL` vetorial por registrador. `size` como em `ushl_v`.
     pub fn sshl_v(&mut self, rd: u32, rn: u32, rm: u32, size: u32) {
-        self.v3(0x4E22_4400 | (size << 22), rd, rn, rm);
+        self.v3(0x4E20_4400 | (size << 22), rd, rn, rm);
     }
 
     /// `UABD` vetorial (diferença absoluta). `size` como em `ushl_v`.
