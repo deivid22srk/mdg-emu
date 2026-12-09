@@ -252,6 +252,13 @@ pub struct VulkanGpu {
 
     has_surface: bool,
     clear_pending: Option<ClearColor>,
+    /// Valor de depth do próximo `Clear(ZBUFFER)` (o backend é diferido:
+    /// os draws só executam no `Present`, então o clear de depth vale
+    /// para o próximo render pass). `None` = 1.0 (longe).
+    depth_clear_pending: Option<f32>,
+    /// Valor de stencil do próximo `Clear(STENCIL)`. Registrado, mas sem
+    /// efeito visível: o depth buffer é `D32_SFLOAT` (sem stencil).
+    stencil_clear_pending: Option<u32>,
     device_name: String,
     next_id: u32,
 }
@@ -638,6 +645,8 @@ impl VulkanGpu {
             render_finished,
             has_surface,
             clear_pending: None,
+            depth_clear_pending: None,
+            stencil_clear_pending: None,
             device_name,
             next_id: 1,
         })
@@ -646,7 +655,7 @@ impl VulkanGpu {
     /// Limpa a superfície com uma cor e apresenta (ou lê de volta, headless).
     pub fn clear_and_present(&mut self, color: ClearColor) -> EmuResult<()> {
         self.submit(GpuCommand::Clear {
-            color,
+            color: Some(color),
             depth: None,
             stencil: None,
         })?;
@@ -898,13 +907,14 @@ impl VulkanGpu {
     /// `OUT_OF_DATE`/`SUBOPTIMAL` (a superfície mudou de tamanho — ex. a
     /// primeira Surface em retrato e a definitiva em paisagem) recriam o
     /// swapchain: sem isto o Present falhava para sempre e nada aparecia.
-    fn present_surface(&mut self, color: ClearColor) -> EmuResult<()> {
+    fn present_surface(&mut self, color: ClearColor, depth: f32, stencil: u32) -> EmuResult<()> {
         if !self.pending_draws.is_empty() {
-            self.record_and_submit_frame(false, color).map_err(|e| {
-                self.present_err_submit += 1;
-                self.set_present_err(format!("render_frame: {e}"));
-                e
-            })?;
+            self.record_and_submit_frame(false, color, depth, stencil)
+                .map_err(|e| {
+                    self.present_err_submit += 1;
+                    self.set_present_err(format!("render_frame: {e}"));
+                    e
+                })?;
         } else {
             // Sem draws: só a limpeza no `rt_image`.
             let image = self.rt_image;
@@ -2056,8 +2066,17 @@ impl VulkanGpu {
     /// a fence. `load=false` limpa o alvo com `clear` (frame do
     /// `Present`); `load=true` preserva o conteúdo (flush do `readback`,
     /// frame em voo). Ao fim, `rt_image` fica em `TRANSFER_SRC_OPTIMAL`
-    /// (pronta para o `readback` copiar).
-    fn record_and_submit_frame(&mut self, load: bool, clear: ClearColor) -> EmuResult<()> {
+    /// (pronta para o `readback` copiar). `depth`/`stencil` são os
+    /// valores do último `Clear(ZBUFFER)`/`Clear(STENCIL)` (1.0/0 quando
+    /// não houve clear); com `load=true` são ignorados (o render pass
+    /// carrega o depth, não limpa).
+    fn record_and_submit_frame(
+        &mut self,
+        load: bool,
+        clear: ClearColor,
+        depth: f32,
+        stencil: u32,
+    ) -> EmuResult<()> {
         // A arena de scratch é por frame: o frame anterior já foi
         // submetido + esperado, então o reuso é seguro.
         self.scratch_offset = 0;
@@ -2257,10 +2276,7 @@ impl VulkanGpu {
                     },
                 },
                 vk::ClearValue {
-                    depth_stencil: vk::ClearDepthStencilValue {
-                        depth: 1.0,
-                        stencil: 0,
-                    },
+                    depth_stencil: vk::ClearDepthStencilValue { depth, stencil },
                 },
             ];
             let rp_begin = vk::RenderPassBeginInfo::default()
@@ -2780,13 +2796,29 @@ impl GpuBackend for VulkanGpu {
 
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()> {
         match cmd {
-            GpuCommand::Clear { color, .. } => {
-                // Um Clear apaga o alvo: draws pendentes de antes dele
-                // seriam apagados pelo clear (o HLE sempre limpa a cor).
-                if !self.pending_draws.is_empty() {
-                    self.pending_draws.clear();
+            GpuCommand::Clear {
+                color,
+                depth,
+                stencil,
+            } => {
+                // Um Clear de COR apaga o alvo: draws pendentes de antes
+                // dele seriam apagados pelo clear. Um Clear só de
+                // depth/stencil NÃO apaga a cor: os draws pendentes ficam,
+                // e o valor de depth/stencil vale para o próximo render
+                // pass (o backend é diferido — os draws só executam no
+                // `Present`).
+                if let Some(color) = color {
+                    if !self.pending_draws.is_empty() {
+                        self.pending_draws.clear();
+                    }
+                    self.clear_pending = Some(color);
                 }
-                self.clear_pending = Some(color);
+                if let Some(d) = depth {
+                    self.depth_clear_pending = Some(d);
+                }
+                if let Some(s) = stencil {
+                    self.stencil_clear_pending = Some(s);
+                }
                 Ok(())
             }
             GpuCommand::SetViewport(vp) => {
@@ -2911,8 +2943,15 @@ impl GpuBackend for VulkanGpu {
                     b: 0.0,
                     a: 1.0,
                 });
+                // Consome os valores de depth/stencil do último Clear
+                // (valem para este `Present`; sem Clear, 1.0/0). O consumo
+                // é aqui — não no `record_and_submit_frame` — para um
+                // Clear(ZBUFFER) num frame sem draws não vazar para o
+                // próximo frame.
+                let depth = self.depth_clear_pending.take().unwrap_or(1.0);
+                let stencil = self.stencil_clear_pending.take().unwrap_or(0);
                 if self.has_surface {
-                    self.present_surface(color)?;
+                    self.present_surface(color, depth, stencil)?;
                 } else if self.pending_draws.is_empty() {
                     // Sem draws: só a limpeza, como antes.
                     let image = self.rt_image;
@@ -2922,7 +2961,7 @@ impl GpuBackend for VulkanGpu {
                 } else {
                     // Frame com draws: render pass + draws, terminando com
                     // o alvo em TRANSFER_SRC_OPTIMAL para o readback.
-                    self.record_and_submit_frame(false, color)?;
+                    self.record_and_submit_frame(false, color, depth, stencil)?;
                 }
                 Ok(())
             }
@@ -3057,12 +3096,15 @@ impl GpuBackend for VulkanGpu {
             // apresentado, sem limpar. Se o alvo nunca foi apresentado
             // (UNDEFINED), não há o que preservar — limpa antes.
             let load = self.rt_layout != vk::ImageLayout::UNDEFINED;
+            // O flush carrega o depth (load=true): os valores de clear
+            // são ignorados e o `depth_clear_pending` NÃO é consumido —
+            // ele vale para o próximo `Present` com `load=false`.
             self.record_and_submit_frame(load, ClearColor {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
                 a: 1.0,
-            })?;
+            }, 1.0, 0)?;
         } else {
             // Garante que o trabalho anterior terminou antes de copiar.
             // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
@@ -4236,4 +4278,132 @@ mod tests {
         );
     }
 
+    /// Lote 5 (progress map round 3): `Clear(ZBUFFER, z)` usa `z` como
+    /// valor de limpeza do depth buffer no próximo render pass. Um
+    /// triângulo 3D (FVF 0x142, z=0.7) NÃO aparece quando o depth foi
+    /// limpo para 0.5 (0.7 > 0.5, teste Z LESS_OR_EQUAL reprova) e
+    /// aparece quando não houve clear de depth (padrão 1.0). Também
+    /// confere que o `Present` consome o valor pendente.
+    #[test]
+    fn clear_zbuffer_valor_decide_se_triangulo_3d_aparece() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Triângulo 0x142 (XYZ+DIFFUSE+TEX1, stride 24), difusa
+        // vermelha opaca (0xFFFF0000 = ARGB), z=0.7. Transform
+        // identidade: clip = (x, y, z, 1), NDC = (x, -y, z) — o
+        // triângulo cobre o centro do alvo 320x200.
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * 24,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.0, 0.5)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.7f32.to_le_bytes());
+            data.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        let identity: [f32; 16] = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let draw = || GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: None,
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZ_DIFFUSE_TEX1,
+            stride: 24,
+            transform: Some(identity),
+        };
+        let black = ClearColor {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let centro = |px: &[u8]| -> [u8; 3] {
+            let i = (100 * 320 + 160) * 4;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        let nao_pretos = |px: &[u8]| -> usize {
+            px.chunks_exact(4)
+                .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+                .count()
+        };
+
+        // Frame A: depth limpo para 0.5 — o triângulo (z=0.7) reprova
+        // no teste Z e não aparece: o readback é todo preto.
+        gpu.submit(GpuCommand::Clear {
+            color: Some(black),
+            depth: Some(0.5),
+            stencil: None,
+        })
+        .unwrap();
+        assert_eq!(gpu.depth_clear_pending, Some(0.5));
+        gpu.submit(draw()).unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        assert_eq!(
+            gpu.depth_clear_pending, None,
+            "Present consome o depth pendente"
+        );
+        let px = gpu.readback().unwrap();
+        assert_eq!(
+            centro(&px),
+            [0, 0, 0],
+            "triângulo z=0.7 não deveria aparecer com depth limpo para 0.5"
+        );
+        assert_eq!(
+            nao_pretos(&px),
+            0,
+            "nenhum pixel deveria ser pintado com depth limpo para 0.5"
+        );
+
+        // Frame B: sem clear de depth (padrão 1.0) — o triângulo passa
+        // no teste Z e aparece (centro não-preto).
+        gpu.submit(GpuCommand::Clear {
+            color: Some(black),
+            depth: None,
+            stencil: None,
+        })
+        .unwrap();
+        gpu.submit(draw()).unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        assert_ne!(
+            centro(&px),
+            [0, 0, 0],
+            "triângulo z=0.7 deveria aparecer sem clear de depth"
+        );
+        assert!(
+            nao_pretos(&px) > 1000,
+            "triângulo deveria pintar pixels, só {} não-pretos",
+            nao_pretos(&px)
+        );
+    }
 }

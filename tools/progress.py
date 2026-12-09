@@ -190,9 +190,13 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                      'status': 'done'},
                       'BeginStateBlock': {'note': 'Starts recording a state block; INVALIDCALL if already recording', 'status': 'done'},
                       'CaptureStateBlock': {'note': 'Re-captures the current state into an existing block', 'status': 'done'},
-                      'Clear': {'note': 'Target clear is real (GPU); depth/stencil clear is '
-                                        'ignored',
-                                'status': 'partial'},
+                      'Clear': {'note': 'Real per-flag clear (GPU): TARGET clears the '
+                                        'color, ZBUFFER clears the depth buffer to `z` '
+                                        '(render-pass clear value), STENCIL is recorded '
+                                        '(no stencil buffer yet — D32_SFLOAT); a '
+                                        'depth/stencil-only Clear does not wipe the color '
+                                        'or the pending draws',
+                                'status': 'done'},
                       'CopyRects': {'note': 'Real row-by-row copy between surfaces (format/depth validation, rects, pitch); GPU upload when the destination has a parent texture', 'status': 'done'},
                       'CreateAdditionalSwapChain': {'note': 'Real COM object; back-buffer size '
                                                             'stored for `GetBackBuffer`',
@@ -802,12 +806,12 @@ WIN32_DATA = {
         "UpdateWindow": _w("stub", "Returns 1 — no WM_PAINT is sent"),
         "ValidateRect": _w("stub", "Returns 1 — nothing is validated"),
         "wsprintfA": _w("done", "Real formatting (%s/%c/%d/%u/%x/%X, width, precision, padding) — byte-by-byte, no UTF-8 expansion"),
-        "wsprintfW": _w("stub", "Always 0 — never formats anything"),
+        "wsprintfW": _w("done", "Real wide formatting (%s wide / %S ANSI / %c / %C / %d / %i / %u / %x / %X, width, padding, %%) — mirror of wsprintfA over u16 units; returns the char count"),
     },
     "gdi32": {
         "ChoosePixelFormat": _w("partial", "Returns 1 (valid index) — no pixel format is actually chosen; there is only one virtual format"),
         "DescribePixelFormat": _w("done", "Writes a real 40-byte PIXELFORMATDESCRIPTOR (32bpp, double-buffer, OpenGL, 24-bit depth)"),
-        "GetDeviceCaps": _w("stub", "Returns 32 for ANY index — no device capability is actually reported"),
+        "GetDeviceCaps": _w("done", "Real table for the virtual display (1024x768, 96 DPI, 32 bpp): HORZRES/VERTRES, HORZSIZE/VERTSIZE mm, BITSPIXEL 32, LOGPIXELS 96, TECHNOLOGY DT_RASDISPLAY, RASTERCAPS/TEXTCAPS/CAPS, VREFRESH 60; unknown index returns 0"),
         "GetStockObject": _w("partial", "Returns a fixed handle 0x0003_0000 — no real stock object"),
         "SetPixelFormat": _w("partial", "Returns 1 — no pixel format is actually set (no OpenGL backend)"),
         "SwapBuffers": _w("partial", "Returns 1 — nothing is swapped (no GL context; the D3D8 Present path does the real presenting)"),
@@ -873,6 +877,7 @@ WIN32_DATA = {
         "_unlink": _w("done", "Real file removal via the VFS"),
         "_vsnprintf": _w("done", "Real format expansion via crt_format (va_list), truncated to n bytes"),
         "abort": _w("done", "Requests the emulator exit with code 3"),
+        "atof": _w("done", "Real C-style double parse (sign, exponent, inf/nan; return via x87 ST(0))"),
         "atan": _w("done", "Real double atan via x87 ST(0)"),
         "atan2": _w("done", "Real double atan2 via x87 ST(0)"),
         "atol": _w("done", "Real string-to-long parse (0 on failure)"),
@@ -946,6 +951,7 @@ WIN32_DATA = {
         "strncmp": _w("done", "Real bounded byte-wise comparison"),
         "strrchr": _w("done", "Real search for the last occurrence of a byte"),
         "strstr": _w("done", "Real substring search (returns a guest pointer)"),
+        "strtod": _w("done", "Real C-style double parse like atof; writes *endptr past the number (or the original address)"),
         "strtok": _w("done", "Real tokeniser with saved state across calls"),
         "tan": _w("done", "Real double tan via x87 ST(0)"),
         "time": _w("done", "Returns the real time in seconds since the epoch"),
@@ -1055,9 +1061,9 @@ DI_DATA = {
         "ConfigureDevices": _w("stub", "Returns success — no device is ever configured"),
         "CreateDevice": _w("done", "Creates the device COM object; the kind (keyboard/mouse/gamepad) comes from the GUID"),
         "EnumDevices": _w("done", "Calls the game's callback once per device with a real DIDEVICEINSTANCEA (stops on DIENUM_STOP)"),
-        "EnumDevicesBySemantics": _w("stub", "Returns success — the callback is never called"),
-        "FindDevice": _w("stub", "Returns DIERR_NOTFOUND — no device is ever found"),
-        "GetDeviceStatus": _w("stub", "Returns DIERR_NOTFOUND"),
+        "EnumDevicesBySemantics": _w("done", "Calls the game's callback once per device with a real DIDEVICEINSTANCEA (stops on DIENUM_STOP); the action-format filter is ignored — every device serves any action"),
+        "FindDevice": _w("done", "Finds a device by GUID or by instance name (case-insensitive) and writes guidInstance; DIERR_NOTFOUND when absent"),
+        "GetDeviceStatus": _w("done", "DI_OK for a known device GUID (keyboard/mouse/gamepad), DIERR_NOTFOUND otherwise"),
         "Initialize": _w("stub", "Returns success — nothing is initialised"),
         "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
     },
@@ -1068,27 +1074,27 @@ DI_DATA = {
         "EnumCreatedEffectObjects": _w("stub", "Returns success — the callback is never called"),
         "EnumEffects": _w("stub", "Returns success — the callback is never called"),
         "EnumEffectsInFile": _w("stub", "Returns success — no file is read"),
-        "EnumObjects": _w("stub", "Returns success — the callback is never called (the CRT chkesp fix only corrected the arg count)"),
+        "EnumObjects": _w("done", "Calls the game's callback once per real object (256 keyboard keys, mouse 3 axes + 8 buttons, gamepad 6 axes + 12 buttons) with a real DIDEVICEOBJECTINSTANCEA (316 bytes); DIDFT_* filter selects by family; stops on DIENUM_STOP"),
         "Escape": _w("stub", "Returns success — no escape command is sent"),
         "GetCapabilities": _w("done", "Writes a real 44-byte DIDEVCAPS: dwSize=44, dwFlags DIDC_ATTACHED|DIDC_EMULATED, dwDevType, dwAxes/dwButtons/dwPOVs per kind (keyboard 0/0, mouse 3/8, gamepad 6/12)"),
         "GetDeviceData": _w("stub", "Returns success — no buffered input data is ever returned"),
-        "GetDeviceInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
+        "GetDeviceInfo": _w("done", "Writes the real DIDEVICEINSTANCEA of this device (same struct as EnumDevices); dwSize < 580 (and != 0) returns DIERR_INVALIDPARAM"),
         "GetDeviceState": _w("done", "THE input path: returns the LIVE emu-input state keyed by SIZE (256 = keyboard 0x80 where pressed, 20 = DIMOUSESTATE2 with relative deltas consumed on read, 272 = DIJOYSTATE2 with analog sticks in [-1000,1000], POVs centered, 12 buttons); EMU_AUTOENTER pulse is OR-ed into the 256-byte read"),
         "GetEffectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
         "GetForceFeedbackState": _w("partial", "Writes 0 — no force-feedback state exists"),
         "GetImageInfo": _w("stub", "Returns success — no image info is returned"),
-        "GetObjectInfo": _w("stub", "Returns DIERR_OBJECTNOTFOUND"),
-        "GetProperty": _w("stub", "Returns success — no property is read"),
+        "GetObjectInfo": _w("done", "Writes the real DIDEVICEOBJECTINSTANCEA of the requested object (DIPH_BYOFFSET by data-format offset, DIPH_BYID by dwType); DIERR_OBJECTNOTFOUND when absent"),
+        "GetProperty": _w("done", "Reads the DIPROPHEADER and writes the stored value (or the real default) into the DIPROPDWORD/DIPROPRANGE; unknown property returns DIERR_UNSUPPORTED; arg count fixed 3 -> 2 (real COM signature)"),
         "Initialize": _w("stub", "Returns success — nothing is initialised"),
         "Poll": _w("done", "Returns DI_OK — the state is always live, so there is nothing to poll (no-op by design)"),
         "RunControlPanel": _w("stub", "Returns success — no control panel exists"),
         "SendDeviceData": _w("stub", "Returns success — no data is sent to the device"),
         "SendForceFeedbackCommand": _w("stub", "Returns success — no command is sent"),
         "SetActionMap": _w("stub", "Returns success — no action map is stored"),
-        "SetCooperativeLevel": _w("stub", "Returns success — the cooperative level is never stored"),
-        "SetDataFormat": _w("stub", "Returns success — the data format is never stored (GetDeviceState is size-keyed instead)"),
+        "SetCooperativeLevel": _w("done", "Stores hwnd (data[1]) and flags (data[2]); exactly one of DISCL_EXCLUSIVE/NONEXCLUSIVE is required, otherwise DIERR_INVALIDPARAM"),
+        "SetDataFormat": _w("done", "Stores the format pointer (data[3]); NULL returns DIERR_INVALIDPARAM (GetDeviceState stays size-keyed)"),
         "SetEventNotification": _w("stub", "Returns success — no event is ever signalled"),
-        "SetProperty": _w("stub", "Returns success — no property is stored"),
+        "SetProperty": _w("done", "Validates and stores properties per (device, prop, object): BUFFERSIZE/AXISMODE/DEADZONE/SATURATION/RANGE/FFGAIN/FFLOAD/GRANULARITY/APPDATA/AUTOCENTER/CALIBRATIONMODE with real defaults; out-of-range values return DIERR_INVALIDPARAM; unknown property returns DIERR_UNSUPPORTED"),
         "Unacquire": _w("done", "Clears the acquired flag for the device (static set keyed by `this`)"),
         "WriteEffectToFile": _w("stub", "Returns success — nothing is written"),
     },
@@ -1195,8 +1201,12 @@ DS_DATA = {
 # (CLSID_FilterGraph) lives in crates/emu-core/src/lib.rs and the dispatch
 # routing in crates/emu-core/src/d3d8.rs — see
 # out/validate-render/directshow-findings.md §6.
-# D3DX8 has no d3dx8.dll module at all; the only D3DX reference in the code
-# is a comment — the ortho matrix is computed inline in d3d8.rs.
+# D3DX8: the 7 pure-math exports are implemented as `d3dx8_module()` in
+# crates/emu-core/src/d3d8.rs and registered in `Machine::new` (the
+# registration waited for the Madagascar TEMP-DIAG to leave lib.rs); the
+# ortho matrix is still computed inline in d3d8.rs for the draw fallback.
+# The 5 texture/buffer/surface exports need the device COM dispatch,
+# unavailable from an HLE handler.
 
 DSHOW_INTERFACES = [
     ("IGraphBuilder", "IMPLEMENTED (stub): RenderFile pretends the file loaded (S_OK)"),
@@ -1215,13 +1225,13 @@ D3DX_EXPORTS = [
     ("D3DXCreateTexture", "Creates a texture from a description"),
     ("D3DXCreateTextureFromFile", "Loads a texture from a file (dds/bmp)"),
     ("D3DXCreateTextureFromFileInMemory", "Loads a texture from a memory buffer"),
-    ("D3DXMatrixOrthoOffCenterLH", "Ortho projection — computed INLINE in d3d8.rs, not via D3DX"),
-    ("D3DXMatrixPerspectiveFovLH", "Perspective projection"),
-    ("D3DXMatrixLookAtLH", "View matrix"),
-    ("D3DXMatrixMultiply", "Matrix multiply"),
-    ("D3DXMatrixIdentity", "Identity matrix"),
-    ("D3DXVec3Normalize", "Normalises a 3-vector"),
-    ("D3DXVec3TransformCoord", "Transforms a 3-vector by a matrix"),
+    ("D3DXMatrixOrthoOffCenterLH", "IMPLEMENTED: ortho projection (row-major, v * M) — cross-checked against the inline ortho fallback in d3d8.rs"),
+    ("D3DXMatrixPerspectiveFovLH", "IMPLEMENTED: perspective projection (1/tan(fovy/2), zf/(zf-zn))"),
+    ("D3DXMatrixLookAtLH", "IMPLEMENTED: view matrix (zaxis = normalize(at-eye), xaxis = normalize(up x zaxis))"),
+    ("D3DXMatrixMultiply", "IMPLEMENTED: matrix multiply (row-major, pOut = pM1 * pM2)"),
+    ("D3DXMatrixIdentity", "IMPLEMENTED: identity matrix"),
+    ("D3DXVec3Normalize", "IMPLEMENTED: normalises a 3-vector (zero vector -> (0,0,0))"),
+    ("D3DXVec3TransformCoord", "IMPLEMENTED: transforms a 3-vector by a matrix, with w divide"),
     ("D3DXCreateBuffer", "Creates a data buffer"),
     ("D3DXLoadSurfaceFromFile", "Loads a surface from a file"),
 ]
@@ -1728,12 +1738,14 @@ def render_json(sections):
             "IMediaControl. IMediaPosition is implemented (state round-trip).",
         },
         "d3dx8": {
-            "implemented": 0,
+            "implemented": 7,
             "exports": [
                 {"name": name, "note": note} for name, note in D3DX_EXPORTS
             ],
-            "note": "Absent: no d3dx8.dll module. The ortho matrix is computed "
-            "inline in crates/emu-core/src/d3d8.rs, not via D3DX.",
+            "note": "Module `d3dx8.dll` registered in `Machine::new` "
+            "(`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 7/12 math "
+            "exports implemented). The 5 texture/buffer/surface exports "
+            "need the device COM dispatch, unavailable from an HLE handler.",
         },
         "jit": {
             "coverage_dynamic_pct": JIT_DATA["coverage_dynamic_pct"],
@@ -1899,9 +1911,12 @@ def render_md(sections):
     lines.append("## D3DX8")
     lines.append("")
     lines.append(
-        "**Absent — 0 implemented.** No `d3dx8.dll` module. The only D3DX "
-        "reference in the code is a comment — the ortho matrix is computed "
-        "inline in `crates/emu-core/src/d3d8.rs`, not via D3DX. These are the "
+        "**7/12 implemented.** The `d3dx8.dll` module is registered in "
+        "`Machine::new` (`d3dx8_module()` in "
+        "`crates/emu-core/src/d3d8.rs`, the 7 pure-math exports). The "
+        "ortho matrix is still computed inline in `d3d8.rs` for the draw "
+        "fallback. The 5 texture/buffer/surface exports need the device "
+        "COM dispatch, unavailable from an HLE handler. These are the "
         "exports a game would normally call:"
     )
     lines.append("")
@@ -2007,7 +2022,10 @@ def main(argv):
             f"({totals['percent']}%), {totals['partial']} partial, {totals['stub']} stubs"
         )
     print(f"DirectShow: 10/10 interfaces implemented (minimal stub)")
-    print(f"D3DX8: 0 implemented (absent)")
+    d3dx_impl = sum(
+        1 for _name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
+    )
+    print(f"D3DX8: {d3dx_impl}/{len(D3DX_EXPORTS)} implemented")
     print(
         f"JIT: ~{JIT_DATA['coverage_dynamic_pct']}% of boot instructions translated, "
         f"{JIT_DATA['verify_500m_divergences']} divergences in VERIFY 500M"

@@ -16,10 +16,10 @@
     {
       "name": "IDirect3DDevice8",
       "total": 94,
-      "implemented": 80,
-      "partial": 5,
+      "implemented": 81,
+      "partial": 4,
       "stub": 9,
-      "percent": 85
+      "percent": 86
     },
     {
       "name": "IDirect3DCubeTexture8",
@@ -96,10 +96,10 @@
   ],
   "total": {
     "total": 195,
-    "implemented": 170,
-    "partial": 6,
+    "implemented": 171,
+    "partial": 5,
     "stub": 19,
-    "percent": 87
+    "percent": 88
   },
   "win32": {
     "interfaces": [
@@ -113,8 +113,8 @@
       },
       {
         "name": "msvcrt",
-        "total": 131,
-        "implemented": 123,
+        "total": 133,
+        "implemented": 125,
         "partial": 4,
         "stub": 4,
         "percent": 94
@@ -122,10 +122,10 @@
       {
         "name": "user32",
         "total": 81,
-        "implemented": 42,
+        "implemented": 43,
         "partial": 13,
-        "stub": 26,
-        "percent": 52
+        "stub": 25,
+        "percent": 53
       },
       {
         "name": "winmm",
@@ -154,10 +154,10 @@
       {
         "name": "gdi32",
         "total": 6,
-        "implemented": 1,
+        "implemented": 2,
         "partial": 4,
-        "stub": 1,
-        "percent": 17
+        "stub": 0,
+        "percent": 33
       },
       {
         "name": "ole32",
@@ -185,10 +185,10 @@
       }
     ],
     "total": {
-      "total": 422,
-      "implemented": 303,
+      "total": 424,
+      "implemented": 307,
       "partial": 57,
-      "stub": 62,
+      "stub": 60,
       "percent": 72
     }
   },
@@ -197,18 +197,18 @@
       {
         "name": "IDirectInputDevice8",
         "total": 29,
-        "implemented": 5,
+        "implemented": 12,
         "partial": 1,
-        "stub": 23,
-        "percent": 17
+        "stub": 16,
+        "percent": 41
       },
       {
         "name": "IDirectInput8",
         "total": 8,
-        "implemented": 2,
+        "implemented": 5,
         "partial": 0,
-        "stub": 6,
-        "percent": 25
+        "stub": 3,
+        "percent": 62
       },
       {
         "name": "dinput8.dll",
@@ -221,10 +221,10 @@
     ],
     "total": {
       "total": 38,
-      "implemented": 8,
+      "implemented": 18,
       "partial": 1,
-      "stub": 29,
-      "percent": 21
+      "stub": 19,
+      "percent": 47
     }
   },
   "directsound": {
@@ -355,7 +355,7 @@
     "note": "Minimal stub (10/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is implemented (state round-trip)."
   },
   "d3dx8": {
-    "implemented": 0,
+    "implemented": 7,
     "exports": [
       {
         "name": "D3DXCreateTexture",
@@ -371,31 +371,31 @@
       },
       {
         "name": "D3DXMatrixOrthoOffCenterLH",
-        "note": "Ortho projection \u2014 computed INLINE in d3d8.rs, not via D3DX"
+        "note": "IMPLEMENTED: ortho projection (row-major, v * M) \u2014 cross-checked against the inline ortho fallback in d3d8.rs"
       },
       {
         "name": "D3DXMatrixPerspectiveFovLH",
-        "note": "Perspective projection"
+        "note": "IMPLEMENTED: perspective projection (1/tan(fovy/2), zf/(zf-zn))"
       },
       {
         "name": "D3DXMatrixLookAtLH",
-        "note": "View matrix"
+        "note": "IMPLEMENTED: view matrix (zaxis = normalize(at-eye), xaxis = normalize(up x zaxis))"
       },
       {
         "name": "D3DXMatrixMultiply",
-        "note": "Matrix multiply"
+        "note": "IMPLEMENTED: matrix multiply (row-major, pOut = pM1 * pM2)"
       },
       {
         "name": "D3DXMatrixIdentity",
-        "note": "Identity matrix"
+        "note": "IMPLEMENTED: identity matrix"
       },
       {
         "name": "D3DXVec3Normalize",
-        "note": "Normalises a 3-vector"
+        "note": "IMPLEMENTED: normalises a 3-vector (zero vector -> (0,0,0))"
       },
       {
         "name": "D3DXVec3TransformCoord",
-        "note": "Transforms a 3-vector by a matrix"
+        "note": "IMPLEMENTED: transforms a 3-vector by a matrix, with w divide"
       },
       {
         "name": "D3DXCreateBuffer",
@@ -406,7 +406,7 @@
         "note": "Loads a surface from a file"
       }
     ],
-    "note": "Absent: no d3dx8.dll module. The ortho matrix is computed inline in crates/emu-core/src/d3d8.rs, not via D3DX."
+    "note": "Module `d3dx8.dll` registered in `Machine::new` (`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 7/12 math exports implemented). The 5 texture/buffer/surface exports need the device COM dispatch, unavailable from an HLE handler."
   },
   "jit": {
     "coverage_dynamic_pct": 99.7,

@@ -2361,3 +2361,83 @@ fn d3d8_reset_syncs_display_to_backbuffer() {
     assert_eq!((ret, n), (0, 1));
     assert_eq!(m.display_size(), (800, 600));
 }
+
+/// Lote 5 (progress map round 3): `Clear` com as flags `D3DCLEAR_*`.
+/// Um Clear só de ZBUFFER (flags=2) ou só de STENCIL (flags=4) NÃO
+/// limpa a cor: `last_clear` fica como estava (None no início). Um
+/// Clear com TARGET|ZBUFFER registra a cor. Antes, qualquer Clear
+/// registrava a cor (preto quando TARGET não estava setado) e apagava
+/// os draws pendentes.
+#[test]
+fn d3d8_clear_zbuffer_sozinho_nao_limpa_a_cor() {
+    let mut m = emu_core::Machine::new().unwrap();
+    m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));
+    m.gpu.as_mut().unwrap().init().unwrap();
+
+    let stack = 0x3000_0000u32;
+    m.mem
+        .map_region(
+            stack - 0x1000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let this = 0x1000_0000u32;
+    m.regs.ecx = this;
+
+    // Clear(ZBUFFER, z=0.5): sem TARGET — a cor NÃO é limpa.
+    let z = 0.5f32.to_bits();
+    let args: [u32; 8] = [0, 0, 2 /*D3DCLEAR_ZBUFFER*/, 0, z, 0, 0, 0];
+    let mut sp = stack;
+    for a in args.iter().rev() {
+        sp -= 4;
+        m.mem.write_u32(sp, *a).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 36, this, &args).unwrap();
+    assert_eq!(ret, 0, "Clear(ZBUFFER) deve retornar D3D_OK");
+    assert_eq!(n, 6, "Clear tem 6 argumentos");
+    assert!(
+        m.last_clear.is_none(),
+        "Clear só de ZBUFFER não deve registrar cor de limpeza"
+    );
+
+    // Clear(STENCIL, stencil=3): sem TARGET — a cor NÃO é limpa.
+    let args: [u32; 8] = [0, 0, 4 /*D3DCLEAR_STENCIL*/, 0, 0, 3, 0, 0];
+    let mut sp = stack;
+    for a in args.iter().rev() {
+        sp -= 4;
+        m.mem.write_u32(sp, *a).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 36, this, &args).unwrap();
+    assert_eq!(ret, 0, "Clear(STENCIL) deve retornar D3D_OK");
+    assert_eq!(n, 6);
+    assert!(
+        m.last_clear.is_none(),
+        "Clear só de STENCIL não deve registrar cor de limpeza"
+    );
+
+    // Clear(TARGET|ZBUFFER, vermelho, z=0.5): a cor É registrada.
+    let color: u32 = 0xFFFF_0000;
+    let args: [u32; 8] = [0, 0, 3 /*TARGET|ZBUFFER*/, color, z, 0, 0, 0];
+    let mut sp = stack;
+    for a in args.iter().rev() {
+        sp -= 4;
+        m.mem.write_u32(sp, *a).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 36, this, &args).unwrap();
+    assert_eq!(ret, 0, "Clear(TARGET|ZBUFFER) deve retornar D3D_OK");
+    assert_eq!(n, 6);
+    let c = m.last_clear.expect("Clear com TARGET deve registrar a cor");
+    assert!((c.r - 1.0).abs() < 0.01, "r ~ 1.0 (vermelho)");
+    assert!((c.g - 0.0).abs() < 0.01, "g ~ 0.0");
+    assert!((c.b - 0.0).abs() < 0.01, "b ~ 0.0");
+}

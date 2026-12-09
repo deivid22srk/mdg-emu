@@ -627,9 +627,147 @@ fn get_stock_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0003_0000)
 }
 
-fn wsprintf_w(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Não formatamos; devolve 0 (o jogo raramente depende disso no menu).
-    Ok(0)
+/// Lê uma string UTF-16 (unidades u16 little-endian, terminada em 0)
+/// da memória do guest. Não há `memory_read_u16` no trait — lê 2 bytes
+/// por unidade com `memory_read_u8`.
+fn read_wide_cstr(ctx: &mut dyn HleContext, addr: u32, max_units: usize) -> EmuResult<Vec<u16>> {
+    let mut out = Vec::new();
+    let mut p = addr;
+    for _ in 0..max_units {
+        let lo = ctx.memory_read_u8(p)? as u16;
+        let hi = ctx.memory_read_u8(p + 1)? as u16;
+        let u = lo | (hi << 8);
+        if u == 0 {
+            break;
+        }
+        out.push(u);
+        p += 2;
+    }
+    Ok(out)
+}
+
+/// `wsprintfW(lpOut, lpFmt, ...)`: a versão wide de `wsprintfA`, espelho
+/// dela sobre unidades u16 (ver `wsprintf_a`): formata e devolve o número
+/// de caracteres (unidades u16, sem o NUL). Variádico (__cdecl): o HLE só
+/// desempilha o endereço de retorno (registrado com 0 args). Suporta
+/// %s (wide) %S (ANSI) %c (wide) %C (ANSI) %d %i %u %x %X %% com
+/// largura/preenchimento. A saída é UTF-16 + NUL (2 bytes zero).
+fn wsprintf_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    let fmt = read_wide_cstr(ctx, fmt_ptr, 4096)?;
+    let mut result: Vec<u16> = Vec::new();
+    let mut arg_idx = 2u32;
+    let mut it = fmt.iter().copied().peekable();
+    while let Some(c) = it.next() {
+        if c != b'%' as u16 {
+            result.push(c);
+            continue;
+        }
+        if it.peek() == Some(&(b'%' as u16)) {
+            it.next();
+            result.push(b'%' as u16);
+            continue;
+        }
+        let mut left = false;
+        let mut zero = false;
+        loop {
+            match it.peek() {
+                Some(&x) if x == b'-' as u16 => {
+                    left = true;
+                    it.next();
+                }
+                Some(&x) if x == b'0' as u16 => {
+                    zero = true;
+                    it.next();
+                }
+                Some(&x) if x == b'+' as u16 || x == b' ' as u16 || x == b'#' as u16 => {
+                    it.next();
+                }
+                _ => break,
+            }
+        }
+        let mut width_digits: Vec<u16> = Vec::new();
+        while let Some(&d) = it.peek() {
+            if (d as u8).is_ascii_digit() {
+                width_digits.push(d);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        let width: usize = width_digits
+            .iter()
+            .fold(0usize, |acc, &d| acc * 10 + (d - b'0' as u16) as usize);
+        let mut prec: Option<usize> = None;
+        if it.peek() == Some(&(b'.' as u16)) {
+            it.next();
+            let mut prec_digits: Vec<u16> = Vec::new();
+            while let Some(&d) = it.peek() {
+                if (d as u8).is_ascii_digit() {
+                    prec_digits.push(d);
+                    it.next();
+                } else {
+                    break;
+                }
+            }
+            prec = Some(
+                prec_digits
+                    .iter()
+                    .fold(0usize, |acc, &d| acc * 10 + (d - b'0' as u16) as usize),
+            );
+        }
+        let spec = it.next().unwrap_or(0);
+        let arg = ctx.arg32(arg_idx)?;
+        arg_idx += 1;
+        let mut piece: Vec<u16> = match spec {
+            x if x == b's' as u16 => {
+                let s = read_wide_cstr(ctx, arg, 8192)?;
+                match prec {
+                    Some(p) => s.into_iter().take(p).collect(),
+                    None => s,
+                }
+            }
+            x if x == b'S' as u16 => {
+                // %S no W = string ANSI: cada byte vira uma unidade u16.
+                let s = ctx.memory_read_cstr(arg, 8192)?;
+                let s: Vec<u16> = s.iter().map(|&b| b as u16).collect();
+                match prec {
+                    Some(p) => s.into_iter().take(p).collect(),
+                    None => s,
+                }
+            }
+            x if x == b'c' as u16 => vec![arg as u16],
+            x if x == b'C' as u16 => vec![(arg as u8) as u16],
+            x if x == b'd' as u16 || x == b'i' as u16 => {
+                (arg as i32).to_string().chars().map(|ch| ch as u16).collect()
+            }
+            x if x == b'u' as u16 => arg.to_string().chars().map(|ch| ch as u16).collect(),
+            x if x == b'x' as u16 => format!("{arg:x}").chars().map(|ch| ch as u16).collect(),
+            x if x == b'X' as u16 => format!("{arg:X}").chars().map(|ch| ch as u16).collect(),
+            _ => vec![b'%' as u16, spec],
+        };
+        if piece.len() < width {
+            let pad = width - piece.len();
+            let padch = if zero && !left { b'0' as u16 } else { b' ' as u16 };
+            if left {
+                piece.resize(piece.len() + pad, padch);
+            } else {
+                let mut p = vec![padch; pad];
+                p.append(&mut piece);
+                piece = p;
+            }
+        }
+        result.extend_from_slice(&piece);
+    }
+    let len = result.len() as u32;
+    let mut bytes: Vec<u8> = Vec::with_capacity(result.len() * 2 + 2);
+    for u in &result {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]); // NUL wide
+    ctx.memory_write_buf(out, &bytes)?;
+    Ok(len)
 }
 
 /// `wsprintfA(lpOut, lpFmt, ...)`: formata como sprintf e devolve o número
@@ -1398,8 +1536,54 @@ fn swap_buffers(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn get_device_caps(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(32)
+/// `GetDeviceCaps(hdc, nIndex)`: devolve a capacidade real do display
+/// virtual (`ctx.display_size()`, 1024x768 por omissão, 96 DPI, 32 bpp).
+/// Tabela conforme Microsoft Learn (`GetDeviceCaps`): tamanhos em mm via
+/// `MulDiv(res, 254, 96*10)` (arredondado); `NUMCOLORS`/`NUMBRUSHES`/
+/// `NUMPENS`/`NUMFONTS` = -1 (true color / dependente do dispositivo);
+/// caps de curva/linha/polígono/texto/raster = todos os bits do driver de
+/// display; `LOGPIXELSX/Y` = 96; `VREFRESH` = 60; índice desconhecido = 0.
+fn get_device_caps(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let index = ctx.arg32(1)?;
+    let (w, h) = ctx.display_size();
+    let mm = |px: u32| (px * 254 + 480) / 960;
+    let v: u32 = match index {
+        0 => 0x300,            // DRIVERVERSION
+        2 => 1,                // TECHNOLOGY: DT_RASDISPLAY
+        4 => mm(w),            // HORZSIZE (mm)
+        6 => mm(h),            // VERTSIZE (mm)
+        8 => w,                // HORZRES (px)
+        10 => h,               // VERTRES (px)
+        12 => 32,              // BITSPIXEL
+        14 => 1,               // PLANES
+        16 => 0xffff_ffff,     // NUMBRUSHES (-1)
+        18 => 0xffff_ffff,     // NUMPENS (-1)
+        20 => 0,               // PDEVICESIZE (0 p/ display)
+        22 => 0xffff_ffff,     // NUMFONTS (-1)
+        24 => 0xffff_ffff,     // NUMCOLORS (-1: true color)
+        28 => 0x1ff,           // CURVECAPS
+        30 => 0xfe,            // LINECAPS
+        32 => 0x1ff,           // POLYGONALCAPS
+        34 => 0x1_ffff,        // TEXTCAPS
+        36 => 1,               // CLIPCAPS: CP_RECTANGLE
+        38 => 0x3ff,           // RASTERCAPS
+        40 => 36,              // ASPECTX
+        42 => 36,              // ASPECTY
+        44 => 51,              // ASPECTXY
+        88 => 96,              // LOGPIXELSX
+        90 => 96,              // LOGPIXELSY
+        104 => 0,              // SIZEPALETTE (sem paleta)
+        106 => 0,              // NUMRESERVED
+        108 => 24,             // COLORRES (bits de cor)
+        116 => 60,             // VREFRESH (Hz)
+        117 => h,              // DESKTOPVERTRES
+        118 => w,              // DESKTOPHORZRES
+        119 => 4,              // BLTALIGNMENT
+        120 => 0x1f,           // SHADEBLENDCAPS (alpha + gradiente)
+        121 => 2,              // COLORMGMTCAPS: CM_GAMMA_RAMP
+        _ => 0,
+    };
+    Ok(v)
 }
 
 /// Constante pública para o `emu-core` (HINSTANCE sintético).

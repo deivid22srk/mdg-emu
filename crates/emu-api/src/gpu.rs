@@ -119,9 +119,12 @@ pub struct Viewport {
 /// Um comando de desenho/estado no fluxo independente de API.
 #[derive(Debug, Clone)]
 pub enum GpuCommand {
-    /// Limpa a superfície de renderização atual.
+    /// Limpa a superfície de renderização atual. Cada alvo só é limpo
+    /// se o `Option` correspondente for `Some`: `color` = `D3DCLEAR_TARGET`,
+    /// `depth` = `D3DCLEAR_ZBUFFER` (valor em [0,1]), `stencil` =
+    /// `D3DCLEAR_STENCIL`. Um Clear só de depth/stencil não apaga a cor.
     Clear {
-        color: ClearColor,
+        color: Option<ClearColor>,
         depth: Option<f32>,
         stencil: Option<u32>,
     },

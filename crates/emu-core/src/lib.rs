@@ -1402,6 +1402,10 @@ impl Machine {
                 r.add_module(emu_win32_ui::gdi_module());
                 r.add_module(d3d8_module());
                 r.add_module(d3d8d_module());
+                // D3DX8 (lote 6, round 3): as 7 funções de matemática pura
+                // vivem em `crate::d3d8` (`d3dx8_module()`); o registro
+                // esperou o TEMP-DIAG-MENU4 do Madagascar sair do lib.rs.
+                r.add_module(crate::d3d8::d3dx8_module());
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
                 r.add_module(winmm_module());

@@ -1725,6 +1725,555 @@ fn didevcaps(kind: u32) -> [u8; 44] {
     buf
 }
 
+/// Códigos de erro DirectInput (`dinput.h` / Microsoft Learn "Return
+/// Values"): `DIERR_INVALIDPARAM` = `E_INVALIDARG` (0x80070057);
+/// `DIERR_UNSUPPORTED` é igual a `E_NOTIMPL` (0x80004001) — a
+/// documentação diz isso explicitamente.
+const DIERR_INVALIDPARAM: u32 = 0x8007_0057;
+const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
+/// `DIERR_NOTFOUND` / `DIERR_OBJECTNOTFOUND`: os literais que o código
+/// já usava (`0x8007_0000` / `0x8007_0001`).
+const DIERR_NOTFOUND: u32 = 0x8007_0000;
+const DIERR_OBJECTNOTFOUND: u32 = 0x8007_0001;
+
+/// Identificadores de propriedade DirectInput (`DIPROP_*`, `dinput.h`):
+/// `MAKEDIPROP(n)` — o "GUID" é o inteiro `n` nos primeiros 4 bytes,
+/// resto zero (verificado contra o `dinput.h` do Wine / `dinput8wrapper`).
+const DIPROP_BUFFERSIZE: u32 = 1;
+const DIPROP_AXISMODE: u32 = 2;
+const DIPROP_DEADZONE: u32 = 3;
+const DIPROP_FFGAIN: u32 = 4;
+const DIPROP_FFLOAD: u32 = 5;
+const DIPROP_GRANULARITY: u32 = 6;
+const DIPROP_RANGE: u32 = 7;
+const DIPROP_SATURATION: u32 = 8;
+const DIPROP_APPDATA: u32 = 12;
+const DIPROP_AUTOCENTER: u32 = 13;
+const DIPROP_CALIBRATIONMODE: u32 = 14;
+
+/// `DIPH_*`: como `dwObj` identifica o objeto (`DIPROPHEADER`).
+const DIPH_DEVICE: u32 = 0;
+const DIPH_BYOFFSET: u32 = 1;
+const DIPH_BYID: u32 = 2;
+
+/// `DIDFT_*`: filtro de tipo de objeto (`EnumObjects`) e byte baixo de
+/// `dwType` de um objeto.
+const DIDFT_RELAXIS: u32 = 0x0000_0001;
+const DIDFT_ABSAXIS: u32 = 0x0000_0002;
+const DIDFT_AXIS: u32 = 0x0000_0003;
+const DIDFT_PSHBUTTON: u32 = 0x0000_0004;
+const DIDFT_TGLBUTTON: u32 = 0x0000_0008;
+const DIDFT_BUTTON: u32 = 0x0000_000c;
+const DIDFT_POV: u32 = 0x0000_0010;
+const DIDFT_ALL: u32 = 0x0000_0000;
+
+/// GUIDs de tipos de objeto DirectInput (família 0xA36D02xx, mesma de
+/// `GUID_SysKeyboard`): bytes na ordem em memória.
+const GUID_X_AXIS: [u8; 16] = [
+    0xe0, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_Y_AXIS: [u8; 16] = [
+    0xe1, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_Z_AXIS: [u8; 16] = [
+    0xe2, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_RX_AXIS: [u8; 16] = [
+    0xf4, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_RY_AXIS: [u8; 16] = [
+    0xf5, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_RZ_AXIS: [u8; 16] = [
+    0xf6, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_BUTTON: [u8; 16] = [
+    0xf0, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+const GUID_KEY: [u8; 16] = [
+    0x20, 0x82, 0x72, 0x55, 0x3c, 0xd3, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+
+/// Tamanho de `DIDEVICEOBJECTINSTANCEA`: `dwSize`(4) + `guidType`(16) +
+/// `dwOfs`(4) + `dwType`(4) + `dwFlags`(4) + `tszName[260]` +
+/// `dwFFMaxForce`(4) + `dwFFForceResolution`(4) + `wCollectionNumber`(2) +
+/// `wDesignatorIndex`(2) + `wUsagePage`(2) + `wUsage`(2) + `dwDimension`(4)
+/// + `wExponent`(2) + `wReportId`(2) = 316 bytes.
+const DIDEVICEOBJECTINSTANCE_SIZE: u32 = 316;
+
+/// Dispositivos da plataforma: (guidInstance, dwDevType, nome). Mesma
+/// ordem do `EnumDevices` (teclado, mouse, gamepad).
+fn di_devices() -> [([u8; 16], u32, &'static str); 3] {
+    [
+        (GUID_SYS_KEYBOARD, DI8DEVTYPE_KEYBOARD, "Keyboard"),
+        (GUID_SYS_MOUSE, DI8DEVTYPE_MOUSE, "Mouse"),
+        (GUID_EMU_GAMEPAD, DI8DEVTYPE_GAMEPAD, "Gamepad"),
+    ]
+}
+
+fn di_device_by_guid(guid: &[u8; 16]) -> Option<([u8; 16], u32, &'static str)> {
+    di_devices().into_iter().find(|(g, _, _)| g == guid)
+}
+
+fn di_device_by_name(name: &str) -> Option<([u8; 16], u32, &'static str)> {
+    di_devices()
+        .into_iter()
+        .find(|(_, _, n)| n.eq_ignore_ascii_case(name))
+}
+
+/// Um objeto DirectInput (eixo, botão, POV, tecla): o que o
+/// `EnumObjects`/`GetObjectInfo` devolve num `DIDEVICEOBJECTINSTANCEA`.
+struct DiObject {
+    guid_type: [u8; 16],
+    ofs: u32,
+    dw_type: u32,
+    name: &'static str,
+}
+
+/// Nome (ANSI) de uma tecla pelo DIK, como o DirectInput real devolve no
+/// `tszName` do `EnumObjects` do teclado.
+fn di_key_name(dik: u32) -> &'static str {
+    match dik {
+        0x01 => "Escape",
+        0x02 => "1",
+        0x03 => "2",
+        0x04 => "3",
+        0x05 => "4",
+        0x06 => "5",
+        0x07 => "6",
+        0x08 => "7",
+        0x09 => "8",
+        0x0A => "9",
+        0x0B => "0",
+        0x0C => "-",
+        0x0D => "=",
+        0x0E => "Backspace",
+        0x0F => "Tab",
+        0x10 => "Q",
+        0x11 => "W",
+        0x12 => "E",
+        0x13 => "R",
+        0x14 => "T",
+        0x15 => "Y",
+        0x16 => "U",
+        0x17 => "I",
+        0x18 => "O",
+        0x19 => "P",
+        0x1A => "[",
+        0x1B => "]",
+        0x1C => "Return",
+        0x1D => "Left Ctrl",
+        0x1E => "A",
+        0x1F => "S",
+        0x20 => "D",
+        0x21 => "F",
+        0x22 => "G",
+        0x23 => "H",
+        0x24 => "J",
+        0x25 => "K",
+        0x26 => "L",
+        0x27 => ";",
+        0x28 => "'",
+        0x29 => "`",
+        0x2A => "Left Shift",
+        0x2B => "\\",
+        0x2C => "Z",
+        0x2D => "X",
+        0x2E => "C",
+        0x2F => "V",
+        0x30 => "B",
+        0x31 => "N",
+        0x32 => "M",
+        0x33 => ",",
+        0x34 => ".",
+        0x35 => "/",
+        0x36 => "Right Shift",
+        0x37 => "Num *",
+        0x38 => "Left Alt",
+        0x39 => "Space",
+        0x3A => "Caps Lock",
+        0x3B => "F1",
+        0x3C => "F2",
+        0x3D => "F3",
+        0x3E => "F4",
+        0x3F => "F5",
+        0x40 => "F6",
+        0x41 => "F7",
+        0x42 => "F8",
+        0x43 => "F9",
+        0x44 => "F10",
+        0x45 => "Num Lock",
+        0x46 => "Scroll Lock",
+        0x47 => "Num 7",
+        0x48 => "Num 8",
+        0x49 => "Num 9",
+        0x4A => "Num -",
+        0x4B => "Num 4",
+        0x4C => "Num 5",
+        0x4D => "Num 6",
+        0x4E => "Num +",
+        0x4F => "Num 1",
+        0x50 => "Num 2",
+        0x51 => "Num 3",
+        0x52 => "Num 0",
+        0x53 => "Num .",
+        0x57 => "F11",
+        0x58 => "F12",
+        0x9C => "Num Enter",
+        0x9D => "Right Ctrl",
+        0xB5 => "Num /",
+        0xB8 => "Right Alt",
+        0xC7 => "Home",
+        0xC8 => "Up",
+        0xC9 => "Page Up",
+        0xCB => "Left",
+        0xCD => "Right",
+        0xCF => "End",
+        0xD0 => "Down",
+        0xD1 => "Page Down",
+        0xD2 => "Insert",
+        0xD3 => "Delete",
+        _ => "",
+    }
+}
+
+/// Objetos de um dispositivo, na ordem do formato de dados:
+/// - teclado: 256 teclas (DIK 0..255, `dwOfs` = DIK, tipo botão com
+///   instância = DIK) — é o que o DirectInput real enumera;
+/// - mouse: X/Y/Z relativos (`DIMOFS_X`=0, `Y`=4, `Z`=8) + 8 botões
+///   (`DIMOFS_BUTTON0`=12..19);
+/// - gamepad: 6 eixos absolutos (`DIJOFS_X`=0, `Y`=4, `Z`=8, `RX`=12,
+///   `RY`=16, `RZ`=20) + 12 botões (`DIJOFS_BUTTON0`=48..59).
+/// (`dwType` = tipo no byte baixo | instância no byte 8..15, como
+/// `DIDFT_MAKEINSTANCE(n)`.)
+fn di_objects(kind: u32) -> Vec<DiObject> {
+    let mut objs = Vec::new();
+    match kind {
+        INPUT_DEV_KEYBOARD => {
+            for dik in 0..256u32 {
+                objs.push(DiObject {
+                    guid_type: GUID_KEY,
+                    ofs: dik,
+                    dw_type: DIDFT_PSHBUTTON | (dik << 8),
+                    name: di_key_name(dik),
+                });
+            }
+        }
+        INPUT_DEV_MOUSE => {
+            for (i, (guid, name)) in [
+                (GUID_X_AXIS, "X-Axis"),
+                (GUID_Y_AXIS, "Y-Axis"),
+                (GUID_Z_AXIS, "Z-Axis"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                objs.push(DiObject {
+                    guid_type: *guid,
+                    ofs: (i * 4) as u32,
+                    dw_type: DIDFT_RELAXIS | ((i as u32) << 8),
+                    name,
+                });
+            }
+            for b in 0..8u32 {
+                objs.push(DiObject {
+                    guid_type: GUID_BUTTON,
+                    ofs: 12 + b,
+                    dw_type: DIDFT_PSHBUTTON | (b << 8),
+                    name: match b {
+                        0 => "Button 0",
+                        1 => "Button 1",
+                        2 => "Button 2",
+                        3 => "Button 3",
+                        4 => "Button 4",
+                        5 => "Button 5",
+                        6 => "Button 6",
+                        _ => "Button 7",
+                    },
+                });
+            }
+        }
+        INPUT_DEV_GAMEPAD => {
+            for (i, (guid, name)) in [
+                (GUID_X_AXIS, "X-Axis"),
+                (GUID_Y_AXIS, "Y-Axis"),
+                (GUID_Z_AXIS, "Z-Axis"),
+                (GUID_RX_AXIS, "X Rotation"),
+                (GUID_RY_AXIS, "Y Rotation"),
+                (GUID_RZ_AXIS, "Z Rotation"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                objs.push(DiObject {
+                    guid_type: *guid,
+                    ofs: (i * 4) as u32,
+                    dw_type: DIDFT_ABSAXIS | ((i as u32) << 8),
+                    name,
+                });
+            }
+            for b in 0..12u32 {
+                objs.push(DiObject {
+                    guid_type: GUID_BUTTON,
+                    ofs: 48 + b,
+                    dw_type: DIDFT_PSHBUTTON | (b << 8),
+                    name: match b {
+                        0 => "Button 0",
+                        1 => "Button 1",
+                        2 => "Button 2",
+                        3 => "Button 3",
+                        4 => "Button 4",
+                        5 => "Button 5",
+                        6 => "Button 6",
+                        7 => "Button 7",
+                        8 => "Button 8",
+                        9 => "Button 9",
+                        10 => "Button 10",
+                        _ => "Button 11",
+                    },
+                });
+            }
+        }
+        _ => {}
+    }
+    objs
+}
+
+/// Monta um `DIDEVICEOBJECTINSTANCEA` (316 bytes) para um objeto.
+fn did_object_instance(obj: &DiObject) -> [u8; 316] {
+    let mut buf = [0u8; 316];
+    buf[0..4].copy_from_slice(&DIDEVICEOBJECTINSTANCE_SIZE.to_le_bytes());
+    buf[4..20].copy_from_slice(&obj.guid_type);
+    buf[20..24].copy_from_slice(&obj.ofs.to_le_bytes());
+    buf[24..28].copy_from_slice(&obj.dw_type.to_le_bytes());
+    buf[28..32].copy_from_slice(&0u32.to_le_bytes()); // dwFlags
+    let name = obj.name.as_bytes();
+    let n = name.len().min(259);
+    buf[32..32 + n].copy_from_slice(&name[..n]);
+    // dwFFMaxForce (292), dwFFForceResolution (296), wCollectionNumber
+    // (300), wDesignatorIndex (302), wUsagePage (304), wUsage (306),
+    // dwDimension (308), wExponent (312), wReportId (314): zero.
+    buf
+}
+
+/// O filtro `dwFlags` do `EnumObjects` casa com o objeto? `DIDFT_ALL`
+/// (0) casa com tudo; senão casa por família de tipo (eixo relativo/
+/// absoluto, botão de pressão/alternância, POV) — o byte baixo de
+/// `dwType` é o tipo, os bits 8..15 são a instância.
+fn di_object_matches_filter(obj: &DiObject, flags: u32) -> bool {
+    if flags == DIDFT_ALL {
+        return true;
+    }
+    let ty = obj.dw_type & 0xff;
+    (flags & DIDFT_AXIS != 0 && (ty == DIDFT_RELAXIS || ty == DIDFT_ABSAXIS))
+        || (flags & DIDFT_BUTTON != 0 && (ty == DIDFT_PSHBUTTON || ty == DIDFT_TGLBUTTON))
+        || (flags & DIDFT_POV != 0 && ty == DIDFT_POV)
+}
+
+/// Decodifica o "GUID" de uma propriedade (`MAKEDIPROP(n)`): os primeiros
+/// 4 bytes são o inteiro `n`, o resto tem que ser zero. Devolve `None`
+/// para GUIDs reais (propriedade desconhecida).
+fn diprop_id(guid: &[u8; 16]) -> Option<u32> {
+    if guid[4..16].iter().all(|&b| b == 0) {
+        let n = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
+        if (1..=22).contains(&n) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Default real de uma propriedade DWORD quando o jogo nunca chamou
+/// `SetProperty` (`None` = propriedade não-DWORD: `DIPROP_RANGE` vive no
+/// mapa de ranges; `KEYNAME`/`VIDPID`/etc. não são suportadas).
+fn diprop_default_dword(id: u32) -> Option<u32> {
+    match id {
+        DIPROP_BUFFERSIZE => Some(0), // sem buffer
+        DIPROP_AXISMODE => Some(0),   // DIPROPAXISMODE_ABS
+        DIPROP_DEADZONE => Some(0),
+        DIPROP_SATURATION => Some(10000),
+        DIPROP_FFGAIN => Some(10000),
+        DIPROP_FFLOAD => Some(0),
+        DIPROP_GRANULARITY => Some(1),
+        DIPROP_APPDATA => Some(0),
+        DIPROP_AUTOCENTER => Some(1), // TRUE
+        DIPROP_CALIBRATIONMODE => Some(0), // DIPROPCALIBRATIONMODE_COOKED
+        _ => None,
+    }
+}
+
+/// Propriedades DWORD guardadas por dispositivo (`SetProperty` /
+/// `GetProperty`): chave `(this, prop_id, dwObj)` — `dwObj` é 0 para
+/// `DIPH_DEVICE`, senão o objeto (offset ou `dwType`). Mesmo padrão de
+/// static do `ACQUIRED_DEVS`.
+static DI_PROPS_DWORD: std::sync::LazyLock<std::sync::Mutex<HashMap<(Address, u32, u32), u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Propriedades `DIPROP_RANGE` guardadas: chave `(this, prop_id, dwObj)`
+/// -> `(lMin, lMax)`.
+static DI_PROPS_RANGE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<(Address, u32, u32), (i32, i32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// `GetProperty(rguidProp, pdiph)`: lê o `DIPROPHEADER` (16 bytes) e
+/// escreve o valor guardado (ou o default) no struct apontado por
+/// `pdiph`: `DIPROPDWORD` (dwData em +16) ou `DIPROPRANGE` (lMin/lMax em
+/// +16/+20). Devolve o HRESULT.
+fn di_get_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Address) -> u32 {
+    if rguid == 0 || pdiph == 0 {
+        return DIERR_INVALIDPARAM;
+    }
+    let mut guid = [0u8; 16];
+    if m.memory_read_buf(rguid, &mut guid).is_err() {
+        return DIERR_INVALIDPARAM;
+    }
+    let id = match diprop_id(&guid) {
+        Some(id) => id,
+        None => return DIERR_UNSUPPORTED,
+    };
+    let dw_size = match m.memory_read_u32(pdiph) {
+        Ok(v) => v,
+        Err(_) => return DIERR_INVALIDPARAM,
+    };
+    if dw_size != 0 && dw_size < 16 {
+        return DIERR_INVALIDPARAM;
+    }
+    let dw_obj = m.memory_read_u32(pdiph + 8).unwrap_or(0);
+    let dw_how = m.memory_read_u32(pdiph + 12).unwrap_or(0);
+    let key_obj = if dw_how == DIPH_DEVICE { 0 } else { dw_obj };
+    if id == DIPROP_RANGE {
+        if dw_size != 0 && dw_size < 24 {
+            return DIERR_INVALIDPARAM;
+        }
+        let (lmin, lmax) = DI_PROPS_RANGE
+            .lock()
+            .unwrap()
+            .get(&(this, id, key_obj))
+            .copied()
+            .unwrap_or((-1000, 1000));
+        if m.memory_write_u32(pdiph + 16, lmin as u32).is_err()
+            || m.memory_write_u32(pdiph + 20, lmax as u32).is_err()
+        {
+            return DIERR_INVALIDPARAM;
+        }
+        return 0;
+    }
+    let default = match diprop_default_dword(id) {
+        Some(d) => d,
+        None => return DIERR_UNSUPPORTED,
+    };
+    if dw_size != 0 && dw_size < 20 {
+        return DIERR_INVALIDPARAM;
+    }
+    let value = DI_PROPS_DWORD
+        .lock()
+        .unwrap()
+        .get(&(this, id, key_obj))
+        .copied()
+        .unwrap_or(default);
+    if m.memory_write_u32(pdiph + 16, value).is_err() {
+        return DIERR_INVALIDPARAM;
+    }
+    0
+}
+
+/// `SetProperty(rguidProp, pdiph)`: valida e guarda a propriedade.
+/// Validação por propriedade (Microsoft Learn, `SetProperty`):
+/// `AXISMODE` só 0 (ABS) / 1 (REL); `DEADZONE`/`SATURATION`/`FFGAIN`/
+/// `FFLOAD` só 0..=10000; `RANGE` exige lMin < lMax; resto aceita
+/// qualquer DWORD. Propriedade desconhecida → `DIERR_UNSUPPORTED`.
+fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Address) -> u32 {
+    if rguid == 0 || pdiph == 0 {
+        return DIERR_INVALIDPARAM;
+    }
+    let mut guid = [0u8; 16];
+    if m.memory_read_buf(rguid, &mut guid).is_err() {
+        return DIERR_INVALIDPARAM;
+    }
+    let id = match diprop_id(&guid) {
+        Some(id) => id,
+        None => return DIERR_UNSUPPORTED,
+    };
+    let dw_size = match m.memory_read_u32(pdiph) {
+        Ok(v) => v,
+        Err(_) => return DIERR_INVALIDPARAM,
+    };
+    if dw_size != 0 && dw_size < 16 {
+        return DIERR_INVALIDPARAM;
+    }
+    let dw_obj = m.memory_read_u32(pdiph + 8).unwrap_or(0);
+    let dw_how = m.memory_read_u32(pdiph + 12).unwrap_or(0);
+    let key_obj = if dw_how == DIPH_DEVICE { 0 } else { dw_obj };
+    if id == DIPROP_RANGE {
+        if dw_size != 0 && dw_size < 24 {
+            return DIERR_INVALIDPARAM;
+        }
+        let lmin = m.memory_read_u32(pdiph + 16).unwrap_or(0) as i32;
+        let lmax = m.memory_read_u32(pdiph + 20).unwrap_or(0) as i32;
+        if lmin >= lmax {
+            return DIERR_INVALIDPARAM;
+        }
+        DI_PROPS_RANGE
+            .lock()
+            .unwrap()
+            .insert((this, id, key_obj), (lmin, lmax));
+        return 0;
+    }
+    if diprop_default_dword(id).is_none() {
+        return DIERR_UNSUPPORTED;
+    }
+    if dw_size != 0 && dw_size < 20 {
+        return DIERR_INVALIDPARAM;
+    }
+    let value = m.memory_read_u32(pdiph + 16).unwrap_or(0);
+    let ok = match id {
+        DIPROP_AXISMODE => value <= 1,
+        DIPROP_DEADZONE | DIPROP_SATURATION | DIPROP_FFGAIN | DIPROP_FFLOAD => value <= 10000,
+        DIPROP_CALIBRATIONMODE => value <= 2,
+        _ => true,
+    };
+    if !ok {
+        return DIERR_INVALIDPARAM;
+    }
+    DI_PROPS_DWORD
+        .lock()
+        .unwrap()
+        .insert((this, id, key_obj), value);
+    0
+}
+
+/// `GetObjectInfo(pdidoi, dwObj, dwHow)`: escreve o
+/// `DIDEVICEOBJECTINSTANCEA` do objeto pedido. `DIPH_BYOFFSET` (1)
+/// procura pelo offset no formato; `DIPH_BYID` (2) procura pelo
+/// `dwType`. `dwSize` do struct < 316 (e != 0) → `DIERR_INVALIDPARAM`;
+/// sem o objeto → `DIERR_OBJECTNOTFOUND`.
+fn di_get_object_info(m: &mut Machine, this: Address, out: Address, dw_obj: u32, dw_how: u32) -> u32 {
+    let dw_size = match m.memory_read_u32(out) {
+        Ok(v) => v,
+        Err(_) => return DIERR_INVALIDPARAM,
+    };
+    if dw_size != 0 && dw_size < DIDEVICEOBJECTINSTANCE_SIZE {
+        return DIERR_INVALIDPARAM;
+    }
+    let kind = m.com_data(this, 0);
+    let objs = di_objects(kind);
+    let found = match dw_how {
+        DIPH_BYOFFSET => objs.iter().find(|o| o.ofs == dw_obj),
+        DIPH_BYID => objs.iter().find(|o| o.dw_type == dw_obj),
+        _ => None, // DIPH_DEVICE / DIPH_BYUSAGE: sem suporte
+    };
+    match found {
+        Some(obj) => {
+            let buf = did_object_instance(obj);
+            if m.memory_write_buf(out, &buf).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            0
+        }
+        None => DIERR_OBJECTNOTFOUND,
+    }
+}
+
 /// Teclas plausíveis p/ "Start" no PC: `DIK_RETURN` = 0x1C,
 /// `DIK_SPACE` = 0x39, `DIK_NUMPADENTER` = 0x9C. O `DIK_RETURN` sozinho
 /// não chegou aos bindings no run de 1B e o trio (RETURN/SPACE/NUMPADENTER)
@@ -1843,15 +2392,82 @@ fn idirect_input8(
             }
             Ok((0, 4))
         }
-        // GetDeviceStatus(rguidInstance)
-        5 => Ok((0x8007_0000, 1)), // DIERR_NOTFOUND
+        // GetDeviceStatus(rguidInstance) — 1 arg. `DI_OK` se o GUID é um
+        // dos dispositivos da plataforma (teclado/mouse/gamepad), senão
+        // `DIERR_NOTFOUND`.
+        5 => {
+            let rguid = args[0];
+            let mut guid = [0u8; 16];
+            let found = rguid != 0
+                && m.memory_read_buf(rguid, &mut guid).is_ok()
+                && di_device_by_guid(&guid).is_some();
+            if found {
+                Ok((0, 1))
+            } else {
+                Ok((DIERR_NOTFOUND, 1))
+            }
+        }
         // RunControlPanel / Initialize
         6 | 7 => Ok((0, 2)),
-        // FindDevice(rguid, pszName, pguidInstance) — 3 args (era 2).
-        8 => Ok((0x8007_0000, 3)), // DIERR_NOTFOUND
+        // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
+        // GUID (se `rguid != NULL`) ou por nome (`pszName`,
+        // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
+        // `guidInstance` em `pguidInstance` e devolve `DI_OK`, senão
+        // `DIERR_NOTFOUND`.
+        8 => {
+            let rguid = args[0];
+            let name_ptr = args[1];
+            let out = args[2];
+            let mut found: Option<[u8; 16]> = None;
+            if rguid != 0 {
+                let mut guid = [0u8; 16];
+                if m.memory_read_buf(rguid, &mut guid).is_ok() {
+                    found = di_device_by_guid(&guid).map(|(g, _, _)| g);
+                }
+            } else if name_ptr != 0 {
+                if let Ok(name) = m.memory_read_cstr(name_ptr, 260) {
+                    let s = String::from_utf8_lossy(&name);
+                    found = di_device_by_name(&s).map(|(g, _, _)| g);
+                }
+            }
+            match found {
+                Some(g) => {
+                    if out != 0 {
+                        m.memory_write_buf(out, &g)?;
+                    }
+                    Ok((0, 3))
+                }
+                None => Ok((DIERR_NOTFOUND, 3)),
+            }
+        }
         // EnumDevicesBySemantics(pvUserData, callback, lpdiActionFormat,
-        // lpszActionMap, dwFlags) — 5 args (era 4).
-        9 => Ok((0, 5)),
+        // lpszActionMap, dwFlags) — 5 args. Enumera os dispositivos da
+        // plataforma chamando o callback
+        // (`LPDIENUMDEVICESBYSEMANTICSCALLBACK`, stdcall, 2 args: `lpddi`,
+        // `pvRef`) uma vez por dispositivo, com um `DIDEVICEINSTANCEA`
+        // alocado na memória do guest. O filtro por action format/genre é
+        // ignorado (todos os dispositivos servem a qualquer ação — a
+        // plataforma não tem hardware real); para em `DIENUM_STOP`.
+        9 => {
+            let pv_ref = args[0];
+            let callback = args[1];
+            if callback != 0 {
+                for (guid, dev_type, name) in di_devices() {
+                    let buf = did_instance(guid, dev_type, name, name);
+                    let addr = m.guest_alloc(DIDEVICEINSTANCE_SIZE, 4);
+                    if addr == 0 {
+                        break;
+                    }
+                    m.memory_write_buf(addr, &buf)?;
+                    let r = m.call_guest(callback, &[addr, pv_ref])?;
+                    if r == 0 {
+                        // DIENUM_STOP
+                        break;
+                    }
+                }
+            }
+            Ok((0, 5))
+        }
         // ConfigureDevices
         10 => Ok((0, 4)),
         _ => Ok((0, 0)),
@@ -1879,14 +2495,52 @@ fn idirect_input_device8(
             }
             Ok((0, 1))
         }
-        // EnumObjects(callback, pvRef, dwFlags) — 3 args. (Era 4: o
-        // `call_com` limpava 1 dword a mais e o chkesp do CRT do Antz
-        // disparava "ESP was not properly saved" no `call *0x10(%ecx)`.)
-        4 => Ok((0, 3)),
-        // GetProperty(rguidProp, pdiph, pPropData) — 3 args (era 4).
-        5 => Ok((0, 3)),
-        // SetProperty(rguidProp, pdiph) — 2 args (era 5).
-        6 => Ok((0, 2)),
+        // EnumObjects(callback, pvRef, dwFlags) — 3 args. Enumera os
+        // objetos do dispositivo (eixos/botões/POVs/teclas) chamando o
+        // callback (`LPDIENUMDEVICEOBJECTSCALLBACK`, stdcall, 2 args:
+        // `lpddoi`, `pvRef`) uma vez por objeto, com um
+        // `DIDEVICEOBJECTINSTANCEA` (316 bytes) alocado na memória do
+        // guest. O filtro `dwFlags` (`DIDFT_*`) seleciona por tipo: 0
+        // (`DIDFT_ALL`) = todos. Para em `DIENUM_STOP`.
+        4 => {
+            let callback = args[0];
+            let pv_ref = args[1];
+            let flags = args[2];
+            if callback != 0 {
+                let kind = m.com_data(this, 0);
+                for obj in di_objects(kind) {
+                    if !di_object_matches_filter(&obj, flags) {
+                        continue;
+                    }
+                    let buf = did_object_instance(&obj);
+                    let addr = m.guest_alloc(DIDEVICEOBJECTINSTANCE_SIZE, 4);
+                    if addr == 0 {
+                        break;
+                    }
+                    m.memory_write_buf(addr, &buf)?;
+                    let r = m.call_guest(callback, &[addr, pv_ref])?;
+                    if r == 0 {
+                        // DIENUM_STOP
+                        break;
+                    }
+                }
+            }
+            Ok((0, 3))
+        }
+        // GetProperty(rguidProp, pdiph) — 2 args (era 3: a assinatura real
+        // do COM tem só 2 — limpar 3 deslocava a pilha do guest). Lê o
+        // `DIPROPHEADER` e escreve o valor guardado (ou o default) — ver
+        // `di_get_property`.
+        5 => {
+            let ret = di_get_property(m, this, args[0], args[1]);
+            Ok((ret, 2))
+        }
+        // SetProperty(rguidProp, pdiph) — 2 args. Valida e guarda a
+        // propriedade — ver `di_set_property`.
+        6 => {
+            let ret = di_set_property(m, this, args[0], args[1]);
+            Ok((ret, 2))
+        }
         // Acquire / Unacquire: registra o flag de adquirido (ver
         // `ACQUIRED_DEVS`). O `GetDeviceState` não exige o flag — é
         // leniente e entrega o estado vivo mesmo antes do `Acquire`.
@@ -1946,16 +2600,69 @@ fn idirect_input_device8(
         }
         // GetDeviceData
         10 => Ok((0, 4)),
-        // SetDataFormat(lpdiDataFormat) — 1 arg.
-        11 => Ok((0, 1)),
+        // SetDataFormat(lpdiDataFormat) — 1 arg. Guarda o ponteiro do
+        // formato em `data[3]` do objeto (o `GetDeviceState` continua
+        // chaveado pelo tamanho, mas o formato guardado prova que o jogo o
+        // configurou — e um `NULL` é `DIERR_INVALIDPARAM`, como no real).
+        11 => {
+            let fmt = args[0];
+            if fmt == 0 {
+                Ok((DIERR_INVALIDPARAM, 1))
+            } else {
+                m.com_set_data(this, 3, fmt);
+                Ok((0, 1))
+            }
+        }
         // SetEventNotification(hEvent) — 1 arg.
         12 => Ok((0, 1)),
-        // SetCooperativeLevel(hwnd, dwFlags) — 2 args.
-        13 => Ok((0, 2)),
-        // GetObjectInfo(pdidoi, dwObj, dwHow) — 3 args.
-        14 => Ok((0x8007_0001, 3)), // DIERR_OBJECTNOTFOUND
-        // GetDeviceInfo(pdidi) — 1 arg.
-        15 => Ok((0x8007_0001, 1)), // DIERR_OBJECTNOTFOUND
+        // SetCooperativeLevel(hwnd, dwFlags) — 2 args. Guarda o hwnd em
+        // `data[1]` e os flags em `data[2]`; valida o modo (tem que ter
+        // exatamente um de `DISCL_EXCLUSIVE` (1) / `DISCL_NONEXCLUSIVE`
+        // (2), senão `DIERR_INVALIDPARAM`).
+        13 => {
+            let hwnd = args[0];
+            let flags = args[1];
+            let mode = flags & 0x3;
+            if mode == 0 || mode == 0x3 {
+                Ok((DIERR_INVALIDPARAM, 2))
+            } else {
+                m.com_set_data(this, 1, hwnd);
+                m.com_set_data(this, 2, flags);
+                Ok((0, 2))
+            }
+        }
+        // GetObjectInfo(pdidoi, dwObj, dwHow) — 3 args. Escreve o
+        // `DIDEVICEOBJECTINSTANCEA` do objeto pedido — ver
+        // `di_get_object_info`.
+        14 => {
+            let ret = di_get_object_info(m, this, args[0], args[1], args[2]);
+            Ok((ret, 3))
+        }
+        // GetDeviceInfo(pdidi) — 1 arg. Escreve o `DIDEVICEINSTANCEA`
+        // deste dispositivo (mesmo struct do `EnumDevices`); `dwSize` do
+        // struct < 580 (e != 0) → `DIERR_INVALIDPARAM`.
+        15 => {
+            let out = args[0];
+            if out == 0 {
+                Ok((DIERR_INVALIDPARAM, 1))
+            } else {
+                let kind = m.com_data(this, 0);
+                let (guid, dev_type, name) = match kind {
+                    INPUT_DEV_KEYBOARD => (GUID_SYS_KEYBOARD, DI8DEVTYPE_KEYBOARD, "Keyboard"),
+                    INPUT_DEV_MOUSE => (GUID_SYS_MOUSE, DI8DEVTYPE_MOUSE, "Mouse"),
+                    INPUT_DEV_GAMEPAD => (GUID_EMU_GAMEPAD, DI8DEVTYPE_GAMEPAD, "Gamepad"),
+                    _ => ([0u8; 16], 0, ""),
+                };
+                let dw_size = m.memory_read_u32(out).unwrap_or(0);
+                if dw_size != 0 && dw_size < DIDEVICEINSTANCE_SIZE {
+                    Ok((DIERR_INVALIDPARAM, 1))
+                } else {
+                    let buf = did_instance(guid, dev_type, name, name);
+                    let _ = m.memory_write_buf(out, &buf);
+                    Ok((0, 1))
+                }
+            }
+        }
         // RunControlPanel(hwndOwner, dwFlags) — 2 args.
         16 => Ok((0, 2)),
         // Initialize(hinst, dwVersion, rguid) — 3 args.
@@ -4080,31 +4787,42 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             Ok((0, 0))
         }
         // Clear(count, pRects, flags, color, z, stencil)
+        //
+        // Flags (`D3DCLEAR_*`): TARGET=1 (limpa a cor), ZBUFFER=2 (limpa
+        // o depth para `z`, float em [0,1]), STENCIL=4 (limpa o stencil).
+        // Cada alvo só é limpo se o seu bit estiver setado: um Clear só
+        // de ZBUFFER não apaga a cor (antes, qualquer Clear apagava os
+        // draws pendentes e limpava a cor para preto). `count`/`pRects`
+        // (limpeza por retângulo) são ignorados — o clear é sempre do
+        // alvo inteiro (o jogo limpa o frame todo).
         36 => {
             m.counters.clear += 1;
             let flags = args[2];
             let color = args[3];
+            let z = f32::from_bits(args[4]).clamp(0.0, 1.0);
+            let stencil = args[5];
             let clear_color = if (flags & 1) != 0 {
                 // D3DCOLOR é ARGB (u32).
                 let a = ((color >> 24) & 0xFF) as f32 / 255.0;
                 let r = ((color >> 16) & 0xFF) as f32 / 255.0;
                 let g = ((color >> 8) & 0xFF) as f32 / 255.0;
                 let b = (color & 0xFF) as f32 / 255.0;
-                emu_api::gpu::ClearColor { r, g, b, a }
+                Some(emu_api::gpu::ClearColor { r, g, b, a })
             } else {
-                emu_api::gpu::ClearColor {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                }
+                None
             };
-            m.last_clear = Some(clear_color);
+            if let Some(c) = clear_color {
+                m.last_clear = Some(c);
+            }
             if let Some(gpu) = m.gpu.as_mut() {
                 let cmd = emu_api::gpu::GpuCommand::Clear {
                     color: clear_color,
-                    depth: None,
-                    stencil: None,
+                    depth: if (flags & 2) != 0 { Some(z) } else { None },
+                    stencil: if (flags & 4) != 0 {
+                        Some(stencil)
+                    } else {
+                        None
+                    },
                 };
                 let _ = gpu.submit(cmd);
             }
@@ -6512,6 +7230,291 @@ fn volume8(
             Ok((0, 0))
         }
         _ => Ok((0, 0)),
+    }
+}
+
+// ===========================================================================
+// Módulo HLE de `d3dx8.dll` (D3DX8 — matemática).
+//
+// Vive aqui (e não num `d3dx8.rs` próprio) por conveniência histórica: o
+// registro (`r.add_module(crate::d3d8::d3dx8_module())`) está em
+// `crates/emu-core/src/lib.rs` (`Machine::new`). Migrar o construtor
+// para `d3dx8.rs` (com `pub mod d3dx8;`) é limpeza futura — exigiria
+// expor o `mat_mul` deste arquivo.
+//
+// Implementado (lote 6, progress map round 3): as 7 funções de matemática
+// pura — D3DXMatrixIdentity/Multiply/LookAtLH/PerspectiveFovLH/
+// OrthoOffCenterLH, D3DXVec3Normalize/TransformCoord. Fórmulas do D3DX8
+// (Microsoft Learn / Wine), convenção row-major, vetores-linha `v * M` —
+// a mesma do `mat_mul`/`prepara_vertices` deste arquivo. Todas devolvem
+// `pOut` (o ponteiro de saída), como o D3DX real; `__stdcall`.
+//
+// NÃO implementado (precisam do device COM / GPU, indisponível no
+// `HleContext` — não há como despachar `IDirect3DDevice8::CreateTexture`
+// a partir de um handler HLE): D3DXCreateTexture,
+// D3DXCreateTextureFromFile, D3DXCreateTextureFromFileInMemory,
+// D3DXCreateBuffer, D3DXLoadSurfaceFromFile.
+// ===========================================================================
+
+/// Lê uma matriz 4×4 row-major (16 floats LE) da memória do guest.
+fn d3dx_read_matrix(
+    ctx: &mut dyn emu_api::hle::HleContext,
+    ptr: u32,
+) -> EmuResult<[f32; 16]> {
+    if ptr == 0 {
+        return Err(EmuError::Internal("D3DX: ponteiro de matriz NULL".into()));
+    }
+    let mut buf = [0u8; 64];
+    ctx.memory_read_buf(ptr, &mut buf)?;
+    let mut out = [0f32; 16];
+    for i in 0..16 {
+        out[i] = f32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap());
+    }
+    Ok(out)
+}
+
+/// Escreve uma matriz 4×4 row-major (16 floats LE) na memória do guest.
+fn d3dx_write_matrix(
+    ctx: &mut dyn emu_api::hle::HleContext,
+    ptr: u32,
+    m: &[f32; 16],
+) -> EmuResult<()> {
+    if ptr == 0 {
+        return Err(EmuError::Internal("D3DX: ponteiro de matriz NULL".into()));
+    }
+    let mut buf = [0u8; 64];
+    for i in 0..16 {
+        buf[i * 4..i * 4 + 4].copy_from_slice(&m[i].to_le_bytes());
+    }
+    ctx.memory_write_buf(ptr, &buf)
+}
+
+/// Lê um `D3DXVECTOR3` (3 floats LE) da memória do guest.
+fn d3dx_read_vec3(
+    ctx: &mut dyn emu_api::hle::HleContext,
+    ptr: u32,
+) -> EmuResult<[f32; 3]> {
+    if ptr == 0 {
+        return Err(EmuError::Internal("D3DX: ponteiro de vetor NULL".into()));
+    }
+    let mut buf = [0u8; 12];
+    ctx.memory_read_buf(ptr, &mut buf)?;
+    Ok([
+        f32::from_le_bytes(buf[0..4].try_into().unwrap()),
+        f32::from_le_bytes(buf[4..8].try_into().unwrap()),
+        f32::from_le_bytes(buf[8..12].try_into().unwrap()),
+    ])
+}
+
+/// Escreve um `D3DXVECTOR3` (3 floats LE) na memória do guest.
+fn d3dx_write_vec3(
+    ctx: &mut dyn emu_api::hle::HleContext,
+    ptr: u32,
+    v: &[f32; 3],
+) -> EmuResult<()> {
+    if ptr == 0 {
+        return Err(EmuError::Internal("D3DX: ponteiro de vetor NULL".into()));
+    }
+    let mut buf = [0u8; 12];
+    for i in 0..3 {
+        buf[i * 4..i * 4 + 4].copy_from_slice(&v[i].to_le_bytes());
+    }
+    ctx.memory_write_buf(ptr, &buf)
+}
+
+/// Produto escalar de 2 vetores 3D.
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Produto vetorial de 2 vetores 3D.
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Normaliza um vetor 3D; vetor nulo → (0, 0, 0) (o D3DX evita a
+/// divisão por zero).
+fn norm3(v: [f32; 3]) -> [f32; 3] {
+    let len = dot3(v, v).sqrt();
+    if len == 0.0 {
+        [0.0, 0.0, 0.0]
+    } else {
+        [v[0] / len, v[1] / len, v[2] / len]
+    }
+}
+
+/// Módulo HLE de `d3dx8.dll` (ver o comentário do cabeçalho da seção).
+pub fn d3dx8_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+
+    fn matrix_identity(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let m = [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        d3dx_write_matrix(ctx, out, &m)?;
+        Ok(out)
+    }
+
+    fn matrix_multiply(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let m1_ptr = ctx.arg32(1)?;
+        let m2_ptr = ctx.arg32(2)?;
+        let m1 = d3dx_read_matrix(ctx, m1_ptr)?;
+        let m2 = d3dx_read_matrix(ctx, m2_ptr)?;
+        let m = mat_mul(&m1, &m2);
+        d3dx_write_matrix(ctx, out, &m)?;
+        Ok(out)
+    }
+
+    fn matrix_look_at_lh(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let eye_ptr = ctx.arg32(1)?;
+        let at_ptr = ctx.arg32(2)?;
+        let up_ptr = ctx.arg32(3)?;
+        let eye = d3dx_read_vec3(ctx, eye_ptr)?;
+        let at = d3dx_read_vec3(ctx, at_ptr)?;
+        let up = d3dx_read_vec3(ctx, up_ptr)?;
+        // zaxis = normalize(at - eye) (para frente, LH); xaxis =
+        // normalize(up × zaxis); yaxis = zaxis × xaxis.
+        let z = norm3([at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]]);
+        let x = norm3(cross3(up, z));
+        let y = cross3(z, x);
+        let m = [
+            x[0], y[0], z[0], 0.0, //
+            x[1], y[1], z[1], 0.0, //
+            x[2], y[2], z[2], 0.0, //
+            -dot3(x, eye),
+            -dot3(y, eye),
+            -dot3(z, eye),
+            1.0,
+        ];
+        d3dx_write_matrix(ctx, out, &m)?;
+        Ok(out)
+    }
+
+    fn matrix_perspective_fov_lh(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let fovy = f32::from_bits(ctx.arg32(1)?);
+        let aspect = f32::from_bits(ctx.arg32(2)?);
+        let zn = f32::from_bits(ctx.arg32(3)?);
+        let zf = f32::from_bits(ctx.arg32(4)?);
+        let h = 1.0 / (fovy * 0.5).tan();
+        let w = h / aspect;
+        let m = [
+            w, 0.0, 0.0, 0.0, //
+            0.0, h, 0.0, 0.0, //
+            0.0, 0.0, zf / (zf - zn), 1.0, //
+            0.0, 0.0, -zn * zf / (zf - zn), 0.0,
+        ];
+        d3dx_write_matrix(ctx, out, &m)?;
+        Ok(out)
+    }
+
+    fn matrix_ortho_off_center_lh(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let l = f32::from_bits(ctx.arg32(1)?);
+        let r = f32::from_bits(ctx.arg32(2)?);
+        let b = f32::from_bits(ctx.arg32(3)?);
+        let t = f32::from_bits(ctx.arg32(4)?);
+        let zn = f32::from_bits(ctx.arg32(5)?);
+        let zf = f32::from_bits(ctx.arg32(6)?);
+        let m = [
+            2.0 / (r - l), 0.0, 0.0, 0.0, //
+            0.0, 2.0 / (t - b), 0.0, 0.0, //
+            0.0, 0.0, 1.0 / (zf - zn), 0.0, //
+            -(l + r) / (r - l),
+            -(t + b) / (t - b),
+            -zn / (zf - zn),
+            1.0,
+        ];
+        d3dx_write_matrix(ctx, out, &m)?;
+        Ok(out)
+    }
+
+    fn vec3_normalize(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let v_ptr = ctx.arg32(1)?;
+        let v = d3dx_read_vec3(ctx, v_ptr)?;
+        d3dx_write_vec3(ctx, out, &norm3(v))?;
+        Ok(out)
+    }
+
+    fn vec3_transform_coord(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        let out = ctx.arg32(0)?;
+        let v_ptr = ctx.arg32(1)?;
+        let m_ptr = ctx.arg32(2)?;
+        let v = d3dx_read_vec3(ctx, v_ptr)?;
+        let m = d3dx_read_matrix(ctx, m_ptr)?;
+        let x = v[0] * m[0] + v[1] * m[4] + v[2] * m[8] + m[12];
+        let y = v[0] * m[1] + v[1] * m[5] + v[2] * m[9] + m[13];
+        let z = v[0] * m[2] + v[1] * m[6] + v[2] * m[10] + m[14];
+        let w = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
+        // Divisão por w (float: w=0 dá inf, como no D3DX — sem pânico).
+        d3dx_write_vec3(ctx, out, &[x / w, y / w, z / w])?;
+        Ok(out)
+    }
+
+    HleModule {
+        dll: "d3dx8.dll",
+        functions: vec![
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXMatrixIdentity",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: matrix_identity,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXMatrixMultiply",
+                convention: CallingConvention::Stdcall,
+                stack_args: 3,
+                handler: matrix_multiply,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXMatrixLookAtLH",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: matrix_look_at_lh,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXMatrixPerspectiveFovLH",
+                convention: CallingConvention::Stdcall,
+                stack_args: 5,
+                handler: matrix_perspective_fov_lh,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXMatrixOrthoOffCenterLH",
+                convention: CallingConvention::Stdcall,
+                stack_args: 7,
+                handler: matrix_ortho_off_center_lh,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXVec3Normalize",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: vec3_normalize,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXVec3TransformCoord",
+                convention: CallingConvention::Stdcall,
+                stack_args: 3,
+                handler: vec3_transform_coord,
+            },
+        ],
     }
 }
 

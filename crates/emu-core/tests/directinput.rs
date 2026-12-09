@@ -323,7 +323,10 @@ fn com_arg_counts_match_dinput_signatures() {
         // (índice, interface, args reais)
         (3, "IDirectInputDevice8", 1),  // GetCapabilities(pCaps)
         (4, "IDirectInputDevice8", 3),  // EnumObjects(callback, pvRef, flags)
-        (5, "IDirectInputDevice8", 3),  // GetProperty(rguid, pdiph, pData)
+        (5, "IDirectInputDevice8", 2),  // GetProperty(rguid, pdiph) — era 3:
+        // o `dinput.h` tem só 2 params (o valor vai DENTRO do struct
+        // `pdiph`); limpar 3 deslocava a pilha do guest. Simétrico ao
+        // SetProperty (2).
         (6, "IDirectInputDevice8", 2),  // SetProperty(rguid, pdiph)
         (9, "IDirectInputDevice8", 2),  // GetDeviceState(cbData, pvData)
         (10, "IDirectInputDevice8", 4), // GetDeviceData(cb, rgdod, pInOut, fl)
