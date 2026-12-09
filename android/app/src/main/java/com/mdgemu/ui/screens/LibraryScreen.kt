@@ -813,7 +813,7 @@ private fun GameCard(
                     Icon(
                         Icons.Filled.Favorite,
                         contentDescription = stringResource(R.string.filter_favorites),
-                        modifier = Modifier.padding(MaterialTheme.spacing.sm).size(16.dp),
+                        modifier = Modifier.padding(MaterialTheme.spacing.sm).size(18.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
