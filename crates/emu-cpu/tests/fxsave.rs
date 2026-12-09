@@ -130,8 +130,8 @@ fn fxsave_f80_valores_especiais() {
         (0x7FF0_0000_0000_0000, 0x8000_0000_0000_0000, 0x7FFF),
         // NaN quieto: exp 0x7FFF, mant 0xC000... (bit quieto preservado).
         (0x7FF8_0000_0000_0000, 0xC000_0000_0000_0000, 0x7FFF),
-        // 5e-324 (menor subnormal f64): mant 0x8000..., E = 15246 = 0x3B8E.
-        (0x0000_0000_0000_0001, 0x8000_0000_0000_0000, 0x3B8E),
+        // 5e-324 (menor subnormal f64): mant 0x8000..., E = 15309 = 0x3BCD.
+        (0x0000_0000_0000_0001, 0x8000_0000_0000_0000, 0x3BCD),
     ];
     for (bits, mant, exp) in cases {
         ctx.arena.write_u32(0x2000, *bits as u32).unwrap();
@@ -141,6 +141,24 @@ fn fxsave_f80_valores_especiais() {
         fxsave(&mut ctx, 0x2100);
         assert_eq!(read_st(&ctx, 0x2100, 0), (*mant, *exp), "bits={bits:#x}");
     }
+}
+
+#[test]
+fn fxsave_fxrstor_subnormal_round_trip() {
+    let mut ctx = setup();
+    // 5e-324 (menor subnormal f64): fld -> fxsave -> fxrstor -> fstp
+    // volta bit a bit. Antes do fix do expoente, o FXSAVE gravava
+    // E = 0x3B8E (valor 2^-1137), que voltava como 0.0.
+    ctx.arena.write_u32(0x2000, 0x0000_0001).unwrap();
+    ctx.arena.write_u32(0x2004, 0x0000_0000).unwrap();
+    step(&mut ctx, &[0xDD, 0x05, 0x00, 0x20, 0x00, 0x00]); // fld [0x2000]
+    fxsave(&mut ctx, 0x2100);
+    assert_eq!(read_st(&ctx, 0x2100, 0), (0x8000_0000_0000_0000, 0x3BCD));
+    step(&mut ctx, &[0xDB, 0xE3]); // finit: limpa a pilha
+    fxrstor(&mut ctx, 0x2100);
+    step(&mut ctx, &[0xDD, 0x1D, 0x00, 0x22, 0x00, 0x00]); // fstp [0x2200]
+    assert_eq!(ctx.arena.read_u32(0x2200).unwrap(), 0x0000_0001);
+    assert_eq!(ctx.arena.read_u32(0x2204).unwrap(), 0x0000_0000);
 }
 
 #[test]

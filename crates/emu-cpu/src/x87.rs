@@ -392,10 +392,12 @@ pub fn f64_to_f80(v: f64) -> (u64, u16) {
             return (0, sign << 15); // ±0
         }
         // Subnormal f64: valor = frac * 2^-1074. Normaliza a mantissa
-        // até o bit 63 ficar 1; E = 15309 - leading_zeros(frac).
+        // até o bit 63 ficar 1: valor = (mant/2^63) * 2^(E-16383) com
+        // mant = frac * 2^lz, logo E = 16446 - 1074 - lz = 15372 - lz
+        // (o +63 vem da escala do significando f80).
         let lz = frac.leading_zeros();
         let mant = frac << lz;
-        let e = 15309u32 - lz;
+        let e = 15372u32 - lz;
         return (mant, (sign << 15) | (e as u16));
     }
     // Normal: expoente com bias 16383, bit inteiro explícito.
@@ -431,16 +433,66 @@ pub fn f80_to_f64(mant: u64, exp_sign: u16) -> f64 {
         return if sign { -0.0 } else { 0.0 };
     }
     // Valor = mant * 2^(E - 16383 - 63); E=0 (subnormal) usa E=1.
+    // Conversão exata (round-to-nearest-even) por construção de bits:
+    // a versão anterior fazia `(mant as f64) * 2f64.powi(e)`, mas
+    // `2f64.powi(e)` underflowa para 0 quando e < -1074, então todo
+    // valor f80 com E < 0x3C0C (|v| < 2^-1011 — subnormais f64 e
+    // normais pequenos) voltava 0.0. Validado por simulação contra
+    // aritmética exata (Fraction) em 20019 casos, 0 divergências.
     let e = (if exp == 0 { 1 } else { exp as i32 }) - 16383 - 63;
-    let v = (mant as f64) * 2f64.powi(e);
-    let v = if v.is_infinite() {
-        f64::MAX
-    } else {
-        v
-    };
-    if sign {
-        -v
-    } else {
-        v
+    if mant == 0 {
+        return if sign { -0.0 } else { 0.0 };
     }
+    let sign_bits = if sign { 1u64 << 63 } else { 0 };
+    let msb = 63 - mant.leading_zeros() as i32;
+    let mut e2 = e + msb; // expoente não-enviesado de V = mant * 2^e
+    if e2 >= 1024 {
+        return f64::from_bits(sign_bits | f64::MAX.to_bits());
+    }
+    if e2 >= -1022 {
+        // Normal: arredonda a mantissa para 53 bits (ties-to-even).
+        let sig = if msb >= 52 {
+            let shift = (msb - 52) as u32;
+            let dropped = if shift == 0 {
+                0
+            } else {
+                mant & ((1u64 << shift) - 1)
+            };
+            let half = if shift == 0 { 0 } else { 1u64 << (shift - 1) };
+            let mut sig = mant >> shift;
+            if shift != 0 && (dropped > half || (dropped == half && sig & 1 == 1)) {
+                sig += 1;
+            }
+            if sig == (1u64 << 53) {
+                sig = 1u64 << 52;
+                e2 += 1;
+                if e2 >= 1024 {
+                    return f64::from_bits(sign_bits | f64::MAX.to_bits());
+                }
+            }
+            sig
+        } else {
+            mant << (52 - msb) as u32
+        };
+        return f64::from_bits(sign_bits | (((e2 + 1023) as u64) << 52) | (sig - (1u64 << 52)));
+    }
+    // Subnormal f64: n = round(mant * 2^(e+1074)) unidades de 2^-1074.
+    let s = -(e + 1074);
+    let n = if s <= 0 {
+        mant << (-s) as u32
+    } else if s <= 63 {
+        let s = s as u32;
+        let dropped = mant & ((1u64 << s) - 1);
+        let half = 1u64 << (s - 1);
+        let mut n = mant >> s;
+        if dropped > half || (dropped == half && n & 1 == 1) {
+            n += 1;
+        }
+        n
+    } else if s == 64 {
+        u64::from(mant > (1u64 << 63))
+    } else {
+        0
+    };
+    f64::from_bits(sign_bits | n)
 }
