@@ -16,10 +16,10 @@
     {
       "name": "IDirect3DDevice8",
       "total": 94,
-      "implemented": 88,
-      "partial": 6,
+      "implemented": 92,
+      "partial": 2,
       "stub": 0,
-      "percent": 94
+      "percent": 98
     },
     {
       "name": "IDirect3DCubeTexture8",
@@ -96,28 +96,28 @@
   ],
   "total": {
     "total": 195,
-    "implemented": 188,
-    "partial": 7,
+    "implemented": 192,
+    "partial": 3,
     "stub": 0,
-    "percent": 96
+    "percent": 98
   },
   "win32": {
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 164,
-        "implemented": 114,
-        "partial": 21,
-        "stub": 29,
-        "percent": 70
+        "total": 167,
+        "implemented": 155,
+        "partial": 2,
+        "stub": 10,
+        "percent": 93
       },
       {
         "name": "msvcrt",
         "total": 136,
-        "implemented": 128,
-        "partial": 4,
-        "stub": 4,
-        "percent": 94
+        "implemented": 132,
+        "partial": 3,
+        "stub": 1,
+        "percent": 97
       },
       {
         "name": "user32",
@@ -185,11 +185,11 @@
       }
     ],
     "total": {
-      "total": 429,
-      "implemented": 352,
-      "partial": 42,
-      "stub": 35,
-      "percent": 82
+      "total": 432,
+      "implemented": 397,
+      "partial": 22,
+      "stub": 13,
+      "percent": 92
     }
   },
   "directinput": {
@@ -363,11 +363,11 @@
       },
       {
         "name": "D3DXCreateTextureFromFile",
-        "note": "IMPLEMENTED: reads the file via the VFS, decodes BMP/DDS (d3dx_image.rs), creates a 1-level texture and uploads level 0; missing/undecodable file is D3DXERR_INVALIDDATA"
+        "note": "IMPLEMENTED: reads the file via the VFS, decodes BMP/DDS (d3dx_image.rs), creates the FULL mip chain (box-filter 2x2 per level) and uploads every level; missing/undecodable file is D3DXERR_INVALIDDATA"
       },
       {
         "name": "D3DXCreateTextureFromFileInMemory",
-        "note": "IMPLEMENTED: same as FromFile but from a guest memory buffer"
+        "note": "IMPLEMENTED: same as FromFile but from a guest memory buffer (full mip chain, box-filter 2x2 per level)"
       },
       {
         "name": "D3DXMatrixOrthoOffCenterLH",

@@ -52,6 +52,14 @@ fn write_f32s(m: &mut emu_core::Machine, addr: u32, vals: &[f32]) {
     m.mem.write(addr, &buf).unwrap();
 }
 
+fn write_u32s(m: &mut emu_core::Machine, addr: u32, vals: &[u32]) {
+    let mut buf = Vec::with_capacity(vals.len() * 4);
+    for v in vals {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    m.mem.write(addr, &buf).unwrap();
+}
+
 fn read_f32s(m: &emu_core::Machine, addr: u32, n: usize) -> Vec<f32> {
     let mut buf = vec![0u8; n * 4];
     m.mem.read(addr, &mut buf).unwrap();
@@ -258,15 +266,49 @@ fn d3d8_process_vertices_xyz_to_xyz_and_xyzrhw() {
 #[test]
 fn d3d8_draw_patch_validates_and_delete_patch() {
     let mut m = emu_core::Machine::new().unwrap();
+    m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));
+    m.gpu.as_mut().unwrap().init().unwrap();
     map_mem(&mut m, OUT, 0x1000);
     let dev = create_device(&mut m, OUT + 0x100);
-    // pNumSegs (2 floats) + pRectPatchInfo (16 bytes) legíveis → D3D_OK.
+    // VB 0x142 com 16 vértices de controle (grade 4x4 plana) + stream
+    // source + SetVertexShader(0x142): o patch tessela de verdade.
+    let (vb, vb_addr) = create_vb(&mut m, 16 * 24, 0x142, OUT + 0x200);
+    for j in 0..4 {
+        for i in 0..4 {
+            let a = vb_addr + ((j * 4 + i) * 24) as u32;
+            let words = [
+                (i as f32).to_bits(),
+                (j as f32).to_bits(),
+                0f32.to_bits(),
+                0xFFFF_FFFF,
+                (i as f32).to_bits(),
+                (j as f32).to_bits(),
+            ];
+            for (k, w) in words.iter().enumerate() {
+                m.mem.write_u32(a + k as u32 * 4, *w).unwrap();
+            }
+        }
+    }
+    let ss: [u32; 8] = [0, vb, 24, 0, 0, 0, 0, 0];
+    assert_eq!(dev_call(&mut m, 83, dev, ss), (0, 3));
+    assert_eq!(
+        dev_call(&mut m, 76, dev, [0x142, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 1)
+    );
+    // pNumSegs (2 floats) + infos válidas → D3D_OK e desenha.
     write_f32s(&mut m, OUT + 0x300, &[4.0, 4.0]);
+    write_u32s(&mut m, OUT + 0x400, &[0, 0, 4, 4, 4, 0, 3]); // rect
+    write_u32s(&mut m, OUT + 0x500, &[0, 10, 0, 3]); // tri
+    let draws_before = m.counters.draws;
     assert_eq!(dev_call(&mut m, 94, dev, [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]), (0, 3));
-    assert_eq!(dev_call(&mut m, 95, dev, [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(dev_call(&mut m, 95, dev, [0, OUT + 0x300, OUT + 0x500, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(m.counters.draws, draws_before + 2, "os patches desenham");
     // NULL → INVALIDCALL.
     assert_eq!(dev_call(&mut m, 94, dev, [0, 0, OUT + 0x400, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
     assert_eq!(dev_call(&mut m, 95, dev, [0, OUT + 0x300, 0, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
+    // Info zerada (grade 0x0) → INVALIDCALL, não D3D_OK.
+    write_u32s(&mut m, OUT + 0x400, &[0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(dev_call(&mut m, 94, dev, [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
     // DeletePatch: 1 arg (a assinatura real) — D3D_OK.
     assert_eq!(dev_call(&mut m, 96, dev, [7, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
 }

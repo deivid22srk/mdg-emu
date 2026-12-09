@@ -246,6 +246,14 @@ pub trait HleContext {
     /// Libera `n` de um semáforo (ou sinaliza evento/mutex).
     fn release_sync(&mut self, handle: u32, n: i32) -> bool;
 
+    /// Zera o estado de um evento (`ResetEvent`); devolve false quando o
+    /// handle não é um evento (ou não existe). Implementação padrão: sem
+    /// suporte.
+    fn reset_sync(&mut self, handle: u32) -> bool {
+        let _ = handle;
+        false
+    }
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.

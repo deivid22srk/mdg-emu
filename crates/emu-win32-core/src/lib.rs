@@ -181,15 +181,58 @@ fn is_bad_write_ptr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(!ctx.is_mapped(ptr, len as usize) as u32)
 }
 
-fn is_bad_code_ptr(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn is_bad_code_ptr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    Ok(!ctx.is_mapped(ptr, 1) as u32)
+}
+
+/// Preenche um STARTUPINFO(A/W) real: cb=68, lpDesktop="WinSta0\Default",
+/// dwXSize/dwYSize = display, dwFlags=STARTF_USESHOWWINDOW,
+/// wShowWindow=SW_SHOWNORMAL. O resto é 0 (sem console/std handles).
+fn write_startup_info(ctx: &mut dyn HleContext, ptr: u32, wide: bool) -> EmuResult<()> {
+    let (w, h) = ctx.display_size();
+    let desktop = if wide {
+        let units: Vec<u16> = "WinSta0\\Default".encode_utf16().collect();
+        let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        let addr = ctx.guest_alloc(bytes.len() as u32 + 2, 2);
+        ctx.memory_write_buf(addr, &bytes)?;
+        ctx.memory_write_buf(addr + bytes.len() as u32, &[0, 0])?;
+        addr
+    } else {
+        let bytes = b"WinSta0\\Default";
+        let addr = ctx.guest_alloc(bytes.len() as u32 + 1, 1);
+        ctx.memory_write_buf(addr, bytes)?;
+        ctx.memory_write_buf(addr + bytes.len() as u32, &[0])?;
+        addr
+    };
+    let dwords: [u32; 17] = [
+        68, // cb
+        0,  // lpReserved
+        desktop, // lpDesktop
+        0,  // lpTitle
+        0,  // dwX
+        0,  // dwY
+        w,  // dwXSize
+        h,  // dwYSize
+        0,  // dwXCountChars
+        0,  // dwYCountChars
+        0,  // dwFillAttribute
+        1,  // dwFlags = STARTF_USESHOWWINDOW
+        1,  // wShowWindow = SW_SHOWNORMAL (+ cbReserved2 = 0)
+        0,  // lpReserved2
+        0,  // hStdInput
+        0,  // hStdOutput
+        0,  // hStdError
+    ];
+    for (i, v) in dwords.iter().enumerate() {
+        ctx.memory_write_u32(ptr + i as u32 * 4, *v)?;
+    }
+    Ok(())
 }
 
 fn get_startup_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
-    for i in 0..17 {
-        ctx.memory_write_u32(ptr + i * 4, 0)?;
-    }
+    write_startup_info(ctx, ptr, false)?;
     Ok(0)
 }
 
@@ -385,13 +428,70 @@ fn virtual_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+/// Proteção por página (VirtualProtect/VirtualQuery). A memória do
+/// guest é sempre RW na realidade — isto é só a contabilidade observável
+/// (a proteção lida de volta é a que foi pedida).
+static PAGE_PROT: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 fn virtual_protect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Devolve a proteção antiga (PAGE_READWRITE = 4).
-    let old = ctx.arg32(3)?;
-    if old != 0 {
-        ctx.memory_write_u32(old, 4)?;
+    // BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD
+    // flNewProtect, PDWORD lpflOldProtect).
+    let addr = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let new_prot = ctx.arg32(2)?;
+    let old_ptr = ctx.arg32(3)?;
+    if !ctx.is_mapped(addr, 1) {
+        ctx.set_last_error(487); // ERROR_INVALID_ADDRESS
+        return Ok(0);
+    }
+    let page = addr & !0xFFF;
+    let old = PAGE_PROT
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&page).copied())
+        .unwrap_or(0x04); // PAGE_READWRITE
+    if let Ok(mut m) = PAGE_PROT.lock() {
+        let end = addr.wrapping_add(size.max(1));
+        let mut p = page;
+        while p < end {
+            m.insert(p, new_prot);
+            p = p.wrapping_add(0x1000);
+            if p == 0 {
+                break;
+            }
+        }
+    }
+    if old_ptr != 0 {
+        ctx.memory_write_u32(old_ptr, old)?;
     }
     Ok(1)
+}
+
+fn virtual_query(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SIZE_T VirtualQuery(LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION
+    //                     lpBuffer, SIZE_T dwLength).
+    let addr = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let len = ctx.arg32(2)?;
+    if len < 28 || out == 0 || !ctx.is_mapped(addr, 1) {
+        return Ok(0);
+    }
+    let page = addr & !0xFFF;
+    let prot = PAGE_PROT
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&page).copied())
+        .unwrap_or(0x04); // PAGE_READWRITE
+    ctx.memory_write_u32(out, page)?; // BaseAddress
+    ctx.memory_write_u32(out + 4, page)?; // AllocationBase
+    ctx.memory_write_u32(out + 8, prot)?; // AllocationProtect
+    // RegionSize: do início da página até o fim do espaço de endereços.
+    ctx.memory_write_u32(out + 12, 0u32.wrapping_sub(page))?;
+    ctx.memory_write_u32(out + 16, 0x1000)?; // State = MEM_COMMIT
+    ctx.memory_write_u32(out + 20, prot)?; // Protect
+    ctx.memory_write_u32(out + 24, 0x20000)?; // Type = MEM_PRIVATE
+    Ok(28)
 }
 
 fn get_system_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -407,6 +507,45 @@ fn get_system_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.memory_write_u32(ptr + 28, 0x10000)?; // allocation granularity
     ctx.memory_write_u32(ptr + 32, 0x1000)?;
     Ok(0)
+}
+
+/// `GetSystemMetrics` — a mesma tabela do `user32` (ver
+/// `crates/emu-win32-ui/src/lib.rs`): o kernel32 o registra porque há
+/// jogos que o importam de lá. `display_size()` vem do contexto.
+fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let index = ctx.arg32(0)?;
+    let (w, h) = ctx.display_size();
+    let v = match index {
+        0 => w,   // SM_CXSCREEN
+        1 => h,   // SM_CYSCREEN
+        2 => 16,  // SM_CXVSCROLL
+        3 => 16,  // SM_CYHSCROLL
+        4 => 24,  // SM_CYCAPTION
+        5 => 3,   // SM_CXBORDER
+        6 => 3,   // SM_CYBORDER
+        7 => 3,   // SM_CXDLGFRAME
+        8 => 3,   // SM_CYDLGFRAME
+        11 => 32, // SM_CXICON
+        12 => 32, // SM_CYICON
+        13 => 32, // SM_CXCURSOR
+        14 => 32, // SM_CYCURSOR
+        15 => 19, // SM_CYMENU
+        16 => 1,  // SM_MOUSEPRESENT
+        23 => 0,  // SM_SWAPBUTTON
+        28 => 112, // SM_CXMIN
+        29 => 27, // SM_CYMIN
+        32 => 4,  // SM_CXSIZEFRAME
+        33 => 4,  // SM_CYSIZEFRAME
+        34 => 112, // SM_CXMINTRACK
+        35 => 27, // SM_CYMINTRACK
+        36 => 4,  // SM_CXDOUBLECLK
+        37 => 4,  // SM_CYDOUBLECLK
+        43 => 2,  // SM_CMOUSEBUTTONS
+        45 => 2,  // SM_CXEDGE
+        46 => 2,  // SM_CYEDGE
+        _ => 0,
+    };
+    Ok(v)
 }
 
 fn get_cp_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -567,17 +706,87 @@ fn query_performance_frequency(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+// ---- Relógio real (host) ----
+//
+// `GetSystemTime`/`GetSystemTimeAsFileTime` devolviam uma data fixa
+// (2024-01-01). O relógio do host (`SystemTime::now`) é a fonte real: o
+// `timeGetTime` já avança com o relógio virtual, mas a data/hora do
+// calendário tem de ser a do host — jogos usam-na para timestamps e saves.
+
+/// Segundos desde a época Unix + nanossegundos, do relógio do host.
+fn host_now() -> (u64, u32) {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs(), d.subsec_nanos()),
+        Err(_) => (0, 0),
+    }
+}
+
+/// Converte dias desde 1970-01-01 em (ano, mês, dia) — algoritmo de
+/// Howard Hinnant (`civil_from_days`), válido para todo o intervalo.
+fn civil_from_days(z: i64) -> (u16, u16, u16) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    (
+        if m <= 2 { y + 1 } else { y } as u16,
+        m as u16,
+        d as u16,
+    )
+}
+
+/// SYSTEMTIME do instante Unix: `[ano, mês, dia-da-semana, dia, hora, min,
+/// seg, ms]` (domingo = 0; 1970-01-01 foi quinta-feira).
+fn unix_to_systemtime(secs: u64, nanos: u32) -> [u16; 8] {
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    let dow = (days + 4).rem_euclid(7) as u16;
+    [
+        y,
+        m,
+        dow,
+        d,
+        (tod / 3600) as u16,
+        ((tod % 3600) / 60) as u16,
+        (tod % 60) as u16,
+        (nanos / 1_000_000) as u16,
+    ]
+}
+
+/// FILETIME: intervalos de 100 ns desde 1601-01-01.
+fn unix_to_filetime(secs: u64, nanos: u32) -> u64 {
+    (secs + 11_644_473_600) * 10_000_000 + (nanos / 100) as u64
+}
+
+fn write_systemtime(ctx: &mut dyn HleContext, ptr: u32, st: &[u16; 8]) -> EmuResult<()> {
+    for (i, v) in st.iter().enumerate() {
+        ctx.memory_write_buf(ptr + i as u32 * 2, &v.to_le_bytes())?;
+    }
+    Ok(())
+}
+
 fn get_system_time_as_file_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
-    // FILETIME desde 1601; valor arbitrário grande e positivo.
-    ctx.memory_write_u32(ptr, 0xD000_0000)?;
-    ctx.memory_write_u32(ptr + 4, 0x01C0_0000)?;
+    let (secs, nanos) = host_now();
+    let ft = unix_to_filetime(secs, nanos);
+    ctx.memory_write_u32(ptr, ft as u32)?;
+    ctx.memory_write_u32(ptr + 4, (ft >> 32) as u32)?;
     Ok(0)
 }
 
 fn get_time_zone_information(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // TIMEZONE_INFORMATION tem 172 bytes: o emulador trabalha em UTC (não
+    // há informação de fuso do host via `std`) — Bias 0, sem horário de
+    // verão, nomes vazios; todos os campos zero são exatamente isso.
+    // Devolve TIME_ZONE_ID_UNKNOWN (0).
     let ptr = ctx.arg32(0)?;
-    for i in 0..11 {
+    for i in 0..43 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
     Ok(0)
@@ -585,9 +794,7 @@ fn get_time_zone_information(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn get_startup_info_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
-    for i in 0..17 {
-        ctx.memory_write_u32(ptr + i * 4, 0)?;
-    }
+    write_startup_info(ctx, ptr, true)?;
     Ok(0)
 }
 
@@ -606,10 +813,28 @@ fn get_module_file_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_environment_strings(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // "=::=::\" + "\0\0" em wide.
-    let s: Vec<u16> = "=C:=C:\\game\0\0".encode_utf16().collect();
-    let bytes: Vec<u8> = s.iter().flat_map(|w| w.to_le_bytes()).collect();
+    // Bloco wide (`NOME=VALOR\0` ... `\0`): o bloco real do store.
+    let mut units: Vec<u16> = Vec::new();
+    for (k, v) in crt_env_all() {
+        units.extend(format!("{k}={v}").encode_utf16());
+        units.push(0);
+    }
+    units.push(0);
+    let bytes: Vec<u8> = units.iter().flat_map(|w| w.to_le_bytes()).collect();
     let addr = ctx.guest_alloc(bytes.len() as u32, 2);
+    ctx.memory_write_buf(addr, &bytes)?;
+    Ok(addr)
+}
+
+fn get_environment_strings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Bloco ANSI (`NOME=VALOR\0` ... `\0`): o bloco real do store.
+    let mut bytes: Vec<u8> = Vec::new();
+    for (k, v) in crt_env_all() {
+        bytes.extend_from_slice(format!("{k}={v}").as_bytes());
+        bytes.push(0);
+    }
+    bytes.push(0);
+    let addr = ctx.guest_alloc(bytes.len() as u32, 1);
     ctx.memory_write_buf(addr, &bytes)?;
     Ok(addr)
 }
@@ -722,8 +947,35 @@ fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn set_handle_count(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// Filtro de exceção não tratada instalado pelo jogo
+/// (`SetUnhandledExceptionFilter`). 0 = nenhum (o comportamento padrão do
+/// emulador é continuar a busca).
+static UNHANDLED_FILTER: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+fn set_unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(filter):
+    // devolve o filtro ANTERIOR.
+    let filter = ctx.arg32(0)?;
+    Ok(UNHANDLED_FILTER.swap(filter, std::sync::atomic::Ordering::Relaxed))
+}
+
+fn unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LONG UnhandledExceptionFilter(EXCEPTION_POINTERS*): chama o filtro
+    // instalado (via call_guest, como o CallWindowProcA) e devolve o que
+    // ele devolver; sem filtro, EXCEPTION_CONTINUE_SEARCH (1).
+    let info = ctx.arg32(0)?;
+    let filter = UNHANDLED_FILTER.load(std::sync::atomic::Ordering::Relaxed);
+    if filter == 0 {
+        return Ok(1);
+    }
+    Ok(ctx.call_guest(filter, &[info])?)
+}
+
+fn set_handle_count(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetHandleCount(UINT uNumber): resto do Win16 — no Win32 não limita
+    // nada; o valor devolvido é o número pedido.
+    ctx.arg32(0)
 }
 
 fn get_environment_variable(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -769,8 +1021,29 @@ fn set_environment_variable_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn fls_alloc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+/// Slots FLS (Fiber Local Storage): espaço de índices PRÓPRIO, separado do
+/// TLS — `FlsAlloc` devolvia sempre 0 (falha) e Get/Set/Free usavam o TLS.
+/// Até 128 índices (FLS_MAXIMUM_AVAILABLE).
+static FLS_SLOTS: std::sync::Mutex<[u32; 128]> = std::sync::Mutex::new([0; 128]);
+static FLS_ALLOCATED: std::sync::Mutex<[bool; 128]> =
+    std::sync::Mutex::new([false; 128]);
+
+fn fls_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback): o callback roda quando
+    // a thread termina com um valor não-NULL no slot — o emulador não
+    // executa callbacks de fim de thread; o ponteiro é aceito e ignorado.
+    let _callback = ctx.arg32(0)?;
+    let mut alloc = FLS_ALLOCATED.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, used) in alloc.iter_mut().enumerate() {
+        if !*used {
+            *used = true;
+            if let Ok(mut slots) = FLS_SLOTS.lock() {
+                slots[i] = 0;
+            }
+            return Ok(i as u32);
+        }
+    }
+    Ok(0xFFFF_FFFF) // FLS_OUT_OF_INDEXES
 }
 
 // ---- Locale/ctype (usados pelo CRT para montar a tabela de tipos) ----
@@ -1012,6 +1285,38 @@ fn lc_map_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(m as u32)
 }
 
+/// Lê uma string wide do guest: NUL-terminada (`len < 0`) ou `len` u16s.
+fn read_wide_str(ctx: &mut dyn HleContext, ptr: u32, len: i32) -> EmuResult<Vec<u16>> {
+    if len < 0 {
+        ctx.memory_read_wide(ptr, 4096)
+    } else {
+        let mut buf = vec![0u8; (len as usize).saturating_mul(2)];
+        ctx.memory_read_buf(ptr, &mut buf)?;
+        Ok(buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect())
+    }
+}
+
+fn compare_string_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int CompareStringW(Locale, dwCmpFlags, lpString1, cch1, lpString2, cch2)
+    // — espelho wide de `compare_string_a` (comparação byte a byte; as
+    // diferenças de colação de locale são casos extremos).
+    let a = ctx.arg32(2)?;
+    let len_a = ctx.arg32(3)? as i32;
+    let b = ctx.arg32(4)?;
+    let len_b = ctx.arg32(5)? as i32;
+    let sa = read_wide_str(ctx, a, len_a)?;
+    let sb = read_wide_str(ctx, b, len_b)?;
+    // Retorno: 1 (<), 2 (=), 3 (>).
+    Ok(match sa.cmp(&sb) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => 2,
+        std::cmp::Ordering::Greater => 3,
+    })
+}
+
 fn compare_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // int CompareStringA(Locale, dwCmpFlags, lpString1, cch1, lpString2, cch2)
     let a = ctx.arg32(2)?;
@@ -1045,72 +1350,159 @@ fn get_locale_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let lctype = ctx.arg32(1)? & 0xFFFF;
     let out = ctx.arg32(2)?;
     let cch = ctx.arg32(3)? as i32;
-    // Valores plausíveis para a locale "C"/en-US.
+    // Valores en-US (winnls.h): a locale do emulador é sempre en-US.
     let val: &[u8] = match lctype {
-        // LOCALE_SLANGUAGE / LOCALE_SLOCALIZEDLANGUAGENAME
-        0x0000_0001 | 0x0000_0002 => b"English\0",
-        0x0000_0004 => b"United States\0", // LOCALE_SCOUNTRY
-        0x0000_0005 => b"English_United States.1252\0",
-        0x0000_0006 => b"English\0",       // LOCALE_SENGLANGUAGE
-        0x0000_0007 => b"United States\0", // LOCALE_SENGCOUNTRY
-        0x0000_0008 => b"USA\0",
-        0x0000_0009 => b"US\0",
-        0x0000_000b => b"United States\0",
-        0x0000_000e => b"1252\0", // LOCALE_IDEFAULTANSICODEPAGE
-        0x0000_000f => b"437\0",  // LOCALE_IDEFAULTCODEPAGE
-        0x0000_0010 => b"1\0",    // LOCALE_IDEFAULTLANGUAGE
-        0x0000_0011 => b"1\0",
-        0x0000_0014 => b"\0",
-        0x0000_0016 => b"1\0",
-        0x0000_0017 => b"1\0",
-        0x0000_0018 => b",\0", // LOCALE_SLIST
-        0x0000_0019 => b".\0", // LOCALE_SDECIMAL
-        0x0000_001a => b".\0", // LOCALE_STHOUSAND
-        0x0000_001b => b"AM\0",
-        0x0000_001c => b"PM\0",
-        0x0000_001d => b"0\0", // LOCALE_ILDATE
-        0x0000_0020 => b"MM/dd/yy\0",
-        0x0000_0022 => b"dddd, MMMM dd, yyyy\0",
-        0x0000_002c => b"1\0",
-        0x0000_002d => b"1\0",
-        0x0000_0032 => b"00000000\0",
-        0x0000_0033 => b"1\0",
-        0x0000_0035 => b"\0",
-        0x0000_0036 => b"1\0", // LOCALE_IDIGITS
-        0x0000_003d => b"\0",
+        0x0000_0001 => b"1033\0",     // LOCALE_ILANGUAGE
+        0x0000_0002 => b"English (United States)\0", // LOCALE_SLANGUAGE
+        0x0000_0003 => b"ENU\0",      // LOCALE_SABBREVLANGNAME
+        0x0000_0004 => b"English\0",  // LOCALE_SNATIVELANGNAME
+        0x0000_0005 => b"1\0",        // LOCALE_ICOUNTRY
+        0x0000_0006 => b"United States\0", // LOCALE_SCOUNTRY
+        0x0000_0007 => b"USA\0",      // LOCALE_SABBREVCTRYNAME
+        0x0000_0008 => b"United States\0", // LOCALE_SNATIVECTRYNAME
+        0x0000_0009 => b"1033\0",     // LOCALE_IDEFAULTLANGUAGE
+        0x0000_000a => b"1\0",        // LOCALE_IDEFAULTCOUNTRY
+        0x0000_000b => b"437\0",      // LOCALE_IDEFAULTCODEPAGE
+        0x0000_000c => b",\0",        // LOCALE_SLIST
+        0x0000_000d => b"1\0",        // LOCALE_IMEASURE (1 = métrico)
+        0x0000_000e => b".\0",        // LOCALE_SDECIMAL
+        0x0000_000f => b",\0",        // LOCALE_STHOUSAND
+        0x0000_0010 => b"3;0\0",      // LOCALE_SGROUPING
+        0x0000_0011 => b"2\0",        // LOCALE_IDIGITS
+        0x0000_0012 => b"1\0",        // LOCALE_ILZERO
+        0x0000_0013 => b"0123456789\0", // LOCALE_SNATIVEDIGITS
+        0x0000_0014 => b"$\0",        // LOCALE_SCURRENCY
+        0x0000_0015 => b"USD\0",      // LOCALE_SINTLSYMBOL
+        0x0000_0016 => b".\0",        // LOCALE_SMONDECIMALSEP
+        0x0000_0017 => b",\0",        // LOCALE_SMONTHOUSANDSEP
+        0x0000_0018 => b"3;0\0",      // LOCALE_SMONGROUPING
+        0x0000_0019 => b"2\0",        // LOCALE_ICURRDIGITS
+        0x0000_001a => b"2\0",        // LOCALE_IINTLCURRDIGITS
+        0x0000_001b => b"0\0",        // LOCALE_ICURRENCY
+        0x0000_001c => b"0\0",        // LOCALE_INEGCURR
+        0x0000_001d => b"/\0",        // LOCALE_SDATE
+        0x0000_001e => b":\0",        // LOCALE_STIME
+        0x0000_001f => b"M/d/yyyy\0", // LOCALE_SSHORTDATE
+        0x0000_0020 => b"dddd, MMMM dd, yyyy\0", // LOCALE_SLONGDATE
+        0x0000_0021 => b"0\0",        // LOCALE_IDATE
+        0x0000_0022 => b"0\0",        // LOCALE_ILDATE
+        0x0000_0023 => b"1\0",        // LOCALE_ITIME
+        0x0000_0025 => b"1\0",        // LOCALE_ITLZERO
+        0x0000_0026 => b"1\0",        // LOCALE_IDAYLZERO
+        0x0000_0027 => b"1\0",        // LOCALE_IMONLZERO
+        0x0000_0028 => b"AM\0",       // LOCALE_S1159
+        0x0000_0029 => b"PM\0",       // LOCALE_S2359
+        0x0000_002a => b"Sunday\0",   // LOCALE_SDAYNAME1
+        0x0000_002b => b"Monday\0",
+        0x0000_002c => b"Tuesday\0",
+        0x0000_002d => b"Wednesday\0",
+        0x0000_002e => b"Thursday\0",
+        0x0000_002f => b"Friday\0",
+        0x0000_0030 => b"Saturday\0", // LOCALE_SDAYNAME7
+        0x0000_0031 => b"Sun\0",      // LOCALE_SABBREVDAYNAME1
+        0x0000_0032 => b"Mon\0",
+        0x0000_0033 => b"Tue\0",
+        0x0000_0034 => b"Wed\0",
+        0x0000_0035 => b"Thu\0",
+        0x0000_0036 => b"Fri\0",
+        0x0000_0037 => b"Sat\0",      // LOCALE_SABBREVDAYNAME7
+        0x0000_0038 => b"January\0",  // LOCALE_SMONTHNAME1
+        0x0000_0039 => b"February\0",
+        0x0000_003a => b"March\0",
+        0x0000_003b => b"April\0",
+        0x0000_003c => b"May\0",
+        0x0000_003d => b"June\0",
+        0x0000_003e => b"July\0",
+        0x0000_003f => b"August\0",
+        0x0000_0040 => b"September\0",
+        0x0000_0041 => b"October\0",
+        0x0000_0042 => b"November\0",
+        0x0000_0043 => b"December\0", // LOCALE_SMONTHNAME12
+        0x0000_0044 => b"Jan\0",      // LOCALE_SABBREVMONTHNAME1
+        0x0000_0045 => b"Feb\0",
+        0x0000_0046 => b"Mar\0",
+        0x0000_0047 => b"Apr\0",
+        0x0000_0048 => b"May\0",
+        0x0000_0049 => b"Jun\0",
+        0x0000_004a => b"Jul\0",
+        0x0000_004b => b"Aug\0",
+        0x0000_004c => b"Sep\0",
+        0x0000_004d => b"Oct\0",
+        0x0000_004e => b"Nov\0",
+        0x0000_004f => b"Dec\0",      // LOCALE_SABBREVMONTHNAME12
+        0x0000_0050 => b"\0",         // LOCALE_SPOSITIVESIGN
+        0x0000_0051 => b"-\0",        // LOCALE_SNEGATIVESIGN
+        0x0000_1001 => b"English\0",  // LOCALE_SENGLANGUAGE
+        0x0000_1002 => b"United States\0", // LOCALE_SENGCOUNTRY
+        0x0000_1003 => b"h:mm:ss tt\0", // LOCALE_STIMEFORMAT
+        0x0000_1004 => b"1252\0",     // LOCALE_IDEFAULTANSICODEPAGE
+        0x0000_1010 => b"1\0",        // LOCALE_INEGNUMBER
+        0x0000_1011 => b"10000\0",    // LOCALE_IDEFAULTMACCODEPAGE
         _ => b"\0",
     };
     if out == 0 || cch == 0 {
         return Ok(val.len() as u32);
     }
-    let n = val.len().min(cch as usize);
-    ctx.memory_write_buf(out, &val[..n])?;
-    Ok(n as u32)
+    if (cch as usize) < val.len() {
+        // Buffer curto demais: no Windows a função falha e NÃO escreve
+        // nada (antes truncava silenciosamente e devolvia o nº truncado).
+        ctx.set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
+        return Ok(0);
+    }
+    ctx.memory_write_buf(out, val)?;
+    Ok(val.len() as u32)
 }
 fn fls_set_value(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let idx = ctx.arg32(0)?;
+    let idx = ctx.arg32(0)? as usize;
     let v = ctx.arg32(1)?;
-    ctx.tls_set(idx, v);
-    Ok(1)
+    if idx < 128 {
+        let mut slots = FLS_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        slots[idx] = v;
+        Ok(1)
+    } else {
+        Ok(0)
+    }
 }
 
 fn fls_get_value(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let idx = ctx.arg32(0)?;
-    Ok(ctx.tls_get(idx))
+    let idx = ctx.arg32(0)? as usize;
+    if idx < 128 {
+        let slots = FLS_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(slots[idx])
+    } else {
+        Ok(0)
+    }
 }
 
 fn fls_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let idx = ctx.arg32(0)?;
-    ctx.tls_free(idx);
-    Ok(1)
+    let idx = ctx.arg32(0)? as usize;
+    if idx < 128 {
+        {
+            let mut slots = FLS_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            slots[idx] = 0;
+        }
+        let mut alloc = FLS_ALLOCATED.lock().unwrap_or_else(|e| e.into_inner());
+        alloc[idx] = false;
+        Ok(1)
+    } else {
+        Ok(0)
+    }
 }
 
-fn encode_pointer(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+/// Cookie do processo para `EncodePointer`/`DecodePointer` (XOR). O Windows
+/// gera um cookie aleatório por processo; aqui é fixo para o comportamento
+/// ser determinístico entre runs (o round-trip é o que importa — e
+/// `EncodePointer(NULL)` devolve o cookie, não NULL, como no Windows).
+static POINTER_COOKIE: u32 = 0x5A17_C00C;
+
+fn encode_pointer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    Ok(p ^ POINTER_COOKIE)
 }
 
-fn decode_pointer(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn decode_pointer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    Ok(p ^ POINTER_COOKIE)
 }
 
 // ---- Registro virtual (advapi32) ----
@@ -1340,6 +1732,47 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+/// Prioridade por thread (handle -> prioridade; NORMAL = 0 por padrão).
+static THREAD_PRIORITY: std::sync::Mutex<std::collections::BTreeMap<u32, i32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn set_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL SetThreadPriority(HANDLE hThread, int nPriority).
+    // Faixa válida: -15..=15 (THREAD_PRIORITY_IDLE=-15,
+    // THREAD_PRIORITY_TIME_CRITICAL=15). O escalonador cooperativo não
+    // reordena por prioridade — o valor é guardado e lido de volta.
+    let handle = ctx.arg32(0)?;
+    let prio = ctx.arg32(1)? as i32;
+    if !(-15..=15).contains(&prio) {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0);
+    }
+    if ctx.thread_state(handle).is_none() {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        return Ok(0);
+    }
+    if let Ok(mut m) = THREAD_PRIORITY.lock() {
+        m.insert(handle, prio);
+    }
+    Ok(1)
+}
+
+fn get_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // int GetThreadPriority(HANDLE hThread): THREAD_PRIORITY_ERROR_RETURN
+    // (0) é ambíguo com NORMAL — o erro é distinguido por GetLastError.
+    let handle = ctx.arg32(0)?;
+    if ctx.thread_state(handle).is_none() {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        return Ok(0);
+    }
+    let prio = THREAD_PRIORITY
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&handle).copied())
+        .unwrap_or(0);
+    Ok(prio as u32)
+}
+
 fn set_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     ctx.release_sync(handle, 1);
@@ -1348,8 +1781,12 @@ fn set_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn reset_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
-    let _ = ctx.sync_count(handle);
-    Ok(1)
+    if ctx.reset_sync(handle) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
 }
 
 fn sleep_ms(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1476,9 +1913,22 @@ fn close_handle_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // FILE_TYPE_DISK = 1 (perde para console, mas o jogo lê arquivos).
-    let _ = ctx.arg32(0)?;
-    Ok(1)
+    // FILE_TYPE_DISK = 1, FILE_TYPE_CHAR = 2, FILE_TYPE_UNKNOWN = 0.
+    let handle = ctx.arg32(0)?;
+    // Std handles (GetStdHandle): console.
+    if (0xF000_0010..=0xF000_0012).contains(&handle) {
+        return Ok(2);
+    }
+    // Arquivo aberto no VFS.
+    if ctx.file_tell(handle).is_some() {
+        return Ok(1);
+    }
+    // Objeto de sincronização: tipo desconhecido.
+    if ctx.sync_count(handle).is_some() {
+        return Ok(0);
+    }
+    ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+    Ok(0)
 }
 
 /// `CreateFileMappingA(hFile, pAttributes, flProtect, dwMaxHigh, dwMaxLow, name)`.
@@ -1560,6 +2010,9 @@ fn get_overlapped_result(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 /// `CancelIo`: no-op (nada está realmente pendente).
 fn cancel_io(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CancelIo(HANDLE hFile): devolve TRUE porque não há I/O pendente —
+    // ReadFileEx/WriteFileEx completam de forma síncrona (e preenchem o
+    // OVERLAPPED na hora), logo nunca há operação overlapped a cancelar.
     Ok(1)
 }
 
@@ -1642,14 +2095,135 @@ fn create_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.file_create_dir(&name) as u32)
 }
 
+/// Diretório corrente do guest (semântica real do Windows).
+///
+/// O processo nasce com o CWD no diretório do executável (`module_path`
+/// sem o nome do arquivo — por padrão `C:\game`), como o Windows faz ao
+/// lançar um `.exe` sem `lpCurrentDirectory`. `None` = ainda não
+/// inicializado (preguiçoso — precisa do `module_path` do contexto).
+/// Estático por processo, como `CRT_ENV`/`TEMP_FILE_COUNTER` — os testes
+/// usam `--test-threads=1` e fixam o CWD no início.
+static CURRENT_DIR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Diretório do executável no mundo do guest (`module_path` sem o nome do
+/// arquivo; sem barra → a raiz do drive).
+fn exe_dir(ctx: &dyn HleContext) -> String {
+    let p = ctx.module_path();
+    match p.rfind('\\') {
+        Some(i) if i > 0 => p[..i].to_string(),
+        _ => "C:\\".to_string(),
+    }
+}
+
+/// Devolve o CWD atual, inicializando-o com o diretório do executável na
+/// primeira chamada.
+fn current_dir(ctx: &mut dyn HleContext) -> String {
+    let mut g = CURRENT_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = Some(exe_dir(ctx));
+    }
+    g.clone().unwrap_or_else(|| "C:\\".to_string())
+}
+
+/// Grava o CWD (já normalizado).
+fn store_current_dir(path: &str) {
+    if let Ok(mut g) = CURRENT_DIR.lock() {
+        *g = Some(path.to_string());
+    }
+}
+
+/// Resolve `input` contra `cwd` e normaliza: `.` some, `..` volta um nível
+/// (sem sair da raiz), separadores duplicados colapsam, `/` vira `\`, a
+/// letra do drive fica maiúscula. Sem acesso ao VFS — pura manipulação de
+/// texto.
+///
+/// Casos (Windows real): `C:\x` = absoluto no drive C; `C:foo` = relativo
+/// ao CWD do drive C; `\foo` = absoluto na raiz do drive do CWD; `foo` =
+/// relativo ao CWD. Um drive diferente do CWD resolve contra a raiz dele
+/// (o emulador só acompanha um CWD).
+fn normalize_guest_path(cwd: &str, input: &str) -> String {
+    let input = input.replace('/', "\\");
+    let bytes = input.as_bytes();
+    // Letra do drive de `cwd` (o CWD sempre tem um).
+    let cwd_drive = cwd.as_bytes().first().copied().unwrap_or(b'C');
+    let (drive, absolute, rest): (u8, bool, &str) = if bytes.len() >= 2
+        && bytes[1] == b':'
+        && bytes[0].is_ascii_alphabetic()
+    {
+        let d = bytes[0].to_ascii_uppercase();
+        let r = &input[2..];
+        (d, r.starts_with('\\'), r)
+    } else if input.starts_with('\\') {
+        (cwd_drive.to_ascii_uppercase(), true, &input[..])
+    } else {
+        (cwd_drive.to_ascii_uppercase(), false, &input[..])
+    };
+    // Componentes de base: vazio se absoluto; o CWD se relativo (e o drive
+    // for o mesmo); a raiz do drive se o drive for outro.
+    let mut comps: Vec<&str> = Vec::new();
+    if !absolute {
+        let cwd_is_same_drive =
+            cwd.as_bytes().first().copied().unwrap_or(b'C').to_ascii_uppercase() == drive;
+        if cwd_is_same_drive {
+            let after_drive = cwd.get(2..).unwrap_or("").trim_start_matches('\\');
+            comps.extend(
+                after_drive
+                    .split('\\')
+                    .filter(|s| !s.is_empty() && *s != "."),
+            );
+        }
+    }
+    for c in rest.split('\\') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                comps.pop();
+            }
+            _ => comps.push(c),
+        }
+    }
+    if comps.is_empty() {
+        format!("{}:\\", drive as char)
+    } else {
+        format!("{}:\\{}", drive as char, comps.join("\\"))
+    }
+}
+
+/// O diretório do executável (`C:\game` por padrão) É a raiz do VFS: o
+/// `resolve()` do VFS tira o drive e trata o resto como relativo à raiz,
+/// então `C:\game` resolveria para `<raiz>/game` (que não existe). Mapear
+/// o prefixo do exe para a raiz antes de validar. Raízes de drive sempre
+/// existem (C: = raiz do VFS, D: = CD-ROM).
+fn guest_dir_exists(ctx: &mut dyn HleContext, path: &str) -> bool {
+    let up = path.to_ascii_uppercase();
+    if up == "C:\\" || up == "D:\\" {
+        return true;
+    }
+    let exe = exe_dir(ctx).to_ascii_uppercase();
+    let probe = if up == exe {
+        "C:\\".to_string()
+    } else if let Some(rest) = up.strip_prefix(&format!("{exe}\\")) {
+        format!("C:\\{rest}")
+    } else {
+        path.to_string()
+    };
+    let attrs = ctx.file_attributes(&probe);
+    attrs != u32::MAX && attrs & 0x10 != 0
+}
+
 fn get_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let _len = ctx.arg32(0)?;
+    let len = ctx.arg32(0)? as usize;
     let buf = ctx.arg32(1)?;
-    // `C:\` sem barra final (comportamento padrão).
-    let cwd = "C:";
+    let cwd = current_dir(ctx);
+    let need = cwd.len() + 1; // com o NUL
+    // Buffer NULL, tamanho 0 ou pequeno demais: devolve o tamanho
+    // necessário (com o NUL), sem escrever.
+    if buf == 0 || len == 0 || len < need {
+        return Ok(need as u32);
+    }
     ctx.memory_write_buf(buf, cwd.as_bytes())?;
     ctx.memory_write_buf(buf + cwd.len() as u32, &[0])?;
-    Ok(cwd.len() as u32 + 1)
+    Ok(cwd.len() as u32)
 }
 
 /// `GetTempPathA(nBufferLength, lpBuffer)`: devolve `C:\WINDOWS\TEMP\`
@@ -1733,12 +2307,58 @@ fn write_dir_arg0(ctx: &mut dyn HleContext, dir: &str) -> EmuResult<u32> {
 }
 
 fn set_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let _ = ctx.arg32(0)?;
-    Ok(1)
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        ctx.set_last_error(3); // ERROR_PATH_NOT_FOUND
+        return Ok(0);
+    }
+    let input = String::from_utf8_lossy(&ctx.memory_read_cstr(ptr, 260)?).into_owned();
+    if input.is_empty() {
+        ctx.set_last_error(3);
+        return Ok(0);
+    }
+    let cwd = current_dir(ctx);
+    let target = normalize_guest_path(&cwd, &input);
+    if guest_dir_exists(ctx, &target) {
+        store_current_dir(&target);
+        ctx.set_last_error(0);
+        Ok(1)
+    } else {
+        ctx.set_last_error(3);
+        Ok(0)
+    }
 }
 
-fn get_full_path_name_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_full_path_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DWORD GetFullPathNameA(LPCSTR lpFileName, DWORD nBufferLength,
+    // LPSTR lpBuffer, LPSTR *lpFilePart). Devolve o comprimento sem o NUL;
+    // com buffer pequeno demais (ou NULL), devolve o tamanho necessário
+    // (com o NUL), sem escrever. `*lpFilePart` aponta para o nome do
+    // arquivo dentro do buffer devolvido.
+    let name_ptr = ctx.arg32(0)?;
+    let n = ctx.arg32(1)? as usize;
+    let buf = ctx.arg32(2)?;
+    let part_ptr = ctx.arg32(3)?;
+    if name_ptr == 0 {
+        return Ok(0);
+    }
+    let input = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 1024)?).into_owned();
+    if input.is_empty() {
+        return Ok(0);
+    }
+    let cwd = current_dir(ctx);
+    let full = normalize_guest_path(&cwd, &input);
+    let need = full.len() + 1; // com o NUL
+    if buf == 0 || n == 0 || n < need {
+        return Ok(need as u32);
+    }
+    ctx.memory_write_buf(buf, full.as_bytes())?;
+    ctx.memory_write_buf(buf + full.len() as u32, &[0])?;
+    if part_ptr != 0 {
+        let part_off = full.rfind('\\').map(|i| i + 1).unwrap_or(0) as u32;
+        ctx.memory_write_u32(part_ptr, buf + part_off)?;
+    }
+    Ok(full.len() as u32)
 }
 
 fn find_first_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1830,27 +2450,72 @@ fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn get_system_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
-    // SYSTEMTIME: 2024-01-01 00:00:00.
-    for (i, v) in [2024u16, 1, 1, 1, 0, 0, 0, 0].iter().enumerate() {
-        ctx.memory_write_buf(ptr + i as u32 * 2, &v.to_le_bytes())?;
-    }
+    let (secs, nanos) = host_now();
+    write_systemtime(ctx, ptr, &unix_to_systemtime(secs, nanos))?;
     Ok(0)
 }
 
 fn get_local_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Sem fuso horário do host disponível via `std`: hora local = UTC.
     get_system_time(ctx)
 }
 
-fn get_exit_code_thread(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn get_exit_code_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode).
+    // state da thread: 0 = pronta, 1 = bloqueada, 2 = terminada.
+    let handle = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    match ctx.thread_state(handle) {
+        Some(2) => {
+            // Terminada: threads que retornam normalmente saem com 0.
+            if out != 0 {
+                ctx.memory_write_u32(out, 0)?;
+            }
+            Ok(1)
+        }
+        Some(_) => {
+            if out != 0 {
+                ctx.memory_write_u32(out, 259)?; // STILL_ACTIVE
+            }
+            Ok(1)
+        }
+        None => {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+            Ok(0)
+        }
+    }
 }
+
+fn get_exit_code_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode).
+    // O processo do guest nunca termina enquanto o jogo roda: o
+    // pseudo-handle do processo corrente (-1) devolve STILL_ACTIVE (259).
+    // Não há CreateProcess — qualquer outro handle é inválido.
+    let handle = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    if handle == 0xFFFF_FFFF {
+        if out != 0 {
+            ctx.memory_write_u32(out, 259)?;
+        }
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
+}
+
+/// Locale da thread corrente (en-US por padrão; `SetThreadLocale` guarda
+/// o novo valor e devolve o anterior, como no Windows real).
+static THREAD_LOCALE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x0409);
 
 fn get_thread_locale(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0409)
+    Ok(THREAD_LOCALE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-fn set_thread_locale(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0409)
+fn set_thread_locale(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let locale = ctx.arg32(0)?;
+    Ok(THREAD_LOCALE.swap(locale, std::sync::atomic::Ordering::Relaxed))
 }
 
 fn get_user_default_lc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1869,8 +2534,22 @@ fn get_system_time_as_file_time_precise(ctx: &mut dyn HleContext) -> EmuResult<u
     get_system_time_as_file_time(ctx)
 }
 
-fn open_event(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0000_C000)
+fn open_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // OpenEventA(dwDesiredAccess, bInheritHandle, lpName): devolve o handle
+    // do evento com esse nome, ou 0 + ERROR_FILE_NOT_FOUND.
+    let name_ptr = ctx.arg32(2)?;
+    if name_ptr == 0 {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        return Ok(0);
+    }
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    match named_sync_handle(&name) {
+        Some(h) => Ok(h),
+        None => {
+            ctx.set_last_error(2); // ERROR_FILE_NOT_FOUND
+            Ok(0)
+        }
+    }
 }
 
 fn f(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
@@ -1934,7 +2613,7 @@ pub fn module() -> HleModule {
             f("VirtualAlloc", 4, virtual_alloc),
             f("VirtualFree", 3, virtual_free),
             f("VirtualProtect", 4, virtual_protect),
-            f("VirtualQuery", 3, unimplemented_stub),
+            f("VirtualQuery", 3, virtual_query),
             f("GetSystemInfo", 1, get_system_info),
             // locale/strings
             f("GetACP", 0, get_acp),
@@ -1951,7 +2630,7 @@ pub fn module() -> HleModule {
             f("lstrlenA", 1, lstrlen_a),
             f("lstrlenW", 1, lstrlen_w),
             f("CompareStringA", 6, compare_string_a),
-            f("CompareStringW", 6, unimplemented_stub),
+            f("CompareStringW", 6, compare_string_w),
             f("GetLocaleInfoA", 4, get_locale_info_a),
             f("LCMapStringA", 6, lc_map_string_a),
             f("LCMapStringW", 6, lc_map_string_w),
@@ -2003,12 +2682,13 @@ pub fn module() -> HleModule {
             f("GetModuleFileNameA", 3, get_module_file_name_a),
             f("GetEnvironmentStringsW", 0, get_environment_strings),
             f("GetEnvironmentStrings", 0, get_environment_strings),
+            f("GetEnvironmentStringsA", 0, get_environment_strings_a),
             f("FreeEnvironmentStringsW", 1, free_environment_strings),
             f("FreeEnvironmentStringsA", 1, free_environment_strings),
             f("SetEnvironmentVariableA", 2, set_environment_variable_a),
             f("GetEnvironmentVariableA", 3, get_environment_variable),
             f("IsProcessorFeaturePresent", 1, is_processor_feature_present), // sistema/arquivos (stubs com valores plausíveis)
-            f("GetSystemMetrics", 1, unimplemented_stub),
+            f("GetSystemMetrics", 1, get_system_metrics),
             f("GetDriveTypeA", 1, get_drive_type),
             f("GetLogicalDrives", 0, get_logical_drives),
             f("GetDiskFreeSpaceExA", 4, get_disk_free_space_ex),
@@ -2056,11 +2736,12 @@ pub fn module() -> HleModule {
             f("CreateThread", 6, create_thread),
             f("ResumeThread", 1, unimplemented_stub),
             f("SuspendThread", 1, unimplemented_stub),
-            f("SetThreadPriority", 2, unimplemented_stub),
+            f("SetThreadPriority", 2, set_thread_priority),
+            f("GetThreadPriority", 1, get_thread_priority),
             f("TerminateProcess", 2, exit_process),
-            f("GetExitCodeProcess", 2, unimplemented_stub),
-            f("SetUnhandledExceptionFilter", 1, unimplemented_stub),
-            f("UnhandledExceptionFilter", 1, unimplemented_stub),
+            f("GetExitCodeProcess", 2, get_exit_code_process),
+            f("SetUnhandledExceptionFilter", 1, set_unhandled_exception_filter),
+            f("UnhandledExceptionFilter", 1, unhandled_exception_filter),
             f("RaiseException", 4, raise_exception),
             // DebugBreak: ponto de parada do depurador. Sem depurador, no
             // Windows sem debugger o processo morre; aqui é no-op para o
@@ -2077,8 +2758,15 @@ pub fn module() -> HleModule {
 // precisa chamar de volta os construtores estáticos do guest; `__getmainargs`
 // devolve argc/argv; o resto são wrappers simples.
 
-fn crt_set_app_type(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // __set_app_type(int type): nada a fazer.
+/// Tipo da aplicação CRT (0 = desconhecido, 1 = console, 2 = GUI).
+static CRT_APP_TYPE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+fn crt_set_app_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // __set_app_type(int type): guarda o tipo (o CRT usa-o para decidir
+    // entre console/GUI em `__getmainargs`/startup).
+    let t = ctx.arg32(0)?;
+    CRT_APP_TYPE.store(t, std::sync::atomic::Ordering::Relaxed);
     Ok(0)
 }
 
@@ -2096,15 +2784,38 @@ fn crt_pf_commode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn crt_adjust_fdiv(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _adjust_fdiv: workaround do bug FDIV do Pentium — em qualquer CPU
+    // sem o bug (e no x87 emulado, que é f64) não há nada a ajustar.
+    // Devolver 0 (void) é o comportamento correto.
     Ok(0)
 }
 
-fn crt_setusermatherr(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+/// Handler de erro matemático instalado pelo usuário (`__setusermatherr`).
+static CRT_USER_MATHERR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+fn crt_setusermatherr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // void (*__setusermatherr(_matherr handler))(): instala o handler e
+    // devolve o ANTERIOR (0 = o handler padrão do CRT).
+    let h = ctx.arg32(0)?;
+    Ok(CRT_USER_MATHERR.swap(h, std::sync::atomic::Ordering::Relaxed))
 }
 
-fn crt_controlfp(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0008_001F) // máscara-padrão conservadora
+/// Control word x87 guardada (o interpretador usa f64 — os bits de
+/// precisão/arredondamento não mudam o comportamento FP, mas a palavra é
+/// observável via `_controlfp(0, 0)` / `_statusfp`).
+static CRT_CONTROLFP: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x0008_001F);
+
+fn crt_controlfp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // unsigned _controlfp(unsigned new, unsigned mask): aplica os bits de
+    // `mask` de `new` na control word e devolve a ANTERIOR.
+    let new = ctx.arg32(0)?;
+    let mask = ctx.arg32(1)?;
+    let old = CRT_CONTROLFP.load(std::sync::atomic::Ordering::Relaxed);
+    let updated = (old & !mask) | (new & mask);
+    CRT_CONTROLFP.store(updated, std::sync::atomic::Ordering::Relaxed);
+    Ok(old)
 }
 
 fn crt_acmdln(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3572,12 +4283,39 @@ fn crt_strupr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 static CRT_ENV: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
     std::sync::Mutex::new(None);
 
+fn crt_env_ensure_defaults() {
+    // Todo processo Windows nasce com estas variáveis; sem elas o CRT e
+    // os jogos que leem `TEMP`/`SystemRoot`/`Path` não acham nada.
+    if let Ok(mut g) = CRT_ENV.lock() {
+        if g.is_none() {
+            let mut m = std::collections::HashMap::new();
+            m.insert("SystemRoot".to_string(), "C:\\WINDOWS".to_string());
+            m.insert("windir".to_string(), "C:\\WINDOWS".to_string());
+            m.insert("SystemDrive".to_string(), "C:".to_string());
+            m.insert("TEMP".to_string(), "C:\\WINDOWS\\TEMP".to_string());
+            m.insert("TMP".to_string(), "C:\\WINDOWS\\TEMP".to_string());
+            m.insert(
+                "Path".to_string(),
+                "C:\\WINDOWS\\SYSTEM32;C:\\WINDOWS".to_string(),
+            );
+            m.insert(
+                "COMSPEC".to_string(),
+                "C:\\WINDOWS\\SYSTEM32\\CMD.EXE".to_string(),
+            );
+            m.insert("PATHEXT".to_string(), ".COM;.EXE;.BAT;.CMD".to_string());
+            *g = Some(m);
+        }
+    }
+}
+
 fn crt_env_get(name: &str) -> Option<String> {
+    crt_env_ensure_defaults();
     let g = CRT_ENV.lock().ok()?;
     g.as_ref()?.get(name).cloned()
 }
 
 fn crt_env_set(name: &str, value: Option<&str>) {
+    crt_env_ensure_defaults();
     if let Ok(mut g) = CRT_ENV.lock() {
         let m = g.get_or_insert_with(std::collections::HashMap::new);
         match value {
@@ -3588,6 +4326,22 @@ fn crt_env_set(name: &str, value: Option<&str>) {
                 m.remove(name);
             }
         }
+    }
+}
+
+/// Todas as variáveis, ordenadas por nome (ordem determinística — o
+/// Windows devolve-as em ordem arbitrária).
+fn crt_env_all() -> Vec<(String, String)> {
+    crt_env_ensure_defaults();
+    let g = CRT_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref() {
+        Some(m) => {
+            let mut v: Vec<(String, String)> =
+                m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            v.sort();
+            v
+        }
+        None => Vec::new(),
     }
 }
 
@@ -4320,8 +5074,33 @@ fn write_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn set_priority_class(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// Classe de prioridade do processo (NORMAL por padrão).
+static PRIORITY_CLASS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x20);
+
+fn set_priority_class(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL SetPriorityClass(HANDLE hProcess, DWORD dwPriorityClass).
+    // Classes válidas: IDLE 0x40, BELOW_NORMAL 0x4000, NORMAL 0x20,
+    // ABOVE_NORMAL 0x8000, HIGH 0x80, REALTIME 0x100. O escalonador do
+    // emulador não reordena por prioridade — o valor é guardado e lido
+    // de volta por GetPriorityClass.
+    let _handle = ctx.arg32(0)?;
+    let class = ctx.arg32(1)?;
+    match class {
+        0x40 | 0x4000 | 0x20 | 0x8000 | 0x80 | 0x100 => {
+            PRIORITY_CLASS.store(class, std::sync::atomic::Ordering::Relaxed);
+            Ok(1)
+        }
+        _ => {
+            ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+            Ok(0)
+        }
+    }
+}
+
+fn get_priority_class(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _handle = ctx.arg32(0)?;
+    Ok(PRIORITY_CLASS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 static CRT_ERROR_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -4338,17 +5117,55 @@ fn disable_thread_library_calls(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+/// Handles de objetos de sincronização por nome (para `OpenEventA`
+/// achar o que `CreateEventA`/`CreateMutexA`/`CreateSemaphoreA` criou). O
+/// `Machine` só guarda os nomes (`named_objects`), sem o handle.
+static NAMED_SYNC: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn register_named_sync(name: &str, handle: u32) {
+    if name.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = NAMED_SYNC.lock() {
+        m.insert(name.to_ascii_lowercase(), handle);
+    }
+}
+
+fn named_sync_handle(name: &str) -> Option<u32> {
+    NAMED_SYNC
+        .lock()
+        .ok()?
+        .get(&name.to_ascii_lowercase())
+        .copied()
+}
+
+/// Nome (arg `n`) de um `Create*` de sincronização, ou vazio.
+fn sync_create_name(ctx: &mut dyn HleContext, n: u32) -> EmuResult<String> {
+    let name_ptr = ctx.arg32(n)?;
+    if name_ptr == 0 {
+        return Ok(String::new());
+    }
+    Ok(String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned())
+}
+
 fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // CreateSemaphoreA(attrs, initial, max, name).
     let initial = ctx.arg32(1)? as i32;
     let max = ctx.arg32(2)? as i32;
-    Ok(ctx.create_sync(0, initial, max))
+    let name = sync_create_name(ctx, 3)?;
+    let h = ctx.create_sync(0, initial, max);
+    register_named_sync(&name, h);
+    Ok(h)
 }
 
 fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // CreateEventA(attrs, manualReset, initialState, name).
     let initial = ctx.arg32(2)? as i32;
-    Ok(ctx.create_sync(1, initial, i32::MAX))
+    let name = sync_create_name(ctx, 3)?;
+    let h = ctx.create_sync(1, initial, i32::MAX);
+    register_named_sync(&name, h);
+    Ok(h)
 }
 
 fn release_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -4391,7 +5208,9 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         ctx.set_last_error(0); // sucesso: zera o erro
     }
-    Ok(ctx.create_sync(2, 1, 1))
+    let h = ctx.create_sync(2, 1, 1);
+    register_named_sync(&name, h);
+    Ok(h)
 }
 
 fn get_current_directory_a_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -4566,6 +5385,7 @@ pub fn kernel32_extra_module() -> HleModule {
             g("GetPrivateProfileIntA", 4, get_private_profile_int_a),
             g("WritePrivateProfileStringA", 4, write_private_profile_string_a),
             g("SetPriorityClass", 2, set_priority_class),
+            g("GetPriorityClass", 1, get_priority_class),
             g("CreateSemaphoreA", 4, create_semaphore),
             g("CreateMutexA", 3, create_mutex),
             g("GetCurrentDirectoryA", 2, get_current_directory_a_real),

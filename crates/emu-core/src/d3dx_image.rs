@@ -427,3 +427,95 @@ pub fn convert_argb_region_to_format(
 pub fn convert_argb_to_format(pixels: &[u32], img_w: u32, img_h: u32, format: u32) -> Option<Vec<u8>> {
     convert_argb_region_to_format(pixels, img_w, 0, 0, img_w, img_h, format)
 }
+
+/// Reduz uma imagem A8R8G8B8 pela metade (box-filter 2×2, média por
+/// canal com arredondamento). Dimensões ímpares usam clamp na borda
+/// (o pixel da borda repete); o resultado tem pelo menos 1×1.
+/// Devolve (pixels, nova_largura, nova_altura).
+pub fn downsample_box_2x2_argb(src: &[u32], w: u32, h: u32) -> (Vec<u32>, u32, u32) {
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity((nw * nh) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            let sx = (x * 2).min(w - 1);
+            let sy = (y * 2).min(h - 1);
+            let sx1 = (sx + 1).min(w - 1);
+            let sy1 = (sy + 1).min(h - 1);
+            let ps = [
+                src[(sy * w + sx) as usize],
+                src[(sy * w + sx1) as usize],
+                src[(sy1 * w + sx) as usize],
+                src[(sy1 * w + sx1) as usize],
+            ];
+            let mut px = 0u32;
+            for shift in [24, 16, 8, 0] {
+                let sum: u32 = ps.iter().map(|p| (p >> shift) & 0xFF).sum();
+                px |= ((sum + 2) / 4) << shift;
+            }
+            out.push(px);
+        }
+    }
+    (out, nw, nh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downsample_quadrants_average() {
+        // 4x4 com quadrantes distintos: TL=vermelho, TR=verde,
+        // BL=azul, BR=branco (ARGB opaco).
+        let (mut px, _, _) = {
+            let mut v = vec![0u32; 16];
+            for y in 0..4 {
+                for x in 0..4 {
+                    v[y * 4 + x] = match (x < 2, y < 2) {
+                        (true, true) => 0xFFFF_0000,
+                        (false, true) => 0xFF00_FF00,
+                        (true, false) => 0xFF00_00FF,
+                        (false, false) => 0xFFFF_FFFF,
+                    };
+                }
+            }
+            (v, 4, 4)
+        };
+        let (l1, w1, h1) = downsample_box_2x2_argb(&px, 4, 4);
+        assert_eq!((w1, h1), (2, 2));
+        assert_eq!(l1[0], 0xFFFF_0000, "TL");
+        assert_eq!(l1[1], 0xFF00_FF00, "TR");
+        assert_eq!(l1[2], 0xFF00_00FF, "BL");
+        assert_eq!(l1[3], 0xFFFF_FFFF, "BR");
+        // Nível 2 (1x1): média dos 4 quadrantes = (255, 128, 128, 128).
+        let (l2, w2, h2) = downsample_box_2x2_argb(&l1, 2, 2);
+        assert_eq!((w2, h2), (1, 1));
+        assert_eq!(l2[0], 0xFF80_8080, "média de tudo: {l2:08X?}");
+        px = l2;
+    }
+
+    #[test]
+    fn downsample_odd_dimensions_clamp() {
+        // 3x3 todo vermelho, exceto o canto (2,2) branco: o nível 1 é
+        // 1x1 (floor(3/2)) e média só o bloco 2x2 do canto superior
+        // esquerdo — a última linha/coluna cai fora, como no mip do D3D.
+        let mut px = vec![0xFFFF_0000u32; 9];
+        px[8] = 0xFFFF_FFFF;
+        let (l1, w1, h1) = downsample_box_2x2_argb(&px, 3, 3);
+        assert_eq!((w1, h1), (1, 1));
+        assert_eq!(l1[0], 0xFFFF_0000, "borda ímpar descartada");
+        // 1x1 é identidade (o pixel repete no clamp).
+        let (l1, w1, h1) = downsample_box_2x2_argb(&[0xFF12_3456], 1, 1);
+        assert_eq!((w1, h1), (1, 1));
+        assert_eq!(l1[0], 0xFF12_3456);
+        // 5x3 -> 2x1: o pixel (1,0) média o bloco (2,0)..(3,1).
+        let mut px = vec![0xFF00_0000u32; 15];
+        px[2] = 0xFFFF_FFFF;
+        px[3] = 0xFFFF_FFFF;
+        px[7] = 0xFFFF_FFFF;
+        px[8] = 0xFFFF_FFFF;
+        let (l1, w1, h1) = downsample_box_2x2_argb(&px, 5, 3);
+        assert_eq!((w1, h1), (2, 1));
+        assert_eq!(l1[0], 0xFF00_0000);
+        assert_eq!(l1[1], 0xFFFF_FFFF);
+    }
+}

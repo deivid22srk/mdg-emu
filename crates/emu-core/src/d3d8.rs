@@ -5384,24 +5384,49 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 2))
         }
-        // Reset(pParams): recria o back buffer com os novos params.
-        // O `display` (área cliente) acompanha — mesma semântica do
-        // CreateDevice. A swap chain implícita mantém o tamanho antigo
-        // (o Reset completo recriaria os recursos DEFAULT).
+        // Reset(pParams): recria a swap chain implícita com os novos
+        // params. Semântica real (D3D8): pParams NULL é D3DERR_INVALIDCALL;
+        // qualquer recurso em D3DPOOL_DEFAULT (pool 0) vivo no device
+        // impede o Reset (o jogo precisa liberá-lo antes — no Windows
+        // real também falha). Quando passa: a swap chain implícita ganha
+        // as dimensões dos params (0 = manter a atual), o display
+        // acompanha, e o RT/depth cacheados (data[6]/[7]) são limpos — o
+        // próximo GetRenderTarget volta ao back buffer implícito.
         14 => {
             let params = args[0];
-            let (w, h) = if params != 0 {
-                (
+            if params == 0 {
+                Ok((D3DERR_INVALIDCALL, 1))
+            } else if has_default_pool_resource(m, this) {
+                Ok((D3DERR_INVALIDCALL, 1))
+            } else {
+                // D3DPRESENT_PARAMETERS: BackBufferWidth@0, Height@4,
+                // Format@8, BackBufferCount@12, ..., Windowed@32.
+                // 0 = manter o atual.
+                let (pw, ph, pfmt) = (
                     m.mem.read_u32(params).unwrap_or(0),
                     m.mem.read_u32(params + 4).unwrap_or(0),
-                )
-            } else {
-                (0, 0)
-            };
-            if w > 0 && h > 0 {
-                let _ = m.resize_display(w, h);
+                    m.mem.read_u32(params + 8).unwrap_or(0),
+                );
+                let (cw, ch, cfmt) = backbuffer_dims(m, this);
+                let (nw, nh) = (
+                    if pw > 0 { pw } else { cw },
+                    if ph > 0 { ph } else { ch },
+                );
+                let nfmt = if pfmt != 0 { pfmt } else { cfmt };
+                let chain = m.com_data(this, 1);
+                if chain != 0 {
+                    m.com_set_data(chain, 1, nw);
+                    m.com_set_data(chain, 2, nh);
+                    m.com_set_data(chain, 3, nfmt);
+                }
+                if nw > 0 && nh > 0 {
+                    let _ = m.resize_display(nw, nh);
+                }
+                // O Reset invalida o RT/depth setados: voltam ao back buffer.
+                m.com_set_data(this, 6, 0);
+                m.com_set_data(this, 7, 0);
+                Ok((0, 1))
             }
-            Ok((0, 1))
         }
         // Present(src, dst, hwnd, dirty): apresenta o quadro atual.
         // 4 args + `this` = 5 slots (a assinatura real do D3D8; a swap
@@ -5831,16 +5856,34 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         },
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
+        // Copia de verdade o front buffer (último frame apresentado, via
+        // `m.gpu.readback()`, BGRA8 do tamanho do display) para a
+        // superfície de destino: recorta para o tamanho dela, converte
+        // para o formato dela e escreve no buffer de pixels do guest.
+        // Sem pixels da GPU (nunca apresentou, ou backend nulo), devolve
+        // a superfície vazia como antes.
         30 => {
             let out = args[0];
             if out != 0 {
+                let (dw, dh) = m.display_size();
+                let pixels = m
+                    .gpu
+                    .as_mut()
+                    .and_then(|g| g.readback().ok())
+                    .filter(|p| p.len() == (dw as usize) * (dh as usize) * 4);
                 if m.com.by_this(out).is_some() {
-                    // `out` já é uma superfície: copiaria o front buffer nela.
+                    // `out` já é uma superfície: copiar para dentro dela.
+                    if let Some(px) = &pixels {
+                        copy_front_buffer_into_surface(m, out, px, dw, dh);
+                    }
                 } else {
                     // Front buffer tem o tamanho do back buffer.
                     let (w, h, fmt) = backbuffer_dims(m, this);
-                    let surf = new_device_surface(m, this, w, h, fmt, false)?;
+                    let surf = new_device_surface(m, this, w, h, fmt, true)?;
                     m.memory_write_u32(out, surf)?;
+                    if let Some(px) = &pixels {
+                        copy_front_buffer_into_surface(m, surf, px, dw, dh);
+                    }
                 }
             }
             Ok((0, 1))
@@ -6927,25 +6970,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
         }
         // DrawRectPatch(Handle, pNumSegs, pRectPatchInfo) /
-        // DrawTriPatch(Handle, pNumSegs, pTriPatchInfo) — 3 args. Os
-        // N-patches nunca são usados pelos jogos (RenderWare usa listas
-        // de triângulos); a tesselação não é implementada. O que é feito:
-        // validar os ponteiros (`pNumSegs` = 2 floats, `pPatchInfo` >=
-        // 16 bytes legíveis) e devolver `D3D_OK`; `NULL`/ilegível é
-        // `D3DERR_INVALIDCALL`. Parcial por design documentado.
-        94 | 95 => {
-            let num_segs = args[1];
-            let info = args[2];
-            let ok = num_segs != 0
-                && info != 0
-                && m.mem.read(num_segs, &mut [0u8; 8]).is_ok()
-                && m.mem.read(info, &mut [0u8; 16]).is_ok();
-            if ok {
-                Ok((0, 3))
-            } else {
-                Ok((D3DERR_INVALIDCALL, 3))
-            }
-        }
+        // DrawTriPatch(Handle, pNumSegs, pTriPatchInfo) — 3 args.
+        // Tesselação real (Bézier / B-spline / Catmull-Rom) com os
+        // pontos de controle do stream corrente, emitida como
+        // TriangleList indexada pelo caminho UP. `NULL`/ilegível é
+        // `D3DERR_INVALIDCALL`, como antes.
+        94 => draw_rect_patch(m, args[1], args[2]),
+        95 => draw_tri_patch(m, args[1], args[2]),
         // DeletePatch(Handle) — 1 arg (a assinatura COM real; o código
         // antigo limpava 2 e deslocava a pilha do guest). Os handles são
         // gerenciados pela aplicação (não há criação de patch no D3D8) e
@@ -6959,6 +6990,86 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
 /// display quando ela não existe) — para `GetBackBuffer`/`GetRenderTarget`/
 /// `GetDepthStencilSurface`/`GetFrontBuffer` criarem superfícies com
 /// dimensões reais em vez de 0×0.
+/// Copia os pixels do front buffer (BGRA8, `dw`×`dh`) para dentro de
+/// uma superfície: recorta para o tamanho dela, converte para o formato
+/// dela e escreve no buffer de pixels do guest (aloca-o se ainda não
+/// existir). Sem buffer ou formato sem conversão, não faz nada.
+fn copy_front_buffer_into_surface(
+    m: &mut Machine,
+    surf: Address,
+    px: &[u8],
+    dw: u32,
+    dh: u32,
+) {
+    let (w, h, fmt) = (
+        m.com_data(surf, 0),
+        m.com_data(surf, 1),
+        m.com_data(surf, 4),
+    );
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (cw, ch) = (w.min(dw), h.min(dh));
+    // ARGB por pixel (BGRA8 em memória = ARGB como u32 LE).
+    let mut argb = Vec::with_capacity((cw as usize) * (ch as usize));
+    for y in 0..ch {
+        for x in 0..cw {
+            let off = ((y * dw + x) as usize) * 4;
+            argb.push(u32::from_le_bytes(
+                px[off..off + 4].try_into().unwrap_or([0; 4]),
+            ));
+        }
+    }
+    let Some(bytes) =
+        crate::d3dx_image::convert_argb_region_to_format(&argb, cw, 0, 0, cw, ch, fmt)
+    else {
+        return;
+    };
+    let bpp = d3d_fmt_bpp(fmt).max(1);
+    let mut bits = m.com_data(surf, 5);
+    if bits == 0 {
+        let size = (w as usize) * (h as usize) * (bpp as usize);
+        bits = if size > 0 {
+            m.guest_alloc(size as u32, 16)
+        } else {
+            0
+        };
+        if bits == 0 {
+            return;
+        }
+        m.com_set_data(surf, 5, bits);
+    }
+    // Escreve linha a linha (o pitch da superfície é w*bpp).
+    let row = (cw as usize) * (bpp as usize);
+    let pitch = (w as usize) * (bpp as usize);
+    for y in 0..ch as usize {
+        let dst = bits.wrapping_add((y * pitch) as u32);
+        let _ = m.mem.write(dst, &bytes[y * row..(y + 1) * row]);
+    }
+}
+
+/// Algum recurso em `D3DPOOL_DEFAULT` (pool 0) vivo neste device?
+/// Texturas: `[8]`=device, `[13]`=pool; VB/IB: `[5]`=device, `[9]`=pool.
+/// O `Reset` real falha enquanto eles existirem.
+fn has_default_pool_resource(m: &Machine, device: Address) -> bool {
+    m.com.objects.iter().any(|o| {
+        let is_tex = o.kind == "IDirect3DTexture8"
+            || o.kind == "IDirect3DVolumeTexture8"
+            || o.kind == "IDirect3DCubeTexture8";
+        let is_buf =
+            o.kind == "IDirect3DVertexBuffer8" || o.kind == "IDirect3DIndexBuffer8";
+        if is_tex {
+            o.data.get(8).copied().unwrap_or(0) == device
+                && o.data.get(13).copied().unwrap_or(1) == 0
+        } else if is_buf {
+            o.data.get(5).copied().unwrap_or(0) == device
+                && o.data.get(9).copied().unwrap_or(1) == 0
+        } else {
+            false
+        }
+    })
+}
+
 fn backbuffer_dims(m: &Machine, device: Address) -> (u32, u32, u32) {
     let chain = m.com_data(device, 1);
     if chain != 0 {
@@ -7594,6 +7705,844 @@ fn emit_draw_resolved(
     }
 }
 
+// ---- N-patch tessellation (DrawRectPatch / DrawTriPatch, slots 94/95) ----
+// Bases (D3DBASIS): 0=BEZIER, 1=BSPLINE, 2=INTERPOLATE (Catmull-Rom).
+// Graus (D3DDEGREE): 1=LINEAR, 2=QUADRATIC, 3=CUBIC, 5=QUINTIC.
+//
+// Layout assumido (documentado — nenhum jogo usa N-patches):
+// - D3DRECTPATCH_INFO (7 u32s): {StartVertexOffsetWidth,
+//   StartVertexOffsetHeight, Width, Height, Stride, Basis, Degree}.
+//   A grade tem Width x Height pontos de controle; o ponto (i, j) é o
+//   vértice de índice (StartVertexOffsetHeight + j) * Stride +
+//   (StartVertexOffsetWidth + i) no stream corrente (Stride em vértices).
+// - D3DTRIPATCH_INFO (4 u32s): {StartVertexOffset, NumVertices, Basis,
+//   Degree}. Para Bézier de grau d, NumVertices = (d+1)(d+2)/2, em linhas
+//   de tamanho decrescente (d+1, d, ..., 1); o ponto (i, j, k) com
+//   i+j+k=d está no índice j*(d+1) - j*(j-1)/2 + i.
+// - pNumSegs: 2 floats (u, v para o retângulo; o triângulo usa só o
+//   primeiro, para as 3 arestas). Segmentos = ceil, clamp 1..=64.
+// - BSPLINE triangular e INTERPOLATE triangular caem para Bézier
+//   (documentado); INTERPOLATE retangular não-cúbico também.
+
+/// Um vértice de ponto de controle (ou tesselado) de patch.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct PatchVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    diffuse: u32,
+    uv: [f32; 2],
+}
+
+fn fact_f32(n: u32) -> f32 {
+    (1..=n).fold(1f32, |a, x| a * x as f32)
+}
+
+/// Polinômio de Bernstein B(i, n)(t) = C(n, i) t^i (1-t)^(n-i).
+fn bernstein(n: u32, i: u32, t: f32) -> f32 {
+    let c = fact_f32(n) / (fact_f32(i) * fact_f32(n - i));
+    c * t.powi(i as i32) * (1.0 - t).powi((n - i) as i32)
+}
+
+/// Pesos da base B-spline uniforme (clamped) para `n + 1` pontos de
+/// controle de grau `degree`, no parâmetro `u` em [0, 1]. Cox-de Boor
+/// recursivo sobre o vetor de nós clamped; `u >= 1` devolve o último
+/// ponto (o caso de borda do intervalo semi-aberto).
+fn bspline_weights(n: u32, degree: u32, u: f32) -> Vec<f32> {
+    let n = n as usize;
+    let d = degree as usize;
+    if u >= 1.0 {
+        let mut w = vec![0.0f32; n + 1];
+        w[n] = 1.0;
+        return w;
+    }
+    let u = u.clamp(0.0, 1.0);
+    // Nós clamped: [0; d+1] + [1..=n-d] + [n-d+1; d+1], normalizados.
+    let span = (n as i32 - d as i32 + 1).max(1) as f32;
+    let mut knots: Vec<f32> = Vec::with_capacity(n + d + 2);
+    for _ in 0..=d {
+        knots.push(0.0);
+    }
+    for k in 1..=(n as i32 - d as i32) {
+        knots.push(k as f32 / span);
+    }
+    for _ in 0..=d {
+        knots.push(1.0);
+    }
+    fn basis(i: usize, p: usize, knots: &[f32], u: f32) -> f32 {
+        if p == 0 {
+            if knots[i] <= u && u < knots[i + 1] {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            let d1 = knots[i + p] - knots[i];
+            let d2 = knots[i + p + 1] - knots[i + 1];
+            let t1 = if d1 > 0.0 {
+                (u - knots[i]) / d1 * basis(i, p - 1, knots, u)
+            } else {
+                0.0
+            };
+            let t2 = if d2 > 0.0 {
+                (knots[i + p + 1] - u) / d2 * basis(i + 1, p - 1, knots, u)
+            } else {
+                0.0
+            };
+            t1 + t2
+        }
+    }
+    (0..=n).map(|i| basis(i, d, &knots, u)).collect()
+}
+
+/// Pesos de Catmull-Rom (um segmento, 4 pontos) no parâmetro `t` em [0, 1].
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+/// Pesos de Catmull-Rom por partes sobre `count` pontos de controle
+/// (uniforme, extremos duplicados) no parâmetro `u` em [0, 1].
+fn catmull_rom_piecewise_weights(count: usize, u: f32) -> Vec<f32> {
+    let mut w = vec![0.0f32; count];
+    if count == 0 {
+        return w;
+    }
+    if count < 4 {
+        // Poucos pontos: interpola linearmente entre os dois extremos.
+        let t = u.clamp(0.0, 1.0);
+        w[0] = 1.0 - t;
+        w[count - 1] += t;
+        return w;
+    }
+    let segs = (count - 3) as f32;
+    let x = (u.clamp(0.0, 1.0) * segs).min(segs - 1e-6);
+    let s = (x.floor() as usize).min(count - 4);
+    let t = x - s as f32;
+    let cw = catmull_rom_weights(t);
+    for k in 0..4 {
+        let idx = (s + k).min(count - 1);
+        w[idx] += cw[k];
+    }
+    w
+}
+
+/// Pesos (colunas, linhas) de um patch retangular de `nw` x `nh` pontos
+/// de controle, no ponto (u, v). `None` = grade insuficiente para a
+/// base/grau.
+fn rect_patch_weights(
+    nw: usize,
+    nh: usize,
+    basis: u32,
+    degree: u32,
+    u: f32,
+    v: f32,
+) -> Option<(Vec<f32>, Vec<f32>)> {
+    let d = degree as usize;
+    let one_dir = |count: usize, t: f32| -> Option<Vec<f32>> {
+        match basis {
+            0 => {
+                // BEZIER: grau+1 pontos por direção.
+                if count != d + 1 {
+                    return None;
+                }
+                Some((0..count).map(|i| bernstein(degree, i as u32, t)).collect())
+            }
+            1 => {
+                // BSPLINE: pelo menos grau+1 pontos.
+                if count < d + 1 {
+                    return None;
+                }
+                Some(bspline_weights((count - 1) as u32, degree, t))
+            }
+            2 => {
+                // INTERPOLATE (Catmull-Rom): só faz sentido cúbico; outro
+                // grau cai para Bézier.
+                if degree == 3 {
+                    if count < 4 {
+                        return None;
+                    }
+                    Some(catmull_rom_piecewise_weights(count, t))
+                } else if count == d + 1 {
+                    Some((0..count).map(|i| bernstein(degree, i as u32, t)).collect())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let wu = one_dir(nw, u)?;
+    let wv = one_dir(nh, v)?;
+    Some((wu, wv))
+}
+
+/// Avalia um patch retangular no ponto (u, v). A normal é interpolada
+/// com os mesmos pesos; se degenerar, usa o produto vetorial das
+/// derivadas por diferenças finitas.
+fn eval_rect_patch(
+    ctrl: &[PatchVertex],
+    nw: usize,
+    nh: usize,
+    basis: u32,
+    degree: u32,
+    u: f32,
+    v: f32,
+) -> Option<PatchVertex> {
+    if ctrl.len() < nw * nh || nw == 0 || nh == 0 {
+        return None;
+    }
+    let interp = |u: f32, v: f32| -> Option<PatchVertex> {
+        let (wu, wv) = rect_patch_weights(nw, nh, basis, degree, u, v)?;
+        let mut out = PatchVertex::default();
+        let mut diff = [0f32; 4];
+        for j in 0..nh {
+            for i in 0..nw {
+                let w = wu[i] * wv[j];
+                let c = ctrl[j * nw + i];
+                for k in 0..3 {
+                    out.pos[k] += w * c.pos[k];
+                    out.normal[k] += w * c.normal[k];
+                }
+                for k in 0..2 {
+                    out.uv[k] += w * c.uv[k];
+                }
+                let dc = [
+                    ((c.diffuse >> 24) & 0xFF) as f32,
+                    ((c.diffuse >> 16) & 0xFF) as f32,
+                    ((c.diffuse >> 8) & 0xFF) as f32,
+                    (c.diffuse & 0xFF) as f32,
+                ];
+                for k in 0..4 {
+                    diff[k] += w * dc[k];
+                }
+            }
+        }
+        out.diffuse = ((diff[0].clamp(0.0, 255.0) as u32) << 24)
+            | ((diff[1].clamp(0.0, 255.0) as u32) << 16)
+            | ((diff[2].clamp(0.0, 255.0) as u32) << 8)
+            | (diff[3].clamp(0.0, 255.0) as u32);
+        Some(out)
+    };
+    let mut out = interp(u, v)?;
+    let nlen = (out.normal[0] * out.normal[0]
+        + out.normal[1] * out.normal[1]
+        + out.normal[2] * out.normal[2])
+        .sqrt();
+    if nlen < 1e-6 {
+        // Normal por derivadas (diferenças centrais).
+        let e = 1e-3f32;
+        let pu1 = interp((u + e).min(1.0), v)?.pos;
+        let pu0 = interp((u - e).max(0.0), v)?.pos;
+        let pv1 = interp(u, (v + e).min(1.0))?.pos;
+        let pv0 = interp(u, (v - e).max(0.0))?.pos;
+        let du = [
+            pu1[0] - pu0[0],
+            pu1[1] - pu0[1],
+            pu1[2] - pu0[2],
+        ];
+        let dv = [
+            pv1[0] - pv0[0],
+            pv1[1] - pv0[1],
+            pv1[2] - pv0[2],
+        ];
+        let n = [
+            du[1] * dv[2] - du[2] * dv[1],
+            du[2] * dv[0] - du[0] * dv[2],
+            du[0] * dv[1] - du[1] * dv[0],
+        ];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        out.normal = if l < 1e-9 { [0.0, 0.0, 1.0] } else { [n[0] / l, n[1] / l, n[2] / l] };
+    } else {
+        out.normal = [out.normal[0] / nlen, out.normal[1] / nlen, out.normal[2] / nlen];
+    }
+    Some(out)
+}
+
+/// Pesos de Bernstein baricêntricos de um patch triangular de grau
+/// `degree` no ponto (u, v) (w = 1-u-v). A ordem é a do layout: linha j
+/// (0..=d) tem d+1-j pontos, índice j*(d+1) - j*(j-1)/2 + i.
+fn tri_patch_weights(degree: u32, u: f32, v: f32) -> Vec<f32> {
+    let d = degree as usize;
+    let w = 1.0 - u - v;
+    let total = (d + 1) * (d + 2) / 2;
+    let mut out = vec![0.0f32; total];
+    for j in 0..=d {
+        for i in 0..=(d - j) {
+            let k = d - i - j;
+            let c = fact_f32(degree) / (fact_f32(i as u32) * fact_f32(j as u32) * fact_f32(k as u32));
+            let idx = j * (d + 1) - j * j.saturating_sub(1) / 2 + i;
+            out[idx] = c * u.powi(i as i32) * v.powi(j as i32) * w.powi(k as i32);
+        }
+    }
+    out
+}
+
+/// Avalia um patch triangular (Bézier baricêntrico) no ponto (u, v).
+fn eval_tri_patch(ctrl: &[PatchVertex], degree: u32, u: f32, v: f32) -> Option<PatchVertex> {
+    let d = degree as usize;
+    let total = (d + 1) * (d + 2) / 2;
+    if ctrl.len() < total {
+        return None;
+    }
+    let w = tri_patch_weights(degree, u, v);
+    let mut out = PatchVertex::default();
+    let mut diff = [0f32; 4];
+    for (idx, c) in ctrl.iter().enumerate().take(total) {
+        let ww = w[idx];
+        for k in 0..3 {
+            out.pos[k] += ww * c.pos[k];
+            out.normal[k] += ww * c.normal[k];
+        }
+        for k in 0..2 {
+            out.uv[k] += ww * c.uv[k];
+        }
+        let dc = [
+            ((c.diffuse >> 24) & 0xFF) as f32,
+            ((c.diffuse >> 16) & 0xFF) as f32,
+            ((c.diffuse >> 8) & 0xFF) as f32,
+            (c.diffuse & 0xFF) as f32,
+        ];
+        for k in 0..4 {
+            diff[k] += ww * dc[k];
+        }
+    }
+    out.diffuse = ((diff[0].clamp(0.0, 255.0) as u32) << 24)
+        | ((diff[1].clamp(0.0, 255.0) as u32) << 16)
+        | ((diff[2].clamp(0.0, 255.0) as u32) << 8)
+        | (diff[3].clamp(0.0, 255.0) as u32);
+    let nlen = (out.normal[0] * out.normal[0]
+        + out.normal[1] * out.normal[1]
+        + out.normal[2] * out.normal[2])
+        .sqrt();
+    if nlen < 1e-6 {
+        let e = 1e-3f32;
+        let pu1 = eval_tri_patch(ctrl, degree, (u + e).min(1.0), v)?.pos;
+        let pu0 = eval_tri_patch(ctrl, degree, (u - e).max(0.0), v)?.pos;
+        let pv1 = eval_tri_patch(ctrl, degree, u, (v + e).min(1.0))?.pos;
+        let pv0 = eval_tri_patch(ctrl, degree, u, (v - e).max(0.0))?.pos;
+        let du = [pu1[0] - pu0[0], pu1[1] - pu0[1], pu1[2] - pu0[2]];
+        let dv = [pv1[0] - pv0[0], pv1[1] - pv0[1], pv1[2] - pv0[2]];
+        let n = [
+            du[1] * dv[2] - du[2] * dv[1],
+            du[2] * dv[0] - du[0] * dv[2],
+            du[0] * dv[1] - du[1] * dv[0],
+        ];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        out.normal = if l < 1e-9 { [0.0, 0.0, 1.0] } else { [n[0] / l, n[1] / l, n[2] / l] };
+    } else {
+        out.normal = [out.normal[0] / nlen, out.normal[1] / nlen, out.normal[2] / nlen];
+    }
+    Some(out)
+}
+
+/// Offsets dos componentes de um vértice no layout do FVF: (tamanho da
+/// posição, offset da normal, offset do diffuse, offset do 1º UV).
+/// `None` = componente ausente.
+fn fvf_component_offsets(fvf: u32) -> (usize, Option<usize>, Option<usize>, Option<usize>) {
+    let pos = fvf_position_size(fvf) as usize;
+    let mut off = pos;
+    let normal = if fvf & 0x010 != 0 {
+        let o = off;
+        off += 12;
+        Some(o)
+    } else {
+        None
+    };
+    if fvf & 0x020 != 0 {
+        off += 4; // PSIZE
+    }
+    let diffuse = if fvf & 0x040 != 0 {
+        let o = off;
+        off += 4;
+        Some(o)
+    } else {
+        None
+    };
+    if fvf & 0x080 != 0 {
+        off += 4; // SPECULAR
+    }
+    let uv = if (fvf >> 8) & 0xF >= 1 { Some(off) } else { None };
+    (pos, normal, diffuse, uv)
+}
+
+/// Lê um vértice de ponto de controle do guest: o vértice `index` do
+/// buffer `bits`, com `stride` bytes entre vértices, no layout `offs`.
+fn read_patch_control_vertex(
+    m: &Machine,
+    bits: u32,
+    index: u32,
+    stride: u32,
+    offs: (usize, Option<usize>, Option<usize>, Option<usize>),
+) -> Option<PatchVertex> {
+    let addr = bits.wrapping_add(index.wrapping_mul(stride));
+    let mut buf = vec![0u8; stride as usize];
+    m.mem.read(addr, &mut buf).ok()?;
+    let f = |o: usize| -> f32 {
+        f32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4]))
+    };
+    let mut v = PatchVertex {
+        pos: [f(0), f(4), f(8)],
+        ..Default::default()
+    };
+    v.normal = match offs.1 {
+        Some(o) => [f(o), f(o + 4), f(o + 8)],
+        None => [0.0, 0.0, 1.0],
+    };
+    v.diffuse = match offs.2 {
+        Some(o) => u32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4])),
+        None => 0xFFFF_FFFF,
+    };
+    v.uv = match offs.3 {
+        Some(o) => [f(o), f(o + 4)],
+        None => [0.0, 0.0],
+    };
+    Some(v)
+}
+
+/// Escreve um vértice tesselado no buffer `out` (offset `at`, `stride`
+/// bytes por vértice), no layout `offs`. XYZRHW leva rhw=1.0.
+fn write_patch_vertex(
+    out: &mut [u8],
+    at: usize,
+    stride: usize,
+    offs: (usize, Option<usize>, Option<usize>, Option<usize>),
+    v: &PatchVertex,
+) {
+    let put_f = |out: &mut [u8], o: usize, x: f32| {
+        if o + 4 <= out.len() {
+            out[o..o + 4].copy_from_slice(&x.to_le_bytes());
+        }
+    };
+    let put_u32 = |out: &mut [u8], o: usize, x: u32| {
+        if o + 4 <= out.len() {
+            out[o..o + 4].copy_from_slice(&x.to_le_bytes());
+        }
+    };
+    let base = at * stride;
+    if base + stride > out.len() {
+        return;
+    }
+    let slot = &mut out[base..base + stride];
+    put_f(slot, 0, v.pos[0]);
+    put_f(slot, 4, v.pos[1]);
+    put_f(slot, 8, v.pos[2]);
+    if offs.0 == 16 {
+        put_f(slot, 12, 1.0); // rhw
+    }
+    if let Some(o) = offs.1 {
+        put_f(slot, o, v.normal[0]);
+        put_f(slot, o + 4, v.normal[1]);
+        put_f(slot, o + 8, v.normal[2]);
+    }
+    if let Some(o) = offs.2 {
+        put_u32(slot, o, v.diffuse);
+    }
+    if let Some(o) = offs.3 {
+        put_f(slot, o, v.uv[0]);
+        put_f(slot, o + 4, v.uv[1]);
+    }
+}
+
+/// Segmentos de tesselação de um float de `pNumSegs`: ceil, clamp 1..=64.
+fn patch_segments(x: f32) -> usize {
+    if !x.is_finite() {
+        return 1;
+    }
+    (x.ceil() as usize).clamp(1, 64)
+}
+
+/// `DrawRectPatch(Handle, pNumSegs, pRectPatchInfo)`: tessela o patch e
+/// emite os triângulos pelo caminho UP (`emit_draw_up`, indexado u16).
+fn draw_rect_patch(
+    m: &mut Machine,
+    num_segs_ptr: u32,
+    info_ptr: u32,
+) -> EmuResult<(u32, u32)> {
+    let mut segs = [0u8; 8];
+    let mut info = [0u8; 28];
+    if num_segs_ptr == 0
+        || info_ptr == 0
+        || m.mem.read(num_segs_ptr, &mut segs).is_err()
+        || m.mem.read(info_ptr, &mut info).is_err()
+    {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let f = |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let u = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let su = patch_segments(f(&segs, 0));
+    let sv = patch_segments(f(&segs, 1));
+    let (off_w, off_h, nw, nh, stride_info, basis, degree) = (
+        u(&info, 0) as usize,
+        u(&info, 1) as usize,
+        u(&info, 2) as usize,
+        u(&info, 3) as usize,
+        u(&info, 4) as usize,
+        u(&info, 5),
+        u(&info, 6),
+    );
+    let Some(ss) = m.stream_source else {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    };
+    let vb = ss.vb;
+    let bits = m.com_data(vb, 0);
+    if bits == 0 || ss.stride == 0 || nw == 0 || nh == 0 || nw * nh > 1024 {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let Some(fvf) = fvf_for_up(m.current_fvf, ss.stride) else {
+        return Ok((0, 3)); // sem pipeline: descarta como os outros draws
+    };
+    let offs = fvf_component_offsets(fvf);
+    let vstride = fvf_vertex_size(fvf) as usize;
+    if vstride == 0 {
+        return Ok((0, 3));
+    }
+    // Pontos de controle da grade.
+    let mut ctrl = Vec::with_capacity(nw * nh);
+    for j in 0..nh {
+        for i in 0..nw {
+            let idx = ((off_h + j) * stride_info + (off_w + i)) as u32;
+            let Some(v) = read_patch_control_vertex(m, bits, idx, ss.stride, offs) else {
+                return Ok((D3DERR_INVALIDCALL, 3));
+            };
+            ctrl.push(v);
+        }
+    }
+    // Grade tesselada (su+1) x (sv+1).
+    let gw = su + 1;
+    let gh = sv + 1;
+    let mut verts = vec![0u8; gw * gh * vstride];
+    for j in 0..gh {
+        for i in 0..gw {
+            let u = i as f32 / su as f32;
+            let v = j as f32 / sv as f32;
+            let Some(pv) = eval_rect_patch(&ctrl, nw, nh, basis, degree, u, v) else {
+                return Ok((D3DERR_INVALIDCALL, 3));
+            };
+            write_patch_vertex(&mut verts, j * gw + i, vstride, offs, &pv);
+        }
+    }
+    // Índices (u16): 2 triângulos por quad, (a, b, d) e (a, d, c).
+    let mut idx: Vec<u16> = Vec::with_capacity(su * sv * 6);
+    for j in 0..sv {
+        for i in 0..su {
+            let a = (j * gw + i) as u16;
+            let b = (j * gw + i + 1) as u16;
+            let c = ((j + 1) * gw + i) as u16;
+            let d = ((j + 1) * gw + i + 1) as u16;
+            idx.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    // Buffer do guest (bump allocator; o UP copia para o anel no emit).
+    let vbytes = (verts.len() as u32).saturating_add(16);
+    let base = m.guest_alloc(vbytes + (idx.len() * 2) as u32, 16);
+    if base == 0 {
+        return Ok((0, 3));
+    }
+    let _ = m.mem.write(base, &verts);
+    let ibase = base.wrapping_add(vbytes);
+    let mut ibytes = Vec::with_capacity(idx.len() * 2);
+    for x in &idx {
+        ibytes.extend_from_slice(&x.to_le_bytes());
+    }
+    let _ = m.mem.write(ibase, &ibytes);
+    m.counters.draws += 1;
+    m.counters.primitives += (su * sv * 2) as u64;
+    emit_draw_up(
+        m,
+        4, // D3DPT_TRIANGLELIST
+        (su * sv * 2) as u32,
+        base,
+        vstride as u32,
+        true,
+        ibase,
+        101, // D3DFMT_INDEX16
+        Some((gw * gh) as u32),
+    );
+    Ok((0, 3))
+}
+
+/// `DrawTriPatch(Handle, pNumSegs, pTriPatchInfo)`: tessela o patch
+/// triangular e emite pelo caminho UP.
+fn draw_tri_patch(
+    m: &mut Machine,
+    num_segs_ptr: u32,
+    info_ptr: u32,
+) -> EmuResult<(u32, u32)> {
+    let mut segs = [0u8; 8];
+    let mut info = [0u8; 16];
+    if num_segs_ptr == 0
+        || info_ptr == 0
+        || m.mem.read(num_segs_ptr, &mut segs).is_err()
+        || m.mem.read(info_ptr, &mut info).is_err()
+    {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let f = |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let u = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let nseg = patch_segments(f(&segs, 0));
+    let (start, nverts, basis, degree) = (
+        u(&info, 0) as usize,
+        u(&info, 1) as usize,
+        u(&info, 2),
+        u(&info, 3),
+    );
+    let d = degree as usize;
+    // Só Bézier triangular é avaliado de verdade; BSPLINE/INTERPOLATE
+    // caem para Bézier (documentado).
+    if nverts != (d + 1) * (d + 2) / 2 || nverts == 0 || nverts > 1024 {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let Some(ss) = m.stream_source else {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    };
+    let vb = ss.vb;
+    let bits = m.com_data(vb, 0);
+    if bits == 0 || ss.stride == 0 {
+        return Ok((D3DERR_INVALIDCALL, 3));
+    }
+    let Some(fvf) = fvf_for_up(m.current_fvf, ss.stride) else {
+        return Ok((0, 3));
+    };
+    let offs = fvf_component_offsets(fvf);
+    let vstride = fvf_vertex_size(fvf) as usize;
+    if vstride == 0 {
+        return Ok((0, 3));
+    }
+    let _ = basis; // BSPLINE/INTERPOLATE triangular = Bézier (ver acima)
+    let mut ctrl = Vec::with_capacity(nverts);
+    for i in 0..nverts {
+        let Some(v) =
+            read_patch_control_vertex(m, bits, (start + i) as u32, ss.stride, offs)
+        else {
+            return Ok((D3DERR_INVALIDCALL, 3));
+        };
+        ctrl.push(v);
+    }
+    // Grade triangular: linha r tem r+1 vértices; (r, i) -> (u=i/n, v=(r-i)/n).
+    let n = nseg;
+    let mut vindex: Vec<Vec<u16>> = Vec::with_capacity(n + 1);
+    let mut verts = Vec::new();
+    let mut next: u16 = 0;
+    for r in 0..=n {
+        let mut row = Vec::with_capacity(r + 1);
+        for i in 0..=r {
+            let u = i as f32 / n as f32;
+            let v = (r - i) as f32 / n as f32;
+            let Some(pv) = eval_tri_patch(&ctrl, degree, u, v) else {
+                return Ok((D3DERR_INVALIDCALL, 3));
+            };
+            let mut vb = vec![0u8; vstride];
+            write_patch_vertex(&mut vb, 0, vstride, offs, &pv);
+            verts.extend_from_slice(&vb);
+            row.push(next);
+            next += 1;
+        }
+        vindex.push(row);
+    }
+    let mut idx: Vec<u16> = Vec::with_capacity(n * n * 3);
+    for r in 0..n {
+        for i in 0..=r {
+            let a = vindex[r][i];
+            let b = vindex[r + 1][i];
+            let c = vindex[r + 1][i + 1];
+            idx.extend_from_slice(&[a, b, c]);
+            if i < r {
+                let d = vindex[r][i + 1];
+                idx.extend_from_slice(&[a, c, d]);
+            }
+        }
+    }
+    let vbytes = (verts.len() as u32).saturating_add(16);
+    let base = m.guest_alloc(vbytes + (idx.len() * 2) as u32, 16);
+    if base == 0 {
+        return Ok((0, 3));
+    }
+    let _ = m.mem.write(base, &verts);
+    let ibase = base.wrapping_add(vbytes);
+    let mut ibytes = Vec::with_capacity(idx.len() * 2);
+    for x in &idx {
+        ibytes.extend_from_slice(&x.to_le_bytes());
+    }
+    let _ = m.mem.write(ibase, &ibytes);
+    m.counters.draws += 1;
+    m.counters.primitives += (idx.len() / 3) as u64;
+    emit_draw_up(
+        m,
+        4, // D3DPT_TRIANGLELIST
+        (idx.len() / 3) as u32,
+        base,
+        vstride as u32,
+        true,
+        ibase,
+        101, // D3DFMT_INDEX16
+        Some(next as u32),
+    );
+    Ok((0, 3))
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn bernstein_partition_of_unity() {
+        for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let s: f32 = (0..=3).map(|i| bernstein(3, i, t)).sum();
+            assert!(approx(s, 1.0), "t={t} soma={s}");
+        }
+        assert!(approx(bernstein(3, 0, 0.0), 1.0));
+        assert!(approx(bernstein(3, 3, 1.0), 1.0));
+        assert!(approx(bernstein(3, 1, 0.5), 0.375));
+    }
+
+    #[test]
+    fn bspline_partition_of_unity_and_endpoints() {
+        // 4 pontos, grau 3 = Bézier (nós clamped degeneram).
+        for t in [0.0f32, 0.3, 0.7, 1.0] {
+            let w = bspline_weights(3, 3, t);
+            let s: f32 = w.iter().sum();
+            assert!(approx(s, 1.0), "t={t} soma={s}");
+        }
+        assert!(approx(bspline_weights(3, 3, 0.0)[0], 1.0));
+        assert!(approx(bspline_weights(3, 3, 1.0)[3], 1.0));
+        // 6 pontos, grau 3: partição da unidade em todo o domínio.
+        for t in [0.0f32, 0.2, 0.5, 0.8, 0.999] {
+            let w = bspline_weights(5, 3, t);
+            let s: f32 = w.iter().sum();
+            assert!(approx(s, 1.0), "t={t} soma={s}");
+        }
+    }
+
+    #[test]
+    fn catmull_rom_interpolates_control_points() {
+        // Nos nós (t=0, 1/3, 2/3, 1 de uma grade de 6 pontos) a curva
+        // passa pelos pontos de controle 1..4.
+        let w = catmull_rom_piecewise_weights(6, 0.0);
+        assert!(approx(w[1], 1.0));
+        let w = catmull_rom_piecewise_weights(6, 1.0 / 3.0);
+        assert!(approx(w[2], 1.0));
+        let w = catmull_rom_piecewise_weights(6, 1.0);
+        assert!(approx(w[4], 1.0));
+    }
+
+    fn flat_ctrl(nw: usize, nh: usize) -> Vec<PatchVertex> {
+        let mut v = Vec::new();
+        for j in 0..nh {
+            for i in 0..nw {
+                v.push(PatchVertex {
+                    pos: [i as f32, j as f32, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    diffuse: 0xFF80_8040,
+                    uv: [i as f32, j as f32],
+                });
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn rect_bezier_flat_patch_is_flat() {
+        // Patch plano 4x4 (cúbico): o centro é (1.5, 1.5, 0), UV igual.
+        let ctrl = flat_ctrl(4, 4);
+        let p = eval_rect_patch(&ctrl, 4, 4, 0, 3, 0.5, 0.5).unwrap();
+        assert!(approx(p.pos[0], 1.5));
+        assert!(approx(p.pos[1], 1.5));
+        assert!(approx(p.pos[2], 0.0));
+        assert!(approx(p.uv[0], 1.5));
+        assert!(approx(p.uv[1], 1.5));
+        assert!(approx(p.normal[2], 1.0));
+        // Cantos reproduzem os pontos de controle.
+        let p = eval_rect_patch(&ctrl, 4, 4, 0, 3, 0.0, 0.0).unwrap();
+        assert!(approx(p.pos[0], 0.0) && approx(p.pos[1], 0.0));
+        let p = eval_rect_patch(&ctrl, 4, 4, 0, 3, 1.0, 1.0).unwrap();
+        assert!(approx(p.pos[0], 3.0) && approx(p.pos[1], 3.0));
+    }
+
+    #[test]
+    fn rect_bezier_bump_peak() {
+        // Patch 4x4 com o centro levantado (z=1 nos 4 pontos centrais):
+        // o meio tem z > 0.5 (o pico de Bézier não chega a 1).
+        let mut ctrl = flat_ctrl(4, 4);
+        for j in 1..3 {
+            for i in 1..3 {
+                ctrl[j * 4 + i].pos[2] = 1.0;
+            }
+        }
+        let p = eval_rect_patch(&ctrl, 4, 4, 0, 3, 0.5, 0.5).unwrap();
+        assert!(p.pos[2] > 0.5 && p.pos[2] < 1.0, "z={}", p.pos[2]);
+    }
+
+    #[test]
+    fn rect_bspline_flat_and_wrong_grid_rejected() {
+        let ctrl = flat_ctrl(6, 6);
+        let p = eval_rect_patch(&ctrl, 6, 6, 1, 3, 0.5, 0.5).unwrap();
+        assert!(approx(p.pos[0], 2.5));
+        assert!(approx(p.pos[1], 2.5));
+        // Bézier com grade errada (3x3 para cúbico) é rejeitado.
+        let ctrl3 = flat_ctrl(3, 3);
+        assert!(eval_rect_patch(&ctrl3, 3, 3, 0, 3, 0.5, 0.5).is_none());
+    }
+
+    #[test]
+    fn tri_bezier_centroid_and_corners() {
+        // Triângulo cúbico (10 pontos): vértices (0,0,0), (3,0,0),
+        // (0,3,0) nos cantos; o centróide baricêntrico é (1,1,0).
+        let mut ctrl = vec![PatchVertex::default(); 10];
+        // Layout: linha 0: [apex]; linha 1: 3 pontos; linha 2: 2; linha 3: 1.
+        // Cantos: idx 0 = apex (0,0); idx 3 = (3,0); idx 9 = (0,3).
+        ctrl[0].pos = [0.0, 0.0, 0.0];
+        ctrl[3].pos = [3.0, 0.0, 0.0];
+        ctrl[9].pos = [0.0, 3.0, 0.0];
+        // Pontos intermediários sobre as arestas (lattice (i, j) -> (i, j)).
+        ctrl[1].pos = [1.0, 0.0, 0.0];
+        ctrl[2].pos = [2.0, 0.0, 0.0];
+        ctrl[4].pos = [0.0, 1.0, 0.0];
+        ctrl[5].pos = [1.0, 1.0, 0.0];
+        ctrl[6].pos = [2.0, 1.0, 0.0];
+        ctrl[7].pos = [0.0, 2.0, 0.0];
+        ctrl[8].pos = [1.0, 2.0, 0.0];
+        for c in ctrl.iter_mut() {
+            c.normal = [0.0, 0.0, 1.0];
+        }
+        let p = eval_tri_patch(&ctrl, 3, 1.0 / 3.0, 1.0 / 3.0).unwrap();
+        assert!(approx(p.pos[0], 1.0), "x={}", p.pos[0]);
+        assert!(approx(p.pos[1], 1.0), "y={}", p.pos[1]);
+        let p = eval_tri_patch(&ctrl, 3, 0.0, 0.0).unwrap();
+        assert!(approx(p.pos[0], 0.0) && approx(p.pos[1], 0.0));
+        let p = eval_tri_patch(&ctrl, 3, 1.0, 0.0).unwrap();
+        assert!(approx(p.pos[0], 3.0) && approx(p.pos[1], 0.0));
+        let p = eval_tri_patch(&ctrl, 3, 0.0, 1.0).unwrap();
+        assert!(approx(p.pos[0], 0.0) && approx(p.pos[1], 3.0));
+    }
+
+    #[test]
+    fn fvf_offsets_match_known_layouts() {
+        // 0x144: XYZRHW(16) + DIFFUSE@16 + UV@20; 0x152: XYZ(12) +
+        // NORMAL@12 + DIFFUSE@24 + UV@28; 0x102: XYZ(12) + UV@12.
+        assert_eq!(fvf_component_offsets(0x144), (16, None, Some(16), Some(20)));
+        assert_eq!(fvf_component_offsets(0x152), (12, Some(12), Some(24), Some(28)));
+        assert_eq!(fvf_component_offsets(0x102), (12, None, None, Some(12)));
+    }
+
+    #[test]
+    fn patch_segments_clamp() {
+        assert_eq!(patch_segments(0.0), 1);
+        assert_eq!(patch_segments(2.3), 3);
+        assert_eq!(patch_segments(100.0), 64);
+        assert_eq!(patch_segments(f32::NAN), 1);
+    }
+}
+
 /// `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP` (slots 72/73): os
 /// vértices vêm de um ponteiro do usuário, não de um vertex buffer.
 ///
@@ -8042,6 +8991,9 @@ fn cube_texture8(
         15 => {
             let out = args[2];
             let (face, level) = (args[0], args[1]);
+            if face > 5 || level >= m.com_data(this, 2) {
+                return Ok((D3DERR_INVALIDCALL, 3));
+            }
             let (edge, fmt) = (m.com_data(this, 0), m.com_data(this, 3));
             let (mw, mh) = mip_dims(edge, edge, level);
             let bpp = d3d_fmt_bpp(fmt).max(1);
@@ -8069,6 +9021,9 @@ fn cube_texture8(
         // LockRect(face, level, pLockedRect, pRect, flags)
         16 => {
             let (face, level) = (args[0], args[1]);
+            if face > 5 || level >= m.com_data(this, 2) {
+                return Ok((D3DERR_INVALIDCALL, 5));
+            }
             let out = args[2];
             if out != 0 {
                 let (edge, fmt) = (m.com_data(this, 0), m.com_data(this, 3));
@@ -8097,6 +9052,9 @@ fn cube_texture8(
         // UnlockRect(face, level): envia a face como o nível 2D (aproximação).
         17 => {
             let (face, level) = (args[0], args[1]);
+            if face > 5 || level >= m.com_data(this, 2) {
+                return Ok((D3DERR_INVALIDCALL, 2));
+            }
             let (edge, fmt) = (m.com_data(this, 0), m.com_data(this, 3));
             let bpp = d3d_fmt_bpp(fmt).max(1);
             let chain = mip_chain_bytes(edge, edge, bpp, m.com_data(this, 2));
@@ -8664,8 +9622,10 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         bytes
     }
 
-    /// Cria uma textura com a imagem decodificada (nível 0 só — mipmaps
-    /// não são gerados), preenche o buffer do guest e envia à GPU.
+    /// Cria uma textura com a imagem decodificada e gera a cadeia
+    /// completa de mipmaps (box-filter 2×2 por nível), como o D3DX real
+    /// faz por padrão no `FromFile*` (MipLevels = D3DX_DEFAULT = 0).
+    /// Cada nível é escrito no buffer do guest e enviado à GPU.
     fn d3dx_create_texture_from_bytes(
         ctx: &mut dyn emu_api::hle::HleContext,
         device: u32,
@@ -8676,27 +9636,44 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
             Some(img) => img,
             None => return Ok(D3DXERR_INVALIDDATA),
         };
-        let tex = match ctx.d3d_create_texture(device, image.width, image.height, 1, 0, image.format, 1) {
+        let tex = match ctx.d3d_create_texture(device, image.width, image.height, 0, 0, image.format, 1) {
             Ok(t) => t,
             Err(_) => return Ok(D3DERR_INVALIDCALL),
         };
         let bits = ctx.com_data(tex, 6);
         let bits_size = ctx.com_data(tex, 7);
-        let converted = match crate::d3dx_image::convert_argb_to_format(
-            &image.pixels,
-            image.width,
-            image.height,
-            image.format,
-        ) {
-            Some(v) => v,
-            None => return Ok(D3DXERR_INVALIDDATA),
-        };
-        if bits == 0 || converted.len() as u32 > bits_size {
+        let levels = ctx.com_data(tex, 2);
+        let bpp = d3d_fmt_bpp(image.format);
+        if bits == 0 || bpp == 0 || levels == 0 {
             return Ok(D3DERR_INVALIDCALL);
         }
-        ctx.memory_write_buf(bits, &converted)?;
-        if ctx.d3d_upload_texture(tex, 0).is_err() {
-            return Ok(D3DERR_INVALIDCALL);
+        let mut level_pixels = image.pixels.clone();
+        let (mut lw, mut lh) = (image.width, image.height);
+        for level in 0..levels {
+            let converted = match crate::d3dx_image::convert_argb_to_format(
+                &level_pixels,
+                lw,
+                lh,
+                image.format,
+            ) {
+                Some(v) => v,
+                None => return Ok(D3DXERR_INVALIDDATA),
+            };
+            let off = mip_offset_bytes(image.width, image.height, bpp, level);
+            if off as usize + converted.len() > bits_size as usize {
+                return Ok(D3DERR_INVALIDCALL);
+            }
+            ctx.memory_write_buf(bits + off, &converted)?;
+            if ctx.d3d_upload_texture(tex, level).is_err() {
+                return Ok(D3DERR_INVALIDCALL);
+            }
+            if level + 1 < levels {
+                let (next_pixels, next_w, next_h) =
+                    crate::d3dx_image::downsample_box_2x2_argb(&level_pixels, lw, lh);
+                level_pixels = next_pixels;
+                lw = next_w;
+                lh = next_h;
+            }
         }
         ctx.memory_write_u32(out, tex)?;
         Ok(0)

@@ -18,6 +18,8 @@ use emu_api::EmuResult;
 struct RecordingGpu {
     next: u32,
     commands: Arc<Mutex<Vec<GpuCommand>>>,
+    /// Pixels devolvidos por `readback()` (vazio = sem frame, como antes).
+    readback_pixels: Vec<u8>,
 }
 
 impl RecordingGpu {
@@ -27,6 +29,7 @@ impl RecordingGpu {
             Self {
                 next: 1,
                 commands: log.clone(),
+                readback_pixels: Vec::new(),
             },
             log,
         )
@@ -70,7 +73,7 @@ impl GpuBackend for RecordingGpu {
     }
 
     fn readback(&mut self) -> EmuResult<Vec<u8>> {
-        Ok(Vec::new())
+        Ok(self.readback_pixels.clone())
     }
 
     fn destroy(&mut self, _res: GpuResource) -> EmuResult<()> {
@@ -2356,9 +2359,10 @@ fn d3d8_reset_syncs_display_to_backbuffer() {
     let (ret, n) = dev_call(&mut m, 14, dev, &[params, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!((ret, n), (0, 1));
     assert_eq!(m.display_size(), (800, 600), "Reset atualiza o display");
-    // Reset com params NULL não muda o display.
+    // Reset com params NULL é D3DERR_INVALIDCALL e não muda o display
+    // (antes devolvia D3D_OK — comportamento corrigido no round 5).
     let (ret, n) = dev_call(&mut m, 14, dev, &[0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!((ret, n), (0, 1));
+    assert_eq!((ret, n), (D3DERR_INVALIDCALL, 1));
     assert_eq!(m.display_size(), (800, 600));
 }
 
@@ -2440,4 +2444,332 @@ fn d3d8_clear_zbuffer_sozinho_nao_limpa_a_cor() {
     assert!((c.r - 1.0).abs() < 0.01, "r ~ 1.0 (vermelho)");
     assert!((c.g - 0.0).abs() < 0.01, "g ~ 0.0");
     assert!((c.b - 0.0).abs() < 0.01, "b ~ 0.0");
+}
+
+/// Escreve um vértice FVF 0x142 (XYZ + DIFFUSE + TEX1, stride 24).
+fn write_vertex_142(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, z: f32, u: f32, v: f32) {
+    let words = [
+        x.to_bits(),
+        y.to_bits(),
+        z.to_bits(),
+        0xFFFF_FFFF,
+        u.to_bits(),
+        v.to_bits(),
+    ];
+    for (i, w) in words.iter().enumerate() {
+        m.mem.write_u32(addr + i as u32 * 4, *w).unwrap();
+    }
+}
+
+/// Prepara um VB 0x142 como stream source + SetVertexShader(0x142).
+fn patch_setup(m: &mut emu_core::Machine, out: u32, vb_len: u32) -> (u32, u32) {
+    let (vb, addr, _gpu) = create_vb(m, vb_len, 0x142, out);
+    let ss: [u32; 8] = [0, vb, 24, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 83, 0, &ss).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    let svs: [u32; 8] = [0x142, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 76, 0, &svs).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    (vb, addr)
+}
+
+#[test]
+fn d3d8_draw_rect_patch_tessela_e_emite_draw() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x4000);
+    let out = base;
+    let segs = base + 0x1000;
+    let info = base + 0x2000;
+
+    let (_vb, addr) = patch_setup(&mut m, out, 16 * 24);
+    // Grade 4x4 plana (cúbica): vértice (i, j) em (i, j, 0), uv (i, j).
+    for j in 0..4 {
+        for i in 0..4 {
+            write_vertex_142(&mut m, addr + ((j * 4 + i) * 24) as u32, i as f32, j as f32, 0.0, i as f32, j as f32);
+        }
+    }
+    // pNumSegs = (2, 2); D3DRECTPATCH_INFO {0, 0, 4, 4, 4, BEZIER=0, CUBIC=3}.
+    m.mem.write_u32(segs, 2.0f32.to_bits()).unwrap();
+    m.mem.write_u32(segs + 4, 2.0f32.to_bits()).unwrap();
+    for (i, v) in [0u32, 0, 4, 4, 4, 0, 3].iter().enumerate() {
+        m.mem.write_u32(info + i as u32 * 4, *v).unwrap();
+    }
+    let draws_before = m.counters.draws;
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 94, 0, &[0, segs, info, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 3), "DrawRectPatch deve retornar D3D_OK");
+    assert!(m.counters.draws > draws_before, "o patch deve desenhar");
+    assert_eq!(m.counters.draw_up_submitted, 1, "UP submetido ao backend");
+
+    let log = log.lock().unwrap();
+    // Upload dos vértices: grade 3x3 = 9 vértices × 24 bytes.
+    let upd = log
+        .iter()
+        .find_map(|c| match c {
+            GpuCommand::UpdateBuffer { data, .. } => Some(data.clone()),
+            _ => None,
+        })
+        .expect("patch deve emitir UpdateBuffer com os vértices");
+    assert_eq!(upd.len(), 9 * 24, "grade (2+1)x(2+1)");
+    // Vértice central (índice 4): (1.5, 1.5, 0).
+    let cx = f32::from_le_bytes(upd[4 * 24..4 * 24 + 4].try_into().unwrap());
+    let cy = f32::from_le_bytes(upd[4 * 24 + 4..4 * 24 + 8].try_into().unwrap());
+    let cz = f32::from_le_bytes(upd[4 * 24 + 8..4 * 24 + 12].try_into().unwrap());
+    assert!((cx - 1.5).abs() < 1e-4, "centro x={cx}");
+    assert!((cy - 1.5).abs() < 1e-4, "centro y={cy}");
+    assert!((cz - 0.0).abs() < 1e-4, "centro z={cz}");
+    // Draw indexado: 2x2 quads = 8 triângulos = 24 índices.
+    let draws = up_draws(&log);
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].2, 24, "8 triângulos = 24 índices");
+    assert_eq!(draws[0].3, 0x142, "FVF do patch");
+    assert_eq!(draws[0].4, 24, "stride 0x142");
+
+    // pNumSegs NULL -> INVALIDCALL.
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        94,
+        0,
+        &[0, 0, info, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+}
+
+#[test]
+fn d3d8_draw_tri_patch_tessela_e_emite_draw() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x4000);
+    let out = base;
+    let segs = base + 0x1000;
+    let info = base + 0x2000;
+
+    let (_vb, addr) = patch_setup(&mut m, out, 10 * 24);
+    // Triângulo cúbico (lattice (i, j) -> (i, j, 0)): cantos (0,0), (3,0), (0,3).
+    let pts: [[f32; 2]; 10] = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [2.0, 0.0],
+        [3.0, 0.0],
+        [0.0, 1.0],
+        [1.0, 1.0],
+        [2.0, 1.0],
+        [0.0, 2.0],
+        [1.0, 2.0],
+        [0.0, 3.0],
+    ];
+    for (i, p) in pts.iter().enumerate() {
+        write_vertex_142(&mut m, addr + (i * 24) as u32, p[0], p[1], 0.0, p[0], p[1]);
+    }
+    // pNumSegs = (2, 0); D3DTRIPATCH_INFO {0, 10, BEZIER=0, CUBIC=3}.
+    m.mem.write_u32(segs, 2.0f32.to_bits()).unwrap();
+    m.mem.write_u32(segs + 4, 0.0f32.to_bits()).unwrap();
+    for (i, v) in [0u32, 10, 0, 3].iter().enumerate() {
+        m.mem.write_u32(info + i as u32 * 4, *v).unwrap();
+    }
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 95, 0, &[0, segs, info, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 3), "DrawTriPatch deve retornar D3D_OK");
+    assert_eq!(m.counters.draw_up_submitted, 1);
+    // 2 segmentos: 1+2+3 = 6 vértices; 4 triângulos = 12 índices.
+    let draws = up_draws(&log.lock().unwrap());
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].2, 12, "4 triângulos = 12 índices");
+}
+
+#[test]
+fn d3d8_get_front_buffer_copia_o_frame_apresentado() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (mut gpu, _log) = RecordingGpu::new();
+    // Front buffer 1024x768 BGRA8: pixel (0,0) e (1,0) conhecidos.
+    let mut px = vec![0u8; 1024 * 768 * 4];
+    px[0..4].copy_from_slice(&[0x11, 0x22, 0x33, 0xFF]);
+    px[4..8].copy_from_slice(&[0x44, 0x55, 0x66, 0xFF]);
+    gpu.readback_pixels = px;
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // Out-param (não é superfície): cria a superfície e copia.
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[out, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    let surf = m.mem.read_u32(out).unwrap();
+    assert_ne!(surf, 0);
+    assert_eq!(m.com_kind(surf).as_deref(), Some("IDirect3DSurface8"));
+    assert_eq!(m.com_data(surf, 0), 1024, "w do front buffer");
+    assert_eq!(m.com_data(surf, 1), 768, "h do front buffer");
+    assert_eq!(m.com_data(surf, 4), 22, "fmt X8R8G8B8");
+    let bits = m.com_data(surf, 5);
+    assert_ne!(bits, 0, "GetFrontBuffer aloca o buffer de pixels");
+    let mut row = [0u8; 8];
+    m.mem.read(bits, &mut row).unwrap();
+    assert_eq!(
+        row,
+        [0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0xFF],
+        "pixels do front buffer copiados (BGRA8 -> X8R8G8B8)"
+    );
+
+    // Out-param que JÁ é uma superfície: copia para dentro dela.
+    m.mem.write(bits, &[0u8; 8]).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[surf, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    m.mem.read(bits, &mut row).unwrap();
+    assert_eq!(
+        row,
+        [0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0xFF],
+        "segunda chamada preenche a mesma superfície"
+    );
+}
+
+#[test]
+fn d3d8_get_front_buffer_sem_frame_devolve_superficie_vazia() {
+    let mut m = emu_core::Machine::new().unwrap();
+    // RecordingGpu com readback vazio (sem frame apresentado).
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[out, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    assert_ne!(m.mem.read_u32(out).unwrap(), 0, "superfície criada mesmo sem pixels");
+}
+
+/// Escreve D3DPRESENT_PARAMETERS em `addr`: w, h, fmt, count, ..., windowed.
+fn write_present_params(m: &mut emu_core::Machine, addr: u32, w: u32, h: u32, fmt: u32) {
+    for (i, v) in [w, h, fmt, 1u32].iter().enumerate() {
+        m.mem.write_u32(addr + i as u32 * 4, *v).unwrap();
+    }
+    m.mem.write_u32(addr + 32, 1).unwrap(); // Windowed
+}
+
+#[test]
+fn d3d8_reset_null_e_pool_default_falham() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let out = base;
+    let params = base + 0x100;
+
+    // pParams NULL -> D3DERR_INVALIDCALL.
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (D3DERR_INVALIDCALL, 1));
+
+    // Textura DEFAULT (pool 0) viva no device impede o Reset.
+    let (tex, _gpu) = create_texture(&mut m, 64, 64, 1, 21, out);
+    assert_eq!(m.com_data(tex, 13), 0, "pool DEFAULT");
+    write_present_params(&mut m, params, 800, 600, 22);
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "DEFAULT vivo bloqueia o Reset");
+    assert_eq!(m.display_size(), (1024, 768), "display não muda quando falha");
+
+    // VB DEFAULT (pool 0) também bloqueia (máquina nova, sem textura).
+    let mut m2 = emu_core::Machine::new().unwrap();
+    let (gpu2, _log2) = RecordingGpu::new();
+    m2.gpu = Some(Box::new(gpu2));
+    m2.gpu.as_mut().unwrap().init().unwrap();
+    let base2 = scratch(&mut m2, 0x3000_0000, 0x1000);
+    let args: [u32; 8] = [64, 0, 0x142, 0, base2, 0, 0, 0]; // pool=args[3]=0
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m2, "IDirect3DDevice8", 23, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    let vb = m2.mem.read_u32(base2).unwrap();
+    assert_eq!(m2.com_data(vb, 9), 0, "pool DEFAULT");
+    write_present_params(&mut m2, base2 + 0x100, 800, 600, 22);
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m2,
+        "IDirect3DDevice8",
+        14,
+        0,
+        &[base2 + 0x100, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "VB DEFAULT bloqueia o Reset");
+}
+
+#[test]
+fn d3d8_reset_managed_recria_swap_chain_e_redimensiona() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let out = base;
+    let params = base + 0x100;
+
+    // Textura MANAGED (pool 1) não impede o Reset.
+    let args: [u32; 8] = [64, 64, 1, 0, 21, 1, out, 0]; // pool=args[5]=1
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 20, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    let tex = m.mem.read_u32(out).unwrap();
+    assert_eq!(m.com_data(tex, 13), 1, "pool MANAGED");
+
+    write_present_params(&mut m, params, 800, 600, 22);
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!((ret, n), (0, 1), "Reset com MANAGED passa");
+    assert_eq!(m.display_size(), (800, 600), "display acompanha os params");
+    assert_eq!(m.com_data(0, 6), 0, "RT cacheado limpo");
+    assert_eq!(m.com_data(0, 7), 0, "depth cacheado limpo");
+
+    // Params com w/h = 0 mantêm o tamanho atual.
+    write_present_params(&mut m, params, 0, 0, 22);
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(m.display_size(), (800, 600));
+}
+
+#[test]
+fn d3d8_cube_map_surface_valida_face_e_nivel() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // CreateCubeTexture(edge=64, levels=1, usage=0, fmt=21, pool=1, **tex).
+    let args: [u32; 8] = [64, 1, 0, 21, 1, out, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 22, 0, &args).unwrap();
+    assert_eq!((ret, n), (0, 6));
+    let cube = m.mem.read_u32(out).unwrap();
+    assert_ne!(cube, 0);
+    assert_eq!(m.com_data(cube, 2), 1, "1 nível");
+
+    // Face válida (5) e nível 0 passam.
+    let out2 = out + 4;
+    let ok: [u32; 8] = [5, 0, out2, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &ok).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    assert_ne!(m.mem.read_u32(out2).unwrap(), 0);
+
+    // Face 6 e nível 1 são inválidos.
+    let bad_face: [u32; 8] = [6, 0, out2, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &bad_face).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "face 6 não existe");
+    let bad_level: [u32; 8] = [0, 1, out2, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &bad_level).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "nível 1 não existe (só 1 nível)");
+
+    // LockRect/UnlockRect com face inválida também falham.
+    let lock_out = out + 0x100;
+    let bad_lock: [u32; 8] = [6, 0, lock_out, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 16, cube, &bad_lock).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
+    let bad_unlock: [u32; 8] = [0, 1, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 17, cube, &bad_unlock).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL);
 }

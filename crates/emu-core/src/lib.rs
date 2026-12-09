@@ -3715,6 +3715,19 @@ impl HleContext for Machine {
         }
     }
 
+    fn reset_sync(&mut self, handle: u32) -> bool {
+        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
+            if o.kind == 1 {
+                o.count = 0;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
     fn release_sync(&mut self, handle: u32, n: i32) -> bool {
         if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
             o.count = o.count.saturating_add(n.max(1));

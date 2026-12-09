@@ -766,3 +766,82 @@ fn d3dx_load_surface_from_file() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// BMP 24bpp 4x4 com quadrantes distintos (top-down): TL=vermelho,
+/// TR=verde, BL=azul, BR=branco.
+fn bmp_4x4_quadrants() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&(54u32 + 48).to_le_bytes());
+    b.extend_from_slice(&[0u8; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&4i32.to_le_bytes());
+    b.extend_from_slice(&4i32.to_le_bytes()); // height > 0 = bottom-up
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&48u32.to_le_bytes());
+    b.extend_from_slice(&[0u8; 16]);
+    let red = [0x00u8, 0x00, 0xFF];
+    let green = [0x00, 0xFF, 0x00];
+    let blue = [0xFF, 0x00, 0x00];
+    let white = [0xFF, 0xFF, 0xFF];
+    for row in 0..4 {
+        // File rows 0-1 = imagem bottom (azul/branco); 2-3 = top (vermelho/verde).
+        let (l, r) = if row < 2 { (blue, white) } else { (red, green) };
+        for _ in 0..2 {
+            b.extend_from_slice(&l);
+        }
+        for _ in 0..2 {
+            b.extend_from_slice(&r);
+        }
+    }
+    b
+}
+
+#[test]
+fn d3dx_create_texture_from_file_in_memory_gera_mipmaps() {
+    let mut m = setup();
+    m.gpu = Some(Box::new(emu_gpu::NullGpu::new()));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let bmp = bmp_4x4_quadrants();
+    let bmp_addr = SCRATCH + 0x800;
+    m.mem.write(bmp_addr, &bmp).unwrap();
+    let uploads_before = m.counters.tex_uploads;
+    // device != 0 (o handler rejeita NULL); qualquer endereço serve —
+    // a textura só o guarda em data[8].
+    let ret = call_d3dx(
+        &mut m,
+        "D3DXCreateTextureFromFileInMemory",
+        &[0x1000_0000, bmp_addr, bmp.len() as u32, OUT_ADDR],
+    );
+    assert_eq!(ret, 0, "D3DXCreateTextureFromFileInMemory deve retornar S_OK");
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(tex, 0);
+    assert_eq!(m.com_data(tex, 0), 4, "w");
+    assert_eq!(m.com_data(tex, 1), 4, "h");
+    assert_eq!(m.com_data(tex, 2), 3, "4x4 tem 3 níveis (4, 2, 1)");
+    assert_eq!(m.com_data(tex, 3), 22, "BMP 24bpp -> X8R8G8B8");
+    let bits = m.com_data(tex, 6);
+    let bits_size = m.com_data(tex, 7);
+    assert_eq!(bits_size, 64 + 16 + 4, "cadeia completa no buffer");
+    assert_ne!(bits, 0);
+    // Nível 0: pixel (0,0) vermelho (X8R8G8B8 LE).
+    let mut px = [0u8; 4];
+    m.mem.read(bits, &mut px).unwrap();
+    assert_eq!(px, [0x00, 0x00, 0xFF, 0xFF], "nível 0 (0,0) vermelho");
+    // Nível 1 (offset 64): 2x2 = quadrantes.
+    let mut l1 = [0u8; 16];
+    m.mem.read(bits + 64, &mut l1).unwrap();
+    assert_eq!(&l1[0..4], &[0x00, 0x00, 0xFF, 0xFF], "nível 1 TL vermelho");
+    assert_eq!(&l1[4..8], &[0x00, 0xFF, 0x00, 0xFF], "nível 1 TR verde");
+    assert_eq!(&l1[8..12], &[0xFF, 0x00, 0x00, 0xFF], "nível 1 BL azul");
+    assert_eq!(&l1[12..16], &[0xFF, 0xFF, 0xFF, 0xFF], "nível 1 BR branco");
+    // Nível 2 (offset 80): 1x1 = média de tudo.
+    let mut l2 = [0u8; 4];
+    m.mem.read(bits + 80, &mut l2).unwrap();
+    assert_eq!(l2, [0x80, 0x80, 0x80, 0xFF], "nível 2 média");
+    // Um upload por nível.
+    assert_eq!(m.counters.tex_uploads, uploads_before + 3);
+}
