@@ -516,6 +516,30 @@ fn sse_cvtsi2s_cvt2si() {
         compare_sse(&[0xF3, 0x0F, op, 0xC0], r, &[]); // ss
         compare_sse(&[0xF2, 0x0F, op, 0xC0], r, &[]); // sd
     }
+    // ±2^31 ESCALAR (só a lane 0 é convertida — os valores acima estavam
+    // nas lanes 1..3 e nunca eram exercitados): +2^31 é inválido
+    // (0x80000000); -2^31 é representável (0x80000000 também, mas válido).
+    for (lane0, op) in [
+        ([0x4F00_0000u32, 0, 0, 0], 0x2Cu8), // cvttss2si +2^31
+        ([0x4F00_0000u32, 0, 0, 0], 0x2D), // cvtss2si +2^31
+        ([0xCF00_0000u32, 0, 0, 0], 0x2C), // cvttss2si -2^31
+        ([0xCF00_0000u32, 0, 0, 0], 0x2D), // cvtss2si -2^31
+    ] {
+        let mut r = regs_fp();
+        r.xmm[0] = lane0;
+        compare_sse(&[0xF3, 0x0F, op, 0xC0], r, &[]);
+    }
+    // ±2^31 em double (D0 = ±2^31: f64 0x41E0000000000000 / 0xC1E0000000000000)
+    for (d0, op) in [
+        ([0u32, 0x41E0_0000, 0, 0], 0x2Cu8), // cvttsd2si +2^31
+        ([0u32, 0x41E0_0000, 0, 0], 0x2D), // cvtsd2si +2^31
+        ([0u32, 0xC1E0_0000, 0, 0], 0x2C), // cvttsd2si -2^31
+        ([0u32, 0xC1E0_0000, 0, 0], 0x2D), // cvtsd2si -2^31
+    ] {
+        let mut r = regs_fp();
+        r.xmm[0] = d0;
+        compare_sse(&[0xF2, 0x0F, op, 0xC0], r, &[]);
+    }
     // arredondamento MXCSR: 2.5f com modo ties-even (0x1F80) e trunc (0x5F80)
     let mut r = regs_fp();
     r.xmm[0] = [0x4020_0000, 0, 0, 0]; // 2.5f
@@ -555,6 +579,13 @@ fn sse_cvtfp() {
     compare_sse(&[0xF2, 0x0F, 0xE6, 0xC1], r, &[]); // cvtpd2dq
     compare_sse(&[0x66, 0x0F, 0xE6, 0xC1], r, &[]); // cvttpd2dq
     compare_sse(&[0xF3, 0x0F, 0xE6, 0xC1], regs_int(), &[]); // cvtdq2pd
+    // Janela (-2^63, -2^31) do bug 4 da máscara CVT: D0 = -2^40 (f64
+    // 0xC270000000000000) deve dar 0x80000000 (inválido) nos dois;
+    // D1 = 1.0 é o controle normal. (ModRM C1: fonte = xmm1.)
+    let mut r = regs_fp();
+    r.xmm[1] = [0x0000_0000, 0xC270_0000, 0x0000_0000, 0x3FF0_0000];
+    compare_sse(&[0xF2, 0x0F, 0xE6, 0xC1], r, &[]); // cvtpd2dq
+    compare_sse(&[0x66, 0x0F, 0xE6, 0xC1], r, &[]); // cvttpd2dq
 }
 
 #[test]
