@@ -1028,6 +1028,7 @@ WIN32_DATA = {
         "toupper": _w("done", "Real ASCII uppercasing"),
         "vsnprintf": _w("done", "Real format expansion via crt_format (va_list), truncated to n bytes (same handler as _vsnprintf)"),
         "vsprintf": _w("done", "Real format expansion via crt_format (va_list)"),
+        "wcstombs": _w("done", "Converts a wide string to multibyte in the \"C\" locale (ASCII only; any unit > 0x7F is (size_t)-1); returns bytes written without the NUL, count when count cuts before the NUL (unterminated), or the bytes needed (without the NUL) with mbstr NULL; src NULL is (size_t)-1"),
     },
     "winmm": {
         "timeBeginPeriod": _w("done", "Tracks the requested period (refcounted; the effective resolution is the smallest active period); TIMERR_NOCANDO (97) outside 1..1000 ms (timeGetDevCaps bounds)"),
@@ -1073,6 +1074,7 @@ WIN32_DATA = {
         "CoTaskMemFree": _w("done", "Frees the block to the free-list (guest_free). NULL is a no-op"),
         "CoTaskMemRealloc": _w("done", "Real realloc on the guest heap (shares realloc_task with IMalloc::Realloc); NULL ptr behaves like Alloc, size 0 behaves like Free"),
         "CoUninitialize": _w("done", "Decrements the COM init count (saturates at 0)"),
+        "StringFromGUID2": _w("done", "Formats the GUID as {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} (38 chars + NUL) in the caller's UTF-16 buffer; returns 39 on success, 0 when rguid/lpsz is NULL or cchMax < 39"),
     },
 }
 

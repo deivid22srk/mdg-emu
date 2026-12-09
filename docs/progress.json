@@ -113,8 +113,8 @@
       },
       {
         "name": "msvcrt",
-        "total": 136,
-        "implemented": 136,
+        "total": 137,
+        "implemented": 137,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -152,15 +152,15 @@
         "percent": 80
       },
       {
-        "name": "advapi32",
-        "total": 7,
-        "implemented": 7,
+        "name": "ole32",
+        "total": 8,
+        "implemented": 8,
         "partial": 0,
         "stub": 0,
         "percent": 100
       },
       {
-        "name": "ole32",
+        "name": "advapi32",
         "total": 7,
         "implemented": 7,
         "partial": 0,
@@ -185,8 +185,8 @@
       }
     ],
     "total": {
-      "total": 448,
-      "implemented": 446,
+      "total": 450,
+      "implemented": 448,
       "partial": 2,
       "stub": 0,
       "percent": 100
@@ -1049,7 +1049,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 446 unique functions across 10 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 448 unique functions across 10 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."
