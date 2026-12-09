@@ -1,6 +1,8 @@
 package com.mdgemu
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,9 +19,13 @@ import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.ThemeMode
+import com.mdgemu.install.ConvertState
 import com.mdgemu.install.GameInstaller
+import com.mdgemu.install.InstallKind
 import com.mdgemu.install.InstallState
 import com.mdgemu.install.InstallableGame
+import com.mdgemu.install.IsoConverter
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
@@ -275,6 +281,225 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         installState = InstallState.Idle
     }
 
+    // ---- Conversão CUE/BIN → ISO ----
+
+    /** Estado da conversão CUE/BIN → ISO (ver [ConvertState]). */
+    var convertState: ConvertState by mutableStateOf(ConvertState.Idle)
+        private set
+
+    /** A capa escolhida ainda está sendo redimensionada (o botão Converter espera). */
+    var convertCoverResizing: Boolean by mutableStateOf(false)
+        private set
+
+    /** Pedido de cancelamento da conversão em andamento. */
+    private val convertCancelled = AtomicBoolean(false)
+
+    /**
+     * JPEG da capa escolhida (já redimensionado para ≤512px). Fica fora do
+     * estado porque ByteArray não tem equals estrutural (o data class do
+     * estado compararia por identidade).
+     */
+    private var convertCoverJpeg: ByteArray? = null
+
+    /**
+     * Começa a conversão de [item] (BIN/CUE ou ISO solto) para `.iso`:
+     * resolve a origem e abre a tela de edição (nome/capa). Em falha
+     * (ex.: pasta sem caminho POSIX, `.cue` sumiu), [convertState] vira
+     * [ConvertState.Failed] com a mensagem.
+     */
+    fun requestConvert(item: InstallableGame) {
+        if (item.kind != InstallKind.BIN_CUE && item.kind != InstallKind.ISO) return
+        convertCancelled.set(false)
+        convertCoverJpeg = null
+        convertCoverResizing = false
+        val root = libraryRootFile()
+        if (root == null) {
+            convertState = ConvertState.Failed(
+                item,
+                "não consegui mapear a pasta da biblioteca para um caminho " +
+                    "de arquivo (é preciso conceder o acesso a todos os arquivos).",
+            )
+            return
+        }
+        val source = File(root, item.relativePath.replace('/', File.separatorChar))
+        if (!source.isFile) {
+            convertState = ConvertState.Failed(item, "o arquivo ${item.relativePath} não foi encontrado.")
+            return
+        }
+        val cueFile = if (item.kind == InstallKind.BIN_CUE) {
+            runCatching { IsoConverter.cueFileFor(source) }.getOrElse { error ->
+                convertState = ConvertState.Failed(item, error.message ?: "falha desconhecida")
+                return
+            }
+        } else {
+            null
+        }
+        val outputIso = IsoConverter.uniqueOutputFile(source.parentFile ?: root, item.name)
+        convertState = ConvertState.Editing(
+            item = item,
+            sourceFile = source,
+            cueFile = cueFile,
+            detectedName = item.name,
+            gameName = item.name,
+            coverUri = null,
+            outputIso = outputIso,
+            error = null,
+        )
+        LogStore.log("convert", "preparando ${item.name} de ${source.name}")
+    }
+
+    /** Troca o nome do jogo na conversão (o arquivo de saída acompanha). */
+    fun setConvertName(name: String) {
+        val editing = convertState as? ConvertState.Editing ?: return
+        val dir = editing.outputIso.parentFile
+        val output = if (dir != null && name.isNotBlank()) {
+            IsoConverter.uniqueOutputFile(dir, name)
+        } else {
+            editing.outputIso
+        }
+        convertState = editing.copy(gameName = name, outputIso = output)
+    }
+
+    /**
+     * Escolhe a capa da conversão (URI da galeria). Redimensiona para JPEG
+     * ≤512px fora da main thread; em falha, [ConvertState.Editing.error]
+     * recebe a mensagem e a capa é descartada. `null` remove a capa.
+     */
+    fun setConvertCover(uri: Uri?) {
+        val editing = convertState as? ConvertState.Editing ?: return
+        if (uri == null) {
+            convertCoverJpeg = null
+            convertCoverResizing = false
+            convertState = editing.copy(coverUri = null, error = null)
+            return
+        }
+        convertCoverResizing = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val jpeg = resizeCoverToJpeg(uri)
+            val current = convertState as? ConvertState.Editing
+            if (current == null || current.item != editing.item) {
+                convertCoverResizing = false
+                return@launch
+            }
+            if (jpeg == null) {
+                convertCoverJpeg = null
+                convertCoverResizing = false
+                convertState = current.copy(coverUri = null, error = "não consegui ler essa imagem como capa.")
+                LogStore.log("convert", "capa inválida: $uri")
+            } else {
+                convertCoverJpeg = jpeg
+                convertCoverResizing = false
+                convertState = current.copy(coverUri = uri, error = null)
+                LogStore.log("convert", "capa pronta: ${jpeg.size} bytes")
+            }
+        }
+    }
+
+    /**
+     * Confirma a conversão (a partir de [ConvertState.Editing]): converte
+     * com progresso e, no fim, re-varre a biblioteca para o jogo aparecer
+     * com capa e nome. O cancelamento ([cancelConvert]) apaga o ISO parcial.
+     */
+    fun confirmConvert() {
+        val editing = convertState as? ConvertState.Editing ?: return
+        if (editing.gameName.isBlank()) {
+            convertState = editing.copy(error = "o nome do jogo não pode ficar vazio.")
+            return
+        }
+        val item = editing.item
+        val request = IsoConverter.ConvertRequest(
+            sourceFile = editing.sourceFile,
+            cueFile = editing.cueFile,
+            gameName = editing.gameName.trim(),
+            coverJpeg = convertCoverJpeg,
+            outputIso = editing.outputIso,
+        )
+        convertCancelled.set(false)
+        viewModelScope.launch(Dispatchers.IO) {
+            // Temporários (CAB extraído) na mesma pasta do destino — mesmo
+            // filesystem e espaço garantido (o armazenamento interno pode
+            // ser pequeno para um CAB de 300 MB).
+            val converter = IsoConverter(
+                editing.outputIso.parentFile ?: getApplication<Application>().cacheDir,
+            )
+            runCatching {
+                converter.convert(
+                    request,
+                    onProgress = { progress ->
+                        convertState = ConvertState.Running(item, progress)
+                    },
+                    isCancelled = { convertCancelled.get() },
+                )
+            }.onSuccess { result ->
+                convertState = ConvertState.Done(item, result.outputIso)
+                LogStore.log(
+                    "convert",
+                    "convertido ${item.name} -> ${result.outputIso.name} (${result.gameFiles} arquivos)",
+                )
+                refreshLibrary()
+            }.onFailure { error ->
+                if (convertCancelled.get()) {
+                    convertState = ConvertState.Idle
+                    LogStore.log("convert", "conversão cancelada pelo usuário")
+                } else {
+                    convertState = ConvertState.Failed(item, error.message ?: "falha desconhecida")
+                    LogStore.log("convert", "conversão falhou: ${error.message}")
+                }
+            }
+        }
+    }
+
+    /** Pede o cancelamento da conversão em andamento (apaga o ISO parcial). */
+    fun cancelConvert() {
+        convertCancelled.set(true)
+    }
+
+    /** Fecha o diálogo/estado de conversão (após concluir, falhar ou cancelar). */
+    fun dismissConvertState() {
+        convertState = ConvertState.Idle
+        convertCoverJpeg = null
+        convertCoverResizing = false
+    }
+
+    /**
+     * Redimensiona a imagem da [uri] para JPEG ≤512px (lado maior),
+     * qualidade 85 — o formato da capa embutida no ISO. Decodifica com
+     * inSampleSize para não estourar a memória com foto grande da galeria.
+     * `null` se a imagem não decodificar.
+     */
+    private fun resizeCoverToJpeg(uri: Uri): ByteArray? {
+        val resolver = getApplication<Application>().contentResolver
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val (w, h) = bounds.outWidth to bounds.outHeight
+            if (w <= 0 || h <= 0) return null
+            var sample = 1
+            while (maxOf(w, h) / sample > MAX_COVER_SIDE * 2) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: return null
+            val scale = (MAX_COVER_SIDE.toFloat() / maxOf(decoded.width, decoded.height)).coerceAtMost(1f)
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream()
+            val ok = scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            if (decoded !== scaled) decoded.recycle()
+            scaled.recycle()
+            if (!ok) null else out.toByteArray()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * Instala um driver Vulkan Turnip a partir do zip AdrenoTools em [uri]:
      * valida, extrai o `.so` para o armazenamento interno e persiste a
@@ -399,5 +624,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         gameSession.stop()
+    }
+
+    companion object {
+        /** Lado maior máximo da capa embutida no ISO (ver [IsoMetadata]). */
+        private const val MAX_COVER_SIDE = 512
     }
 }

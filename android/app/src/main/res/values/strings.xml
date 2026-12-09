@@ -88,6 +88,25 @@
     <string name="install_progress_files">arquivos</string>
     <string name="install_done">%1$s instalado</string>
     <string name="install_failed_title">A instalação falhou</string>
+
+    <!-- Conversão CUE/BIN para ISO -->
+    <string name="convert_title">Converter para ISO</string>
+    <string name="convert_button">Converter para ISO</string>
+    <string name="convert_source_detected">Detectado: %1$s</string>
+    <string name="convert_name_label">Nome do jogo</string>
+    <string name="convert_name_hint">O nome vai dentro do ISO e aparece na biblioteca.</string>
+    <string name="convert_cover_label">Capa</string>
+    <string name="convert_cover_choose">Escolher capa</string>
+    <string name="convert_cover_remove">Remover capa</string>
+    <string name="convert_cover_resizing">Preparando a capa…</string>
+    <string name="convert_cover_hint">A capa vai dentro do ISO e aparece na biblioteca mesmo depois de limpar os dados do app.</string>
+    <string name="convert_output_label">Arquivo de saída</string>
+    <string name="convert_running_title">Convertendo %1$s</string>
+    <string name="convert_phase_reading">Lendo a imagem de CD…</string>
+    <string name="convert_phase_writing">Escrevendo o ISO…</string>
+    <string name="convert_done">%1$s convertido</string>
+    <string name="convert_failed_title">A conversão falhou</string>
+    <string name="convert_back_to_library">Voltar para a biblioteca</string>
     <string name="filter_favorites">Favoritos</string>
     <string name="sort_name">Nome</string>
     <string name="sort_recent">Recentes</string>

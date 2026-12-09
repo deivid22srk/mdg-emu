@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.mdgemu.install.InstallableDetector
 import com.mdgemu.install.InstallableGame
 import com.mdgemu.install.Iso9660Reader
+import com.mdgemu.install.IsoMetadata
 import com.mdgemu.install.RandomAccessFileInput
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -30,8 +31,11 @@ import java.io.File
  *  6. arquivos `.iso` que contêm um `.exe` de jogo (não-instalador) viram
  *     jogos jogáveis direto do ISO, sem extrair — o launcher passa o
  *     caminho do `.iso` ao core, que monta o ISO e localiza o `.exe`
- *     dentro dele (mesma lógica de seleção do Rust). ISOs sem exe de jogo
- *     (discos de instalação) continuam só como instaláveis.
+ *     dentro dele (mesma lógica de seleção do Rust). O nome e a capa vêm
+ *     dos metadados embutidos no ISO (`MDG-EMU.JSON`/`COVER.JPG`, ver
+ *     [IsoMetadata]) quando existirem — sem eles, o nome é o do arquivo
+ *     e a capa é a da pasta, como hoje. A capa lida do ISO é guardada
+ *     em cache ([IsoCoverCache]) para a UI receber uma URI.
  *
  * A leitura é síncrona; chame de uma thread de trabalho.
  */
@@ -83,6 +87,7 @@ object GameScanner {
         val isoCandidates = ArrayList<IsoCandidate>()
         val installableCandidates = ArrayList<InstallableDetector.ScannedFile>()
         val iconCache = GameIconCache(context)
+        val isoCoverCache = IsoCoverCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
         walk(root, "", 0, candidates, isoCandidates, installableCandidates)
         // Um jogo por pasta: todos os `.exe` de uma mesma pasta viram uma
@@ -110,15 +115,25 @@ object GameScanner {
             }
             .toMutableList()
         // ISOs jogáveis: um `.iso` que contém um `.exe` de jogo vira um
-        // jogo direto do ISO (sem extrair). O nome vem do arquivo e a capa
-        // das imagens da pasta; sem ícone PE (a UI usa as iniciais).
+        // jogo direto do ISO (sem extrair). O nome e a capa vêm dos
+        // metadados embutidos no ISO quando existirem; sem eles, o nome é
+        // o do arquivo e a capa é a da pasta, como antes. Sem ícone PE
+        // (a UI usa as iniciais).
         val playableIsos = ArrayList<String>()
         for (iso in isoCandidates) {
-            if (!isPlayableIso(treeUri, iso.relativePath)) continue
-            val cover = findCover(iso.iso, iso.fileName, iso.images)
+            // Uma única abertura do ISO: jogabilidade + metadados.
+            val info = readIsoInfo(treeUri, iso.relativePath) ?: continue
+            if (!info.playable) continue
+            val name = info.metadata?.metadata?.name ?: prettyName(iso.fileName)
+            val cover = info.metadata?.coverBytes?.let { bytes ->
+                val key = isoCoverCache.keyFor(
+                    treeUri, iso.relativePath, iso.iso.length(), iso.iso.lastModified(),
+                )
+                isoCoverCache.lookup(key) ?: isoCoverCache.store(key, bytes)
+            } ?: findCover(iso.iso, iso.fileName, iso.images)
             games.add(
                 GameEntry(
-                    name = prettyName(iso.fileName),
+                    name = name,
                     relativeExe = iso.relativePath,
                     coverUri = cover,
                     iconUri = null,
@@ -224,27 +239,48 @@ object GameScanner {
         }
     }
 
+    /** Informações lidas de um `.iso` numa única abertura. */
+    private data class IsoInfo(
+        /** Contém um `.exe` de jogo (não-instalador). */
+        val playable: Boolean,
+        /** Metadados MDG-EMU.JSON + capa (se o ISO os trouxer). */
+        val metadata: IsoMetadata.ReadResult?,
+    )
+
     /**
-     * Um `.iso` é jogável direto quando contém um `.exe` que não é
-     * instalador/utilitário (mesma exclusão do [GameGrouping]). Precisa do
-     * caminho POSIX do ISO (árvores SAF que não mapeiam para POSIX não dão
-     * para abrir — o ISO fica só como instalável, sem quebrar nada).
+     * Abre um `.iso` e devolve se ele é jogável direto (contém um `.exe`
+     * que não é instalador/utilitário, mesma exclusão do [GameGrouping])
+     * e os metadados embutidos (nome/capa). Uma única abertura: a
+     * jogabilidade lê a lista de arquivos e os metadados lêem só 2
+     * arquivos pequenos da raiz — o ISO inteiro nunca é lido para listar.
+     * `null` se o caminho POSIX não mapear (SAF sem "todos os arquivos")
+     * ou o ISO não abrir (aí o ISO fica só como instalável, sem quebrar
+     * nada).
      */
-    private fun isPlayableIso(treeUri: Uri, relativeIso: String): Boolean {
-        val root = GameFolder.treeUriToPath(treeUri) ?: return false
+    private fun readIsoInfo(treeUri: Uri, relativeIso: String): IsoInfo? {
+        val root = GameFolder.treeUriToPath(treeUri) ?: return null
         val file = File(root, relativeIso.replace('/', File.separatorChar))
-        if (!file.isFile) return false
+        if (!file.isFile) return null
         return try {
             RandomAccessFileInput(file).use { input ->
-                Iso9660Reader(input).listFiles().any { isoFile ->
+                val reader = Iso9660Reader(input)
+                val playable = reader.listFiles().any { isoFile ->
                     val name = isoFile.path.substringAfterLast('/')
                     val folderSegments = isoFile.path.split('/').dropLast(1)
                     name.lowercase().endsWith(".exe") &&
                         !GameGrouping.isExcludedExe(name, folderSegments)
                 }
+                // Metadados só valem a pena se o ISO for jogável; a leitura
+                // é barata (JSON + capa da raiz, na mesma abertura).
+                val metadata = if (playable) {
+                    runCatching { IsoMetadata.read(reader) }.getOrNull()
+                } else {
+                    null
+                }
+                IsoInfo(playable, metadata)
             }
         } catch (_: Exception) {
-            false
+            null
         }
     }
 

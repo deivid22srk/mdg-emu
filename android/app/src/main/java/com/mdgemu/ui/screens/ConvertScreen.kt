@@ -1,0 +1,492 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.mdgemu.ui.screens
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mdgemu.AppViewModel
+import com.mdgemu.R
+import com.mdgemu.install.ConvertState
+import com.mdgemu.install.GameInstaller
+import com.mdgemu.install.InstallKind
+import com.mdgemu.install.IsoConverter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Tela de conversão CUE/BIN → ISO.
+ *
+ * Fluxo: a biblioteca chama `viewModel.requestConvert(item)` e navega para
+ * cá; a tela observa `viewModel.convertState`:
+ * - [ConvertState.Editing]: nome editável, capa da galeria (preview),
+ *   arquivo de saída e botão Converter;
+ * - [ConvertState.Running]: progresso (fases READING/WRITING) e Cancelar;
+ * - [ConvertState.Done]: sucesso + voltar para a biblioteca (o jogo já
+ *   foi re-varrido e aparece com capa e nome);
+ * - [ConvertState.Failed]: erro + voltar;
+ * - [ConvertState.Idle]: nada para converter — volta sozinha.
+ *
+ * Voltar no meio da conversão cancela (o conversor apaga o ISO parcial),
+ * como o Cancelar.
+ */
+@Composable
+fun ConvertScreen(
+    viewModel: AppViewModel,
+    onBack: () -> Unit,
+) {
+    val convertState = viewModel.convertState
+
+    // Sem estado de conversão (ex.: voltou e entrou de novo): volta.
+    LaunchedEffect(convertState) {
+        if (convertState is ConvertState.Idle) onBack()
+    }
+
+    val onBackPressed: () -> Unit = {
+        if (convertState is ConvertState.Running) {
+            viewModel.cancelConvert()
+        } else {
+            viewModel.dismissConvertState()
+        }
+        onBack()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.convert_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBackPressed) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                    }
+                },
+            )
+        },
+    ) { inner ->
+        when (val state = convertState) {
+            is ConvertState.Editing -> ConvertEditing(
+                state = state,
+                coverResizing = viewModel.convertCoverResizing,
+                viewModel = viewModel,
+                modifier = Modifier.fillMaxSize().padding(inner),
+            )
+            is ConvertState.Running -> ConvertRunning(
+                state = state,
+                onCancel = {
+                    viewModel.cancelConvert()
+                    onBack()
+                },
+                modifier = Modifier.fillMaxSize().padding(inner),
+            )
+            is ConvertState.Done -> ConvertDone(
+                state = state,
+                onBack = onBackPressed,
+                modifier = Modifier.fillMaxSize().padding(inner),
+            )
+            is ConvertState.Failed -> ConvertFailed(
+                state = state,
+                onBack = onBackPressed,
+                modifier = Modifier.fillMaxSize().padding(inner),
+            )
+            ConvertState.Idle -> {
+                // Volta via LaunchedEffect.
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConvertEditing(
+    state: ConvertState.Editing,
+    coverResizing: Boolean,
+    viewModel: AppViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val pickCover = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.setConvertCover(uri)
+    }
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 8.dp,
+            bottom = 96.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item(key = "convert_source") {
+            Column {
+                Text(
+                    text = state.item.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    text = stringResource(
+                        when (state.item.kind) {
+                            InstallKind.ZIP -> R.string.install_kind_zip
+                            InstallKind.BIN_CUE -> R.string.install_kind_cd
+                            InstallKind.ISO -> R.string.install_kind_iso
+                        },
+                    ) + " · " + GameInstaller.formatBytes(state.item.sizeBytes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.convert_source_detected, state.detectedName),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item(key = "convert_name") {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_name_label),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = state.gameName,
+                    onValueChange = { viewModel.setConvertName(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(state.detectedName) },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.convert_name_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item(key = "convert_cover") {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_cover_label),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    if (state.coverUri != null) {
+                        ConvertCoverPreview(
+                            uri = state.coverUri,
+                            modifier = Modifier.width(120.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column {
+                        OutlinedButton(
+                            onClick = { pickCover.launch(arrayOf("image/*")) },
+                            enabled = !coverResizing,
+                        ) {
+                            Text(stringResource(R.string.convert_cover_choose))
+                        }
+                        if (state.coverUri != null) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { viewModel.setConvertCover(null) },
+                                enabled = !coverResizing,
+                            ) {
+                                Text(stringResource(R.string.convert_cover_remove))
+                            }
+                        }
+                        if (coverResizing) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.convert_cover_resizing),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.convert_cover_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item(key = "convert_output") {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_output_label),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.outputIso.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = state.outputIso.parentFile?.name
+                        ?: stringResource(R.string.folders_root),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        state.error?.let { error ->
+            item(key = "convert_error") {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        item(key = "convert_action") {
+            Button(
+                onClick = { viewModel.confirmConvert() },
+                enabled = state.gameName.isNotBlank() && !coverResizing,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.convert_button))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConvertRunning(
+    state: ConvertState.Running,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val progress = state.progress
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 8.dp,
+            bottom = 96.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item(key = "convert_running") {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_running_title, state.item.name),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(
+                        when (progress.phase) {
+                            IsoConverter.ConvertPhase.READING -> R.string.convert_phase_reading
+                            IsoConverter.ConvertPhase.WRITING -> R.string.convert_phase_writing
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    progress = { progress.fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.install_progress_bytes,
+                        GameInstaller.formatBytes(progress.writtenBytes),
+                        GameInstaller.formatBytes(progress.totalBytes),
+                    ) + if (progress.filesTotal > 0) {
+                        " · ${progress.filesDone}/${progress.filesTotal} " +
+                            stringResource(R.string.install_progress_files)
+                    } else {
+                        ""
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                progress.currentFile?.let { file ->
+                    Text(
+                        text = file,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConvertDone(
+    state: ConvertState.Done,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 8.dp,
+            bottom = 96.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item(key = "convert_done") {
+            Column {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.convert_done, state.item.name),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.outputIso.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.convert_back_to_library))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConvertFailed(
+    state: ConvertState.Failed,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 8.dp,
+            bottom = 96.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item(key = "convert_failed") {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_failed_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.action_back))
+                }
+            }
+        }
+    }
+}
+
+/** Preview da capa escolhida (decodificada fora da main thread, como o GameCover). */
+@Composable
+private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier = modifier
+            .aspectRatio(3f / 4f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Icon(
+                Icons.Filled.Image,
+                contentDescription = null,
+                modifier = Modifier.size(32.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

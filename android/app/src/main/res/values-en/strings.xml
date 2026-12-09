@@ -81,6 +81,25 @@
     <string name="install_progress_files">files</string>
     <string name="install_done">%1$s installed</string>
     <string name="install_failed_title">Installation failed</string>
+
+    <!-- CUE/BIN to ISO conversion -->
+    <string name="convert_title">Convert to ISO</string>
+    <string name="convert_button">Convert to ISO</string>
+    <string name="convert_source_detected">Detected: %1$s</string>
+    <string name="convert_name_label">Game name</string>
+    <string name="convert_name_hint">The name is stored inside the ISO and shows in the library.</string>
+    <string name="convert_cover_label">Cover</string>
+    <string name="convert_cover_choose">Choose cover</string>
+    <string name="convert_cover_remove">Remove cover</string>
+    <string name="convert_cover_resizing">Preparing the cover…</string>
+    <string name="convert_cover_hint">The cover is stored inside the ISO and shows in the library even after clearing the app data.</string>
+    <string name="convert_output_label">Output file</string>
+    <string name="convert_running_title">Converting %1$s</string>
+    <string name="convert_phase_reading">Reading the CD image…</string>
+    <string name="convert_phase_writing">Writing the ISO…</string>
+    <string name="convert_done">%1$s converted</string>
+    <string name="convert_failed_title">Conversion failed</string>
+    <string name="convert_back_to_library">Back to library</string>
     <string name="filter_favorites">Favorites</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>

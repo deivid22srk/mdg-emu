@@ -54,6 +54,7 @@ import com.mdgemu.ui.screens.ControlsScreen
 import com.mdgemu.ui.screens.DetailsScreen
 import com.mdgemu.ui.screens.FoldersScreen
 import com.mdgemu.ui.screens.GameScreen
+import com.mdgemu.ui.screens.ConvertScreen
 import com.mdgemu.ui.screens.GameSettingsScreen
 import com.mdgemu.ui.screens.LibraryScreen
 import com.mdgemu.ui.screens.OnboardingScreen
@@ -67,6 +68,7 @@ object Routes {
     const val DETAILS = "details"
     const val SETTINGS = "settings"
     const val GAME_SETTINGS = "game_settings"
+    const val CONVERT = "convert"
     const val CONTROLS = "controls"
     const val FOLDERS = "folders"
     const val SAVES = "saves"
@@ -234,6 +236,10 @@ private fun MainShell(
                             onOpenSettings = { navController.navigateTop(Routes.SETTINGS) },
                             onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
                             onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
+                            onConvert = { item ->
+                                viewModel.requestConvert(item)
+                                navController.navigate(Routes.CONVERT)
+                            },
                         )
                     }
                     composable(
@@ -267,6 +273,12 @@ private fun MainShell(
                     }
                     composable(Routes.GAME_SETTINGS) {
                         GameSettingsScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                    composable(Routes.CONVERT) {
+                        ConvertScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() },
                         )

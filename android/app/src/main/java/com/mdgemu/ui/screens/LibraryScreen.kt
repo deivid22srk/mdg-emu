@@ -112,6 +112,7 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenFolders: () -> Unit,
     onOpenControls: () -> Unit,
+    onConvert: (InstallableGame) -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -342,6 +343,7 @@ fun LibraryScreen(
                             InstallablesSection(
                                 installables = filteredInstallables,
                                 onInstall = { viewModel.requestInstall(it) },
+                                onConvert = onConvert,
                             )
                         }
                     }
@@ -375,6 +377,7 @@ fun LibraryScreen(
 private fun InstallablesSection(
     installables: List<InstallableGame>,
     onInstall: (InstallableGame) -> Unit,
+    onConvert: (InstallableGame) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -384,16 +387,28 @@ private fun InstallablesSection(
         )
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             installables.forEach { item ->
-                InstallableCard(item = item, onInstall = { onInstall(item) })
+                InstallableCard(
+                    item = item,
+                    onInstall = { onInstall(item) },
+                    onConvert = { onConvert(item) },
+                )
             }
         }
         Spacer(Modifier.height(6.dp))
     }
 }
 
-/** Card de um jogo para instalar: nome, tipo/tamanho e botão "Instalar". */
+/**
+ * Card de um jogo para instalar: nome, tipo/tamanho, botão "Instalar" e,
+ * para BIN/CUE e ISO, "Converter para ISO" (a conversão embute nome e
+ * capa no ISO, que depois aparece na biblioteca — ZIP não converte).
+ */
 @Composable
-private fun InstallableCard(item: InstallableGame, onInstall: () -> Unit) {
+private fun InstallableCard(
+    item: InstallableGame,
+    onInstall: () -> Unit,
+    onConvert: () -> Unit,
+) {
     Card(
         onClick = onInstall,
         shape = MaterialTheme.shapes.large,
@@ -402,48 +417,61 @@ private fun InstallableCard(item: InstallableGame, onInstall: () -> Unit) {
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Filled.Archive,
-                    contentDescription = null,
-                    modifier = Modifier.padding(10.dp).size(22.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Icon(
+                        Icons.Filled.Archive,
+                        contentDescription = null,
+                        modifier = Modifier.padding(10.dp).size(22.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(
+                            when (item.kind) {
+                                InstallKind.ZIP -> R.string.install_kind_zip
+                                InstallKind.BIN_CUE -> R.string.install_kind_cd
+                                InstallKind.ISO -> R.string.install_kind_iso
+                            },
+                        ) + " · " + GameInstaller.formatBytes(item.sizeBytes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = onInstall) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.install_button))
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = stringResource(
-                        when (item.kind) {
-                            InstallKind.ZIP -> R.string.install_kind_zip
-                            InstallKind.BIN_CUE -> R.string.install_kind_cd
-                            InstallKind.ISO -> R.string.install_kind_iso
-                        },
-                    ) + " · " + GameInstaller.formatBytes(item.sizeBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = onInstall) {
-                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.install_button))
+            if (item.kind == InstallKind.BIN_CUE || item.kind == InstallKind.ISO) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onConvert) {
+                        Text(stringResource(R.string.convert_button))
+                    }
+                }
             }
         }
     }

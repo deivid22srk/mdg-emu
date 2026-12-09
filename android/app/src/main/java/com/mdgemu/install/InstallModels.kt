@@ -1,5 +1,8 @@
 package com.mdgemu.install
 
+import android.net.Uri
+import java.io.File
+
 /**
  * Um arquivo de jogo que precisa ser instalado (extraído) antes de jogar.
  *
@@ -105,6 +108,42 @@ sealed interface InstallState {
 
     /** Instalação falhou (ou foi cancelada) — a mensagem é para mostrar. */
     data class Failed(val item: InstallableGame?, val message: String) : InstallState
+}
+
+/** Estado da conversão CUE/BIN → ISO observado pela UI. */
+sealed interface ConvertState {
+    data object Idle : ConvertState
+
+    /**
+     * Editando nome/capa antes de converter. A origem já foi resolvida
+     * (os arquivos existem); a conversão ainda não começou.
+     */
+    data class Editing(
+        val item: InstallableGame,
+        /** Arquivo de origem (`.bin` ou `.iso` solto). */
+        val sourceFile: File,
+        /** Arquivo `.cue` (null quando a origem é um `.iso`). */
+        val cueFile: File?,
+        /** Nome detectado da origem (referência, não editável). */
+        val detectedName: String,
+        /** Nome do jogo (editável; vai para o MDG-EMU.JSON). */
+        val gameName: String,
+        /** URI da capa escolhida (galeria), ou null. */
+        val coverUri: Uri?,
+        /** Arquivo `.iso` de saída (pasta da origem, nome único). */
+        val outputIso: File,
+        /** Erro ao preparar (ex.: capa inválida), ou null. */
+        val error: String?,
+    ) : ConvertState
+
+    /** Conversão em andamento. */
+    data class Running(val item: InstallableGame, val progress: IsoConverter.ConvertProgress) : ConvertState
+
+    /** Conversão concluída (o jogo já aparece na biblioteca). */
+    data class Done(val item: InstallableGame, val outputIso: File) : ConvertState
+
+    /** Conversão falhou — a mensagem é para mostrar. */
+    data class Failed(val item: InstallableGame?, val message: String) : ConvertState
 }
 
 /**
