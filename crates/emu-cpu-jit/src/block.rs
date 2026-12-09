@@ -899,6 +899,11 @@ fn sse_supported(s: &Sse) -> bool {
         MovqXmm { mem, .. } => sse_mem_ok_opt(mem),
         Ldmxcsr(m) | Stmxcsr(m) => sse_mem_ok(m),
         Fence => true,
+        // 3DNow!, FXSAVE/FXRSTOR, PREFETCH e CLFLUSH (impl/0f-3dnow):
+        // não traduzidos — o bloco termina e o interpretador assume.
+        // O `emit_sse` não tem codegen para eles; aceitar aqui seria
+        // `unreachable!()` ("variante Sse aceita sem codegen").
+        ThreeDNow { .. } | Fxsave(_) | Fxrstor(_) | Prefetch | Clflush => false,
         Other => false,
     }
 }
