@@ -40,7 +40,11 @@ class IsoConvertTest {
         val isoBytes = writeIso("Antz Extreme Racing", files)
         val reader = Iso9660Reader(ByteArrayInput(isoBytes))
         assertTrue(reader.hasJoliet)
-        assertEquals("Antz Extreme Racing", reader.volumeLabelJoliet())
+        // Joliet: o rótulo é no máximo 16 caracteres UCS-2 (campo de 32
+        // bytes) — "Antz Extreme Racing" (19) é truncado para 16.
+        assertEquals("Antz Extreme Rac", reader.volumeLabelJoliet())
+        // No PVD (32 chars ASCII) o rótulo cabe inteiro.
+        assertEquals("ANTZ EXTREME RACING", reader.volumeLabel())
         // Joliet: nomes longos preservados.
         val joliet = reader.listFilesJoliet()
         assertEquals(
@@ -80,7 +84,10 @@ class IsoConvertTest {
         val joliet = reader.listFilesJoliet()
         assertEquals(listOf("empty.txt", "sub/nested/deep.bin"), joliet.map { it.path })
         assertEquals(0, reader.readBytes(joliet[0]).size)
-        assertEquals(7, reader.readBytes(joliet[1])[0])
+        // Comparar Byte com Byte: assertEquals(7, byte) resolve para o
+        // overload (Object, Object) e Integer(7) != Byte(7) — o Kotlin não
+        // converte Byte para Long implicitamente.
+        assertEquals(7.toByte(), reader.readBytes(joliet[1])[0])
     }
 
     @Test
@@ -91,8 +98,10 @@ class IsoConvertTest {
         try {
             writeIso("Test", files)
             throw AssertionError("devia ter falhado")
-        } catch (_: IllegalStateException) {
-            // Esperado.
+        } catch (_: IllegalArgumentException) {
+            // Esperado: o writer valida o contrato do SourceFile com
+            // `require` (escrever menos bytes que o declarado é um
+            // argumento inválido), e `require` lança IllegalArgumentException.
         }
     }
 

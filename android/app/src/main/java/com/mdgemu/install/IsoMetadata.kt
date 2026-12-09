@@ -48,6 +48,9 @@ object IsoMetadata {
     /** Versão do formato (para evoluir sem quebrar ISOs antigos). */
     const val FORMAT_VERSION = 1
 
+    /** Número JSON (inteiro ou decimal, para o campo "version"). */
+    private val NUMBER_REGEX = Regex("-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?")
+
     data class GameMetadata(
         val name: String,
         /** Arquivo da capa dentro do ISO (ex.: "COVER.JPG"), ou null. */
@@ -129,9 +132,12 @@ object IsoMetadata {
                 return if (text[j] == '"') {
                     readJsonString(text, j)
                 } else {
-                    // Número (version): lê até ',' ou '}'.
+                    // Número (version): lê até ',' ou '}'. Um token vazio
+                    // ou não-numérico (ex.: {"name":}) é JSON inválido.
                     val end = text.indexOfFirst(j) { it == ',' || it == '}' }
-                    text.substring(j, if (end < 0) text.length else end).trim()
+                    val token = text.substring(j, if (end < 0) text.length else end).trim()
+                    if (token.isEmpty() || !NUMBER_REGEX.matches(token)) return null
+                    token
                 }
             }
             i = text.indexOf(key, i + 1)
