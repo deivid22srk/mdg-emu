@@ -1195,3 +1195,135 @@ fn diferencial_cadeia_imul_recusado() {
     regs.ecx = 1;
     compare(&code, 15, regs);
 }
+
+#[test]
+fn tradutor_mov8_mov16_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // mov al,0x42 ; mov ah,0x11 ; mov bl,al ; mov [0x3000],bl ;
+    // mov cl,[0x3000] ; mov ax,0x1234 ; mov [0x3004],ax ; mov dx,[0x3004] ; ret
+    let code = [
+        0xB0u8, 0x42, // mov al,0x42
+        0xB4, 0x11, // mov ah,0x11
+        0x88, 0xC3, // mov bl,al
+        0x88, 0x1D, 0x00, 0x30, 0x00, 0x00, // mov [0x3000],bl
+        0x8A, 0x0D, 0x00, 0x30, 0x00, 0x00, // mov cl,[0x3000]
+        0x66, 0xB8, 0x34, 0x12, // mov ax,0x1234
+        0x66, 0x89, 0x05, 0x04, 0x30, 0x00, 0x00, // mov [0x3004],ax
+        0x66, 0x8B, 0x15, 0x04, 0x30, 0x00, 0x00, // mov dx,[0x3004]
+        0xC3, // ret
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 9);
+    assert_eq!(blk.x86_len, 37);
+}
+
+#[test]
+fn diferencial_mov8_reg() {
+    // mov al,0x42 ; mov ah,0x11 ; mov bl,al ; mov bh,ah ; mov cl,ah ; mov ch,bl
+    // eax 0xAABBCCDD -> 0xAABB1142 ; ebx 0x11223344 -> 0x11221142 ; ecx 0 -> 0x4211
+    let code = [
+        0xB0u8, 0x42, // mov al,0x42
+        0xB4, 0x11, // mov ah,0x11
+        0x88, 0xC3, // mov bl,al
+        0x88, 0xE7, // mov bh,ah
+        0x88, 0xE1, // mov cl,ah
+        0x88, 0xDB, // mov ch,bl
+    ];
+    let mut regs = Registers::default();
+    regs.eax = 0xAABBCCDD;
+    regs.ebx = 0x11223344;
+    regs.ecx = 0;
+    compare(&code, 6, regs);
+}
+
+#[test]
+fn diferencial_mov16_reg() {
+    // mov ax,0x1234 ; mov bx,ax ; mov cx,bx
+    // eax 0xAABBCCDD -> 0xAABB1234 ; ebx 0x11223344 -> 0x11221234 ; ecx 0 -> 0x1234
+    let code = [
+        0x66u8, 0xB8, 0x34, 0x12, // mov ax,0x1234
+        0x66, 0x89, 0xC3, // mov bx,ax
+        0x66, 0x89, 0xD9, // mov cx,bx
+    ];
+    let mut regs = Registers::default();
+    regs.eax = 0xAABBCCDD;
+    regs.ebx = 0x11223344;
+    regs.ecx = 0;
+    compare(&code, 3, regs);
+}
+
+#[test]
+fn diferencial_mov8_mov16_mem() {
+    // mov al,[0x3000] ; mov [0x3001],al ; mov bl,[0x3001] ;
+    // mov ax,0xBEEF ; mov [0x3004],ax ; mov dx,[0x3004]
+    // [0x3000]=0x5A, eax inicial 0x0000AB00 (ah=0xAB, preservado até o `mov ax`).
+    // Esperado: eax=0x0000BEEF, ebx=0x5A, edx=0xBEEF, [0x3001]=0x5A,
+    // [0x3004]=0xEF, [0x3005]=0xBE.
+    // (Endereços 0x3000+: fora da página do bloco e da próxima — senão o
+    // guarda de auto-patch encerraria o bloco no primeiro store.)
+    let code = [
+        0x8Au8, 0x05, 0x00, 0x30, 0x00, 0x00, // mov al,[0x3000]
+        0x88, 0x05, 0x01, 0x30, 0x00, 0x00, // mov [0x3001],al
+        0x8A, 0x1D, 0x01, 0x30, 0x00, 0x00, // mov bl,[0x3001]
+        0x66, 0xB8, 0xEF, 0xBE, // mov ax,0xBEEF
+        0x66, 0x89, 0x05, 0x04, 0x30, 0x00, 0x00, // mov [0x3004],ax
+        0x66, 0x8B, 0x15, 0x04, 0x30, 0x00, 0x00, // mov dx,[0x3004]
+    ];
+    let mk_arena = || {
+        let mut a = emu_mem::GuestArena::reserve().unwrap();
+        a.map_region(0x1000, 0x4000, 7).unwrap();
+        a.write(0x1000, &code).unwrap();
+        a.write(0x3000, &[0x5A]).unwrap();
+        a
+    };
+    // interpretador: 6 passos.
+    let mut ia = mk_arena();
+    let mut ir = Registers {
+        eip: 0x1000,
+        eax: 0x0000_AB00,
+        ..Registers::default()
+    };
+    for _ in 0..6 {
+        emu_cpu::Interpreter::new().step(&mut ir, &mut ia).unwrap();
+    }
+    // JIT: um bloco só (tudo traduzido).
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    let ja = mk_arena();
+    let mut jr = Registers {
+        eip: 0x1000,
+        eax: 0x0000_AB00,
+        ..Registers::default()
+    };
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let base = ja.base() as *mut u8;
+    let mut buf = [0u8; 64];
+    ja.read(0x1000, &mut buf).unwrap();
+    let mut cov = 0u32;
+    let mut bo = false;
+    let ran =
+        unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+    assert!(ran, "JIT recusou o bloco mov8/mov16");
+    assert_eq!(cov, 6, "o bloco deveria cobrir 6 instruções");
+    assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);
+    assert_eq!(jr.ebx, ir.ebx, "ebx: jit={:#x} interp={:#x}", jr.ebx, ir.ebx);
+    assert_eq!(jr.edx, ir.edx, "edx: jit={:#x} interp={:#x}", jr.edx, ir.edx);
+    let mut b = [0u8; 1];
+    ja.read(0x3001, &mut b).unwrap();
+    let mut ib = [0u8; 1];
+    ia.read(0x3001, &mut ib).unwrap();
+    assert_eq!(b, ib, "[0x3001] divergiu");
+    assert_eq!(b[0], 0x5A, "[0x3001] deveria ser 0x5A");
+    let mut w = [0u8; 2];
+    ja.read(0x3004, &mut w).unwrap();
+    let mut iw = [0u8; 2];
+    ia.read(0x3004, &mut iw).unwrap();
+    assert_eq!(w, iw, "[0x3004..0x3005] divergiu");
+    assert_eq!(w, [0xEF, 0xBE], "[0x3004] deveria ser EF BE (little-endian)");
+}
