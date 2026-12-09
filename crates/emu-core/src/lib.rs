@@ -147,7 +147,13 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         let size = ctx.arg32(0)?;
         Ok(ctx.guest_alloc(size, 8))
     }
-    fn co_task_mem_free(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn co_task_mem_free(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // CoTaskMemFree(p): o bloco foi alocado por CoTaskMemAlloc
+        // (`guest_alloc`) — devolve à free-list. NULL é no-op.
+        let p = ctx.arg32(0)?;
+        if p != 0 {
+            ctx.guest_free(p);
+        }
         Ok(0)
     }
     // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv).
@@ -1188,6 +1194,11 @@ pub struct Machine {
     next_reg_handle: u32,
     /// Tamanho de cada alocação do guest (`endereço -> tamanho`).
     pub alloc_sizes: std::collections::HashMap<u32, u32>,
+    /// Blocos liberados do heap do guest (`endereço -> tamanho`), prontos
+    /// para reuso por `guest_alloc` (free-list, round 6). Ordenado por
+    /// endereço para coalescer blocos vizinhos no `guest_free`. As
+    /// páginas continuam mapeadas (não há decommit).
+    pub free_blocks: std::collections::BTreeMap<u32, u32>,
     /// Profundidade atual de `call_guest` (reentrância).
     guest_call_depth: u32,
     /// Células de imports de dados (`dll!func` -> endereço da variável).
@@ -1444,6 +1455,14 @@ pub struct ThreadCtx {
     pub sentinel: u32,
     /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
     pub wait_handle: u32,
+    /// Se bloqueada com timeout finito (`WaitForSingleObject` com timeout
+    /// != 0 e != INFINITE): instante virtual (micros, ver `now_micros`)
+    /// em que a espera expira e a thread acorda com `WAIT_TIMEOUT`.
+    /// 0 = sem deadline (espera infinita). (Batman fix 58: sem isto a
+    /// thread de input do input_vf.dll bloqueava para sempre no
+    /// `WaitForSingleObject(stop_event, 16-elapsed)` — o timeout finito
+    /// era tratado como infinito — e o poll só rodava 1× em 700M.)
+    pub wait_deadline_micros: u64,
     /// TEB (Thread Environment Block) desta thread (`fs_base`).
     pub teb: Address,
 }
@@ -1555,6 +1574,7 @@ impl Machine {
             registry_handles: Vec::new(),
             next_reg_handle: 0x8000_0001,
             alloc_sizes: std::collections::HashMap::new(),
+            free_blocks: std::collections::BTreeMap::new(),
             guest_call_depth: 0,
             data_imports: std::collections::HashMap::new(),
             guest_modules: Vec::new(),
@@ -2091,6 +2111,7 @@ impl Machine {
             stack_base: 0,
             sentinel: 0xDEAD_0000,
             wait_handle: 0,
+            wait_deadline_micros: 0,
             teb: self.teb_base,
         });
         self.cur_thread = 0;
@@ -2126,6 +2147,22 @@ impl Machine {
                 self.thread_terminated(h);
             }
         }
+        // Acorda threads cujo timeout finito expirou (Batman fix 58):
+        // `WaitForSingleObject(h, ms)` com `ms` finito volta `WAIT_TIMEOUT`
+        // (0x102) quando o relógio virtual passa da deadline. O relógio
+        // virtual (`now_micros`) avança com as instruções, então a deadline
+        // é atingida mesmo sem `Sleep`.
+        {
+            let now = self.now_micros();
+            for t in self.threads.iter_mut() {
+                if t.state == 1 && t.wait_deadline_micros != 0 && now >= t.wait_deadline_micros {
+                    t.state = 0;
+                    t.wait_handle = 0;
+                    t.wait_deadline_micros = 0;
+                    t.regs.eax = 0x102; // WAIT_TIMEOUT
+                }
+            }
+        }
         if !self.thread_yield {
             return;
         }
@@ -2151,6 +2188,7 @@ impl Machine {
         // (evita deadlock em kernels onde a espera não é atendida).
         self.threads[self.cur_thread].state = 0;
         self.threads[self.cur_thread].wait_handle = 0;
+        self.threads[self.cur_thread].wait_deadline_micros = 0;
     }
 
     /// Liga/desliga o JIT x86→AArch64. Faz a sondagem do dispositivo; se não
@@ -3629,6 +3667,7 @@ impl HleContext for Machine {
             stack_base: stack,
             sentinel,
             wait_handle: 0,
+            wait_deadline_micros: 0,
             teb,
         });
         handle
@@ -3642,6 +3681,16 @@ impl HleContext for Machine {
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
             t.wait_handle = handle;
+            t.wait_deadline_micros = 0;
+        }
+        self.thread_yield = true;
+    }
+
+    fn block_current_thread_timeout(&mut self, handle: u32, deadline_micros: u64) {
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.wait_handle = handle;
+            t.wait_deadline_micros = deadline_micros;
         }
         self.thread_yield = true;
     }
@@ -3672,6 +3721,7 @@ impl HleContext for Machine {
             if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                 t.state = 0;
                 t.wait_handle = 0;
+                t.wait_deadline_micros = 0;
             }
         }
     }
@@ -3742,6 +3792,7 @@ impl HleContext for Machine {
                 if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                     t.state = 0;
                     t.wait_handle = 0;
+                    t.wait_deadline_micros = 0;
                 }
             }
             true
@@ -4040,6 +4091,45 @@ impl HleContext for Machine {
 
     fn guest_alloc(&mut self, size: u32, align: u32) -> Address {
         let align = align.max(1);
+        // 1) Reuso (round 6): procura um bloco livre que caiba
+        // (first-fit, em ordem de endereço). O bloco pode ser dividido:
+        // o resto (cabeça e/ou cauda) volta para a free-list; fragmentos
+        // < 8 bytes são descartados (nunca seriam reutilizáveis). O
+        // tamanho 0 não usa a free-list (cai no bump, como antes).
+        // `align` é sempre potência de 2 nos chamadores (1, 2, 8, 0x1000).
+        if size > 0 {
+            let mut found: Option<(Address, u32)> = None;
+            for (&addr, &fsize) in self.free_blocks.iter() {
+                let base = (addr + align - 1) & !(align - 1);
+                if (base as u64) + (size as u64) <= (addr as u64) + (fsize as u64) {
+                    found = Some((addr, fsize));
+                    break;
+                }
+            }
+            if let Some((addr, fsize)) = found {
+                let base = (addr + align - 1) & !(align - 1);
+                let end = base.wrapping_add(size);
+                self.free_blocks.remove(&addr);
+                // Cabeça (entre o início do bloco e a base alinhada).
+                if base > addr {
+                    let head = base - addr;
+                    if head >= 8 {
+                        self.free_blocks.insert(addr, head);
+                    }
+                }
+                // Cauda (depois do fim do bloco usado).
+                let block_end = addr.wrapping_add(fsize);
+                if end < block_end {
+                    let tail = block_end - end;
+                    if tail >= 8 {
+                        self.free_blocks.insert(end, tail);
+                    }
+                }
+                self.alloc_sizes.insert(base, size);
+                return base;
+            }
+        }
+        // 2) Bump: como antes.
         let base = (self.heap_cursor + align - 1) & !(align - 1);
         let end = base.wrapping_add(size);
         if end > self.heap_limit {
@@ -4057,6 +4147,54 @@ impl HleContext for Machine {
         // Registra o tamanho exato (para `HeapSize`).
         self.alloc_sizes.insert(base, size);
         base
+    }
+
+    fn guest_free(&mut self, addr: Address) -> bool {
+        // Tira de `alloc_sizes` (o bloco deixa de ser "vivo" para
+        // `HeapSize`/`HeapValidate`) e insere na free-list, coalescendo
+        // com os vizinhos imediatos. Bloco de tamanho 0 não entra na
+        // free-list (nunca seria reutilizável). Endereço desconhecido
+        // (já liberado ou nunca alocado) é `false` e nada é feito.
+        let Some(size) = self.alloc_sizes.remove(&addr) else {
+            return false;
+        };
+        if size == 0 {
+            return true;
+        }
+        let mut start = addr;
+        let mut end = addr.wrapping_add(size);
+        // Vizinho anterior: o maior endereço < addr.
+        if let Some((&prev, &psize)) = self.free_blocks.range(..addr).next_back() {
+            if prev.wrapping_add(psize) == addr {
+                start = prev;
+                self.free_blocks.remove(&prev);
+            }
+        }
+        // Vizinho posterior: o menor endereço >= addr.
+        if let Some((&next, &nsize)) = self.free_blocks.range(addr..).next() {
+            if end == next {
+                end = next.wrapping_add(nsize);
+                self.free_blocks.remove(&next);
+            }
+        }
+        self.free_blocks.insert(start, end.wrapping_sub(start));
+        true
+    }
+
+    fn is_live_alloc(&self, addr: Address) -> bool {
+        self.alloc_sizes.contains_key(&addr)
+    }
+
+    fn unload_library(&mut self, handle: u32) -> bool {
+        self.loaded_libs.remove(&handle).is_some()
+    }
+
+    fn set_file_attributes(&mut self, path: &str, attrs: u32) -> bool {
+        self.files.set_attributes(path, attrs)
+    }
+
+    fn host_path(&self, win_path: &str) -> Option<std::path::PathBuf> {
+        self.files.resolve(win_path)
     }
 
     fn d3d_create_texture(

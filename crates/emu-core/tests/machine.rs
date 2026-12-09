@@ -468,13 +468,33 @@ fn dialog_box_param_a_headless() {
 
 #[test]
 fn heap_validate_returns_true() {
-    // HeapValidate(hHeap, dwFlags, lpMem) = TRUE (heap sempre válido).
+    // HeapValidate(hHeap, dwFlags, lpMem): lpMem==NULL valida o heap
+    // inteiro (TRUE); um bloco vivo também é TRUE (round 6: a validação
+    // é real — ponteiro desconhecido/liberado é FALSE, ver
+    // `win32_heap_free.rs`).
     let mut m = emu_core::Machine::new().unwrap();
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x4000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
     let f = m
         .hle
         .resolve("kernel32.dll", "HeapValidate")
         .unwrap()
         .handler;
+    // Pilha: [ret][hHeap][dwFlags][lpMem=0].
+    let mut sp = 0x0030_0000u32;
+    for v in [0u32, 0, 0] {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
     assert_eq!(f(&mut m).unwrap(), 1);
 }
 

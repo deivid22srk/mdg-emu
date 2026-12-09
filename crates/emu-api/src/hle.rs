@@ -222,6 +222,16 @@ pub trait HleContext {
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
+    /// Bloqueia a thread atual à espera de um handle, com deadline virtual
+    /// (`deadline_micros` em `now_micros()`): quando o relógio virtual passa
+    /// da deadline, o escalonador acorda a thread com `WAIT_TIMEOUT`
+    /// (0x102) em `eax`. (Batman fix 58: `WaitForSingleObject` com timeout
+    /// finito.) Implementação padrão: bloqueia sem deadline.
+    fn block_current_thread_timeout(&mut self, handle: u32, deadline_micros: u64) {
+        let _ = deadline_micros;
+        self.block_current_thread(handle);
+    }
+
     /// Avança o relógio virtual em `micros` (usado por `Sleep`/timeouts).
     fn advance_clock(&mut self, micros: u64);
 
@@ -351,8 +361,41 @@ pub trait HleContext {
     /// Aloca memória dentro do espaço do guest (heap/`malloc`).
     fn guest_alloc(&mut self, size: u32, align: u32) -> Address;
 
-    /// Libera memória do guest (bump: só marca; reuso real no M4+).
-    fn guest_free(&mut self, _addr: Address) {}
+    /// Libera um bloco alocado por `guest_alloc` e o devolve à free-list
+    /// para reuso (round 6: o alocador deixou de ser só bump). Devolve
+    /// `true` se o endereço era a base de um bloco vivo conhecido;
+    /// `false` se era desconhecido (já liberado ou nunca alocado — nada
+    /// é feito). As páginas continuam mapeadas (não há decommit).
+    fn guest_free(&mut self, _addr: Address) -> bool {
+        false
+    }
+
+    /// `true` se `addr` é a base de um bloco vivo alocado por
+    /// `guest_alloc` (para `HeapValidate`). Implementação padrão: `false`.
+    fn is_live_alloc(&self, _addr: Address) -> bool {
+        false
+    }
+
+    /// Descarrega um módulo carregado por `load_library` (para
+    /// `FreeLibrary`): remove o handle de `loaded_libs`. Devolve `true`
+    /// se o handle existia. Implementação padrão: `false`.
+    fn unload_library(&mut self, _handle: u32) -> bool {
+        false
+    }
+
+    /// Define os atributos de um caminho (`SetFileAttributesA`): guarda
+    /// um override que `file_attributes`/`file_metadata` leem de volta.
+    /// Devolve `false` se o caminho não existe. Padrão: `false`.
+    fn set_file_attributes(&mut self, _path: &str, _attrs: u32) -> bool {
+        false
+    }
+
+    /// Resolve um caminho Windows para o caminho do host (para
+    /// `GetDiskFreeSpaceExA` usar `statvfs`). `None` se não resolve.
+    /// Padrão: `None`.
+    fn host_path(&self, _win_path: &str) -> Option<std::path::PathBuf> {
+        None
+    }
 
     /// Aloca um índice TLS.
     fn tls_alloc(&mut self) -> u32;

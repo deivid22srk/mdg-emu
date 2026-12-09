@@ -48,6 +48,12 @@ pub struct FileTable {
     /// vazia) e o arquivo existe num subdiretório. Construído na primeira
     /// falha de resolução; invalidado quando a raiz muda.
     basename_index: Option<HashMap<String, Vec<PathBuf>>>,
+    /// Overrides de atributos (`SetFileAttributesA`): caminho do host
+    /// resolvido -> atributos. Lido de volta por `attributes` e
+    /// `metadata_of`. A chave é o caminho do host (a resolução é
+    /// case-insensitive, então duas grafias do mesmo arquivo caem no
+    /// mesmo override).
+    attr_overrides: HashMap<PathBuf, u32>,
 }
 
 impl Default for FileTable {
@@ -66,6 +72,7 @@ impl FileTable {
             finds: Vec::new(),
             next_handle: 0x2000,
             basename_index: None,
+            attr_overrides: HashMap::new(),
         }
     }
 
@@ -417,11 +424,31 @@ impl FileTable {
         }
     }
 
-    /// Atributos de um caminho (`GetFileAttributesA`).
+    /// Atributos de um caminho (`GetFileAttributesA`). Um override de
+    /// `set_attributes` vence os atributos do host.
     pub fn attributes(&self, win_path: &str) -> u32 {
         match self.resolve(win_path) {
-            Some(p) => host_attributes(&p),
+            Some(p) => {
+                if let Some(&a) = self.attr_overrides.get(&p) {
+                    return a;
+                }
+                host_attributes(&p)
+            }
             None => u32::MAX,
+        }
+    }
+
+    /// Define os atributos de um caminho (`SetFileAttributesA`): guarda
+    /// um override lido de volta por `attributes`/`metadata_of`. Só
+    /// funciona se o caminho existir (o Windows falha para caminho
+    /// inexistente, com ERROR_FILE_NOT_FOUND).
+    pub fn set_attributes(&mut self, win_path: &str, attrs: u32) -> bool {
+        match self.resolve(win_path) {
+            Some(p) => {
+                self.attr_overrides.insert(p, attrs);
+                true
+            }
+            None => false,
         }
     }
 
@@ -430,7 +457,11 @@ impl FileTable {
         let p = self.resolve(win_path)?;
         let md = std::fs::metadata(&p).ok()?;
         let size = md.len();
-        let attrs = if md.is_dir() { 0x10 } else { 0x80 };
+        let attrs = self
+            .attr_overrides
+            .get(&p)
+            .copied()
+            .unwrap_or_else(|| if md.is_dir() { 0x10 } else { 0x80 });
         Some((attrs, size as u32, (size >> 32) as u32))
     }
 

@@ -106,18 +106,18 @@
       {
         "name": "kernel32",
         "total": 167,
-        "implemented": 155,
-        "partial": 2,
-        "stub": 10,
-        "percent": 93
+        "implemented": 165,
+        "partial": 0,
+        "stub": 2,
+        "percent": 99
       },
       {
         "name": "msvcrt",
         "total": 136,
-        "implemented": 132,
-        "partial": 3,
-        "stub": 1,
-        "percent": 97
+        "implemented": 134,
+        "partial": 2,
+        "stub": 0,
+        "percent": 99
       },
       {
         "name": "user32",
@@ -162,10 +162,10 @@
       {
         "name": "ole32",
         "total": 5,
-        "implemented": 4,
+        "implemented": 5,
         "partial": 0,
-        "stub": 1,
-        "percent": 80
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "dinput",
@@ -186,10 +186,10 @@
     ],
     "total": {
       "total": 432,
-      "implemented": 397,
-      "partial": 22,
-      "stub": 13,
-      "percent": 92
+      "implemented": 410,
+      "partial": 19,
+      "stub": 3,
+      "percent": 95
     }
   },
   "directinput": {

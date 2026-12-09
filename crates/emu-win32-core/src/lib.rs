@@ -131,8 +131,18 @@ fn get_proc_address(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(addr)
 }
 
-fn free_library(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn free_library(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FreeLibrary(hModule): descarrega o módulo (remove de loaded_libs).
+    // Handle desconhecido é FALSE + ERROR_INVALID_HANDLE. As funções
+    // HLE continuam resolvendo por nome (thunks), então chamar uma
+    // função de uma DLL descarregada ainda funciona — só o registro some.
+    let h = ctx.arg32(0)?;
+    if ctx.unload_library(h) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
 }
 
 /// `RtlUnwind(TargetFrame, TargetIp, ExceptionRecord, ReturnValue)`.
@@ -288,17 +298,50 @@ fn get_version_ex_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+/// Handle do heap do processo (nunca destruível, como no Windows).
+const PROCESS_HEAP: u32 = 0x00A0_0000;
+
+/// Heaps criados por `HeapCreate` (conjunto de handles vivos). O pool de
+/// memória é compartilhado (`guest_alloc`); só o handle é por heap.
+static HEAP_HANDLES: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static NEXT_HEAP_HANDLE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x00A0_0001);
+
 fn heap_create(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Handle de heap fixo (o alocador é o `guest_alloc`).
-    Ok(0x00A0_0000)
+    // HeapCreate: devolve um handle distinto por heap (antes era o fixo
+    // 0x00A0_0000, igual ao heap do processo). O pool é compartilhado.
+    let h = NEXT_HEAP_HANDLE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut set) = HEAP_HANDLES.lock() {
+        set.insert(h);
+    }
+    Ok(h)
 }
 
 fn get_process_heap(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x00A0_0000)
+    Ok(PROCESS_HEAP)
 }
 
-fn heap_destroy(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn heap_destroy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapDestroy(hHeap): o heap do processo não pode ser destruído
+    // (FALSE + ERROR_INVALID_PARAMETER); um heap criado por HeapCreate é
+    // removido do conjunto e devolve TRUE; handle desconhecido é FALSE +
+    // ERROR_INVALID_HANDLE.
+    let h = ctx.arg32(0)?;
+    if h == PROCESS_HEAP {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0);
+    }
+    let removed = HEAP_HANDLES
+        .lock()
+        .map(|mut set| set.remove(&h))
+        .unwrap_or(false);
+    if removed {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
 }
 
 fn heap_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -315,14 +358,24 @@ fn heap_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(p)
 }
 
-fn heap_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn heap_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapFree(hHeap, dwFlags, lpMem): devolve o bloco à free-list
+    // (`guest_free`); o bloco é reutilizado pelo próximo HeapAlloc /
+    // GlobalAlloc / malloc do mesmo tamanho. NULL é no-op com sucesso
+    // (o Windows falha, mas o comportamento antigo era sempre sucesso e
+    // nenhum jogo deve depender do erro). Ponteiro desconhecido também
+    // devolve sucesso (o `guest_free` ignora) — o observável é o reuso.
+    let mem = ctx.arg32(2)?;
+    if mem != 0 {
+        ctx.guest_free(mem);
+    }
     Ok(1)
 }
 
 fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // HeapReAlloc(hHeap, flags, lpMem, dwBytes): aloca um bloco novo e **copia**
     // o conteúdo antigo (o comportamento real do Windows). Sem isso o jogo lê
-    // lixo/nulos do bloco realocado.
+    // lixo/nulos do bloco realocado. O bloco antigo é liberado (antes vazava).
     let old = ctx.arg32(2)?;
     let size = ctx.arg32(3)?;
     let new = ctx.guest_alloc(size, 8);
@@ -334,6 +387,7 @@ fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             ctx.memory_read_buf(old, &mut buf)?;
             ctx.memory_write_buf(new, &buf)?;
         }
+        ctx.guest_free(old);
     }
     Ok(new)
 }
@@ -344,11 +398,21 @@ fn heap_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.heap_size(mem))
 }
 
-fn heap_validate(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // HeapValidate(hHeap, dwFlags, lpMem): o heap do emulador é sempre
-    // válido — devolve TRUE. (Antz chama no boot; sem isso abortava em
-    // `UnimplementedImport`.)
-    Ok(1)
+fn heap_validate(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // HeapValidate(hHeap, dwFlags, lpMem): lpMem==NULL valida o heap
+    // inteiro (sempre válido aqui); senão o ponteiro tem que ser a base
+    // de um bloco vivo (`is_live_alloc`). Bloco desconhecido ou já
+    // liberado é FALSE + ERROR_INVALID_PARAMETER. (Antz chama no boot.)
+    let mem = ctx.arg32(2)?;
+    if mem == 0 {
+        return Ok(1);
+    }
+    if ctx.is_live_alloc(mem) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        Ok(0)
+    }
 }
 
 // ---- GlobalAlloc family (GMEM) ----
@@ -369,7 +433,12 @@ fn global_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(p)
 }
 
-fn global_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn global_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalFree(hMem): devolve o bloco à free-list. NULL é no-op.
+    let h = ctx.arg32(0)?;
+    if h != 0 {
+        ctx.guest_free(h);
+    }
     Ok(0) // NULL = sucesso
 }
 
@@ -388,6 +457,7 @@ fn global_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn global_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // GlobalReAlloc(hMem, dwBytes, uFlags): aloca novo e copia o antigo.
+    // O bloco antigo é liberado (antes vazava).
     let old = ctx.arg32(0)?;
     let size = ctx.arg32(1)?;
     let flags = ctx.arg32(2)?;
@@ -400,6 +470,7 @@ fn global_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             ctx.memory_read_buf(old, &mut buf)?;
             ctx.memory_write_buf(new, &buf)?;
         }
+        ctx.guest_free(old);
     }
     if flags & 0x40 != 0 && new != 0 && size > 0 {
         let zeros = vec![0u8; size as usize];
@@ -424,8 +495,36 @@ fn virtual_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(a)
 }
 
-fn virtual_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn virtual_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // VirtualFree(lpAddress, dwSize, dwFreeType).
+    // MEM_DECOMMIT (0x4000): descomite — as páginas ficam mapeadas aqui
+    // (simplificação documentada: a memória continua acessível e o bloco
+    // continua vivo; o Windows a tornaria inacessível).
+    // MEM_RELEASE (0x8000): libera a região inteira (dwSize tem que ser
+    // 0 e o endereço tem que ser a base de uma alocação conhecida); o
+    // bloco volta à free-list e é reutilizado. Endereço desconhecido ou
+    // dwSize != 0 é FALSE + ERROR_INVALID_PARAMETER. NULL é no-op.
+    let addr = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let ftype = ctx.arg32(2)?;
+    if addr == 0 {
+        return Ok(1);
+    }
+    const MEM_DECOMMIT: u32 = 0x4000;
+    const MEM_RELEASE: u32 = 0x8000;
+    if ftype == MEM_DECOMMIT {
+        return Ok(1);
+    }
+    if ftype == MEM_RELEASE {
+        if size != 0 || !ctx.is_live_alloc(addr) {
+            ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+            return Ok(0);
+        }
+        ctx.guest_free(addr);
+        return Ok(1);
+    }
+    ctx.set_last_error(87);
+    Ok(0)
 }
 
 /// Proteção por página (VirtualProtect/VirtualQuery). A memória do
@@ -839,7 +938,14 @@ fn get_environment_strings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(addr)
 }
 
-fn free_environment_strings(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn free_environment_strings(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FreeEnvironmentStringsA/W(lpszEnvironmentBlock): o bloco foi
+    // alocado por `guest_alloc` em GetEnvironmentStrings(A/W) — devolve
+    // à free-list. NULL é no-op com sucesso.
+    let p = ctx.arg32(0)?;
+    if p != 0 {
+        ctx.guest_free(p);
+    }
     Ok(1)
 }
 
@@ -882,22 +988,53 @@ fn get_logical_drives(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_disk_free_space_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetDiskFreeSpaceExA(lpDirectoryName, lpFreeBytesAvailable,
+    // lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes): valores reais do
+    // disco do host via `statvfs` no caminho resolvido (a raiz do drive
+    // quando o caminho não resolve). Antes eram valores fixos
+    // (free 0x1000_00000000, total 0x2000_00000000).
+    let dir = ctx.arg32(0)?;
     let free = ctx.arg32(1)?;
     let total = ctx.arg32(2)?;
     let totalfree = ctx.arg32(3)?;
+    let (avail, total_bytes) =
+        disk_free_space(ctx, dir).unwrap_or((0x1000_00000000, 0x2000_00000000));
     if free != 0 {
-        ctx.memory_write_u32(free, 0)?;
-        ctx.memory_write_u32(free + 4, 0x1000)?;
+        ctx.memory_write_u32(free, avail as u32)?;
+        ctx.memory_write_u32(free + 4, (avail >> 32) as u32)?;
     }
     if total != 0 {
-        ctx.memory_write_u32(total, 0)?;
-        ctx.memory_write_u32(total + 4, 0x2000)?;
+        ctx.memory_write_u32(total, total_bytes as u32)?;
+        ctx.memory_write_u32(total + 4, (total_bytes >> 32) as u32)?;
     }
     if totalfree != 0 {
-        ctx.memory_write_u32(totalfree, 0)?;
-        ctx.memory_write_u32(totalfree + 4, 0x2000)?;
+        ctx.memory_write_u32(totalfree, avail as u32)?;
+        ctx.memory_write_u32(totalfree + 4, (avail >> 32) as u32)?;
     }
     Ok(1)
+}
+
+/// Espaço livre/total do disco do host para um caminho do guest, via
+/// `statvfs` (`f_bavail` = livre para não-root, `f_blocks` = total,
+/// ambos × `f_frsize`). `None` se o caminho não resolve ou o statvfs
+/// falha — o chamador usa os valores fixos antigos.
+fn disk_free_space(ctx: &mut dyn HleContext, dir: u32) -> Option<(u64, u64)> {
+    let path = if dir != 0 {
+        let s = ctx.memory_read_cstr(dir, 260).ok()?;
+        let s = String::from_utf8_lossy(&s).into_owned();
+        ctx.host_path(&s).or_else(|| ctx.host_path("C:\\"))?
+    } else {
+        ctx.host_path("C:\\")?
+    };
+    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut st) };
+    if rc != 0 {
+        return None;
+    }
+    let avail = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+    let total = (st.f_blocks as u64).saturating_mul(st.f_frsize as u64);
+    Some((avail, total))
 }
 
 fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1694,10 +1831,10 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // e a thread principal ficava bloqueada para sempre dentro do que deveria
     // ser um teste instantâneo — enquanto a worker esvaziava a fila e o jogo
     // nunca avançava para a próxima cena.
-    // (Timeouts finitos != 0 continuam com o comportamento antigo — bloquear
-    // até o objeto ser sinalizado — pois o escalonador cooperativo não tem
-    // wake por timeout; o jogo só usa 0 e INFINITE, então o poll é o caso
-    // que importa.)
+    // (Timeouts finitos != 0 bloqueiam com deadline virtual (fix 58):
+    // o escalonador acorda a thread com `WAIT_TIMEOUT` quando o relógio
+    // virtual passa da deadline — sem isto a thread de input do Batman
+    // ficava bloqueada para sempre no `WaitForSingleObject(stop, 16ms)`.)
     if timeout == 0 {
         // Thread viva: não sinalizada.
         if ctx.thread_state(handle) == Some(0) {
@@ -1714,8 +1851,25 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(0);
     }
     // Thread viva: cede a vez até ela terminar.
+    // (Fix 58, Batman: timeout finito bloqueia com deadline virtual —
+    // sem isto a thread de input do input_vf.dll ficava bloqueada para
+    // sempre no `WaitForSingleObject(stop_event, 16-elapsed)`, e o poll
+    // só rodava 1× em 700M. O escalonador acorda com `WAIT_TIMEOUT`.)
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    let deadline = if timeout != INFINITE {
+        Some(ctx.now_micros() + timeout as u64 * 1000)
+    } else {
+        None
+    };
+    let block = |ctx: &mut dyn HleContext| {
+        if let Some(d) = deadline {
+            ctx.block_current_thread_timeout(handle, d);
+        } else {
+            ctx.block_current_thread(handle);
+        }
+    };
     if ctx.thread_state(handle) == Some(0) {
-        ctx.block_current_thread(handle);
+        block(ctx);
         return Ok(0);
     }
     // Objeto de sincronização: tenta **consumir** uma unidade (semáforo/mutex).
@@ -1725,7 +1879,7 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         if ctx.try_acquire_sync(handle) {
             return Ok(0); // WAIT_OBJECT_0
         }
-        ctx.block_current_thread(handle);
+        block(ctx);
         return Ok(0);
     }
     // Thread terminada, ou objeto não-thread: sinalizado.
@@ -2078,9 +2232,18 @@ fn get_file_attributes_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn set_file_attributes(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    let _ = ctx.arg32(0)?;
-    let _ = ctx.arg32(1)?;
-    Ok(1)
+    // SetFileAttributesA(lpFileName, dwFileAttributes): guarda o override
+    // (lido de volta por GetFileAttributesA/GetFileAttributesExA).
+    // Caminho inexistente é FALSE + ERROR_FILE_NOT_FOUND.
+    let name_ptr = ctx.arg32(0)?;
+    let attrs = ctx.arg32(1)?;
+    let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
+    if ctx.set_file_attributes(&name, attrs) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(2); // ERROR_FILE_NOT_FOUND
+        Ok(0)
+    }
 }
 
 fn delete_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2824,13 +2987,24 @@ fn crt_acmdln(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(p)
 }
 
+/// Funções registradas por `__dllonexit` (destrutores de estáticos C++).
+/// O emulador nunca descarrega DLLs, então a lista nunca é executada —
+/// mas o registro é real (antes `func` era só devolvido).
+static DLL_EXIT_FUNCS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
 fn crt_dllonexit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // __dllonexit(func, pbegin, pend): registra `func` para rodar no
-    // descarregamento da DLL (destrutor de estático C++). O emulador não
-    // descarrega DLLs, então só devolve `func` (sucesso). Sem isso, os
+    // descarregamento da DLL (destrutor de estático C++). Sem isso, os
     // construtores estáticos do enginecore falhavam (UnimplementedImport)
     // e o DllMain morria antes de resolver as funções osr*.
     let f = ctx.arg32(0)?;
+    if f != 0 {
+        if let Ok(mut v) = DLL_EXIT_FUNCS.lock() {
+            if !v.contains(&f) {
+                v.push(f);
+            }
+        }
+    }
     Ok(f)
 }
 
@@ -3120,7 +3294,11 @@ fn crt_sprintf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(n)
 }
 
-fn crt_free(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn crt_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // free(p): devolve o bloco à free-list (via `crt_free_ptr`, que
+    // entende o header de 8 bytes do `malloc`). NULL é no-op.
+    let p = ctx.arg32(0)?;
+    crt_free_ptr(ctx, p);
     Ok(0)
 }
 
@@ -3852,6 +4030,27 @@ fn crt_malloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     crt_malloc_size(ctx, size)
 }
 
+/// Libera um ponteiro do CRT (`malloc`/`calloc`/`new`): o bloco real do
+/// `malloc` começa 8 bytes antes (header com o tamanho, ver
+/// `crt_malloc_size`). Valida o header (tamanho guardado == tamanho
+/// alocado - 8) para não liberar o bloco errado quando o ponteiro não
+/// veio do malloc; nesse caso tenta o endereço direto (bloco cru, ex.:
+/// `operator new`, que usa `guest_alloc` sem header).
+fn crt_free_ptr(ctx: &mut dyn HleContext, p: u32) {
+    if p == 0 {
+        return;
+    }
+    if p >= 8 {
+        let base = p - 8;
+        let stored = ctx.memory_read_u32(base).unwrap_or(u32::MAX);
+        if ctx.is_live_alloc(base) && ctx.heap_size(base) == stored.wrapping_add(8) {
+            ctx.guest_free(base);
+            return;
+        }
+    }
+    ctx.guest_free(p);
+}
+
 fn crt_calloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let num = ctx.arg32(0)?;
     let size = ctx.arg32(1)?;
@@ -3870,6 +4069,8 @@ fn crt_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return crt_malloc_size(ctx, size);
     }
     if size == 0 {
+        // realloc(p, 0) == free(p).
+        crt_free_ptr(ctx, ptr);
         return Ok(0);
     }
     let old_size = ctx.memory_read_u32(ptr.wrapping_sub(8)).unwrap_or(0) as usize;
@@ -3886,6 +4087,8 @@ fn crt_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             let _ = ctx.memory_write_buf(new_p, &buf);
         }
     }
+    // O bloco antigo é liberado (antes vazava).
+    crt_free_ptr(ctx, ptr);
     Ok(new_p)
 }
 
