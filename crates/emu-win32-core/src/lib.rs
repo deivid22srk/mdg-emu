@@ -1951,20 +1951,17 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // e a thread principal ficava bloqueada para sempre dentro do que deveria
     // ser um teste instantâneo — enquanto a worker esvaziava a fila e o jogo
     // nunca avançava para a próxima cena.
-    // (Timeouts finitos != 0 continuam com o comportamento antigo — bloquear
-    // até o objeto ser sinalizado — pois o escalonador cooperativo não tem
-    // wake por timeout; o jogo só usa 0 e INFINITE, então o poll é o caso
-    // que importa.)
-    // NOTA (Batman, 2026-12-09): o fix 58 tentou implementar wake por
-    // timeout finito (deadline virtual) para destravar a thread de input
-    // do input_vf.dll, e funcionou (poll 1→1879×) — mas QUEBROU o boot do
-    // Batman (frames=2, Base_vf strcmp lendo [edi+0x18]=3/4/5; bisect
-    // provou que sem o fix 58 o boot volta ao normal). Provável causa: o
-    // relógio virtual (instruções/3) faz timeouts curtos expirarem antes
-    // da thread sinalizadora ganhar uma fatia, e o jogo prossegue com
-    // dados não inicializados. NÃO reativar sem um mecanismo que dê à
-    // thread sinalizadora uma chance de rodar antes do timeout (ex.: só
-    // expirar a deadline depois de ceder a vez às outras threads).
+    // (Timeouts finitos != 0 bloqueiam com deadline: o escalonador acorda
+    // a thread com `WAIT_TIMEOUT` quando a deadline expira — mas só depois
+    // que as outras threads prontas tiveram sua vez desde o bloqueio (a
+    // regra do round 5; ver `deadline_may_expire` em `emu-core`). Sem a
+    // regra, o relógio virtual faz timeouts curtos expirarem antes de a
+    // thread sinalizadora rodar e o jogo prossegue com dados não
+    // inicializados — foi o que quebrou o boot do Batman no fix58 (que
+    // expirava a deadline assim que o relógio passava dela). A thread de
+    // input do Batman usa `WaitForSingleObject(stop_event, 16-elapsed)`
+    // como pacing: sem wake por timeout ela dormiria para sempre depois
+    // do 1º poll.)
     if timeout == 0 {
         // Thread viva: não sinalizada.
         if ctx.thread_state(handle) == Some(0) {
@@ -1980,9 +1977,9 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         // Thread terminada, ou objeto não-thread: sinalizado.
         return Ok(0);
     }
-    // Thread viva: cede a vez até ela terminar.
+    // Thread viva: cede a vez até ela terminar (ou até o timeout, se finito).
     if ctx.thread_state(handle) == Some(0) {
-        ctx.block_current_thread(handle);
+        ctx.block_current_thread_timeout(handle, timeout);
         return Ok(0);
     }
     // Objeto de sincronização: tenta **consumir** uma unidade (semáforo/mutex).
@@ -1992,7 +1989,7 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         if ctx.try_acquire_sync(handle) {
             return Ok(0); // WAIT_OBJECT_0
         }
-        ctx.block_current_thread(handle);
+        ctx.block_current_thread_timeout(handle, timeout);
         return Ok(0);
     }
     // Thread terminada, ou objeto não-thread: sinalizado.

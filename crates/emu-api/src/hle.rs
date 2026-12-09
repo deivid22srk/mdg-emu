@@ -222,6 +222,18 @@ pub trait HleContext {
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
+    /// Bloqueia a thread atual à espera de um handle, com deadline em
+    /// milissegundos de relógio virtual: quando a deadline expira (e as
+    /// outras threads já tiveram sua vez — ver `deadline_may_expire` no
+    /// `Machine`), o wait retorna `WAIT_TIMEOUT` (0x102). `INFINITE`
+    /// (0xFFFF_FFFF) = sem deadline. Implementação padrão: bloqueia sem
+    /// deadline (comportamento antigo — o wait só retorna quando o objeto
+    /// é sinalizado).
+    fn block_current_thread_timeout(&mut self, handle: u32, timeout_ms: u32) {
+        let _ = timeout_ms;
+        self.block_current_thread(handle);
+    }
+
     /// Avança o relógio virtual em `micros` (usado por `Sleep`/timeouts).
     fn advance_clock(&mut self, micros: u64);
 

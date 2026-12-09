@@ -1339,6 +1339,10 @@ pub struct Machine {
     cur_thread: usize,
     /// Se a HLE pediu para ceder a vez (`Sleep`/`Wait`/`GetMessage`).
     pub thread_yield: bool,
+    /// Contador de trocas de thread do escalonador. Usado pelo wake por
+    /// timeout finito: uma deadline só expira depois que as outras threads
+    /// prontas rodaram desde o bloqueio (ver `deadline_may_expire`).
+    sched_switches: u64,
     /// Próximo handle de thread.
     next_thread_handle: u32,
     /// Timers multimídia ativos (`timeSetEvent`).
@@ -1577,6 +1581,16 @@ pub struct ThreadCtx {
     pub sentinel: u32,
     /// Se bloqueada, o handle do objeto que ela espera (0 = nenhum).
     pub wait_handle: u32,
+    /// Deadline do wait com timeout (microssegundos do relógio virtual);
+    /// 0 = sem deadline (espera infinita, ou bloqueio sem timeout).
+    pub wait_deadline_micros: u64,
+    /// Valor de `Machine::sched_switches` quando a thread bloqueou com
+    /// deadline. A deadline só expira depois que as outras threads prontas
+    /// rodaram (ver `deadline_may_expire`).
+    pub wait_blocked_at_switch: u64,
+    /// Valor de `Machine::sched_switches` quando a thread começou a rodar
+    /// pela última vez (foi escalonada).
+    pub last_ran_at_switch: u64,
     /// TEB (Thread Environment Block) desta thread (`fs_base`).
     pub teb: Address,
 }
@@ -1711,6 +1725,7 @@ impl Machine {
             threads: Vec::new(),
             cur_thread: 0,
             thread_yield: false,
+            sched_switches: 0,
             next_thread_handle: 0x1000,
             timers: Vec::new(),
             next_timer_id: 1,
@@ -2235,6 +2250,9 @@ impl Machine {
             stack_base: 0,
             sentinel: 0xDEAD_0000,
             wait_handle: 0,
+            wait_deadline_micros: 0,
+            wait_blocked_at_switch: 0,
+            last_ran_at_switch: 0,
             teb: self.teb_base,
         });
         self.cur_thread = 0;
@@ -2260,6 +2278,11 @@ impl Machine {
 
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
     fn schedule_threads(&mut self) {
+        // Wake por timeout finito: expira deadlines vencidas — mas só as
+        // que já "cederam a vez" (ver `deadline_may_expire`). Roda aqui,
+        // antes do early return de `thread_yield`, para o timeout expirar
+        // perto da deadline (e não só no fim da fatia de 20k instruções).
+        self.expire_due_deadlines();
         // Salva o contexto da thread atual.
         if self.cur_thread < self.threads.len() {
             self.threads[self.cur_thread].regs = self.regs;
@@ -2284,6 +2307,10 @@ impl Machine {
             if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
                 self.cur_thread = idx;
                 self.regs = self.threads[idx].regs;
+                // A thread começou a rodar agora (marca para o wake por
+                // timeout: ela teve sua vez desde qualquer bloqueio).
+                self.sched_switches += 1;
+                self.threads[idx].last_ran_at_switch = self.sched_switches;
                 return;
             }
         }
@@ -2295,6 +2322,58 @@ impl Machine {
         // (evita deadlock em kernels onde a espera não é atendida).
         self.threads[self.cur_thread].state = 0;
         self.threads[self.cur_thread].wait_handle = 0;
+        self.threads[self.cur_thread].wait_deadline_micros = 0;
+    }
+
+    /// Expira deadlines de waits com timeout finito já vencidas — mas só
+    /// as que já "cederam a vez" (ver `deadline_may_expire`). A thread
+    /// acordada volta com `eax = WAIT_TIMEOUT` (0x102) nos registradores
+    /// salvos: é o valor de retorno do `WaitForSingleObject` (o handler HLE
+    /// já tinha deixado `eax = 0` preparado; o timeout o sobrescreve).
+    fn expire_due_deadlines(&mut self) {
+        let now = self.now_micros();
+        let mut wake: Vec<usize> = Vec::new();
+        for (i, t) in self.threads.iter().enumerate() {
+            if t.state == 1
+                && t.wait_deadline_micros != 0
+                && now >= t.wait_deadline_micros
+                && self.deadline_may_expire(i)
+            {
+                wake.push(i);
+            }
+        }
+        for i in wake {
+            let t = &mut self.threads[i];
+            t.state = 0;
+            t.wait_handle = 0;
+            t.wait_deadline_micros = 0;
+            t.regs.eax = 0x102; // WAIT_TIMEOUT
+        }
+    }
+
+    /// Uma deadline vencida só expira depois que as outras threads prontas
+    /// tiveram sua vez desde o bloqueio: toda thread pronta (state==0,
+    /// suspend_count==0) precisa ter começado a rodar depois do bloqueio
+    /// (`last_ran_at_switch > wait_blocked_at_switch`). Threads bloqueadas,
+    /// suspensas ou terminadas não contam — elas não podem rodar agora (e,
+    /// se todas as outras estiverem bloqueadas, a condição é vacuamente
+    /// verdadeira: o timeout é a única saída do deadlock).
+    /// Sem isso (o erro do fix58), o relógio virtual (`now_micros =
+    /// instructions/3`) faz timeouts curtos expirarem dentro de uma única
+    /// fatia da thread corrente, antes de a thread sinalizadora rodar — e
+    /// o jogo prossegue com dados não inicializados (o Batman crashava no
+    /// boot, frames=2). Com a regra, a sinalizadora sempre roda pelo menos
+    /// uma fatia antes de qualquer timeout vencer: a ordem causal é
+    /// preservada. O preço é um atraso de até um ciclo do round-robin no
+    /// vencimento de timeouts curtíssimos.
+    fn deadline_may_expire(&self, waiter: usize) -> bool {
+        let blocked_at = self.threads[waiter].wait_blocked_at_switch;
+        self.threads.iter().enumerate().all(|(i, t)| {
+            i == waiter
+                || t.state != 0
+                || t.suspend_count != 0
+                || t.last_ran_at_switch > blocked_at
+        })
     }
 
     /// Dispara os timers multimídia vencidos (`timeSetEvent`).
@@ -4082,6 +4161,9 @@ impl HleContext for Machine {
             stack_base: stack,
             sentinel,
             wait_handle: 0,
+            wait_deadline_micros: 0,
+            wait_blocked_at_switch: 0,
+            last_ran_at_switch: 0,
             teb,
         });
         handle
@@ -4095,6 +4177,26 @@ impl HleContext for Machine {
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
             t.wait_handle = handle;
+            // Bloqueio sem timeout: não carrega deadline velha.
+            t.wait_deadline_micros = 0;
+        }
+        self.thread_yield = true;
+    }
+
+    fn block_current_thread_timeout(&mut self, handle: u32, timeout_ms: u32) {
+        // Deadline em microssegundos do relógio virtual; INFINITE não tem
+        // deadline (mesmo que `block_current_thread`).
+        let deadline = if timeout_ms == 0xFFFF_FFFF {
+            0
+        } else {
+            self.now_micros()
+                .saturating_add(timeout_ms as u64 * 1000)
+        };
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.wait_handle = handle;
+            t.wait_deadline_micros = deadline;
+            t.wait_blocked_at_switch = self.sched_switches;
         }
         self.thread_yield = true;
     }
@@ -4125,6 +4227,8 @@ impl HleContext for Machine {
             if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                 t.state = 0;
                 t.wait_handle = 0;
+                // Não está mais esperando: a deadline não vale mais.
+                t.wait_deadline_micros = 0;
             }
         }
     }
@@ -4238,6 +4342,8 @@ impl HleContext for Machine {
                 if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
                     t.state = 0;
                     t.wait_handle = 0;
+                    // Não está mais esperando: a deadline não vale mais.
+                    t.wait_deadline_micros = 0;
                 }
             }
             true
