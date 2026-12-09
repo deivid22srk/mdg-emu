@@ -1352,6 +1352,126 @@ fn lstrlen_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.memory_read_wide(s, 4096)?.len() as u32)
 }
 
+/// Compara duas sequências de unidades (bytes ou UTF-16) em ordem
+/// lexicográfica e devolve o resultado no formato do `lstrcmp`: -1, 0
+/// ou 1 (como `i32` em `u32` — o guest lê `eax` como `int`).
+fn lstrcmp_ord<T: Ord>(a: &[T], b: &[T]) -> u32 {
+    match a.cmp(b) {
+        std::cmp::Ordering::Less => (-1i32) as u32,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
+/// Dobra o case de uma unidade UTF-16 para o locale invariante:
+/// ASCII A-Z vira a-z; fora do ASCII usa o lowercase Unicode simples
+/// (só quando é 1 char — ex.: 'É' vira 'é'; expansões como 'İ'→'i̇'
+/// mantêm a unidade original). Surrogates passam intactos.
+fn fold_wide_lower(u: u16) -> u16 {
+    if (b'A' as u16..=b'Z' as u16).contains(&u) {
+        return u + 32;
+    }
+    let Some(c) = char::from_u32(u as u32) else {
+        return u;
+    };
+    let mut it = c.to_lowercase();
+    let Some(first) = it.next() else {
+        return u;
+    };
+    if it.next().is_some() {
+        return u;
+    }
+    u16::try_from(first as u32).unwrap_or(u)
+}
+
+fn lstrcmp_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrcmpA(LPCSTR lpString1, LPCSTR lpString2)`: comparação
+    // lexicográfica case-sensitive por byte; devolve <0, 0 ou >0. NULL
+    // é tratado como string vazia (defensivo — o Windows não define).
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(a, 4096)?
+    };
+    let sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(b, 4096)?
+    };
+    Ok(lstrcmp_ord(&sa, &sb))
+}
+
+fn lstrcmpi_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrcmpiA(LPCSTR lpString1, LPCSTR lpString2)`: igual ao
+    // `lstrcmpA`, case-insensitive (locale invariante, ASCII A-Z).
+    // O MSVBVM60.DLL (runtime do VB6, usado pelo `launch.exe` do Antz)
+    // importa `lstrcmpiA`/`lstrcmpA`/`lstrcmpiW` — sem eles o Antz
+    // convertido para ISO não abre no celular ("import não
+    // implementado: KERNEL32.dll!lstrcmpiW").
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(a, 4096)?
+    };
+    let sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(b, 4096)?
+    };
+    Ok(lstrcmp_ord(
+        &sa.to_ascii_lowercase(),
+        &sb.to_ascii_lowercase(),
+    ))
+}
+
+fn lstrcmp_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrcmpW(LPCWSTR lpString1, LPCWSTR lpString2)`: igual ao
+    // `lstrcmpA`, em UTF-16 (compara unidades UTF-16, não code points).
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_wide(a, 4096)?
+    };
+    let sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_wide(b, 4096)?
+    };
+    Ok(lstrcmp_ord(&sa, &sb))
+}
+
+fn lstrcmpi_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `int lstrcmpiW(LPCWSTR lpString1, LPCWSTR lpString2)`: igual ao
+    // `lstrcmpW`, case-insensitive (locale invariante — ver
+    // `fold_wide_lower`). É o import que faltava para o MSVBVM60.DLL
+    // carregar no Antz convertido para ISO.
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    let sa: Vec<u16> = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_wide(a, 4096)?
+            .iter()
+            .map(|&u| fold_wide_lower(u))
+            .collect()
+    };
+    let sb: Vec<u16> = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_wide(b, 4096)?
+            .iter()
+            .map(|&u| fold_wide_lower(u))
+            .collect()
+    };
+    Ok(lstrcmp_ord(&sa, &sb))
+}
+
 fn lc_map_string_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // int LCMapStringW(Locale, dwMapFlags, lpSrc, cchSrc, lpDest, cchDest)
     let flags = ctx.arg32(1)?;
@@ -2810,6 +2930,10 @@ pub fn module() -> HleModule {
             f("lstrcpyW", 2, lstrcpy_w),
             f("lstrlenA", 1, lstrlen_a),
             f("lstrlenW", 1, lstrlen_w),
+            f("lstrcmpA", 2, lstrcmp_a),
+            f("lstrcmpiA", 2, lstrcmpi_a),
+            f("lstrcmpW", 2, lstrcmp_w),
+            f("lstrcmpiW", 2, lstrcmpi_w),
             f("CompareStringA", 6, compare_string_a),
             f("CompareStringW", 6, compare_string_w),
             f("GetLocaleInfoA", 4, get_locale_info_a),
