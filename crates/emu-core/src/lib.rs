@@ -997,15 +997,21 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
         Ok(0)
     }
     fn wgl_make_current(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        // Sem contexto válido, MakeCurrent falha.
+        // MSDN: `hglrc == NULL` desliga o contexto corrente da thread
+        // (detach — `hdc` é ignorado) e o retorno é TRUE. Qualquer
+        // `hglrc != 0` é um handle inválido por construção (o
+        // `wglCreateContext` acima nunca cria um) — o Wine devolve FALSE
+        // para handle inválido (`get_handle_ptr(hglrc)` NULL). O código
+        // antigo estava invertido (0 para NULL, 1 caso contrário).
         let hglrc = ctx.arg32(1)?;
-        if hglrc == 0 {
-            return Ok(0);
-        }
-        Ok(1) // TRUE
+        Ok(if hglrc == 0 { 1 } else { 0 })
     }
     fn wgl_delete_context(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(1)
+        // Nenhum handle pode ser válido (nenhum contexto é criado), e o
+        // Wine devolve FALSE para handle inválido, incluindo NULL
+        // (`get_handle_ptr(hglrc)` NULL → FALSE). O `1` incondicional
+        // antigo mentia: no Windows real apagar `NULL` falha.
+        Ok(0)
     }
     fn wgl_get_proc_address(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0) // nenhuma função gl* real

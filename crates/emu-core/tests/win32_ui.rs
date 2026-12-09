@@ -359,6 +359,53 @@ fn wgl_pixel_format_mirrors_gdi32() {
 }
 
 #[test]
+fn wgl_context_lifecycle_is_exact_without_a_gl_backend() {
+    // Sem backend OpenGL nenhum contexto pode existir; o ciclo de vida
+    // wgl* tem que devolver exatamente o que o Windows devolveria nesse
+    // estado (MSDN `wglMakeCurrent` + Wine `dlls/opengl32/wgl.c`):
+    // - MakeCurrent(hdc, NULL) desliga o contexto corrente (hdc
+    //   ignorado) → TRUE; MakeCurrent com handle não-NULL é inválido →
+    //   FALSE (nenhum handle pode ser válido: CreateContext nunca cria).
+    // - DeleteContext é FALSE para qualquer handle, incluindo NULL.
+    // - CreateContext é NULL; GetCurrentContext/GetCurrentDC são NULL
+    //   (nenhum contexto pode estar corrente); GetProcAddress é NULL.
+    let mut m = new_machine();
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglMakeCurrent", &[0x0002_0000, 0]),
+        1
+    ); // detach (hdc, NULL)
+    assert_eq!(call(&mut m, "opengl32.dll", "wglMakeCurrent", &[0, 0]), 1); // detach (NULL, NULL)
+    assert_eq!(
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglMakeCurrent",
+            &[0x0002_0000, 0x1234]
+        ),
+        0
+    ); // handle inválido
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglMakeCurrent", &[0, 0x1234]),
+        0
+    );
+    assert_eq!(call(&mut m, "opengl32.dll", "wglDeleteContext", &[0]), 0); // NULL
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglDeleteContext", &[0x1234]),
+        0
+    ); // handle inválido
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglCreateContext", &[0x0002_0000]),
+        0
+    );
+    assert_eq!(call(&mut m, "opengl32.dll", "wglGetCurrentContext", &[]), 0);
+    assert_eq!(call(&mut m, "opengl32.dll", "wglGetCurrentDC", &[]), 0);
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglGetProcAddress", &[SCRATCH]),
+        0
+    );
+}
+
+#[test]
 fn get_stock_object_per_id_and_pixel_format() {
     let mut m = new_machine();
     assert_eq!(call(&mut m, "user32.dll", "GetStockObject", &[0]), 0x0003_0000); // WHITE_BRUSH

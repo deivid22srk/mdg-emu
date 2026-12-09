@@ -288,12 +288,12 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `user32` | 83 | 83 | 0 | 0 | 100% |
 | `gdi32` | 16 | 16 | 0 | 0 | 100% |
 | `winmm` | 15 | 15 | 0 | 0 | 100% |
-| `opengl32` | 10 | 4 | 6 | 0 | 40% |
+| `opengl32` | 10 | 8 | 2 | 0 | 80% |
 | `advapi32` | 7 | 7 | 0 | 0 | 100% |
 | `ole32` | 7 | 7 | 0 | 0 | 100% |
 | `dinput` | 2 | 2 | 0 | 0 | 100% |
 | `shell32` | 1 | 1 | 0 | 0 | 100% |
-| **Total** | **448** | **442** | **6** | **0** | **99%** |
+| **Total** | **448** | **446** | **2** | **0** | **100%** |
 
 ### `kernel32` (171 functions — 171 implemented, 0 partial, 0 stubs)
 
@@ -741,18 +741,18 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `timeKillEvent` | ✅ | Removes the timer and returns TIMERR_NOERROR (0); TIMERR_NOCANDO (97) for an unknown id (already fired / never existed) |
 | `timeSetEvent` | ✅ | Real multimedia timer: stores the timer (id, delay, callback, user, flags) and fires the callback from the main loop (run → fire_due_timers) when the virtual clock passes the period; TIME_ONESHOT fires 1×, TIME_PERIODIC repeats; TIME_CALLBACK_EVENT_SET/PULSE signals/pulses the event instead of calling a function. The callback only fires after the 1st frame (frames > 0): the Batman SND schedules the timer during init and the callback faults if it fires before the game is ready (the virtual clock makes init span seconds of virtual time) |
 
-### `opengl32` (10 functions — 4 implemented, 6 partial, 0 stubs)
+### `opengl32` (10 functions — 8 implemented, 2 partial, 0 stubs)
 
 | Function | Status | Note |
 |---|---|---|
 | `wglChoosePixelFormat` | ✅ | Returns 1 (the only virtual format) for a valid hdc/ppfd; 0 with a NULL hdc/ppfd |
 | `wglCreateContext` | 🟡 | Returns NULL by design — no OpenGL backend, so the engine falls back to the D3D8 renderer (osr_dx8_vf.dll) |
-| `wglDeleteContext` | 🟡 | Returns 1 — no context is ever created |
+| `wglDeleteContext` | ✅ | Returns FALSE — no handle can ever be valid (CreateContext never creates one); Wine returns FALSE for an invalid handle, including NULL |
 | `wglDescribePixelFormat` | ✅ | Writes a real 40-byte PIXELFORMATDESCRIPTOR (32bpp, double-buffer, OpenGL, 24-bit depth) |
-| `wglGetCurrentContext` | 🟡 | Returns 0 — no current GL context |
-| `wglGetCurrentDC` | 🟡 | Returns 0 — no current GL DC |
+| `wglGetCurrentContext` | ✅ | Returns NULL — no context can ever be current (CreateContext never creates one), so NULL is the exact Windows result in every reachable state |
+| `wglGetCurrentDC` | ✅ | Returns NULL — no DC can be associated with a current context (none can ever be current), so NULL is the exact Windows result in every reachable state |
 | `wglGetProcAddress` | 🟡 | Returns NULL — no real gl* functions exist to serve |
-| `wglMakeCurrent` | 🟡 | Returns 0 for a NULL context, 1 otherwise — no real GL context exists |
+| `wglMakeCurrent` | ✅ | TRUE iff hglrc is NULL (MSDN detach rule; hdc ignored), FALSE otherwise — no valid HGLRC can exist (CreateContext never creates one; Wine returns FALSE for an invalid handle) |
 | `wglSetPixelFormat` | ✅ | Stores the chosen format per DC; only index 1 exists (other index is FALSE); changing a DC that already has a format is FALSE (re-setting the same format is idempotent) |
 | `wglSwapBuffers` | ✅ | Returns 1 — no GL context to swap (the D3D8 Present path does the real presenting); 0 with a NULL hdc |
 
@@ -799,12 +799,12 @@ The input path of both games (Madagascar and Antz) goes through `GetDeviceState`
 
 | Interface | methods | ✅ Implemented | 🟡 Partial | ❌ Stub | % implemented |
 |---|---:|---:|---:|---:|---:|
-| `IDirectInputDevice8` | 29 | 28 | 0 | 1 | 97% |
-| `IDirectInput8` | 8 | 7 | 0 | 1 | 88% |
+| `IDirectInputDevice8` | 29 | 29 | 0 | 0 | 100% |
+| `IDirectInput8` | 8 | 8 | 0 | 0 | 100% |
 | `dinput8.dll` | 1 | 1 | 0 | 0 | 100% |
-| **Total** | **38** | **36** | **0** | **2** | **95%** |
+| **Total** | **38** | **38** | **0** | **0** | **100%** |
 
-### `IDirectInputDevice8` (29 methods — 28 implemented, 0 partial, 1 stub)
+### `IDirectInputDevice8` (29 methods — 29 implemented, 0 partial, 0 stubs)
 
 | Method | Status | Note |
 |---|---|---|
@@ -821,7 +821,7 @@ The input path of both games (Madagascar and Antz) goes through `GetDeviceState`
 | `SetCooperativeLevel` | ✅ | Stores hwnd (data[1]) and flags (data[2]); exactly one of DISCL_EXCLUSIVE/NONEXCLUSIVE is required, otherwise DIERR_INVALIDPARAM |
 | `GetObjectInfo` | ✅ | Writes the real DIDEVICEOBJECTINSTANCEA of the requested object (DIPH_BYOFFSET by data-format offset, DIPH_BYID by dwType); DIERR_OBJECTNOTFOUND when absent |
 | `GetDeviceInfo` | ✅ | Writes the real DIDEVICEINSTANCEA of this device (same struct as EnumDevices); dwSize < 580 (and != 0) returns DIERR_INVALIDPARAM |
-| `RunControlPanel` | ❌ | Returns success by design — headless: it would open the Windows joystick control panel UI, which does not exist here; returning success is the pragmatic choice |
+| `RunControlPanel` | ✅ | Returns DIERR_UNSUPPORTED (E_NOTIMPL, 0x80004001) — headless: it would open the device control panel UI, which does not exist here |
 | `Initialize` | ✅ | Stores hinst (data[7]); version must be DIRECTINPUT_VERSION (0x0800), otherwise DIERR_INVALIDPARAM |
 | `CreateEffect` | ✅ | Returns DIERR_UNSUPPORTED (E_NOTIMPL, 0x80004001) — the device has no force feedback (DIDEVCAPS lacks DIDC_FORCEFEEDBACK); fixes the old literal, which was E_FAIL (0x80004005), not E_NOTIMPL |
 | `EnumEffects` | ✅ | DI_OK with the callback never called — the device has no force-feedback effects to enumerate |
@@ -838,14 +838,14 @@ The input path of both games (Madagascar and Antz) goes through `GetDeviceState`
 | `SetActionMap` | ✅ | Wine-style (device.c dinput_device_SetActionMap): builds a DIDATAFORMAT from the actions matched to device objects (dwObjID = dwType, DIA_APPNOMAP and foreign guidInstance skipped), applies DIPROP_RANGE (lAxisMin/lAxisMax) and DIPROP_BUFFERSIZE (dwBufferSize), stores the pointer (data[6]); DI_NOEFFECT when no action matches; buffered events use the action slots via a live-state remap |
 | `GetImageInfo` | ✅ | DI_OK — Wine is a stub here too (FIXME, device.c:3848); virtual devices have no image |
 
-### `IDirectInput8` (8 methods — 7 implemented, 0 partial, 1 stub)
+### `IDirectInput8` (8 methods — 8 implemented, 0 partial, 0 stubs)
 
 | Method | Status | Note |
 |---|---|---|
 | `CreateDevice` | ✅ | Creates the device COM object; the kind (keyboard/mouse/gamepad) comes from the GUID |
 | `EnumDevices` | ✅ | Calls the game's callback once per device with a real DIDEVICEINSTANCEA (stops on DIENUM_STOP) |
 | `GetDeviceStatus` | ✅ | DI_OK for a known device GUID (keyboard/mouse/gamepad), DIERR_NOTFOUND otherwise |
-| `RunControlPanel` | ❌ | Returns success by design — headless: it would open the Windows joystick control panel UI, which does not exist here; returning success is the pragmatic choice |
+| `RunControlPanel` | ✅ | Returns DIERR_UNSUPPORTED (E_NOTIMPL, 0x80004001) — headless: it would open the Windows joystick control panel UI, which does not exist here; dwFlags != 0 is DIERR_INVALIDPARAM (DX8: must be 0) |
 | `Initialize` | ✅ | Stores hinst (data[4]) and version (data[5]); version must be DIRECTINPUT_VERSION (0x0800), otherwise DIERR_INVALIDPARAM |
 | `FindDevice` | ✅ | Finds a device by GUID or by instance name (case-insensitive) and writes guidInstance; DIERR_NOTFOUND when absent |
 | `EnumDevicesBySemantics` | ✅ | Calls the game's callback once per device with a real DIDEVICEINSTANCEA (stops on DIENUM_STOP); the action-format filter is ignored — every device serves any action |

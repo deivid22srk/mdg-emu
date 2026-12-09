@@ -146,10 +146,10 @@
       {
         "name": "opengl32",
         "total": 10,
-        "implemented": 4,
-        "partial": 6,
+        "implemented": 8,
+        "partial": 2,
         "stub": 0,
-        "percent": 40
+        "percent": 80
       },
       {
         "name": "advapi32",
@@ -186,10 +186,10 @@
     ],
     "total": {
       "total": 448,
-      "implemented": 442,
-      "partial": 6,
+      "implemented": 446,
+      "partial": 2,
       "stub": 0,
-      "percent": 99
+      "percent": 100
     }
   },
   "directinput": {
@@ -197,18 +197,18 @@
       {
         "name": "IDirectInputDevice8",
         "total": 29,
-        "implemented": 28,
+        "implemented": 29,
         "partial": 0,
-        "stub": 1,
-        "percent": 97
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IDirectInput8",
         "total": 8,
-        "implemented": 7,
+        "implemented": 8,
         "partial": 0,
-        "stub": 1,
-        "percent": 88
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "dinput8.dll",
@@ -221,10 +221,10 @@
     ],
     "total": {
       "total": 38,
-      "implemented": 36,
+      "implemented": 38,
       "partial": 0,
-      "stub": 2,
-      "percent": 95
+      "stub": 0,
+      "percent": 100
     }
   },
   "directsound": {
