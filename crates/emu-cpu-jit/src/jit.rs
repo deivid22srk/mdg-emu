@@ -395,66 +395,436 @@ fn slot(eip: u32) -> usize {
     ((eip >> 1) ^ (eip >> 13)) as usize & (CACHE_SLOTS - 1)
 }
 
-/// `true` se este dispositivo/host permite executar memória gerada.
+/// Resultado detalhado da última sondagem do JIT.
+///
+/// O `eprintln` do probe não chega ao logcat no Android — o teste no
+/// aparelho era cego. Pior: a única linha visível, o `readback` do app, é
+/// logada ANTES do `nativeStart` rodar o probe, então sempre mostra o
+/// valor inicial `effective=interpreter`. Por isso o probe guarda o
+/// resultado aqui e o JNI o expõe por `nativeJitStatus()` para o app logar:
+/// qual método funcionou (`memfd`/`ashmem`/`rwx`) ou o errno de cada
+/// método que falhou.
+static PROBE_DETAIL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn store_probe_detail(detail: &str) {
+    let mut slot = PROBE_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(detail.to_string());
+}
+
+/// Resultado detalhado da última sondagem (ver `PROBE_DETAIL`).
+/// Devolve `"jit probe: ainda não executado"` se o probe nunca rodou.
+pub fn probe_detail() -> String {
+    let slot = PROBE_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+    slot.clone()
+        .unwrap_or_else(|| "jit probe: ainda não executado".to_string())
+}
+
+/// Sondagem com detalhe: `(ok, detalhe)`.
+///
+/// Em aarch64 testa **cada método num filho separado** (`fork` + pipe):
+/// `memfd`, `ashmem` e `rwx`, nesta ordem, parando no primeiro que mapear
+/// E executar o bloco mínimo (`mov x0, #1; ret`). Testar um método por
+/// filho importa porque o método que mapeia pode não ser o que executa — se
+/// o filho morrer por sinal, o pai sabe qual método matou e ainda testa os
+/// seguintes. O detalhe traz o método que funcionou ou o errno de cada
+/// método que falhou (ex.: `mmap-RX errno 13 (EACCES)`).
 ///
 /// Muitos aparelhos Android bloqueiam JIT de apps (SELinux/execmem): mapear
 /// memória RWX é negado (`mmap` falha com EACCES). Por isso o JIT usa
 /// mapeamento duplo (W^X) — ver `map_exec_chunk` — e a sondagem testa esse
-/// mesmo caminho num **processo filho** (`fork`): o filho tenta executar um
+/// mesmo caminho num processo filho (`fork`): o filho tenta executar um
 /// bloco mínimo; se ele morrer por sinal, o pai detecta no `waitpid` e
 /// conclui que o JIT não é suportado.
 #[cfg(target_arch = "aarch64")]
+pub fn probe_exec_detail() -> (bool, String) {
+    let mut summaries: Vec<String> = Vec::new();
+    for method in ExecMethod::ALL {
+        let (ok, detail) = probe_method_in_child(method);
+        if ok {
+            let d = format!("jit probe: OK — {detail}");
+            store_probe_detail(&d);
+            return (true, d);
+        }
+        summaries.push(detail);
+    }
+    let d = format!("jit probe: FALHOU — {}", summaries.join("; "));
+    store_probe_detail(&d);
+    (false, d)
+}
+
+/// Stub: outras arquiteturas não têm JIT AArch64.
+#[cfg(not(target_arch = "aarch64"))]
+pub fn probe_exec_detail() -> (bool, String) {
+    let d = "jit probe: indisponível (JIT só existe em aarch64)".to_string();
+    store_probe_detail(&d);
+    (false, d)
+}
+
+/// `true` se este dispositivo/host permite executar memória gerada.
 pub fn probe_exec_support() -> bool {
-    // No Android o `fork` pode falhar por restrições do aparelho; nesse caso
-    // arriscamos a sondagem no próprio processo (o handler de SIGSEGV do JIT já
-    // devolve ao interpretador, então um fault aqui não derruba o app).
-    // SAFETY: fork/waitpid/_exit são seguros aqui; o filho só faz mmap+call.
+    probe_exec_detail().0
+}
+
+/// Testa UM método de mapeamento num processo filho e devolve
+/// `(ok, resumo)`. O filho escreve o resultado num pipe; o pai lê até EOF
+/// (o filho fecha a escrita no `_exit`, e o kernel a fecha se ele morrer
+/// por sinal) e depois faz o `waitpid`. O resumo é uma linha só, ex.:
+/// `memfd: OK (mapeado e executado)` ou
+/// `ashmem: mmap-RX falhou errno 13 (EACCES); prot_mask=0x7`.
+#[cfg(target_arch = "aarch64")]
+fn probe_method_in_child(method: ExecMethod) -> (bool, String) {
+    // SAFETY: pipe/fork/read/close/waitpid no processo pai; o filho só
+    // faz mmap+call e `_exit`.
     unsafe {
+        let mut fds = [0 as libc::c_int; 2];
+        if libc::pipe(fds.as_mut_ptr()) != 0 {
+            let e = last_errno();
+            return (
+                false,
+                format!(
+                    "{}: pipe falhou errno {} ({})",
+                    method.name(),
+                    e,
+                    errno_name(e)
+                ),
+            );
+        }
         let pid = libc::fork();
         if pid == 0 {
-            // Processo filho: tenta executar; _exit evita atexit/flush.
-            let ok = child_probe();
+            // Processo filho: testa o método; `_exit` evita atexit/flush.
+            libc::close(fds[0]);
+            let ok = child_probe_method(method, fds[1]);
+            libc::close(fds[1]);
             libc::_exit(if ok { 0 } else { 1 });
-        } else if pid > 0 {
-            let mut status: libc::c_int = 0;
-            libc::waitpid(pid, &mut status, 0);
-            let exited = libc::WIFEXITED(status);
-            let code = libc::WEXITSTATUS(status);
-            exited && code == 0
+        }
+        if pid < 0 {
+            let e = last_errno();
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+            return (
+                false,
+                format!(
+                    "{}: fork falhou errno {} ({})",
+                    method.name(),
+                    e,
+                    errno_name(e)
+                ),
+            );
+        }
+        // Pai: fecha a escrita e lê até EOF (o filho escreve < 1 KiB, não
+        // há risco de deadlock pelo buffer do pipe).
+        libc::close(fds[1]);
+        let mut out: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            let n = libc::read(fds[0], buf.as_mut_ptr() as *mut libc::c_void, buf.len());
+            if n == 0 {
+                break;
+            }
+            if n < 0 {
+                if last_errno() == 4 {
+                    // EINTR: tenta de novo.
+                    continue;
+                }
+                break;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+        }
+        libc::close(fds[0]);
+        let mut status: libc::c_int = 0;
+        libc::waitpid(pid, &mut status, 0);
+        let text = String::from_utf8_lossy(&out);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let last = lines.last().copied().unwrap_or("");
+        let mapped = lines.iter().any(|l| l.contains("MAPEADO"));
+        if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+            (
+                true,
+                if last.is_empty() {
+                    format!("{}: OK", method.name())
+                } else {
+                    last.to_string()
+                },
+            )
+        } else if libc::WIFSIGNALED(status) {
+            let sig = libc::WTERMSIG(status);
+            // O filho escreve "MAPEADO; executando..." antes de chamar o
+            // bloco: se essa linha existe, o mapeamento funcionou e a
+            // execução é que matou o filho.
+            if mapped {
+                (
+                    false,
+                    format!(
+                        "{}: mapeado mas a execução matou o filho (sinal {} {})",
+                        method.name(),
+                        sig,
+                        signal_name(sig)
+                    ),
+                )
+            } else {
+                (
+                    false,
+                    format!(
+                        "{}: filho morreu por sinal {} {} (saída: {})",
+                        method.name(),
+                        sig,
+                        signal_name(sig),
+                        if last.is_empty() { "(nada)" } else { last }
+                    ),
+                )
+            }
         } else {
-            // `fork` falhou (comum em apps Android restritos): não arriscamos
-            // executar memória não mapeada no processo principal. O JIT fica
-            // desligado e o interpretador assume (a UI mostra o fallback).
+            (
+                false,
+                if last.is_empty() {
+                    format!("{}: falhou (exit={})", method.name(), libc::WEXITSTATUS(status))
+                } else {
+                    last.to_string()
+                },
+            )
+        }
+    }
+}
+
+/// Executa um bloco mínimo num processo filho, com UM método de mapeamento.
+/// Devolve `true` se rodou. Escreve o resultado no pipe `wfd` (e no stderr,
+/// para o uso local via `emu-cli`) — sempre em linhas montadas em pilha
+/// (`StackLine`, sem alocação): após o `fork` o filho não pode confiar no
+/// alocador (o lock do malloc pode estar preso por outra thread no momento
+/// do fork).
+#[cfg(target_arch = "aarch64")]
+fn child_probe_method(method: ExecMethod, wfd: libc::c_int) -> bool {
+    // SAFETY: mmap/munmap/close do próprio processo filho.
+    unsafe {
+        // Usa o MESMO caminho do alocador real (mapeamento duplo W^X): se o
+        // dispositivo negar a execução aqui, negaria no JIT também.
+        let chunk = match map_exec_chunk_method(method, 4096) {
+            Ok(c) => c,
+            Err(fail) => {
+                let mut line = StackLine::new();
+                let _ = core::fmt::write(&mut line, format_args!("{fail}\n"));
+                write_line(wfd, &line);
+                write_line(libc::STDERR_FILENO, &line);
+                return false;
+            }
+        };
+        // Linha de progresso ANTES de executar: se o filho morrer por
+        // sinal, o pai vê que o mapeamento funcionou e a execução matou.
+        let mut line = StackLine::new();
+        let _ = core::fmt::write(
+            &mut line,
+            format_args!("{}: MAPEADO; executando...\n", method.name()),
+        );
+        write_line(wfd, &line);
+        let w = chunk.write_base as *mut u32;
+        std::ptr::write_unaligned(w, 0xD2800020); // mov x0, #1
+        std::ptr::write_unaligned(w.add(1), 0xD65F03C0); // ret (X30)
+        // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
+        // confiável; sem o flush I/D a execução é não-determinística
+        // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
+        flush_icache(chunk.exec_base, 4096);
+        let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(chunk.exec_base);
+        let r = f();
+        chunk.unmap();
+        let mut line = StackLine::new();
+        if r == 1 {
+            let _ = core::fmt::write(
+                &mut line,
+                format_args!("{}: OK (mapeado e executado)\n", method.name()),
+            );
+            write_line(wfd, &line);
+            write_line(libc::STDERR_FILENO, &line);
+            true
+        } else {
+            let _ = core::fmt::write(
+                &mut line,
+                format_args!("{}: exec retornou {} (esperado 1)\n", method.name(), r),
+            );
+            write_line(wfd, &line);
+            write_line(libc::STDERR_FILENO, &line);
             false
         }
     }
 }
 
-/// Executa um bloco mínimo num processo separado. Devolve `true` se rodou.
+/// Nome curto de um errno (para o diagnóstico do probe).
 #[cfg(target_arch = "aarch64")]
-fn child_probe() -> bool {
-    // SAFETY: mmap/munmap/close do próprio processo filho.
+fn errno_name(e: i32) -> &'static str {
+    match e {
+        1 => "EPERM",
+        2 => "ENOENT",
+        4 => "EINTR",
+        9 => "EBADF",
+        11 => "EAGAIN",
+        12 => "ENOMEM",
+        13 => "EACCES",
+        22 => "EINVAL",
+        23 => "ENFILE",
+        24 => "EMFILE",
+        25 => "ENOTTY",
+        28 => "ENOSPC",
+        _ => "?",
+    }
+}
+
+/// Nome curto de um sinal (para o diagnóstico do probe).
+#[cfg(target_arch = "aarch64")]
+fn signal_name(sig: i32) -> &'static str {
+    match sig {
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        11 => "SIGSEGV",
+        _ => "?",
+    }
+}
+
+/// Lê o errno da thread corrente — chamar IMEDIATAMENTE após a chamada
+/// que falhou, antes de qualquer outra chamada libc. Não aloca, então é
+/// seguro chamar no filho do probe (após o `fork`).
+#[cfg(target_arch = "aarch64")]
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// Métodos de mapeamento de memória executável, na ordem em que o probe
+/// (e o alocador) os tenta.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecMethod {
+    Memfd,
+    Ashmem,
+    Rwx,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl ExecMethod {
+    const ALL: [ExecMethod; 3] = [ExecMethod::Memfd, ExecMethod::Ashmem, ExecMethod::Rwx];
+
+    fn name(self) -> &'static str {
+        match self {
+            ExecMethod::Memfd => "memfd",
+            ExecMethod::Ashmem => "ashmem",
+            ExecMethod::Rwx => "rwx",
+        }
+    }
+}
+
+/// Falha de um método de mapeamento (sem alocação: é construída no filho
+/// do probe e formatada para o pipe). `prot_mask`/`set_prot_errno` só
+/// valem para o ashmem (`-1`/`0` = não aplicável).
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy)]
+struct MapFail {
+    method: &'static str,
+    stage: &'static str,
+    errno: i32,
+    prot_mask: i32,
+    set_prot_errno: i32,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl MapFail {
+    const fn new(method: &'static str, stage: &'static str, errno: i32) -> Self {
+        Self {
+            method,
+            stage,
+            errno,
+            prot_mask: -1,
+            set_prot_errno: 0,
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl core::fmt::Display for MapFail {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{}: {} falhou errno {} ({})",
+            self.method,
+            self.stage,
+            self.errno,
+            errno_name(self.errno)
+        )?;
+        if self.prot_mask >= 0 {
+            write!(f, "; prot_mask=0x{:x}", self.prot_mask)?;
+        }
+        if self.set_prot_errno != 0 {
+            write!(
+                f,
+                "; SET_PROT_MASK errno {} ({})",
+                self.set_prot_errno,
+                errno_name(self.set_prot_errno)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Linha de diagnóstico em pilha (sem alocação). O filho do probe roda
+/// após o `fork` num processo multithread e não pode confiar no alocador
+/// (o lock do malloc pode estar preso por outra thread no momento do fork).
+#[cfg(target_arch = "aarch64")]
+struct StackLine {
+    buf: [u8; 512],
+    len: usize,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl StackLine {
+    fn new() -> Self {
+        Self { buf: [0; 512], len: 0 }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl core::fmt::Write for StackLine {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        let n = b.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// Escreve todos os bytes no fd (ignora erros; `fd < 0` = não faz nada).
+/// Re-tenta em EINTR.
+#[cfg(target_arch = "aarch64")]
+fn write_line(fd: libc::c_int, line: &StackLine) {
+    if fd < 0 || line.is_empty() {
+        return;
+    }
+    // SAFETY: `write` no fd do chamador, com o buffer da linha.
     unsafe {
-        // Usa o MESMO caminho do alocador real (mapeamento duplo W^X): se o
-        // dispositivo negar a execução aqui, negaria no JIT também.
-        let Some(chunk) = map_exec_chunk(4096) else {
-            eprintln!(
-                "[jit] probe: nenhum método de mapeamento executável funcionou (memfd/ashmem/rwx)"
+        let mut off = 0;
+        while off < line.as_bytes().len() {
+            let n = libc::write(
+                fd,
+                line.as_bytes().as_ptr().add(off) as *const libc::c_void,
+                line.as_bytes().len() - off,
             );
-            return false;
-        };
-        eprintln!("[jit] probe: mapeamento executável via {}", chunk.method);
-        let w = chunk.write_base as *mut u32;
-        std::ptr::write_unaligned(w, 0xD2800020); // mov x0, #1
-        std::ptr::write_unaligned(w.add(1), 0xD65F03C0); // ret (X30)
-                                                         // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
-                                                         // confiável; sem o flush I/D a execução é não-determinística
-                                                         // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
-        flush_icache(chunk.exec_base, 4096);
-        let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(chunk.exec_base);
-        let r = f();
-        chunk.unmap();
-        r == 1
+            if n < 0 {
+                if last_errno() == 4 {
+                    // EINTR: tenta de novo.
+                    continue;
+                }
+                return;
+            }
+            if n == 0 {
+                return;
+            }
+            off += n as usize;
+        }
     }
 }
 
@@ -488,11 +858,6 @@ pub unsafe fn flush_icache(p: *mut u8, len: usize) {
     }
 }
 
-/// Stub: outras arquiteturas não têm JIT AArch64.
-#[cfg(not(target_arch = "aarch64"))]
-pub fn probe_exec_support() -> bool {
-    false
-}
 
 /// Um chunk de código com mapeamento duplo (W^X): a mesma memória física
 /// aparece duas vezes — uma RW (para o JIT escrever) e uma RX (para a CPU
@@ -500,7 +865,7 @@ pub fn probe_exec_support() -> bool {
 ///
 /// No Android, `mmap` RWX é negado pelo SELinux (`execmem` — apps não podem
 /// executar memória que também é gravável). Era por isso que o JIT nunca
-/// engajava no celular: o probe (`child_probe`) e o alocador (`alloc_code`)
+/// engajava no celular: o probe e o alocador (`alloc_code`)
 /// usavam RWX, o `mmap` falhava com EACCES e o emulador caía sempre no
 /// interpretador (`effective=interpreter` em todos os testes no aparelho,
 /// mesmo com `requested=jit` e `jitSupported=true`).
@@ -515,8 +880,6 @@ struct ExecChunk {
     /// fd do memfd/ashmem que ancora os dois mapeamentos (-1 no fallback
     /// RWX, que é um único mapeamento anônimo).
     fd: libc::c_int,
-    /// Método que criou o chunk ("memfd", "ashmem" ou "rwx") — diagnóstico.
-    method: &'static str,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -550,20 +913,33 @@ impl ExecChunk {
 /// desligado, como antes).
 #[cfg(target_arch = "aarch64")]
 fn map_exec_chunk(len: usize) -> Option<ExecChunk> {
-    if let Some(c) = map_exec_chunk_memfd(len) {
-        return Some(c);
+    for method in ExecMethod::ALL {
+        if let Ok(c) = map_exec_chunk_method(method, len) {
+            return Some(c);
+        }
     }
-    if let Some(c) = map_exec_chunk_ashmem(len) {
-        return Some(c);
-    }
-    map_exec_chunk_rwx(len)
+    None
 }
 
-/// Dois `mmap` MAP_SHARED do mesmo fd: um RW e um RX. `None` se algum falhar
+/// Mapeia com UM método (o probe testa cada um separadamente).
+#[cfg(target_arch = "aarch64")]
+fn map_exec_chunk_method(method: ExecMethod, len: usize) -> Result<ExecChunk, MapFail> {
+    match method {
+        ExecMethod::Memfd => map_exec_chunk_memfd(len),
+        ExecMethod::Ashmem => map_exec_chunk_ashmem(len),
+        ExecMethod::Rwx => map_exec_chunk_rwx(len),
+    }
+}
+
+/// Dois `mmap` MAP_SHARED do mesmo fd: um RW e um RX. `Err` se algum falhar
 /// (desfaz o que já foi mapeado). MAP_SHARED é obrigatório: com MAP_PRIVATE
 /// as escritas via RW não seriam visíveis no mapeamento RX (copy-on-write).
 #[cfg(target_arch = "aarch64")]
-fn map_fd_twice(fd: libc::c_int, len: usize) -> Option<(*mut u8, *mut u8)> {
+fn map_fd_twice(
+    fd: libc::c_int,
+    len: usize,
+    method: &'static str,
+) -> Result<(*mut u8, *mut u8), MapFail> {
     // SAFETY: mmap/munmap de fd próprio.
     unsafe {
         let w = libc::mmap(
@@ -575,7 +951,7 @@ fn map_fd_twice(fd: libc::c_int, len: usize) -> Option<(*mut u8, *mut u8)> {
             0,
         );
         if w == libc::MAP_FAILED {
-            return None;
+            return Err(MapFail::new(method, "mmap-RW", last_errno()));
         }
         let x = libc::mmap(
             std::ptr::null_mut(),
@@ -586,22 +962,24 @@ fn map_fd_twice(fd: libc::c_int, len: usize) -> Option<(*mut u8, *mut u8)> {
             0,
         );
         if x == libc::MAP_FAILED {
+            let e = last_errno();
             libc::munmap(w, len);
-            return None;
+            return Err(MapFail::new(method, "mmap-RX", e));
         }
-        Some((w as *mut u8, x as *mut u8))
+        Ok((w as *mut u8, x as *mut u8))
     }
 }
 
 /// memfd via syscall direta (`SYS_memfd_create` = 279 no aarch64).
 #[cfg(target_arch = "aarch64")]
-fn map_exec_chunk_memfd(len: usize) -> Option<ExecChunk> {
+fn map_exec_chunk_memfd(len: usize) -> Result<ExecChunk, MapFail> {
     // SAFETY: syscall/ftruncate/mmap/close com fd próprio.
     unsafe {
         let name = b"mdgemu-jit\0";
         // MFD_EXEC (0x0010, Linux 6.3+): sem ele, kernels novos selam o memfd
         // como não-executável por padrão. Kernels antigos não conhecem o flag
-        // (EINVAL) — nesse caso tenta sem ele.
+        // (EINVAL) — nesse caso tenta sem ele. O EINVAL do MFD_EXEC é
+        // esperado em kernels antigos e não entra no diagnóstico.
         let mut fd = libc::syscall(
             libc::SYS_memfd_create,
             name.as_ptr() as *const libc::c_char,
@@ -615,22 +993,25 @@ fn map_exec_chunk_memfd(len: usize) -> Option<ExecChunk> {
             ) as libc::c_int;
         }
         if fd < 0 {
-            return None;
+            return Err(MapFail::new("memfd", "memfd_create", last_errno()));
         }
         if libc::ftruncate(fd, len as libc::off_t) != 0 {
+            let e = last_errno();
             libc::close(fd);
-            return None;
+            return Err(MapFail::new("memfd", "ftruncate", e));
         }
-        let Some((w, x)) = map_fd_twice(fd, len) else {
-            libc::close(fd);
-            return None;
+        let (w, x) = match map_fd_twice(fd, len, "memfd") {
+            Ok(v) => v,
+            Err(f) => {
+                libc::close(fd);
+                return Err(f);
+            }
         };
-        Some(ExecChunk {
+        Ok(ExecChunk {
             write_base: w,
             exec_base: x,
             len,
             fd,
-            method: "memfd",
         })
     }
 }
@@ -638,7 +1019,7 @@ fn map_exec_chunk_memfd(len: usize) -> Option<ExecChunk> {
 /// ashmem (`/dev/ashmem`) — o caminho clássico do Android, funciona em
 /// todas as APIs.
 #[cfg(target_arch = "aarch64")]
-fn map_exec_chunk_ashmem(len: usize) -> Option<ExecChunk> {
+fn map_exec_chunk_ashmem(len: usize) -> Result<ExecChunk, MapFail> {
     // SAFETY: open/ioctl/mmap/close com fd próprio.
     unsafe {
         let fd = libc::open(
@@ -646,26 +1027,56 @@ fn map_exec_chunk_ashmem(len: usize) -> Option<ExecChunk> {
             libc::O_RDWR,
         );
         if fd < 0 {
-            return None;
+            return Err(MapFail::new("ashmem", "open", last_errno()));
         }
         // ASHMEM_SET_NAME = _IOW(0x77, 1, char[256]) = 0x41007701.
         // ASHMEM_SET_SIZE = _IOW(0x77, 3, size_t) = 0x40087703.
         let name = b"mdgemu-jit\0";
         libc::ioctl(fd, 0x41007701, name.as_ptr());
-        if libc::ioctl(fd, 0x40087703, len) != 0 {
-            libc::close(fd);
-            return None;
-        }
-        let Some((w, x)) = map_fd_twice(fd, len) else {
-            libc::close(fd);
-            return None;
+        // ASHMEM_SET_PROT_MASK = _IOW(0x77, 5, unsigned long). Em aarch64
+        // `unsigned long` tem 8 bytes → 0x40087705. (O valor 0x40047705 que
+        // aparece em docs é o encoding 32-bit e NÃO casa no aarch64 — o
+        // driver devolveria ENOTTY.) O default do driver já é
+        // PROT_READ|PROT_WRITE|PROT_EXEC (ver `ashmem_open`: `prot_mask =
+        // PROT_MASK`), então isto é um no-op no kernel padrão — mas
+        // documenta a intenção e protege contra variantes do driver com
+        // default restrito. Não falha o método se der errado: os mmaps é
+        // que decidem (o erro fica no diagnóstico).
+        let prot = (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) as libc::c_ulong;
+        let set_prot_errno = if libc::ioctl(fd, 0x40087705, prot) == 0 {
+            0
+        } else {
+            last_errno()
         };
-        Some(ExecChunk {
+        // ASHMEM_GET_PROT_MASK = _IO(0x77, 6) = 0x7706: o retorno É a
+        // máscara permitida (0x7 = RWX). Diagnóstico: se for 0x3, o
+        // próprio driver bloqueia o exec.
+        let prot_mask = libc::ioctl(fd, 0x7706);
+        if libc::ioctl(fd, 0x40087703, len) != 0 {
+            let e = last_errno();
+            libc::close(fd);
+            return Err(MapFail {
+                method: "ashmem",
+                stage: "SET_SIZE",
+                errno: e,
+                prot_mask,
+                set_prot_errno,
+            });
+        }
+        let (w, x) = match map_fd_twice(fd, len, "ashmem") {
+            Ok(v) => v,
+            Err(mut f) => {
+                f.prot_mask = prot_mask;
+                f.set_prot_errno = set_prot_errno;
+                libc::close(fd);
+                return Err(f);
+            }
+        };
+        Ok(ExecChunk {
             write_base: w,
             exec_base: x,
             len,
             fd,
-            method: "ashmem",
         })
     }
 }
@@ -673,7 +1084,7 @@ fn map_exec_chunk_ashmem(len: usize) -> Option<ExecChunk> {
 /// Fallback: um único mapeamento anônimo RWX (o comportamento antigo).
 /// Funciona em hosts Linux/QEMU; no Android é negado pelo SELinux.
 #[cfg(target_arch = "aarch64")]
-fn map_exec_chunk_rwx(len: usize) -> Option<ExecChunk> {
+fn map_exec_chunk_rwx(len: usize) -> Result<ExecChunk, MapFail> {
     // SAFETY: mmap anônimo próprio.
     unsafe {
         let p = libc::mmap(
@@ -685,15 +1096,14 @@ fn map_exec_chunk_rwx(len: usize) -> Option<ExecChunk> {
             0,
         );
         if p == libc::MAP_FAILED {
-            return None;
+            return Err(MapFail::new("rwx", "mmap", last_errno()));
         }
         let base = p as *mut u8;
-        Some(ExecChunk {
+        Ok(ExecChunk {
             write_base: base,
             exec_base: base,
             len,
             fd: -1,
-            method: "rwx",
         })
     }
 }

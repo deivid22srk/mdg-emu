@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 emu-api = { path = "../emu-api" }
 emu-core = { path = "../emu-core" }
+emu-cpu-jit = { path = "../emu-cpu-jit" }
 emu-gpu = { path = "../emu-gpu" }
 emu-input = { path = "../emu-input" }
 emu-vfs = { path = "../emu-vfs" }

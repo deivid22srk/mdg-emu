@@ -51,6 +51,7 @@ version = "0.1.0"
 dependencies = [
  "emu-api",
  "emu-core",
+ "emu-cpu-jit",
  "emu-gpu",
  "emu-input",
  "emu-vfs",

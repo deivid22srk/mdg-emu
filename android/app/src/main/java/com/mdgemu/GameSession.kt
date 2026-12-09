@@ -79,6 +79,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var lastConfigAt = 0L
     private var gpuStatusLogged = false
     private var presentStatusLogged = false
+    private var jitStatusLogged = false
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
         if (!NativeBridge.isAvailable) {
@@ -231,6 +232,19 @@ class GameSession(private val appContext: android.content.Context) {
                 LogStore.log("native", present)
             }
         }
+        // Status do probe do JIT (só uma vez por sessão, quando houver): qual
+        // método de mapeamento funcionou (memfd/ashmem/rwx) ou o errno de cada
+        // método que falhou — é o diagnóstico do `effective=interpreter` no
+        // celular. O `readback` logado no início da sessão é anterior ao probe
+        // e sempre mostra `effective=interpreter`; esta linha é a autoridade
+        // sobre o JIT (o `eprintln` do Rust não chega ao logcat).
+        if (!jitStatusLogged) {
+            val jit = runCatching { NativeBridge.nativeJitStatus() }.getOrDefault("")
+            if (jit.isNotBlank()) {
+                jitStatusLogged = true
+                LogStore.log("native", jit)
+            }
+        }
     }
 
     private fun stopInternal(notifyNative: Boolean) {
@@ -251,6 +265,7 @@ class GameSession(private val appContext: android.content.Context) {
         currentFps = 0
         gpuStatusLogged = false
         presentStatusLogged = false
+        jitStatusLogged = false
         if (wasActive) {
             // Status final do Present (totais da sessão): fecha o diagnóstico
             // da tela branca mesmo que o primeiro log não tenha aparecido.

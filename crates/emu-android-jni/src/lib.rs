@@ -68,6 +68,14 @@ struct EmuState {
     /// — é o diagnóstico da tela branca quando o Vulkan inicializa mas
     /// nada aparece (o erro do Present era engolido pelo `let _ =`).
     present_status: Mutex<Option<String>>,
+    /// Resultado da sondagem do JIT (ver `emu_cpu_jit::jit::probe_detail`):
+    /// qual método de mapeamento funcionou (`memfd`/`ashmem`/`rwx`) ou o
+    /// errno de cada método que falhou. O `eprintln` do Rust não chega ao
+    /// logcat, então o status é exposto por `nativeJitStatus()` para o app
+    /// logar — sem isto é impossível saber no celular se o JIT engajou e
+    /// por quê (o `readback` é logado antes do probe rodar e sempre mostra
+    /// `effective=interpreter` no início).
+    jit_status: Mutex<Option<String>>,
     /// Argumentos de linha de comando do jogo (ex.: `"-C2"` para o Antz);
     /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
     /// vai para `Machine::cmdline_args` antes do `load_pe`.
@@ -96,6 +104,7 @@ static STATE: EmuState = EmuState {
     driver_path: Mutex::new(None),
     gpu_status: Mutex::new(None),
     present_status: Mutex::new(None),
+    jit_status: Mutex::new(None),
     cmdline_args: Mutex::new(None),
     iso_work_dir: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
@@ -368,6 +377,14 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     machine.enable_jit(requested);
     let effective = if machine.jit.is_some() { 1 } else { 0 };
     STATE.effective_cpu.store(effective, Ordering::SeqCst);
+    // Guarda o resultado detalhado do probe (método ou errno de cada
+    // método) para o app logar via `nativeJitStatus()` — só quando o JIT
+    // foi pedido; com CPU=interpreter não há probe.
+    if requested {
+        *STATE.jit_status.lock().unwrap() = Some(emu_cpu_jit::jit::probe_detail());
+    } else {
+        *STATE.jit_status.lock().unwrap() = None;
+    }
     eprintln!(
         "[mdg-emu] cpu requested={} effective={} display={}x{} fps_limit={}",
         if requested { "jit" } else { "interpreter" },
@@ -699,6 +716,30 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
 ) -> jstring {
     let msg = STATE
         .present_status
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    match env.new_string(msg) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeJitStatus() -> String`: resultado detalhado da sondagem do JIT
+/// (ex.: `"jit probe: OK — memfd: OK (mapeado e executado)"` ou
+/// `"jit probe: FALHOU — memfd: mmap-RX falhou errno 13 (EACCES); ashmem:
+/// mmap-RX falhou errno 13 (EACCES); rwx: mmap falhou errno 13 (EACCES)"`;
+/// "" se o JIT não foi pedido). O `eprintln` do Rust não chega ao logcat,
+/// então o app lê isto e loga — é o diagnóstico do `effective=interpreter`
+/// no celular: diz qual método funcionou ou o errno de cada método.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeJitStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    let msg = STATE
+        .jit_status
         .lock()
         .unwrap()
         .clone()

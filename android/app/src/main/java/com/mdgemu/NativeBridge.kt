@@ -125,6 +125,9 @@ object NativeBridge {
     /** Contadores do Present com superfície ("" sem superfície ou antes do primeiro Present). */
     external fun nativePresentStatus(): String
 
+    /** Resultado da sondagem do JIT ("" se o JIT não foi pedido): qual método de mapeamento funcionou ou o errno de cada método. */
+    external fun nativeJitStatus(): String
+
     /** `[instruções executadas, quadros, modo]` — para o overlay. */
     external fun nativeStats(): LongArray
 
