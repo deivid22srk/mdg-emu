@@ -400,6 +400,16 @@ impl Asm {
         self.emit(0x0A00_0000 | (rm << 16) | (rn << 5) | rd);
     }
 
+    /// `AND Xd, Xn, Xm`.
+    pub fn and_reg_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x8A00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `ORR Xd, Xn, Xm`.
+    pub fn orr_reg_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0xAA00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
     /// `BIC Wd, Wn, Wm` (`Rd = Rn & ~Rm`, sem tocar em NZCV).
     pub fn bic_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
         self.emit(0x0A20_0000 | (rm << 16) | (rn << 5) | rd);

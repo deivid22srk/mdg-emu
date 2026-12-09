@@ -1205,3 +1205,25 @@ fn emissor_neon_zip_ext_shift() {
     a.mul_x(10, 11, 12);
     assert_eq!(a.code[17], 0x9B0C_7D6A);
 }
+
+#[test]
+fn emissor_neon_conversao_escalar() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.fcvtzs_w_d(10, 0);
+    assert_eq!(a.code[0], 0x1E78_000A);
+    a.fcvtzs_x_d(10, 0);
+    assert_eq!(a.code[1], 0x9E78_000A);
+    a.scvtf_d_w(0, 1);
+    assert_eq!(a.code[2], 0x1E62_0020);
+    a.scvtf_d_x(0, 1);
+    assert_eq!(a.code[3], 0x9E62_0020);
+    a.fcvt_d_s(0, 1);
+    assert_eq!(a.code[4], 0x1E22_C020);
+    a.fcvt_s_d(0, 1);
+    assert_eq!(a.code[5], 0x1E62_4020);
+    a.and_reg_x(10, 11, 12);
+    assert_eq!(a.code[6], 0x8A0C_016A);
+    a.orr_reg_x(10, 11, 12);
+    assert_eq!(a.code[7], 0xAA0C_016A);
+}
