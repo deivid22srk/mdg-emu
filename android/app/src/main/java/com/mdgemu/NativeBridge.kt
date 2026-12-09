@@ -99,6 +99,9 @@ object NativeBridge {
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `null` = nenhum. */
     external fun nativeSetCmdlineArgs(args: String?)
 
+    /** Base do diretório de trabalho para escritas de jogos que rodam de um ISO (o `filesDir`); `null` = padrão. */
+    external fun nativeSetIsoWorkDir(path: String?)
+
     /** `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`. */
     external fun nativeGetConfig(): IntArray
 

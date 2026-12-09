@@ -72,6 +72,11 @@ struct EmuState {
     /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
     /// vai para `Machine::cmdline_args` antes do `load_pe`.
     cmdline_args: Mutex<Option<String>>,
+    /// Base do diretório de trabalho para escritas quando o jogo roda de
+    /// um ISO (o ISO é somente leitura); `None` = `EMU_ISO_WORK_DIR` ou o
+    /// temp do sistema. O app define com `nativeSetIsoWorkDir` (o
+    /// `filesDir`, que é o único lugar gravável garantido no Android).
+    iso_work_dir: Mutex<Option<String>>,
     /// Instruções executadas (lidas pelo overlay de estatísticas).
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
@@ -92,6 +97,7 @@ static STATE: EmuState = EmuState {
     gpu_status: Mutex::new(None),
     present_status: Mutex::new(None),
     cmdline_args: Mutex::new(None),
+    iso_work_dir: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
 };
@@ -160,8 +166,18 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
 }
 
 /// Se `path` é um diretório, escolhe o primeiro `.exe`; se é arquivo, usa ele.
+/// Se é um `.iso`, devolve o próprio caminho do ISO (o `run_game` monta o
+/// ISO e localiza o `.exe` dentro dele).
 fn resolve_exe(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
+    if p.is_file()
+        && p
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("iso"))
+            .unwrap_or(false)
+    {
+        return Some(path.to_string());
+    }
     if p.is_file()
         && p.extension()
             .map(|e| e.eq_ignore_ascii_case("exe"))
@@ -186,13 +202,100 @@ fn resolve_exe(path: &str) -> Option<String> {
     None
 }
 
+/// Diretório de trabalho para escritas quando o jogo roda de um ISO
+/// (o ISO é somente leitura). Determinístico por ISO, sob a base definida
+/// pelo app (`nativeSetIsoWorkDir`, o `filesDir`), `EMU_ISO_WORK_DIR` ou
+/// o temp do sistema — os saves sobrevivem entre execuções e o `.iso`
+/// nunca é tocado.
+fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
+    let stem = std::path::Path::new(iso_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "game".to_string());
+    let safe: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = STATE
+        .iso_work_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("EMU_ISO_WORK_DIR").ok().map(std::path::PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("mdgemu-{safe}-work"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// `nativeSetIsoWorkDir(path)` — base do diretório de trabalho para
+/// escritas de jogos que rodam de um ISO (o `filesDir` do app). `null`/
+/// vazio = volta ao `EMU_ISO_WORK_DIR`/temp. Aplica no próximo início.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) {
+    let value: String = env
+        .get_string(&path)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let value = value.trim().to_string();
+    let stored = if value.is_empty() { None } else { Some(value) };
+    eprintln!(
+        "[mdg-emu] diretório de trabalho do ISO: {}",
+        stored.as_deref().unwrap_or("(padrão)")
+    );
+    *STATE.iso_work_dir.lock().unwrap() = stored;
+}
+
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
+/// `exe` pode ser um `.exe` ou um `.iso` (montado, sem extrair).
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
-    let bytes = match std::fs::read(exe) {
-        Ok(b) => b,
-        Err(e) => {
-            set_last_error(format!("não consegui ler o .exe {exe}: {e}"));
+    // Se é um `.iso`, monta o ISO, localiza o `.exe` dentro dele e lê os
+    // bytes do exe do ISO.
+    let (bytes, iso_mount) = if exe.to_ascii_lowercase().ends_with(".iso") {
+        let iso = match emu_vfs::IsoImage::open(std::path::Path::new(exe)) {
+            Ok(i) => i,
+            Err(e) => {
+                set_last_error(format!("não consegui abrir o ISO {exe}: {e}"));
+                return false;
+            }
+        };
+        let Some(game_exe) = iso.game_exe() else {
+            set_last_error(format!("nenhum .exe encontrado no ISO {exe}"));
             return false;
+        };
+        let exe_path = game_exe.path.clone();
+        let exe_dir = exe_path
+            .rsplit_once('/')
+            .map(|(d, _)| d.to_string())
+            .unwrap_or_default();
+        let Some(bytes) = iso.read_file(&exe_path) else {
+            set_last_error(format!("não consegui ler {exe_path} do ISO {exe}"));
+            return false;
+        };
+        eprintln!(
+            "[mdg-emu] iso {exe}: volume \"{}\" ({}), exe \"{exe_path}\"",
+            iso.volume_label(),
+            if iso.is_joliet() { "Joliet" } else { "ISO9660" },
+        );
+        (bytes, Some((iso, exe_dir)))
+    } else {
+        match std::fs::read(exe) {
+            Ok(b) => (b, None),
+            Err(e) => {
+                set_last_error(format!("não consegui ler o .exe {exe}: {e}"));
+                return false;
+            }
         }
     };
     let mut machine = match emu_core::Machine::new() {
@@ -274,8 +377,18 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         STATE.fps_limit.load(Ordering::SeqCst)
     );
 
-    if let Some(dir) = std::path::Path::new(exe).parent() {
-        machine.files.set_root(dir.to_path_buf());
+    match iso_mount {
+        Some((iso, exe_dir)) => {
+            // A pasta do jogo vira `C:\` no guest; as escritas vão para
+            // um diretório de trabalho (o ISO é somente leitura).
+            let write_root = iso_work_dir(exe);
+            machine.files.set_iso_root(iso, &exe_dir, write_root);
+        }
+        None => {
+            if let Some(dir) = std::path::Path::new(exe).parent() {
+                machine.files.set_root(dir.to_path_buf());
+            }
+        }
     }
     let img = match machine.load_pe(&bytes) {
         Ok(i) => i,

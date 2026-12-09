@@ -8,8 +8,51 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use crate::iso9660::IsoImage;
+
+/// Um arquivo/diretório resolvido: no host ou dentro do ISO montado.
+#[derive(Debug, Clone)]
+enum Resolved {
+    Host(PathBuf),
+    /// Caminho relativo dentro do ISO, com `/` (ex.: `"Data/Batman.exe"`).
+    Iso(String),
+}
+
+impl Resolved {
+    /// Componentes do caminho relativo (minúsculos), para o casamento por
+    /// sufixo do fallback.
+    fn rel_comps(&self, host_root: Option<&Path>) -> Vec<String> {
+        match self {
+            Resolved::Host(p) => match host_root {
+                Some(root) => match p.strip_prefix(root) {
+                    Ok(rel) => rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                        .collect(),
+                    Err(_) => Vec::new(),
+                },
+                None => Vec::new(),
+            },
+            Resolved::Iso(p) => p
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+        }
+    }
+}
+
+/// Dados de um arquivo aberto: no host ou lido do ISO (em memória).
+enum OpenFileData {
+    Host(File),
+    /// Arquivo do ISO, carregado inteiro na abertura (o ISO é somente
+    /// leitura; o cursor dá `read`/`seek`/`tell` sem tocar no disco).
+    Iso(Cursor<Vec<u8>>),
+}
 
 /// Uma entrada de diretório para `FindFirstFileA`/`FindNextFileA`.
 #[derive(Debug, Clone)]
@@ -23,7 +66,7 @@ pub struct FindEntry {
 
 struct OpenFile {
     handle: u32,
-    file: File,
+    file: OpenFileData,
 }
 
 struct FindState {
@@ -34,8 +77,20 @@ struct FindState {
 
 /// Tabela de arquivos e caminhos virtuais.
 pub struct FileTable {
-    /// Raiz do jogo no host (vira `C:\`).
+    /// Raiz do jogo no host (vira `C:\`). `None` quando a raiz é um ISO.
     pub game_root: Option<PathBuf>,
+    /// ISO montado como raiz do jogo (em vez de um diretório do host).
+    /// Quando presente, as leituras vêm do ISO e as escritas vão para
+    /// `write_root`.
+    iso: Option<Rc<IsoImage>>,
+    /// Diretório do exe dentro do ISO (ex.: `"Data"`), `""` = raiz do ISO.
+    /// É o equivalente, no ISO, ao `game_root` do diretório extraído
+    /// (a pasta que contém o exe).
+    iso_exe_dir: String,
+    /// Diretório de trabalho para escritas quando a raiz é um ISO (o ISO
+    /// é somente leitura). Criado pelo chamador (CLI/JNI) sob o temp do
+    /// sistema; `None` = sem escrita (toda escrita falha).
+    write_root: Option<PathBuf>,
     /// Diretório virtual atual (`GetCurrentDirectoryA`).
     pub cwd: String,
     files: Vec<OpenFile>,
@@ -47,13 +102,18 @@ pub struct FileTable {
     /// (ex.: "/effectstextures.txd", porque a base `-T` do lançador está
     /// vazia) e o arquivo existe num subdiretório. Construído na primeira
     /// falha de resolução; invalidado quando a raiz muda.
-    basename_index: Option<HashMap<String, Vec<PathBuf>>>,
+    /// Para raiz ISO, o índice cobre o ISO INTEIRO (não só o exe dir):
+    /// é um superconjunto do comportamento extraído e só ajuda.
+    basename_index: Option<HashMap<String, Vec<Resolved>>>,
     /// Overrides de atributos (`SetFileAttributesA`): caminho do host
     /// resolvido -> atributos. Lido de volta por `attributes` e
     /// `metadata_of`. A chave é o caminho do host (a resolução é
     /// case-insensitive, então duas grafias do mesmo arquivo caem no
     /// mesmo override).
     attr_overrides: HashMap<PathBuf, u32>,
+    /// Overrides de atributos para arquivos do ISO (chave: caminho ISO
+    /// minúsculo, com `/`).
+    iso_attr_overrides: HashMap<String, u32>,
 }
 
 impl Default for FileTable {
@@ -67,12 +127,16 @@ impl FileTable {
     pub fn new() -> Self {
         Self {
             game_root: None,
+            iso: None,
+            iso_exe_dir: String::new(),
+            write_root: None,
             cwd: "C:\\".to_string(),
             files: Vec::new(),
             finds: Vec::new(),
             next_handle: 0x2000,
             basename_index: None,
             attr_overrides: HashMap::new(),
+            iso_attr_overrides: HashMap::new(),
         }
     }
 
@@ -80,25 +144,159 @@ impl FileTable {
     pub fn set_root(&mut self, root: PathBuf) {
         self.cwd = "C:\\".to_string();
         self.game_root = Some(root);
+        self.iso = None;
+        self.iso_exe_dir = String::new();
+        self.write_root = None;
         self.basename_index = None;
+        self.iso_attr_overrides.clear();
+    }
+
+    /// Monta um ISO como raiz do jogo (em vez de um diretório do host).
+    ///
+    /// `exe_dir` é o diretório do exe dentro do ISO (ex.: `"Data"`, `""`
+    /// = raiz do ISO): a resolução de caminhos é relativa a ele, igual ao
+    /// `game_root` do diretório extraído (a pasta que contém o exe).
+    /// `write_root` é o diretório de trabalho para escritas (o ISO é
+    /// somente leitura): arquivos criados pelo jogo vão para lá.
+    pub fn set_iso_root(&mut self, iso: IsoImage, exe_dir: &str, write_root: PathBuf) {
+        self.cwd = "C:\\".to_string();
+        self.game_root = None;
+        self.iso = Some(Rc::new(iso));
+        self.iso_exe_dir = exe_dir.replace('\\', "/").trim_matches('/').to_string();
+        self.write_root = Some(write_root);
+        self.basename_index = None;
+        self.attr_overrides.clear();
+        self.iso_attr_overrides.clear();
+    }
+
+    /// `true` se a raiz do jogo é um ISO montado.
+    pub fn is_iso(&self) -> bool {
+        self.iso.is_some()
+    }
+
+    /// Rótulo do volume do ISO montado, ou `None` sem ISO.
+    pub fn iso_volume_label(&self) -> Option<String> {
+        self.iso.as_ref().map(|i| i.volume_label().to_string())
     }
 
     /// Resolve um caminho Windows para um caminho do host (sem caixa).
+    /// Para raiz ISO devolve `None` (não há caminho no host); use
+    /// `resolve_any` / `read_file_bytes` para arquivos do ISO.
     pub fn resolve(&self, win_path: &str) -> Option<PathBuf> {
+        match self.resolve_any(win_path)? {
+            Resolved::Host(p) => Some(p),
+            Resolved::Iso(_) => None,
+        }
+    }
+
+    /// Resolve um caminho Windows (sem caixa) para o host ou para o ISO.
+    /// Relativo ao diretório do exe (`game_root` ou `iso_exe_dir`); para
+    /// o ISO, tenta o exe dir primeiro e a raiz do ISO depois.
+    fn resolve_any(&self, win_path: &str) -> Option<Resolved> {
+        let comps = normalize_comps(win_path);
+        if let Some(iso) = &self.iso {
+            if comps.is_empty() {
+                // A raiz do exe dir (ou a raiz do ISO).
+                let dir = if self.iso_exe_dir.is_empty() {
+                    String::new()
+                } else {
+                    self.iso_exe_dir.clone()
+                };
+                return Some(Resolved::Iso(dir));
+            }
+            // Relativo ao exe dir.
+            let mut rel = self.iso_exe_dir.clone();
+            for c in &comps {
+                if !rel.is_empty() {
+                    rel.push('/');
+                }
+                rel.push_str(c);
+            }
+            if let Some(f) = iso.find(&rel) {
+                return Some(Resolved::Iso(f.path.clone()));
+            }
+            // Relativo à raiz do ISO.
+            let rel2 = comps.join("/");
+            if let Some(f) = iso.find(&rel2) {
+                return Some(Resolved::Iso(f.path.clone()));
+            }
+            return None;
+        }
         let root = self.game_root.as_ref()?;
-        let mut p = win_path.replace('/', "\\");
-        if p.len() >= 2 && p.as_bytes()[1] == b':' {
-            p = p[2..].to_string();
-        }
-        let p = p.trim_start_matches('\\');
-        if p.is_empty() {
-            return Some(root.clone());
-        }
         let mut cur = root.clone();
-        for comp in p.split('\\').filter(|s| !s.is_empty() && *s != ".") {
+        for comp in &comps {
             cur = resolve_case_insensitive(&cur, comp)?;
         }
-        Some(cur)
+        Some(Resolved::Host(cur))
+    }
+
+    /// Resolve um caminho Windows (sem caixa) relativo APENAS ao
+    /// diretório do exe (sem cair para a raiz do ISO). Para o carregador
+    /// de DLLs: o jogo carrega DLLs do seu diretório de instalação; a raiz
+    /// do disco traz redist de sistema (`msvcrt.dll`, `dsetup.dll`) que
+    /// NÃO pode ser carregada — o emulador já fornece o HLE dessas DLLs
+    /// (ver `in_game_scope`). No host é igual a `resolve_any` (a raiz do
+    /// host já é o jogo).
+    fn resolve_exe_dir(&self, win_path: &str) -> Option<Resolved> {
+        let comps = normalize_comps(win_path);
+        if let Some(iso) = &self.iso {
+            if comps.is_empty() {
+                return Some(Resolved::Iso(self.iso_exe_dir.clone()));
+            }
+            let mut rel = self.iso_exe_dir.clone();
+            for c in &comps {
+                if !rel.is_empty() {
+                    rel.push('/');
+                }
+                rel.push_str(c);
+            }
+            if let Some(f) = iso.find(&rel) {
+                return Some(Resolved::Iso(f.path.clone()));
+            }
+            return None;
+        }
+        // Host: resolve_any já é restrito à raiz do jogo.
+        self.resolve_any(win_path)
+    }
+
+    /// Lê os bytes de um arquivo por caminho Windows (relativo à raiz).
+    /// Funciona para raiz de diretório e para ISO (com fallback por nome
+    /// simples/sufixo). Usado pelo carregador de DLLs do guest.
+    pub fn read_file_bytes(&mut self, win_path: &str) -> Option<Vec<u8>> {
+        match self.resolve_any(win_path) {
+            Some(Resolved::Host(p)) => std::fs::read(p).ok(),
+            Some(Resolved::Iso(p)) => self.iso.as_ref()?.read_file(&p),
+            None => {
+                let r = self
+                    .fallback_bare_name(win_path)
+                    .or_else(|| self.fallback_suffix(win_path))?;
+                match r {
+                    Resolved::Host(p) => std::fs::read(p).ok(),
+                    Resolved::Iso(p) => self.iso.as_ref()?.read_file(&p),
+                }
+            }
+        }
+    }
+
+    /// Lê os bytes de um arquivo por caminho Windows, restrito ao
+    /// diretório do exe (para o carregador de DLLs do guest). No host é
+    /// igual a `read_file_bytes`; no ISO não cai para a raiz do disco nem
+    /// para o fallback fora do exe dir — a raiz do disco traz redist de
+    /// sistema que o HLE já fornece e que não pode ser carregada.
+    pub fn read_file_bytes_exe_dir(&mut self, win_path: &str) -> Option<Vec<u8>> {
+        match self.resolve_exe_dir(win_path) {
+            Some(Resolved::Host(p)) => std::fs::read(p).ok(),
+            Some(Resolved::Iso(p)) => self.iso.as_ref()?.read_file(&p),
+            None => {
+                let r = self
+                    .fallback_bare_name(win_path)
+                    .or_else(|| self.fallback_suffix(win_path))?;
+                match r {
+                    Resolved::Host(p) => std::fs::read(p).ok(),
+                    Resolved::Iso(p) => self.iso.as_ref()?.read_file(&p),
+                }
+            }
+        }
     }
 
     /// Caminho do host para a raiz.
@@ -107,10 +305,22 @@ impl FileTable {
     }
 
     /// Abre um arquivo, devolvendo um handle (0 em falha).
+    ///
+    /// Leitura vem da raiz do jogo (diretório do host ou ISO montado).
+    /// Escrita/criação num ISO vai para o `write_root` (o ISO é somente
+    /// leitura) e nunca toca no `.iso`.
     pub fn open(&mut self, win_path: &str, write: bool, create: bool, truncate: bool) -> u32 {
         let trace = std::env::var("EMU_FILE_TRACE").is_ok();
-        let path = match self.resolve(win_path) {
-            Some(p) => p,
+        // Escrita/criação: no ISO vai para o write_root; no host, o
+        // comportamento antigo.
+        if write || create {
+            if self.iso.is_some() {
+                return self.open_for_write_iso(win_path, create, truncate, trace);
+            }
+            // (host: cai no fluxo abaixo, que já trata write/create)
+        }
+        let resolved = match self.resolve_any(win_path) {
+            Some(r) => r,
             None => {
                 if trace {
                     eprintln!("[file] open FALHA(resolve) {win_path:?}");
@@ -132,14 +342,14 @@ impl FileTable {
                 // e ele casa como sufixo de EXATAMENTE UM caminho
                 // relativo sob a raiz.
                 if !write {
-                    if let Some(p) = self
+                    if let Some(r) = self
                         .fallback_bare_name(win_path)
                         .or_else(|| self.fallback_suffix(win_path))
                     {
                         if trace {
-                            eprintln!("[file] open fallback {win_path:?} -> {}", p.display());
+                            eprintln!("[file] open fallback {win_path:?} -> {r:?}");
                         }
-                        p
+                        return self.open_resolved(r, write, create, truncate, trace);
                     } else {
                         return 0;
                     }
@@ -148,25 +358,116 @@ impl FileTable {
                 }
             }
         };
-        if trace {
-            eprintln!("[file] open {win_path:?} -> {}", path.display());
-        }
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        if write || create {
-            opts.write(true).create(create);
-            if truncate {
-                opts.truncate(true);
+        self.open_resolved(resolved, write, create, truncate, trace)
+    }
+
+    /// Abre um caminho já resolvido (host ou ISO), devolvendo um handle.
+    /// No host, respeita `write`/`create`/`truncate`; no ISO, só leitura
+    /// (escrita num ISO vai por `open_for_write_iso`).
+    fn open_resolved(
+        &mut self,
+        resolved: Resolved,
+        write: bool,
+        create: bool,
+        truncate: bool,
+        trace: bool,
+    ) -> u32 {
+        match resolved {
+            Resolved::Host(path) => {
+                if trace {
+                    eprintln!("[file] open -> {}", path.display());
+                }
+                let mut opts = std::fs::OpenOptions::new();
+                opts.read(true);
+                if write || create {
+                    opts.write(true).create(create);
+                    if truncate {
+                        opts.truncate(true);
+                    }
+                }
+                let file = opts.open(&path).or_else(|_| File::open(&path));
+                match file {
+                    Ok(file) => {
+                        let handle = self.alloc();
+                        if trace {
+                            eprintln!("[file]   ok handle={handle:#x}");
+                        }
+                        self.files.push(OpenFile {
+                            handle,
+                            file: OpenFileData::Host(file),
+                        });
+                        handle
+                    }
+                    Err(e) => {
+                        if trace {
+                            eprintln!("[file]   erro: {e}");
+                        }
+                        0
+                    }
+                }
+            }
+            Resolved::Iso(iso_path) => {
+                if trace {
+                    eprintln!("[file] open (iso) -> {iso_path}");
+                }
+                match self.iso.as_ref().and_then(|i| i.read_file(&iso_path)) {
+                    Some(bytes) => {
+                        let handle = self.alloc();
+                        self.files.push(OpenFile {
+                            handle,
+                            file: OpenFileData::Iso(Cursor::new(bytes)),
+                        });
+                        handle
+                    }
+                    None => 0,
+                }
             }
         }
-        let file = opts.open(&path).or_else(|_| File::open(&path));
-        match file {
+    }
+
+    /// Abertura para escrita/criação quando a raiz é um ISO: resolve o
+    /// caminho sob o `write_root` (cria os diretórios pais) e abre o
+    /// arquivo do host. `None` (sem write_root) = falha.
+    /// Copy-on-write: se o arquivo existe no ISO mas não no workdir,
+    /// copia o conteúdo do ISO para o workdir antes de abrir (o jogo
+    /// pode modificar os próprios arquivos; as mudanças ficam no
+    /// workdir, o `.iso` nunca é tocado).
+    fn open_for_write_iso(
+        &mut self,
+        win_path: &str,
+        create: bool,
+        truncate: bool,
+        trace: bool,
+    ) -> u32 {
+        let path = match self.resolve_for_write(win_path) {
+            Some(p) => p,
+            None => return 0,
+        };
+        if trace {
+            eprintln!("[file] open (escrita -> workdir) {win_path:?} -> {}", path.display());
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if !path.exists() {
+            if let Some(Resolved::Iso(iso_path)) = self.resolve_any(win_path) {
+                if let Some(bytes) = self.iso.as_ref().and_then(|i| i.read_file(&iso_path)) {
+                    let _ = std::fs::write(&path, &bytes);
+                }
+            }
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(create);
+        if truncate {
+            opts.truncate(true);
+        }
+        match opts.open(&path) {
             Ok(file) => {
                 let handle = self.alloc();
-                if trace {
-                    eprintln!("[file]   ok handle={handle:#x}");
-                }
-                self.files.push(OpenFile { handle, file });
+                self.files.push(OpenFile {
+                    handle,
+                    file: OpenFileData::Host(file),
+                });
                 handle
             }
             Err(e) => {
@@ -179,6 +480,7 @@ impl FileTable {
     }
 
     /// Cria um arquivo novo (truncando), devolvendo handle.
+    /// Num ISO, cria sob o `write_root`.
     pub fn create_new(&mut self, win_path: &str) -> u32 {
         let path = match self.resolve_for_write(win_path) {
             Some(p) => p,
@@ -190,7 +492,10 @@ impl FileTable {
         match File::create(&path) {
             Ok(file) => {
                 let handle = self.alloc();
-                self.files.push(OpenFile { handle, file });
+                self.files.push(OpenFile {
+                    handle,
+                    file: OpenFileData::Host(file),
+                });
                 handle
             }
             Err(_) => 0,
@@ -198,18 +503,31 @@ impl FileTable {
     }
 
     /// Resolve um caminho para escrita (cria a árvore de diretórios faltantes).
+    /// Num ISO, resolve sob o `write_root` (o ISO é somente leitura).
     fn resolve_for_write(&self, win_path: &str) -> Option<PathBuf> {
-        let root = self.game_root.as_ref()?;
-        let mut p = win_path.replace('/', "\\");
-        if p.len() >= 2 && p.as_bytes()[1] == b':' {
-            p = p[2..].to_string();
+        let comps = normalize_comps(win_path);
+        if self.iso.is_some() {
+            let root = self.write_root.as_ref()?;
+            let mut cur = root.clone();
+            for (i, comp) in comps.iter().enumerate() {
+                let is_last = i + 1 == comps.len();
+                cur = match resolve_case_insensitive(&cur, comp) {
+                    Some(c) => c,
+                    None => {
+                        if is_last {
+                            cur.join(comp)
+                        } else {
+                            let d = cur.join(comp);
+                            let _ = std::fs::create_dir_all(&d);
+                            d
+                        }
+                    }
+                };
+            }
+            return Some(cur);
         }
-        let p = p.trim_start_matches('\\');
+        let root = self.game_root.as_ref()?;
         let mut cur = root.clone();
-        let comps: Vec<_> = p
-            .split('\\')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
         for (i, comp) in comps.iter().enumerate() {
             let is_last = i + 1 == comps.len();
             cur = match resolve_case_insensitive(&cur, comp) {
@@ -228,16 +546,79 @@ impl FileTable {
         Some(cur)
     }
 
+    /// Um caminho resolvido está no escopo do jogo (vale para o fallback
+    /// por basename/sufixo). No host, toda a árvore é o jogo. No ISO, só
+    /// a subárvore do diretório do exe é o jogo: a raiz do disco traz
+    /// redist/instalador (`msvcrt.dll`, `dsetup.dll`, `dsetup32.dll`) que
+    /// NÃO pode ser carregada — o emulador já fornece o HLE dessas DLLs
+    /// de sistema, e carregar a cópia real do disco quebra o jogo (a
+    /// `msvcrt.dll` do disco importa `GetCommandLineW`, que o HLE não
+    /// implementa). Arquivos do workdir (host) sempre valem.
+    fn in_game_scope(&self, r: &Resolved) -> bool {
+        if self.iso.is_none() {
+            return true;
+        }
+        match r {
+            Resolved::Host(_) => true,
+            Resolved::Iso(p) => {
+                if self.iso_exe_dir.is_empty() {
+                    return true; // exe na raiz: o disco inteiro é o jogo
+                }
+                let prefix = format!("{}/", self.iso_exe_dir.to_ascii_lowercase());
+                p.to_ascii_lowercase().starts_with(&prefix)
+            }
+        }
+    }
+
+    /// Componentes do caminho relativo à RAIZ DO JOGO (para o casamento
+    /// por sufixo do fallback). No host, relativo à `game_root`; no ISO,
+    /// relativo ao diretório do exe — a "raiz" do jogo é o exe dir, não a
+    /// raiz do disco. Sem isso, um arquivo no exe dir (`Data/osr.ini`)
+    /// teria 2 componentes e a regra do sufixo de comprimento 1 ("só vale
+    /// na raiz do jogo") nunca casaria no ISO — o Batman pede
+    /// `C:\game\osr.ini` e o arquivo está no exe dir como `osr.ini`.
+    fn rel_comps_game(&self, r: &Resolved) -> Vec<String> {
+        match r {
+            Resolved::Host(_) => r.rel_comps(self.game_root.as_deref()),
+            Resolved::Iso(p) => {
+                let lower = p.to_ascii_lowercase();
+                let stripped = if self.iso_exe_dir.is_empty() {
+                    lower.as_str()
+                } else {
+                    let prefix = format!("{}/", self.iso_exe_dir.to_ascii_lowercase());
+                    lower.strip_prefix(&prefix).unwrap_or(&lower)
+                };
+                stripped
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect()
+            }
+        }
+    }
+
     /// Fallback para abertura por nome simples: devolve o caminho do host
     /// quando `win_path` é um nome puro (um único componente, ex.
     /// "/effectstextures.txd") e existe EXATAMENTE UM arquivo com esse nome
     /// (sem diferenciar caixa) em toda a árvore sob a raiz do jogo.
     /// Devolve `None` para caminhos com diretório, nomes ausentes ou
     /// ambíguos (dois ou mais arquivos com o mesmo nome).
-    fn fallback_bare_name(&mut self, win_path: &str) -> Option<PathBuf> {
+    fn fallback_bare_name(&mut self, win_path: &str) -> Option<Resolved> {
         let name = bare_name(win_path)?;
         let key = name.to_ascii_lowercase();
-        let hits = self.ensure_basename_index().get(&key)?;
+        // Clona o vetor (encerra o empréstimo do índice) antes de filtrar
+        // por escopo, que pede `&self`.
+        let hits: Vec<Resolved> = self
+            .ensure_basename_index()
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        // No ISO, só vale o que está sob o diretório do exe (ver
+        // `in_game_scope`): a raiz do disco traz redist de sistema.
+        let hits: Vec<Resolved> = hits
+            .into_iter()
+            .filter(|r| self.in_game_scope(r))
+            .collect();
         if hits.len() == 1 {
             Some(hits[0].clone())
         } else {
@@ -257,22 +638,23 @@ impl FileTable {
     /// (dois ou mais arquivos casam o mesmo sufixo). Exige o caminho
     /// completo pedido, não só o nome: um diretório diferente no meio
     /// ("outro/x.txt" vs "sub/x.txt") NÃO casa.
-    fn fallback_suffix(&mut self, win_path: &str) -> Option<PathBuf> {
-        let mut p = win_path.replace('/', "\\");
-        if p.len() >= 2 && p.as_bytes()[1] == b':' {
-            p = p[2..].to_string();
-        }
-        let p = p.trim_start_matches('\\');
-        let comps: Vec<String> = p
-            .split('\\')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
+    fn fallback_suffix(&mut self, win_path: &str) -> Option<Resolved> {
+        let comps = normalize_comps(win_path);
+        let comps: Vec<String> = comps.iter().map(|c| c.to_ascii_lowercase()).collect();
         if comps.len() < 2 {
             return None; // nome simples: fallback_bare_name cobre
         }
-        let root = self.game_root.clone()?;
-        let hits = self.ensure_basename_index().get(&comps[comps.len() - 1])?;
+        let hits = self
+            .ensure_basename_index()
+            .get(&comps[comps.len() - 1])?
+            .clone();
+        // No ISO, só vale o que está sob o diretório do exe (ver
+        // `in_game_scope`): a raiz do disco traz redist de sistema.
+        let hits: Vec<Resolved> = hits
+            .iter()
+            .filter(|r| self.in_game_scope(r))
+            .cloned()
+            .collect();
         // Tenta o sufixo completo e, se não casar, sufixos cada vez mais
         // curtos (descartando componentes à esquerda). É o caso do Antz:
         // o jogo pede `\ANTZ_AUDIO\SFX\PC\GLOBAL\WAVS\button1.wav`, mas
@@ -289,12 +671,9 @@ impl FileTable {
         for len in (1..=comps.len()).rev() {
             let suffix = &comps[comps.len() - len..];
             let mut matches = Vec::new();
-            for cand in hits {
-                let rel = cand.strip_prefix(&root).ok()?;
-                let rel_comps: Vec<String> = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-                    .collect();
+            for cand in &hits {
+                // Relativo à raiz do jogo (no ISO, relativo ao exe dir).
+                let rel_comps = self.rel_comps_game(cand);
                 // Sufixo de comprimento 1 (só o basename) só vale quando o
                 // arquivo está na RAIZ do jogo: é o caso do Batman
                 // (`C:\game\osr.ini` -> `osr.ini` na raiz). Sem isso, um
@@ -302,6 +681,8 @@ impl FileTable {
                 // `sub/x.txt` pelo basename — os testes
                 // `fallback_nao_aplica_com_diretorio` e
                 // `fallback_sufixo_parcial_nao_casa` proíbem isso.
+                // Para raiz ISO, a "raiz" é o exe dir: o basename único
+                // resolve quando o arquivo está no exe dir.
                 if len == 1 && rel_comps.len() != 1 {
                     continue;
                 }
@@ -321,10 +702,27 @@ impl FileTable {
 
     /// Índice `basename minúsculo -> caminhos`, construído uma vez
     /// (preguiçoso) na primeira falha de resolução por nome simples.
-    fn ensure_basename_index(&mut self) -> &HashMap<String, Vec<PathBuf>> {
+    fn ensure_basename_index(&mut self) -> &HashMap<String, Vec<Resolved>> {
         if self.basename_index.is_none() {
-            let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
-            if let Some(root) = self.game_root.clone() {
+            let mut index: HashMap<String, Vec<Resolved>> = HashMap::new();
+            if let Some(iso) = self.iso.clone() {
+                // Raiz ISO: indexa o ISO inteiro.
+                for f in iso.list_files() {
+                    if f.is_dir {
+                        continue;
+                    }
+                    let name = f
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&f.path)
+                        .to_ascii_lowercase();
+                    index
+                        .entry(name)
+                        .or_default()
+                        .push(Resolved::Iso(f.path.clone()));
+                }
+            } else if let Some(root) = self.game_root.clone() {
                 collect_files(&root, &mut index);
             }
             self.basename_index = Some(index);
@@ -342,19 +740,32 @@ impl FileTable {
     pub fn read(&mut self, handle: u32, len: usize) -> Option<Vec<u8>> {
         let f = self.files.iter_mut().find(|f| f.handle == handle)?;
         let mut buf = vec![0u8; len];
-        match f.file.read(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                Some(buf)
-            }
-            Err(_) => None,
+        match &mut f.file {
+            OpenFileData::Host(file) => match file.read(&mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some(buf)
+                }
+                Err(_) => None,
+            },
+            OpenFileData::Iso(cursor) => match cursor.read(&mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some(buf)
+                }
+                Err(_) => None,
+            },
         }
     }
 
-    /// Escreve bytes num handle.
+    /// Escreve bytes num handle. Arquivos do ISO são somente leitura
+    /// (devolve `None`).
     pub fn write(&mut self, handle: u32, data: &[u8]) -> Option<usize> {
         let f = self.files.iter_mut().find(|f| f.handle == handle)?;
-        f.file.write(data).ok()
+        match &mut f.file {
+            OpenFileData::Host(file) => file.write(data).ok(),
+            OpenFileData::Iso(_) => None,
+        }
     }
 
     /// Move o ponteiro (`SetFilePointer`).
@@ -366,52 +777,73 @@ impl FileTable {
             2 => SeekFrom::End(dist),
             _ => return None,
         };
-        f.file.seek(pos).ok().map(|p| p as u32)
+        match &mut f.file {
+            OpenFileData::Host(file) => file.seek(pos).ok().map(|p| p as u32),
+            OpenFileData::Iso(cursor) => cursor.seek(pos).ok().map(|p| p as u32),
+        }
     }
 
     /// Posição atual do ponteiro.
     pub fn tell(&mut self, handle: u32) -> Option<u32> {
         let f = self.files.iter_mut().find(|f| f.handle == handle)?;
-        f.file.stream_position().ok().map(|p| p as u32)
+        match &mut f.file {
+            OpenFileData::Host(file) => file.stream_position().ok().map(|p| p as u32),
+            OpenFileData::Iso(cursor) => Some(cursor.position() as u32),
+        }
     }
 
     /// Tamanho do arquivo.
     pub fn size(&mut self, handle: u32) -> Option<u32> {
         let f = self.files.iter_mut().find(|f| f.handle == handle)?;
-        f.file.metadata().ok().map(|m| m.len() as u32)
+        match &f.file {
+            OpenFileData::Host(file) => file.metadata().ok().map(|m| m.len() as u32),
+            OpenFileData::Iso(cursor) => Some(cursor.get_ref().len() as u32),
+        }
     }
 
     /// Lê o conteúdo **completo** do arquivo de um handle (sem alterar a
     /// posição lógica para o chamador): usado pelo `CreateFileMappingA`.
     pub fn read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
         let f = self.files.iter_mut().find(|f| f.handle == handle)?;
-        let mut buf = Vec::new();
-        let saved = f.file.stream_position().ok()?;
-        f.file.seek(SeekFrom::Start(0)).ok()?;
-        f.file.read_to_end(&mut buf).ok()?;
-        let _ = f.file.seek(SeekFrom::Start(saved));
-        Some(buf)
+        match &mut f.file {
+            OpenFileData::Host(file) => {
+                let mut buf = Vec::new();
+                let saved = file.stream_position().ok()?;
+                file.seek(SeekFrom::Start(0)).ok()?;
+                file.read_to_end(&mut buf).ok()?;
+                let _ = file.seek(SeekFrom::Start(saved));
+                Some(buf)
+            }
+            OpenFileData::Iso(cursor) => Some(cursor.get_ref().clone()),
+        }
     }
 
-    /// Trunca o arquivo no tamanho dado (`SetEndOfFile`).
+    /// Trunca o arquivo no tamanho dado (`SetEndOfFile`). Arquivos do ISO
+    /// são somente leitura (devolve `false`).
     pub fn set_end(&mut self, handle: u32) -> bool {
         let f = match self.files.iter_mut().find(|f| f.handle == handle) {
             Some(f) => f,
             None => return false,
         };
-        match f.file.stream_position() {
-            Ok(pos) => f.file.set_len(pos).is_ok(),
-            Err(_) => false,
+        match &mut f.file {
+            OpenFileData::Host(file) => match file.stream_position() {
+                Ok(pos) => file.set_len(pos).is_ok(),
+                Err(_) => false,
+            },
+            OpenFileData::Iso(_) => false,
         }
     }
 
-    /// Faz flush.
+    /// Faz flush. Arquivos do ISO não têm nada para descarregar.
     pub fn flush(&mut self, handle: u32) -> bool {
         let f = match self.files.iter_mut().find(|f| f.handle == handle) {
             Some(f) => f,
             None => return false,
         };
-        f.file.flush().is_ok()
+        match &mut f.file {
+            OpenFileData::Host(file) => file.flush().is_ok(),
+            OpenFileData::Iso(_) => true,
+        }
     }
 
     /// Fecha um handle.
@@ -427,12 +859,28 @@ impl FileTable {
     /// Atributos de um caminho (`GetFileAttributesA`). Um override de
     /// `set_attributes` vence os atributos do host.
     pub fn attributes(&self, win_path: &str) -> u32 {
-        match self.resolve(win_path) {
-            Some(p) => {
+        match self.resolve_any(win_path) {
+            Some(Resolved::Host(p)) => {
                 if let Some(&a) = self.attr_overrides.get(&p) {
                     return a;
                 }
                 host_attributes(&p)
+            }
+            Some(Resolved::Iso(p)) => {
+                let key = p.to_ascii_lowercase();
+                if let Some(&a) = self.iso_attr_overrides.get(&key) {
+                    return a;
+                }
+                match self.iso.as_ref().and_then(|i| i.find(&p)) {
+                    Some(f) => {
+                        if f.is_dir {
+                            0x10
+                        } else {
+                            0x80
+                        }
+                    }
+                    None => u32::MAX,
+                }
             }
             None => u32::MAX,
         }
@@ -443,9 +891,14 @@ impl FileTable {
     /// funciona se o caminho existir (o Windows falha para caminho
     /// inexistente, com ERROR_FILE_NOT_FOUND).
     pub fn set_attributes(&mut self, win_path: &str, attrs: u32) -> bool {
-        match self.resolve(win_path) {
-            Some(p) => {
+        match self.resolve_any(win_path) {
+            Some(Resolved::Host(p)) => {
                 self.attr_overrides.insert(p, attrs);
+                true
+            }
+            Some(Resolved::Iso(p)) => {
+                self.iso_attr_overrides
+                    .insert(p.to_ascii_lowercase(), attrs);
                 true
             }
             None => false,
@@ -454,18 +907,30 @@ impl FileTable {
 
     /// Metadados `(attributes, size_lo, size_hi)` de um caminho.
     pub fn metadata_of(&self, win_path: &str) -> Option<(u32, u32, u32)> {
-        let p = self.resolve(win_path)?;
-        let md = std::fs::metadata(&p).ok()?;
-        let size = md.len();
-        let attrs = self
-            .attr_overrides
-            .get(&p)
-            .copied()
-            .unwrap_or_else(|| if md.is_dir() { 0x10 } else { 0x80 });
-        Some((attrs, size as u32, (size >> 32) as u32))
+        match self.resolve_any(win_path)? {
+            Resolved::Host(p) => {
+                let md = std::fs::metadata(&p).ok()?;
+                let size = md.len();
+                let attrs = self
+                    .attr_overrides
+                    .get(&p)
+                    .copied()
+                    .unwrap_or_else(|| if md.is_dir() { 0x10 } else { 0x80 });
+                Some((attrs, size as u32, (size >> 32) as u32))
+            }
+            Resolved::Iso(p) => {
+                let f = self.iso.as_ref()?.find(&p)?;
+                let attrs = self
+                    .iso_attr_overrides
+                    .get(&p.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or_else(|| if f.is_dir { 0x10 } else { 0x80 });
+                Some((attrs, f.size as u32, (f.size >> 32) as u32))
+            }
+        }
     }
 
-    /// Cria um diretório.
+    /// Cria um diretório. Num ISO, cria sob o `write_root`.
     pub fn create_dir(&self, win_path: &str) -> bool {
         match self.resolve_for_write(win_path) {
             Some(p) => std::fs::create_dir_all(p).is_ok(),
@@ -473,8 +938,24 @@ impl FileTable {
         }
     }
 
-    /// Remove um arquivo.
+    /// Remove um arquivo. Num ISO, só remove arquivos criados no
+    /// `write_root` (o ISO é somente leitura).
     pub fn remove(&self, win_path: &str) -> bool {
+        if self.iso.is_some() {
+            let comps = normalize_comps(win_path);
+            let root = match self.write_root.as_ref() {
+                Some(r) => r,
+                None => return false,
+            };
+            let mut cur = root.clone();
+            for comp in &comps {
+                match resolve_case_insensitive(&cur, comp) {
+                    Some(c) => cur = c,
+                    None => return false,
+                }
+            }
+            return std::fs::remove_file(cur).is_ok();
+        }
         match self.resolve(win_path) {
             Some(p) => std::fs::remove_file(p).is_ok(),
             None => false,
@@ -484,7 +965,51 @@ impl FileTable {
     /// Inicia uma enumeração (`FindFirstFileA`).
     pub fn find_first(&mut self, pattern: &str) -> Option<(u32, FindEntry)> {
         let (dir_part, file_mask) = split_pattern(pattern);
-        let dir = self.resolve(if dir_part.is_empty() { "\\" } else { &dir_part })?;
+        let dir = if dir_part.is_empty() {
+            "\\".to_string()
+        } else {
+            dir_part
+        };
+        // Raiz ISO: enumera do índice do ISO.
+        if self.iso.is_some() {
+            let resolved = self.resolve_any(&dir)?;
+            let iso_dir = match resolved {
+                Resolved::Iso(p) => p,
+                Resolved::Host(_) => return None,
+            };
+            let iso = self.iso.as_ref()?;
+            let mut entries = Vec::new();
+            for f in iso.list_dir(&iso_dir) {
+                let name = f
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&f.path)
+                    .to_string();
+                if !wildcard_match(&file_mask, &name) {
+                    continue;
+                }
+                entries.push(FindEntry {
+                    name,
+                    attributes: if f.is_dir { 0x10 } else { 0x20 },
+                    size: f.size as u32,
+                    creation_lo: 0xD000_0000,
+                    creation_hi: 0x01C0_0000,
+                });
+            }
+            if entries.is_empty() {
+                return None;
+            }
+            let handle = self.alloc();
+            let first = entries[0].clone();
+            self.finds.push(FindState {
+                handle,
+                entries,
+                index: 1,
+            });
+            return Some((handle, first));
+        }
+        let dir = self.resolve(&dir)?;
         let mut entries = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -603,6 +1128,20 @@ fn resolve_case_insensitive(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Normaliza um caminho Windows para componentes (tira o drive, troca
+/// `/` por `\`, tira as barras iniciais e os `.`).
+fn normalize_comps(win_path: &str) -> Vec<String> {
+    let mut p = win_path.replace('/', "\\");
+    if p.len() >= 2 && p.as_bytes()[1] == b':' {
+        p = p[2..].to_string();
+    }
+    let p = p.trim_start_matches('\\');
+    p.split('\\')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(|s| s.to_string())
+        .collect()
+}
+
 /// Devolve o nome puro quando `win_path` normalizado (mesma normalização
 /// de `resolve`: troca `/` por `\`, tira o drive, tira as barras iniciais)
 /// tem um único componente (ex.: "/effectstextures.txd" ->
@@ -627,7 +1166,7 @@ fn bare_name(win_path: &str) -> Option<String> {
 
 /// Coleta recursivamente todos os arquivos sob `dir` no índice por basename
 /// (minúsculo). Não segue links simbólicos; ignora erros de leitura.
-fn collect_files(dir: &Path, index: &mut HashMap<String, Vec<PathBuf>>) {
+fn collect_files(dir: &Path, index: &mut HashMap<String, Vec<Resolved>>) {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(_) => return,
@@ -641,7 +1180,10 @@ fn collect_files(dir: &Path, index: &mut HashMap<String, Vec<PathBuf>>) {
             collect_files(&entry.path(), index);
         } else if ft.is_file() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            index.entry(name).or_default().push(entry.path());
+            index
+                .entry(name)
+                .or_default()
+                .push(Resolved::Host(entry.path()));
         }
     }
 }
@@ -806,5 +1348,170 @@ mod tests {
             0
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Monta um ISO mínimo com `Data/Game.exe` (4 bytes "MZ.."), `Data/osr.ini`
+    /// ("OSR!") e `Readme.txt` na raiz ("Hello"). Devolve (caminho do ISO,
+    /// diretório de trabalho para escritas).
+    fn iso_for_table(tag: &str) -> (PathBuf, PathBuf) {
+        use std::io::Write;
+        let sector = 2048usize;
+        let mut img = vec![0u8; 26 * sector];
+        // PVD (setor 16): raiz LBA 20.
+        let pvd = 16 * sector;
+        img[pvd] = 1;
+        img[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+        img[pvd + 6] = 1;
+        img[pvd + 40..pvd + 44].copy_from_slice(b"TEST");
+        write_rec(&mut img, pvd + 156, 20, 2048, 0x02, &[0]);
+        // Terminador (setor 17).
+        let term = 17 * sector;
+        img[term] = 255;
+        img[term + 1..term + 6].copy_from_slice(b"CD001");
+        img[term + 6] = 1;
+        // Raiz (setor 20): ".", "..", "DATA" (dir LBA 21), "README.TXT;1" (LBA 23).
+        let root = 20 * sector;
+        let mut pos = root;
+        pos += write_rec(&mut img, pos, 20, 2048, 0x02, &[0]);
+        pos += write_rec(&mut img, pos, 20, 2048, 0x02, &[1]);
+        pos += write_rec(&mut img, pos, 21, 2048, 0x02, b"DATA");
+        pos += write_rec(&mut img, pos, 23, 5, 0x00, b"README.TXT;1");
+        let _ = pos;
+        // Data/ (setor 21): ".", "..", "GAME.EXE;1" (LBA 22, 4 bytes),
+        // "OSR.INI;1" (LBA 24, 4 bytes).
+        let data_dir = 21 * sector;
+        let mut pos = data_dir;
+        pos += write_rec(&mut img, pos, 21, 2048, 0x02, &[0]);
+        pos += write_rec(&mut img, pos, 20, 2048, 0x02, &[1]);
+        pos += write_rec(&mut img, pos, 22, 4, 0x00, b"GAME.EXE;1");
+        pos += write_rec(&mut img, pos, 24, 4, 0x00, b"OSR.INI;1");
+        let _ = pos;
+        img[22 * sector..22 * sector + 4].copy_from_slice(b"MZ\x90\x00");
+        img[23 * sector..23 * sector + 5].copy_from_slice(b"Hello");
+        img[24 * sector..24 * sector + 4].copy_from_slice(b"OSR!");
+        let iso_path = std::env::temp_dir().join(format!("emu-table-iso-{tag}-{}.iso", std::process::id()));
+        let mut f = File::create(&iso_path).unwrap();
+        f.write_all(&img).unwrap();
+        let work = std::env::temp_dir().join(format!("emu-table-work-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        (iso_path, work)
+    }
+
+    fn write_rec(buf: &mut [u8], at: usize, lba: u32, size: u32, flags: u8, name: &[u8]) -> usize {
+        let rec_len = 33 + name.len();
+        buf[at] = rec_len as u8;
+        buf[at + 2..at + 6].copy_from_slice(&lba.to_le_bytes());
+        buf[at + 10..at + 14].copy_from_slice(&size.to_le_bytes());
+        buf[at + 25] = flags;
+        buf[at + 32] = name.len() as u8;
+        buf[at + 33..at + 33 + name.len()].copy_from_slice(name);
+        rec_len
+    }
+
+    /// ISO montado: leitura vem do ISO (relativa ao exe dir `Data`),
+    /// case-insensitive, com fallback por basename para a raiz do ISO.
+    #[test]
+    fn iso_montado_leitura() {
+        let (iso_path, work) = iso_for_table("leitura");
+        let iso = IsoImage::open(&iso_path).unwrap();
+        let mut table = FileTable::new();
+        table.set_iso_root(iso, "Data", work.clone());
+        assert!(table.is_iso());
+        assert_eq!(table.iso_volume_label().as_deref(), Some("TEST"));
+        // Relativo ao exe dir (Data/): Game.exe e osr.ini.
+        let h = table.open("Game.exe", false, false, false);
+        assert_ne!(h, 0);
+        assert_eq!(table.read(h, 16).unwrap(), b"MZ\x90\x00");
+        assert_eq!(table.size(h), Some(4));
+        let h2 = table.open("C:\\OSR.INI", false, false, false);
+        assert_ne!(h2, 0);
+        assert_eq!(table.read(h2, 16).unwrap(), b"OSR!");
+        // Fallback por basename: Readme.txt está na RAIZ do ISO, fora do
+        // exe dir — o índice do ISO cobre o disco inteiro.
+        let h3 = table.open("/readme.txt", false, false, false);
+        assert_ne!(h3, 0);
+        assert_eq!(table.read(h3, 16).unwrap(), b"Hello");
+        // read_file_bytes (usado pelo carregador de DLLs).
+        assert_eq!(table.read_file_bytes("game.exe").unwrap(), b"MZ\x90\x00");
+        // Metadados e atributos.
+        assert_eq!(table.metadata_of("Game.exe").unwrap().1, 4);
+        assert_eq!(table.attributes("Game.exe"), 0x80);
+        assert_eq!(table.attributes("Data"), 0x10);
+        // find_first no ISO.
+        let (fh, first) = table.find_first("C:\\*.exe").unwrap();
+        assert_eq!(first.name, "GAME.EXE");
+        assert!(table.find_next(fh).is_none());
+        let _ = std::fs::remove_file(&iso_path);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// O Batman pede `C:\game\osr.ini` (diretório de instalação) mas o
+    /// arquivo está no exe dir como `osr.ini`: o fallback por sufixo de
+    /// comprimento 1 tem que casar no ISO (a "raiz" do jogo é o exe dir).
+    /// Sem isso o jogo não lê o `osr.ini`, não sabe o renderer e cai no
+    /// OpenGL (`opengl32.dll!glGetString` não implementado).
+    #[test]
+    fn iso_fallback_sufixo_osr_ini() {
+        let (iso_path, work) = iso_for_table("osr-ini");
+        let iso = IsoImage::open(&iso_path).unwrap();
+        let mut table = FileTable::new();
+        table.set_iso_root(iso, "Data", work.clone());
+        let h = table.open("C:\\game\\osr.ini", false, false, false);
+        assert_ne!(h, 0);
+        assert_eq!(table.read(h, 16).unwrap(), b"OSR!");
+        let _ = std::fs::remove_file(&iso_path);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// DLLs não carregam redist da raiz do disco: `read_file_bytes_exe_dir`
+    /// (usado pelo carregador de DLLs) só resolve sob o diretório do exe.
+    /// Um arquivo na raiz do ISO (fora do exe dir) NÃO é achado por ele —
+    /// é o caso da `msvcrt.dll`/`dsetup.dll` do Batman, que ficam na raiz
+    /// do disco e que o HLE já fornece. Já `read_file_bytes` (dados) ainda
+    /// acha a raiz pela resolução primária.
+    #[test]
+    fn iso_dll_nao_carrega_redist_da_raiz() {
+        let (iso_path, work) = iso_for_table("dll-raiz");
+        let iso = IsoImage::open(&iso_path).unwrap();
+        let mut table = FileTable::new();
+        table.set_iso_root(iso, "Data", work.clone());
+        // Sob o exe dir: acha.
+        assert_eq!(
+            table.read_file_bytes_exe_dir("game.exe").unwrap(),
+            b"MZ\x90\x00"
+        );
+        // Na raiz do ISO (fora do exe dir): NÃO acha (redist de sistema).
+        assert!(table.read_file_bytes_exe_dir("readme.txt").is_none());
+        // Mas a leitura de dados pela resolução primária ainda acha a raiz.
+        assert_eq!(table.read_file_bytes("readme.txt").unwrap(), b"Hello");
+        let _ = std::fs::remove_file(&iso_path);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// ISO montado: escrita vai para o workdir, nunca para o `.iso`.
+    #[test]
+    fn iso_montado_escrita_vai_para_workdir() {
+        let (iso_path, work) = iso_for_table("escrita");
+        let iso = IsoImage::open(&iso_path).unwrap();
+        let mut table = FileTable::new();
+        table.set_iso_root(iso, "Data", work.clone());
+        let h = table.open("savegame.dat", true, true, false);
+        assert_ne!(h, 0);
+        assert_eq!(table.write(h, b"SAVE").unwrap(), 4);
+        assert!(table.close(h));
+        // O arquivo existe no workdir, não no ISO.
+        assert!(work.join("savegame.dat").exists());
+        assert_eq!(std::fs::read(work.join("savegame.dat")).unwrap(), b"SAVE");
+        // E o ISO continua intacto (só leitura: não dá para escrever nele).
+        let h2 = table.open("Game.exe", true, false, false);
+        assert_ne!(h2, 0, "abrir para escrita um arquivo do ISO cai no workdir");
+        // Escrita num handle do ISO falha (somente leitura).
+        let h3 = table.open("Game.exe", false, false, false);
+        assert_ne!(h3, 0);
+        assert_eq!(table.write(h3, b"X"), None);
+        assert!(!table.set_end(h3));
+        let _ = std::fs::remove_file(&iso_path);
+        let _ = std::fs::remove_dir_all(&work);
     }
 }

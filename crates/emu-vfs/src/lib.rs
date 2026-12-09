@@ -8,8 +8,10 @@
 #![forbid(unsafe_code)]
 
 pub mod file_table;
+pub mod iso9660;
 
 pub use file_table::{FileTable, FindEntry};
+pub use iso9660::{IsoFile, IsoImage};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

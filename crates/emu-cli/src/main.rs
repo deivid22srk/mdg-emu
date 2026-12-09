@@ -157,8 +157,60 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     }
 }
 
+/// Diretório de trabalho para escritas quando o jogo roda de um ISO
+/// (o ISO é somente leitura). Determinístico por ISO (o nome do arquivo,
+/// higienizado), sob o temp do sistema — os saves do jogo sobrevivem
+/// entre execuções e o `.iso` nunca é tocado.
+fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
+    let stem = std::path::Path::new(iso_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "game".to_string());
+    let safe: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("mdgemu-{safe}-work"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
-    let bytes = std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?;
+    // Se o caminho é um `.iso`, monta o ISO, localiza o `.exe` dentro
+    // dele e lê os bytes do exe do ISO (sem extrair). Senão, lê o `.exe`
+    // do disco como antes.
+    let (bytes, iso_mount) = if path.to_ascii_lowercase().ends_with(".iso") {
+        let iso = emu_vfs::IsoImage::open(std::path::Path::new(path))
+            .map_err(emu_api::EmuError::Io)?;
+        let exe = iso.game_exe().ok_or_else(|| {
+            emu_api::EmuError::Io(format!("nenhum .exe encontrado no ISO {path}"))
+        })?;
+        let exe_path = exe.path.clone();
+        let exe_dir = exe_path
+            .rsplit_once('/')
+            .map(|(d, _)| d.to_string())
+            .unwrap_or_default();
+        let bytes = iso.read_file(&exe_path).ok_or_else(|| {
+            emu_api::EmuError::Io(format!("não consegui ler {exe_path} do ISO {path}"))
+        })?;
+        eprintln!(
+            "[iso] {path}: volume \"{}\" ({}), exe \"{exe_path}\"",
+            iso.volume_label(),
+            if iso.is_joliet() { "Joliet" } else { "ISO9660" },
+        );
+        (bytes, Some((iso, exe_dir)))
+    } else {
+        (
+            std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?,
+            None,
+        )
+    };
 
     let mut machine = emu_core::Machine::new()?;
     // Argumentos extras da linha de comando do guest (ex.: EMU_CMDLINE="-C3"
@@ -166,9 +218,19 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(args) = std::env::var("EMU_CMDLINE") {
         machine.cmdline_args = args;
     }
-    // A pasta do jogo vira `C:\` no guest.
-    if let Some(dir) = std::path::Path::new(path).parent() {
-        machine.files.set_root(dir.to_path_buf());
+    match iso_mount {
+        Some((iso, exe_dir)) => {
+            // A pasta do jogo vira `C:\` no guest; as escritas vão para
+            // um diretório de trabalho (o ISO é somente leitura).
+            let write_root = iso_work_dir(path);
+            machine.files.set_iso_root(iso, &exe_dir, write_root);
+        }
+        None => {
+            // A pasta do jogo vira `C:\` no guest.
+            if let Some(dir) = std::path::Path::new(path).parent() {
+                machine.files.set_root(dir.to_path_buf());
+            }
+        }
     }
     let img = machine.load_pe(&bytes)?;
     println!(

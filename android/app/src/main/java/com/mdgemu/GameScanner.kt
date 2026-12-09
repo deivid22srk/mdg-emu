@@ -5,7 +5,10 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.mdgemu.install.InstallableDetector
 import com.mdgemu.install.InstallableGame
+import com.mdgemu.install.Iso9660Reader
+import com.mdgemu.install.RandomAccessFileInput
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * Varre a pasta escolhida (SAF) e monta a lista de jogos.
@@ -24,6 +27,11 @@ import java.io.ByteArrayOutputStream
  *  5. detecta arquivos instaláveis (`.zip`, `.iso`, `.bin` + `.cue`) na
  *     mesma varredura — eles viram a seção "Para instalar" da biblioteca
  *     (ver [InstallableDetector]).
+ *  6. arquivos `.iso` que contêm um `.exe` de jogo (não-instalador) viram
+ *     jogos jogáveis direto do ISO, sem extrair — o launcher passa o
+ *     caminho do `.iso` ao core, que monta o ISO e localiza o `.exe`
+ *     dentro dele (mesma lógica de seleção do Rust). ISOs sem exe de jogo
+ *     (discos de instalação) continuam só como instaláveis.
  *
  * A leitura é síncrona; chame de uma thread de trabalho.
  */
@@ -57,14 +65,26 @@ object GameScanner {
         fun toInfo() = GameGrouping.ExeInfo(relativePath, fileName, sizeBytes)
     }
 
+    /** Um `.iso` encontrado na varredura (candidato a jogo direto do ISO). */
+    private data class IsoCandidate(
+        val iso: DocumentFile,
+        val fileName: String,
+        val relativePath: String,
+        /** Pasta do `.iso`, relativa à raiz ("" na raiz). */
+        val folderPrefix: String,
+        /** Imagens da pasta do `.iso` (para procurar a capa). */
+        val images: List<DocumentFile>,
+    )
+
     /** Varre a árvore e devolve os jogos e os instaláveis, ordenados por nome. */
     fun scan(context: Context, treeUri: Uri): ScanResult {
         val root = GameFolder.fromTree(context, treeUri) ?: return ScanResult(emptyList(), emptyList())
         val candidates = ArrayList<ExeCandidate>()
+        val isoCandidates = ArrayList<IsoCandidate>()
         val installableCandidates = ArrayList<InstallableDetector.ScannedFile>()
         val iconCache = GameIconCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
-        walk(root, "", 0, candidates, installableCandidates)
+        walk(root, "", 0, candidates, isoCandidates, installableCandidates)
         // Um jogo por pasta: todos os `.exe` de uma mesma pasta viram uma
         // única entrada, com o executável padrão selecionado. Nome, capa e
         // ícone vêm do `.exe` padrão.
@@ -88,19 +108,41 @@ object GameScanner {
                     executables = group.map { it.relativePath },
                 )
             }
-            .sortedBy { it.name.lowercase() }
+            .toMutableList()
+        // ISOs jogáveis: um `.iso` que contém um `.exe` de jogo vira um
+        // jogo direto do ISO (sem extrair). O nome vem do arquivo e a capa
+        // das imagens da pasta; sem ícone PE (a UI usa as iniciais).
+        val playableIsos = ArrayList<String>()
+        for (iso in isoCandidates) {
+            if (!isPlayableIso(treeUri, iso.relativePath)) continue
+            val cover = findCover(iso.iso, iso.fileName, iso.images)
+            games.add(
+                GameEntry(
+                    name = prettyName(iso.fileName),
+                    relativeExe = iso.relativePath,
+                    coverUri = cover,
+                    iconUri = null,
+                    folderLabel = iso.fileName.substringBeforeLast('.'),
+                    executables = listOf(iso.relativePath),
+                ),
+            )
+            playableIsos.add(iso.relativePath)
+        }
+        games.sortBy { it.name.lowercase() }
         // Jogos já instalados não aparecem para instalar: o arquivo de
         // origem é mantido por padrão após instalar, então sem este filtro
         // ele seria redetectado como instalável a cada varredura.
         val installedFolders = games.mapNotNull { game ->
             game.groupKey.takeIf { '/' in game.relativeExe }
         }
+        // ISOs jogáveis não aparecem para instalar (já estão na biblioteca).
+        val installables = InstallableDetector.filterInstalled(
+            InstallableDetector.detect(installableCandidates),
+            installedFolders,
+        ).filterNot { it.relativePath in playableIsos }
         return ScanResult(
             games = games,
-            installables = InstallableDetector.filterInstalled(
-                InstallableDetector.detect(installableCandidates),
-                installedFolders,
-            ),
+            installables = installables,
         )
     }
 
@@ -109,12 +151,14 @@ object GameScanner {
         prefix: String,
         depth: Int,
         out: MutableList<ExeCandidate>,
+        isos: MutableList<IsoCandidate>,
         candidates: MutableList<InstallableDetector.ScannedFile>,
     ) {
         if (depth > 2) return
         val children = dir.listFiles()
-        // Primeiro passa: coleta exes e imagens desta pasta.
+        // Primeiro passa: coleta exes, ISOs e imagens desta pasta.
         val exes = ArrayList<Pair<DocumentFile, String>>()
+        val isoFiles = ArrayList<Pair<DocumentFile, String>>()
         val images = ArrayList<DocumentFile>()
         val subdirs = ArrayList<DocumentFile>()
         for (child in children) {
@@ -133,7 +177,25 @@ object GameScanner {
                         InstallableDetector.ScannedFile(name, rel, child.length()),
                     )
                 }
+                if (ext == "iso") {
+                    isoFiles.add(child to name)
+                }
             }
+        }
+
+        // ISOs: candidatos a jogo direto do ISO (a jogabilidade é decidida
+        // no scan, lendo o ISO; aqui só coleta).
+        for ((iso, fileName) in isoFiles) {
+            val rel = if (prefix.isEmpty()) fileName else "$prefix/$fileName"
+            isos.add(
+                IsoCandidate(
+                    iso = iso,
+                    fileName = fileName,
+                    relativePath = rel,
+                    folderPrefix = prefix,
+                    images = images.toList(),
+                ),
+            )
         }
 
         val folderSegments = prefix.split('/').filter { it.isNotBlank() }
@@ -158,7 +220,31 @@ object GameScanner {
             val name = sub.name ?: continue
             if (name.startsWith(".")) continue
             val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
-            walk(sub, childPrefix, depth + 1, out, candidates)
+            walk(sub, childPrefix, depth + 1, out, isos, candidates)
+        }
+    }
+
+    /**
+     * Um `.iso` é jogável direto quando contém um `.exe` que não é
+     * instalador/utilitário (mesma exclusão do [GameGrouping]). Precisa do
+     * caminho POSIX do ISO (árvores SAF que não mapeiam para POSIX não dão
+     * para abrir — o ISO fica só como instalável, sem quebrar nada).
+     */
+    private fun isPlayableIso(treeUri: Uri, relativeIso: String): Boolean {
+        val root = GameFolder.treeUriToPath(treeUri) ?: return false
+        val file = File(root, relativeIso.replace('/', File.separatorChar))
+        if (!file.isFile) return false
+        return try {
+            RandomAccessFileInput(file).use { input ->
+                Iso9660Reader(input).listFiles().any { isoFile ->
+                    val name = isoFile.path.substringAfterLast('/')
+                    val folderSegments = isoFile.path.split('/').dropLast(1)
+                    name.lowercase().endsWith(".exe") &&
+                        !GameGrouping.isExcludedExe(name, folderSegments)
+                }
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

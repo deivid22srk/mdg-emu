@@ -1789,39 +1789,33 @@ impl Machine {
         }
     }
 
-    fn read_guest_dll_bytes(&self, short: &str) -> Option<Vec<u8>> {
-        let root = self.files.game_root.clone()?;
-        // Procura na raiz, em `Data/` e em `Data/dll/`.
+    fn read_guest_dll_bytes(&mut self, short: &str) -> Option<Vec<u8>> {
+        // Procura na raiz do jogo (o diretório do exe), em `dll/`, em
+        // `Data/` e em `Data/dll/`/`Data/bin/`.
         //
-        // ATENÇÃO: `game_root` é o diretório do EXE (para o Batman,
+        // ATENÇÃO: a raiz é o diretório do EXE (para o Batman,
         // `.../Data/`), não a raiz do jogo. As DLLs do jogo ficam em
         // `Data/` (direto) e em `Data/dll/` — e o jogo carrega as de
         // `dll/` com o caminho relativo (`LoadLibraryA("dll/cinDLL_vf.dll")`).
         // Antes só existia `root/Data/dll/` (= `Data/Data/dll/`, inexistente),
         // então `cinDLL_vf.dll` nunca era encontrada: o LoadLibraryA caía no
         // handle sintético e todo GetProcAddress dela virava thunk.
-        let candidates = [
-            root.join(short),
-            root.join("dll").join(short),
-            root.join("Data").join(short),
-            root.join("Data").join("dll").join(short),
-            root.join("Data").join("bin").join(short),
-        ];
-        for c in candidates {
-            if let Ok(b) = std::fs::read(&c) {
+        //
+        // Usa `FileTable::read_file_bytes_exe_dir` (não `std::fs` direto):
+        // funciona tanto para raiz de diretório quanto para ISO montado, e
+        // no ISO NÃO cai para a raiz do disco — a raiz traz redist de
+        // sistema (`msvcrt.dll`, `dsetup.dll`) que o HLE já fornece e que
+        // não pode ser carregada (a `msvcrt.dll` do disco importa
+        // `GetCommandLineW`, que o HLE não implementa).
+        for cand in [
+            short.to_string(),
+            format!("dll\\{short}"),
+            format!("Data\\{short}"),
+            format!("Data\\dll\\{short}"),
+            format!("Data\\bin\\{short}"),
+        ] {
+            if let Some(b) = self.files.read_file_bytes_exe_dir(&cand) {
                 return Some(b);
-            }
-        }
-        // Busca sem diferenciar caixa no diretório do jogo e em `dll/`.
-        for dir in [root.clone(), root.join("dll")] {
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    if e.file_name().to_string_lossy().eq_ignore_ascii_case(short) {
-                        if let Ok(b) = std::fs::read(e.path()) {
-                            return Some(b);
-                        }
-                    }
-                }
             }
         }
         None

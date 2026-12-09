@@ -13,6 +13,7 @@ emu-api = { path = "../emu-api" }
 emu-core = { path = "../emu-core" }
 emu-gpu = { path = "../emu-gpu" }
 emu-input = { path = "../emu-input" }
+emu-vfs = { path = "../emu-vfs" }
 jni = "0.21"
 
 [target.'cfg(target_os = "android")'.dependencies]
