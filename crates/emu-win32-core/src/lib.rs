@@ -5664,9 +5664,15 @@ fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // CreateEventA(attrs, manualReset, initialState, name).
+    // O `bManualReset` era ignorado e todo evento se comportava como
+    // manual-reset: um evento auto-reset sinalizado uma vez ficava
+    // sinalizado para sempre (o `WaitForSingleObject` seguinte voltava
+    // imediatamente sem novo disparo). Isso quebra o padrão canônico de
+    // streaming do DirectSound, que usa eventos auto-reset.
+    let manual_reset = ctx.arg32(1)? != 0;
     let initial = ctx.arg32(2)? as i32;
     let name = sync_create_name(ctx, 3)?;
-    let h = ctx.create_sync(1, initial, i32::MAX);
+    let h = ctx.create_event(manual_reset, initial);
     register_named_sync(&name, h);
     Ok(h)
 }

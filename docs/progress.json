@@ -280,18 +280,18 @@
       {
         "name": "IDirectSoundNotify8",
         "total": 1,
-        "implemented": 0,
-        "partial": 1,
+        "implemented": 1,
+        "partial": 0,
         "stub": 0,
-        "percent": 0
+        "percent": 100
       }
     ],
     "total": {
       "total": 68,
-      "implemented": 67,
-      "partial": 1,
+      "implemented": 68,
+      "partial": 0,
       "stub": 0,
-      "percent": 99
+      "percent": 100
     }
   },
   "d3d8_entry_points": {

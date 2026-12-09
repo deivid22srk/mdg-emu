@@ -264,14 +264,24 @@ pub trait HleContext {
 
     /// Cria um objeto de sincronização: `kind` 0=semáforo (count inicial e
     /// máximo), 1=evento (count != 0 = sinalizado), 2=mutex. Devolve o handle.
+    /// Eventos criados aqui são manual-reset (o comportamento histórico).
     fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32;
+
+    /// Cria um evento Win32 (`CreateEventA`): `manual_reset` é o
+    /// `bManualReset` do chamador. A implementação padrão trata todo
+    /// evento como manual-reset (o comportamento histórico); `Machine`
+    /// guarda o flag e implementa auto-reset de verdade.
+    fn create_event(&mut self, _manual_reset: bool, initial: i32) -> u32 {
+        self.create_sync(1, initial, i32::MAX)
+    }
 
     /// Estado atual (`count`) de um objeto de sincronização, se existir.
     fn sync_count(&self, handle: u32) -> Option<i32>;
 
     /// Tenta **adquirir** (decrementar) um objeto de sincronização. Devolve
     /// `true` se conseguiu (era sinalizado). Semáforo: count -= 1. Mutex: fica
-    /// "não sinalizado". Evento: continua sinalizado (manual).
+    /// "não sinalizado". Evento manual-reset: continua sinalizado. Evento
+    /// auto-reset: consome o sinal (count = 0), como no Windows.
     fn try_acquire_sync(&mut self, handle: u32) -> bool;
 
     /// Libera `n` de um semáforo (ou sinaliza evento/mutex).
