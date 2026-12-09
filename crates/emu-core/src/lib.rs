@@ -1677,6 +1677,18 @@ pub struct GuestModule {
     pub exports: std::collections::HashMap<String, Address>,
 }
 
+/// `true` se `op2` (segundo byte após `0F`) é uma op SSE/MMX coberta por
+/// `decode_sse()` em emu-cpu — usado só pelo detalhe SSE do histograma
+/// `EMU_OPSTATS`. Faixas: moves 10–17, moves/cvt/comis 28–2F, FP 50–5F,
+/// vetores inteiros 60–76, 7E/7F, fences 0F AE, cmp/shuf C2/C4/C5/C6,
+/// vetores inteiros D1–F6 e F8–FE. Fora ficam EMMS (77), PREFETCH
+/// (0D/18–1F), MASKMOVQ (F7) e o resto do mapa 0F.
+fn is_sse_op2(op2: u8) -> bool {
+    matches!(op2,
+        0x10..=0x17 | 0x28..=0x2F | 0x50..=0x5F | 0x60..=0x76 | 0x7E | 0x7F
+        | 0xAE | 0xC2 | 0xC4 | 0xC5 | 0xC6 | 0xD1..=0xF6 | 0xF8..=0xFE)
+}
+
 impl Machine {
     /// Cria uma máquina com memória reservada e HLE mínimo registrado.
     pub fn new() -> EmuResult<Self> {
@@ -2863,14 +2875,24 @@ impl Machine {
                     }
                 }
             }
+            // Mnemônico da instrução que o interpretador vai executar
+            // (diagnóstico `EMU_OPSTATS`): captura ANTES do `step`, porque
+            // o `step` avança o `eip` antes de executar — ler depois
+            // atribuiria a instrução SEGUINTE (off-by-one do histograma
+            // antigo; os baselines do agente de performance foram medidos
+            // com ele, então os totais agregados continuam comparáveis mas
+            // os buckets individuais mudam levemente).
+            let op_mnemonic = if std::env::var("EMU_OPSTATS").is_ok() {
+                self.current_mnemonic()
+            } else {
+                None
+            };
             match self.interp.step(&mut self.regs, &mut self.mem) {
                 Ok(StepResult::Continue) => {
                     // Histograma de instruções executadas pelo interpretador
                     // (diagnóstico `EMU_OPSTATS`): mostra onde estender o JIT.
-                    if std::env::var("EMU_OPSTATS").is_ok() {
-                        if let Some(mn) = self.current_mnemonic() {
-                            *self.op_stats.entry(mn).or_insert(0) += 1;
-                        }
+                    if let Some(mn) = op_mnemonic {
+                        *self.op_stats.entry(mn).or_insert(0) += 1;
                     }
                     // Trap de entrada (diagnóstico).
                     if let Some(t) = self.trap_entry {
@@ -3465,6 +3487,12 @@ impl Machine {
         let mut b = [0u8; 1];
         self.mem.read(self.regs.eip, &mut b).ok()?;
         let op = b[0];
+        // Detalhe SSE (diagnóstico): para `0F op2` e `66/F2/F3 0F op2`,
+        // devolve `sse:<prefixo>_<op2>` em vez do agregado `two_byte` /
+        // `op_66`, para rankear as ops SSE que dominam o fallback do JIT.
+        if let Some(sse) = self.sse_mnemonic_detail(op) {
+            return Some(sse);
+        }
         Some(
             match op {
                 0x50..=0x5F => {
@@ -3509,6 +3537,32 @@ impl Machine {
             }
             .to_string(),
         )
+    }
+
+    /// Detalhe SSE para o histograma, ou `None` quando não é uma op SSE.
+    ///
+    /// Lê os bytes seguintes à instrução em `eip` (pode falhar no fim de
+    /// página — aí o agregado continua valendo). O conjunto de op2 é o
+    /// mesmo de `decode_sse()` em emu-cpu.
+    fn sse_mnemonic_detail(&self, op: u8) -> Option<String> {
+        let mut rest = [0u8; 2];
+        let n = self
+            .mem
+            .read(self.regs.eip.wrapping_add(1), &mut rest)
+            .map(|_| 2)
+            .unwrap_or(0);
+        let (prefix, op2) = match op {
+            0x0F if n >= 1 => (None, rest[0]),
+            0x66 | 0xF2 | 0xF3 if n >= 2 && rest[0] == 0x0F => (Some(op), rest[1]),
+            _ => return None,
+        };
+        if !is_sse_op2(op2) {
+            return None;
+        }
+        Some(match prefix {
+            Some(p) => format!("sse:{p:02x}_{op2:02x}"),
+            None => format!("sse:--_{op2:02x}"),
+        })
     }
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
