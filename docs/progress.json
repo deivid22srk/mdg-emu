@@ -16,18 +16,18 @@
     {
       "name": "IDirect3DDevice8",
       "total": 94,
-      "implemented": 92,
-      "partial": 2,
+      "implemented": 94,
+      "partial": 0,
       "stub": 0,
-      "percent": 98
+      "percent": 100
     },
     {
       "name": "IDirect3DCubeTexture8",
       "total": 16,
-      "implemented": 15,
-      "partial": 1,
+      "implemented": 16,
+      "partial": 0,
       "stub": 0,
-      "percent": 94
+      "percent": 100
     },
     {
       "name": "IDirect3DTexture8",
@@ -96,10 +96,10 @@
   ],
   "total": {
     "total": 195,
-    "implemented": 192,
-    "partial": 3,
+    "implemented": 195,
+    "partial": 0,
     "stub": 0,
-    "percent": 98
+    "percent": 100
   },
   "win32": {
     "interfaces": [
