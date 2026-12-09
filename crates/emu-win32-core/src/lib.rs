@@ -4500,6 +4500,39 @@ fn crt_strncpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(dst)
 }
 
+fn crt_wcstombs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `size_t wcstombs(char *mbstr, const wchar_t *wcstr, size_t count)`:
+    // converte a string wide para multibyte no locale "C" (só ASCII é
+    // conversível; qualquer unidade > 0x7F é erro). O ctor do
+    // CInputDI5Device do Batman (input_vf.dll, 0x6754e790) usa para
+    // converter o GUID formatado por StringFromGUID2 para char, logo
+    // depois do `StringFromGUID2`. Devolve os bytes escritos SEM o NUL,
+    // ou (size_t)-1 em erro; se `count` corta antes do NUL, o resultado
+    // não é terminado e devolve `count`; com `mbstr` NULL devolve os
+    // bytes necessários (sem o NUL).
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    if src == 0 {
+        return Ok(u32::MAX); // (size_t)-1
+    }
+    let w = ctx.memory_read_wide(src, 1 << 20)?;
+    if w.iter().any(|&c| c > 0x7F) {
+        return Ok(u32::MAX); // (size_t)-1: não conversível no locale "C"
+    }
+    if dst == 0 {
+        return Ok(w.len() as u32);
+    }
+    let mut out: Vec<u8> = w.iter().map(|&c| c as u8).collect();
+    out.push(0);
+    let m = out.len().min(count);
+    if m > 0 {
+        ctx.memory_write_buf(dst, &out[..m])?;
+    }
+    let written = if m < out.len() { m } else { out.len() - 1 };
+    Ok(written as u32)
+}
+
 fn crt_strchr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let s = ctx.arg32(0)?;
     let c = ctx.arg32(1)? as u8;
@@ -5846,6 +5879,7 @@ pub fn msvcrt_module() -> HleModule {
             g("_strcmpi", 2, crt_stricmp),
             g("strcpy", 2, crt_strcpy),
             g("strncpy", 3, crt_strncpy),
+            g("wcstombs", 3, crt_wcstombs),
             g("strchr", 2, crt_strchr),
             g("strrchr", 2, crt_strrchr),
             g("strstr", 2, crt_strstr),

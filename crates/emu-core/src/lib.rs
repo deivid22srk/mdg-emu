@@ -281,6 +281,40 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         }
         Ok(0x8004_0154) // REGDB_E_CLASSNOTREG — classe não registrada
     }
+    // StringFromGUID2(rguid, lpsz, cchMax): formata o GUID como
+    // "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (38 chars + NUL) em
+    // UTF-16. O ctor do CInputDI5Device do Batman (input_vf.dll,
+    // 0x6754e77a) usa para nomear o device; sem ele o boot morria com
+    // `UnimplementedImport` — o QI do round 7 destravou o caminho até
+    // aqui (o callback passou do QI para o `new`). Devolve o nº de
+    // caracteres escritos INCLUINDO o NUL (39), ou 0 se o buffer é
+    // pequeno demais (cchMax < 39) ou os ponteiros são NULL.
+    fn string_from_guid2(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let rguid = ctx.arg32(0)?;
+        let lpsz = ctx.arg32(1)?;
+        let cch_max = ctx.arg32(2)?;
+        // 39 unidades UTF-16: 38 chars + NUL.
+        if rguid == 0 || lpsz == 0 || cch_max < 39 {
+            return Ok(0);
+        }
+        let mut guid = [0u8; 16];
+        ctx.memory_read_buf(rguid, &mut guid)?;
+        let d1 = u32::from_le_bytes(guid[0..4].try_into().unwrap());
+        let d2 = u16::from_le_bytes(guid[4..6].try_into().unwrap());
+        let d3 = u16::from_le_bytes(guid[6..8].try_into().unwrap());
+        let d4 = &guid[8..16];
+        let s = format!(
+            "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+            d1, d2, d3, d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+        );
+        debug_assert_eq!(s.chars().count(), 38);
+        let mut bytes = Vec::with_capacity(39 * 2);
+        for w in s.encode_utf16().chain(std::iter::once(0u16)) {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        ctx.memory_write_buf(lpsz, &bytes)?;
+        Ok(39)
+    }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
         dll: "ole32.dll",
         name,
@@ -298,6 +332,7 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             f("CoTaskMemFree", 1, co_task_mem_free),
             f("CoTaskMemRealloc", 2, co_task_mem_realloc),
             f("CoGetMalloc", 2, co_get_malloc),
+            f("StringFromGUID2", 3, string_from_guid2),
         ],
     }
 }
@@ -812,8 +847,13 @@ pub fn dinput_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     // DirectInputCreateA(hinst, version, ppDirectInput, pUnkOuter)
     fn direct_input_create_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // DirectInputCreateA(hinst, dwVersion, lplpDirectInput, punkOuter).
+        // A versão (0x0500/0x0700/0x0800) vai em `data[0]`: o `EnumDevices`
+        // e o `GetDeviceInfo` codificam o dwDevType no esquema dessa
+        // versão (ver `dev_type_for_version` em d3d8.rs).
+        let version = ctx.arg32(1)?;
         let out = ctx.arg32(2)?;
-        let obj = ctx.create_com("IDirectInput", IDIRECTINPUT, &[0; 4]);
+        let obj = ctx.create_com("IDirectInput", IDIRECTINPUT, &[version, 0, 0, 0]);
         if out != 0 {
             ctx.memory_write_u32(out, obj)?;
         }
@@ -846,10 +886,13 @@ pub fn dinput8_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     // DirectInput8Create(hinst, version, riid, ppvOut, pUnkOuter)
     fn direct_input8_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // DirectInput8Create(hinst, dwVersion, riid, ppvOut, pUnkOuter).
+        // A versão vai em `data[0]` (mesmo motivo do `DirectInputCreateA`).
+        let version = ctx.arg32(1)?;
         let out = ctx.arg32(3)?;
-        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[0; 6]);
-        // Slots de `data`: [0..3] livres, [4]=hinst de `Initialize`,
-        // [5]=versão de `Initialize`.
+        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[version, 0, 0, 0, 0, 0]);
+        // Slots de `data`: [0]=versão pedida na criação, [1..3] livres,
+        // [4]=hinst de `Initialize`, [5]=versão de `Initialize`.
         if out != 0 {
             ctx.memory_write_u32(out, obj)?;
         }

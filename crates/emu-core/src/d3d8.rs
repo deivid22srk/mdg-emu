@@ -1845,10 +1845,47 @@ const GUID_EMU_GAMEPAD: [u8; 16] = [
     0x62, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
 ];
 
-/// `DI8DEVTYPE_*` (byte alto = classe, byte baixo = subtipo).
+/// `DI8DEVTYPE_*`: byte baixo = tipo, segundo byte = subtipo.
 const DI8DEVTYPE_KEYBOARD: u32 = 0x13;
 const DI8DEVTYPE_MOUSE: u32 = 0x12;
 const DI8DEVTYPE_GAMEPAD: u32 = 0x15;
+
+// Esquema pré-DX8 de dwDevType (DI5/DI7): byte baixo = `DIDEVTYPE_*`,
+// segundo byte = subtipo. O esquema DX8 põe 0x10 no byte baixo — e o
+// Batman (DI5, versão 0x0500) rejeita: o switch do ctor do
+// CInputDI5Device só aceita 2/3/4 (ver batman-input7-findings.md). O
+// Wine passa `This->dwVersion` para a enumeração pelo mesmo motivo — a
+// codificação depende da versão pedida pelo cliente.
+const DIDEVTYPE_MOUSE: u32 = 2;
+const DIDEVTYPE_KEYBOARD: u32 = 3;
+const DIDEVTYPE_JOYSTICK: u32 = 4;
+/// Subtipo "standard" (2) nos dois esquemas: PCENH (teclado),
+/// TRADITIONAL (mouse), STANDARD (joystick).
+const DIDEVSUBTYPE_STANDARD: u32 = 2;
+
+/// dwDevType do dispositivo para a versão de DirectInput do cliente:
+/// DI8 (0x0800+) usa o esquema `DI8DEVTYPE_*`; DI5/DI7 usam o esquema
+/// pré-DX8. Versão desconhecida (0 — p.ex. dispatch direto nos testes)
+/// mantém o comportamento atual (DI8). O gamepad apresenta-se como
+/// JOYSTICK no esquema antigo — o Batman não tem caso para GAMEPAD (5)
+/// no switch do ctor.
+fn dev_type_for_version(kind: u32, version: u32) -> u32 {
+    if version != 0 && version < 0x0800 {
+        let sub = DIDEVSUBTYPE_STANDARD << 8;
+        return match kind {
+            INPUT_DEV_KEYBOARD => sub | DIDEVTYPE_KEYBOARD,
+            INPUT_DEV_MOUSE => sub | DIDEVTYPE_MOUSE,
+            INPUT_DEV_GAMEPAD => sub | DIDEVTYPE_JOYSTICK,
+            _ => 0,
+        };
+    }
+    match kind {
+        INPUT_DEV_KEYBOARD => DI8DEVTYPE_KEYBOARD,
+        INPUT_DEV_MOUSE => DI8DEVTYPE_MOUSE,
+        INPUT_DEV_GAMEPAD => DI8DEVTYPE_GAMEPAD,
+        _ => 0,
+    }
+}
 
 /// Monta um `DIDEVICEINSTANCEA` (580 bytes) para um dispositivo.
 fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name: &str) -> [u8; 580] {
@@ -3053,9 +3090,12 @@ fn idirect_input8(
                 // Slots de `data`: [0]=kind, [1]=hwnd, [2]=flags,
                 // [3]=formato, [4]=evento de `SetEventNotification`,
                 // [5]=formato de `BuildActionMap`, [6]=formato de
-                // `SetActionMap`, [7]=hinst de `Initialize`.
-                // 8 slots (o `com_set_data` ignora índices fora do vetor).
-                vec![kind, 0, 0, 0, 0, 0, 0, 0],
+                // `SetActionMap`, [7]=hinst de `Initialize`, [8]=versão do
+                // DirectInput do criador (para o `GetDeviceInfo`
+                // codificar o dwDevType no esquema certo — ver
+                // `dev_type_for_version`).
+                // 9 slots (o `com_set_data` ignora índices fora do vetor).
+                vec![kind, 0, 0, 0, 0, 0, 0, 0, m.com_data(this, 0)],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, dev)?;
@@ -3087,17 +3127,22 @@ fn idirect_input8(
             let want_mouse = matches!(dev_class, 0 | 1 | 2);
             let want_gamepad = matches!(dev_class, 0 | 1 | 4);
             if callback != 0 {
+                // A versão do DirectInput do cliente (guardada em
+                // `data[0]` do objeto na criação) decide o esquema de
+                // dwDevType — ver `dev_type_for_version`.
+                let version = m.com_data(this, 0);
                 let mut devices: Vec<([u8; 16], u32, &str, &str)> = Vec::new();
                 if want_keyboard {
-                    devices.push((GUID_SYS_KEYBOARD, DI8DEVTYPE_KEYBOARD, "Keyboard", "Keyboard"));
+                    devices.push((GUID_SYS_KEYBOARD, INPUT_DEV_KEYBOARD, "Keyboard", "Keyboard"));
                 }
                 if want_mouse {
-                    devices.push((GUID_SYS_MOUSE, DI8DEVTYPE_MOUSE, "Mouse", "Mouse"));
+                    devices.push((GUID_SYS_MOUSE, INPUT_DEV_MOUSE, "Mouse", "Mouse"));
                 }
                 if want_gamepad {
-                    devices.push((GUID_EMU_GAMEPAD, DI8DEVTYPE_GAMEPAD, "Gamepad", "Gamepad"));
+                    devices.push((GUID_EMU_GAMEPAD, INPUT_DEV_GAMEPAD, "Gamepad", "Gamepad"));
                 }
-                for (guid, dev_type, inst_name, prod_name) in devices {
+                for (guid, kind, inst_name, prod_name) in devices {
+                    let dev_type = dev_type_for_version(kind, version);
                     let buf = did_instance(guid, dev_type, inst_name, prod_name);
                     let addr = m.guest_alloc(DIDEVICEINSTANCE_SIZE, 4);
                     if addr == 0 {
@@ -3498,12 +3543,16 @@ fn idirect_input_device8(
                 Ok((DIERR_INVALIDPARAM, 1))
             } else {
                 let kind = m.com_data(this, 0);
-                let (guid, dev_type, name) = match kind {
-                    INPUT_DEV_KEYBOARD => (GUID_SYS_KEYBOARD, DI8DEVTYPE_KEYBOARD, "Keyboard"),
-                    INPUT_DEV_MOUSE => (GUID_SYS_MOUSE, DI8DEVTYPE_MOUSE, "Mouse"),
-                    INPUT_DEV_GAMEPAD => (GUID_EMU_GAMEPAD, DI8DEVTYPE_GAMEPAD, "Gamepad"),
-                    _ => ([0u8; 16], 0, ""),
+                let version = m.com_data(this, 8);
+                let (guid, name) = match kind {
+                    INPUT_DEV_KEYBOARD => (GUID_SYS_KEYBOARD, "Keyboard"),
+                    INPUT_DEV_MOUSE => (GUID_SYS_MOUSE, "Mouse"),
+                    INPUT_DEV_GAMEPAD => (GUID_EMU_GAMEPAD, "Gamepad"),
+                    _ => ([0u8; 16], ""),
                 };
+                // dwDevType no esquema da versão do criador (ver
+                // `dev_type_for_version`).
+                let dev_type = dev_type_for_version(kind, version);
                 let dw_size = m.memory_read_u32(out).unwrap_or(0);
                 if dw_size != 0 && dw_size < DIDEVICEINSTANCE_SIZE {
                     Ok((DIERR_INVALIDPARAM, 1))
@@ -4665,6 +4714,33 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         0xD0, 0x9A, 0x1B, 0x65, 0xC7, 0x0F, 0xA9, 0x4A, 0x95, 0x38, 0xD8, 0x99, 0x31, 0x01, 0x07,
         0x41,
     ];
+    // IIDs versionados do device DirectInput (bytes little-endian).
+    // No Windows real o mesmo objeto implementa todos: os 27 primeiros
+    // slots da vtable coincidem entre v1/v2/v7/v8 (GetDeviceState slot 9,
+    // Poll 25, SendDeviceData 26), então devolver `this` é seguro.
+    // O Batman (input_vf.dll, callback 0x6754f020) pede
+    // IID_IDirectInputDevice2 no device criado por CreateDevice; sem
+    // aceitar, o callback dá Release e nenhum device DI5 é criado.
+    // IID_IDirectInputDevice = {5944E680-C92E-11CF-BFC7-444553540000}
+    const IID_DIDEVICE: [u8; 16] = [
+        0x80, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00,
+        0x00,
+    ];
+    // IID_IDirectInputDevice2 = {5944E682-C92E-11CF-BFC7-444553540000}
+    const IID_DIDEVICE2: [u8; 16] = [
+        0x82, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00,
+        0x00,
+    ];
+    // IID_IDirectInputDevice7 = {5944E683-C92E-11CF-BFC7-444553540000}
+    const IID_DIDEVICE7: [u8; 16] = [
+        0x83, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00,
+        0x00,
+    ];
+    // IID_IDirectInputDevice8 = {5944E684-C92E-11CF-BFC7-444553540000}
+    const IID_DIDEVICE8: [u8; 16] = [
+        0x84, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00,
+        0x00,
+    ];
     // Interfaces extras: devolvemos um objeto próprio com a vtable certa (a
     // contagem de métodos importa: o engine chama índices específicos).
     //
@@ -4765,6 +4841,20 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         // `IKsPropertySet` (que é a vtable que usamos).
         "EAXPropertySet" => {
             if guid == IID_EAX || guid == IID_IKSPROPERTYSET {
+                Some(guid)
+            } else {
+                None
+            }
+        }
+        // O device DirectInput responde a todos os IIDs versionados
+        // (v1/v2/v7/v8) — ver as consts acima. Devolve `this` com
+        // AddRef (o caminho `accept` abaixo), como o Windows real.
+        "IDirectInputDevice8" => {
+            if guid == IID_DIDEVICE
+                || guid == IID_DIDEVICE2
+                || guid == IID_DIDEVICE7
+                || guid == IID_DIDEVICE8
+            {
                 Some(guid)
             } else {
                 None

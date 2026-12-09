@@ -415,3 +415,142 @@ fn run_control_panel_is_honest() {
     assert_eq!(ret, DIERR_INVALIDPARAM);
     assert_eq!(n, 2);
 }
+
+/// `QueryInterface` no device aceita os IIDs versionados (Batman round 7):
+/// o callback do `Detect` (`input_vf.dll`, 0x6754f020) pede
+/// `IID_IDirectInputDevice2` e, antes do fix, recebia `E_NOINTERFACE` —
+/// nenhum device DI5 era criado e o teclado nunca era lido. Os 4 IIDs
+/// (v1/v2/v7/v8) devolvem `this` com S_OK; um IID desconhecido continua
+/// `E_NOINTERFACE` e zera o `out`.
+#[test]
+fn device_query_interface_aceita_iids_versionados() {
+    let mut m = setup();
+    let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
+    // IIDs versionados do device, bytes little-endian como o guest os vê.
+    const IIDS: [[u8; 16]; 4] = [
+        // IID_IDirectInputDevice {5944E680-C92E-11CF-BFC7-444553540000}
+        [
+            0x80, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54,
+            0x00, 0x00,
+        ],
+        // IID_IDirectInputDevice2 {5944E682-C92E-11CF-BFC7-444553540000}
+        [
+            0x82, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54,
+            0x00, 0x00,
+        ],
+        // IID_IDirectInputDevice7 {5944E683-C92E-11CF-BFC7-444553540000}
+        [
+            0x83, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54,
+            0x00, 0x00,
+        ],
+        // IID_IDirectInputDevice8 {5944E684-C92E-11CF-BFC7-444553540000}
+        [
+            0x84, 0xE6, 0x44, 0x59, 0x2E, 0xC9, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54,
+            0x00, 0x00,
+        ],
+    ];
+    for iid in IIDS {
+        m.memory_write_buf(GUID_ADDR, &iid).unwrap();
+        m.memory_write_u32(DEV_OUT_ADDR, 0xDEAD_BEEF).unwrap();
+        let args: [u32; 8] = [GUID_ADDR, DEV_OUT_ADDR, 0, 0, 0, 0, 0, 0];
+        let (ret, _n) =
+            emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 0, dev, &args).unwrap();
+        assert_eq!(ret, 0, "QI iid={iid:02x?} devia ser S_OK");
+        assert_eq!(
+            m.mem.read_u32(DEV_OUT_ADDR).unwrap(),
+            dev,
+            "QI devolve `this`"
+        );
+    }
+    // IID desconhecido: E_NOINTERFACE e out zerado.
+    let unknown = [0xFFu8; 16];
+    m.memory_write_buf(GUID_ADDR, &unknown).unwrap();
+    m.memory_write_u32(DEV_OUT_ADDR, 0xDEAD_BEEF).unwrap();
+    let args: [u32; 8] = [GUID_ADDR, DEV_OUT_ADDR, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 0, dev, &args).unwrap();
+    assert_eq!(ret, 0x8000_4002, "QI desconhecido devia ser E_NOINTERFACE");
+    assert_eq!(m.mem.read_u32(DEV_OUT_ADDR).unwrap(), 0);
+}
+
+/// `EnumDevices` com `this` explícito (o objeto DirectInput do cliente).
+fn enum_devices_this(
+    m: &mut emu_core::Machine,
+    dev_class: u32,
+    callback: u32,
+    this: u32,
+) -> (u32, u32) {
+    let args: [u32; 8] = [dev_class, callback, 0x1234, 0x1, 0, 0, 0, 0];
+    emu_core::d3d8::dispatch(m, "IDirectInput8", 4, this, &args).unwrap()
+}
+
+/// `CreateDevice` com `this` explícito (o objeto DirectInput do cliente).
+fn create_device_this(m: &mut emu_core::Machine, guid: &[u8; 16], this: u32) -> u32 {
+    m.memory_write_buf(GUID_ADDR, guid).unwrap();
+    let args: [u32; 8] = [GUID_ADDR, DEV_OUT_ADDR, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInput8", 3, this, &args).unwrap();
+    assert_eq!(ret, 0); // DI_OK
+    m.mem.read_u32(DEV_OUT_ADDR).unwrap()
+}
+
+/// dwDevType versionado (Batman, DI5): um cliente DI5 (versão 0x0500)
+/// vê o esquema pré-DX8 no `EnumDevices` — teclado 0x0203, mouse 0x0202,
+/// gamepad como JOYSTICK 0x0204 — e não o esquema DI8 (0x13/0x12/0x15),
+/// que o switch do ctor do CInputDI5Device rejeita (o ctor lê o
+/// dwDevType de `GetDeviceInfo` e só aceita 2/3/4 no byte baixo; ver
+/// batman-input7-findings.md).
+#[test]
+fn enum_devices_di5_usa_esquema_pre_dx8() {
+    let mut m = setup();
+    let di5 = m
+        .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
+        .unwrap();
+    let (ret, _n) = enum_devices_this(&mut m, 3, CB_ADDR, di5);
+    assert_eq!(ret, 0);
+    let (_s, _g, dev_type, _n) = read_instance(&m, last(&m));
+    assert_eq!(dev_type, 0x0203); // DIDEVTYPE_KEYBOARD, subtipo PCENH
+    let (ret, _n) = enum_devices_this(&mut m, 2, CB_ADDR, di5);
+    assert_eq!(ret, 0);
+    let (_s, _g, dev_type, _n) = read_instance(&m, last(&m));
+    assert_eq!(dev_type, 0x0202); // DIDEVTYPE_MOUSE, subtipo TRADITIONAL
+    let (ret, _n) = enum_devices_this(&mut m, 4, CB_ADDR, di5);
+    assert_eq!(ret, 0);
+    let (_s, _g, dev_type, _n) = read_instance(&m, last(&m));
+    assert_eq!(dev_type, 0x0204); // DIDEVTYPE_JOYSTICK, subtipo STANDARD
+}
+
+/// O mesmo, via `GetDeviceInfo`: o device criado por um objeto DI5
+/// carrega a versão do criador em `data[8]` e devolve o dwDevType antigo.
+#[test]
+fn get_device_info_di5_usa_esquema_pre_dx8() {
+    let mut m = setup();
+    let di5 = m
+        .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
+        .unwrap();
+    let kbd = create_device_this(&mut m, &GUID_SYS_KEYBOARD, di5);
+    m.memory_write_u32(STATE_ADDR, 580).unwrap();
+    let args: [u32; 8] = [STATE_ADDR, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 15, kbd, &args).unwrap();
+    assert_eq!(ret, 0);
+    let (_s, _g, dev_type, _n) = read_instance(&m, STATE_ADDR);
+    assert_eq!(dev_type, 0x0203);
+}
+
+/// Controle DI8: um objeto com versão 0x0800 vê o esquema DI8.
+#[test]
+fn enum_devices_di8_usa_esquema_di8() {
+    let mut m = setup();
+    let di8 = m
+        .create_com_object(
+            "IDirectInput8",
+            emu_core::IDIRECTINPUT8,
+            vec![0x0800, 0, 0, 0, 0, 0],
+        )
+        .unwrap();
+    let (ret, _n) = enum_devices_this(&mut m, 3, CB_ADDR, di8);
+    assert_eq!(ret, 0);
+    let (_s, _g, dev_type, _n) = read_instance(&m, last(&m));
+    assert_eq!(dev_type, 0x13); // DI8DEVTYPE_KEYBOARD
+
+}
