@@ -25,7 +25,6 @@ const GWL_USERDATA: i32 = -21;
 /// do PeekMessageA e do set de `acquired` do DirectInput). O emulador só
 /// tem uma janela principal, mas o store é chaveado por hwnd para o caso
 /// de diálogos.
-#[derive(Default)]
 struct WindowState {
     /// `GetWindowLong`/`SetWindowLong` por índice (GWL_*).
     longs: std::collections::HashMap<i32, u32>,
@@ -39,7 +38,63 @@ struct WindowState {
     /// Retângulo da janela (`SetWindowPos`/`MoveWindow`); `None` = nunca
     /// posicionada (o `GetWindowRect` devolve o tamanho do display).
     rect: Option<(i32, i32, i32, i32)>,
+    /// HWND do pai (`CreateWindowExA`, arg 8); 0 = janela de nível superior.
+    parent: u32,
+    /// Habilitada (`EnableWindow`); janelas nascem habilitadas.
+    enabled: bool,
+    /// Minimizada (`ShowWindow` com SW_MINIMIZE/SW_SHOWMINIMIZED).
+    minimized: bool,
+    /// Região inválida (`InvalidateRect` marca, `ValidateRect`/`BeginPaint`
+    /// limpam); com a região inválida há um WM_PAINT na fila.
+    invalid: bool,
 }
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            longs: std::collections::HashMap::new(),
+            title: String::new(),
+            class_name: String::new(),
+            class_atom: 0,
+            visible: false,
+            rect: None,
+            parent: 0,
+            enabled: true,
+            minimized: false,
+            invalid: false,
+        }
+    }
+}
+
+/// Posição do cursor (`SetCursorPos`/`GetCursorPos`); `None` = nunca
+/// movido (o `GetCursorPos` devolve o centro do display, como antes).
+static CURSOR_POS: std::sync::LazyLock<std::sync::Mutex<Option<(i32, i32)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Contador de display do cursor (`ShowCursor`): o cursor é visível
+/// quando o contador é >= 0; nasce em 0 (visível).
+static CURSOR_COUNT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Cursor corrente (`SetCursor`); nasce com o cursor padrão (o mesmo
+/// handle falso que o `LoadCursorA` devolve).
+static CURSOR_HANDLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_0002);
+
+/// HWND com a captura de mouse (`SetCapture`); 0 = nenhuma.
+static CAPTURE_HWND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Hooks instalados (`SetWindowsHookExA`): handle -> (idHook, lpfn,
+/// dwThreadId). O proc do jogo nunca é chamado pelo emulador (não há
+/// loop de hooks do Windows — o teclado chega via DirectInput/WM_KEYDOWN);
+/// o registro existe para o `UnhookWindowsHookEx` validar o handle e para
+/// cada instalação devolver um handle único.
+static HOOKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u32, (u32, u32, u32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static NEXT_HOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0000_C001);
+
+/// Formato de pixel escolhido por DC (`SetPixelFormat`, gdi32).
+static PIXEL_FORMATS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 static WINDOWS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u32, WindowState>>,
@@ -245,12 +300,14 @@ fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         String::new()
     };
+    let parent = ctx.arg32(8).unwrap_or(0);
     with_window(MAIN_HWND, |s| {
         s.class_name = class_name;
         s.class_atom = class_atom;
         s.title = title;
         s.longs.insert(GWL_STYLE, style);
         s.rect = Some((x, y, w, h));
+        s.parent = parent;
     });
     // A ativação (WM_ACTIVATE/WM_SETFOCUS/WM_PAINT) é agendada no `Machine` e
     // injetada só depois que o engine abrir o `*.stream` do nível — evita
@@ -264,8 +321,45 @@ fn destroy_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn def_window_proc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+/// `DefWindowProcA(hwnd, msg, wParam, lParam)`: o procedimento padrão da
+/// janela — trata as mensagens que o WndProc do jogo não trata:
+/// - WM_CLOSE (0x0010): destrói a janela (WM_DESTROY síncrono ao WndProc,
+///   como o `DestroyWindow` real, e limpa o main hwnd);
+/// - WM_DESTROY (0x0002): devolve 0 — é o WndProc da aplicação que deve
+///   chamar `PostQuitMessage` (o comportamento real; o `DefWindowProc`
+///   não posta WM_QUIT);
+/// - WM_PAINT (0x000F): valida a região inválida (o `BeginPaint` faria o
+///   mesmo) e devolve 0;
+/// - WM_ERASEBKGND (0x0014): devolve 1 (o fundo foi "apagado");
+/// - WM_SETCURSOR (0x0020): devolve 1 (o cursor de classe foi aplicado);
+/// - WM_QUERYENDSESSION (0x0011): devolve 1 (a sessão pode terminar);
+/// - WM_NCHITTEST (0x0084): devolve HTCLIENT (1);
+/// - resto (WM_SIZE, WM_GETMINMAXINFO, ...): devolve 0.
+fn def_window_proc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    Ok(match msg {
+        0x0010 => {
+            // WM_CLOSE: DestroyWindow — WM_DESTROY síncrono ao WndProc
+            // (o jogo posta WM_QUIT ali, se tratar a mensagem).
+            let _ = ctx.call_wndproc(hwnd, 0x0002, 0, 0);
+            ctx.set_main_hwnd(0);
+            0
+        }
+        0x000F => {
+            // WM_PAINT: valida a região inválida.
+            with_window(hwnd, |s| s.invalid = false);
+            0
+        }
+        0x0014 | 0x0020 | 0x0011 => 1,
+        0x0084 => 1, // HTCLIENT
+        _ => {
+            let _ = (wparam, lparam);
+            0
+        }
+    })
 }
 
 fn get_client_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -303,24 +397,125 @@ fn get_window_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn adjust_window_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+/// `AdjustWindowRect(lpRect, dwStyle, bMenu)`: expande o retângulo do
+/// cliente para o retângulo da janela, com as métricas que o
+/// `GetSystemMetrics` devolve (borda 3, caption 24, thick frame 4,
+/// scrollbar 16, menu 19, edge 2). A ordem é a do Wine (`winpos.c`):
+/// frame (thick/dlg/border, exclusivo), caption, scrollbars, menu
+/// (e, no Ex, a borda extra do estilo estendido).
+fn adjust_rect(
+    ctx: &mut dyn HleContext,
+    rc: u32,
+    style: u32,
+    menu: bool,
+    ex_style: u32,
+) -> EmuResult<u32> {
+    if rc == 0 {
+        return Ok(0);
+    }
+    let mut left = ctx.memory_read_u32(rc)? as i32;
+    let mut top = ctx.memory_read_u32(rc + 4)? as i32;
+    let mut right = ctx.memory_read_u32(rc + 8)? as i32;
+    let mut bottom = ctx.memory_read_u32(rc + 12)? as i32;
+    if style & 0x0004_0000 != 0 {
+        // WS_THICKFRAME
+        left -= 4;
+        right += 4;
+        top -= 4;
+        bottom += 4;
+    } else if style & 0x0040_0000 != 0 {
+        // WS_DLGFRAME
+        left -= 3;
+        right += 3;
+        top -= 3;
+        bottom += 3;
+    } else if style & 0x0080_0000 != 0 {
+        // WS_BORDER
+        left -= 3;
+        right += 3;
+        top -= 3;
+        bottom += 3;
+    }
+    if style & 0x00C0_0000 == 0x00C0_0000 {
+        // WS_CAPTION (WS_BORDER|WS_DLGFRAME)
+        top -= 24; // SM_CYCAPTION
+    }
+    if style & 0x0020_0000 != 0 {
+        right += 16; // WS_VSCROLL, SM_CXVSCROLL
+    }
+    if style & 0x0010_0000 != 0 {
+        bottom += 16; // WS_HSCROLL, SM_CYHSCROLL
+    }
+    if menu {
+        top -= 19; // SM_CYMENU
+    }
+    if ex_style & 0x0000_0200 != 0 {
+        // WS_EX_CLIENTEDGE
+        left -= 2;
+        right += 2;
+        top -= 2;
+        bottom += 2;
+    }
+    if ex_style & 0x0000_0001 != 0 {
+        // WS_EX_DLGMODALFRAME
+        left -= 3;
+        right += 3;
+        top -= 3;
+        bottom += 3;
+    }
+    ctx.memory_write_u32(rc, left as u32)?;
+    ctx.memory_write_u32(rc + 4, top as u32)?;
+    ctx.memory_write_u32(rc + 8, right as u32)?;
+    ctx.memory_write_u32(rc + 12, bottom as u32)?;
     Ok(1)
 }
 
-fn adjust_window_rect_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn adjust_window_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let rc = ctx.arg32(0)?;
+    let style = ctx.arg32(1)?;
+    let menu = ctx.arg32(2)? != 0;
+    adjust_rect(ctx, rc, style, menu, 0)
+}
+
+fn adjust_window_rect_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let rc = ctx.arg32(0)?;
+    let style = ctx.arg32(1)?;
+    let menu = ctx.arg32(2)? != 0;
+    let ex_style = ctx.arg32(3)?;
+    adjust_rect(ctx, rc, style, menu, ex_style)
 }
 
 fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let index = ctx.arg32(0)?;
     let (w, h) = ctx.display_size();
     let v = match index {
-        0 => w,  // SM_CXSCREEN
-        1 => h,  // SM_CYSCREEN
-        4 => 24, // SM_CYCAPTION
-        5 => 3,  // SM_CXBORDER
-        6 => 3,  // SM_CYBORDER
-        16 => 1, // SM_MOUSEPRESENT
+        0 => w,   // SM_CXSCREEN
+        1 => h,   // SM_CYSCREEN
+        2 => 16,  // SM_CXVSCROLL
+        3 => 16,  // SM_CYHSCROLL
+        4 => 24,  // SM_CYCAPTION
+        5 => 3,   // SM_CXBORDER
+        6 => 3,   // SM_CYBORDER
+        7 => 3,   // SM_CXDLGFRAME
+        8 => 3,   // SM_CYDLGFRAME
+        11 => 32, // SM_CXICON
+        12 => 32, // SM_CYICON
+        13 => 32, // SM_CXCURSOR
+        14 => 32, // SM_CYCURSOR
+        15 => 19, // SM_CYMENU
+        16 => 1,  // SM_MOUSEPRESENT
+        23 => 0,  // SM_SWAPBUTTON
+        28 => 112, // SM_CXMIN
+        29 => 27, // SM_CYMIN
+        32 => 4,  // SM_CXSIZEFRAME
+        33 => 4,  // SM_CYSIZEFRAME
+        34 => 112, // SM_CXMINTRACK
+        35 => 27, // SM_CYMINTRACK
+        36 => 4,  // SM_CXDOUBLECLK
+        37 => 4,  // SM_CYDOUBLECLK
+        43 => 2,  // SM_CMOUSEBUTTONS
+        45 => 2,  // SM_CXEDGE
+        46 => 2,  // SM_CYEDGE
         _ => 0,
     };
     Ok(v)
@@ -372,26 +567,84 @@ fn change_display_settings_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn show_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ShowWindow(hwnd, nCmdShow): devolve TRUE se a janela já estava
-    // visível antes. SW_HIDE (0) esconde; qualquer outro comando mostra.
+    // visível antes. SW_HIDE (0) esconde; SW_SHOWMINIMIZED (2) /
+    // SW_MINIMIZE (6) minimizam; SW_RESTORE (9) restaura; qualquer outro
+    // comando mostra (e desminimiza).
     let hwnd = ctx.arg32(0)?;
     let cmd = ctx.arg32(1)?;
     let was_visible = with_window(hwnd, |s| {
         let prev = s.visible;
-        s.visible = cmd != 0;
+        match cmd {
+            0 => s.visible = false,
+            2 => {
+                s.visible = true;
+                s.minimized = true;
+            }
+            6 => s.minimized = true,
+            9 => {
+                s.visible = true;
+                s.minimized = false;
+            }
+            _ => {
+                s.visible = true;
+                s.minimized = false;
+            }
+        }
         prev
     });
     Ok(if was_visible { 1 } else { 0 })
 }
 
-fn update_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn update_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // UpdateWindow(hwnd): se a região está inválida, envia WM_PAINT
+    // DIRETAMENTE ao WndProc (síncrono, como o Windows real — não pela
+    // fila) e valida a região. Sem região inválida, não envia nada.
+    let hwnd = ctx.arg32(0)?;
+    if hwnd == 0 {
+        return Ok(0);
+    }
+    let was_invalid = with_window(hwnd, |s| {
+        let prev = s.invalid;
+        s.invalid = false;
+        prev
+    });
+    if was_invalid {
+        // Um WM_PAINT já enfileirado pelo InvalidateRect pode chegar
+        // depois pelo loop; é inofensivo (o BeginPaint vê a região vazia).
+        let _ = ctx.call_wndproc(hwnd, 0x000F, 0, 0);
+    }
     Ok(1)
 }
 
-fn invalidate_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn invalidate_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // InvalidateRect(hwnd, lpRect, bErase): marca a região inválida e
+    // enfileira WM_PAINT (uma só vez — o segundo InvalidateRect antes do
+    // paint não gera outra mensagem). A região em si não é rastreada
+    // (a área do cliente inteira é invalidada); FALSE com hwnd NULL.
+    let hwnd = ctx.arg32(0)?;
+    if hwnd == 0 {
+        return Ok(0);
+    }
+    let already = with_window(hwnd, |s| {
+        let prev = s.invalid;
+        s.invalid = true;
+        prev
+    });
+    if !already {
+        ctx.post_msg(hwnd, 0x000F, 0, 0); // WM_PAINT
+    }
     Ok(1)
 }
 
-fn validate_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn validate_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ValidateRect(hwnd, lpRect): limpa a região inválida. Um WM_PAINT já
+    // enfileirado fica na fila (comportamento real — o BeginPaint o
+    // valida); FALSE com hwnd NULL.
+    let hwnd = ctx.arg32(0)?;
+    if hwnd == 0 {
+        return Ok(0);
+    }
+    with_window(hwnd, |s| s.invalid = false);
     Ok(1)
 }
 
@@ -438,16 +691,29 @@ fn set_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetCursorPos(lpPoint): devolve a posição guardada pelo SetCursorPos;
+    // nunca movido, devolve o centro do display (comportamento antigo).
     let pt = ctx.arg32(0)?;
     if pt != 0 {
-        let (w, h) = ctx.display_size();
-        ctx.memory_write_u32(pt, w / 2)?;
-        ctx.memory_write_u32(pt + 4, h / 2)?;
+        let (x, y) = match *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some((x, y)) => (x, y),
+            None => {
+                let (w, h) = ctx.display_size();
+                (w as i32 / 2, h as i32 / 2)
+            }
+        };
+        ctx.memory_write_u32(pt, x as u32)?;
+        ctx.memory_write_u32(pt + 4, y as u32)?;
     }
     Ok(1)
 }
 
-fn set_cursor_pos(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn set_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetCursorPos(x, y): guarda a posição (o GetCursorPos passa a
+    // devolvê-la). Sem cursor real na tela, a posição é só estado.
+    let x = ctx.arg32(0)? as i32;
+    let y = ctx.arg32(1)? as i32;
+    *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
     Ok(1)
 }
 
@@ -475,15 +741,36 @@ fn message_box_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn show_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn show_cursor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ShowCursor(bShow): ajusta o contador de display e devolve o NOVO
+    // contador (o cursor é visível quando o contador é >= 0; nasce em 0).
+    use std::sync::atomic::Ordering;
+    let show = ctx.arg32(0)? != 0;
+    let count = if show {
+        CURSOR_COUNT.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        CURSOR_COUNT.fetch_sub(1, Ordering::SeqCst) - 1
+    };
+    Ok(count as u32)
 }
 
-fn set_capture(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn set_capture(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetCapture(hwnd): guarda a captura e devolve o HWND que tinha a
+    // captura antes (0 = nenhuma).
+    use std::sync::atomic::Ordering;
+    let hwnd = ctx.arg32(0)?;
+    Ok(CAPTURE_HWND.swap(hwnd, Ordering::SeqCst))
+}
+
+fn release_capture(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ReleaseCapture(): limpa a captura; devolve TRUE.
+    use std::sync::atomic::Ordering;
+    CAPTURE_HWND.store(0, Ordering::SeqCst);
+    Ok(1)
 }
 
 fn get_menu(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetMenu(hwnd): o emulador não cria menus — NULL é a resposta certa.
     Ok(0)
 }
 
@@ -518,8 +805,97 @@ fn map_virtual_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     })
 }
 
-fn system_parameters_info_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// Ações `SPI_GET*` escalares conhecidas (o `SystemParametersInfoA`
+/// guarda os SETs do jogo por cima destes omissos). As ações GET/SET não
+/// seguem paridade (GETBEEP=1 é ímpar, GETKEYBOARDSPEED=10 é par) — a
+/// classificação é explícita. Ações de estrutura (`GETMOUSE`, `GETWORKAREA`)
+/// têm tratamento próprio.
+fn spi_get_known(action: u32) -> bool {
+    matches!(action, 1 | 3 | 5 | 10 | 14 | 16 | 22 | 25 | 27 | 48 | 56 | 74 | 104 | 112)
+}
+
+fn spi_default(action: u32) -> Option<u32> {
+    Some(match action {
+        1 => 1,   // SPI_GETBEEP
+        5 => 1,   // SPI_GETBORDER (multiplicador da borda)
+        10 => 31, // SPI_GETKEYBOARDSPEED (0..31)
+        14 => 600, // SPI_GETSCREENSAVETIMEOUT (segundos)
+        16 => 1,  // SPI_GETSCREENSAVEACTIVE
+        22 => 1,  // SPI_GETKEYBOARDDELAY (0..3)
+        25 => 1,  // SPI_GETICONTITLEWRAP
+        27 => 0,  // SPI_GETMENUDROPALIGNMENT
+        56 => 0,  // SPI_GETSHOWSOUNDS
+        74 => 0,  // SPI_GETFONTSMOOTHING
+        104 => 3, // SPI_GETWHEELSCROLLLINES
+        112 => 10, // SPI_GETMOUSESPEED (1..20)
+        _ => return None,
+    })
+}
+
+/// Parâmetros do sistema definidos pelo jogo via `SPI_SET*` (ação GET -> valor).
+static SYS_PARAMS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn system_parameters_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SystemParametersInfoA(uiAction, uiParam, pvParam, fWinIni):
+    // GET lê (pvParam é um ponteiro de saída), SET guarda (pvParam É o
+    // valor, nos SETs escalares). Ação desconhecida devolve FALSE (0),
+    // como o Windows real. O SET é o GET+1 (exceto SETWORKAREA=47, que
+    // é o GETWORKAREA-1 e não é guardado — a área de trabalho é a tela
+    // cheia por design).
+    let action = ctx.arg32(0)?;
+    let pv = ctx.arg32(2)?;
+    if spi_get_known(action) {
+        return match action {
+            3 => {
+                // SPI_GETMOUSE: int[3] = threshold1, threshold2, speed.
+                if pv != 0 {
+                    ctx.memory_write_u32(pv, 6)?;
+                    ctx.memory_write_u32(pv + 4, 10)?;
+                    ctx.memory_write_u32(pv + 8, 1)?;
+                }
+                Ok(1)
+            }
+            48 => {
+                // SPI_GETWORKAREA: RECT = área de trabalho (a tela cheia).
+                if pv != 0 {
+                    let (w, h) = ctx.display_size();
+                    ctx.memory_write_u32(pv, 0)?;
+                    ctx.memory_write_u32(pv + 4, 0)?;
+                    ctx.memory_write_u32(pv + 8, w)?;
+                    ctx.memory_write_u32(pv + 12, h)?;
+                }
+                Ok(1)
+            }
+            _ => {
+                let stored = SYS_PARAMS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&action)
+                    .copied();
+                if let Some(v) = stored.or_else(|| spi_default(action)) {
+                    if pv != 0 {
+                        ctx.memory_write_u32(pv, v)?;
+                    }
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+        };
+    }
+    // SET: ação = GET+1 (ou 47 = SETWORKAREA).
+    if action == 47 {
+        return Ok(1); // aceito, não guardado (área de trabalho = tela cheia)
+    }
+    if action > 0 && spi_get_known(action - 1) {
+        SYS_PARAMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(action - 1, pv);
+        return Ok(1);
+    }
+    Ok(0)
 }
 
 fn pt_in_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -581,8 +957,11 @@ fn move_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn is_iconic(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn is_iconic(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IsIconic(hwnd): 1 quando a janela está minimizada (ShowWindow com
+    // SW_MINIMIZE/SW_SHOWMINIMIZED).
+    let hwnd = ctx.arg32(0)?;
+    Ok(if with_window(hwnd, |s| s.minimized) { 1 } else { 0 })
 }
 
 fn load_icon_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -604,6 +983,8 @@ fn get_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn release_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ReleaseDC(hwnd, hdc): devolve 1 — o DC é sintético (o GetDC
+    // devolve um handle fixo), então não há nada para liberar.
     Ok(1)
 }
 
@@ -623,8 +1004,11 @@ fn set_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn get_stock_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0003_0000)
+fn get_stock_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetStockObject(fnObject): um handle distinto por objeto de estoque
+    // (0..=19: WHITE_BRUSH..DC_PEN); fora da faixa, NULL.
+    let id = ctx.arg32(0)?;
+    Ok(if id <= 19 { 0x0003_0000 + id } else { 0 })
 }
 
 /// Lê uma string UTF-16 (unidades u16 little-endian, terminada em 0)
@@ -964,9 +1348,17 @@ fn set_focus(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.arg32(0)?)
 }
 
-/// `EnableWindow(hWnd, bEnable)`: devolve TRUE (não há janela real).
-fn enable_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// `EnableWindow(hWnd, bEnable)`: guarda o estado e devolve TRUE quando a
+/// janela já estava habilitada antes (0 quando já estava desabilitada).
+fn enable_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let enable = ctx.arg32(1)? != 0;
+    let was_enabled = with_window(hwnd, |s| {
+        let prev = s.enabled;
+        s.enabled = enable;
+        prev
+    });
+    Ok(if was_enabled { 1 } else { 0 })
 }
 
 /// `SetActiveWindow(hWnd)`: devolve o HWND ativo anterior (a janela
@@ -1018,23 +1410,46 @@ fn set_window_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn get_parent(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_parent(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetParent(hwnd): o pai guardado pelo CreateWindowExA (0 = janela
+    // de nível superior).
+    let hwnd = ctx.arg32(0)?;
+    Ok(with_window(hwnd, |s| s.parent))
 }
 
-fn is_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+fn is_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IsWindow(hwnd): 1 quando o handle é a janela do desktop (0x1) ou
+    // uma janela criada (está no store); 0 nos outros casos.
+    let hwnd = ctx.arg32(0)?;
+    Ok(if hwnd == 0x0000_0001
+        || WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&hwnd)
+    {
+        1
+    } else {
+        0
+    })
 }
 
 fn get_dlg_item(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetDlgItem(hDlg, nIDDlgItem): o emulador não cria controles de
+    // diálogo — NULL é a resposta certa.
     Ok(0)
 }
 
-fn set_foreground_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn set_foreground_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetForegroundWindow(hwnd): a janela principal é a única janela — ela
+    // já é o foreground; TRUE.
+    let _hwnd = ctx.arg32(0)?;
     Ok(1)
 }
 
-fn bring_window_to_top(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn bring_window_to_top(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BringWindowToTop(hwnd): com uma só janela, ela já está no topo da
+    // ordem Z; TRUE.
+    let _hwnd = ctx.arg32(0)?;
     Ok(1)
 }
 
@@ -1046,24 +1461,46 @@ fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(auto_key_state(ctx.arg32(0)?))
 }
 
-/// `SetWindowsHookExA(idHook, lpfn, hmod, dwThreadId)`: instala um hook de
-/// teclado/mouse. O emulador não tem um loop de hooks do Windows — o
-/// teclado chega via DirectInput/WM_KEYDOWN — então devolvemos um HHOOK
-/// falso não-nulo para o jogo seguir como se o hook estivesse instalado.
-/// O proc do jogo nunca é chamado pelo emulador.
+/// `SetWindowsHookExA(idHook, lpfn, hmod, dwThreadId)`: instala o hook e
+/// devolve um HHOOK único (0xC001 em diante). O proc do jogo nunca é
+/// chamado pelo emulador (não há loop de hooks do Windows — o teclado
+/// chega via DirectInput/WM_KEYDOWN); o registro existe para o
+/// `UnhookWindowsHookEx` validar o handle.
 /// (Antz Extreme Racing instala WH_KEYBOARD_LL (13) ou WH_KEYBOARD (2)
 /// no WinMain; sem isso o run abortava em `UnimplementedImport`.)
-fn set_windows_hook_ex_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0000_C001)
+fn set_windows_hook_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    use std::sync::atomic::Ordering;
+    let id = ctx.arg32(0)?;
+    let proc = ctx.arg32(1)?;
+    let _hmod = ctx.arg32(2)?;
+    let thread = ctx.arg32(3)?;
+    let handle = NEXT_HOOK.fetch_add(1, Ordering::SeqCst);
+    HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(handle, (id, proc, thread));
+    Ok(handle)
 }
 
-/// `UnhookWindowsHookEx(hhk)`: remove o hook. Aceita o handle falso.
-fn unhook_windows_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// `UnhookWindowsHookEx(hhk)`: remove o hook; TRUE quando o handle era
+/// um hook instalado, FALSE (0) quando o handle nunca existiu.
+fn unhook_windows_hook_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hhk = ctx.arg32(0)?;
+    Ok(if HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&hhk)
+        .is_some()
+    {
+        1
+    } else {
+        0
+    })
 }
 
 /// `CallNextHookEx(hhk, nCode, wParam, lParam)`: passa o evento ao próximo
-/// hook da cadeia. O proc do jogo nunca roda aqui; devolve 0.
+/// hook da cadeia — não há próximo hook (a cadeia tem só o hook do jogo,
+/// cujo proc nunca roda aqui); devolve 0.
 fn call_next_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
@@ -1173,8 +1610,11 @@ fn find_window_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(if class_ok && title_ok { main } else { 0 })
 }
 
-fn set_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn set_cursor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetCursor(hCursor): guarda o cursor e devolve o ANTERIOR.
+    use std::sync::atomic::Ordering;
+    let cur = ctx.arg32(0)?;
+    Ok(CURSOR_HANDLE.swap(cur, Ordering::SeqCst))
 }
 
 fn get_desktop_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1201,7 +1641,39 @@ fn register_window_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0xC000 + (h % 0x4000))
 }
 
+/// `BeginPaint(hwnd, lpPaint)`: preenche o PAINTSTRUCT (64 bytes: hdc,
+/// fErase, rcPaint, fRestore, fIncUpdate, rgbReserved[32]) com o HDC
+/// sintético (o mesmo do `GetDC`) e a área do cliente inteira, valida a
+/// região inválida e devolve o HDC. fErase é 1 quando havia região
+/// inválida (o fundo seria apagado).
+fn begin_paint(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let paint = ctx.arg32(1)?;
+    if paint != 0 {
+        let (w, h) = ctx.display_size();
+        let erase = with_window(hwnd, |s| {
+            let e = s.invalid;
+            s.invalid = false;
+            e
+        });
+        ctx.memory_write_u32(paint, 0x0002_0000)?; // hdc (o mesmo do GetDC)
+        ctx.memory_write_u32(paint + 4, if erase { 1 } else { 0 })?;
+        ctx.memory_write_u32(paint + 8, 0)?; // rcPaint.left
+        ctx.memory_write_u32(paint + 12, 0)?; // rcPaint.top
+        ctx.memory_write_u32(paint + 16, w)?; // rcPaint.right
+        ctx.memory_write_u32(paint + 20, h)?; // rcPaint.bottom
+        ctx.memory_write_u32(paint + 24, 0)?; // fRestore
+        ctx.memory_write_u32(paint + 28, 0)?; // fIncUpdate
+        for i in 0..8 {
+            ctx.memory_write_u32(paint + 32 + i * 4, 0)?; // rgbReserved
+        }
+    }
+    Ok(0x0002_0000)
+}
+
 fn end_paint(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // EndPaint(hwnd, lpPaint): encerra o ciclo de pintura (o BeginPaint
+    // já validou a região); devolve TRUE.
     Ok(1)
 }
 
@@ -1217,6 +1689,25 @@ fn dispatch_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let lparam = ctx.memory_read_u32(msg + 12)?;
     let r = ctx.call_wndproc(hwnd, message, wparam, lparam)?;
     Ok(r)
+}
+
+fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CallWindowProcA(lpPrevWndFunc, hWnd, Msg, wParam, lParam): chama o
+    // WndProc do guest apontado por lpPrevWndFunc (um ponteiro arbitrário,
+    // não o WndProc registrado — é o mecanismo de subclassing: o WndProc
+    // novo repassa a mensagem ao antigo). Devolve o LRESULT em eax.
+    // `call_guest` permite reentrância (até 64) — o caso típico é o
+    // WndProc do jogo chamar CallWindowProcA de dentro do próprio
+    // DispatchMessage.
+    let proc = ctx.arg32(0)?;
+    let hwnd = ctx.arg32(1)?;
+    let msg = ctx.arg32(2)?;
+    let wparam = ctx.arg32(3)?;
+    let lparam = ctx.arg32(4)?;
+    if proc == 0 {
+        return Ok(0);
+    }
+    ctx.call_guest(proc, &[hwnd, msg, wparam, lparam])
 }
 
 fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1395,7 +1886,7 @@ pub fn module() -> HleModule {
             f("MessageBoxA", 4, message_box_a),
             f("ShowCursor", 1, show_cursor),
             f("SetCapture", 1, set_capture),
-            f("ReleaseCapture", 0, release_dc),
+            f("ReleaseCapture", 0, release_capture),
             f("GetMenu", 1, get_menu),
             f("CharUpperA", 1, char_upper_a),
             f("MapVirtualKeyA", 2, map_virtual_key_a),
@@ -1440,8 +1931,10 @@ pub fn module() -> HleModule {
             f("SetCursor", 1, set_cursor),
             f("FindWindowA", 2, find_window_a),
             f("GetDesktopWindow", 0, get_desktop_window),
+            f("BeginPaint", 2, begin_paint),
             f("EndPaint", 2, end_paint),
             f("DispatchMessageA", 1, dispatch_message),
+            f("CallWindowProcA", 5, call_window_proc_a),
             f("PeekMessageA", 5, peek_message_a),
             f("GetMessageA", 4, get_message_a),
             f("TranslateMessage", 1, translate_message),
@@ -1524,16 +2017,38 @@ fn describe_pixel_format(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn choose_pixel_format(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+/// `ChoosePixelFormat(hdc, ppfd)`: há um só formato virtual (índice 1,
+/// 32bpp double-buffer — o que o `DescribePixelFormat` escreve); qualquer
+/// PFD válido casa com ele. 0 com hdc/ppfd NULL.
+fn choose_pixel_format(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let ppfd = ctx.arg32(1)?;
+    Ok(if hdc != 0 && ppfd != 0 { 1 } else { 0 })
+}
+
+/// `SetPixelFormat(hdc, iPixelFormat, ppfd)`: guarda o formato escolhido
+/// por DC. Só o índice 1 existe (outro índice é FALSE); trocar o formato
+/// de um DC que já tem um é FALSE (regra real do Windows), exceto
+/// redefinir o mesmo formato (idempotente).
+fn set_pixel_format(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let fmt = ctx.arg32(1)?;
+    if hdc == 0 || fmt != 1 {
+        return Ok(0);
+    }
+    let mut map = PIXEL_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&old) = map.get(&hdc) {
+        return Ok(if old == fmt { 1 } else { 0 });
+    }
+    map.insert(hdc, fmt);
     Ok(1)
 }
 
-fn set_pixel_format(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
-}
-
-fn swap_buffers(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
+/// `SwapBuffers(hdc)`: devolve TRUE — não há contexto GL para trocar (o
+/// Present do D3D8 faz a apresentação real); FALSE com hdc NULL.
+fn swap_buffers(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    Ok(if hdc != 0 { 1 } else { 0 })
 }
 
 /// `GetDeviceCaps(hdc, nIndex)`: devolve a capacidade real do display

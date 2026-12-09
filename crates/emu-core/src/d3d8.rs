@@ -560,6 +560,49 @@ fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
     None
 }
 
+/// Tamanho em bytes da posição de um FVF (`d3d8types.h`,
+/// `D3DFVF_POSITION_MASK` = 0x400E): XYZ=12, XYZRHW=16, XYZB1..5 = 16..32
+/// (12 + 4 por peso de blend). 0 = sem posição (FVF inválido p/ vértice).
+fn fvf_position_size(fvf: u32) -> u32 {
+    match fvf & 0x400E {
+        0x002 => 12, // D3DFVF_XYZ
+        0x004 => 16, // D3DFVF_XYZRHW
+        0x006 => 16, // D3DFVF_XYZB1
+        0x008 => 20, // D3DFVF_XYZB2
+        0x00A => 24, // D3DFVF_XYZB3
+        0x00C => 28, // D3DFVF_XYZB4
+        0x00E => 32, // D3DFVF_XYZB5
+        _ => 0,
+    }
+}
+
+/// Tamanho em bytes de um vértice do FVF (`d3d8types.h`): posição +
+/// NORMAL (0x010, 12) + PSIZE (0x020, 4) + DIFFUSE (0x040, 4) +
+/// SPECULAR (0x080, 4) + TEXCOUNT (0xF00, 8 por conjunto, 2 floats por
+/// padrão). 0 = FVF sem posição. Confere com os FVFs dos jogos: 0x102=20,
+/// 0x142=24, 0x152=36, 0x144=28.
+fn fvf_vertex_size(fvf: u32) -> u32 {
+    let pos = fvf_position_size(fvf);
+    if pos == 0 {
+        return 0;
+    }
+    let mut size = pos;
+    if fvf & 0x010 != 0 {
+        size += 12; // D3DFVF_NORMAL
+    }
+    if fvf & 0x020 != 0 {
+        size += 4; // D3DFVF_PSIZE
+    }
+    if fvf & 0x040 != 0 {
+        size += 4; // D3DFVF_DIFFUSE
+    }
+    if fvf & 0x080 != 0 {
+        size += 4; // D3DFVF_SPECULAR
+    }
+    size += ((fvf >> 8) & 0xF) * 8; // D3DFVF_TEXCOUNT
+    size
+}
+
 /// Lê uma `D3DMATRIX` (16 floats, row-major) do guest. `None` se o
 /// ponteiro for 0 ou a leitura falhar.
 fn read_guest_matrix(m: &Machine, ptr: u32) -> Option<[f32; 16]> {
@@ -1179,7 +1222,7 @@ fn submit_texture_upload_from(
 
 /// Versão que lê do buffer de pixels da textura (`data[6]`), com o pitch
 /// do próprio nível.
-fn submit_texture_upload(
+pub(crate) fn submit_texture_upload(
     m: &mut Machine,
     tex_this: Address,
     level: u32,
@@ -1584,6 +1627,7 @@ pub fn dispatch(
         }
         "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),
         "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
+        "ID3DXBuffer" => d3dx_buffer(m, index, this, args),
         _ => Ok((0, 0)),
     }
 }
@@ -1735,21 +1779,67 @@ const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
 /// já usava (`0x8007_0000` / `0x8007_0001`).
 const DIERR_NOTFOUND: u32 = 0x8007_0000;
 const DIERR_OBJECTNOTFOUND: u32 = 0x8007_0001;
+/// `DIERR_NOTBUFFERED` (`dinput.h` do Wine: `0x80040207`) — o buffer de
+/// dados nunca foi habilitado (`DIPROP_BUFFERSIZE` é 0).
+const DIERR_NOTBUFFERED: u32 = 0x8004_0207;
+/// `DIERR_OUTOFMEMORY` (`dinput.h` = `E_OUTOFMEMORY`, 0x8007000E).
+const DIERR_OUTOFMEMORY: u32 = 0x8007_000E;
+/// `DI_BUFFEROVERFLOW` (`dinput.h`: `S_FALSE` = 1) — a fila interna
+/// transbordou e eventos foram descartados; os dados devolvidos mesmo
+/// assim são válidos. É um código de SUCESSO (`SUCCEEDED(hr)` é verdade).
+const DI_BUFFEROVERFLOW: u32 = 1;
+/// `DI_NOEFFECT` (`dinput.h`: `S_FALSE` = 1) — `SetActionMap` quando
+/// nenhuma ação casou com um objeto do dispositivo (Wine, `device.c`,
+/// `dinput_device_SetActionMap`).
+const DI_NOEFFECT: u32 = 1;
+/// Estado de force feedback sem efeitos: `DIGFFS_EMPTY | DIGFFS_STOPPED`
+/// (`dinput.h`; o Wine inicializa todo dispositivo com esse estado em
+/// `dinput_device_init`, `device.c:3968` — nada carregado, nada tocando).
+const DIGFFS_EMPTY_STOPPED: u32 = 0x0000_0003;
+/// Máscara de comandos válidos de `SendForceFeedbackCommand` (`DISFFC_*`,
+/// `dinput.h`: RESET=1, STOPALL=2, PAUSE=4, CONTINUE=8, SETACTUATORSON=
+/// 0x10, SETACTUATORSOFF=0x20).
+const DISFFC_ALL: u32 = 0x0000_003F;
+/// `DIACTION` (40 bytes, `dinput.h`): `dwFlags` em +8, `guidInstance` em
+/// +16..32, `dwObjID` em +32, `dwHow` em +36.
+const DIACTION_SIZE: u32 = 40;
+/// `DIACTIONFORMAT`: parte fixa de 72 bytes (`dwSize`..`dwCRC`); a versão
+/// A tem ainda `tszActionMap[260]` (total 332 bytes).
+const DIACTIONFORMAT_FIXED_SIZE: u32 = 72;
+/// `DIA_APPNOMAP` (`dinput.h`): a ação não deve ser mapeada ao dispositivo.
+const DIA_APPNOMAP: u32 = 0x0000_0004;
+/// `DICONFIGUREDEVICES` (20 bytes, `dinput.h`): `dwSize`, `dwcFormats`,
+/// `lprgFormats`, `hwnd`, `lpUnkDDSTarget`.
+const DICONFIGUREDEVICES_SIZE: u32 = 20;
+/// `DIEFFESCAPE` (24 bytes, `dinput.h`).
+const DIEFFESCAPE_SIZE: u32 = 24;
+/// `DIGDD_PEEK` (`dinput.h`): `GetDeviceData` espia sem consumir a fila.
+const DIGDD_PEEK: u32 = 0x0000_0001;
 
-/// Identificadores de propriedade DirectInput (`DIPROP_*`, `dinput.h`):
-/// `MAKEDIPROP(n)` — o "GUID" é o inteiro `n` nos primeiros 4 bytes,
-/// resto zero (verificado contra o `dinput.h` do Wine / `dinput8wrapper`).
+/// Identificadores de propriedade DirectInput (`DIPROP_*`, `dinput.h` do
+/// Wine / Microsoft Learn — `MAKEDIPROP(n)`, o "GUID" é o inteiro `n` nos
+/// primeiros 4 bytes, resto zero). Números corrigidos no round 4: a tabela
+/// antiga (DEADZONE=3, FFGAIN=4, FFLOAD=5, GRANULARITY=6, RANGE=7,
+/// SATURATION=8, APPDATA=12, AUTOCENTER=13, CALIBRATIONMODE=14) NÃO era a
+/// do header real — um jogo passando `MAKEDIPROP(5)` (DEADZONE de verdade)
+/// tinha a propriedade interpretada como FFLOAD. Valores agora iguais aos
+/// do `dinput.h` (verificado no mirror do Wine, `include/dinput.h`).
 const DIPROP_BUFFERSIZE: u32 = 1;
 const DIPROP_AXISMODE: u32 = 2;
-const DIPROP_DEADZONE: u32 = 3;
-const DIPROP_FFGAIN: u32 = 4;
-const DIPROP_FFLOAD: u32 = 5;
-const DIPROP_GRANULARITY: u32 = 6;
-const DIPROP_RANGE: u32 = 7;
-const DIPROP_SATURATION: u32 = 8;
-const DIPROP_APPDATA: u32 = 12;
-const DIPROP_AUTOCENTER: u32 = 13;
-const DIPROP_CALIBRATIONMODE: u32 = 14;
+const DIPROP_GRANULARITY: u32 = 3;
+const DIPROP_RANGE: u32 = 4;
+const DIPROP_DEADZONE: u32 = 5;
+const DIPROP_SATURATION: u32 = 6;
+const DIPROP_FFGAIN: u32 = 7;
+const DIPROP_FFLOAD: u32 = 8;
+const DIPROP_AUTOCENTER: u32 = 9;
+const DIPROP_CALIBRATIONMODE: u32 = 10;
+const DIPROP_CALIBRATION: u32 = 11;
+const DIPROP_GUIDANDPATH: u32 = 12;
+const DIPROP_INSTANCENAME: u32 = 13;
+const DIPROP_PRODUCTNAME: u32 = 14;
+const DIPROP_JOYSTICKID: u32 = 15;
+const DIPROP_APPDATA: u32 = 22;
 
 /// `DIPH_*`: como `dwObj` identifica o objeto (`DIPROPHEADER`).
 const DIPH_DEVICE: u32 = 0;
@@ -2076,7 +2166,7 @@ fn di_object_matches_filter(obj: &DiObject, flags: u32) -> bool {
 fn diprop_id(guid: &[u8; 16]) -> Option<u32> {
     if guid[4..16].iter().all(|&b| b == 0) {
         let n = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
-        if (1..=22).contains(&n) {
+        if (1..=26).contains(&n) {
             return Some(n);
         }
     }
@@ -2114,6 +2204,479 @@ static DI_PROPS_DWORD: std::sync::LazyLock<std::sync::Mutex<HashMap<(Address, u3
 static DI_PROPS_RANGE: std::sync::LazyLock<
     std::sync::Mutex<HashMap<(Address, u32, u32), (i32, i32)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Um evento de input com buffer (`DIDEVICEOBJECTDATA`, `dinput.h`):
+/// `dwOfs` (offset no formato), `dwData` (valor), `dwTimeStamp` (ms desde
+/// o boot, `tick_count`) e `dwSequence` (global por `dinput`, começa em 1
+/// — Wine `device.c`, `evsequence`).
+struct DiBufferedEvent {
+    ofs: u32,
+    data: u32,
+    timestamp: u32,
+    sequence: u32,
+}
+
+/// Estado do buffer de um dispositivo (`GetDeviceData`): a fila de eventos
+/// e o último estado vivo entregue (snapshot para o diff). Mesmo padrão de
+/// static do `DI_PROPS_DWORD`/`ACQUIRED_DEVS`.
+struct DiBufferState {
+    queue: std::collections::VecDeque<DiBufferedEvent>,
+    last: Vec<u8>,
+    overflowed: bool,
+}
+
+static DI_BUFFERS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<Address, DiBufferState>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Contador global de sequência dos eventos com buffer (Wine: global por
+/// objeto `dinput`, começa em 1).
+static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1);
+
+/// Formato de dados guardado por `SetDataFormat`: `(dwDataSize, objetos)`,
+/// onde cada objeto é `(dwOfs, é botão, é eixo relativo)` — botão lê 1 byte,
+/// eixo/POV lê 4 bytes LE no offset; eixo relativo (`DIDFT_RELAXIS`) tem a
+/// baseline sempre em 0 (o valor lido É o delta desde a última leitura, e
+/// volta a 0 quando consumido — comparar com o snapshot geraria um evento
+/// espúrio de "retorno a zero"). O formato é a fonte da verdade dos
+/// offsets: o jogo pode passar o seu próprio `DIDATAFORMAT` (os `c_dfDI*`
+/// da `dinput8.dll` não são exportados como dados — ver
+/// `di_parse_data_format`).
+static DI_DATA_FORMATS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<Address, (u32, Vec<(u32, bool, bool)>)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Lê o valor de um objeto do formato no buffer de estado vivo: botão =
+/// 1 byte (`0x80` pressionado), eixo/POV = 4 bytes LE.
+fn di_format_value(state: &[u8], ofs: u32, is_button: bool) -> u32 {
+    let o = ofs as usize;
+    if is_button {
+        state.get(o).copied().unwrap_or(0) as u32
+    } else {
+        match state.get(o..o + 4) {
+            Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            None => 0,
+        }
+    }
+}
+
+/// Estado vivo do dispositivo pelo TAMANHO do formato (`dwDataSize`): 256
+/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`).
+/// É o mesmo estado do `GetDeviceState`, mas SEM o pulso do
+/// `EMU_AUTOENTER` (o pulso é injeção de teste no `GetDeviceState`, não
+/// input real — não entra no buffer).
+fn di_live_state_by_size(size: u32) -> Vec<u8> {
+    match size {
+        256 => emu_input::keyboard_state_bytes().to_vec(),
+        20 => emu_input::mouse_state_bytes().to_vec(),
+        272 => emu_input::joy_state_bytes().to_vec(),
+        _ => vec![0u8; size as usize],
+    }
+}
+
+/// Lê uma propriedade DWORD guardada (`SetProperty`) ou o default real.
+fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {
+    if let Some(v) = DI_PROPS_DWORD
+        .lock()
+        .unwrap()
+        .get(&(this, id, obj))
+        .copied()
+    {
+        return v;
+    }
+    diprop_default_dword(id).unwrap_or(0)
+}
+
+/// Coleta os eventos com buffer de um estado vivo JÁ LIDO (`state`): diff
+/// contra o snapshot guardado, um evento por objeto do formato cujo valor
+/// mudou. O snapshot é atualizado sempre (mesmo com o buffer desabilitado,
+/// para não inundar a fila quando o jogo ligar o buffer depois). Enfileira
+/// só quando `DIPROP_BUFFERSIZE > 0`; acima do tamanho, descarta os mais
+/// antigos e marca `overflowed` (o próximo `GetDeviceData` devolve
+/// `DI_BUFFEROVERFLOW`). Sinaliza o evento de `SetEventNotification`
+/// quando há eventos novos.
+///
+/// O `state` é passado (e não relido) porque o `mouse_state_bytes()`
+/// CONSOME os deltas relativos: reler aqui roubaria o movimento do
+/// `GetDeviceState` chamado em seguida.
+///
+/// `objects`: `(offset do evento, offset no estado vivo, é botão, é eixo
+/// relativo)` — no formato comum os dois offsets são iguais; no formato de
+/// ações (`SetActionMap`) o offset do evento é o slot do formato de ações
+/// e o offset vivo é o do estado padrão do tipo. A deadzone é buscada pelo
+/// offset do EVENTO (é o offset do formato corrente, como no
+/// `SetProperty(DIPH_BYOFFSET)`).
+fn di_collect_from_state(
+    m: &mut Machine,
+    this: Address,
+    state: &[u8],
+    objects: &[(u32, u32, bool, bool)],
+) {
+    let kind = m.com_data(this, 0);
+    let bufsize = di_prop_dword(this, DIPROP_BUFFERSIZE, 0) as usize;
+    let mut bufs = DI_BUFFERS.lock().unwrap();
+    let st = bufs.entry(this).or_insert_with(|| DiBufferState {
+        queue: std::collections::VecDeque::new(),
+        last: Vec::new(),
+        overflowed: false,
+    });
+    if st.last.is_empty() {
+        // Baseline: o primeiro estado vira o snapshot, sem eventos.
+        st.last = state.to_vec();
+        return;
+    }
+    let ts = m.tick_count();
+    let mut new_events = 0usize;
+    for &(event_ofs, live_ofs, is_button, is_rel) in objects {
+        // Eixo relativo: o valor lido É o delta (a baseline é sempre 0).
+        let old = if is_rel {
+            0
+        } else {
+            di_format_value(&st.last, live_ofs, is_button)
+        };
+        let mut new = di_format_value(state, live_ofs, is_button);
+        // Deadzone (`DIPROP_DEADZONE`, 0..10000) nos eixos do gamepad: o
+        // range padrão é [-1000, 1000], então o limiar é `deadzone / 10`.
+        // Mouse (relativo) e botões/POVs não têm deadzone.
+        if !is_button && kind == INPUT_DEV_GAMEPAD {
+            let dz = di_prop_dword(this, DIPROP_DEADZONE, event_ofs) as i32;
+            if dz > 0 {
+                let v = new as i32;
+                let threshold = dz / 10;
+                if v.abs() < threshold {
+                    new = 0;
+                }
+            }
+        }
+        if new != old {
+            if bufsize > 0 {
+                let seq = DI_EVENT_SEQUENCE
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                st.queue.push_back(DiBufferedEvent {
+                    ofs: event_ofs,
+                    data: new,
+                    timestamp: ts,
+                    sequence: seq,
+                });
+                while st.queue.len() > bufsize {
+                    st.queue.pop_front();
+                    st.overflowed = true;
+                }
+                new_events += 1;
+            }
+        }
+    }
+    st.last = state.to_vec();
+    drop(bufs);
+    if new_events > 0 {
+        let hevent = m.com_data(this, 4);
+        if hevent != 0 {
+            // Sinaliza o evento de `SetEventNotification` (o jogo acorda
+            // no `WaitForSingleObject` dele).
+            m.release_sync(hevent, 1);
+        }
+    }
+}
+
+/// Coleta os eventos com buffer a partir de um estado vivo JÁ LIDO (usado
+/// pelo `GetDeviceState`, que já leu o estado para devolver ao jogo — o
+/// mouse é lido uma só vez, pois `mouse_state_bytes()` consome os deltas).
+/// Com formato de ações (`SetActionMap`), o estado vivo é o padrão do tipo
+/// (256/20/272) e o remap traduz os offsets para os slots do formato.
+fn di_collect_buffered_from_state(m: &mut Machine, this: Address, state: &[u8]) {
+    if let Some(remap) = DI_ACTION_REMAP.lock().unwrap().get(&this).cloned() {
+        let kind = m.com_data(this, 0);
+        let live_size = match kind {
+            INPUT_DEV_KEYBOARD => 256,
+            INPUT_DEV_MOUSE => 20,
+            INPUT_DEV_GAMEPAD => 272,
+            _ => return,
+        };
+        if state.len() == live_size {
+            di_collect_from_state(m, this, state, &remap);
+        }
+        return;
+    }
+    let Some((data_size, objects)) = DI_DATA_FORMATS
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|(s, o)| (*s, o.clone()))
+    else {
+        return; // sem formato, não há offsets para mapear
+    };
+    if state.len() as u32 != data_size {
+        return; // o estado lido não é o do formato guardado
+    }
+    let mapped: Vec<(u32, u32, bool, bool)> = objects
+        .iter()
+        .map(|&(ofs, is_button, is_rel)| (ofs, ofs, is_button, is_rel))
+        .collect();
+    di_collect_from_state(m, this, state, &mapped);
+}
+
+/// Coleta os eventos com buffer lendo o estado vivo AGORA (usado pelo
+/// `GetDeviceData`). Para o mouse os deltas são consumidos aqui — correto:
+/// quem usa `GetDeviceData` não usa `GetDeviceState` para o mesmo device.
+fn di_collect_buffered(m: &mut Machine, this: Address) {
+    // Tamanho do estado vivo: com formato de ações é o padrão do tipo;
+    // senão, o `dwDataSize` do formato guardado.
+    let live_size = if DI_ACTION_REMAP.lock().unwrap().contains_key(&this) {
+        match m.com_data(this, 0) {
+            INPUT_DEV_KEYBOARD => 256,
+            INPUT_DEV_MOUSE => 20,
+            INPUT_DEV_GAMEPAD => 272,
+            _ => return,
+        }
+    } else {
+        match DI_DATA_FORMATS
+            .lock()
+            .unwrap()
+            .get(&this)
+            .map(|(s, _)| *s)
+        {
+            Some(s) => s,
+            None => return,
+        }
+    };
+    let state = di_live_state_by_size(live_size);
+    di_collect_buffered_from_state(m, this, &state);
+}
+
+/// Valida e guarda o formato de dados (`DIDATAFORMAT`, 24 bytes, `dinput.h`):
+/// `dwSize` >= 24, `dwObjSize` == 16 (`DIOBJECTDATAFORMAT`), `dwNumObjs`
+/// <= 1024, `rgodf` legível. Devolve `(dwDataSize, objetos)` ou `None` se
+/// inválido (`DIERR_INVALIDPARAM` no chamador).
+fn di_parse_data_format(
+    m: &mut Machine,
+    fmt: Address,
+) -> Option<(u32, Vec<(u32, bool, bool)>)> {
+    let mut head = [0u8; 24];
+    if m.memory_read_buf(fmt, &mut head).is_err() {
+        return None;
+    }
+    let rd = |o: usize| u32::from_le_bytes(head[o..o + 4].try_into().unwrap());
+    let dw_size = rd(0);
+    let dw_obj_size = rd(4);
+    let dw_data_size = rd(12);
+    let dw_num_objs = rd(16);
+    let rgodf = rd(20);
+    if dw_size < 24 || dw_obj_size != 16 || dw_num_objs > 1024 || rgodf == 0 {
+        return None;
+    }
+    let mut objects = Vec::with_capacity(dw_num_objs as usize);
+    for i in 0..dw_num_objs {
+        let mut entry = [0u8; 16];
+        if m
+            .memory_read_buf(rgodf.wrapping_add(i * 16), &mut entry)
+            .is_err()
+        {
+            return None;
+        }
+        let ofs = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+        let dw_type = u32::from_le_bytes(entry[8..12].try_into().unwrap());
+        // Byte baixo de `dwType` é a família (`dinput.h`): botão =
+        // `DIDFT_PSHBUTTON` (0x04) / `DIDFT_TGLBUTTON` (0x08) /
+        // `DIDFT_BUTTON` (0x0C); eixo relativo = `DIDFT_RELAXIS` (0x01);
+        // resto (eixo absoluto/POV) = 4 bytes.
+        let family = dw_type & 0xFF;
+        let is_button = matches!(family, 0x04 | 0x08 | 0x0C);
+        let is_rel = family == 0x01;
+        objects.push((ofs, is_button, is_rel));
+    }
+    Some((dw_data_size, objects))
+}
+
+/// Guarda o formato de dados parseado (`SetDataFormat` e `SetActionMap`
+/// compartilham este passo): insere em `DI_DATA_FORMATS` e guarda o
+/// ponteiro em `data[3]`. Devolve `false` se o formato for inválido.
+fn di_store_data_format(m: &mut Machine, this: Address, fmt: Address) -> bool {
+    match di_parse_data_format(m, fmt) {
+        Some((data_size, objects)) => {
+            DI_DATA_FORMATS
+                .lock()
+                .unwrap()
+                .insert(this, (data_size, objects));
+            m.com_set_data(this, 3, fmt);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Aplica `DIPROP_BUFFERSIZE` (fatorado de `di_set_property`, usado também
+/// pelo `SetActionMap`): guarda o valor e, se encolheu, descarta os eventos
+/// mais antigos da fila e marca o transbordo.
+fn di_apply_buffersize(this: Address, value: u32) {
+    DI_PROPS_DWORD
+        .lock()
+        .unwrap()
+        .insert((this, DIPROP_BUFFERSIZE, 0), value);
+    let mut bufs = DI_BUFFERS.lock().unwrap();
+    if let Some(st) = bufs.get_mut(&this) {
+        while st.queue.len() > value as usize {
+            st.queue.pop_front();
+            st.overflowed = true;
+        }
+    }
+}
+
+/// Remapeamento do formato de ações (`SetActionMap`): por dispositivo, a
+/// lista de `(offset no formato de ações, offset no estado vivo padrão, é
+/// botão, é eixo relativo)`. O formato de ações tem layout próprio (um slot
+/// de 4 bytes por ação), mas o estado vivo é o padrão do tipo (256/20/272)
+/// — o `GetDeviceData` lê o estado vivo e traduz os offsets (ver
+/// `di_collect_buffered`).
+static DI_ACTION_REMAP: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<Address, Vec<(u32, u32, bool, bool)>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Uma ação de um `DIACTIONFORMAT` (`dinput.h`): `(dwObjID, dwFlags,
+/// guidInstance)`.
+type DiAction = (u32, u32, [u8; 16]);
+
+/// Valida e lê um `DIACTIONFORMAT` (72 bytes fixos + `rgoAction`):
+/// `dwSize` >= 72, `dwActionSize` == 40 (`DIACTION`), `dwNumActions` <=
+/// 1024, `rgoAction` legível quando há ações. Devolve `(dwBufferSize,
+/// lAxisMin, lAxisMax, ações)` ou `None` se inválido
+/// (`DIERR_INVALIDPARAM` no chamador).
+fn di_parse_action_format(
+    m: &mut Machine,
+    fmt: Address,
+) -> Option<(u32, i32, i32, Vec<DiAction>)> {
+    let mut head = [0u8; 72];
+    if m.memory_read_buf(fmt, &mut head).is_err() {
+        return None;
+    }
+    let rd = |o: usize| u32::from_le_bytes(head[o..o + 4].try_into().unwrap());
+    let dw_size = rd(0);
+    let dw_action_size = rd(4);
+    let dw_num_actions = rd(12);
+    let rgo_action = rd(16);
+    let buffer_size = rd(40);
+    let axis_min = rd(44) as i32;
+    let axis_max = rd(48) as i32;
+    if dw_size < DIACTIONFORMAT_FIXED_SIZE
+        || dw_action_size != DIACTION_SIZE
+        || dw_num_actions > 1024
+        || (dw_num_actions > 0 && rgo_action == 0)
+    {
+        return None;
+    }
+    let mut actions = Vec::with_capacity(dw_num_actions as usize);
+    for i in 0..dw_num_actions {
+        let mut entry = [0u8; 40];
+        if m
+            .memory_read_buf(rgo_action.wrapping_add(i * DIACTION_SIZE), &mut entry)
+            .is_err()
+        {
+            return None;
+        }
+        let flags = u32::from_le_bytes(entry[8..12].try_into().unwrap());
+        let mut guid = [0u8; 16];
+        guid.copy_from_slice(&entry[16..32]);
+        let obj_id = u32::from_le_bytes(entry[32..36].try_into().unwrap());
+        actions.push((obj_id, flags, guid));
+    }
+    Some((buffer_size, axis_min, axis_max, actions))
+}
+
+/// `SetActionMap(lpdiaf, lpszUserName, dwFlags)` — o `SetActionMap` do
+/// Wine (`device.c`, `dinput_device_SetActionMap`): constrói um
+/// `DIDATAFORMAT` com os objetos do dispositivo casados pelas ações
+/// (`dwObjID` = `dwType` do objeto, ver
+/// `dinput_device_object_index_from_id`), aplica-o via `SetDataFormat`,
+/// aplica `DIPROP_RANGE` (`lAxisMin`/`lAxisMax`) e `DIPROP_BUFFERSIZE`
+/// (`dwBufferSize`). Ações com `DIA_APPNOMAP` são puladas; ações de outro
+/// dispositivo (guidInstance diferente e != 0) também. Sem nenhuma ação
+/// casada devolve `DI_NOEFFECT` (o Wine devolve `DI_NOEFFECT` quando
+/// `dwNumObjs == 0`). O nome de usuário não é guardado (`DIPROP_USERNAME`
+/// é string — `GetProperty` não a suporta).
+fn di_apply_action_map(m: &mut Machine, this: Address, fmt: Address) -> u32 {
+    let Some((buffer_size, axis_min, axis_max, actions)) = di_parse_action_format(m, fmt)
+    else {
+        return DIERR_INVALIDPARAM;
+    };
+    let kind = m.com_data(this, 0);
+    let objs = di_objects(kind);
+    let dev_guid = match kind {
+        INPUT_DEV_KEYBOARD => GUID_SYS_KEYBOARD,
+        INPUT_DEV_MOUSE => GUID_SYS_MOUSE,
+        INPUT_DEV_GAMEPAD => GUID_EMU_GAMEPAD,
+        _ => [0u8; 16],
+    };
+    // Casa cada ação com um objeto do dispositivo (`dwObjID` = `dwType`).
+    // Cada entrada: (offset no formato de ações, offset no estado vivo
+    // padrão, `dwType` do objeto, é botão, é eixo relativo).
+    let mut matched: Vec<(u32, u32, u32, bool, bool)> = Vec::new();
+    for (obj_id, flags, guid) in &actions {
+        if flags & DIA_APPNOMAP != 0 {
+            continue;
+        }
+        if *guid != [0u8; 16] && *guid != dev_guid {
+            continue;
+        }
+        if let Some(obj) = objs.iter().find(|o| o.dw_type == *obj_id) {
+            let family = obj.dw_type & 0xFF;
+            matched.push((
+                (matched.len() * 4) as u32,
+                obj.ofs,
+                obj.dw_type,
+                matches!(family, 0x04 | 0x08 | 0x0C),
+                family == 0x01,
+            ));
+        }
+    }
+    if matched.is_empty() {
+        return DI_NOEFFECT;
+    }
+    // Monta o DIDATAFORMAT no guest: cabeçalho (24) + uma entrada de 16
+    // bytes por ação casada (pguid = 0 — o `di_parse_data_format` só lê
+    // dwOfs/dwType), um slot de 4 bytes por ação no `dwDataSize` (o Wine
+    // usa `offset += sizeof(ULONG)` por ação).
+    let n = matched.len() as u32;
+    let base = m.guest_alloc(24 + n * 16, 4);
+    if base == 0 {
+        return DIERR_OUTOFMEMORY;
+    }
+    let mut buf = vec![0u8; (24 + n * 16) as usize];
+    let wr = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    wr(&mut buf, 0, 24); // dwSize
+    wr(&mut buf, 4, 16); // dwObjSize
+    wr(&mut buf, 8, 0); // dwFlags
+    wr(&mut buf, 12, n * 4); // dwDataSize
+    wr(&mut buf, 16, n); // dwNumObjs
+    wr(&mut buf, 20, base + 24); // rgodf
+    for (i, (ofs, _, dw_type, _, _)) in matched.iter().enumerate() {
+        let o = 24 + i * 16;
+        wr(&mut buf, o, 0); // pguid = NULL
+        wr(&mut buf, o + 4, *ofs); // dwOfs
+        wr(&mut buf, o + 8, *dw_type); // dwType
+        wr(&mut buf, o + 12, 0); // dwFlags
+    }
+    if m.memory_write_buf(base, &buf).is_err() {
+        return DIERR_INVALIDPARAM;
+    }
+    if !di_store_data_format(m, this, base) {
+        return DIERR_INVALIDPARAM;
+    }
+    // O remap traduz os offsets do formato de ações para os offsets do
+    // estado vivo padrão (o `GetDeviceData` lê o estado vivo pelo tipo).
+    let remap: Vec<(u32, u32, bool, bool)> = matched
+        .iter()
+        .map(|&(ofs, live_ofs, _, is_button, is_rel)| (ofs, live_ofs, is_button, is_rel))
+        .collect();
+    DI_ACTION_REMAP.lock().unwrap().insert(this, remap);
+    if axis_min != axis_max && axis_min < axis_max {
+        DI_PROPS_RANGE
+            .lock()
+            .unwrap()
+            .insert((this, DIPROP_RANGE, 0), (axis_min, axis_max));
+    }
+    di_apply_buffersize(this, buffer_size);
+    0
+}
 
 /// `GetProperty(rguidProp, pdiph)`: lê o `DIPROPHEADER` (16 bytes) e
 /// escreve o valor guardado (ou o default) no struct apontado por
@@ -2235,10 +2798,16 @@ fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if !ok {
         return DIERR_INVALIDPARAM;
     }
-    DI_PROPS_DWORD
-        .lock()
-        .unwrap()
-        .insert((this, id, key_obj), value);
+    if id == DIPROP_BUFFERSIZE && key_obj == 0 {
+        // Encolheu o buffer: descarta os eventos mais antigos e marca o
+        // transbordo (o próximo `GetDeviceData` devolve `DI_BUFFEROVERFLOW`).
+        di_apply_buffersize(this, value);
+    } else {
+        DI_PROPS_DWORD
+            .lock()
+            .unwrap()
+            .insert((this, id, key_obj), value);
+    }
     0
 }
 
@@ -2334,7 +2903,12 @@ fn idirect_input8(
             let dev = m.create_com_object(
                 "IDirectInputDevice8",
                 crate::IDIRECTINPUTDEVICE8,
-                vec![kind, 0, 0, 0],
+                // Slots de `data`: [0]=kind, [1]=hwnd, [2]=flags,
+                // [3]=formato, [4]=evento de `SetEventNotification`,
+                // [5]=formato de `BuildActionMap`, [6]=formato de
+                // `SetActionMap`, [7]=hinst de `Initialize`.
+                // 8 slots (o `com_set_data` ignora índices fora do vetor).
+                vec![kind, 0, 0, 0, 0, 0, 0, 0],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, dev)?;
@@ -2407,8 +2981,21 @@ fn idirect_input8(
                 Ok((DIERR_NOTFOUND, 1))
             }
         }
-        // RunControlPanel / Initialize
-        6 | 7 => Ok((0, 2)),
+        // RunControlPanel(hwndOwner, dwFlags) — 2 args. Fica stub: não há
+        // painel de controle num emulador headless — nada a abrir.
+        6 => Ok((0, 2)),
+        // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
+        // `data[4]` e a versão em `data[5]`; a versão tem que ser
+        // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
+        7 => {
+            if args[1] == 0x0800 {
+                m.com_set_data(this, 4, args[0]);
+                m.com_set_data(this, 5, args[1]);
+                Ok((0, 2))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 2))
+            }
+        },
         // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
         // GUID (se `rguid != NULL`) ou por nome (`pszName`,
         // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
@@ -2468,8 +3055,25 @@ fn idirect_input8(
             }
             Ok((0, 5))
         }
-        // ConfigureDevices
-        10 => Ok((0, 4)),
+        // ConfigureDevices(lpdiConfig, dwFlags, fl, dwCount) — 4 args.
+        // Valida o `DICONFIGUREDEVICES` (20 bytes: `dwSize` >= 20; com
+        // `dwcFormats > 0`, `lprgFormats` não pode ser `NULL`). Não há
+        // dispositivo a configurar de fato — `DI_OK`.
+        10 => {
+            let cfg = args[0];
+            if cfg == 0 {
+                Ok((DIERR_INVALIDPARAM, 4))
+            } else {
+                let dw_size = m.memory_read_u32(cfg).unwrap_or(0);
+                let count = m.memory_read_u32(cfg + 4).unwrap_or(0);
+                let formats = m.memory_read_u32(cfg + 8).unwrap_or(0);
+                if dw_size >= DICONFIGUREDEVICES_SIZE && (count == 0 || formats != 0) {
+                    Ok((0, 4))
+                } else {
+                    Ok((DIERR_INVALIDPARAM, 4))
+                }
+            }
+        }
         _ => Ok((0, 0)),
     }
 }
@@ -2588,6 +3192,12 @@ fn idirect_input_device8(
                     272 => emu_input::joy_state_bytes().to_vec(),
                     _ => vec![0u8; size as usize],
                 };
+                // Alimenta o buffer do `GetDeviceData` com o estado cru
+                // (ANTES do pulso do `EMU_AUTOENTER`, que é injeção de
+                // teste e não entra no buffer). O mouse é lido uma só vez:
+                // `mouse_state_bytes()` consome os deltas, então a coleta
+                // usa este mesmo `buf` em vez de reler.
+                di_collect_buffered_from_state(m, this, &buf);
                 if size == 256 && autoenter_key_pressed() {
                     // Pulsa TODAS as teclas (0x80 em todos os 256 bytes).
                     for b in buf.iter_mut() {
@@ -2598,23 +3208,103 @@ fn idirect_input_device8(
             }
             Ok((0, 2))
         }
-        // GetDeviceData
-        10 => Ok((0, 4)),
-        // SetDataFormat(lpdiDataFormat) — 1 arg. Guarda o ponteiro do
-        // formato em `data[3]` do objeto (o `GetDeviceState` continua
-        // chaveado pelo tamanho, mas o formato guardado prova que o jogo o
-        // configurou — e um `NULL` é `DIERR_INVALIDPARAM`, como no real).
-        11 => {
-            let fmt = args[0];
-            if fmt == 0 {
-                Ok((DIERR_INVALIDPARAM, 1))
+        // GetDeviceData(cbObjectData, rgdod, pdwInOut, dwFlags) — 4 args.
+        // Dados com buffer (Wine `device.c:2768`): sem `DIPROP_BUFFERSIZE`
+        // (`queue_len == 0`) → `DIERR_NOTBUFFERED`; `rgdod == NULL` só
+        // conta os itens da fila; `DIGDD_PEEK` espia sem consumir; o
+        // transbordo da fila devolve `DI_BUFFEROVERFLOW` (S_FALSE) e os
+        // dados mesmo assim. Leniente como o `GetDeviceState`: não exige
+        // `Acquire` (o Wine devolveria `DIERR_NOTACQUIRED`, mas engines
+        // leem antes de adquirir — o mesmo motivo da leniência lá).
+        10 => {
+            let cb_obj_data = args[0];
+            let rgdod = args[1];
+            let pdw_in_out = args[2];
+            let flags = args[3];
+            // Coleta os eventos novos antes de drenar (o mouse consome os
+            // deltas aqui — quem usa `GetDeviceData` não usa
+            // `GetDeviceState` para o mesmo device).
+            di_collect_buffered(m, this);
+            if !DI_DATA_FORMATS.lock().unwrap().contains_key(&this) {
+                // Sem formato de dados (`SetDataFormat` nunca chamado): o
+                // device não sabe mapear offsets.
+                return Ok((DIERR_INVALIDPARAM, 4));
+            }
+            let bufsize = di_prop_dword(this, DIPROP_BUFFERSIZE, 0);
+            if bufsize == 0 {
+                return Ok((DIERR_NOTBUFFERED, 4));
+            }
+            if pdw_in_out == 0 {
+                return Ok((DIERR_INVALIDPARAM, 4));
+            }
+            let mut bufs = DI_BUFFERS.lock().unwrap();
+            let Some(st) = bufs.get_mut(&this) else {
+                // Sem fila (nunca coletado): 0 itens.
+                m.memory_write_u32(pdw_in_out, 0)?;
+                return Ok((0, 4));
+            };
+            let total = st.queue.len();
+            if rgdod == 0 {
+                // Só conta: devolve o número de itens na fila.
+                m.memory_write_u32(pdw_in_out, total as u32)?;
+                return Ok((0, 4));
+            }
+            if cb_obj_data < 16 {
+                return Ok((DIERR_INVALIDPARAM, 4));
+            }
+            let want = m.memory_read_u32(pdw_in_out).unwrap_or(0) as usize;
+            let n = want.min(total);
+            for i in 0..n {
+                let ev = &st.queue[i];
+                let base = rgdod.wrapping_add((i as u32).wrapping_mul(cb_obj_data));
+                m.memory_write_u32(base, ev.ofs)?;
+                m.memory_write_u32(base + 4, ev.data)?;
+                m.memory_write_u32(base + 8, ev.timestamp)?;
+                m.memory_write_u32(base + 12, ev.sequence)?;
+                if cb_obj_data >= 20 {
+                    // `uAppData` (DX8): 0 — o formato não carrega app-data.
+                    m.memory_write_u32(base + 16, 0)?;
+                }
+            }
+            if flags & DIGDD_PEEK == 0 {
+                for _ in 0..n {
+                    st.queue.pop_front();
+                }
+            }
+            m.memory_write_u32(pdw_in_out, n as u32)?;
+            if st.overflowed {
+                // Reporta o transbordo uma vez (o próximo `GetDeviceData`
+                // volta a devolver `DI_OK`).
+                st.overflowed = false;
+                Ok((DI_BUFFEROVERFLOW, 4))
             } else {
-                m.com_set_data(this, 3, fmt);
-                Ok((0, 1))
+                Ok((0, 4))
             }
         }
-        // SetEventNotification(hEvent) — 1 arg.
-        12 => Ok((0, 1)),
+        // SetDataFormat(lpdiDataFormat) — 1 arg. Guarda o ponteiro do
+        // formato em `data[3]` do objeto e parseia o `DIDATAFORMAT` (24
+        // bytes + `DIOBJECTDATAFORMAT` de 16 bytes por objeto) para o
+        // `GetDeviceData` mapear os offsets. `NULL` ou formato inválido
+        // é `DIERR_INVALIDPARAM`, como no real. O `GetDeviceState`
+        // continua chaveado pelo tamanho. Um formato comum substitui o
+        // formato de ações (`SetActionMap`) — o remap é limpo.
+        11 => {
+            let fmt = args[0];
+            if fmt != 0 && di_store_data_format(m, this, fmt) {
+                DI_ACTION_REMAP.lock().unwrap().remove(&this);
+                Ok((0, 1))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 1))
+            }
+        }
+        // SetEventNotification(hEvent) — 1 arg. Guarda o handle do evento
+        // em `data[4]`; `NULL` limpa a notificação. O evento é sinalizado
+        // (`release_sync`) quando o buffer recebe eventos novos — o jogo
+        // acorda no `WaitForSingleObject` dele.
+        12 => {
+            m.com_set_data(this, 4, args[0]);
+            Ok((0, 1))
+        }
         // SetCooperativeLevel(hwnd, dwFlags) — 2 args. Guarda o hwnd em
         // `data[1]` e os flags em `data[2]`; valida o modo (tem que ter
         // exatamente um de `DISCL_EXCLUSIVE` (1) / `DISCL_NONEXCLUSIVE`
@@ -2663,36 +3353,166 @@ fn idirect_input_device8(
                 }
             }
         }
-        // RunControlPanel(hwndOwner, dwFlags) — 2 args.
+        // RunControlPanel(hwndOwner, dwFlags) — 2 args. Fica stub: não há
+        // painel de controle num emulador headless — nada a abrir.
         16 => Ok((0, 2)),
-        // Initialize(hinst, dwVersion, rguid) — 3 args.
-        17 => Ok((0, 3)),
-        // CreateEffect(rguid, pEffect, ppEffect, pUnkOuter) — 4 args.
-        18 => Ok((0x8000_4005, 4)), // E_NOTIMPL
-        // EnumEffects(callback, pvRef, dwEffType) — 3 args.
+        // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
+        // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
+        // senão `DIERR_INVALIDPARAM`.
+        17 => {
+            if args[1] == 0x0800 {
+                m.com_set_data(this, 7, args[0]);
+                Ok((0, 3))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 3))
+            }
+        }
+        // CreateEffect(rguid, pEffect, ppEffect, pUnkOuter) — 4 args. O
+        // dispositivo não tem force feedback (`DIDEVCAPS` não tem
+        // `DIDC_FORCEFEEDBACK`) → `DIERR_UNSUPPORTED` (= `E_NOTIMPL`,
+        // 0x80004001 — o literal antigo, 0x80004005, era `E_FAIL`, não
+        // `E_NOTIMPL`).
+        18 => Ok((DIERR_UNSUPPORTED, 4)),
+        // EnumEffects(callback, pvRef, dwEffType) — 3 args. Sem force
+        // feedback não há efeitos: o callback nunca é chamado e o retorno
+        // é `DI_OK` (o Wine enumera os efeitos do dispositivo — zero aqui).
         19 => Ok((0, 3)),
-        // GetEffectInfo(pdei, rguid) — 2 args.
-        20 => Ok((0x8007_0001, 2)), // DIERR_OBJECTNOTFOUND
-        // GetForceFeedbackState(pdwOut) — 1 arg.
+        // GetEffectInfo(pdei, rguid) — 2 args. Não há efeitos →
+        // `DIERR_OBJECTNOTFOUND`.
+        20 => Ok((DIERR_OBJECTNOTFOUND, 2)),
+        // GetForceFeedbackState(pdwOut) — 1 arg. Sem efeitos carregados e
+        // nada tocando: `DIGFFS_EMPTY | DIGFFS_STOPPED` (0x3) — o estado
+        // com que o Wine inicializa todo dispositivo (`dinput_device_init`,
+        // `device.c:3968`). `NULL` → `DIERR_INVALIDPARAM`.
         21 => {
             let out = args[0];
-            if out != 0 {
-                let _ = m.memory_write_u32(out, 0);
+            if out == 0 {
+                Ok((DIERR_INVALIDPARAM, 1))
+            } else {
+                let _ = m.memory_write_u32(out, DIGFFS_EMPTY_STOPPED);
+                Ok((0, 1))
             }
-            Ok((0, 1))
         }
-        // SendForceFeedbackCommand(dwFlags) — 1 arg.
-        22 => Ok((0, 1)),
-        // EnumCreatedEffectObjects(callback, pvRef, fl) — 3 args.
+        // SendForceFeedbackCommand(dwFlags) — 1 arg. Sem force feedback não
+        // há nada a comandar; flags fora da máscara `DISFFC_*` (0x3F) →
+        // `DIERR_INVALIDPARAM`, senão `DI_OK` (RESET/STOPALL num dispositivo
+        // vazio são no-ops).
+        22 => {
+            if args[0] & !DISFFC_ALL == 0 {
+                Ok((0, 1))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 1))
+            }
+        }
+        // EnumCreatedEffectObjects(callback, pvRef, fl) — 3 args. Nenhum
+        // efeito foi criado: o callback nunca é chamado, `DI_OK`.
         23 => Ok((0, 3)),
-        // Escape(pesc) — 1 arg.
-        24 => Ok((0, 1)),
+        // Escape(pesc) — 1 arg. Valida o `DIEFFESCAPE` (24 bytes, `dwSize`
+        // >= 24); sem force feedback não há comando a escapar, `DI_OK`.
+        24 => {
+            let pesc = args[0];
+            if pesc == 0 {
+                Ok((DIERR_INVALIDPARAM, 1))
+            } else {
+                match m.memory_read_u32(pesc) {
+                    Ok(dw_size) if dw_size >= DIEFFESCAPE_SIZE => Ok((0, 1)),
+                    _ => Ok((DIERR_INVALIDPARAM, 1)),
+                }
+            }
+        }
         // Poll() — **sem argumentos**. Tratar como 4 desloca a pilha do guest
         // (`this` empilhado em `0x51b4c6`); no Madagascar isso corrompia o frame
         // e causava o write em `0x129cc` (`0x51b5ad`).
         25 => Ok((0, 0)),
         // SendDeviceData(cbObjectData, rgdod, pdwInOut, fl) — 4 args.
-        26 => Ok((0, 4)),
+        // Valida: `cbObjectData` tem que ser 16 ou 20
+        // (`DIDEVICEOBJECTDATA`); com `*pdwInOut > 0`, `rgdod` não pode ser
+        // `NULL`. Não há para onde enviar (dispositivo virtual) — `DI_OK`.
+        26 => {
+            let cb = args[0];
+            let rgdod = args[1];
+            let count = if args[2] != 0 {
+                m.memory_read_u32(args[2]).unwrap_or(0)
+            } else {
+                0
+            };
+            if (cb == 16 || cb == 20) && (count == 0 || rgdod != 0) {
+                Ok((0, 4))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 4))
+            }
+        }
+        // EnumEffectsInFile(lpszFileName, callback, pvRef, dwFlags) — 4
+        // args. Sem force feedback não há efeitos no arquivo: o callback
+        // nunca é chamado, `DI_OK`. Nome `NULL` → `DIERR_INVALIDPARAM`.
+        27 => {
+            if args[0] == 0 {
+                Ok((DIERR_INVALIDPARAM, 4))
+            } else {
+                Ok((0, 4))
+            }
+        }
+        // WriteEffectToFile(lpszFileName, dwEntries, rgDiEffect, dwFlags)
+        // — 4 args. Cria o arquivo via VFS (vazio — não há efeitos para
+        // escrever) e devolve `DI_OK`. Nome `NULL` ou falha ao criar →
+        // `DIERR_INVALIDPARAM` / `DIERR_GENERIC` (`E_FAIL`).
+        28 => {
+            let name_ptr = args[0];
+            if name_ptr == 0 {
+                Ok((DIERR_INVALIDPARAM, 4))
+            } else {
+                match m.memory_read_cstr(name_ptr, 260) {
+                    Ok(name) => {
+                        let s = String::from_utf8_lossy(&name);
+                        let h = m.file_open(&s, true, true);
+                        if h == 0 {
+                            Ok((0x8000_4005, 4)) // DIERR_GENERIC = E_FAIL
+                        } else {
+                            m.file_close(h);
+                            Ok((0, 4))
+                        }
+                    }
+                    Err(_) => Ok((DIERR_INVALIDPARAM, 4)),
+                }
+            }
+        }
+        // BuildActionMap(lpdiaf, lpszUserName, dwFlags) — 3 args. Valida o
+        // `DIACTIONFORMAT` (ver `di_parse_action_format`) e guarda o
+        // ponteiro em `data[5]`; `DI_OK`. A resolução semântica→objeto
+        // (preencher `dwObjID`/`dwHow` de cada ação) não é feita: ela
+        // depende das tabelas de gênero (`dwGenre`) do jogo, que não
+        // existem no HLE — o `SetActionMap` é quem aplica o mapeamento.
+        29 => {
+            let fmt = args[0];
+            if fmt != 0 && di_parse_action_format(m, fmt).is_some() {
+                m.com_set_data(this, 5, fmt);
+                Ok((0, 3))
+            } else {
+                Ok((DIERR_INVALIDPARAM, 3))
+            }
+        }
+        // SetActionMap(lpdiaf, lpszUserName, dwFlags) — 3 args. O
+        // `SetActionMap` do Wine (ver `di_apply_action_map`): constrói o
+        // formato de dados a partir das ações e o aplica; guarda o ponteiro
+        // em `data[6]`.
+        30 => {
+            let fmt = args[0];
+            if fmt == 0 {
+                Ok((DIERR_INVALIDPARAM, 3))
+            } else {
+                let ret = di_apply_action_map(m, this, fmt);
+                if ret == DIERR_INVALIDPARAM {
+                    Ok((ret, 3))
+                } else {
+                    m.com_set_data(this, 6, fmt);
+                    Ok((ret, 3))
+                }
+            }
+        }
+        // GetImageInfo(lpDIDeviceImageInfoHeader) — 1 arg. O Wine também é
+        // stub aqui (`FIXME ... stub!`, `device.c:3848`) e devolve `DI_OK`
+        // — dispositivos virtuais não têm imagem.
+        31 => Ok((0, 1)),
         // Demais
         _ => Ok((0, 0)),
     }
@@ -2710,9 +3530,11 @@ fn iks_property_set(
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
         // Set(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData)
-        3 => Ok((0x8000_4004, 6)), // E_NOTIMPL
+        // Nenhuma propriedade é suportada → `E_NOTIMPL` (0x80004001 — o
+        // literal antigo, 0x80004004, era `E_ABORT`, não `E_NOTIMPL`).
+        3 => Ok((0x8000_4001, 6)), // E_NOTIMPL
         // Get(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData, pcbReturned)
-        4 => Ok((0x8000_4004, 7)), // E_NOTIMPL
+        4 => Ok((0x8000_4001, 7)), // E_NOTIMPL
         // QuerySupport(guidPropSet, dwPropID, pSupport) -> 0 (nada suportado)
         5 => {
             let out = _args[2];
@@ -2741,7 +3563,7 @@ const DS8_COOP_LEVEL: usize = 0; // DSSCL_NORMAL(1) por default
 const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
-/// Slots de dados do `IDirectSoundBuffer8` (criado com 11 slots).
+/// Slots de dados do `IDirectSoundBuffer8` (criado com 15 slots).
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
@@ -2749,6 +3571,10 @@ const DSBUF_BYTES: usize = 3; // dwBufferBytes do DSBUFFERDESC
 const DSBUF_DESC_FLAGS: usize = 4; // dwFlags do DSBUFFERDESC
 const DSBUF_FMT_INIT: usize = 5; // 1 = formato armazenado nos slots 6..=10
 // Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
+const DSBUF_PLAYING: usize = 11; // 1 = Play chamado, Stop ainda não
+const DSBUF_LOOPING: usize = 12; // 1 = Play com DSBPLAY_LOOPING
+const DSBUF_POSITION: usize = 13; // cursor de reprodução (SetCurrentPosition)
+const DSBUF_LOCKED: usize = 14; // 1 = Lock pendente (Unlock ainda não chamado)
 
 /// WAVEFORMATEX default (PCM 22050 Hz estéreo 16-bit) — o formato do buffer
 /// primário quando o jogo não passa formato no DSBUFFERDESC.
@@ -3417,7 +4243,7 @@ fn idirect_sound8(
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
-                vec![0; 11],
+                vec![0; 15],
             )?;
             m.com_set_data(buf, DSBUF_BYTES, bytes);
             m.com_set_data(buf, DSBUF_DESC_FLAGS, flags);
@@ -3468,7 +4294,7 @@ fn idirect_sound8(
         5 => {
             let orig = args[0];
             let out = args[1];
-            let mut data = vec![0u32; 11];
+            let mut data = vec![0u32; 15];
             for (i, v) in data.iter_mut().enumerate() {
                 *v = m.com_data(orig, i);
             }
@@ -3492,6 +4318,8 @@ fn idirect_sound8(
             m.com_set_data(this, DS8_COOP_LEVEL, level);
             Ok((0, 2))
         }
+        // Compact: nada a compactar — os buffers são de software e não há
+        // memória de hardware para liberar. `DS_OK` por design.
         7 => Ok((0, 0)), // Compact
         // GetSpeakerConfig(pConfig)
         8 => {
@@ -3506,8 +4334,19 @@ fn idirect_sound8(
             m.com_set_data(this, DS8_SPEAKER_CONFIG, args[0]);
             Ok((0, 1))
         }
+        // Initialize(pcGuidDevice) — 1 arg. O objeto já nasce inicializado;
+        // há um só dispositivo virtual, então qualquer GUID (ou `NULL` =
+        // dispositivo default) é aceito. `DS_OK`.
         10 => Ok((0, 1)), // Initialize
-        11 => Ok((0, 1)), // VerifyCertification
+        // VerifyCertification(lpdwCertified) — 1 arg. O driver emulado não
+        // é certificado WHQL: escreve 0 (`FALSE`). `DS_OK`.
+        11 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, 0)?;
+            }
+            Ok((0, 1))
+        }
         _ => Ok((0, 0)),
     }
 }
@@ -3551,20 +4390,22 @@ fn idirect_sound_buffer8(
             m.memory_write_buf(out, &buf)?;
             Ok((0, 1))
         }
-        // GetCurrentPosition(pPlay, pWrite)
+        // GetCurrentPosition(pPlay, pWrite): devolve o cursor guardado
+        // (`SetCurrentPosition`; 0 se nunca chamado). O cursor NÃO avança
+        // sozinho: o áudio é mudo e avançar a posição faz o decodificador
+        // de áudio do jogo escrever num buffer de destino que ainda não é
+        // criado corretamente (fault em address ~0x3c00). Os dois cursores
+        // são iguais — num buffer que nunca toca, o cursor de escrita é o
+        // de reprodução.
         4 => {
             let p = args[0];
             let w = args[1];
-            // Posição de reprodução fixa em 0: o engine usa esse valor para
-            // saber quanto do buffer já tocou. Avançar a posição faz o
-            // decodificador de áudio do jogo escrever num buffer de destino que
-            // ainda não é criado corretamente (fault em address ~0x3c00), então
-            // mantemos 0 (áudio mudo) até implementar o buffer de reprodução.
+            let pos = m.com_data(this, DSBUF_POSITION);
             if p != 0 {
-                m.memory_write_u32(p, 0)?;
+                m.memory_write_u32(p, pos)?;
             }
             if w != 0 {
-                m.memory_write_u32(w, 0)?;
+                m.memory_write_u32(w, pos)?;
             }
             Ok((0, 2))
         }
@@ -3616,15 +4457,52 @@ fn idirect_sound_buffer8(
             }
             Ok((0, 1))
         }
-        // GetStatus(pStatus)
+        // GetStatus(pStatus): `DSBSTATUS_PLAYING` (0x1) |
+        // `DSBSTATUS_LOOPING` (0x2) conforme o estado do `Play`/`Stop`. O
+        // buffer nunca é perdido (nunca `DSBSTATUS_BUFFERLOST`). `NULL` →
+        // `DSERR_INVALIDPARAM`.
         9 => {
             let out = args[0];
-            if out != 0 {
-                m.memory_write_u32(out, 0)?;
+            if out == 0 {
+                return Ok((DSERR_INVALIDPARAM, 1));
             }
+            let mut status = 0u32;
+            if m.com_data(this, DSBUF_PLAYING) != 0 {
+                status |= 0x1; // DSBSTATUS_PLAYING
+            }
+            if m.com_data(this, DSBUF_LOOPING) != 0 {
+                status |= 0x2; // DSBSTATUS_LOOPING
+            }
+            m.memory_write_u32(out, status)?;
             Ok((0, 1))
         }
-        10 => Ok((0, 3)), // Initialize
+        // Initialize(pDirectSound, pcDSBufferDesc) — 2 args (a assinatura
+        // COM real; o código antigo limpava 3 e deslocava a pilha do
+        // guest). Re-inicializa o buffer com a descrição: guarda
+        // dwBufferBytes/dwFlags/formato, como no `CreateSoundBuffer`.
+        // Descrição `NULL` → `DSERR_INVALIDPARAM`.
+        10 => {
+            let desc = args[1];
+            if desc == 0 {
+                return Ok((DSERR_INVALIDPARAM, 2));
+            }
+            let bytes = m.memory_read_u32(desc + 8).unwrap_or(0);
+            let flags = m.memory_read_u32(desc + 4).unwrap_or(0);
+            let pfmt = m.memory_read_u32(desc + 16).unwrap_or(0);
+            m.com_set_data(this, DSBUF_BYTES, bytes);
+            m.com_set_data(this, DSBUF_DESC_FLAGS, flags);
+            if pfmt != 0 {
+                let mut fmt = [0u8; 18];
+                if m.memory_read_buf(pfmt, &mut fmt).is_ok() {
+                    dsbuf_set_fmt(m, this, &fmt);
+                    let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+                    if rate != 0 {
+                        m.com_set_data(this, DSBUF_FREQ, rate);
+                    }
+                }
+            }
+            Ok((0, 2))
+        }
         // Lock(dwOffset, dwBytes, pp1, pdw1, pp2, pdw2, flags)
         11 => {
             let flags = args[6];
@@ -3662,12 +4540,35 @@ fn idirect_sound_buffer8(
                 m.memory_write_u32(s2, 0)?;
             }
             let _ = flags;
+            // Marca o lock: o `Unlock` valida os ponteiros e limpa o flag.
+            m.com_set_data(this, DSBUF_LOCKED, 1);
             Ok((0, 7))
         }
-        // Play(dwReserved1, dwPriority, dwFlags)
-        12 => Ok((0, 3)),
-        // SetCurrentPosition(dwNewPosition)
-        13 => Ok((0, 1)),
+        // Play(dwReserved1, dwPriority, dwFlags): marca o buffer como
+        // tocando (o áudio continua mudo — nada é reproduzido). Flags fora
+        // de `DSBPLAY_*` (0x3F: LOOPING=1, LOCHARDWARE=2, LOCSOFTWARE=4,
+        // TERMINATEBY_TIME=8, TERMINATEBY_DISTANCE=16,
+        // TERMINATEBY_PRIORITY=32) → `DSERR_INVALIDPARAM`.
+        12 => {
+            let flags = args[2];
+            if flags & !0x3F != 0 {
+                return Ok((DSERR_INVALIDPARAM, 3));
+            }
+            m.com_set_data(this, DSBUF_PLAYING, 1);
+            m.com_set_data(this, DSBUF_LOOPING, flags & 0x1);
+            Ok((0, 3))
+        }
+        // SetCurrentPosition(dwNewPosition): guarda o cursor; tem que ser
+        // menor que `dwBufferBytes`, senão `DSERR_INVALIDPARAM`.
+        13 => {
+            let pos = args[0];
+            let bytes = m.com_data(this, DSBUF_BYTES);
+            if bytes != 0 && pos >= bytes {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            m.com_set_data(this, DSBUF_POSITION, pos);
+            Ok((0, 1))
+        }
         // SetFormat(pcfxFormat): guarda o formato; a frequência passa a ser
         // o nSamplesPerSec do novo formato. NULL é DSERR_INVALIDPARAM.
         14 => {
@@ -3713,11 +4614,31 @@ fn idirect_sound_buffer8(
             m.com_set_data(this, DSBUF_FREQ, f);
             Ok((0, 1))
         }
-        // Stop
-        18 => Ok((0, 0)),
-        // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2)
-        19 => Ok((0, 4)),
-        // Restore
+        // Stop: limpa o estado de reprodução (o cursor fica onde está).
+        18 => {
+            m.com_set_data(this, DSBUF_PLAYING, 0);
+            m.com_set_data(this, DSBUF_LOOPING, 0);
+            Ok((0, 0))
+        }
+        // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2):
+        // valida os ponteiros contra o bloco do `Lock` (o buffer de áudio
+        // compartilhado) e limpa o flag de lock. Os dados continuam mudos
+        // (não há upload para lugar nenhum).
+        19 => {
+            let p1 = args[0];
+            let b1 = args[1];
+            let p2 = args[2];
+            let b2 = args[3];
+            let block = m.d3d8_audio_buffer;
+            let cap = m.d3d8_audio_capacity;
+            if (p1 != 0 && p1 != block) || b1 > cap || (p2 != 0 && p2 != block) || b2 > cap {
+                return Ok((DSERR_INVALIDPARAM, 4));
+            }
+            m.com_set_data(this, DSBUF_LOCKED, 0);
+            Ok((0, 4))
+        }
+        // Restore: o buffer nunca é perdido (nunca `DSBSTATUS_BUFFERLOST`),
+        // então não há nada a restaurar — `DS_OK` por design.
         20 => Ok((0, 0)),
         _ => Ok((0, 0)),
     }
@@ -3774,8 +4695,18 @@ fn idirect3d8(
         0 => query_interface(m, this, args), // QueryInterface(riid, ppv)
         1 => Ok((this, 0)),                  // AddRef
         2 => Ok((0, 0)),                     // Release
-        // RegisterSoftwareDevice(pInit)
-        3 => Ok((0, 1)),
+        // RegisterSoftwareDevice(pInit): guarda o callback de
+        // inicialização do dispositivo de software em `data[0]` do
+        // `IDirect3D8` (nunca é chamado — não há dispositivo de software).
+        // `NULL` → `D3DERR_INVALIDCALL`.
+        3 => {
+            if args[0] == 0 {
+                Ok((D3DERR_INVALIDCALL, 1))
+            } else {
+                m.com_set_data(this, 0, args[0]);
+                Ok((0, 1))
+            }
+        }
         // GetAdapterCount -> 1
         4 => Ok((1, 0)),
         // GetAdapterIdentifier(adapter, flags, *out): preenche o
@@ -4078,12 +5009,281 @@ fn present_backbuffer_size(m: &Machine, params: Address) -> (u32, u32, u32) {
     )
 }
 
+/// Synca o conteúdo de um VB/IB para a GPU via `UpdateBuffer` (o que o
+/// `Unlock` faz) — usado também pelo `ProcessVertices`, que escreve no
+/// buffer de destino sem passar pelo `Lock`/`Unlock` do jogo.
+fn vb_upload_to_gpu(m: &mut Machine, vb: Address) {
+    let gpu = m.com_data(vb, 3);
+    // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
+    let has_gpu = m.com_data(vb, 4) != 0;
+    let base = m.com_data(vb, 0);
+    let len = m.com_data(vb, 1);
+    if has_gpu && base != 0 && len > 0 {
+        let mut data = vec![0u8; len as usize];
+        let _ = m.mem.read(base, &mut data);
+        if let Some(backend) = m.gpu.as_mut() {
+            let _ = backend.submit(GpuCommand::UpdateBuffer {
+                buffer: GpuResource(gpu),
+                offset: 0,
+                data,
+            });
+            m.counters.draw_update_buf += 1;
+        }
+    }
+}
+
+/// `ProcessVertices(SrcStartIndex, DestIndex, VertexCount, pDestBuffer,
+/// Flags)` — transforma os vértices do stream source corrente pela matriz
+/// combinada world × view × projection (`resolve_transform`, a mesma do
+/// draw path) e escreve no buffer de destino. O `Flags` só admite
+/// `D3DPV_DONOTCOPYDATA` (0x1): sem ele, o vértice inteiro é copiado (os
+/// campos não-posicionais vão byte a byte) e só a posição é substituída;
+/// com ele, só a posição é escrita e o resto do vértice de destino fica
+/// intacto. A posição de destino é `XYZRHW` quando o FVF de destino tem
+/// `XYZRHW` (x/w, y/w, z/w, rhw=1/w), senão `XYZ` (x/w, y/w, z/w).
+/// Vértices com pesos de blend (XYZB1..5) são transformados como
+/// não-blendados (os pesos são preservados na cópia). `D3DERR_INVALIDCALL`
+/// quando não há stream source, o destino é `NULL`, os intervalos saem
+/// dos buffers, os FVFs não têm posição ou o destino é pequeno demais
+/// para os campos copiados. Depois de escrever, o destino é enviado à
+/// GPU (o mesmo `UpdateBuffer` do `Unlock`).
+fn d3d_process_vertices(
+    m: &mut Machine,
+    src_start: u32,
+    dest_index: u32,
+    vertex_count: u32,
+    dest_buf: Address,
+    flags: u32,
+) -> u32 {
+    const D3DPV_DONOTCOPYDATA: u32 = 0x1;
+    if flags & !D3DPV_DONOTCOPYDATA != 0 || dest_buf == 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    if vertex_count == 0 {
+        return 0;
+    }
+    let Some(ss) = m.stream_source else {
+        return D3DERR_INVALIDCALL;
+    };
+    if ss.vb == 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    let src_base = m.com_data(ss.vb, 0);
+    let src_len = m.com_data(ss.vb, 1);
+    let src_vb_fvf = m.com_data(ss.vb, 2);
+    let src_fvf = if src_vb_fvf != 0 { src_vb_fvf } else { m.current_fvf };
+    let src_pos = fvf_position_size(src_fvf);
+    if src_pos == 0 || src_base == 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    let src_stride = if ss.stride != 0 { ss.stride } else { fvf_vertex_size(src_fvf) };
+    if src_stride < src_pos {
+        return D3DERR_INVALIDCALL;
+    }
+    let src_end = (src_start as u64 + vertex_count as u64) * src_stride as u64;
+    if src_end > src_len as u64 {
+        return D3DERR_INVALIDCALL;
+    }
+    let dst_base = m.com_data(dest_buf, 0);
+    let dst_len = m.com_data(dest_buf, 1);
+    let dst_vb_fvf = m.com_data(dest_buf, 2);
+    let dst_fvf = if dst_vb_fvf != 0 { dst_vb_fvf } else { src_fvf };
+    let dst_pos = fvf_position_size(dst_fvf);
+    let dst_stride = fvf_vertex_size(dst_fvf);
+    if dst_pos == 0 || dst_stride == 0 || dst_base == 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    let trailing = (src_stride - src_pos) as usize;
+    if (dst_stride as usize) < (dst_pos as usize) + trailing {
+        return D3DERR_INVALIDCALL;
+    }
+    let dst_end = (dest_index as u64 + vertex_count as u64) * dst_stride as u64;
+    if dst_end > dst_len as u64 {
+        return D3DERR_INVALIDCALL;
+    }
+    let mat = resolve_transform(m);
+    let copy_data = flags & D3DPV_DONOTCOPYDATA == 0;
+    for i in 0..vertex_count {
+        let s_off = src_base + (src_start + i) * src_stride;
+        let d_off = dst_base + (dest_index + i) * dst_stride;
+        let mut raw = [0u8; 12];
+        if m.mem.read(s_off, &mut raw).is_err() {
+            return D3DERR_INVALIDCALL;
+        }
+        let x = f32::from_le_bytes(raw[0..4].try_into().unwrap());
+        let y = f32::from_le_bytes(raw[4..8].try_into().unwrap());
+        let z = f32::from_le_bytes(raw[8..12].try_into().unwrap());
+        // v · M (vetor-linha, mesma convenção do draw path).
+        let cx = x * mat[0] + y * mat[4] + z * mat[8] + mat[12];
+        let cy = x * mat[1] + y * mat[5] + z * mat[9] + mat[13];
+        let cz = x * mat[2] + y * mat[6] + z * mat[10] + mat[14];
+        let cw = x * mat[3] + y * mat[7] + z * mat[11] + mat[15];
+        let (ox, oy, oz, rhw) = if cw != 0.0 && cw.is_finite() {
+            (cx / cw, cy / cw, cz / cw, 1.0 / cw)
+        } else {
+            (cx, cy, cz, 0.0)
+        };
+        if copy_data {
+            // Monta o vértice de destino: posição transformada + campos
+            // não-posicionais da origem (byte a byte) + zeros no resto.
+            let mut dst = vec![0u8; dst_stride as usize];
+            if dst_pos > 12 && dst_pos != 16 {
+                // XYZB1..5: preserva os pesos de blend da origem.
+                let wlen = ((dst_pos - 12) as usize).min((src_pos - 12) as usize);
+                let mut w = vec![0u8; wlen];
+                if m.mem.read(s_off + 12, &mut w).is_err() {
+                    return D3DERR_INVALIDCALL;
+                }
+                dst[12..12 + wlen].copy_from_slice(&w);
+            }
+            if trailing > 0 {
+                let mut tr = vec![0u8; trailing];
+                if m.mem.read(s_off + src_pos, &mut tr).is_err() {
+                    return D3DERR_INVALIDCALL;
+                }
+                dst[dst_pos as usize..dst_pos as usize + trailing].copy_from_slice(&tr);
+            }
+            dst[0..4].copy_from_slice(&ox.to_le_bytes());
+            dst[4..8].copy_from_slice(&oy.to_le_bytes());
+            dst[8..12].copy_from_slice(&oz.to_le_bytes());
+            if dst_pos == 16 {
+                dst[12..16].copy_from_slice(&rhw.to_le_bytes());
+            }
+            if m.mem.write(d_off, &dst).is_err() {
+                return D3DERR_INVALIDCALL;
+            }
+        } else {
+            // Só a posição; o resto do vértice de destino fica intacto
+            // (pesos de blend incluídos — só XYZRHW tem o 4º componente).
+            let mut pos = [0u8; 16];
+            pos[0..4].copy_from_slice(&ox.to_le_bytes());
+            pos[4..8].copy_from_slice(&oy.to_le_bytes());
+            pos[8..12].copy_from_slice(&oz.to_le_bytes());
+            let n = if dst_pos == 16 {
+                pos[12..16].copy_from_slice(&rhw.to_le_bytes());
+                16
+            } else {
+                12
+            };
+            if m.mem.write(d_off, &pos[..n]).is_err() {
+                return D3DERR_INVALIDCALL;
+            }
+        }
+    }
+    vb_upload_to_gpu(m, dest_buf);
+    0
+}
+
+/// Cria uma textura D3D8 (`IDirect3DTexture8`) — corpo do `CreateTexture`
+/// do device (slot 20), fatorado para o `D3DXCreateTexture*` chamar via
+/// `HleContext::d3d_create_texture` (o dispatch COM do device não é
+/// alcançável de um handler HLE). Devolve o `this` da textura; escreve
+/// `*out` quando `out != 0` (incluindo o registro inline do RenderWare).
+pub(crate) fn d3d_device_create_texture(
+    m: &mut Machine,
+    device: Address,
+    w: u32,
+    h: u32,
+    levels: u32,
+    usage: u32,
+    fmt: u32,
+    pool: u32,
+    out: Address,
+) -> EmuResult<Address> {
+    let levels = mip_chain_levels(w, h, levels);
+    let bpp = d3d_fmt_bpp(fmt);
+    // Recurso no backend (0 = formato sem equivalente — o backend
+    // cria um placeholder branco e loga; ver `vulkan.rs`).
+    let (gpu, has_gpu) = match d3d_fmt_to_texture_format(fmt) {
+        Some(tf) => match m.gpu.as_mut().and_then(|g| {
+            g.create_texture(TextureDesc {
+                format: tf,
+                extent: Extent2D { width: w, height: h },
+                levels,
+                usage: TextureUsage::Sampled,
+                faces: 1,
+            })
+            .ok()
+        }) {
+            Some(r) => (r.0, 1),
+            None => (0, 0),
+        },
+        None => (0, 0),
+    };
+    // Buffer de pixels do guest: o `LockRect` da textura devolve um
+    // ponteiro para cá e o jogo escreve direto nele; o `UnlockRect`
+    // envia o nível à GPU. Só existe para formatos não-comprimidos.
+    let (bits, bits_size) = if bpp > 0 {
+        let size = mip_chain_bytes(w, h, bpp, levels);
+        let addr = if size > 0 { m.guest_alloc(size, 16) } else { 0 };
+        (addr, size)
+    } else {
+        (0, 0)
+    };
+    TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
+    // Layout de `data` da textura (definido aqui; lido por
+    // `texture8`/`surface8` e pelo `emit_draw`):
+    // `[0]`=w, `[1]`=h, `[2]`=níveis efetivos, `[3]`=formato D3D,
+    // `[4]`=`GpuResource` no backend, `[5]`=1 se o recurso é
+    // válido, `[6]`=endereço do buffer de pixels do guest,
+    // `[7]`=tamanho desse buffer, `[8]`=device
+    // (`IDirect3DDevice8`) que criou a textura (para o `GetDevice`
+    // da textura e das superfícies de `GetSurfaceLevel`),
+    // `[9]`=depth (só VolumeTexture8), `[10]`=prioridade
+    // (`SetPriority`), `[11]`=LOD (`SetLOD`), `[12]`=head da
+    // lista de private data, `[13]`=pool, `[14]`=usage.
+    let tex = m.create_com_object(
+        "IDirect3DTexture8",
+        emu_d3d8::IDIRECT3DTEXTURE8,
+        vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, device, 0, 0, 0, 0, pool, usage],
+    )?;
+    if out != 0 {
+        m.memory_write_u32(out, tex)?;
+
+        // O carregador D3D8 do RenderWare usa CreateTexture como
+        // construtor de um registro inline: além de ppTexture em +0,
+        // o registro mantém a superfície nível-0 em +0x0c. Identifica-
+        // se pelo par de sentinelas escrito pelo construtor; chamadas
+        // normais recebem apenas ppTexture e não têm esse padrão.
+        let renderware_record = m.mem.read_u32(out + 0x18).unwrap_or(0) == 0xff
+            && m.mem.read_u32(out + 0x0c).unwrap_or(0) == 0;
+        if renderware_record {
+            let width = w.max(64);
+            let height = h.max(64);
+            // Buffer próprio da superfície (o `LockRect` dela devolve
+            // um ponteiro para cá): a superfície é mais larga que a
+            // textura (ex.: 64×64 para 32×32), então não pode
+            // compartilhar o buffer da textura — o jogo escreveria
+            // além dele. No `UnlockRect` os pixels vão para a GPU
+            // e uma cópia volta para o buffer da textura.
+            let surf_bpp = bpp.max(1);
+            let surf_size = width.saturating_mul(height).saturating_mul(surf_bpp);
+            let surf_bits = if surf_size > 0 { m.guest_alloc(surf_size, 16) } else { 0 };
+            // Layout de `data` da superfície de textura:
+            // `[0]`=w, `[1]`=h, `[2]`=textura pai, `[3]`=nível,
+            // `[4]`=formato D3D, `[5]`=buffer de pixels,
+            // `[6]`=pRect do último `LockRect` (0 = inteiro),
+            // `[7]`=pitch do último `LockRect`, `[8]`=device que
+            // criou a textura pai (para o `GetDevice`), `[9]`=head
+            // da lista de private data.
+            let surface = m.create_com_object(
+                "IDirect3DSurface8",
+                emu_d3d8::IDIRECT3DSURFACE8,
+                vec![width, height, tex, 0, fmt, surf_bits, 0, 0, device, 0],
+            )?;
+            m.memory_write_u32(out + 0x0c, surface)?;
+        }
+    }
+    Ok(tex)
+}
+
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
     match index {
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
         2 => Ok((0, 0)),                     // Release
-        // TestCooperativeLevel
+        // TestCooperativeLevel: o device nunca é perdido (não há
+        // `D3DERR_DEVICELOST`/`DEVICENOTRESET` no emulador) — `D3D_OK`.
         3 => Ok((0, 0)),
         // GetAvailableTextureMem -> 64 MB menos os bytes de textura alocados
         // (o contador `TEX_MEM_USED` é alimentado em `CreateTexture` e
@@ -4092,7 +5292,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let used = TEX_MEM_USED.load(std::sync::atomic::Ordering::Relaxed);
             Ok((((64 * 1024 * 1024u64).saturating_sub(used)) as u32, 0))
         }
-        // ResourceManagerDiscardBytes(bytes)
+        // ResourceManagerDiscardBytes(bytes): nada a descartar — não há
+        // evicção de recursos MANAGED (as texturas são enviadas à GPU no
+        // `Unlock` e ficam lá). `D3D_OK`.
         5 => Ok((0, 1)),
         // GetDirect3D(**ppD3D): devolve o IDirect3D8 (guardado em data[0])
         6 => {
@@ -4139,12 +5341,33 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 1))
         }
-        // SetCursorProperties(XHotSpot, YHotSpot, pCursorBitmap)
-        10 => Ok((0, 3)),
-        // SetCursorPosition(X, Y, Flags)
-        11 => Ok((0, 3)),
-        // ShowCursor(bShow)
-        12 => Ok((0, 1)),
+        // SetCursorProperties(XHotSpot, YHotSpot, pCursorBitmap): guarda o
+        // hotspot em `data[6..7]` e a superfície do cursor em `data[8]`
+        // (`NULL` limpa o cursor). Não há composição de cursor no backend
+        // — o estado é guardado para o jogo ler de volta via `GetCursor*`
+        // (não existe no D3D8; o jogo só seta). `D3D_OK`.
+        10 => {
+            m.com_set_data(this, 6, args[0]);
+            m.com_set_data(this, 7, args[1]);
+            m.com_set_data(this, 8, args[2]);
+            Ok((0, 3))
+        }
+        // SetCursorPosition(X, Y, Flags): guarda a posição em `data[9..10]`.
+        // O flag `D3DCURSOR_IMMEDIATE_UPDATE` não muda nada sem composição.
+        // `D3D_OK`.
+        11 => {
+            m.com_set_data(this, 9, args[0]);
+            m.com_set_data(this, 10, args[1]);
+            Ok((0, 3))
+        }
+        // ShowCursor(bShow): devolve a visibilidade ANTERIOR (0/1) e guarda
+        // a nova em `data[11]`. O cursor nasce escondido (0) — é o estado
+        // inicial do D3D8. Sem composição no backend.
+        12 => {
+            let prev = m.com_data(this, 11);
+            m.com_set_data(this, 11, if args[0] != 0 { 1 } else { 0 });
+            Ok((prev, 1))
+        }
         // CreateAdditionalSwapChain(pParams, ppSwapChain): guarda o
         // tamanho do back buffer na swap chain (data[1]/[2]/[3]) para
         // que o `GetBackBuffer` crie a superfície com dimensões reais.
@@ -4287,91 +5510,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     out
                 );
             }
-            let (w, h, fmt) = (args[0], args[1], args[4]);
-            let levels = mip_chain_levels(w, h, args[2]);
-            let bpp = d3d_fmt_bpp(fmt);
-            // Recurso no backend (0 = formato sem equivalente — o backend
-            // cria um placeholder branco e loga; ver `vulkan.rs`).
-            let (gpu, has_gpu) = match d3d_fmt_to_texture_format(fmt) {
-                Some(tf) => match m.gpu.as_mut().and_then(|g| {
-                    g.create_texture(TextureDesc {
-                        format: tf,
-                        extent: Extent2D { width: w, height: h },
-                        levels,
-                        usage: TextureUsage::Sampled,
-                        faces: 1,
-                    })
-                    .ok()
-                }) {
-                    Some(r) => (r.0, 1),
-                    None => (0, 0),
-                },
-                None => (0, 0),
-            };
-            // Buffer de pixels do guest: o `LockRect` da textura devolve um
-            // ponteiro para cá e o jogo escreve direto nele; o `UnlockRect`
-            // envia o nível à GPU. Só existe para formatos não-comprimidos.
-            let (bits, bits_size) = if bpp > 0 {
-                let size = mip_chain_bytes(w, h, bpp, levels);
-                let addr = if size > 0 { m.guest_alloc(size, 16) } else { 0 };
-                (addr, size)
-            } else {
-                (0, 0)
-            };
-            TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
-            // Layout de `data` da textura (definido aqui; lido por
-            // `texture8`/`surface8` e pelo `emit_draw`):
-            // `[0]`=w, `[1]`=h, `[2]`=níveis efetivos, `[3]`=formato D3D,
-            // `[4]`=`GpuResource` no backend, `[5]`=1 se o recurso é
-            // válido, `[6]`=endereço do buffer de pixels do guest,
-            // `[7]`=tamanho desse buffer, `[8]`=device
-            // (`IDirect3DDevice8`) que criou a textura (para o `GetDevice`
-            // da textura e das superfícies de `GetSurfaceLevel`),
-            // `[9]`=depth (só VolumeTexture8), `[10]`=prioridade
-            // (`SetPriority`), `[11]`=LOD (`SetLOD`), `[12]`=head da
-            // lista de private data, `[13]`=pool, `[14]`=usage.
-            let tex = m.create_com_object(
-                "IDirect3DTexture8",
-                emu_d3d8::IDIRECT3DTEXTURE8,
-                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, this, 0, 0, 0, 0, args[5], args[3]],
-            )?;
-            if out != 0 {
-                m.memory_write_u32(out, tex)?;
-
-                // O carregador D3D8 do RenderWare usa CreateTexture como
-                // construtor de um registro inline: além de ppTexture em +0,
-                // o registro mantém a superfície nível-0 em +0x0c. Identifica-
-                // se pelo par de sentinelas escrito pelo construtor; chamadas
-                // normais recebem apenas ppTexture e não têm esse padrão.
-                let renderware_record = m.mem.read_u32(out + 0x18).unwrap_or(0) == 0xff
-                    && m.mem.read_u32(out + 0x0c).unwrap_or(0) == 0;
-                if renderware_record {
-                    let width = args[0].max(64);
-                    let height = args[1].max(64);
-                    // Buffer próprio da superfície (o `LockRect` dela devolve
-                    // um ponteiro para cá): a superfície é mais larga que a
-                    // textura (ex.: 64×64 para 32×32), então não pode
-                    // compartilhar o buffer da textura — o jogo escreveria
-                    // além dele. No `UnlockRect` os pixels vão para a GPU
-                    // e uma cópia volta para o buffer da textura.
-                    let surf_bpp = bpp.max(1);
-                    let surf_size = width.saturating_mul(height).saturating_mul(surf_bpp);
-                    let surf_bits = if surf_size > 0 { m.guest_alloc(surf_size, 16) } else { 0 };
-                    // Layout de `data` da superfície de textura:
-                    // `[0]`=w, `[1]`=h, `[2]`=textura pai, `[3]`=nível,
-                    // `[4]`=formato D3D, `[5]`=buffer de pixels,
-                    // `[6]`=pRect do último `LockRect` (0 = inteiro),
-                    // `[7]`=pitch do último `LockRect`, `[8]`=device que
-                    // criou a textura pai (para o `GetDevice`), `[9]`=head
-                    // da lista de private data.
-                    let surface = m.create_com_object(
-                        "IDirect3DSurface8",
-                        emu_d3d8::IDIRECT3DSURFACE8,
-                        vec![width, height, tex, 0, fmt, surf_bits, 0, 0, this, 0],
-                    )?;
-                    m.memory_write_u32(out + 0x0c, surface)?;
-                }
-            }
+            d3d_device_create_texture(m, this, args[0], args[1], args[2], args[3], args[4], args[5], out)?;
             Ok((0, 7))
         }
         // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
@@ -5423,8 +6562,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             );
             Ok((0, 8))
         }
-        // ProcessVertices
-        74 => Ok((0, 5)),
+        // ProcessVertices(SrcStartIndex, DestIndex, VertexCount,
+        // pDestBuffer, Flags) — ver `d3d_process_vertices`.
+        74 => {
+            let ret = d3d_process_vertices(m, args[0], args[1], args[2], args[3], args[4]);
+            Ok((ret, 5))
+        }
         // CreateVertexShader(pDecl, pFunc, **shader, usage): parseia a
         // declaração (deriva o FVF) e guarda os tokens da função; devolve
         // um handle real — `(index<<1) | D3DFVF_RESERVED0` (bit 0 setado;
@@ -5783,10 +6926,31 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 None => Ok((D3DERR_INVALIDCALL, 3)),
             }
         }
-        // DrawRectPatch / DrawTriPatch
-        94 | 95 => Ok((0, 3)),
-        // DeletePatch(handle)
-        96 => Ok((0, 2)),
+        // DrawRectPatch(Handle, pNumSegs, pRectPatchInfo) /
+        // DrawTriPatch(Handle, pNumSegs, pTriPatchInfo) — 3 args. Os
+        // N-patches nunca são usados pelos jogos (RenderWare usa listas
+        // de triângulos); a tesselação não é implementada. O que é feito:
+        // validar os ponteiros (`pNumSegs` = 2 floats, `pPatchInfo` >=
+        // 16 bytes legíveis) e devolver `D3D_OK`; `NULL`/ilegível é
+        // `D3DERR_INVALIDCALL`. Parcial por design documentado.
+        94 | 95 => {
+            let num_segs = args[1];
+            let info = args[2];
+            let ok = num_segs != 0
+                && info != 0
+                && m.mem.read(num_segs, &mut [0u8; 8]).is_ok()
+                && m.mem.read(info, &mut [0u8; 16]).is_ok();
+            if ok {
+                Ok((0, 3))
+            } else {
+                Ok((D3DERR_INVALIDCALL, 3))
+            }
+        }
+        // DeletePatch(Handle) — 1 arg (a assinatura COM real; o código
+        // antigo limpava 2 e deslocava a pilha do guest). Os handles são
+        // gerenciados pela aplicação (não há criação de patch no D3D8) e
+        // nada foi guardado — `D3D_OK` por design.
+        96 => Ok((0, 1)),
         _ => Ok((0, 0)),
     }
 }
@@ -6194,23 +7358,7 @@ fn resource_buffer8(
         }
         // Unlock() — synca o conteúdo para a GPU via UpdateBuffer.
         12 => {
-            let gpu = m.com_data(this, 3);
-            // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
-            let has_gpu = m.com_data(this, 4) != 0;
-            let base = m.com_data(this, 0);
-            let len = m.com_data(this, 1);
-            if has_gpu && base != 0 && len > 0 {
-                let mut data = vec![0u8; len as usize];
-                let _ = m.mem.read(base, &mut data);
-                if let Some(backend) = m.gpu.as_mut() {
-                    let _ = backend.submit(GpuCommand::UpdateBuffer {
-                        buffer: GpuResource(gpu),
-                        offset: 0,
-                        data,
-                    });
-                    m.counters.draw_update_buf += 1;
-                }
-            }
+            vb_upload_to_gpu(m, this);
             Ok((0, 0))
         }
         // GetDesc(pDesc): `D3DVERTEXBUFFER_DESC` (24 bytes: Format@0,
@@ -7257,6 +8405,33 @@ fn volume8(
 // ===========================================================================
 
 /// Lê uma matriz 4×4 row-major (16 floats LE) da memória do guest.
+/// `ID3DXBuffer` (`D3DXCreateBuffer`): IUnknown + `GetBufferPointer` (3)
+/// e `GetBufferSize` (4). Layout de `data`: `[0]`=endereço do buffer do
+/// guest, `[1]`=tamanho em bytes.
+const ID3DXBUFFER_METHODS: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetBufferPointer",
+    "GetBufferSize",
+];
+
+fn d3dx_buffer(
+    m: &mut Machine,
+    index: usize,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
+    match index {
+        0 => query_interface(m, this, args), // QueryInterface(riid, ppv)
+        1 => Ok((this, 0)),                  // AddRef
+        2 => Ok((0, 0)),                     // Release
+        3 => Ok((m.com_data(this, 0), 0)),   // GetBufferPointer
+        4 => Ok((m.com_data(this, 1), 0)),   // GetBufferSize
+        _ => Ok((0, 0)),
+    }
+}
+
 fn d3dx_read_matrix(
     ctx: &mut dyn emu_api::hle::HleContext,
     ptr: u32,
@@ -7447,6 +8622,218 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         Ok(out)
     }
 
+    /// `D3DXERR_INVALIDDATA` — o arquivo não existe, não é BMP/DDS ou o
+    /// formato não é suportado.
+    const D3DXERR_INVALIDDATA: u32 = 0x8876_088C;
+
+    fn d3dx_create_texture(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        // D3DXCreateTexture(pDevice, Width, Height, MipLevels, Usage,
+        // Format, Pool, ppTexture): cria a textura pelo device (via o
+        // `HleContext::d3d_create_texture` — o dispatch COM do device não
+        // é alcançável daqui).
+        let device = ctx.arg32(0)?;
+        let (w, h, levels, usage, fmt, pool, out) = (
+            ctx.arg32(1)?,
+            ctx.arg32(2)?,
+            ctx.arg32(3)?,
+            ctx.arg32(4)?,
+            ctx.arg32(5)?,
+            ctx.arg32(6)?,
+            ctx.arg32(7)?,
+        );
+        if device == 0 || out == 0 || w == 0 || h == 0 || !d3d_is_texture_format(fmt) {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        match ctx.d3d_create_texture(device, w, h, levels, usage, fmt, pool) {
+            Ok(tex) => {
+                ctx.memory_write_u32(out, tex)?;
+                Ok(0)
+            }
+            Err(_) => Ok(D3DERR_INVALIDCALL),
+        }
+    }
+
+    /// Lê um arquivo inteiro pelo VFS (`None` = não existe / não legível).
+    fn d3dx_read_file(ctx: &mut dyn emu_api::hle::HleContext, path: &str) -> Option<Vec<u8>> {
+        let h = ctx.file_open(path, false, false);
+        if h == 0 {
+            return None;
+        }
+        let bytes = ctx.file_read_all(h);
+        ctx.file_close(h);
+        bytes
+    }
+
+    /// Cria uma textura com a imagem decodificada (nível 0 só — mipmaps
+    /// não são gerados), preenche o buffer do guest e envia à GPU.
+    fn d3dx_create_texture_from_bytes(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        device: u32,
+        bytes: &[u8],
+        out: u32,
+    ) -> EmuResult<u32> {
+        let image = match crate::d3dx_image::decode_image(bytes) {
+            Some(img) => img,
+            None => return Ok(D3DXERR_INVALIDDATA),
+        };
+        let tex = match ctx.d3d_create_texture(device, image.width, image.height, 1, 0, image.format, 1) {
+            Ok(t) => t,
+            Err(_) => return Ok(D3DERR_INVALIDCALL),
+        };
+        let bits = ctx.com_data(tex, 6);
+        let bits_size = ctx.com_data(tex, 7);
+        let converted = match crate::d3dx_image::convert_argb_to_format(
+            &image.pixels,
+            image.width,
+            image.height,
+            image.format,
+        ) {
+            Some(v) => v,
+            None => return Ok(D3DXERR_INVALIDDATA),
+        };
+        if bits == 0 || converted.len() as u32 > bits_size {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        ctx.memory_write_buf(bits, &converted)?;
+        if ctx.d3d_upload_texture(tex, 0).is_err() {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        ctx.memory_write_u32(out, tex)?;
+        Ok(0)
+    }
+
+    fn d3dx_create_texture_from_file(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        // D3DXCreateTextureFromFile(pDevice, pSrcFile, ppTexture).
+        let device = ctx.arg32(0)?;
+        let path_ptr = ctx.arg32(1)?;
+        let out = ctx.arg32(2)?;
+        if device == 0 || path_ptr == 0 || out == 0 {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        let path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+        match d3dx_read_file(ctx, &path) {
+            Some(bytes) => d3dx_create_texture_from_bytes(ctx, device, &bytes, out),
+            None => Ok(D3DXERR_INVALIDDATA),
+        }
+    }
+
+    fn d3dx_create_texture_from_file_in_memory(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> EmuResult<u32> {
+        // D3DXCreateTextureFromFileInMemory(pDevice, pSrcData, SrcDataSize,
+        // ppTexture).
+        let device = ctx.arg32(0)?;
+        let data_ptr = ctx.arg32(1)?;
+        let size = ctx.arg32(2)? as usize;
+        let out = ctx.arg32(3)?;
+        if device == 0 || data_ptr == 0 || out == 0 || size == 0 {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        let mut bytes = vec![0u8; size];
+        if ctx.memory_read_buf(data_ptr, &mut bytes).is_err() {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        d3dx_create_texture_from_bytes(ctx, device, &bytes, out)
+    }
+
+    fn d3dx_create_buffer(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        // D3DXCreateBuffer(NumBytes, ppBuffer): cria um `ID3DXBuffer` com
+        // um buffer do guest (`GetBufferPointer`/`GetBufferSize`).
+        let num_bytes = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if num_bytes == 0 || out == 0 {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        let buf = ctx.guest_alloc(num_bytes, 16);
+        if buf == 0 {
+            return Ok(0x8007_000E); // E_OUTOFMEMORY
+        }
+        let obj = ctx.create_com("ID3DXBuffer", ID3DXBUFFER_METHODS, &[buf, num_bytes]);
+        ctx.memory_write_u32(out, obj)?;
+        Ok(0)
+    }
+
+    fn d3dx_load_surface_from_file(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
+        // D3DXLoadSurfaceFromFile(pDestSurface, pSrcRect, pSrcFile): copia
+        // a imagem (ou o retângulo de origem) para a superfície, com
+        // conversão de formato, e envia à GPU via a textura pai. Não há
+        // estiramento: o retângulo tem de caber na superfície e na imagem.
+        let surface = ctx.arg32(0)?;
+        let src_rect = ctx.arg32(1)?;
+        let path_ptr = ctx.arg32(2)?;
+        if surface == 0 || path_ptr == 0 {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        if ctx.com_kind(surface).as_deref() != Some("IDirect3DSurface8") {
+            return Ok(D3DERR_INVALIDCALL);
+        }
+        let path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+        let bytes = match d3dx_read_file(ctx, &path) {
+            Some(b) => b,
+            None => return Ok(D3DXERR_INVALIDDATA),
+        };
+        let image = match crate::d3dx_image::decode_image(&bytes) {
+            Some(img) => img,
+            None => return Ok(D3DXERR_INVALIDDATA),
+        };
+        let (sx, sy, sw, sh) = if src_rect != 0 {
+            let l = ctx.memory_read_u32(src_rect)? as i32;
+            let t = ctx.memory_read_u32(src_rect + 4)? as i32;
+            let r = ctx.memory_read_u32(src_rect + 8)? as i32;
+            let b = ctx.memory_read_u32(src_rect + 12)? as i32;
+            if l < 0 || t < 0 || r <= l || b <= t {
+                return Ok(D3DERR_INVALIDCALL);
+            }
+            (l as u32, t as u32, (r - l) as u32, (b - t) as u32)
+        } else {
+            (0, 0, image.width, image.height)
+        };
+        let (dw, dh, dfmt, dbits) = (
+            ctx.com_data(surface, 0),
+            ctx.com_data(surface, 1),
+            ctx.com_data(surface, 4),
+            ctx.com_data(surface, 5),
+        );
+        if sx + sw > image.width
+            || sy + sh > image.height
+            || sw > dw
+            || sh > dh
+            || dbits == 0
+        {
+            return Ok(D3DXERR_INVALIDDATA);
+        }
+        let bpp = d3d_fmt_bpp(dfmt);
+        if bpp == 0 {
+            return Ok(D3DXERR_INVALIDDATA);
+        }
+        let converted = match crate::d3dx_image::convert_argb_region_to_format(
+            &image.pixels,
+            image.width,
+            sx,
+            sy,
+            sw,
+            sh,
+            dfmt,
+        ) {
+            Some(v) => v,
+            None => return Ok(D3DXERR_INVALIDDATA),
+        };
+        // Pitch da superfície = largura * bpp (o buffer da superfície de
+        // textura é um recorte do buffer da textura, no offset do nível).
+        let pitch = dw.saturating_mul(bpp);
+        for y in 0..sh {
+            let dst = dbits.wrapping_add(y.saturating_mul(pitch));
+            let src = (y * sw * bpp) as usize;
+            ctx.memory_write_buf(dst, &converted[src..src + (sw * bpp) as usize])?;
+        }
+        let parent = ctx.com_data(surface, 2);
+        if parent != 0 {
+            let level = ctx.com_data(surface, 3);
+            let _ = ctx.d3d_upload_texture(parent, level);
+        }
+        Ok(0)
+    }
+
     fn vec3_transform_coord(ctx: &mut dyn emu_api::hle::HleContext) -> EmuResult<u32> {
         let out = ctx.arg32(0)?;
         let v_ptr = ctx.arg32(1)?;
@@ -7513,6 +8900,41 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
                 convention: CallingConvention::Stdcall,
                 stack_args: 3,
                 handler: vec3_transform_coord,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXCreateTexture",
+                convention: CallingConvention::Stdcall,
+                stack_args: 8,
+                handler: d3dx_create_texture,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXCreateTextureFromFile",
+                convention: CallingConvention::Stdcall,
+                stack_args: 3,
+                handler: d3dx_create_texture_from_file,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXCreateTextureFromFileInMemory",
+                convention: CallingConvention::Stdcall,
+                stack_args: 4,
+                handler: d3dx_create_texture_from_file_in_memory,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXCreateBuffer",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: d3dx_create_buffer,
+            },
+            HleFunction {
+                dll: "d3dx8.dll",
+                name: "D3DXLoadSurfaceFromFile",
+                convention: CallingConvention::Stdcall,
+                stack_args: 3,
+                handler: d3dx_load_surface_from_file,
             },
         ],
     }

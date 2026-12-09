@@ -138,29 +138,44 @@ fn cmdline_args_appended_to_guest_command_line() {
 }
 
 #[test]
-fn set_windows_hook_ex_a_returns_fake_handle() {
+fn set_windows_hook_ex_a_installs_and_unhooks() {
     // O Antz instala WH_KEYBOARD_LL (13) ou WH_KEYBOARD (2) no WinMain;
     // sem o handler o run abortava em `UnimplementedImport`. O emulador
-    // não tem loop de hooks — devolve um HHOOK falso não-nulo.
+    // não tem loop de hooks — o hook é registrado (handle único, a
+    // partir de 0xC001) e o Unhook valida o handle; o proc do jogo nunca
+    // é chamado.
     let mut m = emu_core::Machine::new().unwrap();
-    let f = m
-        .hle
-        .resolve("user32.dll", "SetWindowsHookExA")
-        .unwrap()
-        .handler;
-    assert_eq!(f(&mut m).unwrap(), 0x0000_C001);
-    let f = m
-        .hle
-        .resolve("user32.dll", "UnhookWindowsHookEx")
-        .unwrap()
-        .handler;
-    assert_eq!(f(&mut m).unwrap(), 1);
-    let f = m
-        .hle
-        .resolve("user32.dll", "CallNextHookEx")
-        .unwrap()
-        .handler;
-    assert_eq!(f(&mut m).unwrap(), 0);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
+    // Pilha: [ret][idHook][lpfn][hmod][dwThreadId]
+    let mut call = |m: &mut emu_core::Machine, name: &str, args: &[u32]| -> u32 {
+        let mut sp = 0x0030_0000u32;
+        for &v in args.iter().rev() {
+            sp -= 4;
+            m.mem.write_u32(sp, v).unwrap();
+        }
+        sp -= 4;
+        m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+        m.regs.esp = sp;
+        let f = m.hle.resolve("user32.dll", name).unwrap().handler;
+        f(m).unwrap()
+    };
+    let h1 = call(&mut m, "SetWindowsHookExA", &[2, 0x0040_1000, 0, 0]);
+    assert_eq!(h1, 0x0000_C001);
+    let h2 = call(&mut m, "SetWindowsHookExA", &[13, 0x0040_2000, 0, 0]);
+    assert_eq!(h2, 0x0000_C002);
+    assert_ne!(h1, h2);
+    assert_eq!(call(&mut m, "UnhookWindowsHookEx", &[h1]), 1);
+    assert_eq!(call(&mut m, "UnhookWindowsHookEx", &[h1]), 0);
+    assert_eq!(call(&mut m, "UnhookWindowsHookEx", &[0x9999]), 0);
+    assert_eq!(call(&mut m, "CallNextHookEx", &[h2, 0, 0, 0]), 0);
+    assert_eq!(call(&mut m, "UnhookWindowsHookEx", &[h2]), 1);
 }
 
 #[test]
@@ -475,14 +490,39 @@ fn load_bitmap_a_returns_fake_handle() {
 }
 
 #[test]
-fn enable_window_returns_true() {
+fn enable_window_tracks_state() {
+    // EnableWindow(hwnd, bEnable): devolve TRUE quando a janela já estava
+    // habilitada antes (0 quando já estava desabilitada); janelas nascem
+    // habilitadas.
     let mut m = emu_core::Machine::new().unwrap();
-    let f = m
-        .hle
-        .resolve("user32.dll", "EnableWindow")
-        .unwrap()
-        .handler;
-    assert_eq!(f(&mut m).unwrap(), 1);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x3000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0000);
+    let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+        let mut sp = 0x0030_0000u32;
+        for &v in args.iter().rev() {
+            sp -= 4;
+            m.mem.write_u32(sp, v).unwrap();
+        }
+        sp -= 4;
+        m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+        m.regs.esp = sp;
+        let f = m
+            .hle
+            .resolve("user32.dll", "EnableWindow")
+            .unwrap()
+            .handler;
+        f(m).unwrap()
+    };
+    assert_eq!(call(&mut m, &[0x0001_0000, 1]), 1); // já habilitada
+    assert_eq!(call(&mut m, &[0x0001_0000, 0]), 1); // estava habilitada
+    assert_eq!(call(&mut m, &[0x0001_0000, 1]), 0); // estava desabilitada
+    assert_eq!(call(&mut m, &[0x0001_0000, 1]), 1); // já habilitada
 }
 
 #[test]

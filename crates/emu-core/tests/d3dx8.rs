@@ -334,8 +334,7 @@ fn d3dx_ponteiro_null_devolve_erro() {
 }
 
 /// O módulo está registrado no `Machine::new`: um jogo que importa
-/// `d3dx8.dll` resolve as 7 funções via `m.hle.resolve` (o registro
-/// esperou o TEMP-DIAG-MENU4 do Madagascar sair do `lib.rs`).
+/// `d3dx8.dll` resolve as 12 funções via `m.hle.resolve`.
 #[test]
 fn d3dx_modulo_registrado_no_machine() {
     let m = setup();
@@ -347,6 +346,11 @@ fn d3dx_modulo_registrado_no_machine() {
         "D3DXMatrixOrthoOffCenterLH",
         "D3DXVec3Normalize",
         "D3DXVec3TransformCoord",
+        "D3DXCreateTexture",
+        "D3DXCreateTextureFromFile",
+        "D3DXCreateTextureFromFileInMemory",
+        "D3DXCreateBuffer",
+        "D3DXLoadSurfaceFromFile",
     ] {
         let f = m
             .hle
@@ -354,9 +358,411 @@ fn d3dx_modulo_registrado_no_machine() {
             .unwrap_or_else(|| panic!("{func} não resolvido no HLE"));
         assert_eq!(f.dll, "d3dx8.dll");
     }
-    // Os 5 exports de textura/buffer/superfície NÃO existem (ainda).
-    assert!(
-        m.hle.resolve("d3dx8.dll", "D3DXCreateTexture").is_none(),
-        "D3DXCreateTexture não deve resolver (não implementado)"
+}
+
+// ---------------------------------------------------------------------------
+// Textura/buffer/superfície (lote D3DX8 do round 4).
+// ---------------------------------------------------------------------------
+
+use emu_api::hle::HleContext;
+
+const D3DERR_INVALIDCALL: u32 = 0x8876_086C;
+const D3DXERR_INVALIDDATA: u32 = 0x8876_088C;
+
+fn create_device(m: &mut emu_core::Machine) -> u32 {
+    let args: [u32; 8] = [0, 1, 0, 0, 0, OUT_ADDR, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3D8", 15, 0, &args).unwrap();
+    assert_eq!((ret, n), (0, 6));
+    let dev = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(dev, 0);
+    dev
+}
+
+/// BMP 24 bpp: `rows_bottom_up` tem `h*w` pixels `[B, G, R]` na ordem do
+/// arquivo (linha de baixo primeiro).
+fn bmp24(w: u32, h: u32, rows_bottom_up: &[[u8; 3]]) -> Vec<u8> {
+    let stride = ((w as usize * 3 + 3) / 4) * 4;
+    let data_size = stride * h as usize;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&(54u32 + data_size as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 4]);
+    v.extend_from_slice(&54u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(w as i32).to_le_bytes());
+    v.extend_from_slice(&(h as i32).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&24u16.to_le_bytes());
+    v.extend_from_slice(&0u32.to_le_bytes());
+    v.extend_from_slice(&(data_size as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 16]);
+    for row in 0..h as usize {
+        for col in 0..w as usize {
+            v.extend_from_slice(&rows_bottom_up[row * w as usize + col]);
+        }
+        for _ in 0..(stride - w as usize * 3) {
+            v.push(0);
+        }
+    }
+    v
+}
+
+/// BMP 32 bpp: pixels `[B, G, R, A]` na ordem do arquivo.
+fn bmp32(w: u32, h: u32, rows_bottom_up: &[[u8; 4]]) -> Vec<u8> {
+    let data_size = (w * h * 4) as usize;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&(54u32 + data_size as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 4]);
+    v.extend_from_slice(&54u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(w as i32).to_le_bytes());
+    v.extend_from_slice(&(h as i32).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&32u16.to_le_bytes());
+    v.extend_from_slice(&0u32.to_le_bytes());
+    v.extend_from_slice(&(data_size as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 16]);
+    for px in rows_bottom_up {
+        v.extend_from_slice(px);
+    }
+    v
+}
+
+/// BMP 8 bpp paletizado: `palette` tem `n` entradas `[B, G, R, 0]`.
+fn bmp8(w: u32, h: u32, palette: &[[u8; 4]], indices_bottom_up: &[u8]) -> Vec<u8> {
+    let stride = ((w as usize + 3) / 4) * 4;
+    let data_size = stride * h as usize;
+    let header = 54 + palette.len() * 4;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&((header + data_size) as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 4]);
+    v.extend_from_slice(&(header as u32).to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(w as i32).to_le_bytes());
+    v.extend_from_slice(&(h as i32).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&8u16.to_le_bytes());
+    v.extend_from_slice(&0u32.to_le_bytes());
+    v.extend_from_slice(&(data_size as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 8]);
+    v.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+    v.extend_from_slice(&[0u8; 4]);
+    for entry in palette {
+        v.extend_from_slice(entry);
+    }
+    for row in 0..h as usize {
+        for col in 0..w as usize {
+            v.push(indices_bottom_up[row * w as usize + col]);
+        }
+        for _ in 0..(stride - w as usize) {
+            v.push(0);
+        }
+    }
+    v
+}
+
+/// DDS DXT1 de um bloco 4x4: `c0`/`c1` em 565, índices (2 bits/px).
+fn dds_dxt1(w: u32, h: u32, c0: u16, c1: u16, indices: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"DDS ");
+    v.extend_from_slice(&124u32.to_le_bytes());
+    v.extend_from_slice(&0x1007u32.to_le_bytes()); // flags
+    v.extend_from_slice(&h.to_le_bytes());
+    v.extend_from_slice(&w.to_le_bytes());
+    v.extend_from_slice(&8u32.to_le_bytes()); // pitch/linear size
+    v.extend_from_slice(&0u32.to_le_bytes()); // depth
+    v.extend_from_slice(&1u32.to_le_bytes()); // mipmaps
+    v.extend_from_slice(&[0u8; 44]); // reserved
+    v.extend_from_slice(&32u32.to_le_bytes()); // pfSize
+    v.extend_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+    v.extend_from_slice(b"DXT1");
+    v.extend_from_slice(&[0u8; 20]); // bitCount + masks
+    v.extend_from_slice(&[0u8; 20]); // caps + reserved
+    v.extend_from_slice(&c0.to_le_bytes());
+    v.extend_from_slice(&c1.to_le_bytes());
+    v.extend_from_slice(&indices.to_le_bytes());
+    v
+}
+
+#[test]
+fn d3dx_create_texture_validates_and_creates() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    // 64x64 A8R8G8B8, 1 nível, pool MANAGED.
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 64, 64, 1, 0, 21, 1, OUT_ADDR]),
+        0
     );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(tex, 0);
+    assert_eq!(m.com_data(tex, 0), 64);
+    assert_eq!(m.com_data(tex, 1), 64);
+    assert_eq!(m.com_data(tex, 2), 1);
+    assert_eq!(m.com_data(tex, 3), 21);
+    assert_ne!(m.com_data(tex, 6), 0);
+    // MipLevels=0 pede a cadeia completa (64x64 -> 7 níveis).
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 64, 64, 0, 0, 22, 1, OUT_ADDR]),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_eq!(m.com_data(tex, 2), 7);
+    // Erros.
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[0, 64, 64, 1, 0, 21, 1, OUT_ADDR]),
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 0, 64, 1, 0, 21, 1, OUT_ADDR]),
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 64, 64, 1, 0, 999, 1, OUT_ADDR]),
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 64, 64, 1, 0, 21, 1, 0]),
+        D3DERR_INVALIDCALL
+    );
+}
+
+#[test]
+fn d3dx_create_buffer_round_trip() {
+    let mut m = setup();
+    assert_eq!(call_d3dx(&mut m, "D3DXCreateBuffer", &[256, OUT_ADDR]), 0);
+    let buf = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(buf, 0);
+    // GetBufferPointer (3) / GetBufferSize (4).
+    let args: [u32; 8] = [0; 8];
+    let (ptr, n) = emu_core::d3d8::dispatch(&mut m, "ID3DXBuffer", 3, buf, &args).unwrap();
+    assert_eq!(n, 0);
+    assert_ne!(ptr, 0);
+    let (size, _) = emu_core::d3d8::dispatch(&mut m, "ID3DXBuffer", 4, buf, &args).unwrap();
+    assert_eq!(size, 256);
+    // O buffer é gravável pelo guest.
+    m.mem.write_u32(ptr, 0xDEAD_BEEF).unwrap();
+    assert_eq!(m.mem.read_u32(ptr).unwrap(), 0xDEAD_BEEF);
+    // QueryInterface com IID_IUnknown devolve S_OK.
+    m.mem.write(SCRATCH + 0x400, &[0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46]).unwrap();
+    let args: [u32; 8] = [SCRATCH + 0x400, OUT_ADDR, 0, 0, 0, 0, 0, 0];
+    let (hr, n) = emu_core::d3d8::dispatch(&mut m, "ID3DXBuffer", 0, buf, &args).unwrap();
+    assert_eq!((hr, n), (0, 2));
+    assert_eq!(m.mem.read_u32(OUT_ADDR).unwrap(), buf);
+    // Erros.
+    assert_eq!(call_d3dx(&mut m, "D3DXCreateBuffer", &[0, OUT_ADDR]), D3DERR_INVALIDCALL);
+    assert_eq!(call_d3dx(&mut m, "D3DXCreateBuffer", &[256, 0]), D3DERR_INVALIDCALL);
+}
+
+#[test]
+fn d3dx_create_texture_from_file_in_memory_bmp24() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    // 2x2, 24 bpp, bottom-up: linha de baixo = vermelho, verde;
+    // linha de cima = azul, branco. (BMP guarda B,G,R.)
+    let bmp = bmp24(
+        2,
+        2,
+        &[
+            [0, 0, 255],     // vermelho (baixo-esquerda)
+            [0, 255, 0],     // verde (baixo-direita)
+            [255, 0, 0],     // azul (cima-esquerda)
+            [255, 255, 255], // branco (cima-direita)
+        ],
+    );
+    m.mem.write(A_ADDR, &bmp).unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXCreateTextureFromFileInMemory",
+            &[dev, A_ADDR, bmp.len() as u32, OUT_ADDR]
+        ),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(tex, 0);
+    assert_eq!(m.com_data(tex, 0), 2);
+    assert_eq!(m.com_data(tex, 1), 2);
+    assert_eq!(m.com_data(tex, 3), 22); // X8R8G8B8
+    let bits = m.com_data(tex, 6);
+    assert_ne!(bits, 0);
+    // Top-down: azul, branco, vermelho, verde.
+    assert_eq!(m.mem.read_u32(bits).unwrap(), 0xFF00_00FF);
+    assert_eq!(m.mem.read_u32(bits + 4).unwrap(), 0xFFFF_FFFF);
+    assert_eq!(m.mem.read_u32(bits + 8).unwrap(), 0xFFFF_0000);
+    assert_eq!(m.mem.read_u32(bits + 12).unwrap(), 0xFF00_FF00);
+    // Lixo não é imagem.
+    m.mem.write(A_ADDR, b"not an image at all").unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXCreateTextureFromFileInMemory",
+            &[dev, A_ADDR, 19, OUT_ADDR]
+        ),
+        D3DXERR_INVALIDDATA
+    );
+}
+
+#[test]
+fn d3dx_create_texture_from_file_in_memory_bmp32_and_8bpp() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    // 32 bpp 1x1: BGRA (10, 20, 30, 40) -> 0x281E140A, formato A8R8G8B8.
+    let bmp = bmp32(1, 1, &[[10, 20, 30, 40]]);
+    m.mem.write(A_ADDR, &bmp).unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXCreateTextureFromFileInMemory",
+            &[dev, A_ADDR, bmp.len() as u32, OUT_ADDR]
+        ),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_eq!(m.com_data(tex, 3), 21);
+    assert_eq!(m.mem.read_u32(m.com_data(tex, 6)).unwrap(), 0x281E_140A);
+    // 8 bpp 2x1: paleta [preto, vermelho], índices [0, 1].
+    let bmp = bmp8(2, 1, &[[0, 0, 0, 0], [0, 0, 255, 0]], &[0, 1]);
+    m.mem.write(A_ADDR, &bmp).unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXCreateTextureFromFileInMemory",
+            &[dev, A_ADDR, bmp.len() as u32, OUT_ADDR]
+        ),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_eq!(m.com_data(tex, 3), 22);
+    let bits = m.com_data(tex, 6);
+    assert_eq!(m.mem.read_u32(bits).unwrap(), 0xFF00_0000);
+    assert_eq!(m.mem.read_u32(bits + 4).unwrap(), 0xFFFF_0000);
+}
+
+#[test]
+fn d3dx_create_texture_from_file_in_memory_dxt1() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    // DXT1 4x4: c0 = vermelho 565 (0xF800), c1 = azul 565 (0x001F),
+    // índices todos 0 -> todos os pixels são c0 (vermelho).
+    let dds = dds_dxt1(4, 4, 0xF800, 0x001F, 0);
+    m.mem.write(A_ADDR, &dds).unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXCreateTextureFromFileInMemory",
+            &[dev, A_ADDR, dds.len() as u32, OUT_ADDR]
+        ),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_eq!(m.com_data(tex, 3), 21); // descomprimido para A8R8G8B8
+    let bits = m.com_data(tex, 6);
+    for i in 0..16 {
+        assert_eq!(m.mem.read_u32(bits + i * 4).unwrap(), 0xFFFF_0000);
+    }
+}
+
+#[test]
+fn d3dx_create_texture_from_file_vfs() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    let dir = std::env::temp_dir().join("mdgemu-d3dx-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = bmp24(2, 2, &[[0, 0, 255], [0, 255, 0], [255, 0, 0], [255, 255, 255]]);
+    std::fs::write(dir.join("tex.bmp"), &bmp).unwrap();
+    m.files.set_root(dir.clone());
+    m.mem.write(SCRATCH + 0x400, b"tex.bmp\0").unwrap();
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTextureFromFile", &[dev, SCRATCH + 0x400, OUT_ADDR]),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(tex, 0);
+    assert_eq!(m.com_data(tex, 3), 22);
+    assert_eq!(m.mem.read_u32(m.com_data(tex, 6)).unwrap(), 0xFF00_00FF);
+    // Arquivo inexistente -> D3DXERR_INVALIDDATA.
+    m.mem.write(SCRATCH + 0x400, b"nope.bmp\0").unwrap();
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTextureFromFile", &[dev, SCRATCH + 0x400, OUT_ADDR]),
+        D3DXERR_INVALIDDATA
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn d3dx_load_surface_from_file() {
+    let mut m = setup();
+    let dev = create_device(&mut m);
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXCreateTexture", &[dev, 2, 2, 1, 0, 21, 1, OUT_ADDR]),
+        0
+    );
+    let tex = m.mem.read_u32(OUT_ADDR).unwrap();
+    // GetSurfaceLevel(0, ppSurface) — slot 15 da textura.
+    let args: [u32; 8] = [0, SCRATCH + 0x500, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 15, tex, &args).unwrap();
+    assert_eq!((ret, n), (0, 2));
+    let surf = m.mem.read_u32(SCRATCH + 0x500).unwrap();
+    assert_ne!(surf, 0);
+    assert_eq!(m.com_kind(surf).as_deref(), Some("IDirect3DSurface8"));
+    // O arquivo vai pelo VFS: escreve no temp dir e aponta a raiz.
+    let dir = std::env::temp_dir().join("mdgemu-d3dx-test2");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = bmp24(2, 2, &[[0, 0, 255], [0, 255, 0], [255, 0, 0], [255, 255, 255]]);
+    std::fs::write(dir.join("s.bmp"), &bmp).unwrap();
+    m.files.set_root(dir.clone());
+    m.mem.write(SCRATCH + 0x400, b"s.bmp\0").unwrap();
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXLoadSurfaceFromFile", &[surf, 0, SCRATCH + 0x400]),
+        0
+    );
+    let bits = m.com_data(surf, 5);
+    assert_eq!(m.mem.read_u32(bits).unwrap(), 0xFF00_00FF); // azul
+    assert_eq!(m.mem.read_u32(bits + 4).unwrap(), 0xFFFF_FFFF); // branco
+    assert_eq!(m.mem.read_u32(bits + 8).unwrap(), 0xFFFF_0000); // vermelho
+    assert_eq!(m.mem.read_u32(bits + 12).unwrap(), 0xFF00_FF00); // verde
+    // Com retângulo de origem (1,0,2,1): o pixel de cima-direita
+    // (branco) é copiado para a ORIGEM do destino (pDestRect NULL);
+    // o resto fica intacto.
+    for i in 0..4 {
+        m.mem.write_u32(bits + i * 4, 0xDEAD_BEEF).unwrap();
+    }
+    // RECT (left, top, right, bottom) em SCRATCH+0x600.
+    m.mem.write_u32(SCRATCH + 0x600, 1).unwrap();
+    m.mem.write_u32(SCRATCH + 0x604, 0).unwrap();
+    m.mem.write_u32(SCRATCH + 0x608, 2).unwrap();
+    m.mem.write_u32(SCRATCH + 0x60C, 1).unwrap();
+    assert_eq!(
+        call_d3dx(
+            &mut m,
+            "D3DXLoadSurfaceFromFile",
+            &[surf, SCRATCH + 0x600, SCRATCH + 0x400]
+        ),
+        0
+    );
+    assert_eq!(m.mem.read_u32(bits).unwrap(), 0xFFFF_FFFF);
+    assert_eq!(m.mem.read_u32(bits + 8).unwrap(), 0xDEAD_BEEF);
+    assert_eq!(m.mem.read_u32(bits + 12).unwrap(), 0xDEAD_BEEF);
+    // Imagem maior que a superfície -> D3DXERR_INVALIDDATA.
+    let big = bmp24(4, 4, &[[0, 0, 0]; 16]);
+    std::fs::write(dir.join("big.bmp"), &big).unwrap();
+    m.mem.write(SCRATCH + 0x400, b"big.bmp\0").unwrap();
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXLoadSurfaceFromFile", &[surf, 0, SCRATCH + 0x400]),
+        D3DXERR_INVALIDDATA
+    );
+    // Erros: superfície NULL / objeto que não é superfície.
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXLoadSurfaceFromFile", &[0, 0, SCRATCH + 0x400]),
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        call_d3dx(&mut m, "D3DXLoadSurfaceFromFile", &[tex, 0, SCRATCH + 0x400]),
+        D3DERR_INVALIDCALL
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

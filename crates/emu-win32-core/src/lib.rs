@@ -69,6 +69,11 @@ fn get_current_thread_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x1238)
 }
 
+fn get_current_thread(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `GetCurrentThread()`: pseudo-handle da thread atual (-2).
+    Ok(0xFFFF_FFFE)
+}
+
 fn get_current_process(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0xFFFF_FFFF)
 }
@@ -211,9 +216,13 @@ fn get_version(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_version_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // `GetVersionExA(LPOSVERSIONINFOA)`: preenche a struct, devolve != 0.
     // OSVERSIONINFOA: largura=1, "5.1.2600" (Windows XP), platform 2.
+    // O limiar é `sizeof(OSVERSIONINFOA)` = 148, não 276 (esse é o
+    // tamanho da versão **W**/Unicode). Com 276 o handler nunca escrevia
+    // nada para a struct ANSI de 148 bytes, e o teste de versão do
+    // SND do Batman: Vengeance (`dwPlatformId == 0`) falhava.
     let ptr = ctx.arg32(0)?;
     let size = ctx.memory_read_u32(ptr)?;
-    if size >= 276 {
+    if size >= 148 {
         ctx.memory_write_u32(ptr + 4, 5)?; // major
         ctx.memory_write_u32(ptr + 8, 1)?; // minor
         ctx.memory_write_u32(ptr + 12, 2600)?; // build
@@ -226,7 +235,8 @@ fn get_version_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_version_ex_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     let size = ctx.memory_read_u32(ptr)?;
-    if size >= 284 {
+    // `sizeof(OSVERSIONINFOW)` = 276 (284 é a versão EX).
+    if size >= 276 {
         ctx.memory_write_u32(ptr + 4, 5)?;
         ctx.memory_write_u32(ptr + 8, 1)?;
         ctx.memory_write_u32(ptr + 12, 2600)?;
@@ -1642,6 +1652,63 @@ fn get_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(cwd.len() as u32 + 1)
 }
 
+/// `GetTempPathA(nBufferLength, lpBuffer)`: devolve `C:\WINDOWS\TEMP\`
+/// (com barra final, como o Windows). Se o buffer for pequeno demais
+/// (ou NULL), devolve o tamanho necessário incluindo o NUL (17).
+fn get_temp_path_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let len = ctx.arg32(0)? as usize;
+    let buf = ctx.arg32(1)?;
+    let path = "C:\\WINDOWS\\TEMP\\";
+    let need = path.len() + 1; // + NUL
+    if buf == 0 || len < need {
+        return Ok(need as u32);
+    }
+    ctx.memory_write_buf(buf, path.as_bytes())?;
+    ctx.memory_write_buf(buf + path.len() as u32, &[0])?;
+    Ok(path.len() as u32)
+}
+
+/// Contador para `GetTempFileNameA` com `uUnique == 0` (nomes únicos).
+static TEMP_FILE_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x1000);
+
+/// `GetTempFileNameA(lpPathName, lpPrefixString, uUnique, lpTempFileName)`:
+/// cria um nome de arquivo temporário único (`<prefixo><XXXX>.tmp`,
+/// XXXX em hexadecimal maiúsculo) e cria o arquivo vazio. Devolve o
+/// número único usado (0 em caso de falha).
+fn get_temp_file_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let path_ptr = ctx.arg32(0)?;
+    let prefix_ptr = ctx.arg32(1)?;
+    let unique = ctx.arg32(2)?;
+    let out_ptr = ctx.arg32(3)?;
+    if path_ptr == 0 || out_ptr == 0 {
+        return Ok(0);
+    }
+    let mut path = String::from_utf8_lossy(&ctx.memory_read_cstr(path_ptr, 260)?).into_owned();
+    let prefix = if prefix_ptr != 0 {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(prefix_ptr, 260)?).into_owned()
+    } else {
+        String::new()
+    };
+    let prefix3: String = prefix.chars().take(3).collect();
+    let num = if unique != 0 {
+        unique & 0xFFFF
+    } else {
+        TEMP_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFFF
+    };
+    if !path.ends_with('\\') && !path.ends_with('/') {
+        path.push('\\');
+    }
+    let name = format!("{path}{prefix3}{num:04X}.tmp");
+    // O API real cria o arquivo vazio; o jogo vai abri-lo para escrita.
+    let h = ctx.file_open(&name, true, true);
+    if h != 0 {
+        let _ = ctx.file_close(h);
+    }
+    ctx.memory_write_buf(out_ptr, name.as_bytes())?;
+    ctx.memory_write_buf(out_ptr + name.len() as u32, &[0])?;
+    Ok(num)
+}
+
 /// `GetSystemDirectoryA(lpBuffer, uSize)`: devolve `C:\WINDOWS\SYSTEM32`.
 ///
 /// O engine monta `%s\dinput8.dll` a partir daqui; devolver 0 fazia o caminho
@@ -1831,6 +1898,7 @@ pub fn module() -> HleModule {
             f("GetTickCount", 0, get_tick_count),
             f("GetCurrentProcessId", 0, get_current_process_id),
             f("GetCurrentThreadId", 0, get_current_thread_id),
+            f("GetCurrentThread", 0, get_current_thread),
             f("GetCurrentProcess", 0, get_current_process),
             f("GetCommandLineA", 0, get_command_line_a),
             f("GetModuleHandleA", 1, get_module_handle_a),
@@ -2143,6 +2211,25 @@ fn crt_fmod(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     crt_ret_f64(ctx, x % y)
 }
 
+/// `_isnan(double)`: 1 se o argumento é NaN, 0 caso contrário.
+/// Retorno `int` em eax (não via ST(0)).
+fn crt_isnan(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    Ok(u32::from(x.is_nan()))
+}
+
+/// `_finite(double)`: 1 se o argumento é finito (nem NaN nem ±inf).
+fn crt_finite(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    Ok(u32::from(x.is_finite()))
+}
+
+/// `_isinf(double)`: 1 se o argumento é ±inf, 0 caso contrário.
+fn crt_isinf(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = crt_arg_f64(ctx, 0)?;
+    Ok(u32::from(x.is_infinite()))
+}
+
 /// `_ftol`: converte o `double` em ST(0) para `long` (truncamento),
 /// devolve em EAX e desempilha ST(0). Helper do compilador MSVC para
 /// `(long)double`.
@@ -2159,6 +2246,57 @@ fn crt_ftol(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         x as i32
     };
     Ok(v as u32)
+}
+
+/// Família `_CI*`: helpers do compilador MSVC para as funções
+/// transcendentais de `double`. Diferente das versões `sin`/`cos` (que
+/// recebem o argumento na pilha, cdecl), as `_CI*` recebem o argumento
+/// na pilha x87 (ST(0)) e devolvem o resultado em ST(0) — 0 argumentos
+/// na pilha. As de 2 argumentos (`_CIatan2`, `_CIpow`, `_CIfmod`)
+/// recebem ST(0)=2º arg, ST(1)=1º arg (o compilador faz `fld a; fld b`).
+macro_rules! crt_ci_1 {
+    ($name:ident, $op:expr) => {
+        fn $name(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+            let x = ctx.fpu_pop_f64();
+            ctx.fpu_push_f64($op(x));
+            Ok(0)
+        }
+    };
+}
+crt_ci_1!(crt_ci_acos, f64::acos);
+crt_ci_1!(crt_ci_asin, f64::asin);
+crt_ci_1!(crt_ci_atan, f64::atan);
+crt_ci_1!(crt_ci_cos, f64::cos);
+crt_ci_1!(crt_ci_sin, f64::sin);
+crt_ci_1!(crt_ci_tan, f64::tan);
+crt_ci_1!(crt_ci_cosh, f64::cosh);
+crt_ci_1!(crt_ci_sinh, f64::sinh);
+crt_ci_1!(crt_ci_tanh, f64::tanh);
+crt_ci_1!(crt_ci_exp, f64::exp);
+crt_ci_1!(crt_ci_log, f64::ln);
+crt_ci_1!(crt_ci_log10, f64::log10);
+crt_ci_1!(crt_ci_sqrt, f64::sqrt);
+crt_ci_1!(crt_ci_fabs, f64::abs);
+
+fn crt_ci_atan2(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let x = ctx.fpu_pop_f64();
+    let y = ctx.fpu_pop_f64();
+    ctx.fpu_push_f64(y.atan2(x));
+    Ok(0)
+}
+
+fn crt_ci_pow(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let y = ctx.fpu_pop_f64();
+    let x = ctx.fpu_pop_f64();
+    ctx.fpu_push_f64(x.powf(y));
+    Ok(0)
+}
+
+fn crt_ci_fmod(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let y = ctx.fpu_pop_f64();
+    let x = ctx.fpu_pop_f64();
+    ctx.fpu_push_f64(x % y);
+    Ok(0)
 }
 
 fn crt_initterm(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3315,6 +3453,96 @@ fn crt_atol(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(n as u32)
 }
 
+/// Escaneia um `double` no estilo C (`atof`/`strtod`): ignora espaço
+/// inicial, aceita sinal, dígitos com ponto, expoente `e`, e `inf`/`nan`.
+/// Devolve (valor, nº de bytes consumidos). O C para no primeiro char
+/// inválido; o `parse` do Rust rejeitaria o resto, daí o scan manual.
+fn parse_c_double(s: &str) -> (f64, usize) {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] as char).is_whitespace() {
+        i += 1;
+    }
+    let start = i;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let rest = &s[i..];
+    let lower = rest.to_ascii_lowercase();
+    if lower.starts_with("inf") {
+        let v = if s[start..].starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+        let n = if lower.starts_with("infinity") { 8 } else { 3 };
+        return (v, i + n);
+    }
+    if lower.starts_with("nan") {
+        return (f64::NAN, i + 3);
+    }
+    let mut digits = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return (0.0, 0);
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        let mut edigits = 0;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+            edigits += 1;
+        }
+        if edigits > 0 {
+            i = j;
+        }
+    }
+    let v: f64 = s[start..i].parse().unwrap_or(0.0);
+    (v, i)
+}
+
+/// `atof(str)`: converte a string para `double` (retorno em ST(0)).
+fn crt_atof(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return crt_ret_f64(ctx, 0.0);
+    }
+    let s = ctx.memory_read_cstr(p, 256)?;
+    let text = String::from_utf8_lossy(&s);
+    let (v, _) = parse_c_double(&text);
+    crt_ret_f64(ctx, v)
+}
+
+/// `strtod(str, endptr)`: como `atof`, mas escreve em `*endptr` o
+/// endereço logo após o número (ou o endereço original se não houver).
+fn crt_strtod(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    let endptr = ctx.arg32(1)?;
+    if p == 0 {
+        return crt_ret_f64(ctx, 0.0);
+    }
+    let s = ctx.memory_read_cstr(p, 256)?;
+    let text = String::from_utf8_lossy(&s);
+    let (v, n) = parse_c_double(&text);
+    if endptr != 0 {
+        ctx.memory_write_u32(endptr, p + n as u32)?;
+    }
+    crt_ret_f64(ctx, v)
+}
+
 fn crt_strlwr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let p = ctx.arg32(0)?;
     if p == 0 {
@@ -3986,6 +4214,112 @@ fn get_private_profile_int_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(def as u32)
 }
 
+fn write_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `WritePrivateProfileStringA(app, key, value, file)`: escreve (ou
+    // apaga) `key=value` na seção `[app]` do INI. O Batman chama durante
+    // o init (o SND salva uma preferência); sem ele o jogo aborta com
+    // `UnimplementedImport`. `value==NULL` apaga a chave; `key==NULL`
+    // apaga a seção inteira. Devolve != 0 em caso de sucesso.
+    let app_ptr = ctx.arg32(0)?;
+    let key_ptr = ctx.arg32(1)?;
+    let val_ptr = ctx.arg32(2)?;
+    let file_ptr = ctx.arg32(3)?;
+    if app_ptr == 0 || file_ptr == 0 {
+        return Ok(0);
+    }
+    let app = String::from_utf8_lossy(&ctx.memory_read_cstr(app_ptr, 260)?).into_owned();
+    let file = String::from_utf8_lossy(&ctx.memory_read_cstr(file_ptr, 260)?).into_owned();
+    let key = if key_ptr != 0 {
+        Some(String::from_utf8_lossy(&ctx.memory_read_cstr(key_ptr, 260)?).into_owned())
+    } else {
+        None
+    };
+    let value = if val_ptr != 0 {
+        Some(String::from_utf8_lossy(&ctx.memory_read_cstr(val_ptr, 1024)?).into_owned())
+    } else {
+        None
+    };
+    // Lê o conteúdo atual (vazio se o arquivo não existe).
+    let mut text = String::new();
+    {
+        let h = ctx.file_open(&file, false, false);
+        if h != 0 {
+            if let Some(data) = ctx.file_read_all(h) {
+                text = String::from_utf8_lossy(&data).into_owned();
+            }
+            let _ = ctx.file_close(h);
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut section = String::new();
+    let mut in_target = false;
+    let mut section_found = false;
+    let mut key_done = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if let Some(end) = t.find(']') {
+                // Fecha a seção-alvo: se a chave não existia, insere
+                // antes da próxima seção.
+                if in_target && !key_done {
+                    if let (Some(k), Some(v)) = (&key, &value) {
+                        out.push(format!("{k}={v}"));
+                        key_done = true;
+                    }
+                }
+                section = t[1..end].trim().to_string();
+                in_target = section.eq_ignore_ascii_case(&app);
+                if in_target {
+                    section_found = true;
+                }
+            }
+        }
+        if in_target {
+            if let Some(k) = &key {
+                if let Some(eq) = t.find('=') {
+                    if t[..eq].trim().eq_ignore_ascii_case(k) {
+                        // Apaga a chave (value==NULL) ou a substitui.
+                        if let Some(v) = &value {
+                            out.push(format!("{k}={v}"));
+                        }
+                        key_done = true;
+                        continue;
+                    }
+                }
+            } else {
+                // key==NULL: apaga a seção inteira.
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if in_target && !key_done {
+        if let (Some(k), Some(v)) = (&key, &value) {
+            out.push(format!("{k}={v}"));
+        }
+    }
+    if !section_found {
+        if let (Some(k), Some(v)) = (&key, &value) {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(format!("[{app}]"));
+            out.push(format!("{k}={v}"));
+        }
+    }
+    let mut new_text = out.join("\n");
+    if !new_text.is_empty() {
+        new_text.push('\n');
+    }
+    let h = ctx.file_open(&file, true, true);
+    if h == 0 {
+        return Ok(0);
+    }
+    ctx.file_write(h, new_text.as_bytes());
+    let _ = ctx.file_close(h);
+    Ok(1)
+}
+
 fn set_priority_class(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
@@ -4097,7 +4431,27 @@ pub fn msvcrt_module() -> HleModule {
             g("log", 2, crt_log),
             g("log10", 2, crt_log10),
             g("fmod", 4, crt_fmod),
+            g("_isnan", 2, crt_isnan),
+            g("_finite", 2, crt_finite),
+            g("_isinf", 2, crt_isinf),
             g("_ftol", 0, crt_ftol),
+            g("_CIacos", 0, crt_ci_acos),
+            g("_CIasin", 0, crt_ci_asin),
+            g("_CIatan", 0, crt_ci_atan),
+            g("_CIatan2", 0, crt_ci_atan2),
+            g("_CIcos", 0, crt_ci_cos),
+            g("_CIsin", 0, crt_ci_sin),
+            g("_CItan", 0, crt_ci_tan),
+            g("_CIcosh", 0, crt_ci_cosh),
+            g("_CIsinh", 0, crt_ci_sinh),
+            g("_CItanh", 0, crt_ci_tanh),
+            g("_CIexp", 0, crt_ci_exp),
+            g("_CIlog", 0, crt_ci_log),
+            g("_CIlog10", 0, crt_ci_log10),
+            g("_CIpow", 0, crt_ci_pow),
+            g("_CIsqrt", 0, crt_ci_sqrt),
+            g("_CIfabs", 0, crt_ci_fabs),
+            g("_CIfmod", 0, crt_ci_fmod),
             g("__getmainargs", 5, crt_getmainargs),
             g("_acmdln", 0, crt_acmdln),
             g("__set_app_type", 1, crt_set_app_type),
@@ -4173,6 +4527,8 @@ pub fn msvcrt_module() -> HleModule {
             g("memcmp", 3, crt_memcmp),
             g("strtok", 2, crt_strtok),
             g("atol", 1, crt_atol),
+            g("atof", 1, crt_atof),
+            g("strtod", 2, crt_strtod),
             g("_strlwr", 1, crt_strlwr),
             g("_strupr", 1, crt_strupr),
             g("_putenv", 1, crt_putenv),
@@ -4208,10 +4564,13 @@ pub fn kernel32_extra_module() -> HleModule {
         functions: vec![
             g("GetPrivateProfileStringA", 6, get_private_profile_string_a),
             g("GetPrivateProfileIntA", 4, get_private_profile_int_a),
+            g("WritePrivateProfileStringA", 4, write_private_profile_string_a),
             g("SetPriorityClass", 2, set_priority_class),
             g("CreateSemaphoreA", 4, create_semaphore),
             g("CreateMutexA", 3, create_mutex),
             g("GetCurrentDirectoryA", 2, get_current_directory_a_real),
+            g("GetTempPathA", 2, get_temp_path_a),
+            g("GetTempFileNameA", 4, get_temp_file_name_a),
             g("SetErrorMode", 1, set_error_mode),
             g("DisableThreadLibraryCalls", 1, disable_thread_library_calls),
         ],

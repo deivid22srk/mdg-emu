@@ -182,7 +182,9 @@ fn write_diprop_range(
     lmin: i32,
     lmax: i32,
 ) -> u32 {
-    m.memory_write_buf(GUID_ADDR, &diprop_guid(7)).unwrap();
+    // `DIPROP_RANGE` é `MAKEDIPROP(4)` no header real (`dinput.h` do Wine;
+    // a numeração antiga do código usava 7 — corrigido no round 4).
+    m.memory_write_buf(GUID_ADDR, &diprop_guid(4)).unwrap();
     m.memory_write_u32(OUT_ADDR, 24).unwrap();
     m.memory_write_u32(OUT_ADDR + 4, 16).unwrap();
     m.memory_write_u32(OUT_ADDR + 8, dw_obj).unwrap();
@@ -345,11 +347,28 @@ fn set_cooperative_level_stores_and_validates() {
 fn set_data_format_stores_pointer_and_rejects_null() {
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
+    // Formato válido (`SetDataFormat` valida o `DIDATAFORMAT` desde o
+    // round 4): 1 objeto (lX, RELAXIS), estado de 20 bytes.
+    m.memory_write_u32(FMT_ADDR, 24).unwrap();
+    m.memory_write_u32(FMT_ADDR + 4, 16).unwrap();
+    m.memory_write_u32(FMT_ADDR + 8, 0).unwrap();
+    m.memory_write_u32(FMT_ADDR + 12, 20).unwrap();
+    m.memory_write_u32(FMT_ADDR + 16, 1).unwrap();
+    m.memory_write_u32(FMT_ADDR + 20, FMT_ADDR + 24).unwrap();
+    m.memory_write_u32(FMT_ADDR + 24, 0).unwrap();
+    m.memory_write_u32(FMT_ADDR + 28, 0).unwrap();
+    m.memory_write_u32(FMT_ADDR + 32, 0x01).unwrap();
+    m.memory_write_u32(FMT_ADDR + 36, 0).unwrap();
     let args: [u32; 8] = [FMT_ADDR, 0, 0, 0, 0, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
     assert_eq!((ret, n), (0, 1));
     assert_eq!(m.com_data(dev, 3), FMT_ADDR);
     let args: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
+    assert_eq!(ret, DIERR_INVALIDPARAM);
+    // Formato inválido (dwSize = 0) também é INVALIDPARAM.
+    m.memory_write_u32(FMT_ADDR, 0).unwrap();
+    let args: [u32; 8] = [FMT_ADDR, 0, 0, 0, 0, 0, 0, 0];
     let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
     assert_eq!(ret, DIERR_INVALIDPARAM);
 }
@@ -359,7 +378,8 @@ fn set_get_property_dword_roundtrip_and_defaults() {
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     // Defaults sem SetProperty: DEADZONE 0, SATURATION 10000, AXISMODE 0.
-    for (id, want) in [(3u32, 0u32), (8, 10000), (2, 0)] {
+    // Ids reais do `dinput.h`: DEADZONE=5, SATURATION=6, AXISMODE=2.
+    for (id, want) in [(5u32, 0u32), (6, 10000), (2, 0)] {
         let guid = write_diprop_dword(&mut m, id, 0, 0, 0);
         let (ret, n) = get_property(&mut m, dev, guid);
         assert_eq!((ret, n), (0, 2)); // GetProperty limpa 2 args
@@ -387,12 +407,12 @@ fn set_property_validates_axis_mode_and_ffgain() {
     let guid = write_diprop_dword(&mut m, 2, 0, 0, 1);
     let (ret, _n) = set_property(&mut m, dev, guid);
     assert_eq!(ret, 0);
-    // FFGAIN = 10001: inválido.
-    let guid = write_diprop_dword(&mut m, 4, 0, 0, 10001);
+    // FFGAIN = 10001: inválido (`DIPROP_FFGAIN` é `MAKEDIPROP(7)`).
+    let guid = write_diprop_dword(&mut m, 7, 0, 0, 10001);
     let (ret, _n) = set_property(&mut m, dev, guid);
     assert_eq!(ret, DIERR_INVALIDPARAM);
     // FFGAIN = 5000: OK.
-    let guid = write_diprop_dword(&mut m, 4, 0, 0, 5000);
+    let guid = write_diprop_dword(&mut m, 7, 0, 0, 5000);
     let (ret, _n) = set_property(&mut m, dev, guid);
     assert_eq!(ret, 0);
 }
@@ -433,8 +453,9 @@ fn get_set_property_unknown_is_unsupported() {
     assert_eq!(ret, DIERR_UNSUPPORTED);
     let (ret, _n) = set_property(&mut m, dev, GUID_ADDR);
     assert_eq!(ret, DIERR_UNSUPPORTED);
-    // DIPROP_KEYNAME (9) é string — não suportada.
-    let guid = write_diprop_dword(&mut m, 9, 0, 0, 0);
+    // DIPROP_KEYNAME (20) é string — não suportada (`MAKEDIPROP(20)` no
+    // header real; a numeração antiga usava 9 — corrigido no round 4).
+    let guid = write_diprop_dword(&mut m, 20, 0, 0, 0);
     let (ret, _n) = get_property(&mut m, dev, guid);
     assert_eq!(ret, DIERR_UNSUPPORTED);
 }

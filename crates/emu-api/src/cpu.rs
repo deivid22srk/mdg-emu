@@ -33,6 +33,15 @@ pub struct Registers {
     pub xmm: [[u32; 4]; 8],
     /// `MXCSR` (controle/status SSE).
     pub mxcsr: u32,
+    /// Registradores MMX (64 bits cada, `mm0`..`mm7`).
+    ///
+    /// No hardware real eles são um alias dos 80 bits dos registradores
+    /// x87; aqui são um arquivo separado porque o x87 do emulador guarda
+    /// `f64` (a conversão bit-exata do alias é lossy). `EMMS` marca os
+    /// registradores x87 como vazios, mas os valores MMX permanecem aqui
+    /// (só são lidos por instruções MMX). O JIT não traduz `movq` MMX:
+    /// o bloco termina antes dele e o interpretador o executa.
+    pub mm: [u64; 8],
 }
 
 bitflags::bitflags! {

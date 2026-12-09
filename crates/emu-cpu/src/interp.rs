@@ -77,6 +77,25 @@ fn xmm_src(
     }
 }
 
+/// Fonte de operando MMX (64 bits): de `regs.mm[src]` (reg-reg) ou de
+/// memória (8 bytes).
+fn mm_src(
+    regs: &Registers,
+    mem: &mut dyn GuestMemory,
+    src: u8,
+    m: &Option<crate::decode::MemOperand>,
+) -> EmuResult<u64> {
+    match m {
+        Some(m) => {
+            let addr = crate::decode::effective_address_seg(m, regs);
+            let lo = mem.read_u32(addr)? as u64;
+            let hi = mem.read_u32(addr.wrapping_add(4))? as u64;
+            Ok(lo | (hi << 32))
+        }
+        None => Ok(regs.mm[src as usize]),
+    }
+}
+
 /// Aplica `st(0) op st(i)`, guarda `st(i) = r`, e desempilha.
 fn store_pop_binary(fpu: &mut crate::x87::Fpu, op: crate::x87::BinOp, i: u8) {
     let r = crate::x87::Fpu::apply(op, fpu.st(0), fpu.st(i));
@@ -120,13 +139,32 @@ use emu_api::cpu::{CpuBackend, EFlags, Registers, StepResult};
 use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
 
+/// Frequência do TSC (`rdtsc`) em Hz. O TSC avança com o relógio de
+/// parede (3 GHz), como o hardware real — consistente com `timeGetTime`
+/// (que também usa o relógio de parede), então a calibração que o jogo
+/// faz (delta de rdtsc sobre um intervalo de `timeGetTime`) devolve
+/// ~3 GHz.
+const TSC_FREQ_HZ: u64 = 3_000_000_000;
+
 /// Interpretador x86-32.
-#[derive(Default)]
 pub struct Interpreter {
     /// Habilita diagnóstico de instruções.
     pub trace: bool,
     /// Unidade de ponto flutuante x87.
     pub fpu: crate::x87::Fpu,
+    /// Início do TSC (`rdtsc`): o contador avança a partir da criação
+    /// do interpretador (início do processo).
+    tsc_start: std::time::Instant,
+}
+
+impl Default for Interpreter {
+    fn default() -> Self {
+        Self {
+            trace: false,
+            fpu: crate::x87::Fpu::default(),
+            tsc_start: std::time::Instant::now(),
+        }
+    }
 }
 
 const STACK_SEGMENT: u16 = 0x23;
@@ -640,7 +678,14 @@ impl Interpreter {
                 regs.eax = (regs.eax & 0xFFFF_00FF) | (ah << 8);
             }
             Insn::Cpuid => {
-                // Conservador: família 6, SSE2, sem AVX (seção 6.2).
+                // Conservador: família 6, MMX+SSE2, sem AVX (seção 6.2).
+                // O bit MMX (EDX bit 23) é obrigatório: um CPU real com SSE
+                // sempre tem MMX, e o Batman: Vengeance testa MMX via CPUID
+                // em SNDDsoundDLL (0x10037a50) e recusa iniciar o som sem
+                // ele ("This game require support for Intel MMX
+                // instructions") — sem o bit, SND_fn_iInitSound retorna 2
+                // antes de resolver os ponteiros _dbgSND_fn_* e o jogo
+                // depois pula para um ponteiro NULL.
                 match regs.eax {
                     0 => {
                         regs.eax = 1;
@@ -652,7 +697,8 @@ impl Interpreter {
                         regs.eax = 0x0000_06F2;
                         regs.ebx = 0;
                         regs.ecx = 0;
-                        regs.edx = (1 << 4) | (1 << 25) | (1 << 26) | (1 << 15);
+                        regs.edx =
+                            (1 << 4) | (1 << 23) | (1 << 25) | (1 << 26) | (1 << 15);
                     }
                     _ => {
                         regs.eax = 0;
@@ -663,8 +709,19 @@ impl Interpreter {
                 }
             }
             Insn::Rdtsc => {
-                regs.eax = 0x1000_0000;
-                regs.edx = 0;
+                // Antes era uma constante (0x10000000): qualquer espera
+                // baseada em `rdtsc` nunca terminava. O Batman travava
+                // na logo porque a função de timing do engine
+                // (0x1e3xx) mede `rdtsc_now - rdtsc_start` e o delta
+                // era sempre 0 — o contador nunca alcançava o alvo e o
+                // jogo girava entre o timing e o `__aulldiv` (0x595xx)
+                // por 2B de instruções. Agora o TSC avança com o
+                // relógio de parede a 3 GHz (3 ticks/ns; o cast para
+                // u64 trunca como um TSC real de 64 bits).
+                let ticks =
+                    (self.tsc_start.elapsed().as_nanos() * TSC_FREQ_HZ as u128 / 1_000_000_000) as u64;
+                regs.eax = ticks as u32;
+                regs.edx = (ticks >> 32) as u32;
             }
             Insn::Setcc { cond, dst } => {
                 let v = cond.eval(regs.eflags) as u32;
@@ -823,7 +880,26 @@ impl Interpreter {
                     regs.xmm[dst as usize] = [regs.xmm[sx as usize][0], 0, 0, 0];
                 }
             }
-            Sse::Movq { .. } => {}
+            Sse::Movq { dst, src_xmm, mem: m } => {
+                // `movq mm,mm/m64` (64 bits). O arquivo MMX é `regs.mm`
+                // (ver `Registers::mm`); o `movq` **não** toca os 128
+                // bits do XMM.
+                if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    let lo = mem.read_u32(addr)? as u64;
+                    let hi = mem.read_u32(addr.wrapping_add(4))? as u64;
+                    regs.mm[dst as usize] = lo | (hi << 32);
+                } else if let Some(s) = src_xmm {
+                    regs.mm[dst as usize] = regs.mm[s as usize];
+                }
+            }
+            Sse::MovqStore { src, mem: m } => {
+                // `movq m64,mm` (64 bits).
+                let addr = effective_address_seg(&m, regs);
+                let v = regs.mm[src as usize];
+                mem.write_u32(addr, v as u32)?;
+                mem.write_u32(addr.wrapping_add(4), (v >> 32) as u32)?;
+            }
             Sse::MovssLoad {
                 dst,
                 src_xmm,
@@ -894,22 +970,68 @@ impl Interpreter {
                 regs.xmm[dst as usize][0] = s[2];
                 regs.xmm[dst as usize][1] = s[3];
             }
-            Sse::Pxor { dst, src, mem: m } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                for i in 0..4 {
-                    regs.xmm[dst as usize][i] ^= b[i];
+            Sse::Pxor {
+                dst,
+                src,
+                mem: m,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    regs.mm[dst as usize] ^= b;
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] ^= b[i];
+                    }
                 }
             }
-            Sse::Pand { dst, src, mem: m } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                for i in 0..4 {
-                    regs.xmm[dst as usize][i] &= b[i];
+            Sse::Pand {
+                dst,
+                src,
+                mem: m,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    regs.mm[dst as usize] &= b;
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] &= b[i];
+                    }
                 }
             }
-            Sse::Por { dst, src, mem: m } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                for i in 0..4 {
-                    regs.xmm[dst as usize][i] |= b[i];
+            Sse::Por {
+                dst,
+                src,
+                mem: m,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    regs.mm[dst as usize] |= b;
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] |= b[i];
+                    }
+                }
+            }
+            Sse::Pandn {
+                dst,
+                src,
+                mem: m,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    regs.mm[dst as usize] = !regs.mm[dst as usize] & b;
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] = !regs.xmm[dst as usize][i] & b[i];
+                    }
                 }
             }
             Sse::Pcmpeq {
@@ -917,55 +1039,360 @@ impl Interpreter {
                 src,
                 mem: m,
                 size,
+                mmx,
             } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                let a = regs.xmm[dst as usize];
-                let mut out = [0u32; 4];
-                for i in 0..4 {
-                    out[i] = if a[i] == b[i] { u32::MAX } else { 0 };
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pcmpeq_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pcmpeq_bytes(&mut out, &ab, &bb, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
                 }
-                let _ = size;
-                regs.xmm[dst as usize] = out;
+            }
+            Sse::Pcmpgt {
+                dst,
+                src,
+                mem: m,
+                size,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pcmpgt_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pcmpgt_bytes(&mut out, &ab, &bb, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
             }
             Sse::Padd {
                 dst,
                 src,
                 mem: m,
                 size,
+                mmx,
             } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                let mut a = regs.xmm[dst as usize];
-                for i in 0..4 {
-                    a[i] = match size {
-                        1 => (a[i] & 0xFF).wrapping_add(b[i] & 0xFF) | (a[i] & 0xFFFF_FF00),
-                        2 => (a[i] & 0xFFFF).wrapping_add(b[i] & 0xFFFF) | (a[i] & 0xFFFF_0000),
-                        _ => a[i].wrapping_add(b[i]),
-                    };
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::padd_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::padd_bytes(&mut out, &ab, &bb, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
                 }
-                regs.xmm[dst as usize] = a;
             }
             Sse::Psub {
                 dst,
                 src,
                 mem: m,
                 size,
+                mmx,
             } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                let mut a = regs.xmm[dst as usize];
-                for i in 0..4 {
-                    a[i] = match size {
-                        1 => (a[i] & 0xFF).wrapping_sub(b[i] & 0xFF) | (a[i] & 0xFFFF_FF00),
-                        2 => (a[i] & 0xFFFF).wrapping_sub(b[i] & 0xFFFF) | (a[i] & 0xFFFF_0000),
-                        _ => a[i].wrapping_sub(b[i]),
-                    };
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::psub_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::psub_bytes(&mut out, &ab, &bb, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
                 }
-                regs.xmm[dst as usize] = a;
             }
             Sse::Punpck {
-                dst, src, mem: m, ..
+                dst,
+                src,
+                mem: m,
+                high,
+                size,
+                mmx,
             } => {
-                let b = xmm_src(regs, mem, src, &m)?;
-                regs.xmm[dst as usize] = b;
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::punpck_bytes(
+                        &mut out,
+                        &a.to_le_bytes(),
+                        &b.to_le_bytes(),
+                        high,
+                        size as usize,
+                    );
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::punpck_bytes(&mut out, &ab, &bb, high, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Pack {
+                dst,
+                src,
+                mem: m,
+                op,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pack_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), op);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pack_bytes(&mut out, &ab, &bb, op);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Psat {
+                dst,
+                src,
+                mem: m,
+                size,
+                is_sub,
+                signed,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::psat_bytes(
+                        &mut out,
+                        &a.to_le_bytes(),
+                        &b.to_le_bytes(),
+                        size as usize,
+                        is_sub,
+                        signed,
+                    );
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::psat_bytes(&mut out, &ab, &bb, size as usize, is_sub, signed);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Pmul {
+                dst,
+                src,
+                mem: m,
+                kind,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pmul_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), kind);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pmul_bytes(&mut out, &ab, &bb, kind);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::PminMax {
+                dst,
+                src,
+                mem: m,
+                is_max,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pminmax_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes(), is_max);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pminmax_bytes(&mut out, &ab, &bb, is_max);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Psadbw {
+                dst,
+                src,
+                mem: m,
+                mmx,
+            } => {
+                if mmx {
+                    let b = mm_src(regs, mem, src, &m)?;
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::psadbw_bytes(&mut out, &a.to_le_bytes(), &b.to_le_bytes());
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let b = xmm_src(regs, mem, src, &m)?;
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    let mut bb = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                        bb[i * 4..i * 4 + 4].copy_from_slice(&b[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::psadbw_bytes(&mut out, &ab, &bb);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::Pshift {
+                dst,
+                imm,
+                op,
+                size,
+                mmx,
+            } => {
+                if mmx {
+                    let a = regs.mm[dst as usize];
+                    let mut out = [0u8; 8];
+                    crate::sse::pshift_bytes(&mut out, &a.to_le_bytes(), imm, op, size as usize);
+                    regs.mm[dst as usize] = u64::from_le_bytes(out);
+                } else {
+                    let a = regs.xmm[dst as usize];
+                    let mut ab = [0u8; 16];
+                    for i in 0..4 {
+                        ab[i * 4..i * 4 + 4].copy_from_slice(&a[i].to_le_bytes());
+                    }
+                    let mut out = [0u8; 16];
+                    crate::sse::pshift_bytes(&mut out, &ab, imm, op, size as usize);
+                    for i in 0..4 {
+                        regs.xmm[dst as usize][i] =
+                            u32::from_le_bytes(out[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                }
+            }
+            Sse::MmxMovd {
+                dst,
+                src_gpr,
+                mem: m,
+            } => {
+                if let Some(m) = m {
+                    let addr = effective_address_seg(&m, regs);
+                    regs.mm[dst as usize] = mem.read_u32(addr)? as u64;
+                } else if let Some(g) = src_gpr {
+                    regs.mm[dst as usize] = Self::gpr_get(regs, g) as u64;
+                }
+            }
+            Sse::MmxMovdStore { src, mem: m } => {
+                let addr = effective_address_seg(&m, regs);
+                mem.write_u32(addr, regs.mm[src as usize] as u32)?;
+            }
+            Sse::MmxMovdToGpr { dst_gpr, src } => {
+                Self::gpr_set(regs, dst_gpr, regs.mm[src as usize] as u32);
             }
             Sse::Movmsk { dst, src, .. } => {
                 let v = regs.xmm[src as usize];

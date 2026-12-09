@@ -34,6 +34,7 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
 
 pub mod com;
 pub mod d3d8;
+pub mod d3dx_image;
 pub mod directshow;
 pub mod thunks;
 
@@ -120,11 +121,26 @@ pub fn d3d8d_module() -> emu_api::hle::HleModule {
 /// Módulo HLE mínimo de `ole32.dll` (COM básico).
 pub fn ole32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // Contador de inicializações COM (`CoInitialize`/`CoUninitialize`):
+    // o apartamento é virtual (nada é inicializado de verdade), mas o
+    // contador é real — o segundo `CoInitialize` devolve S_FALSE.
+    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
     fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        let _ = ctx.arg32(0)?;
-        Ok(0) // S_OK (apartamento desligado, mas OK)
+        let reserved = ctx.arg32(0)?;
+        if reserved != 0 {
+            return Ok(0x8007_0057); // E_INVALIDARG (pvReserved deve ser NULL)
+        }
+        let prev = COM_INIT_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(if prev == 0 { 0 } else { 1 }) // S_OK na primeira, S_FALSE depois
     }
     fn co_uninitialize(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Decrementa o contador do CoInitialize (satura em 0).
+        let _ = COM_INIT_COUNT.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |c| Some(c.saturating_sub(1)),
+        );
         Ok(0)
     }
     fn co_task_mem_alloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
@@ -136,12 +152,22 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
     }
     // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv).
     //
-    // O engine pede o objeto de efeitos 3D do DirectSound (EAX DirectSound,
-    // CLSID {EF985E71-D5C7-42D4-BA4D-2D073E2E96F4}) via `IKsPropertySet`. Sem
-    // isso o ponteiro fica null e o engine crasha ao usá-lo. Devolvemos um
-    // objeto de propriedades válido (os setters de efeito são no-op).
+    // Classes implementadas: CLSID_EAXDirectSound (IKsPropertySet),
+    // CLSID_FilterGraph (DirectShow — o cutscene do Antz funciona) e
+    // CLSID_DirectSound (IDirectSound8 — os sons do menu do Antz).
+    // O `riid` NÃO é validado (leniência deliberada: qualquer interface
+    // pedida de uma classe conhecida devolve o objeto); `pUnkOuter != 0`
+    // é CLASS_E_NOAGGREGATION e uma classe desconhecida é
+    // REGDB_E_CLASSNOTREG (o erro real para uma classe não registrada).
     fn co_create_instance(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(4)?;
+        let outer = ctx.arg32(1)?;
+        if outer != 0 {
+            if out != 0 {
+                ctx.memory_write_u32(out, 0)?;
+            }
+            return Ok(0x8004_0110); // CLASS_E_NOAGGREGATION
+        }
         let mut rclsid = [0u8; 16];
         let clsid_ptr = ctx.arg32(0)?;
         if clsid_ptr != 0 {
@@ -214,7 +240,7 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
         }
-        Ok(0x8000_0402) // E_NOINTERFACE
+        Ok(0x8004_0154) // REGDB_E_CLASSNOTREG — classe não registrada
     }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
         dll: "ole32.dll",
@@ -246,13 +272,34 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         Ok(t)
     }
     fn time_begin_period(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        let _ = ctx.arg32(0)?;
+        let period = ctx.arg32(0)?;
+        // Limites do timeGetDevCaps (min 1 ms / max 1000 ms).
+        if period < 1 || period > 1000 {
+            return Ok(97); // TIMERR_NOCANDO
+        }
+        let mut map = TIMER_PERIODS.lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(period).or_insert(0) += 1;
         Ok(0) // TIMERR_NOERROR
     }
     fn time_end_period(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        let _ = ctx.arg32(0)?;
-        Ok(0)
+        let period = ctx.arg32(0)?;
+        let mut map = TIMER_PERIODS.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get_mut(&period) {
+            Some(n) => {
+                *n -= 1;
+                if *n == 0 {
+                    map.remove(&period);
+                }
+                Ok(0) // TIMERR_NOERROR
+            }
+            None => Ok(97), // TIMERR_NOCANDO — nenhum pedido para esse período
+        }
     }
+    // Resolução de timer pedida (período -> nº de pedidos ativos).
+    // A resolução efetiva é o menor período ativo; o timeGetTime já é em
+    // ms, então o valor só é estado (nenhum outro efeito observável).
+    static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
     // Contador de ids para `timeSetEvent` (cada timer criado ganha um id).
     static TIME_EVENT_NEXT_ID: std::sync::atomic::AtomicU32 =
         std::sync::atomic::AtomicU32::new(1);
@@ -493,10 +540,19 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(info + 40, new_disk)?; // lBufOffset
         Ok(0)
     }
-    // mmioSetInfo(hmmio, lpmmioinfo, fuInfo): no-op (o jogo só o usa
-    // para ajustar flags; o buffer já está consistente).
+    // mmioSetInfo(hmmio, lpmmioinfo, fuInfo): valida os argumentos e
+    // devolve MMSYSERR_NOERROR. Não há nada para aplicar: o MMIOINFO é o
+    // estado (o mmioGetInfo/mmioAdvance o leem da memória do guest) — o
+    // jogo só o usa para ajustar flags, e o buffer já está consistente.
     fn mmio_set_info(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        let _ = ctx.arg32(0)?;
+        let hmmio = ctx.arg32(0)?;
+        let info = ctx.arg32(1)?;
+        if hmmio == 0 {
+            return Ok(5); // MMSYSERR_INVALHANDLE
+        }
+        if info == 0 || ctx.memory_read_u32(info).is_err() {
+            return Ok(11); // MMSYSERR_INVALPARAM
+        }
         Ok(0)
     }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
@@ -744,7 +800,9 @@ pub fn dinput8_module() -> emu_api::hle::HleModule {
     // DirectInput8Create(hinst, version, riid, ppvOut, pUnkOuter)
     fn direct_input8_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(3)?;
-        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[0; 4]);
+        let obj = ctx.create_com("IDirectInput8", IDIRECTINPUT8, &[0; 6]);
+        // Slots de `data`: [0..3] livres, [4]=hinst de `Initialize`,
+        // [5]=versão de `Initialize`.
         if out != 0 {
             ctx.memory_write_u32(out, obj)?;
         }
@@ -854,8 +912,17 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
 /// NULL — não há funções `gl*` reais para servir.
 pub fn opengl32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    fn wgl_choose_pixel_format(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(1) // índice de pixel format válido
+    // Formato de pixel escolhido por DC (`wglSetPixelFormat`). Mapa
+    // próprio (o da gdi32 vive no `emu-win32-ui`); um DC só passa por
+    // aqui ou por lá, nunca pelos dois.
+    static WGL_PIXEL_FORMATS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    fn wgl_choose_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Há um só formato virtual (índice 1); qualquer PFD válido casa
+        // com ele. 0 com hdc/ppfd NULL.
+        let hdc = ctx.arg32(0)?;
+        let ppfd = ctx.arg32(1)?;
+        Ok(if hdc != 0 && ppfd != 0 { 1 } else { 0 })
     }
     fn wgl_describe_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // (hdc, ipfd, nbytes, ppfd): preenche um PIXELFORMATDESCRIPTOR
@@ -896,8 +963,11 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
     fn wgl_get_proc_address(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0) // nenhuma função gl* real
     }
-    fn wgl_swap_buffers(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        Ok(1)
+    fn wgl_swap_buffers(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Sem contexto GL para trocar (o Present do D3D8 faz a
+        // apresentação real); 0 com hdc NULL.
+        let hdc = ctx.arg32(0)?;
+        Ok(if hdc != 0 { 1 } else { 0 })
     }
     fn wgl_get_current_context(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0)
@@ -905,7 +975,20 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
     fn wgl_get_current_dc(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0)
     }
-    fn wgl_set_pixel_format(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn wgl_set_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Como o `SetPixelFormat` da gdi32: só o índice 1 existe; trocar
+        // o formato de um DC que já tem um é FALSE (redefinir o mesmo
+        // formato é idempotente).
+        let hdc = ctx.arg32(0)?;
+        let fmt = ctx.arg32(1)?;
+        if hdc == 0 || fmt != 1 {
+            return Ok(0);
+        }
+        let mut map = WGL_PIXEL_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&old) = map.get(&hdc) {
+            return Ok(if old == fmt { 1 } else { 0 });
+        }
+        map.insert(hdc, fmt);
         Ok(1)
     }
     fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
@@ -3961,6 +4044,26 @@ impl HleContext for Machine {
         // Registra o tamanho exato (para `HeapSize`).
         self.alloc_sizes.insert(base, size);
         base
+    }
+
+    fn d3d_create_texture(
+        &mut self,
+        device: Address,
+        width: u32,
+        height: u32,
+        levels: u32,
+        usage: u32,
+        format: u32,
+        pool: u32,
+    ) -> EmuResult<Address> {
+        crate::d3d8::d3d_device_create_texture(
+            self, device, width, height, levels, usage, format, pool, 0,
+        )
+    }
+
+    fn d3d_upload_texture(&mut self, texture: Address, level: u32) -> EmuResult<()> {
+        crate::d3d8::submit_texture_upload(self, texture, level, None);
+        Ok(())
     }
 
     fn tls_alloc(&mut self) -> u32 {

@@ -16,58 +16,58 @@
     {
       "name": "IDirect3DDevice8",
       "total": 94,
-      "implemented": 81,
-      "partial": 4,
-      "stub": 9,
-      "percent": 86
+      "implemented": 88,
+      "partial": 6,
+      "stub": 0,
+      "percent": 94
     },
     {
       "name": "IDirect3DCubeTexture8",
       "total": 16,
-      "implemented": 13,
+      "implemented": 15,
       "partial": 1,
-      "stub": 2,
-      "percent": 81
+      "stub": 0,
+      "percent": 94
     },
     {
       "name": "IDirect3DTexture8",
       "total": 16,
-      "implemented": 14,
+      "implemented": 16,
       "partial": 0,
-      "stub": 2,
-      "percent": 88
+      "stub": 0,
+      "percent": 100
     },
     {
       "name": "IDirect3DVolumeTexture8",
       "total": 16,
-      "implemented": 14,
+      "implemented": 16,
       "partial": 0,
-      "stub": 2,
-      "percent": 88
+      "stub": 0,
+      "percent": 100
     },
     {
       "name": "IDirect3D8",
       "total": 13,
-      "implemented": 11,
+      "implemented": 13,
       "partial": 0,
-      "stub": 2,
-      "percent": 85
+      "stub": 0,
+      "percent": 100
     },
     {
       "name": "IDirect3DIndexBuffer8",
       "total": 11,
-      "implemented": 10,
+      "implemented": 11,
       "partial": 0,
-      "stub": 1,
-      "percent": 91
+      "stub": 0,
+      "percent": 100
     },
     {
       "name": "IDirect3DVertexBuffer8",
       "total": 11,
-      "implemented": 10,
+      "implemented": 11,
       "partial": 0,
-      "stub": 1,
-      "percent": 91
+      "stub": 0,
+      "percent": 100
     },
     {
       "name": "IDirect3DSurface8",
@@ -96,10 +96,10 @@
   ],
   "total": {
     "total": 195,
-    "implemented": 171,
-    "partial": 5,
-    "stub": 19,
-    "percent": 88
+    "implemented": 188,
+    "partial": 7,
+    "stub": 0,
+    "percent": 96
   },
   "win32": {
     "interfaces": [
@@ -113,35 +113,35 @@
       },
       {
         "name": "msvcrt",
-        "total": 133,
-        "implemented": 125,
+        "total": 136,
+        "implemented": 128,
         "partial": 4,
         "stub": 4,
         "percent": 94
       },
       {
         "name": "user32",
-        "total": 81,
-        "implemented": 43,
-        "partial": 13,
-        "stub": 25,
-        "percent": 53
+        "total": 83,
+        "implemented": 72,
+        "partial": 10,
+        "stub": 1,
+        "percent": 87
       },
       {
         "name": "winmm",
         "total": 15,
-        "implemented": 11,
-        "partial": 4,
+        "implemented": 14,
+        "partial": 1,
         "stub": 0,
-        "percent": 73
+        "percent": 93
       },
       {
         "name": "opengl32",
         "total": 10,
-        "implemented": 1,
-        "partial": 9,
+        "implemented": 4,
+        "partial": 6,
         "stub": 0,
-        "percent": 10
+        "percent": 40
       },
       {
         "name": "advapi32",
@@ -154,18 +154,18 @@
       {
         "name": "gdi32",
         "total": 6,
-        "implemented": 2,
-        "partial": 4,
+        "implemented": 6,
+        "partial": 0,
         "stub": 0,
-        "percent": 33
+        "percent": 100
       },
       {
         "name": "ole32",
         "total": 5,
-        "implemented": 1,
-        "partial": 2,
-        "stub": 2,
-        "percent": 20
+        "implemented": 4,
+        "partial": 0,
+        "stub": 1,
+        "percent": 80
       },
       {
         "name": "dinput",
@@ -185,11 +185,11 @@
       }
     ],
     "total": {
-      "total": 424,
-      "implemented": 307,
-      "partial": 57,
-      "stub": 60,
-      "percent": 72
+      "total": 429,
+      "implemented": 352,
+      "partial": 42,
+      "stub": 35,
+      "percent": 82
     }
   },
   "directinput": {
@@ -197,18 +197,18 @@
       {
         "name": "IDirectInputDevice8",
         "total": 29,
-        "implemented": 12,
-        "partial": 1,
-        "stub": 16,
-        "percent": 41
+        "implemented": 28,
+        "partial": 0,
+        "stub": 1,
+        "percent": 97
       },
       {
         "name": "IDirectInput8",
         "total": 8,
-        "implemented": 5,
+        "implemented": 7,
         "partial": 0,
-        "stub": 3,
-        "percent": 62
+        "stub": 1,
+        "percent": 88
       },
       {
         "name": "dinput8.dll",
@@ -221,10 +221,10 @@
     ],
     "total": {
       "total": 38,
-      "implemented": 18,
-      "partial": 1,
-      "stub": 19,
-      "percent": 47
+      "implemented": 36,
+      "partial": 0,
+      "stub": 2,
+      "percent": 95
     }
   },
   "directsound": {
@@ -240,10 +240,10 @@
       {
         "name": "IDirectSoundBuffer8",
         "total": 18,
-        "implemented": 10,
-        "partial": 2,
-        "stub": 6,
-        "percent": 56
+        "implemented": 18,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IDirectSound3DListener8",
@@ -256,10 +256,10 @@
       {
         "name": "IDirectSound8",
         "total": 9,
-        "implemented": 6,
+        "implemented": 9,
         "partial": 0,
-        "stub": 3,
-        "percent": 67
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "dsound.dll",
@@ -272,10 +272,10 @@
       {
         "name": "IKsPropertySet",
         "total": 3,
-        "implemented": 0,
+        "implemented": 3,
         "partial": 0,
-        "stub": 3,
-        "percent": 0
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IDirectSoundNotify8",
@@ -288,10 +288,10 @@
     ],
     "total": {
       "total": 68,
-      "implemented": 53,
-      "partial": 3,
-      "stub": 12,
-      "percent": 78
+      "implemented": 67,
+      "partial": 1,
+      "stub": 0,
+      "percent": 99
     }
   },
   "d3d8_entry_points": {
@@ -359,15 +359,15 @@
     "exports": [
       {
         "name": "D3DXCreateTexture",
-        "note": "Creates a texture from a description"
+        "note": "IMPLEMENTED: creates the texture through the device (HleContext::d3d_create_texture bridge); validates device/out/dimensions/format (D3DERR_INVALIDCALL)"
       },
       {
         "name": "D3DXCreateTextureFromFile",
-        "note": "Loads a texture from a file (dds/bmp)"
+        "note": "IMPLEMENTED: reads the file via the VFS, decodes BMP/DDS (d3dx_image.rs), creates a 1-level texture and uploads level 0; missing/undecodable file is D3DXERR_INVALIDDATA"
       },
       {
         "name": "D3DXCreateTextureFromFileInMemory",
-        "note": "Loads a texture from a memory buffer"
+        "note": "IMPLEMENTED: same as FromFile but from a guest memory buffer"
       },
       {
         "name": "D3DXMatrixOrthoOffCenterLH",
@@ -399,11 +399,11 @@
       },
       {
         "name": "D3DXCreateBuffer",
-        "note": "Creates a data buffer"
+        "note": "IMPLEMENTED: creates an ID3DXBuffer COM object (GetBufferPointer/GetBufferSize) over a guest buffer; 0 bytes is D3DERR_INVALIDCALL"
       },
       {
         "name": "D3DXLoadSurfaceFromFile",
-        "note": "Loads a surface from a file"
+        "note": "IMPLEMENTED: decodes BMP/DDS, copies the source rect (or whole image) into the destination surface with format conversion, uploads via the parent texture; no stretching \u2014 a rect that does not fit is D3DXERR_INVALIDDATA"
       }
     ],
     "note": "Module `d3dx8.dll` registered in `Machine::new` (`d3dx8_module()` in crates/emu-core/src/d3d8.rs, 7/12 math exports implemented). The 5 texture/buffer/surface exports need the device COM dispatch, unavailable from an HLE handler."

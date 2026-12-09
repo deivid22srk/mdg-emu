@@ -396,6 +396,39 @@ pub trait HleContext {
         }
         addr
     }
+
+    // ---- D3DX8 (o dispatch COM do device não é alcançável de um handler
+    // HLE — estas pontes vivem no `Machine`) ----
+
+    /// Cria uma textura D3D8 (`IDirect3DTexture8`) pelo device — usado
+    /// pelo `D3DXCreateTexture*`. Implementação padrão: erro (o `Machine`
+    /// implementa de verdade).
+    fn d3d_create_texture(
+        &mut self,
+        device: Address,
+        width: u32,
+        height: u32,
+        levels: u32,
+        usage: u32,
+        format: u32,
+        pool: u32,
+    ) -> EmuResult<Address> {
+        let _ = (device, width, height, levels, usage, format, pool);
+        Err(crate::EmuError::Internal(
+            "d3d_create_texture não implementado neste contexto".into(),
+        ))
+    }
+
+    /// Envia o nível de uma textura D3D8 (`IDirect3DTexture8`) à GPU —
+    /// usado pelo `D3DXCreateTextureFromFile*` (após preencher o buffer
+    /// do guest) e pelo `D3DXLoadSurfaceFromFile` (via a textura pai da
+    /// superfície). Implementação padrão: erro.
+    fn d3d_upload_texture(&mut self, texture: Address, level: u32) -> EmuResult<()> {
+        let _ = (texture, level);
+        Err(crate::EmuError::Internal(
+            "d3d_upload_texture não implementado neste contexto".into(),
+        ))
+    }
 }
 
 /// Registro central de funções HLE, resolvidas na hora do import.
