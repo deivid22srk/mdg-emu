@@ -1320,6 +1320,12 @@ pub struct Machine {
     timers: Vec<TimeEvent>,
     /// Próximo id de timer multimídia (começa em 1; 0 nunca é válido).
     next_timer_id: u32,
+    /// Último instante virtual (µs) em que `dsound_poll_notifications`
+    /// varreu as notificações do DirectSound. O poll roda no loop
+    /// principal a cada instrução, mas o trabalho real só acontece a cada
+    /// 1 ms virtual — sem isto o scan dos objetos COM custaria por
+    /// instrução enquanto um som com notificações toca.
+    pub dsound_notify_last_poll: u64,
     /// Total de instruções executadas (estatística).
     pub instructions: u64,
     /// Quadros apresentados (estatística).
@@ -1563,6 +1569,12 @@ pub struct SyncObject {
     pub kind: u8, // 0=semáforo, 1=evento, 2=mutex
     /// Contagem (semáforo) ou sinalizado (evento) ou dono (mutex).
     pub count: i32,
+    /// Só para eventos: `true` = manual-reset (o sinal permanece até
+    /// `ResetEvent`), `false` = auto-reset (o sinal é consumido por um
+    /// único waiter — o padrão das notificações do DirectSound). Criado
+    /// como `true` por `create_sync` (o comportamento histórico: o
+    /// `CreateEventA` ignorava o `bManualReset`).
+    pub manual_reset: bool,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -1681,6 +1693,7 @@ impl Machine {
             next_thread_handle: 0x1000,
             timers: Vec::new(),
             next_timer_id: 1,
+            dsound_notify_last_poll: 0,
             instructions: 0,
             frames: 0,
             jit: None,
@@ -2432,6 +2445,14 @@ impl Machine {
             // o SND já inicializou e o callback é seguro.
             if self.frames > 0 {
                 self.fire_due_timers();
+                // Notificações do DirectSound (`IDirectSoundNotify8`):
+                // dispara os eventos cujos offsets o cursor virtual de
+                // reprodução cruzou. Mesmo gate dos timers (só depois do
+                // 1º frame): o disparo só sinaliza eventos, não roda
+                // código do guest, mas evita acordar threads no meio do
+                // init, quando o relógio virtual já andou segundos.
+                // Sem notificações armadas o custo é um teste de throttle.
+                crate::d3d8::dsound_poll_notifications(self);
             }
             // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
             // ativa (`0x631f3c=1` + estágio 3) a cada fatia, para verificar se a
@@ -3948,6 +3969,21 @@ impl HleContext for Machine {
             handle,
             kind,
             count: initial,
+            // Eventos criados por aqui são manual-reset (o comportamento
+            // histórico — ver `create_event` para o auto-reset).
+            manual_reset: true,
+        });
+        handle
+    }
+
+    fn create_event(&mut self, manual_reset: bool, initial: i32) -> u32 {
+        let handle = self.next_sync_handle;
+        self.next_sync_handle += 4;
+        self.sync_objects.push(SyncObject {
+            handle,
+            kind: 1,
+            count: initial,
+            manual_reset,
         });
         handle
     }
@@ -3971,8 +4007,21 @@ impl HleContext for Machine {
                         false
                     }
                 }
-                // Evento: sinalizado permanece sinalizado.
-                _ => o.count != 0,
+                // Evento manual-reset: sinalizado permanece sinalizado.
+                // Evento auto-reset: o sinal é consumido por quem adquire
+                // (um único waiter — como no Windows; sem isto o padrão
+                // de streaming do DirectSound, que usa eventos auto-reset,
+                // veria o mesmo disparo para sempre).
+                _ => {
+                    if o.count != 0 {
+                        if !o.manual_reset {
+                            o.count = 0;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
         } else {
             // Handle desconhecido (ex.: thread já terminada) = sinalizado.
@@ -3995,6 +4044,31 @@ impl HleContext for Machine {
 
     fn release_sync(&mut self, handle: u32, n: i32) -> bool {
         if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
+            // Evento auto-reset: o sinal pertence a (no máximo) um waiter.
+            // Se há alguém bloqueado nele, acorda só o primeiro e consome
+            // o sinal (count = 0) — no modelo cooperativo, acordar É a
+            // aquisição: o `WaitForSingleObject` bloqueado já retornou
+            // `WAIT_OBJECT_0` quando bloqueou. Sem waiter, o sinal fica
+            // guardado (count = 1) até o próximo `Wait` consumir.
+            // (Manual-reset, semáforo e mutex mantêm o comportamento
+            // antigo: sinalizam e acordam todos os waiters.)
+            if o.kind == 1 && !o.manual_reset {
+                let waiter = self
+                    .threads
+                    .iter()
+                    .find(|t| t.state == 1 && t.wait_handle == handle)
+                    .map(|t| t.handle);
+                if let Some(h) = waiter {
+                    o.count = 0;
+                    if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
+                        t.state = 0;
+                        t.wait_handle = 0;
+                    }
+                } else {
+                    o.count = o.count.saturating_add(n.max(1));
+                }
+                return true;
+            }
             o.count = o.count.saturating_add(n.max(1));
             // Acorda threads bloqueadas neste handle.
             let waiters: Vec<u32> = self
