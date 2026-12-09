@@ -413,6 +413,54 @@ fn dsnotify_evento_auto_reset_consome_e_manual_nao() {
 }
 
 #[test]
+fn dsnotify_reregistro_libera_copia_guest_antiga() {
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+    let notify = qi_notify(&mut m, buf);
+    let ev1 = create_event(&mut m, true);
+    let ev2 = create_event(&mut m, true);
+    let ev3 = create_event(&mut m, true);
+
+    // 1º registro: 2 entradas (16 bytes de cópia guest).
+    assert_eq!(
+        set_positions(&mut m, notify, &[(22050, ev1), (11025, ev2)]),
+        (0, 2)
+    );
+    let block1 = m.com_data(notify, 1);
+    assert_ne!(block1, 0, "1º registro guarda a cópia guest");
+    assert!(m.is_live_alloc(block1), "cópia do 1º registro está viva");
+
+    // Re-registro: a cópia antiga é liberada e a nova a substitui.
+    assert_eq!(set_positions(&mut m, notify, &[(11025, ev3)]), (0, 2));
+    let block2 = m.com_data(notify, 1);
+    assert_ne!(block2, 0, "re-registro guarda a cópia nova");
+    assert!(!m.is_live_alloc(block1), "cópia do 1º registro foi liberada");
+    assert!(m.is_live_alloc(block2), "cópia do re-registro está viva");
+    assert_eq!(m.com_data(notify, 0), 1);
+    assert_eq!(read_u32(&m, block2), 11025);
+    assert_eq!(read_u32(&m, block2 + 4), ev3);
+
+    // Só o array novo dispara (o antigo foi substituído, não apenas
+    // esquecido): 200 ms cruza 11025 e 22050.
+    play(&mut m, buf, false);
+    advance_and_poll(&mut m, 200_000);
+    assert!(!is_signaled(&m, ev1), "array antigo não dispara mais");
+    assert!(!is_signaled(&m, ev2), "array antigo não dispara mais");
+    assert!(is_signaled(&m, ev3), "só o array novo dispara");
+    stop(&mut m, buf);
+
+    // count==0: limpa e libera a cópia do re-registro.
+    assert_eq!(
+        notify_call(&mut m, 3, notify, [0, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 2)
+    );
+    assert_eq!(m.com_data(notify, 0), 0);
+    assert_eq!(m.com_data(notify, 1), 0, "slot da cópia zerado ao limpar");
+    assert!(!m.is_live_alloc(block2), "cópia do re-registro foi liberada");
+}
+
+#[test]
 fn dsnotify_qi_reutiliza_objeto() {
     let mut m = setup();
     let ds = create_ds8(&mut m);

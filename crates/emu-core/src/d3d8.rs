@@ -4039,6 +4039,17 @@ fn dsnotify_disarm(m: &mut Machine, this: Address) {
     m.com_set_data(this, DSNOTIFY_ANCHORED, 0);
 }
 
+/// Libera a cópia guest do array de notificações (slot DSNOTIFY_BLOCK)
+/// e zera o slot. Sem isto cada re-registro (e cada limpeza com
+/// `count == 0`) vazava `count * 8` bytes do heap do guest.
+fn dsnotify_free_block(m: &mut Machine, this: Address) {
+    let old = m.com_data(this, DSNOTIFY_BLOCK);
+    if old != 0 {
+        m.guest_free(old);
+        m.com_set_data(this, DSNOTIFY_BLOCK, 0);
+    }
+}
+
 /// (Re-)ancora o cursor virtual de um Notify no cursor guardado do
 /// buffer, com a âncora em `now`. Chamado pelo `Play` (e pelo
 /// `SetCurrentPosition` com o buffer tocando): sem isto o 1º poll depois
@@ -4235,8 +4246,10 @@ fn idirect_sound_notify8(
             let count = args[0];
             let p = args[1];
             // cPositionNotifies == 0: limpa as notificações (o ponteiro é
-            // ignorado e pode ser NULL — MSDN).
+            // ignorado e pode ser NULL — MSDN). Libera a cópia guest do
+            // array anterior: sem isto cada limpeza vazava count*8 bytes.
             if count == 0 {
+                dsnotify_free_block(m, this);
                 m.com_set_data(this, DSNOTIFY_COUNT, 0);
                 dsnotify_disarm(m, this);
                 return Ok((0, 2));
@@ -4282,19 +4295,21 @@ fn idirect_sound_notify8(
                     return Ok((DSERR_INVALIDPARAM, 2));
                 }
             }
-            m.com_set_data(this, DSNOTIFY_COUNT, count);
+            // Aloca a cópia nova ANTES de tocar no estado antigo: se o
+            // guest estiver sem memória, a chamada falha com
+            // DSERR_OUTOFMEMORY sem destruir o array antigo (atomicidade).
             let block = m.guest_alloc(nbytes, 4);
-            if block != 0 {
-                let _ = m.memory_write_buf(block, &buf);
-                m.com_set_data(this, DSNOTIFY_BLOCK, block);
-            } else {
-                // Sem memória no guest para a cópia: o array não fica
-                // guardado (o poll não tem o que ler). O DirectSound real
+            if block == 0 {
+                // Sem memória no guest para a cópia. O DirectSound real
                 // devolveria DSERR_OUTOFMEMORY aqui.
-                m.com_set_data(this, DSNOTIFY_COUNT, 0);
-                dsnotify_disarm(m, this);
                 return Ok((DSERR_OUTOFMEMORY, 2));
             }
+            let _ = m.memory_write_buf(block, &buf);
+            // Libera a cópia guest do array anterior antes de
+            // substituí-la: o re-registro vazava count*8 bytes por chamada.
+            dsnotify_free_block(m, this);
+            m.com_set_data(this, DSNOTIFY_BLOCK, block);
+            m.com_set_data(this, DSNOTIFY_COUNT, count);
             // Re-ancora o cursor virtual no cursor guardado do buffer: as
             // posições atrás do cursor só disparam na próxima volta (loop)
             // — nunca retroativamente.
