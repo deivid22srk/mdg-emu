@@ -3392,8 +3392,21 @@ impl Machine {
             .parse()
             .map_err(|_| EmuError::Internal(format!("índice COM inválido: {func}")))?;
         let ret = self.mem.read_u32(self.regs.esp)?;
-        // Primeiro slot depois do retorno.
-        let first = self.mem.read_u32(self.regs.esp.wrapping_add(4))?;
+        // Primeiro slot depois do retorno. É o `this` (stdcall) ou o
+        // arg0 (thiscall) — mas numa thiscall de 0 args ele NÃO EXISTE:
+        // `[esp+4]` já é o topo da pilha (0x200000, não mapeado). Ler
+        // com `?` daria fault (`falha de memória em 0x00200000`) no
+        // BeginScene do d3d8test (0 args, pilha rasa) — mesmo fault do
+        // loop de args abaixo, um slot depois. 0 nunca é um objeto COM
+        // (`by_this(0)` é None), então o clamp só diz "não é objeto",
+        // que é a resposta certa para um arg0 inexistente; e `[esp+4]`
+        // fora da pilha implica NOT stdcall (o `this` empilhado sempre
+        // existe), então a heurística abaixo cai no thiscall. O `ret`
+        // acima continua com `?`: o `call` acabou de empilhá-lo.
+        let first = self
+            .mem
+            .read_u32(self.regs.esp.wrapping_add(4))
+            .unwrap_or(0);
         let ecx_is_obj = self.com.by_this(self.regs.ecx).is_some();
         let first_is_obj = self.com.by_this(first).is_some();
         // `stdcall` (D3D8 real): o `this` foi empilhado como 1º argumento. O
@@ -3444,9 +3457,29 @@ impl Machine {
             (self.regs.ecx, self.regs.esp.wrapping_add(4))
         };
         // Argumentos do método (arg0 = arg_base).
+        // Lê 8 slots incondicionalmente — mas só os `n` primeiros são
+        // args reais, e o `n` só é conhecido DEPOIS do dispatch (que
+        // recebe `&args`). Se `esp` está perto do topo da pilha mapeada
+        // (0x200000), os slots além do topo não existem: o chamador
+        // nunca os empilhou e o método nunca os lê (o dispatch só usa
+        // `args[0..n]`). Ler com `?` aqui daria fault (`falha de memória
+        // em 0x00200000 (Read)`) num programa que chama COM com a pilha
+        // rasa — ex.: o d3d8test genérico: CreateDevice com 6 args,
+        // `args[6]` cai em 0x200000. Slots fora da pilha mapeada viram
+        // 0; os args reais (sempre dentro da pilha, porque o chamador
+        // os empilhou) não mudam.
+        // (Ler só `n` args exigiria uma tabela estática (kind, índice)
+        // → n paralela ao dispatch — grande e propensa a divergir — e
+        // auditar todos os handlers, escritos assumindo `args[0..8]`
+        // populado. O clamp é o fix mínimo e seguro. O `ret` e o `this`
+        // acima continuam com `?`: sem endereço de retorno e sem `this`
+        // a chamada é inválida de verdade e DEVE falhar alto.)
         let mut args = [0u32; 8];
         for (i, a) in args.iter_mut().enumerate() {
-            *a = self.mem.read_u32(arg_base.wrapping_add(4 * i as u32))?;
+            *a = self
+                .mem
+                .read_u32(arg_base.wrapping_add(4 * i as u32))
+                .unwrap_or(0);
         }
         // `IMalloc` (ole32!CoGetMalloc): o dispatch vive em
         // `crate::imalloc` — NÃO em `d3d8::dispatch` (o `d3d8.rs` é

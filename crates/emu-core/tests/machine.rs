@@ -788,6 +788,81 @@ fn device_present_limpa_4_args_como_o_d3d8_real() {
 }
 
 #[test]
+fn call_com_com_pilha_rasa_nao_le_alem_do_topo() {
+    // Regressão (d3d8test genérico, programa D3D8 mínimo sem código de
+    // jogo): o `call_com` lia 8 args incondicionalmente da pilha. Com
+    // `esp` perto do topo da pilha mapeada (0x200000), os slots além do
+    // topo não existem e a leitura dava fault (`falha de memória em
+    // 0x00200000 (Read)`) — no d3d8test, o CreateDevice com 6 args tinha
+    // `args[6]` em 0x200000, e o BeginScene (0 args, thiscall) tinha
+    // `[esp+4]` em 0x200000. Os 3 jogos nunca batiam nisso porque a
+    // pilha deles é funda quando chamam COM.
+    // O fix: slots fora da pilha mapeada viram 0 (o método só lê
+    // `args[0..n]`, e os args reais estão sempre dentro da pilha; e 0
+    // nunca é um objeto COM, então o `first` clampado não confunde a
+    // heurística stdcall/thiscall).
+    // O teste chama o BeginScene (slot 34, 0 args) duas vezes com a
+    // pilha encostada no topo: em `stdcall` (f, `this` empilhado —
+    // `args[2]` cai em 0x200000) e em `thiscall` (main, pilha vazia —
+    // `[esp+4]` E `args[0]` caem em 0x200000). Sem o fix o run aborta
+    // em `MemoryFault`; com o fix os dois BeginScene rodam e a pilha
+    // volta equilibrada.
+    let mut m = emu_core::Machine::new().unwrap();
+    let device = m
+        .create_com_object("IDirect3DDevice8", emu_d3d8::IDIRECT3DDEVICE8, vec![0; 4])
+        .unwrap();
+
+    // main (0x1000): xor ebp,ebp ; call f
+    //                mov eax,device ; mov ecx,eax ; mov edx,[eax]
+    //                call [edx+0x88] (BeginScene, thiscall) ; hlt
+    // f (0x1017):    push ebp ; mov ebp,esp
+    //                mov eax,device ; push eax
+    //                mov edx,[eax] ; call [edx+0x88] (BeginScene, stdcall)
+    //                pop ebp ; ret
+    let mut code = vec![
+        0x31, 0xED, // xor ebp,ebp
+        0xE8, 0x10, 0x00, 0x00, 0x00, // call f (0x1017, rel32=0x10)
+        0xB8, // mov eax,device
+    ];
+    code.extend_from_slice(&device.to_le_bytes());
+    code.extend_from_slice(&[
+        0x89, 0xC1, // mov ecx,eax
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x88, 0x00, 0x00, 0x00, // call [edx+0x88] (BeginScene, slot 34)
+        0xF4, // hlt
+        // f (0x1017):
+        0x55, // push ebp
+        0x89, 0xE5, // mov ebp,esp
+        0xB8, // mov eax,device
+    ]);
+    code.extend_from_slice(&device.to_le_bytes());
+    code.extend_from_slice(&[
+        0x50, // push eax (this=device)
+        0x8B, 0x10, // mov edx,[eax]
+        0xFF, 0x92, 0x88, 0x00, 0x00, 0x00, // call [edx+0x88] (BeginScene, slot 34)
+        0x5D, // pop ebp
+        0xC3, // ret
+    ]);
+    write_code(&mut m, 0x1000, &code);
+    // Pilha de 4 KiB terminando exatamente em 0x200000 (nada mapeado
+    // acima): o topo da pilha do d3d8test.
+    m.mem
+        .map_region(
+            0x001f_f000,
+            0x1000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    let stack_top = 0x0020_0000u32;
+    m.start(0x1000, stack_top);
+
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.esp, stack_top);
+    assert_eq!(m.counters.begin_scene, 2);
+}
+
+#[test]
 fn get_device_caps_nao_transborda_o_buffer_de_caps() {
     // Regressão (Madagascar, após o DebugSetMute): o jogo chama
     // `IDirect3DDevice8:7` (`GetDeviceCaps`) com o buffer de caps no fundo
