@@ -54,6 +54,7 @@ import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.theme.spacing
 
 @Composable
 fun GameSettingsScreen(
@@ -64,7 +65,7 @@ fun GameSettingsScreen(
     val game = viewModel.selectedGame
     if (game == null) {
         Scaffold { inner ->
-            Column(Modifier.fillMaxSize().padding(inner).padding(32.dp)) {
+            Column(Modifier.fillMaxSize().padding(inner).padding(MaterialTheme.spacing.xxxl)) {
                 Text(stringResource(R.string.error_generic_title))
                 TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
             }
@@ -119,12 +120,12 @@ fun GameSettingsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(inner),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 8.dp,
-                bottom = 96.dp,
+                start = MaterialTheme.spacing.xl,
+                end = MaterialTheme.spacing.xl,
+                top = MaterialTheme.spacing.sm,
+                bottom = MaterialTheme.spacing.sectionXl,
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
         ) {
             item(key = "game_settings_header") {
                 Column {
@@ -142,13 +143,13 @@ fun GameSettingsScreen(
             if (game.allExecutables.size > 1) {
                 item(key = "game_settings_executable") {
                     SectionCard(title = stringResource(R.string.game_settings_executable)) {
-                        Column(Modifier.padding(20.dp)) {
+                        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                             Text(
                                 text = stringResource(R.string.game_settings_executable_summary),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(MaterialTheme.spacing.md))
                             val labels = game.allExecutables.map { it.substringAfterLast('/') }
                             OptionPillRow(
                                 options = labels,
@@ -158,7 +159,7 @@ fun GameSettingsScreen(
                                     viewModel.setGameExecutable(game, game.allExecutables[index])
                                 },
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(MaterialTheme.spacing.sm))
                             Text(
                                 text = game.relativeExe,
                                 style = MaterialTheme.typography.bodySmall,
@@ -170,7 +171,7 @@ fun GameSettingsScreen(
             }
             item(key = "game_settings_performance") {
                 SectionCard(title = stringResource(R.string.settings_performance)) {
-                    Column(Modifier.padding(20.dp)) {
+                    Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -181,7 +182,7 @@ fun GameSettingsScreen(
                             )
                             RestartBadge()
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         val globalLabel = stringResource(R.string.game_settings_global)
                         val jitLabel = stringResource(R.string.settings_cpu_jit)
                         val interpLabel = stringResource(R.string.settings_cpu_interp)
@@ -209,7 +210,7 @@ fun GameSettingsScreen(
                                 weight = 1f,
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.sm))
                         Text(
                             text = stringResource(R.string.settings_cpu_live_hint),
                             style = MaterialTheme.typography.bodySmall,
@@ -217,12 +218,12 @@ fun GameSettingsScreen(
                         )
                     }
                     SettingsDivider()
-                    Column(Modifier.padding(20.dp)) {
+                    Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                         Text(
                             text = stringResource(R.string.settings_fps_limit),
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         val fpsOptions = remember {
                             listOf<Int?>(null) + AppSettings.FPS_OPTIONS
                         }
@@ -247,7 +248,7 @@ fun GameSettingsScreen(
                         )
                     }
                     SettingsDivider()
-                    Column(Modifier.padding(20.dp)) {
+                    Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -258,7 +259,7 @@ fun GameSettingsScreen(
                             )
                             RestartBadge()
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         val resolutions = remember {
                             listOf<Resolution?>(null) + Resolution.entries
                         }
@@ -314,7 +315,7 @@ fun GameSettingsScreen(
             }
             item(key = "game_settings_cmdline") {
                 SectionCard(title = stringResource(R.string.game_settings_cmdline)) {
-                    Column(Modifier.padding(20.dp)) {
+                    Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -327,7 +328,7 @@ fun GameSettingsScreen(
                             )
                             RestartBadge()
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.md))
                         OutlinedTextField(
                             value = argsText,
                             onValueChange = { argsText = it; argsDirty = true },
@@ -355,8 +356,8 @@ fun GameSettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(MaterialTheme.spacing.lg))
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                         Button(
                             onClick = { backSaving() },
                             modifier = Modifier.weight(1f),
@@ -373,7 +374,7 @@ fun GameSettingsScreen(
                             },
                         ) {
                             Icon(Icons.Filled.RestartAlt, contentDescription = null)
-                            Spacer(Modifier.size(6.dp))
+                            Spacer(Modifier.size(MaterialTheme.spacing.sm))
                             Text(stringResource(R.string.game_settings_reset))
                         }
                     }

@@ -82,6 +82,7 @@ import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ValueRow
+import com.mdgemu.ui.theme.spacing
 
 /**
  * Categorias do índice de Configurações. O [segment] também vira a rota
@@ -159,12 +160,12 @@ fun SettingsScreen(onOpenCategory: (SettingsCategory) -> Unit) {
             LazyColumn(
                 modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
                 contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 8.dp,
-                    bottom = 96.dp,
+                    start = MaterialTheme.spacing.xl,
+                    end = MaterialTheme.spacing.xl,
+                    top = MaterialTheme.spacing.sm,
+                    bottom = MaterialTheme.spacing.sectionXl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
             ) {
                 item(key = "settings_categories") {
                     SettingsCategoryList(onOpenCategory)
@@ -237,12 +238,12 @@ fun SettingsCategoryScreen(
             LazyColumn(
                 modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
                 contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 8.dp,
-                    bottom = 96.dp,
+                    start = MaterialTheme.spacing.xl,
+                    end = MaterialTheme.spacing.xl,
+                    top = MaterialTheme.spacing.sm,
+                    bottom = MaterialTheme.spacing.sectionXl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
             ) {
                 when (category) {
                     SettingsCategory.APPEARANCE -> item(key = "appearance") {
@@ -256,7 +257,7 @@ fun SettingsCategoryScreen(
                         )
                     }
                     SettingsCategory.VIDEO -> item(key = "video") {
-                        Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
                             VideoSection(settings, viewModel)
                             DriverSection(settings, viewModel)
                         }
@@ -338,12 +339,12 @@ private fun AppearanceSection(
     viewModel: AppViewModel,
 ) {
     SectionCard {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Text(
                 text = stringResource(R.string.settings_theme),
                 style = MaterialTheme.typography.bodyLarge,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             ThemeModeButtonGroup(
                 selected = settings.themeMode,
                 onSelect = viewModel::setThemeMode,
@@ -373,7 +374,7 @@ private fun PerformanceSection(
     nativeConfig: NativeConfig,
 ) {
     SectionCard {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -392,7 +393,7 @@ private fun PerformanceSection(
                 }
                 RestartBadge()
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             val jitLabel = stringResource(R.string.settings_cpu_jit)
             val interpLabel = stringResource(R.string.settings_cpu_interp)
             ButtonGroup(
@@ -413,7 +414,7 @@ private fun PerformanceSection(
                     weight = 1f,
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             Text(
                 text = when {
                     nativeConfig.width == 0 ->
@@ -425,7 +426,7 @@ private fun PerformanceSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_cpu_live_hint),
                 style = MaterialTheme.typography.bodySmall,
@@ -433,7 +434,7 @@ private fun PerformanceSection(
             )
         }
         SettingsDivider()
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Text(
                 text = stringResource(R.string.settings_fps_limit),
                 style = MaterialTheme.typography.bodyLarge,
@@ -443,7 +444,7 @@ private fun PerformanceSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             val unlimitedLabel = stringResource(R.string.settings_fps_unlimited_short)
             val fpsOptions = remember(unlimitedLabel) {
                 listOf("30", "45", "60", "90", "120", unlimitedLabel)
@@ -453,7 +454,7 @@ private fun PerformanceSection(
                 selectedIndex = AppSettings.FPS_OPTIONS.indexOf(settings.fpsLimit).coerceAtLeast(0),
                 onSelected = { index -> viewModel.setFpsLimit(AppSettings.FPS_OPTIONS[index]) },
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_fps_note),
                 style = MaterialTheme.typography.bodySmall,
@@ -469,7 +470,7 @@ private fun VideoSection(
     viewModel: AppViewModel,
 ) {
     SectionCard {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -488,7 +489,7 @@ private fun VideoSection(
                 }
                 RestartBadge()
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             // resolutionLabel é @Composable: o mapa tem que rodar no escopo
             // de composição, não dentro do cálculo do remember.
             val resolutionOptions = Resolution.entries.map { resolutionLabel(it) }
@@ -497,7 +498,7 @@ private fun VideoSection(
                 selectedIndex = Resolution.entries.indexOf(settings.resolution),
                 onSelected = { index -> viewModel.setResolution(Resolution.entries[index]) },
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_resolution_note),
                 style = MaterialTheme.typography.bodySmall,
@@ -524,7 +525,7 @@ private fun DriverSection(
         if (uri != null) viewModel.installTurnipDriver(uri)
     }
     SectionCard {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Text(
                 text = stringResource(R.string.settings_driver),
                 style = MaterialTheme.typography.bodyLarge,
@@ -534,14 +535,14 @@ private fun DriverSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
             Text(
                 text = settings.customDriverName
                     ?: stringResource(R.string.settings_driver_system),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
+            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
                 Button(onClick = { pickDriver.launch(arrayOf("application/zip")) }) {
                     Text(stringResource(R.string.settings_driver_choose))
                 }
@@ -552,14 +553,14 @@ private fun DriverSection(
                 }
             }
             viewModel.driverInstallError?.let { error ->
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.settings_driver_error, error),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_driver_note),
                 style = MaterialTheme.typography.bodySmall,

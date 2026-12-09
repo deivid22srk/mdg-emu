@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,8 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import com.mdgemu.GameEntry
+import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -73,7 +72,22 @@ fun GameCover(
         }
     }
 
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius.dp) }
+    // O raio vem da API do componente (Int, em dp) e é resolvido para o token
+    // de forma mais próximo da escala do tema (empate para cima), em vez de
+    // construir um RoundedCornerShape inline.
+    val shapes = MaterialTheme.shapes
+    val shape = remember(cornerRadius, shapes) {
+        when {
+            cornerRadius < 8 -> shapes.extraSmall
+            cornerRadius < 13 -> shapes.small
+            cornerRadius < 19 -> shapes.medium
+            cornerRadius < 25 -> shapes.large
+            cornerRadius < 30 -> shapes.largeIncreased
+            cornerRadius < 35 -> shapes.extraLarge
+            cornerRadius < 41 -> shapes.extraLargeIncreased
+            else -> shapes.extraExtraLarge
+        }
+    }
     val hue = (game.name.hashCode() and 0x7fffffff) % 360
     val start = Color.hsv(hue.toFloat(), 0.42f, 0.62f)
     val end = Color.hsv(((hue + 52) % 360).toFloat(), 0.55f, 0.35f)
@@ -109,7 +123,7 @@ fun GameCover(
         } else {
             Text(
                 text = game.initials,
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(MaterialTheme.spacing.md),
                 style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.Black,
                 color = Color.White.copy(alpha = 0.92f),
