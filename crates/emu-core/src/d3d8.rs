@@ -3029,9 +3029,23 @@ fn idirect_input8(
                 Ok((DIERR_NOTFOUND, 1))
             }
         }
-        // RunControlPanel(hwndOwner, dwFlags) — 2 args. Fica stub: não há
-        // painel de controle num emulador headless — nada a abrir.
-        6 => Ok((0, 2)),
+        // RunControlPanel(hwndOwner, dwFlags) — 2 args. NÃO devolve
+        // `DI_OK`: o método promete abrir o painel de controle do
+        // Windows (joy.cpl) e headless não há painel para abrir — o
+        // sucesso seria mentira (o Wine trocou o mesmo `DI_OK` de stub
+        // por `DIERR_UNSUPPORTED` no `Escape` pelo mesmo motivo: um jogo
+        // real, o RaceRoom, foi enganado por ele). `dwFlags` tem que ser
+        // 0 (DX8: "Currently not used and must be set to 0") →
+        // `DIERR_INVALIDPARAM`; senão `DIERR_UNSUPPORTED` (= `E_NOTIMPL`,
+        // 0x80004001). Sem `DIERR_NOTINITIALIZED`: o MSDN diz que o
+        // `DirectInput8Create` inicializa o objeto automaticamente.
+        6 => {
+            if args[1] != 0 {
+                Ok((DIERR_INVALIDPARAM, 2))
+            } else {
+                Ok((DIERR_UNSUPPORTED, 2))
+            }
+        },
         // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
         // `data[4]` e a versão em `data[5]`; a versão tem que ser
         // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
@@ -3401,9 +3415,16 @@ fn idirect_input_device8(
                 }
             }
         }
-        // RunControlPanel(hwndOwner, dwFlags) — 2 args. Fica stub: não há
-        // painel de controle num emulador headless — nada a abrir.
-        16 => Ok((0, 2)),
+        // RunControlPanel(hwndOwner, dwFlags) — 2 args. NÃO devolve
+        // `DI_OK`: o método promete abrir o painel de controle do
+        // dispositivo e headless não há painel para abrir — o sucesso
+        // seria mentira (mesmo motivo do slot 6 de `IDirectInput8`:
+        // o Wine trocou o `DI_OK` de stub por `DIERR_UNSUPPORTED` no
+        // `Escape` depois que um jogo real foi enganado por ele).
+        // `DIERR_UNSUPPORTED` (= `E_NOTIMPL`, 0x80004001). O dispositivo
+        // vindo de `CreateDevice` é auto-inicializado (MSDN), então
+        // `DIERR_NOTINITIALIZED` não se aplica.
+        16 => Ok((DIERR_UNSUPPORTED, 2)),
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
