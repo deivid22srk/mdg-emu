@@ -1981,6 +1981,64 @@ fn emit_xmm_zero_words(asm: &mut Asm, dst: u8, first: u32) {
     }
 }
 
+/// Aritmética FP packed (`Addps`/`Mulps`/`Subps`/`Divps` ou `ArithFp`
+/// kind 0 = ps / kind 2 = pd): `op` 0=add, 1=mul, 2=sub, 3=div.
+/// `double=false` = 4×f32, `true` = 2×f64.
+fn emit_fp_arith_vec(
+    asm: &mut Asm,
+    op: u8,
+    double: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    emit_xmm_src(asm, Q_B, src, mem);
+    match op {
+        0 => asm.fadd_v(Q_A, Q_A, Q_B, double),
+        1 => asm.fmul_v(Q_A, Q_A, Q_B, double),
+        2 => asm.fsub_v(Q_A, Q_A, Q_B, double),
+        _ => asm.fdiv_v(Q_A, Q_A, Q_B, double),
+    }
+    emit_xmm_store_q(asm, Q_A, dst);
+}
+
+/// Aritmética FP escalar (`ArithFp` kind 1 = ss / kind 3 = sd).
+///
+/// Escrever em S/D zera a parte alta do V (probe em
+/// `out/scalar-preserve.s`: `FADD S0` zerou `[127:32]`, `FADD D0` zerou
+/// `[127:64]`), então a lane 0 é computada num scratch (Q_C) e volta
+/// com `INS` — as lanes altas do destino são preservadas.
+fn emit_fp_arith_scalar(
+    asm: &mut Asm,
+    op: u8,
+    single: bool,
+    dst: u8,
+    src: u8,
+    mem: &Option<MemOperand>,
+) {
+    emit_xmm_load_q(asm, Q_A, dst);
+    emit_xmm_src(asm, Q_B, src, mem);
+    if single {
+        match op {
+            0 => asm.fadd_s(Q_C, Q_A, Q_B),
+            1 => asm.fmul_s(Q_C, Q_A, Q_B),
+            2 => asm.fsub_s(Q_C, Q_A, Q_B),
+            _ => asm.fdiv_s(Q_C, Q_A, Q_B),
+        }
+        asm.ins_v_lane0(Q_A, 0, Q_C, 2);
+    } else {
+        match op {
+            0 => asm.fadd_d(Q_C, Q_A, Q_B),
+            1 => asm.fmul_d(Q_C, Q_A, Q_B),
+            2 => asm.fsub_d(Q_C, Q_A, Q_B),
+            _ => asm.fdiv_d(Q_C, Q_A, Q_B),
+        }
+        asm.ins_v_lane0(Q_A, 0, Q_C, 3);
+    }
+    emit_xmm_store_q(asm, Q_A, dst);
+}
+
 /// Emite uma instrução SSE (`Sse`) — só chamada para variantes que o
 /// `sse_supported` aceita (o `translate` quebra o bloco antes das demais).
 /// Convenções: o estado vivo mora no array; Q0..=Q7 são rascunho morto
@@ -2149,6 +2207,105 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             asm.str_w(X10, X_EA, 0);
         }
         Fence => {}
+        // -- (b) aritmética FP, lógicas, shuffles --------------------
+        Addps { dst, src, mem } => emit_fp_arith_vec(asm, 0, false, *dst, *src, mem),
+        Mulps { dst, src, mem } => emit_fp_arith_vec(asm, 1, false, *dst, *src, mem),
+        Subps { dst, src, mem } => emit_fp_arith_vec(asm, 2, false, *dst, *src, mem),
+        Divps { dst, src, mem } => emit_fp_arith_vec(asm, 3, false, *dst, *src, mem),
+        ArithFp { dst, src, mem, op, kind } => match kind {
+            0 => emit_fp_arith_vec(asm, *op, false, *dst, *src, mem),
+            1 => emit_fp_arith_scalar(asm, *op, true, *dst, *src, mem),
+            2 => emit_fp_arith_vec(asm, *op, true, *dst, *src, mem),
+            _ => emit_fp_arith_scalar(asm, *op, false, *dst, *src, mem),
+        },
+        Pxor { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.eor_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pand { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.and_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Por { dst, src, mem, .. } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.orr_v(Q_A, Q_A, Q_B);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Pandn { dst, src, mem, .. } => {
+            // `dst = ~dst & src` = `BIC(src, dst)`.
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.bic_v(Q_A, Q_B, Q_A);
+            emit_xmm_store_q(asm, Q_A, *dst);
+        }
+        Shufps { dst, src, mem, imm } => {
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            for i in 0..4u32 {
+                let q = if i < 2 { Q_A } else { Q_B };
+                let sel = (imm >> (2 * i)) & 3;
+                asm.umov_w(X10, q, sel as u32, 2);
+                asm.ins_v_gpr(Q_C, i, X10, 2);
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        Shufpd { dst, src, mem, imm } => {
+            // lo = (imm&1) ? src.D1 : dst.D0; hi = (imm&2) ? src.D1
+            // : dst.D1. Q_C começa como cópia do destino.
+            emit_xmm_load_q(asm, Q_A, *dst);
+            emit_xmm_src(asm, Q_B, *src, mem);
+            asm.orr_v(Q_C, Q_A, Q_A);
+            if imm & 1 != 0 {
+                asm.umov_x(X10, Q_B, 1);
+                asm.ins_v_gpr(Q_C, 0, X10, 3);
+            }
+            if imm & 2 != 0 {
+                asm.umov_x(X10, Q_B, 1);
+                asm.ins_v_gpr(Q_C, 1, X10, 3);
+            }
+            emit_xmm_store_q(asm, Q_C, *dst);
+        }
+        Pshuf { dst, src, mem, imm, kind } => match kind {
+            // `pshufd`: 4 dwords da fonte.
+            1 => {
+                emit_xmm_src(asm, Q_B, *src, mem);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, sel as u32, 2);
+                    asm.ins_v_gpr(Q_C, i, X10, 2);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `pshuflw`: words baixas da fonte; altas preservadas.
+            2 => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.orr_v(Q_C, Q_A, Q_A);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, sel as u32, 1);
+                    asm.ins_v_gpr(Q_C, i, X10, 1);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+            // `pshufhw`: words altas da fonte; baixas preservadas.
+            _ => {
+                emit_xmm_load_q(asm, Q_A, *dst);
+                emit_xmm_src(asm, Q_B, *src, mem);
+                asm.orr_v(Q_C, Q_A, Q_A);
+                for i in 0..4u32 {
+                    let sel = (imm >> (2 * i)) & 3;
+                    asm.umov_w(X10, Q_B, 4 + sel as u32, 1);
+                    asm.ins_v_gpr(Q_C, 4 + i, X10, 1);
+                }
+                emit_xmm_store_q(asm, Q_C, *dst);
+            }
+        },
         _ => unreachable!("variante Sse aceita sem codegen: {s:?}"),
     }
 }
