@@ -9,14 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -70,33 +66,24 @@ fun GamePerformanceOverrideCard(
                 RestartBadge()
             }
             Spacer(Modifier.height(MaterialTheme.spacing.md))
-            val globalLabel = stringResource(R.string.game_settings_global)
-            val jitLabel = stringResource(R.string.settings_cpu_jit)
-            val interpLabel = stringResource(R.string.settings_cpu_interp)
-            ButtonGroup(
-                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                toggleableItem(
-                    checked = currentOverride.cpuMode == null,
-                    label = globalLabel,
-                    onCheckedChange = { if (it) onSave(currentOverride.copy(cpuMode = null)) },
-                    weight = 1f,
-                )
-                toggleableItem(
-                    checked = currentOverride.cpuMode == CpuMode.JIT,
-                    label = jitLabel,
-                    onCheckedChange = { if (it) onSave(currentOverride.copy(cpuMode = CpuMode.JIT)) },
-                    icon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    weight = 1f,
-                )
-                toggleableItem(
-                    checked = currentOverride.cpuMode == CpuMode.INTERPRETER,
-                    label = interpLabel,
-                    onCheckedChange = { if (it) onSave(currentOverride.copy(cpuMode = CpuMode.INTERPRETER)) },
-                    weight = 1f,
-                )
-            }
+            // Pílulas que quebram em linhas, não um ButtonGroup com peso
+            // igual: no drawer (320dp de conteúdo) "Recompilador JIT" e
+            // "Interpretador" não cabem em 1/3 da largura e eram truncados
+            // ("Rec…", "Interpr…"). Em tela cheia as três cabem numa linha.
+            val cpuOptions = listOf(
+                stringResource(R.string.game_settings_global),
+                stringResource(R.string.settings_cpu_jit),
+                stringResource(R.string.settings_cpu_interp),
+            )
+            val cpuValues = listOf<CpuMode?>(null, CpuMode.JIT, CpuMode.INTERPRETER)
+            OptionPillRow(
+                options = cpuOptions,
+                selectedIndex = cpuValues.indexOf(currentOverride.cpuMode).coerceAtLeast(0),
+                onSelected = { index ->
+                    onSave(currentOverride.copy(cpuMode = cpuValues[index]))
+                },
+                icons = listOf(null, Icons.Filled.Speed, null),
+            )
             Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_cpu_live_hint),

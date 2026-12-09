@@ -27,8 +27,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
@@ -149,7 +148,12 @@ fun GameDrawerSheet(
                 ) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = null)
                     Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
-                    Text(stringResource(R.string.drawer_restart_game))
+                    Text(
+                        text = stringResource(R.string.drawer_restart_game),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                    )
                 }
                 OutlinedButton(
                     onClick = onExit,
@@ -157,7 +161,12 @@ fun GameDrawerSheet(
                 ) {
                     Icon(Icons.Filled.ExitToApp, contentDescription = null)
                     Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
-                    Text(stringResource(R.string.action_quit_game))
+                    Text(
+                        text = stringResource(R.string.action_quit_game),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                    )
                 }
             }
 
@@ -432,45 +441,23 @@ private fun ControlsDrawerPage(
                 val globalLabel = stringResource(R.string.game_settings_global)
                 val gamepadLabel = stringResource(R.string.drawer_control_gamepad)
                 val keyboardLabel = stringResource(R.string.drawer_control_keyboard)
-                ButtonGroup(
-                    overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    toggleableItem(
-                        checked = currentOverride.controlMode == null,
-                        label = globalLabel,
-                        onCheckedChange = {
-                            if (it && game != null) viewModel.setGameControlMode(game, null)
-                        },
-                        weight = 1f,
-                    )
-                    toggleableItem(
-                        checked = currentOverride.controlMode == ControlMode.GAMEPAD,
-                        label = gamepadLabel,
-                        onCheckedChange = {
-                            if (it && game != null) {
-                                viewModel.setGameControlMode(game, ControlMode.GAMEPAD)
-                            }
-                        },
-                        icon = {
-                            Icon(Icons.Filled.Gamepad, contentDescription = null)
-                        },
-                        weight = 1f,
-                    )
-                    toggleableItem(
-                        checked = currentOverride.controlMode == ControlMode.KEYBOARD,
-                        label = keyboardLabel,
-                        onCheckedChange = {
-                            if (it && game != null) {
-                                viewModel.setGameControlMode(game, ControlMode.KEYBOARD)
-                            }
-                        },
-                        icon = {
-                            Icon(Icons.Filled.Keyboard, contentDescription = null)
-                        },
-                        weight = 1f,
-                    )
-                }
+                // Pílulas que quebram em linhas: o ButtonGroup com peso
+                // igual espremia "Gamepad"/"Teclado" com ícone em 1/3 da
+                // largura do drawer; aqui nada trunca nem some.
+                val modeOptions = listOf(globalLabel, gamepadLabel, keyboardLabel)
+                val modeValues =
+                    listOf<ControlMode?>(null, ControlMode.GAMEPAD, ControlMode.KEYBOARD)
+                OptionPillRow(
+                    options = modeOptions,
+                    selectedIndex = modeValues.indexOf(currentOverride.controlMode)
+                        .coerceAtLeast(0),
+                    onSelected = { index ->
+                        if (game != null) {
+                            viewModel.setGameControlMode(game, modeValues[index])
+                        }
+                    },
+                    icons = listOf(null, Icons.Filled.Gamepad, Icons.Filled.Keyboard),
+                )
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.drawer_control_mode_summary),

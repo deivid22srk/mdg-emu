@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -114,8 +112,13 @@ fun ControlEditorScreen(
         selectedId?.removePrefix("cluster:")?.let(GamepadCluster::fromId)
     }
 
+    // Sem verticalScroll próprio: o editor é composto DENTRO do Column
+    // com rolagem do drawer (GameDrawerSheet). Um scroll dentro de outro
+    // mede o interno com altura infinita e derruba o app com
+    // IllegalStateException — foi o crash ao abrir o editor. O scroll do
+    // drawer já rola esta página inteira.
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(

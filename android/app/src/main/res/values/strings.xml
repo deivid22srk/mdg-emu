@@ -23,7 +23,7 @@
     <string name="action_continue">Continuar</string>
     <string name="action_done">Concluir</string>
     <string name="action_more">Mais ações</string>
-    <string name="action_quit_game">Sair do jogo</string>
+    <string name="action_quit_game">Sair</string>
     <string name="action_rescan">Reanalisar</string>
     <string name="action_reset">Restaurar</string>
     <string name="action_resume">Retomar</string>
@@ -131,7 +131,7 @@
     <string name="game_override_active">Override ativo</string>
     <string name="drawer_open_menu">Abrir menu do jogo</string>
     <string name="drawer_category_game">Jogo</string>
-    <string name="drawer_restart_game">Reiniciar jogo</string>
+    <string name="drawer_restart_game">Reiniciar</string>
     <string name="drawer_category_performance">Desempenho</string>
     <string name="drawer_category_controls">Controles</string>
     <string name="drawer_category_video">Vídeo</string>
