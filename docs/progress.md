@@ -869,8 +869,8 @@ Audio is MUTE by design: the buffers answer the engine, but nothing is ever play
 | `IDirectSound8` | 9 | 9 | 0 | 0 | 100% |
 | `dsound.dll` | 4 | 4 | 0 | 0 | 100% |
 | `IKsPropertySet` | 3 | 3 | 0 | 0 | 100% |
-| `IDirectSoundNotify8` | 1 | 0 | 1 | 0 | 0% |
-| **Total** | **68** | **67** | **1** | **0** | **99%** |
+| `IDirectSoundNotify8` | 1 | 1 | 0 | 0 | 100% |
+| **Total** | **68** | **68** | **0** | **0** | **100%** |
 
 ### `IDirectSound3DBuffer8` (18 methods — 18 implemented, 0 partial, 0 stubs)
 
@@ -969,11 +969,11 @@ Audio is MUTE by design: the buffers answer the engine, but nothing is ever play
 | `Get` | ✅ | Returns E_NOTIMPL (0x80004001) — no property is supported (fixes the old literal 0x80004004, which was E_ABORT, not E_NOTIMPL) |
 | `QuerySupport` | ✅ | Writes *pulSupport=0 and returns S_OK — no property is supported |
 
-### `IDirectSoundNotify8` (1 method — 0 implemented, 1 partial, 0 stubs)
+### `IDirectSoundNotify8` (1 method — 1 implemented, 0 partial, 0 stubs)
 
 | Method | Status | Note |
 |---|---|---|
-| `SetNotificationPositions` | 🟡 | Stores the positions (count + a guest copy of the DSBPOSITIONNOTIFY array); the events never fire by design (mute) — firing them needs the playback cursor to advance, which is the Antz race investigation’s territory |
+| `SetNotificationPositions` | ✅ | Validates (NULL array with count>0, offset >= dwBufferBytes, NULL event -> DSERR_INVALIDPARAM; playing buffer -> DSERR_INVALIDCALL 0x88780032; count==0 clears) and stores the positions (count + a guest copy of the DSBPOSITIONNOTIFY array); the loop-main poll (dsound_poll_notifications, 1 ms virtual) fires each event when the virtual play cursor crosses its offset — looping re-fires every lap, offset 0 fires on wrap/start, DSBPN_OFFSETSTOP fires on Stop and at the end of a non-looping buffer (which then stops by itself); QueryInterface reuses the Notify object per buffer (AddRef), so a 2nd SetNotificationPositions replaces the 1st array. The visible GetCurrentPosition cursor stays frozen by design (advancing it faults the game audio decoder); only the virtual cursor advances |
 
 ## DirectShow
 

@@ -1198,7 +1198,7 @@ DS_DATA = {
         "Unlock": _w("done", "Validates the pointers against the Lock block (shared audio buffer) and clears the locked flag; DSERR_INVALIDPARAM on mismatch; the bytes stay mute (no upload)"),
     },
     "IDirectSoundNotify8": {
-        "SetNotificationPositions": _w("partial", "Stores the positions (count + a guest copy of the DSBPOSITIONNOTIFY array); the events never fire by design (mute) — firing them needs the playback cursor to advance, which is the Antz race investigation\u2019s territory"),
+        "SetNotificationPositions": _w("done", "Validates (NULL array with count>0, offset >= dwBufferBytes, NULL event -> DSERR_INVALIDPARAM; playing buffer -> DSERR_INVALIDCALL 0x88780032; count==0 clears) and stores the positions (count + a guest copy of the DSBPOSITIONNOTIFY array); the loop-main poll (dsound_poll_notifications, 1 ms virtual) fires each event when the virtual play cursor crosses its offset — looping re-fires every lap, offset 0 fires on wrap/start, DSBPN_OFFSETSTOP fires on Stop and at the end of a non-looping buffer (which then stops by itself); QueryInterface reuses the Notify object per buffer (AddRef), so a 2nd SetNotificationPositions replaces the 1st array. The visible GetCurrentPosition cursor stays frozen by design (advancing it faults the game audio decoder); only the virtual cursor advances"),
     },
     "IKsPropertySet": {
         "Get": _w("done", "Returns E_NOTIMPL (0x80004001) — no property is supported (fixes the old literal 0x80004004, which was E_ABORT, not E_NOTIMPL)"),
