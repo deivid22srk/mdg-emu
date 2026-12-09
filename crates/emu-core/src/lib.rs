@@ -1111,7 +1111,24 @@ struct TimeEvent {
     kind: TimerKind,
     /// Instante virtual (micros) do próximo disparo.
     next_fire: u64,
+    /// Frame em que o timer foi criado (`frames` no `timeSetEvent`).
+    /// O callback só dispara depois que o jogo apresentou N frames
+    /// desde a criação (ver `TIMER_MIN_FRAMES_AFTER_CREATION`) — o
+    /// relógio virtual faz um timer de 10 ms disparar após só ~30 mil
+    /// instruções, no meio do init do SND do Batman, com o SND sem
+    /// estado (fault NULL+3 em 0x100aff6d). O gate por frames garante
+    /// que o init teve tempo de terminar.
+    created_frame: u64,
 }
+
+/// Nº mínimo de frames que o jogo precisa apresentar depois que um
+/// timer foi criado, antes do 1º disparo do callback. Calibrado no
+/// Batman: o SND cria o timer no frame 2 (insn ~29,3M) e o callback
+/// quebra o boot se disparar no mesmo frame; o SND init termina nos
+/// primeiros frames do logo. N=10 atrasa o 1º disparo para ~frame 12,
+/// já depois do init, sem atrasar perceptivelmente os timers do Antz
+/// (que apresenta frames rápido no menu/demo).
+const TIMER_MIN_FRAMES_AFTER_CREATION: u64 = 10;
 
 pub struct Machine {
     pub mem: GuestArena,
@@ -2233,7 +2250,16 @@ impl Machine {
         let mut due = Vec::new();
         let mut i = 0;
         while i < self.timers.len() {
-            if self.timers[i].next_fire <= now {
+            // Gate por frames (Batman): o callback só dispara depois
+            // que o jogo apresentou TIMER_MIN_FRAMES_AFTER_CREATION
+            // frames desde a criação do timer. Sem isso o relógio
+            // virtual dispara um timer de 10 ms após ~30 mil instruções,
+            // no meio do SND init (SND sem estado → NULL+3).
+            // O gate vale para todos os disparos, mas como `frames` só
+            // cresce, depois do 1º disparo ele nunca mais bloqueia.
+            let frame_gate_ok =
+                self.frames >= self.timers[i].created_frame + TIMER_MIN_FRAMES_AFTER_CREATION;
+            if self.timers[i].next_fire <= now && frame_gate_ok {
                 let t = self.timers[i].clone();
                 if t.periodic {
                     self.timers[i].next_fire = now + t.delay_ms as u64 * 1000;
@@ -4410,6 +4436,7 @@ impl HleContext for Machine {
             periodic: flags & 1 != 0,
             kind,
             next_fire,
+            created_frame: self.frames,
         });
         id
     }

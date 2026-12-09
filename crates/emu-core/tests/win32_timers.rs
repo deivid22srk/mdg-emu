@@ -99,12 +99,45 @@ fn oneshot_timer_fires_callback_once() {
     let id = time_set_event(&mut m, 1, 0x1100, 0, 0);
     assert_ne!(id, 0);
     m.regs.esp = STACK;
+    // Gate por frames (Batman): o callback só dispara depois que o
+    // jogo apresentou TIMER_MIN_FRAMES_AFTER_CREATION frames desde a
+    // criação do timer. O teste simula um jogo já rodando avançando
+    // os frames manualmente (o loop `jmp $` não apresenta frames).
+    m.frames += 11;
     // 10k instruções ≈ 3,3 ms virtuais; o timer de 1 ms dispara 1×.
     let _ = m.run(10_000);
     assert_eq!(m.mem.read_u32(CNT).unwrap(), 1, "o callback devia ter disparado 1×");
     // E não dispara de novo (oneshot foi removido).
     let _ = m.run(10_000);
     assert_eq!(m.mem.read_u32(CNT).unwrap(), 1);
+}
+
+/// O gate por frames segura o 1º disparo: o timer não dispara
+/// enquanto o jogo não apresentou frames suficientes desde a criação
+/// (é o que protege o SND init do Batman), e dispara assim que o
+/// gate abre.
+#[test]
+fn timer_gate_holds_first_fire_until_frames_advance() {
+    let mut m = new_machine();
+    write_code(&mut m);
+    let _id = time_set_event(&mut m, 1, 0x1100, 0, 0);
+    m.regs.esp = STACK;
+    // Tempo virtual suficiente para o timer vencer (10k insn ≈ 3,3 ms),
+    // mas frames parado em 1: o callback NÃO pode disparar.
+    let _ = m.run(10_000);
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        0,
+        "o callback não devia disparar com o gate fechado"
+    );
+    // Avança os frames para além do gate: agora dispara.
+    m.frames += 11;
+    let _ = m.run(10_000);
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        1,
+        "o callback devia disparar com o gate aberto"
+    );
 }
 
 #[test]
@@ -114,6 +147,8 @@ fn periodic_timer_fires_multiple_times() {
     let id = time_set_event(&mut m, 1, 0x1100, 0, 1); // TIME_PERIODIC
     assert_ne!(id, 0);
     m.regs.esp = STACK;
+    // Gate por frames (ver oneshot): avança os frames para abrir o gate.
+    m.frames += 11;
     // 30k instruções ≈ 10 ms virtuais; o timer de 1 ms dispara ~10×.
     let _ = m.run(30_000);
     let c = m.mem.read_u32(CNT).unwrap();
@@ -144,6 +179,8 @@ fn event_set_timer_signals_event() {
     let id = time_set_event(&mut m, 1, ev, 0, 0x10);
     assert_ne!(id, 0);
     m.regs.esp = STACK;
+    // Gate por frames (ver oneshot): avança os frames para abrir o gate.
+    m.frames += 11;
     let _ = m.run(10_000);
     // O evento foi sinalizado: WaitForSingleObject(h, 0) = WAIT_OBJECT_0.
     assert_eq!(
