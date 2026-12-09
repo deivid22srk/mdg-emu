@@ -509,12 +509,16 @@ const FVF_XYZ_NORMAL_TEX1: u32 = 0x112;
 
 /// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142, 0x152 e
 /// 0x112 expandidos para o layout 0x144 pelo `prepara_vertices`).
+/// A comparação usa o FVF base — as variantes com
+/// `D3DFVF_TEXCOORDSIZE*` (ex.: 0x10102) têm o mesmo layout de
+/// vértice e o mesmo pipeline; só o nº de componentes da UV muda.
 fn fvf_supported(fvf: u32) -> bool {
-    fvf == FVF_XYZRHW_DIFFUSE_TEX1
-        || fvf == FVF_XYZ_TEX1
-        || fvf == FVF_XYZ_DIFFUSE_TEX1
-        || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
-        || fvf == FVF_XYZ_NORMAL_TEX1
+    let base = fvf_base(fvf);
+    base == FVF_XYZRHW_DIFFUSE_TEX1
+        || base == FVF_XYZ_TEX1
+        || base == FVF_XYZ_DIFFUSE_TEX1
+        || base == FVF_XYZ_NORMAL_DIFFUSE_TEX1
+        || base == FVF_XYZ_NORMAL_TEX1
 }
 
 /// Resolve o FVF de um draw com buffer (slots 70/71).
@@ -933,6 +937,50 @@ fn mip_chain_levels(w: u32, h: u32, requested: u32) -> u32 {
     n
 }
 
+/// Máximo de níveis de uma cadeia (`floor(log2(m)) + 1`, onde `m` é a
+/// maior dimensão) — a cadeia completa que o D3D8 permite.
+fn mip_chain_max(m: u32) -> u32 {
+    let mut n = 1u32;
+    let mut d = m.max(1);
+    while d > 1 {
+        d >>= 1;
+        n += 1;
+    }
+    n
+}
+
+/// Como o `mip_chain_levels`, mas com clamp: o D3D8 nativo (e o Wine)
+/// limita a contagem pedida ao máximo possível — `levels=0` pede a
+/// cadeia completa (`floor(log2(min(w,h))) + 1`) e `levels` acima do
+/// máximo vira o máximo. Usado por `CreateCubeTexture` (o 2D mantém o
+/// `mip_chain_levels` sem clamp, comportamento histórico).
+fn mip_chain_levels_clamped(w: u32, h: u32, requested: u32) -> u32 {
+    let max = mip_chain_max(w.min(h));
+    if requested == 0 {
+        max
+    } else {
+        requested.max(1).min(max)
+    }
+}
+
+/// Como o `mip_chain_levels_clamped`, para volumes: o máximo é sobre a
+/// maior das três dimensões (`floor(log2(max(w,h,d))) + 1`).
+fn mip_chain_levels_3d(w: u32, h: u32, d: u32, requested: u32) -> u32 {
+    let max = mip_chain_max(w.max(h).max(d));
+    if requested == 0 {
+        max
+    } else {
+        requested.max(1).min(max)
+    }
+}
+
+/// FVF base (`fvf & 0xFFFF`): descarta os bits de tamanho de texcoord
+/// (`D3DFVF_TEXCOORDSIZE*`, ex.: 0x10102) para comparar o layout do
+/// vértice — o tamanho só muda o nº de componentes da UV.
+fn fvf_base(fvf: u32) -> u32 {
+    fvf & 0xFFFF
+}
+
 /// Offset em bytes do nível `level` dentro do buffer de pixels da textura
 /// (mips empilhados na ordem 0, 1, 2, ...).
 fn mip_offset_bytes(w: u32, h: u32, bpp: u32, level: u32) -> u32 {
@@ -1168,12 +1216,93 @@ fn write_device_caps(m: &mut Machine, caps: Address) -> EmuResult<()> {
 /// `tex_this`, lidos de `src_bits` com stride `src_pitch` (bytes por linha).
 ///
 /// `rect`: `None` = nível inteiro; `Some((x0, y0, x1, y1))` = sub-retângulo
+/// Upload de uma região de textura para a GPU (2D, face de cubo ou
+/// caixa 3D de volume). `region` é `(x0, y0, z0, x1, y1, z1)` — `None`
+/// = o nível inteiro. `layer` é a face do cubo (0..=5) ou 0 para
+/// 2D/volume. Os dados são compactados (linhas × fatias): o backend
+/// recebe `row_pitch = rw * bpp` e `extent_depth` fatias de `rh`
+/// linhas. A fonte é lida com `src_pitch` (stride da linha) e fatias
+/// de `src_pitch * mh` bytes — o layout do buffer de pixels da
+/// textura (níveis empilhados, fatias empilhadas dentro do nível).
 /// (o `LockRect` com `pRect` só garante esses pixels — o resto do buffer
 /// pode ter lixo de outro lock, então só esses são enviados). O `extent` do
 /// upload é sempre o do nível da textura; o `row_pitch` é o stride da fonte
 /// (a superfície de registro do RenderWare é mais larga que a textura —
 /// ex.: 64×64 para uma textura 32×32 — então o pitch do `LockRect` difere
 /// do pitch do nível; o backend recebe `bufferRowLength = pitch / bpp`).
+fn submit_texture_upload_region(
+    m: &mut Machine,
+    tex_this: Address,
+    level: u32,
+    src_bits: Address,
+    src_pitch: u32,
+    region: Option<(u32, u32, u32, u32, u32, u32)>,
+    layer: u32,
+) {
+    let w = m.com_data(tex_this, 0);
+    let h = m.com_data(tex_this, 1);
+    let depth = m.com_data(tex_this, 9);
+    let gpu_id = m.com_data(tex_this, 4);
+    let has_gpu = m.com_data(tex_this, 5) != 0;
+    if !has_gpu || src_bits == 0 || src_pitch == 0 {
+        return;
+    }
+    let (mw, mh) = mip_dims(w, h, level);
+    let md = mip_depth(depth, level);
+    let bpp = d3d_fmt_bpp(m.com_data(tex_this, 3)).max(1);
+    let (x0, y0, z0, x1, y1, z1) = match region {
+        Some(r) => r,
+        None => (0, 0, 0, mw, mh, md),
+    };
+    let rw = x1.saturating_sub(x0).min(mw.saturating_sub(x0));
+    let rh = y1.saturating_sub(y0).min(mh.saturating_sub(y0));
+    let rd = z1.saturating_sub(z0).min(md.saturating_sub(z0));
+    if rw == 0 || rh == 0 || rd == 0 {
+        return;
+    }
+    // Compacta linhas × fatias: o backend recebe `extent_depth` fatias
+    // de `rh` linhas com `row_pitch = rw * bpp`.
+    let row_bytes = (rw as usize).saturating_mul(bpp as usize);
+    let mut buf = vec![
+        0u8;
+        row_bytes
+            .saturating_mul(rh as usize)
+            .saturating_mul(rd as usize)
+    ];
+    let slice_pitch = src_pitch.saturating_mul(mh);
+    for z in 0..rd as usize {
+        for row in 0..rh as usize {
+            let src = src_bits
+                .wrapping_add(z0.saturating_add(z as u32).saturating_mul(slice_pitch))
+                .wrapping_add(y0.saturating_add(row as u32).saturating_mul(src_pitch))
+                .wrapping_add(x0.saturating_mul(bpp));
+            let dst = (z * rh as usize + row) * row_bytes;
+            if m.mem.read(src, &mut buf[dst..dst + row_bytes]).is_err() {
+                return;
+            }
+        }
+    }
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.submit(GpuCommand::UpdateTexture {
+            texture: GpuResource(gpu_id),
+            mip: level,
+            offset: (x0, y0),
+            extent: Extent2D {
+                width: rw,
+                height: rh,
+            },
+            data: buf,
+            row_pitch: rw.saturating_mul(bpp),
+            layer,
+            offset_z: z0,
+            extent_depth: rd,
+        });
+        m.counters.tex_uploads += 1;
+    }
+}
+
+/// Upload 2D (ou de uma face de cubo): wrapper fino de
+/// `submit_texture_upload_region` com `z = 0..1` e a `layer` dada.
 fn submit_texture_upload_from(
     m: &mut Machine,
     tex_this: Address,
@@ -1181,61 +1310,23 @@ fn submit_texture_upload_from(
     src_bits: Address,
     src_pitch: u32,
     rect: Option<(u32, u32, u32, u32)>,
+    layer: u32,
 ) {
-    let w = m.com_data(tex_this, 0);
-    let h = m.com_data(tex_this, 1);
-    let gpu_id = m.com_data(tex_this, 4);
-    let has_gpu = m.com_data(tex_this, 5) != 0;
-    if !has_gpu || src_bits == 0 || src_pitch == 0 {
-        return;
-    }
-    let (mw, mh) = mip_dims(w, h, level);
-    // O `row_pitch` do comando é o stride do buffer enviado (não o da
-    // fonte): no upload de sub-retângulo as linhas são compactadas.
-    let (offset, extent, data, eff_pitch) = match rect {
-        Some((x0, y0, x1, y1)) => {
-            let rw = x1.saturating_sub(x0).min(mw.saturating_sub(x0));
-            let rh = y1.saturating_sub(y0).min(mh.saturating_sub(y0));
-            if rw == 0 || rh == 0 {
-                return;
-            }
-            let bpp = d3d_fmt_bpp(m.com_data(tex_this, 3)).max(1);
-            let mut buf = vec![0u8; (rw as usize).saturating_mul(bpp as usize).saturating_mul(rh as usize)];
-            for row in 0..rh as usize {
-                let src = src_bits
-                    .wrapping_add(y0.saturating_add(row as u32).saturating_mul(src_pitch))
-                    .wrapping_add(x0.saturating_mul(bpp));
-                let dst = row * rw as usize * bpp as usize;
-                if m.mem.read(src, &mut buf[dst..dst + rw as usize * bpp as usize]).is_err() {
-                    return;
-                }
-            }
-            (
-                (x0, y0),
-                Extent2D { width: rw, height: rh },
-                buf,
-                rw.saturating_mul(bpp),
-            )
-        }
-        None => {
-            let mut buf = vec![0u8; (src_pitch as usize).saturating_mul(mh as usize)];
-            if m.mem.read(src_bits, &mut buf).is_err() {
-                return;
-            }
-            ((0, 0), Extent2D { width: mw, height: mh }, buf, src_pitch)
-        }
-    };
-    if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateTexture {
-            texture: GpuResource(gpu_id),
-            mip: level,
-            offset,
-            extent,
-            data,
-            row_pitch: eff_pitch,
-        });
-        m.counters.tex_uploads += 1;
-    }
+    let region = rect.map(|(x0, y0, x1, y1)| (x0, y0, 0, x1, y1, 1));
+    submit_texture_upload_region(m, tex_this, level, src_bits, src_pitch, region, layer);
+}
+
+/// Upload de uma caixa 3D de volume: wrapper fino de
+/// `submit_texture_upload_region` (a caixa é `(l, t, f, r, b, ba)`).
+fn submit_texture_upload_box(
+    m: &mut Machine,
+    tex_this: Address,
+    level: u32,
+    src_bits: Address,
+    src_pitch: u32,
+    pbox: Option<(u32, u32, u32, u32, u32, u32)>,
+) {
+    submit_texture_upload_region(m, tex_this, level, src_bits, src_pitch, pbox, 0);
 }
 
 /// Versão que lê do buffer de pixels da textura (`data[6]`), com o pitch
@@ -1256,7 +1347,15 @@ pub(crate) fn submit_texture_upload(
     let bpp = d3d_fmt_bpp(fmt).max(1);
     let (mw, _mh) = mip_dims(w, h, level);
     let src_bits = bits.wrapping_add(mip_offset_bytes(w, h, bpp, level));
-    submit_texture_upload_from(m, tex_this, level, src_bits, mw.saturating_mul(bpp), rect);
+    submit_texture_upload_from(
+        m,
+        tex_this,
+        level,
+        src_bits,
+        mw.saturating_mul(bpp),
+        rect,
+        0,
+    );
 }
 
 /// Copia a região de um buffer de superfície para o buffer de pixels da
@@ -5257,6 +5356,7 @@ pub(crate) fn d3d_device_create_texture(
                 levels,
                 usage: TextureUsage::Sampled,
                 faces: 1,
+                depth: 1,
             })
             .ok()
         }) {
@@ -5602,7 +5702,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
         21 => {
             let out = args[7];
-            let (w, h, depth, fmt) = (args[0], args[1], args[2].max(1), args[5]);
+            let (w, h, depth, fmt) = (args[0], args[1], args[2], args[5]);
             eprintln!(
                 "[tex] CreateVolumeTexture w={} h={} depth={} levels={} usage={:#x} fmt={}({}) pool={}",
                 w,
@@ -5614,7 +5714,27 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 d3d_fmt_name(fmt),
                 args[6]
             );
-            let levels = mip_chain_levels(w, h, args[3]);
+            // Validação D3D8 (o nativo devolve D3DERR_INVALIDCALL):
+            // ponteiro de saída nulo, qualquer dimensão zero, pool
+            // inválido (> D3DPOOL_SCRATCH = 3), formato desconhecido, ou
+            // dimensões acima das caps (MaxTextureWidth/Height 4096,
+            // MaxVolumeExtent 256). Não se exige potência de 2 (as caps
+            // não têm VOLUMEMAP_POW2) nem se valida `usage` (guardado
+            // como antes — render-to-volume não é suportado pelo
+            // backend, documentado no mapa).
+            if out == 0
+                || w == 0
+                || h == 0
+                || depth == 0
+                || args[6] > 3
+                || w > 4096
+                || h > 4096
+                || depth > 256
+                || (d3d_fmt_bpp(fmt) == 0 && d3d_fmt_to_texture_format(fmt).is_none())
+            {
+                return Ok((D3DERR_INVALIDCALL, 8));
+            }
+            let levels = mip_chain_levels_3d(w, h, depth, args[3]);
             let bpp = d3d_fmt_bpp(fmt);
             let (gpu, has_gpu) = match d3d_fmt_to_texture_format(fmt) {
                 Some(tf) => match m.gpu.as_mut().and_then(|g| {
@@ -5624,6 +5744,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                         levels,
                         usage: TextureUsage::Sampled,
                         faces: 1,
+                        depth,
                     })
                     .ok()
                 }) {
@@ -5667,9 +5788,21 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 d3d_fmt_name(fmt),
                 args[4]
             );
+            // Validação D3D8 (ver `CreateVolumeTexture`): out nulo,
+            // edge zero, pool inválido, formato desconhecido, ou edge
+            // acima de MaxTextureWidth/Height (4096). Sem exigência de
+            // potência de 2 (as caps não têm CUBEMAP_POW2).
+            if out == 0
+                || edge == 0
+                || args[4] > 3
+                || edge > 4096
+                || (d3d_fmt_bpp(fmt) == 0 && d3d_fmt_to_texture_format(fmt).is_none())
+            {
+                return Ok((D3DERR_INVALIDCALL, 6));
+            }
             // Mesmo layout de `data` da textura 2D; o buffer guarda as 6
             // faces empilhadas (face `f` no offset `f * cadeia`).
-            let levels = mip_chain_levels(edge, edge, args[1]);
+            let levels = mip_chain_levels_clamped(edge, edge, args[1]);
             let bpp = d3d_fmt_bpp(fmt);
             let (gpu, has_gpu) = match d3d_fmt_to_texture_format(fmt) {
                 Some(tf) => match m.gpu.as_mut().and_then(|g| {
@@ -5679,6 +5812,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                         levels,
                         usage: TextureUsage::Sampled,
                         faces: 6,
+                        depth: 1,
                     })
                     .ok()
                 }) {
@@ -6241,9 +6375,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         45 => {
             let (idx, out) = (args[0], args[1]);
             if out != 0 {
-                let light = with_dev_state(m, this, |st| {
-                    st.lights.get(&idx).map(|(l, _)| *l)
-                });
+                let light = with_dev_state(m, this, |st| st.lights.get(&idx).map(|(l, _)| *l));
                 match light {
                     Some(l) => write_u32_array(m, out, &l)?,
                     None => return Ok((D3DERR_INVALIDCALL, 2)),
@@ -6628,7 +6760,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.draw_slot70 += 1;
             m.counters.primitives += args[2] as u64;
-            emit_draw(m, args[0], args[1], args[2], false, 0);
+            emit_draw(m, this, args[0], args[1], args[2], false, 0);
             Ok((0, 3))
         }
         // DrawIndexedPrimitive(type, minIndex, numVertices, startIndex, primCount)
@@ -6636,7 +6768,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.draw_slot71 += 1;
             m.counters.primitives += args[4] as u64;
-            emit_draw(m, args[0], args[3], args[4], true, args[2]);
+            emit_draw(m, this, args[0], args[3], args[4], true, args[2]);
             Ok((0, 5))
         }
         // DrawPrimitiveUP(type, primitiveCount, pVertexData, stride)
@@ -6644,7 +6776,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.draws += 1;
             m.counters.draw_slot72 += 1;
             m.counters.primitives += args[1] as u64;
-            emit_draw_up(m, args[0], args[1], args[2], args[3], false, 0, 0, None);
+            emit_draw_up(
+                m, this, args[0], args[1], args[2], args[3], false, 0, 0, None,
+            );
             Ok((0, 4))
         }
         // DrawIndexedPrimitiveUP(type, minVertexIndex, numVertices, primCount,
@@ -6655,6 +6789,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             m.counters.primitives += args[3] as u64;
             emit_draw_up(
                 m,
+                this,
                 args[0],
                 args[3],
                 args[6],
@@ -6726,9 +6861,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let handle = args[0];
             if handle & 1 != 0 {
                 // Handle de shader: resolve o FVF da declaração.
-                let fvf = with_dev_state(m, this, |st| {
-                    st.vs_shaders.get(&handle).map(|s| s.fvf)
-                });
+                let fvf = with_dev_state(m, this, |st| st.vs_shaders.get(&handle).map(|s| s.fvf));
                 match fvf {
                     Some(f) => {
                         m.current_fvf = f;
@@ -7044,8 +7177,8 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // pontos de controle do stream corrente, emitida como
         // TriangleList indexada pelo caminho UP. `NULL`/ilegível é
         // `D3DERR_INVALIDCALL`, como antes.
-        94 => draw_rect_patch(m, args[1], args[2]),
-        95 => draw_tri_patch(m, args[1], args[2]),
+        94 => draw_rect_patch(m, this, args[1], args[2]),
+        95 => draw_tri_patch(m, this, args[1], args[2]),
         // DeletePatch(Handle) — 1 arg (a assinatura COM real; o código
         // antigo limpava 2 e deslocava a pilha do guest). Os handles são
         // gerenciados pela aplicação (não há criação de patch no D3D8) e
@@ -7354,7 +7487,11 @@ fn surface8(
                 let pitch = m.com_data(this, 7);
                 let rect = read_guest_rect(m, m.com_data(this, 6));
                 if bits != 0 && pitch != 0 {
-                    submit_texture_upload_from(m, tex_this, level, bits, pitch, rect);
+                    // A face do cubo vive em `data[10]` da superfície
+                    // (guardada por `GetCubeMapSurface`; superfícies 2D
+                    // têm 10 elementos, então `com_data` devolve 0).
+                    let layer = m.com_data(this, 10);
+                    submit_texture_upload_from(m, tex_this, level, bits, pitch, rect, layer);
                     // Coerência do buffer HLE: só para texturas 2D (o cubo/
                     // volume tem faces/profundidade — o copy usaria o offset
                     // errado; ver `copy_surface_to_texture_bits`).
@@ -7590,6 +7727,7 @@ fn resource_buffer8(
 ///   `SetIndices` vai para `vertex_offset` (não é somado ao `StartIndex`).
 fn emit_draw(
     m: &mut Machine,
+    device: Address,
     prim_type: u32,
     start_vertex: u32,
     prim_count: u32,
@@ -7679,6 +7817,7 @@ fn emit_draw(
     }
     emit_draw_resolved(
         m,
+        device,
         prim_type,
         primitive,
         vertex_count,
@@ -7700,6 +7839,7 @@ fn emit_draw(
 #[allow(clippy::too_many_arguments)]
 fn emit_draw_resolved(
     m: &mut Machine,
+    device: Address,
     prim_type: u32,
     primitive: Primitive,
     vertex_count: u32,
@@ -7718,14 +7858,43 @@ fn emit_draw_resolved(
     // não-finita (ver `resolve_transform`). Vértices pré-transformados
     // (0x144) não levam matriz (`None`). O 0x112 (mundo do Antz) é
     // não-transformado e PRECISA da matriz — sem ele o mundo não aparece.
-    let transform = if fvf == FVF_XYZ_TEX1
-        || fvf == FVF_XYZ_DIFFUSE_TEX1
-        || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
-        || fvf == FVF_XYZ_NORMAL_TEX1
+    // A comparação usa o FVF base (variantes `TEXCOORDSIZE*` valem o
+    // mesmo que o FVF sem os bits de tamanho).
+    let fvf_b = fvf_base(fvf);
+    let transform = if fvf_b == FVF_XYZ_TEX1
+        || fvf_b == FVF_XYZ_DIFFUSE_TEX1
+        || fvf_b == FVF_XYZ_NORMAL_DIFFUSE_TEX1
+        || fvf_b == FVF_XYZ_NORMAL_TEX1
     {
         Some(resolve_transform(m))
     } else {
         None
+    };
+    // Geração de coordenadas de textura do stage 0
+    // (`D3DTSS_TEXCOORDINDEX`, tipo 11; 0 = passthrough): quando o modo
+    // TCI gera coords (bits 16+ — normal/posição/reflexão/esfera em
+    // espaço de câmera), o backend precisa da matriz world × view e do
+    // `D3DRS_LOCALVIEWER` (render state 142, default TRUE) para gerá-las
+    // na CPU (ver `GpuCommand::Draw`). Sem TCI gerador, `world_view` é
+    // `None` e o backend usa a UV do vértice.
+    let texcoord_index = with_dev_state(m, device, |st| {
+        st.tss
+            .get(&(0, 11))
+            .copied()
+            .unwrap_or_else(|| tss_default(11))
+    });
+    let tci = (texcoord_index >> 16) & 0xFFFF;
+    let (world_view, local_viewer) = if tci != 0 {
+        let wv = mat_mul(&m.transform_world, &m.transform_view);
+        let lv = with_dev_state(m, device, |st| {
+            st.render_states
+                .get(&142)
+                .copied()
+                .unwrap_or_else(|| render_state_default(142))
+        }) != 0;
+        (Some(wv), lv)
+    } else {
+        (None, true)
     };
     let cmd = GpuCommand::Draw {
         vertex_buffer,
@@ -7749,6 +7918,9 @@ fn emit_draw_resolved(
         fvf,
         stride,
         transform,
+        world_view,
+        texcoord_index,
+        local_viewer,
     };
     // Amostra das primeiras draws com textura ligada no stage 0: qual
     // textura o draw que pinta usa (formato/dimensões). Calculada antes
@@ -8240,6 +8412,7 @@ fn patch_segments(x: f32) -> usize {
 /// emite os triângulos pelo caminho UP (`emit_draw_up`, indexado u16).
 fn draw_rect_patch(
     m: &mut Machine,
+    device: Address,
     num_segs_ptr: u32,
     info_ptr: u32,
 ) -> EmuResult<(u32, u32)> {
@@ -8334,6 +8507,7 @@ fn draw_rect_patch(
     m.counters.primitives += (su * sv * 2) as u64;
     emit_draw_up(
         m,
+        device,
         4, // D3DPT_TRIANGLELIST
         (su * sv * 2) as u32,
         base,
@@ -8350,6 +8524,7 @@ fn draw_rect_patch(
 /// triangular e emite pelo caminho UP.
 fn draw_tri_patch(
     m: &mut Machine,
+    device: Address,
     num_segs_ptr: u32,
     info_ptr: u32,
 ) -> EmuResult<(u32, u32)> {
@@ -8453,6 +8628,7 @@ fn draw_tri_patch(
     m.counters.primitives += (idx.len() / 3) as u64;
     emit_draw_up(
         m,
+        device,
         4, // D3DPT_TRIANGLELIST
         (idx.len() / 3) as u32,
         base,
@@ -8641,6 +8817,7 @@ mod patch_tests {
 #[allow(clippy::too_many_arguments)]
 fn emit_draw_up(
     m: &mut Machine,
+    device: Address,
     prim_type: u32,
     prim_count: u32,
     p_vertex_data: u32,
@@ -8671,9 +8848,7 @@ fn emit_draw_up(
         let vok = p_vertex_data != 0
             && stride >= 20
             && m.mem.read(p_vertex_data, &mut head[..nhead]).is_ok();
-        let f = |i: usize| {
-            f32::from_le_bytes(head[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
-        };
+        let f = |i: usize| f32::from_le_bytes(head[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
         let v0 = if !vok {
             " v0=?".to_string()
         } else if stride == 28 {
@@ -8803,6 +8978,7 @@ fn emit_draw_up(
     }
     let submitted = emit_draw_resolved(
         m,
+        device,
         prim_type,
         primitive,
         vertex_count,
@@ -9058,9 +9234,10 @@ fn texture8(
 /// - `AddDirtyRect(face, pDirtyRect)` — 2 args.
 ///
 /// A superfície da face compartilha o buffer da face dentro do buffer da
-/// textura (`face * cadeia + offset do nível`). O upload da superfície
-/// trata a face como o nível 2D correspondente (aproximação: o backend
-/// cria a imagem como 2D — ver `vulkan.rs`; o jogo nunca cria cubos).
+/// textura (`face * cadeia + offset do nível`) e guarda a face em
+/// `data[10]` (o `UnlockRect` da superfície envia a face como a layer da
+/// imagem cubo no Vulkan). O upload do cubo vai para a layer da face
+/// (`submit_texture_upload_from` com `layer = face`).
 fn cube_texture8(
     m: &mut Machine,
     index: usize,
@@ -9072,7 +9249,7 @@ fn cube_texture8(
         15 => {
             let out = args[2];
             let (face, level) = (args[0], args[1]);
-            if face > 5 || level >= m.com_data(this, 2) {
+            if out == 0 || face > 5 || level >= m.com_data(this, 2) {
                 return Ok((D3DERR_INVALIDCALL, 3));
             }
             let (edge, fmt) = (m.com_data(this, 0), m.com_data(this, 3));
@@ -9092,7 +9269,21 @@ fn cube_texture8(
             let surf = m.create_com_object(
                 "IDirect3DSurface8",
                 emu_d3d8::IDIRECT3DSURFACE8,
-                vec![mw, mh, this, level, fmt, surf_bits, 0, 0, m.com_data(this, 8), 0],
+                // Layout da superfície (ver `surface8`): `[10]` é a face
+                // do cubo (0 para superfícies 2D, que têm 10 elementos).
+                vec![
+                    mw,
+                    mh,
+                    this,
+                    level,
+                    fmt,
+                    surf_bits,
+                    0,
+                    0,
+                    m.com_data(this, 8),
+                    0,
+                    face,
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
@@ -9130,7 +9321,8 @@ fn cube_texture8(
             }
             Ok((0, 5))
         }
-        // UnlockRect(face, level): envia a face como o nível 2D (aproximação).
+        // UnlockRect(face, level): envia a face como a layer da imagem
+        // cubo no Vulkan (o nível inteiro da face).
         17 => {
             let (face, level) = (args[0], args[1]);
             if face > 5 || level >= m.com_data(this, 2) {
@@ -9150,7 +9342,7 @@ fn cube_texture8(
                 0
             };
             let (mw, _mh) = mip_dims(edge, edge, level);
-            submit_texture_upload_from(m, this, level, src, mw.saturating_mul(bpp), None);
+            submit_texture_upload_from(m, this, level, src, mw.saturating_mul(bpp), None, face);
             m.tex_lock = None;
             Ok((0, 2))
         }
@@ -9164,8 +9356,8 @@ fn cube_texture8(
 /// 15–18 são os do volume (`GetVolumeLevel`, `LockBox`, `UnlockBox`,
 /// `AddDirtyBox`). O nível do volume é um `IDirect3DVolume8` de verdade
 /// (não uma superfície 2D) e os offsets de mip são 3D (cada nível ocupa
-/// `mw * mh * md * bpp`); o upload à GPU continua 2D (a fatia z=0 é a
-/// imagem — o backend não tem imagem 3D; os jogos nunca criam volumes).
+/// `mw * mh * md * bpp`); o upload à GPU é 3D (`submit_texture_upload_box`
+/// — a caixa vira `offset_z`/`extent_depth` na imagem 3D do Vulkan).
 fn volume_texture8(
     m: &mut Machine,
     index: usize,
@@ -9248,8 +9440,9 @@ fn volume_texture8(
             m.tex_lock = Some((this, level, args[2], pitch));
             Ok((0, 4))
         }
-        // UnlockBox(level): envia a região travada à GPU (projeção 2D da
-        // fatia `Front` da caixa, ou o nível inteiro sem caixa).
+        // UnlockBox(level): envia a caixa 3D travada à GPU (ou o nível
+        // inteiro sem caixa) — `offset_z = Front`, `extent_depth =
+        // Back - Front` na imagem 3D do Vulkan.
         17 => {
             let level = args[0];
             if level >= m.com_data(this, 2).max(1) {
@@ -9257,29 +9450,23 @@ fn volume_texture8(
             }
             let (w, h, fmt) = (m.com_data(this, 0), m.com_data(this, 1), m.com_data(this, 3));
             let depth = m.com_data(this, TEX_DEPTH);
-            let (mw, mh) = mip_dims(w, h, level);
+            let (mw, _mh) = mip_dims(w, h, level);
             let bpp = d3d_fmt_bpp(fmt).max(1);
             let pitch = mw.saturating_mul(bpp);
-            let slice = pitch.saturating_mul(mh);
             let bits = m.com_data(this, 6);
             let base = if bits != 0 {
                 bits.wrapping_add(mip_offset_bytes_3d(w, h, depth, bpp, level))
             } else {
                 0
             };
-            let (src_bits, rect) = match m
-                .tex_lock
-                .filter(|(t, l, _, _)| *t == this && *l == level)
-            {
+            let pbox = match m.tex_lock.filter(|(t, l, _, _)| *t == this && *l == level) {
                 Some((_, _, box_ptr, _)) => match read_guest_box(m, box_ptr) {
-                    Some((l, t, r, b, f, _ba)) => {
-                        (base.wrapping_add(f.saturating_mul(slice)), Some((l, t, r, b)))
-                    }
-                    None => (base, None),
+                    Some((l, t, r, b, f, ba)) => Some((l, t, f, r, b, ba)),
+                    None => None,
                 },
-                None => (base, None),
+                None => None,
             };
-            submit_texture_upload_from(m, this, level, src_bits, pitch, rect);
+            submit_texture_upload_box(m, this, level, base, pitch, pbox);
             m.tex_lock = None;
             Ok((0, 1))
         }
@@ -9396,23 +9583,21 @@ fn volume8(
             m.com_set_data(this, 7, args[1]);
             Ok((0, 3))
         }
-        // UnlockBox(): envia a região travada à GPU (projeção 2D da
-        // fatia `Front` da caixa, ou o nível inteiro sem caixa).
+        // UnlockBox(): envia a caixa 3D travada à GPU (ou o nível
+        // inteiro sem caixa) — `offset_z = Front`, `extent_depth =
+        // Back - Front` na imagem 3D do Vulkan.
         10 => {
             let parent = m.com_data(this, 2);
             let level = m.com_data(this, 3);
-            let (mw, mh) = (m.com_data(this, 0), m.com_data(this, 1));
+            let (mw, _mh) = (m.com_data(this, 0), m.com_data(this, 1));
             let bpp = d3d_fmt_bpp(m.com_data(this, 4)).max(1);
             let pitch = mw.saturating_mul(bpp);
-            let slice = pitch.saturating_mul(mh);
             let base = m.com_data(this, 5);
-            let (src_bits, rect) = match read_guest_box(m, m.com_data(this, 7)) {
-                Some((l, t, r, b, f, _ba)) => {
-                    (base.wrapping_add(f.saturating_mul(slice)), Some((l, t, r, b)))
-                }
-                None => (base, None),
+            let pbox = match read_guest_box(m, m.com_data(this, 7)) {
+                Some((l, t, r, b, f, ba)) => Some((l, t, f, r, b, ba)),
+                None => None,
             };
-            submit_texture_upload_from(m, parent, level, src_bits, pitch, rect);
+            submit_texture_upload_box(m, parent, level, base, pitch, pbox);
             m.com_set_data(this, 7, 0);
             Ok((0, 0))
         }

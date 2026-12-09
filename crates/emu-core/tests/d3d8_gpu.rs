@@ -397,6 +397,9 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 fvf,
                 stride,
                 transform,
+                world_view,
+                texcoord_index,
+                local_viewer,
             } => Some((
                 *vertex_buffer,
                 *index_buffer,
@@ -410,13 +413,31 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 *fvf,
                 *stride,
                 *transform,
+                *world_view,
+                *texcoord_index,
+                *local_viewer,
             )),
             _ => None,
         })
         .collect();
     assert_eq!(draws.len(), 1, "exatamente um GpuCommand::Draw");
-    let (v, idx, texture, count, start, first_index, vertex_offset, index_format, prim, fvf, stride, transform) =
-        draws[0];
+    let (
+        v,
+        idx,
+        texture,
+        count,
+        start,
+        first_index,
+        vertex_offset,
+        index_format,
+        prim,
+        fvf,
+        stride,
+        transform,
+        world_view,
+        texcoord_index,
+        local_viewer,
+    ) = draws[0];
     assert_eq!(v, GpuResource(gpu_id));
     assert_eq!(idx, None);
     assert_eq!(texture, None, "sem SetTexture, nenhum texel ligado");
@@ -437,6 +458,11 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
         Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
         "draw 3D (0x112) leva a matriz combinada (identidade sem SetTransform)"
     );
+    // Sem `SetTextureStageState(0, TEXCOORDINDEX, ...)`, o TCI é
+    // passthrough: sem world_view e com o índice bruto 0.
+    assert_eq!(world_view, None);
+    assert_eq!(texcoord_index, 0);
+    assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -499,6 +525,9 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             fvf,
             stride,
             transform,
+            world_view,
+            texcoord_index,
+            local_viewer,
         } => Some((
             *vertex_buffer,
             *index_buffer,
@@ -512,11 +541,29 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             *fvf,
             *stride,
             *transform,
+            *world_view,
+            *texcoord_index,
+            *local_viewer,
         )),
         _ => None,
     });
-    let (v, idx, texture, count, first_vertex, first_index, vertex_offset, index_format, prim, fvf, stride, transform) =
-        draw.expect("deve emitir Draw");
+    let (
+        v,
+        idx,
+        texture,
+        count,
+        first_vertex,
+        first_index,
+        vertex_offset,
+        index_format,
+        prim,
+        fvf,
+        stride,
+        transform,
+        world_view,
+        texcoord_index,
+        local_viewer,
+    ) = draw.expect("deve emitir Draw");
     assert_eq!(v, GpuResource(vb_gpu));
     assert_eq!(idx, Some(GpuResource(ib_gpu)));
     assert_eq!(texture, None, "sem SetTexture, nenhum texel ligado");
@@ -538,6 +585,10 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
         Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
         "draw 3D (0x112) leva a matriz combinada (identidade sem SetTransform)"
     );
+    // Sem TCI setado, o draw não anexa world_view.
+    assert_eq!(world_view, None);
+    assert_eq!(texcoord_index, 0);
+    assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
 }
 
 #[test]
@@ -862,10 +913,23 @@ fn d3d8_surface_lock_unlock_envia_update_texture() {
             extent,
             data,
             row_pitch,
-        } => Some((*texture, *mip, *offset, *extent, data.clone(), *row_pitch)),
+            layer,
+            offset_z,
+            extent_depth,
+        } => Some((
+            *texture,
+            *mip,
+            *offset,
+            *extent,
+            data.clone(),
+            *row_pitch,
+            *layer,
+            *offset_z,
+            *extent_depth,
+        )),
         _ => None,
     });
-    let (t, mip, offset, extent, data, row_pitch) =
+    let (t, mip, offset, extent, data, row_pitch, layer, offset_z, extent_depth) =
         up.expect("UnlockRect deve enviar UpdateTexture");
     assert_eq!(t, GpuResource(gpu_id));
     assert_eq!(mip, 0);
@@ -873,7 +937,15 @@ fn d3d8_surface_lock_unlock_envia_update_texture() {
     assert_eq!(extent, Extent2D { width: 32, height: 32 });
     assert_eq!(row_pitch, 128);
     assert_eq!(data.len(), 32 * 32 * 4);
-    assert_eq!(data[0..4], [0xFF, 0xFF, 0x00, 0x00], "pixel vermelho no início");
+    assert_eq!(
+        data[0..4],
+        [0xFF, 0xFF, 0x00, 0x00],
+        "pixel vermelho no início"
+    );
+    // Superfície 2D: layer 0, fatia z=0, uma só fatia.
+    assert_eq!(layer, 0);
+    assert_eq!(offset_z, 0);
+    assert_eq!(extent_depth, 1);
 }
 
 /// Escreve um vértice FVF 0x144 (x, y, z, rhw, diffuse, u, v) no guest.
@@ -1314,11 +1386,11 @@ fn create_volume_texture(
     assert_eq!(ret, 0);
     assert_eq!(n, 8);
     let this = m.mem.read_u32(out).unwrap();
-    assert_ne!(this, 0, "CreateVolumeTexture deve preencher ppVolumeTexture");
-    assert_eq!(
-        m.com_kind(this).as_deref(),
-        Some("IDirect3DVolumeTexture8")
+    assert_ne!(
+        this, 0,
+        "CreateVolumeTexture deve preencher ppVolumeTexture"
     );
+    assert_eq!(m.com_kind(this).as_deref(), Some("IDirect3DVolumeTexture8"));
     this
 }
 
@@ -2788,4 +2860,460 @@ fn d3d8_cube_map_surface_valida_face_e_nivel() {
     let (ret, _) =
         emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 17, cube, &bad_unlock).unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL);
+}
+
+/// Cria uma cube texture pelo slot 22 e devolve `this`.
+fn create_cube_texture(
+    m: &mut emu_core::Machine,
+    edge: u32,
+    levels: u32,
+    fmt: u32,
+    pool: u32,
+    out: u32,
+) -> u32 {
+    // CreateCubeTexture(edge, levels, usage, format, pool, **tex).
+    let args: [u32; 8] = [edge, levels, 0, fmt, pool, out, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 22, 0, &args).unwrap();
+    assert_eq!(ret, 0);
+    assert_eq!(n, 6);
+    let this = m.mem.read_u32(out).unwrap();
+    assert_ne!(this, 0, "CreateCubeTexture deve preencher ppCubeTexture");
+    assert_eq!(m.com_kind(this).as_deref(), Some("IDirect3DCubeTexture8"));
+    this
+}
+
+#[test]
+fn d3d8_create_cube_texture_valida_parametros() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // edge 0, edge > 4096 (MaxTextureWidth/Height), pool 4, fmt 0
+    // (UNKNOWN) e out NULL -> D3DERR_INVALIDCALL.
+    for args in [
+        [0, 1, 0, 21, 1, out, 0, 0],    // edge 0
+        [4097, 1, 0, 21, 1, out, 0, 0], // edge > 4096
+        [64, 1, 0, 21, 4, out, 0, 0],   // pool 4
+        [64, 1, 0, 0, 1, out, 0, 0],    // fmt UNKNOWN
+        [64, 1, 0, 21, 1, 0, 0, 0],     // out NULL
+    ] {
+        let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 22, 0, &args).unwrap();
+        assert_eq!(ret, D3DERR_INVALIDCALL, "args {args:?} deveriam falhar");
+        assert_eq!(n, 6);
+    }
+    // levels=0 pede a cadeia completa: 64 -> 7 níveis.
+    let cube = create_cube_texture(&mut m, 64, 0, 21, 1, out);
+    assert_eq!(
+        m.com_data(cube, 2),
+        7,
+        "levels=0 -> cadeia completa (64 -> 7)"
+    );
+    // levels acima do máximo é clampado a 7.
+    let cube2 = create_cube_texture(&mut m, 64, 99, 21, 1, out);
+    assert_eq!(m.com_data(cube2, 2), 7, "levels=99 -> clamp a 7");
+    // levels=3 é respeitado.
+    let cube3 = create_cube_texture(&mut m, 64, 3, 21, 1, out);
+    assert_eq!(m.com_data(cube3, 2), 3);
+    // GetLevelCount (slot 13) reflete o clamp.
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 13, cube2, &[0u32; 8]).unwrap();
+    assert_eq!((ret, n), (7, 0));
+}
+
+#[test]
+fn d3d8_create_volume_texture_valida_parametros() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, _log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // w/h/depth 0, depth > 256 (MaxVolumeExtent), w > 4096, pool 4,
+    // fmt 0 (UNKNOWN) e out NULL -> D3DERR_INVALIDCALL.
+    for args in [
+        [0, 64, 16, 1, 0, 21, 1, out],    // w 0
+        [64, 0, 16, 1, 0, 21, 1, out],    // h 0
+        [64, 64, 0, 1, 0, 21, 1, out],    // depth 0
+        [64, 64, 257, 1, 0, 21, 1, out],  // depth > 256
+        [4097, 64, 16, 1, 0, 21, 1, out], // w > 4096
+        [64, 64, 16, 1, 0, 21, 4, out],   // pool 4
+        [64, 64, 16, 1, 0, 0, 1, out],    // fmt UNKNOWN
+        [64, 64, 16, 1, 0, 21, 1, 0],     // out NULL
+    ] {
+        let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 21, 0, &args).unwrap();
+        assert_eq!(ret, D3DERR_INVALIDCALL, "args {args:?} deveriam falhar");
+        assert_eq!(n, 8);
+    }
+    // levels=0 pede a cadeia completa sobre a maior dimensão: 64 -> 7.
+    let vol = create_volume_texture(&mut m, 64, 64, 16, 0, 21, 1, out);
+    assert_eq!(
+        m.com_data(vol, 2),
+        7,
+        "levels=0 -> cadeia completa (64 -> 7)"
+    );
+    assert_eq!(m.com_data(vol, 9), 16, "depth guardada");
+    // levels acima do máximo é clampado a 7; levels=2 é respeitado.
+    let vol2 = create_volume_texture(&mut m, 64, 64, 16, 99, 21, 1, out);
+    assert_eq!(m.com_data(vol2, 2), 7, "levels=99 -> clamp a 7");
+    let vol3 = create_volume_texture(&mut m, 64, 64, 16, 2, 21, 1, out);
+    assert_eq!(m.com_data(vol3, 2), 2);
+}
+
+#[test]
+fn d3d8_cube_unlock_rect_envia_face_como_layer() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let cube = create_cube_texture(&mut m, 64, 1, 21, 1, out);
+    let gpu_id = m.com_data(cube, 4);
+    // LockRect(face=3, level=0, pLockedRect, pRect=NULL, flags=0).
+    let lock_out = out + 0x100;
+    let lock: [u32; 8] = [3, 0, lock_out, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 16, cube, &lock).unwrap();
+    assert_eq!((ret, n), (0, 5));
+    assert_eq!(m.mem.read_u32(lock_out).unwrap(), 256, "pitch = 64*4");
+    let pbits = m.mem.read_u32(lock_out + 4).unwrap();
+    m.memory_write_buf(pbits, &[0x11, 0x22, 0x33, 0x44])
+        .unwrap();
+    // UnlockRect(face=3, level=0).
+    let unlock: [u32; 8] = [3, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 17, cube, &unlock).unwrap();
+    assert_eq!((ret, n), (0, 2));
+    let log = log.lock().unwrap();
+    let up = log.iter().find_map(|c| match c {
+        GpuCommand::UpdateTexture {
+            texture,
+            mip,
+            offset,
+            extent,
+            data,
+            row_pitch,
+            layer,
+            offset_z,
+            extent_depth,
+        } => Some((
+            *texture,
+            *mip,
+            *offset,
+            *extent,
+            data.clone(),
+            *row_pitch,
+            *layer,
+            *offset_z,
+            *extent_depth,
+        )),
+        _ => None,
+    });
+    let (t, mip, offset, extent, data, row_pitch, layer, offset_z, extent_depth) =
+        up.expect("UnlockRect deve enviar UpdateTexture");
+    assert_eq!(t, GpuResource(gpu_id));
+    assert_eq!(mip, 0);
+    assert_eq!(layer, 3, "a face 3 vai como layer 3 da imagem cubo");
+    assert_eq!(offset, (0, 0));
+    assert_eq!(
+        extent,
+        Extent2D {
+            width: 64,
+            height: 64
+        }
+    );
+    assert_eq!(offset_z, 0);
+    assert_eq!(extent_depth, 1);
+    assert_eq!(row_pitch, 256);
+    assert_eq!(data.len(), 64 * 64 * 4);
+    assert_eq!(data[0..4], [0x11, 0x22, 0x33, 0x44], "bytes da face 3");
+}
+
+#[test]
+fn d3d8_cube_map_surface_unlock_envia_face() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let cube = create_cube_texture(&mut m, 64, 1, 21, 1, out);
+    let gpu_id = m.com_data(cube, 4);
+    // GetCubeMapSurface(face=3, level=0, **surface).
+    let surf_out = out + 4;
+    let gcm: [u32; 8] = [3, 0, surf_out, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &gcm).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    let surf = m.mem.read_u32(surf_out).unwrap();
+    assert_ne!(surf, 0);
+    assert_eq!(
+        m.com_data(surf, 10),
+        3,
+        "a superfície guarda a face em data[10]"
+    );
+    // GetCubeMapSurface com out NULL -> INVALIDCALL.
+    let null_out: [u32; 8] = [3, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &null_out).unwrap();
+    assert_eq!(ret, D3DERR_INVALIDCALL, "GetCubeMapSurface out NULL");
+    // LockRect(pLockedRect, pRect=NULL, flags=0) na superfície.
+    let lock_out = out + 0x100;
+    let lock: [u32; 8] = [lock_out, 0, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 9, surf, &lock).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    let pbits = m.mem.read_u32(lock_out + 4).unwrap();
+    m.memory_write_buf(pbits, &[0x11, 0x22, 0x33, 0x44])
+        .unwrap();
+    // UnlockRect() na superfície.
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, surf, &[0u32; 8]).unwrap();
+    assert_eq!((ret, n), (0, 0));
+    let log = log.lock().unwrap();
+    let up = log.iter().find_map(|c| match c {
+        GpuCommand::UpdateTexture {
+            texture,
+            layer,
+            data,
+            ..
+        } => Some((*texture, *layer, data.clone())),
+        _ => None,
+    });
+    let (t, layer, data) = up.expect("UnlockRect da superfície deve enviar UpdateTexture");
+    assert_eq!(t, GpuResource(gpu_id));
+    assert_eq!(layer, 3, "a face da superfície vai como layer 3");
+    assert_eq!(data[0..4], [0x11, 0x22, 0x33, 0x44], "bytes da face 3");
+}
+
+#[test]
+fn d3d8_volume_unlock_box_envia_caixa_3d() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    let vol = create_volume_texture(&mut m, 64, 64, 16, 1, 21, 1, out);
+    let gpu_id = m.com_data(vol, 4);
+    // LockBox(level=0, pLockedBox, pBox, flags=0) com a caixa
+    // (Left=8, Top=4, Right=16, Bottom=12, Front=2, Back=4).
+    let box_addr = out + 0x300;
+    for (i, v) in [8u32, 4, 16, 12, 2, 4].iter().enumerate() {
+        m.mem.write_u32(box_addr + i as u32 * 4, *v).unwrap();
+    }
+    let locked = out + 0x200;
+    let lb: [u32; 8] = [0, locked, box_addr, 0, 0, 0, 0, 0];
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 16, vol, &lb).unwrap();
+    assert_eq!((ret, n), (0, 4));
+    let pbits = m.mem.read_u32(locked + 8).unwrap();
+    m.memory_write_buf(pbits, &[0x11, 0x22, 0x33, 0x44])
+        .unwrap();
+    // UnlockBox(level=0).
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 17, vol, &[0u32; 8]).unwrap();
+    assert_eq!((ret, n), (0, 1));
+    let ups: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::UpdateTexture {
+                texture,
+                mip,
+                offset,
+                extent,
+                data,
+                row_pitch,
+                layer,
+                offset_z,
+                extent_depth,
+            } => Some((
+                *texture,
+                *mip,
+                *offset,
+                *extent,
+                data.clone(),
+                *row_pitch,
+                *layer,
+                *offset_z,
+                *extent_depth,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ups.len(), 1, "um upload pela textura");
+    let (t, mip, offset, extent, data, row_pitch, layer, offset_z, extent_depth) = &ups[0];
+    assert_eq!(*t, GpuResource(gpu_id));
+    assert_eq!(*mip, 0);
+    assert_eq!(*layer, 0);
+    assert_eq!(*offset, (8, 4), "Left/Top da caixa");
+    assert_eq!(
+        *extent,
+        Extent2D {
+            width: 8,
+            height: 8
+        },
+        "Right-Left/Bottom-Top"
+    );
+    assert_eq!(*offset_z, 2, "Front da caixa");
+    assert_eq!(*extent_depth, 2, "Back-Front da caixa");
+    assert_eq!(*row_pitch, 32, "8 pixels * 4 bytes");
+    assert_eq!(data.len(), 8 * 8 * 2 * 4, "8x8 pixels x 2 fatias x 4 bytes");
+    assert_eq!(
+        data[0..4],
+        [0x11, 0x22, 0x33, 0x44],
+        "bytes do início da caixa"
+    );
+
+    // O mesmo pelo IDirect3DVolume8 (GetVolumeLevel + LockBox + UnlockBox).
+    let vol_out = out + 4;
+    let gvl: [u32; 8] = [0, vol_out, 0, 0, 0, 0, 0, 0];
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 15, vol, &gvl).unwrap();
+    assert_eq!(ret, 0);
+    let volume = m.mem.read_u32(vol_out).unwrap();
+    let lb2: [u32; 8] = [locked, box_addr, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    let pbits2 = m.mem.read_u32(locked + 8).unwrap();
+    m.memory_write_buf(pbits2, &[0x55, 0x66, 0x77, 0x88])
+        .unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &[0u32; 8]).unwrap();
+    assert_eq!((ret, n), (0, 0));
+    let ups: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::UpdateTexture {
+                offset,
+                extent,
+                data,
+                offset_z,
+                extent_depth,
+                ..
+            } => Some((*offset, *extent, data.clone(), *offset_z, *extent_depth)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ups.len(), 2, "dois uploads (textura + volume)");
+    let (offset, extent, data, offset_z, extent_depth) = &ups[1];
+    assert_eq!(*offset, (8, 4));
+    assert_eq!(
+        *extent,
+        Extent2D {
+            width: 8,
+            height: 8
+        }
+    );
+    assert_eq!(*offset_z, 2);
+    assert_eq!(*extent_depth, 2);
+    assert_eq!(
+        data[0..4],
+        [0x55, 0x66, 0x77, 0x88],
+        "bytes do início da caixa"
+    );
+}
+
+#[test]
+fn d3d8_draw_com_cubo_e_tci_reflexao_anexa_world_view() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let out = scratch(&mut m, 0x3000_0000, 0x1000);
+
+    // Cubo + SetTexture(0, cubo). O device usa um endereço distinto
+    // (0x12340000) porque o `DEV_STATE` é global e chaveado pelo
+    // endereço do device: os outros testes de draw usam o device 0 e
+    // veriam o TCI setado aqui (o `world_view` deles deixaria de ser
+    // `None`).
+    let device = 0x1234_0000u32;
+    let cube = create_cube_texture(&mut m, 64, 1, 21, 1, out);
+    let cube_gpu = m.com_data(cube, 4);
+    let st: [u32; 8] = [0, cube, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 61, device, &st).unwrap();
+    assert_eq!((ret, n), (0, 2));
+    // SetTextureStageState(0, TEXCOORDINDEX=11,
+    // CAMERASPACEREFLECTIONVECTOR|0 = 0x30000).
+    let tss: [u32; 8] = [0, 11, 0x0003_0000, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 63, device, &tss).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    // SetTransform world = translação (1,2,3); view = escala 2.
+    let mat_addr = out + 0x100;
+    let world: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        1.0, 2.0, 3.0, 1.0,
+    ];
+    for (i, v) in world.iter().enumerate() {
+        m.mem
+            .write_u32(mat_addr + i as u32 * 4, v.to_bits())
+            .unwrap();
+    }
+    let stw: [u32; 8] = [256, mat_addr, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, device, &stw).unwrap();
+    assert_eq!((ret, n), (0, 2));
+    let view: [f32; 16] = [
+        2.0, 0.0, 0.0, 0.0, //
+        0.0, 2.0, 0.0, 0.0, //
+        0.0, 0.0, 2.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    for (i, v) in view.iter().enumerate() {
+        m.mem
+            .write_u32(mat_addr + i as u32 * 4, v.to_bits())
+            .unwrap();
+    }
+    let stv: [u32; 8] = [2, mat_addr, 0, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 37, device, &stv).unwrap();
+    assert_eq!((ret, n), (0, 2));
+    // VB 0x152 + stream + draw.
+    let (vb, _content, _gpu_id) = create_vb(&mut m, 36 * 4, 0x152, out);
+    let ss: [u32; 8] = [0, vb, 36, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 83, device, &ss).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    let dp: [u32; 8] = [4, 0, 1, 0, 0, 0, 0, 0];
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 70, device, &dp).unwrap();
+    assert_eq!((ret, n), (0, 3));
+    // O Draw anexa world_view = W·V, o TCI bruto e LOCALVIEWER=true.
+    let log = log.lock().unwrap();
+    let draw = log.iter().find_map(|c| match c {
+        GpuCommand::Draw {
+            texture,
+            world_view,
+            texcoord_index,
+            local_viewer,
+            transform,
+            ..
+        } => Some((
+            *texture,
+            *world_view,
+            *texcoord_index,
+            *local_viewer,
+            *transform,
+        )),
+        _ => None,
+    });
+    let (texture, world_view, texcoord_index, local_viewer, transform) =
+        draw.expect("deve emitir Draw");
+    assert_eq!(texture, Some(GpuResource(cube_gpu)));
+    assert_eq!(texcoord_index, 0x0003_0000);
+    assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
+    // W·V: world (translação 1,2,3) × view (escala 2) = escala 2 com
+    // translação (2,4,6).
+    let expected_wv: [f32; 16] = [
+        2.0, 0.0, 0.0, 0.0, //
+        0.0, 2.0, 0.0, 0.0, //
+        0.0, 0.0, 2.0, 0.0, //
+        2.0, 4.0, 6.0, 1.0,
+    ];
+    assert_eq!(world_view, Some(expected_wv));
+    // A matriz combinada (transform) é a mesma aqui (projeção identidade).
+    assert_eq!(transform, Some(expected_wv));
 }
