@@ -2118,7 +2118,10 @@ fn emit_minmax_fp(
     asm.fcmeq_v(Q_F, Q_B, Q_H, double);
     asm.and_v(Q_E, Q_E, Q_F);
     asm.orr_v(Q_D, Q_D, Q_E);
-    asm.bsl_v(Q_C, Q_D, Q_B);
+    // `BIT`: lanes com pick=1 pegam `b` (Q_B), as demais mantêm o
+    // FMIN/FMAX (Q_C). (`BSL` não serve aqui: o seletor dele é o
+    // próprio destino — ver `bit_v`.)
+    asm.bit_v(Q_C, Q_B, Q_D);
     if scalar {
         asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
         emit_xmm_store_q(asm, Q_A, dst);
@@ -2148,7 +2151,8 @@ fn emit_sqrt_fp(
     asm.eor_v(Q_H, Q_H, Q_H);
     asm.fcmgt_v(Q_D, Q_H, Q_B, double); // 0 > x ⟺ x < 0
     emit_qnan_vec(asm, Q_E, double);
-    asm.bsl_v(Q_C, Q_D, Q_E);
+    // `BIT`: lanes com x<0 pegam o QNaN indefinido (Q_E).
+    asm.bit_v(Q_C, Q_E, Q_D);
     if scalar {
         asm.ins_v_lane0(Q_A, 0, Q_C, if double { 3 } else { 2 });
         emit_xmm_store_q(asm, Q_A, dst);
@@ -2186,12 +2190,12 @@ fn emit_rsqrt_rcp(
         // isnan(x) → x (preserva o payload do NaN).
         asm.fcmeq_v(Q_E, Q_B, Q_B, false);
         asm.mvn_v(Q_E, Q_E);
-        asm.bsl_v(Q_C, Q_E, Q_B);
+        asm.bit_v(Q_C, Q_B, Q_E);
         // x < 0 → QNaN indefinido.
         asm.eor_v(Q_H, Q_H, Q_H);
         asm.fcmgt_v(Q_E, Q_H, Q_B, false);
         emit_qnan_vec(asm, Q_F, false);
-        asm.bsl_v(Q_C, Q_E, Q_F);
+        asm.bit_v(Q_C, Q_F, Q_E);
     }
     if scalar {
         asm.ins_v_lane0(Q_A, 0, Q_C, 2);
@@ -2338,11 +2342,13 @@ fn emit_frint_mxcsr_vec(asm: &mut Asm, qdst: u32, qsrc: u32, double: bool, trunc
     asm.patch_branch(b2, l_end);
 }
 
-/// Máscara de inválido (NaN ou >= 2^31) dos valores float FRINTados
-/// em `q`: devolve em `qmask` (lanes all-ones/zero). `double`: 2D vs
-/// 4S. Usa Q_E/Q_F como scratch. O `FCVTZS` satura valores < -2^31
-/// para `0x80000000` sozinho, então só NaN e >= 2^31 precisam de
-/// correção (ver `emit_fp2int_apply_mask`).
+/// Máscara de inválido (NaN, >= 2^31 ou < -2^31) dos valores float
+/// FRINTados em `q`: devolve em `qmask` (lanes all-ones/zero).
+/// `double`: 2D vs 4S. Usa Q_E/Q_F como scratch. O limite inferior
+/// é necessário no caminho 2D: o `FCVTZS V.2D` satura p/ i64 (e o
+/// `XTN` pega os 32 bits baixos — um valor < -2^31 vira 0 em vez de
+/// `0x80000000`); no caminho 4S o `FCVTZS` já satura p/ i32, mas a
+/// máscara dá o mesmo resultado, então o check é uniforme.
 fn emit_fp2int_invalid_mask(asm: &mut Asm, q: u32, qmask: u32, double: bool) {
     if double {
         asm.mov_imm_x64(X10, 0x41E0_0000_0000_0000);
@@ -2357,6 +2363,18 @@ fn emit_fp2int_invalid_mask(asm: &mut Asm, q: u32, qmask: u32, double: bool) {
     asm.mvn_v(qmask, qmask);
     asm.fcmge_v(Q_F, q, Q_E, double);
     asm.orr_v(qmask, qmask, Q_F);
+    // Limite inferior: q < -2^31 (o valor -2^31 em si é válido).
+    if double {
+        asm.mov_imm_x64(X10, 0xC1E0_0000_0000_0000);
+        asm.fmov_d_x(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 3);
+    } else {
+        asm.mov_imm_w(X10, 0xCF00_0000);
+        asm.fmov_s_w(Q_E, X10);
+        asm.dup_v_lane0(Q_E, Q_E, 2);
+    }
+    asm.fcmgt_v(Q_F, Q_E, q, double);
+    asm.orr_v(qmask, qmask, Q_F);
 }
 
 /// Aplica a máscara de inválido ao resultado inteiro em `qout`:
@@ -2365,11 +2383,13 @@ fn emit_fp2int_invalid_mask(asm: &mut Asm, q: u32, qmask: u32, double: bool) {
 fn emit_fp2int_apply_mask(asm: &mut Asm, qout: u32, qmask: u32, double: bool) {
     asm.mov_imm_w(X10, 0x8000_0000);
     asm.dup_v_gpr(Q_F, X10, 2);
+    // `BIT`: lanes inválidas pegam 0x80000000 (Q_F), as demais mantêm
+    // o valor convertido (qout).
     if double {
         asm.xtn_v(Q_E, qmask, true, false);
-        asm.bsl_v(qout, Q_E, Q_F);
+        asm.bit_v(qout, Q_F, Q_E);
     } else {
-        asm.bsl_v(qout, qmask, Q_F);
+        asm.bit_v(qout, Q_F, qmask);
     }
 }
 
@@ -2796,12 +2816,15 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             } else {
                 emit_xmm_load_q(asm, Q_A, *dst);
                 asm.eor_v(Q_H, Q_H, Q_H);
+                // `EXT` extrai 16 bytes a partir de `imm` na
+                // concatenação `Vm:Vn` (Vn = metade baixa).
+                // Direita (`psrldq`, n): [old[n..15], 0×n] → Vn=old,
+                // Vm=zero, imm=n. Esquerda (`pslldq`, n): [0×n,
+                // old[0..15-n]] → Vn=zero, Vm=old, imm=16-n.
                 if *left {
-                    // `EXT(Q_A, Q_ZERO, #n)` = shift p/ esquerda.
-                    asm.ext_v(Q_C, Q_A, Q_H, n);
-                } else {
-                    // `EXT(Q_ZERO, Q_A, #16-n)` = shift p/ direita.
                     asm.ext_v(Q_C, Q_H, Q_A, 16 - n);
+                } else {
+                    asm.ext_v(Q_C, Q_A, Q_H, n);
                 }
                 emit_xmm_store_q(asm, Q_C, *dst);
             }
