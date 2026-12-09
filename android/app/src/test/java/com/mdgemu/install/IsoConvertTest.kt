@@ -45,13 +45,15 @@ class IsoConvertTest {
         assertEquals("Antz Extreme Rac", reader.volumeLabelJoliet())
         // No PVD (32 chars ASCII) o rótulo cabe inteiro.
         assertEquals("ANTZ EXTREME RACING", reader.volumeLabel())
-        // Joliet: nomes longos preservados.
+        // Joliet: nomes longos preservados. A lista vem ordenada por
+        // caminho em minúsculas (listFilesJoliet ordena por
+        // it.path.lowercase()), então "antz..." vem antes de "Audio...".
         val joliet = reader.listFilesJoliet()
         assertEquals(
             listOf(
+                "antzextremeracing.exe",
                 "Audio/sfx/pc/collide_1.wav",
                 "Audio/sfx/pc/collide_4.wav",
-                "antzextremeracing.exe",
                 "controller.ini",
             ),
             joliet.map { it.path },
