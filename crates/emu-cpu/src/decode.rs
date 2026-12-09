@@ -905,7 +905,9 @@ fn decode_sse(
     let start = d.pos;
     let sse = match op2 {
         0x10 => {
-            // `F3 0F 10` = `movss` (escalar); sem prefixo = `movups` (128 bits).
+            // `F3 0F 10` = `movss` (escalar f32); `F2 0F 10` = `movsd`
+            // (escalar f64); `66 0F 10` = `movupd` (128 bits, igual ao
+            // `movups` aqui); sem prefixo = `movups` (128 bits).
             if d.rep == 0xF3 {
                 let m = d.u8()?;
                 let dst = (m >> 3) & 7;
@@ -921,6 +923,26 @@ fn decode_sse(
                         _ => return Ok(None),
                     };
                     Sse::MovssLoad {
+                        dst,
+                        src_xmm: None,
+                        mem: Some(mem),
+                    }
+                }
+            } else if d.rep == 0xF2 {
+                let m = d.u8()?;
+                let dst = (m >> 3) & 7;
+                if m >> 6 == 3 {
+                    Sse::MovsdLoad {
+                        dst,
+                        src_xmm: Some(m & 7),
+                        mem: None,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::MovsdLoad {
                         dst,
                         src_xmm: None,
                         mem: Some(mem),
@@ -966,7 +988,8 @@ fn decode_sse(
             }
         }
         0x11 => {
-            // `F3 0F 11` = `movss` store escalar; sem prefixo = `movups` store.
+            // `F3 0F 11` = `movss` store escalar; `F2 0F 11` = `movsd`
+            // store (double baixo); sem prefixo = `movups` store.
             if d.rep == 0xF3 {
                 let m = d.u8()?;
                 let src = (m >> 3) & 7;
@@ -983,6 +1006,23 @@ fn decode_sse(
                         _ => return Ok(None),
                     };
                     Sse::MovssStore { src, mem }
+                }
+            } else if d.rep == 0xF2 {
+                let m = d.u8()?;
+                let src = (m >> 3) & 7;
+                if m >> 6 == 3 {
+                    // reg-reg: `movsd xmm_rm, xmm_reg` (dst[0..1] = src[0..1]).
+                    Sse::MovsdLoad {
+                        dst: m & 7,
+                        src_xmm: Some(src),
+                        mem: None,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::MovsdStore { src, mem }
                 }
             } else {
                 let m = d.u8()?;
@@ -1023,31 +1063,382 @@ fn decode_sse(
                 }
             }
         }
-        // `movhlps xmm1, xmm2` (só reg-reg): dst[0..1] = src[2..3].
+        // `movhlps xmm1, xmm2` (reg-reg, `0F 12`): dst[0..1] = src[2..3].
+        // `movlps xmm1, m64` (memória, `0F 12`): dst[0..1] = m64, dst[2..3]
+        // preservado. Com `66` é `movlpd` (mesma operação de 64 bits).
+        // `F3`/`F2 0F 12` são `movsldup`/`movddup` (SSE3 — fora do escopo).
         0x12 => {
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                Sse::Movhlps {
+                    dst: (m >> 3) & 7,
+                    src: m & 7,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::MovLps {
+                    dst: (m >> 3) & 7,
+                    src: 0,
+                    mem: Some(mem),
+                    high: false,
+                    store: false,
+                }
+            }
+        }
+        // `movlps m64, xmm` (`0F 13`): store dos 64 bits baixos.
+        // Com `66` é `movlpd`. Só memória (mod=3 é #UD).
+        0x13 => {
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                return Ok(None);
+            }
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            Sse::MovLps {
+                dst: 0,
+                src: (m >> 3) & 7,
+                mem: Some(mem),
+                high: false,
+                store: true,
+            }
+        }
+        // `unpcklps` (`0F 14`) / `unpckhps` (`0F 15`); com `66`,
+        // `unpcklpd`/`unpckhpd` (intercala de 64 bits).
+        0x14 | 0x15 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Punpck {
+            dst,
+            src,
+            mem,
+            high: op2 == 0x15,
+            size: if p66 { 8 } else { 4 },
+            mmx: false,
+        })?,
+        // `movhps xmm1, m64` (memória, `0F 16`): dst[2..3] = m64,
+        // dst[0..1] preservado. Reg-reg é `movlhps`: dst[2..3] =
+        // src[0..1]. Com `66` é `movhpd`. `F3 0F 16` é `movshdup`
+        // (SSE3 — fora do escopo).
+        0x16 => {
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                Sse::MovLps {
+                    dst: (m >> 3) & 7,
+                    src: m & 7,
+                    mem: None,
+                    high: true,
+                    store: false,
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                Sse::MovLps {
+                    dst: (m >> 3) & 7,
+                    src: 0,
+                    mem: Some(mem),
+                    high: true,
+                    store: false,
+                }
+            }
+        }
+        // `movhps m64, xmm` (`0F 17`): store dos 64 bits altos.
+        // Com `66` é `movhpd`. Só memória (mod=3 é #UD).
+        0x17 => {
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                return Ok(None);
+            }
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            Sse::MovLps {
+                dst: 0,
+                src: (m >> 3) & 7,
+                mem: Some(mem),
+                high: true,
+                store: true,
+            }
+        }
+        // Aritmética packed single (`addps`/`mulps`/`subps`/`divps`)
+        // sem prefixo; `F3` = escalar single (`addss`/… — só a lane 0);
+        // `F2` = escalar double (`addsd`/… — só o double baixo);
+        // `66` = packed double (`addpd`/…).
+        //
+        // O código anterior ignorava o prefixo e decodificava tudo
+        // como packed single: `addss` somava 4 lanes e destruía as
+        // lanes 1–3, `addsd` somava floats em vez de doubles.
+        0x58 => {
+            if d.rep == 0xF3 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 0,
+                    kind: 1,
+                })?
+            } else if d.rep == 0xF2 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 0,
+                    kind: 3,
+                })?
+            } else if p66 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 0,
+                    kind: 2,
+                })?
+            } else {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::Addps { dst, src, mem })?
+            }
+        }
+        0x59 => {
+            if d.rep == 0xF3 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 1,
+                    kind: 1,
+                })?
+            } else if d.rep == 0xF2 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 1,
+                    kind: 3,
+                })?
+            } else if p66 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 1,
+                    kind: 2,
+                })?
+            } else {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::Mulps { dst, src, mem })?
+            }
+        }
+        0x5C => {
+            if d.rep == 0xF3 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 2,
+                    kind: 1,
+                })?
+            } else if d.rep == 0xF2 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 2,
+                    kind: 3,
+                })?
+            } else if p66 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 2,
+                    kind: 2,
+                })?
+            } else {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::Subps { dst, src, mem })?
+            }
+        }
+        0x5E => {
+            if d.rep == 0xF3 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 3,
+                    kind: 1,
+                })?
+            } else if d.rep == 0xF2 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 3,
+                    kind: 3,
+                })?
+            } else if p66 {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::ArithFp {
+                    dst,
+                    src,
+                    mem,
+                    op: 3,
+                    kind: 2,
+                })?
+            } else {
+                sse_bin1(op2, d, regs, |dst, src, mem| Sse::Divps { dst, src, mem })?
+            }
+        }
+        // `minps`/`maxps` (`0F 5D/5F`); `F3` = `minss`/`maxss`,
+        // `F2` = `minsd`/`maxsd`, `66` = `minpd`/`maxpd`.
+        0x5D | 0x5F => {
+            let kind = if d.rep == 0xF3 {
+                1
+            } else if d.rep == 0xF2 {
+                3
+            } else if p66 {
+                2
+            } else {
+                0
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::MinMaxFp {
+                dst,
+                src,
+                mem,
+                is_max: op2 == 0x5F,
+                kind,
+            })?
+        }
+        // `cvtps2pd` (sem prefixo), `cvtpd2ps` (`66`), `cvtss2sd`
+        // (`F3`), `cvtsd2ss` (`F2`) — `0F 5A`.
+        0x5A => {
+            let op = if d.rep == 0xF3 {
+                2
+            } else if d.rep == 0xF2 {
+                3
+            } else if p66 {
+                1
+            } else {
+                0
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::CvtFp {
+                dst,
+                src,
+                mem,
+                op,
+            })?
+        }
+        // `cvtdq2ps` (sem prefixo), `cvtps2dq` (`66`, rounding MXCSR),
+        // `cvttps2dq` (`F3`, truncamento) — `0F 5B`.
+        0x5B => {
+            let op = if d.rep == 0xF3 {
+                6
+            } else if p66 {
+                5
+            } else {
+                4
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::CvtFp {
+                dst,
+                src,
+                mem,
+                op,
+            })?
+        }
+        // `movmskps` (`0F 50`) / `movmskpd` (`66 0F 50`).
+        0x50 => {
             let m = d.u8()?;
             if m >> 6 != 3 {
                 return Ok(None);
             }
-            Sse::Movhlps {
+            Sse::Movmsk {
                 dst: (m >> 3) & 7,
                 src: m & 7,
+                kind: if p66 { 1 } else { 0 },
             }
         }
-        // Aritmética packed single (`addps`/`mulps`/`subps`/`divps`).
-        0x58 => {
-            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Addps { dst, src, mem })?
+        // `sqrtps` (`0F 51`); `F3` = `sqrtss`, `F2` = `sqrtsd`,
+        // `66` = `sqrtpd`.
+        0x51 => {
+            let kind = if d.rep == 0xF3 {
+                1
+            } else if d.rep == 0xF2 {
+                3
+            } else if p66 {
+                2
+            } else {
+                0
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::SqrtFp {
+                dst,
+                src,
+                mem,
+                kind,
+            })?
         }
-        0x59 => {
-            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Mulps { dst, src, mem })?
+        // `rsqrtps` (`0F 52`); `F3` = `rsqrtss` (escalar).
+        0x52 => {
+            if p66 || d.rep == 0xF2 {
+                return Ok(None);
+            }
+            let scalar = d.rep == 0xF3;
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::RsqrtRcp {
+                dst,
+                src,
+                mem,
+                is_rcp: false,
+                scalar,
+            })?
         }
-        0x5C => {
-            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Subps { dst, src, mem })?
+        // `rcpps` (`0F 53`); `F3` = `rcpss` (escalar).
+        0x53 => {
+            if p66 || d.rep == 0xF2 {
+                return Ok(None);
+            }
+            let scalar = d.rep == 0xF3;
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::RsqrtRcp {
+                dst,
+                src,
+                mem,
+                is_rcp: true,
+                scalar,
+            })?
         }
-        0x5E => {
-            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Divps { dst, src, mem })?
-        }
-        // `shufps xmm1, xmm2/m128, imm8`.
+        // `andps`/`andpd` (`0F 54`, `66` = double), `orps`/`orpd`
+        // (`0F 55`) e `andnps`/`andnpd` (`0F 56`): bitwise de 128
+        // bits, igual ao `pand`/`por`/`pandn` SSE2.
+        0x54 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pand {
+            dst,
+            src,
+            mem,
+            mmx: false,
+        })?,
+        0x55 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Por {
+            dst,
+            src,
+            mem,
+            mmx: false,
+        })?,
+        0x56 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pandn {
+            dst,
+            src,
+            mem,
+            mmx: false,
+        })?,
+        // `shufps xmm1, xmm2/m128, imm8` (`0F C6`); com `66` é
+        // `shufpd` (shuffle de 2 doubles — o código anterior
+        // decodificava como `shufps`, com lanes errados).
         0xC6 => {
             let m = d.u8()?;
             let dst = (m >> 3) & 7;
@@ -1061,21 +1452,46 @@ fn decode_sse(
                 (0, Some(mem))
             };
             let imm = d.u8()?;
-            Sse::Shufps {
+            if p66 {
+                Sse::Shufpd {
+                    dst,
+                    src,
+                    mem,
+                    imm,
+                }
+            } else {
+                Sse::Shufps {
+                    dst,
+                    src,
+                    mem,
+                    imm,
+                }
+            }
+        }
+        // `punpcklqdq`/`punpckhqdq` (`66 0F 6C/6D`, 128 bits).
+        0x6C | 0x6D => {
+            if !p66 {
+                return Ok(None);
+            }
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::Punpck {
                 dst,
                 src,
                 mem,
-                imm,
-            }
+                high: op2 == 0x6D,
+                size: 8,
+                mmx: false,
+            })?
         }
         0x6E if p66 => {
             let m = d.u8()?;
             let dst = (m >> 3) & 7;
             if m >> 6 == 3 {
-                Sse::Movd {
+                // `movd xmm, r32`: a fonte é um GPR. O código anterior
+                // produzia `Movd` com `src_xmm`, que lê de `xmm` —
+                // registrador errado.
+                Sse::MovdGpr {
                     dst,
-                    mem: None,
-                    src_xmm: Some(m & 7),
+                    src_gpr: m & 7,
                 }
             } else {
                 let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
@@ -1117,21 +1533,21 @@ fn decode_sse(
             let m = d.u8()?;
             let reg = (m >> 3) & 7;
             if m >> 6 == 3 {
-                Sse::Movd {
-                    dst: 0,
-                    mem: None,
-                    src_xmm: Some(reg),
+                // `movd r32, xmm`: o destino é um GPR. O código anterior
+                // produzia `Movd { dst: 0, ... }`, que escrevia em
+                // `xmm0` em vez do GPR.
+                Sse::MovdToGpr {
+                    dst_gpr: m & 7,
+                    src: reg,
                 }
             } else {
                 let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
                     Operand::Mem(x) => x,
                     _ => return Ok(None),
                 };
-                Sse::Store {
-                    src: reg,
-                    mem,
-                    prefix: 0,
-                }
+                // `movd m32, xmm`: só 32 bits (o `Store` genérico
+                // escreveria 128 bits).
+                Sse::MovdStore { src: reg, mem }
             }
         }
         0x7E => {
@@ -1156,7 +1572,9 @@ fn decode_sse(
             let m = d.u8()?;
             let reg = (m >> 3) & 7;
             if m >> 6 == 3 {
-                if p66 {
+                if p66 || d.rep == 0xF3 {
+                    // `movdqa` (`66`) e `movdqu` (`F3`): 128 bits.
+                    // Sem prefixo é `movq` (64 bits, MMX).
                     Sse::MovReg {
                         dst: if op2 == 0x6F { reg } else { m & 7 },
                         src: if op2 == 0x6F { m & 7 } else { reg },
@@ -1178,18 +1596,22 @@ fn decode_sse(
                     Operand::Mem(x) => x,
                     _ => return Ok(None),
                 };
-                if p66 {
+                if p66 || d.rep == 0xF3 {
+                    // `movdqa` (`66`, prefix 1) e `movdqu` (`F3`,
+                    // prefix 2): 128 bits. O código anterior
+                    // decodificava `F3 0F 6F/7F` como `movq` (64 bits
+                    // — metade do vetor).
                     if op2 == 0x6F {
                         Sse::Load {
                             dst: reg,
                             mem,
-                            prefix: 1,
+                            prefix: if p66 { 1 } else { 2 },
                         }
                     } else {
                         Sse::Store {
                             src: reg,
                             mem,
-                            prefix: 1,
+                            prefix: if p66 { 1 } else { 2 },
                         }
                     }
                 } else if op2 == 0x6F {
@@ -1317,8 +1739,8 @@ fn decode_sse(
             },
             mmx: !p66,
         })?,
-        // `psubb/w/d` SSE2 (`66 0F F8/F9/FA`, 128 bits).
-        0xF8..=0xFA if p66 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
+        // `psubb/w/d/q` SSE2 (`66 0F F8/F9/FA/FB`, 128 bits).
+        0xF8..=0xFB if p66 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
             dst,
             src,
             mem,
@@ -1326,26 +1748,45 @@ fn decode_sse(
                 1
             } else if op2 == 0xF9 {
                 2
-            } else {
+            } else if op2 == 0xFA {
                 4
+            } else {
+                8
             },
             mmx: false,
         })?,
-        // `psubb/w/d` MMX (`0F E8/E9/EA`, 64 bits) e `psubq` (`0F EC`).
-        0xE8 | 0xE9 | 0xEA | 0xEC => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
+        // `psubb/w/d/q` MMX (`0F F8/F9/FA/FB` sem `66`, 64 bits).
+        0xF8 | 0xF9 | 0xFA | 0xFB => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
             dst,
             src,
             mem,
-            size: if op2 == 0xE8 {
+            size: if op2 == 0xF8 {
                 1
-            } else if op2 == 0xE9 {
+            } else if op2 == 0xF9 {
                 2
-            } else if op2 == 0xEA {
+            } else if op2 == 0xFA {
                 4
             } else {
                 8
             },
             mmx: true,
+        })?,
+        // CORREÇÃO (auditoria §2.4/§5 errou aqui, e o código também):
+        // `0F E8` NÃO é `psubb` e `0F EA` NÃO é `psubd` — o mapa real
+        // (Intel SDM / kernel x86-opcode-map.txt) é `E8` = `psubsb`,
+        // `E9` = `psubsw`, `EA` = `pminsw`, `EC` = `paddsb`. O código
+        // anterior decodificava saturação como subtração comum e
+        // `pminsw` como `psubd` — cálculo errado em silêncio.
+        // Saturação com sinal: `psubsb` (0xE8), `psubsw` (0xE9),
+        // `paddsb` (0xEC), `paddsw` (0xED).
+        0xE8 | 0xE9 | 0xEC | 0xED => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psat {
+            dst,
+            src,
+            mem,
+            size: if matches!(op2, 0xE8 | 0xEC) { 1 } else { 2 },
+            is_sub: matches!(op2, 0xE8 | 0xE9),
+            signed: true,
+            mmx: !p66,
         })?,
         // Saturação sem sinal: `psubusb` (0xD8), `psubusw` (0xD9),
         // `paddusb` (0xDC), `paddusw` (0xDD).
@@ -1358,19 +1799,44 @@ fn decode_sse(
             signed: false,
             mmx: !p66,
         })?,
-        // Saturação com sinal: `paddsb` (0xE0), `paddsw` (0xE1),
-        // `psubsb` (0xE2), `psubsw` (0xE3).
-        0xE0..=0xE3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psat {
+        // CORREÇÃO (mesmo erro acima): `0F E0` NÃO é `paddsb` e
+        // `0F E2` NÃO é `psubsb` — `E0` = `pavgb`, `E1` = `psraw`,
+        // `E2` = `psrad`, `E3` = `pavgw`.
+        // `pavgb` (0xE0) / `pavgw` (0xE3).
+        0xE0 | 0xE3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pavg {
             dst,
             src,
             mem,
-            size: if matches!(op2, 0xE0 | 0xE2) { 1 } else { 2 },
-            is_sub: matches!(op2, 0xE2 | 0xE3),
-            signed: true,
+            size: if op2 == 0xE0 { 1 } else { 2 },
             mmx: !p66,
         })?,
-        // Multiplicação: `pmullw` (0xD5), `pmulhw` (0xE5), `pmaddwd` (0xF5).
-        0xD5 | 0xE5 | 0xF5 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pmul {
+        // `psraw`/`psrad` por registrador (`0F E1/E2`).
+        0xE1 | 0xE2 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
+            dst,
+            src,
+            mem,
+            op: 1,
+            size: if op2 == 0xE1 { 2 } else { 4 },
+            mmx: !p66,
+        })?,
+        // `psllw`/`pslld`/`psllq` por registrador (`0F F1/F2/F3`).
+        0xF1 | 0xF2 | 0xF3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
+            dst,
+            src,
+            mem,
+            op: 2,
+            size: if op2 == 0xF1 {
+                2
+            } else if op2 == 0xF2 {
+                4
+            } else {
+                8
+            },
+            mmx: !p66,
+        })?,
+        // Multiplicação: `pmullw` (0xD5), `pmulhw` (0xE5), `pmulhuw`
+        // (0xE4), `pmaddwd` (0xF5), `pmuludq` (0xF4).
+        0xD5 | 0xE5 | 0xF5 | 0xE4 | 0xF4 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Pmul {
             dst,
             src,
             mem,
@@ -1378,19 +1844,87 @@ fn decode_sse(
                 0
             } else if op2 == 0xE5 {
                 1
-            } else {
+            } else if op2 == 0xF5 {
                 2
+            } else if op2 == 0xE4 {
+                3
+            } else {
+                4
             },
             mmx: !p66,
         })?,
-        // `pminub` (0xDA) / `pmaxub` (0xDE).
-        0xDA | 0xDE => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PminMax {
+        // `pminub` (0xDA) / `pmaxub` (0xDE) / `pminsw` (0xEA) /
+        // `pmaxsw` (0xEE).
+        0xDA | 0xDE | 0xEA | 0xEE => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PminMax {
             dst,
             src,
             mem,
-            is_max: op2 == 0xDE,
+            is_max: matches!(op2, 0xDE | 0xEE),
+            size: if matches!(op2, 0xEA | 0xEE) { 2 } else { 1 },
             mmx: !p66,
         })?,
+        // `cvttpd2dq` (`66 0F E6`, trunca), `cvtpd2dq` (`F2 0F E6`,
+        // rounding MXCSR), `cvtdq2pd` (`F3 0F E6`).
+        0xE6 => {
+            let op = if d.rep == 0xF3 {
+                9
+            } else if d.rep == 0xF2 {
+                7
+            } else if p66 {
+                8
+            } else {
+                return Ok(None);
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::CvtFp {
+                dst,
+                src,
+                mem,
+                op,
+            })?
+        }
+        // `movntq m64, mm` (`0F E7`); com `66` é `movntdq`
+        // (store de 128 bits). Só memória (mod=3 é #UD).
+        0xE7 => {
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                return Ok(None);
+            }
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            if p66 {
+                Sse::Store {
+                    src: (m >> 3) & 7,
+                    mem,
+                    prefix: 1,
+                }
+            } else {
+                Sse::MovqStore {
+                    src: (m >> 3) & 7,
+                    mem,
+                }
+            }
+        }
+        // `lddqu xmm, m128` (`F2 0F F0`): load desalinhado de 128 bits.
+        0xF0 => {
+            if d.rep != 0xF2 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                return Ok(None);
+            }
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            Sse::Load {
+                dst: (m >> 3) & 7,
+                mem,
+                prefix: 2,
+            }
+        }
         // `psadbw` (0xF6).
         0xF6 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psadbw {
             dst,
@@ -1400,19 +1934,30 @@ fn decode_sse(
         })?,
         // Deslocamentos imediatos, grupos `0F 71` (word), `0F 72`
         // (dword), `0F 73` (qword). O campo `reg` do ModRM é a
-        // extensão: 2 = `psrl`, 6 = `psll`, 4 = `psra` (71/72) ou
-        // 3 = `psra` (73). O destino é sempre um registrador (mod=3).
+        // extensão: 2 = `psrl`, 6 = `psll`, 4 = `psra` (71/72).
+        // `66 0F 73 /3` = `psrldq` e `/7` = `pslldq` (deslocamento de
+        // BYTES no vetor de 128 bits); sem o `66`, `/3` é reservado
+        // (não existe `psraq`) — o código anterior decodificava
+        // `/3` como `psra` de 64 bits (errado) — e `/7` não existia.
+        // O destino é sempre um registrador (mod=3).
         0x71 | 0x72 | 0x73 => {
             let m = d.u8()?;
             if m >> 6 != 3 {
                 return Ok(None);
             }
             let reg = (m >> 3) & 7;
+            if op2 == 0x73 && p66 && (reg == 3 || reg == 7) {
+                let imm = d.u8()?;
+                return Ok(Some(Sse::PshiftDQ {
+                    dst: m & 7,
+                    imm,
+                    left: reg == 7,
+                }));
+            }
             let op = match reg {
                 2 => 0u8, // psrl
                 6 => 2u8, // psll
                 4 if op2 != 0x73 => 1u8, // psra (71/72)
-                3 if op2 == 0x73 => 1u8, // psra (73)
                 _ => return Ok(None),
             };
             let imm = d.u8()?;
@@ -1430,79 +1975,361 @@ fn decode_sse(
                 mmx: !p66,
             }
         }
-        0xD7 if p66 => {
+        // `pshufw` (`0F 70`, MMX); `66` = `pshufd`, `F2` = `pshuflw`,
+        // `F3` = `pshufhw` (SSE2).
+        0x70 => {
+            let kind = if p66 {
+                1
+            } else if d.rep == 0xF2 {
+                2
+            } else if d.rep == 0xF3 {
+                3
+            } else {
+                0
+            };
             let m = d.u8()?;
             let dst = (m >> 3) & 7;
-            let src = m & 7;
-            let _ = (dst, src);
-            return Ok(None);
-        }
-        0x2A => {
-            // cvtsi2sd/ss
-            let m = d.u8()?;
-            let dst = (m >> 3) & 7;
-            if m >> 6 == 3 {
-                Sse::Cvtsi2s {
-                    dst,
-                    src: m & 7,
-                    mem: None,
-                    width: 4,
-                    single: false,
-                }
+            let (src, mem) = if m >> 6 == 3 {
+                (m & 7, None)
             } else {
                 let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
                     Operand::Mem(x) => x,
                     _ => return Ok(None),
                 };
-                Sse::Cvtsi2s {
-                    dst,
-                    src: 0,
-                    mem: Some(mem),
-                    width: 4,
-                    single: false,
+                (0, Some(mem))
+            };
+            let imm = d.u8()?;
+            Sse::Pshuf {
+                dst,
+                src,
+                mem,
+                imm,
+                kind,
+            }
+        }
+        // `psrlw`/`psrld`/`psrlq` por registrador (`0F D1/D2/D3`):
+        // o count é o valor de 64 bits da fonte.
+        0xD1 | 0xD2 | 0xD3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
+            dst,
+            src,
+            mem,
+            op: 0,
+            size: if op2 == 0xD1 {
+                2
+            } else if op2 == 0xD2 {
+                4
+            } else {
+                8
+            },
+            mmx: !p66,
+        })?,
+        // `movq2dq xmm, mm` (`F3 0F D6`), `movdq2q mm, xmm`
+        // (`F2 0F D6`), `movq xmm, xmm/m64` (`66 0F D6`).
+        0xD6 => {
+            if d.rep == 0xF3 || d.rep == 0xF2 {
+                let m = d.u8()?;
+                if m >> 6 != 3 {
+                    return Ok(None);
+                }
+                Sse::MovQ2 {
+                    dst: (m >> 3) & 7,
+                    src: m & 7,
+                    to_xmm: d.rep == 0xF3,
+                }
+            } else if p66 {
+                let m = d.u8()?;
+                let dst = (m >> 3) & 7;
+                if m >> 6 == 3 {
+                    Sse::MovqXmm {
+                        dst,
+                        src_xmm: Some(m & 7),
+                        mem: None,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::MovqXmm {
+                        dst,
+                        src_xmm: None,
+                        mem: Some(mem),
+                    }
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+        // `pmovmskb r32, mm` (`0F D7`) / `pmovmskb r32, xmm`
+        // (`66 0F D7`): o MSB de cada byte vira um bit do GPR.
+        // O código anterior lia o ModRM e devolvia `None` nos dois
+        // casos — a instrução não existia, apesar de `Sse::Movmsk`
+        // ter execução (morta) e a auditoria listá-la como
+        // implementada.
+        0xD7 => {
+            let m = d.u8()?;
+            if m >> 6 != 3 {
+                return Ok(None);
+            }
+            Sse::Movmsk {
+                dst: (m >> 3) & 7,
+                src: m & 7,
+                kind: if p66 { 3 } else { 2 },
+            }
+        }
+        0x2A => {
+            // `cvtpi2ps` (sem prefixo: 2×i32 do `mm` → 2×f32),
+            // `cvtpi2pd` (`66`: 2×i32 → 2×f64), `cvtsi2ss` (`F3`:
+            // r/m32 → f32), `cvtsi2sd` (`F2`: r/m32 → f64).
+            //
+            // O código anterior decodificava tudo como `cvtsi2sd`
+            // (`single=false`, `width=4`): `cvtpi2ps` virava uma
+            // instrução completamente diferente e `cvtsi2ss` virava
+            // double.
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            if d.rep == 0xF3 || d.rep == 0xF2 {
+                if m >> 6 == 3 {
+                    Sse::Cvtsi2s {
+                        dst,
+                        src: m & 7,
+                        mem: None,
+                        width: 4,
+                        single: d.rep == 0xF3,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::Cvtsi2s {
+                        dst,
+                        src: 0,
+                        mem: Some(mem),
+                        width: 4,
+                        single: d.rep == 0xF3,
+                    }
+                }
+            } else {
+                // `cvtpi2ps`/`cvtpi2pd`: fonte é `mm` (reg) ou m64.
+                let to_double = p66;
+                if m >> 6 == 3 {
+                    Sse::CvtPi2P {
+                        dst,
+                        src_mm: m & 7,
+                        mem: None,
+                        to_double,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::CvtPi2P {
+                        dst,
+                        src_mm: 0,
+                        mem: Some(mem),
+                        to_double,
+                    }
                 }
             }
         }
+        // `movntps m128, xmm` (`0F 2B`); com `66` é `movntpd`.
+        // Store não-temporal — semanticamente igual ao store normal
+        // aqui (sem cache). Só memória (mod=3 é #UD).
+        0x2B => {
+            let m = d.u8()?;
+            if m >> 6 == 3 {
+                return Ok(None);
+            }
+            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                Operand::Mem(x) => x,
+                _ => return Ok(None),
+            };
+            Sse::Store {
+                src: (m >> 3) & 7,
+                mem,
+                prefix: if p66 { 1 } else { 0 },
+            }
+        }
         0x2C | 0x2D => {
+            // `cvtt*` (`0F 2C`, trunca) / `cvt*` (`0F 2D`, rounding
+            // do MXCSR) — 4 formas pelo prefixo:
+            // sem prefixo = packed p/ `mm` (`cvtt ps2pi`/`cvtps2pi`),
+            // `66` = packed double p/ `mm` (`cvtt pd2pi`/`cvtpd2pi`),
+            // `F3` = escalar f32 p/ GPR (`cvttss2si`/`cvtss2si`),
+            // `F2` = escalar f64 p/ GPR (`cvttsd2si`/`cvtsd2si`).
+            //
+            // O código anterior decidia `single` só pelo op2 (nunca
+            // pelo prefixo): `cvttps2pi` lia f64 como fonte,
+            // `cvttss2si` lia f32 como f64, `cvtps2pi` lia só a lane 0.
             let m = d.u8()?;
             let dst = (m >> 3) & 7;
-            let (trunc, single) = match op2 {
-                0x2C => (true, false),
-                0x2D => (true, true),
-                _ => (false, false),
-            };
+            let trunc = op2 == 0x2C;
+            if d.rep == 0xF3 || d.rep == 0xF2 {
+                // Escalar p/ GPR.
+                if m >> 6 == 3 {
+                    Sse::Cvt2si {
+                        dst,
+                        src: m & 7,
+                        mem: None,
+                        trunc,
+                        single: d.rep == 0xF3,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::Cvt2si {
+                        dst,
+                        src: 0,
+                        mem: Some(mem),
+                        trunc,
+                        single: d.rep == 0xF3,
+                    }
+                }
+            } else {
+                // Packed p/ `mm`.
+                let double = p66;
+                if m >> 6 == 3 {
+                    Sse::CvtP2Pi {
+                        dst_mm: dst,
+                        src: m & 7,
+                        mem: None,
+                        trunc,
+                        double,
+                    }
+                } else {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    Sse::CvtP2Pi {
+                        dst_mm: dst,
+                        src: 0,
+                        mem: Some(mem),
+                        trunc,
+                        double,
+                    }
+                }
+            }
+        }
+        // `ucomiss` (`0F 2E`) / `comiss` (`0F 2F`); com `66`,
+        // `ucomisd`/`comisd` (double).
+        0x2E | 0x2F => {
+            if d.rep == 0xF2 || d.rep == 0xF3 {
+                return Ok(None);
+            }
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
             if m >> 6 == 3 {
-                Sse::Cvt2si {
+                Sse::Comis {
                     dst,
                     src: m & 7,
                     mem: None,
-                    trunc,
-                    single,
+                    double: p66,
                 }
             } else {
                 let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
                     Operand::Mem(x) => x,
                     _ => return Ok(None),
                 };
-                Sse::Cvt2si {
+                Sse::Comis {
                     dst,
                     src: 0,
                     mem: Some(mem),
-                    trunc,
-                    single,
+                    double: p66,
                 }
             }
         }
         0xAE => {
             let m = d.u8()?;
-            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
-                Operand::Mem(x) => x,
-                _ => return Ok(None),
-            };
             match (m >> 3) & 7 {
-                2 => Sse::Ldmxcsr(mem),
-                3 => Sse::Stmxcsr(mem),
+                // `lfence`/`mfence`/`sfence` (`0F AE /5,/6,/7`, mod=3):
+                // no-ops semânticos no modelo de memória do emulador.
+                // O variante `Sse::Fence` existia mas nunca era produzido.
+                5 | 6 | 7 if m >> 6 == 3 => Sse::Fence,
+                2 | 3 => {
+                    let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                        Operand::Mem(x) => x,
+                        _ => return Ok(None),
+                    };
+                    if (m >> 3) & 7 == 2 {
+                        Sse::Ldmxcsr(mem)
+                    } else {
+                        Sse::Stmxcsr(mem)
+                    }
+                }
                 _ => return Ok(None),
+            }
+        }
+        // `cmpps`/`cmpss`/`cmppd`/`cmpsd` (`0F C2` + imm8).
+        0xC2 => {
+            let kind = if d.rep == 0xF3 {
+                1
+            } else if d.rep == 0xF2 {
+                3
+            } else if p66 {
+                2
+            } else {
+                0
+            };
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            let (src, mem) = if m >> 6 == 3 {
+                (m & 7, None)
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                (0, Some(mem))
+            };
+            let imm = d.u8()?;
+            Sse::CmpFp {
+                dst,
+                src,
+                mem,
+                imm,
+                kind,
+            }
+        }
+        // `pinsrw mm/xmm, r32/m16, imm8` (`0F C4`, `66` = xmm).
+        0xC4 => {
+            let m = d.u8()?;
+            let dst = (m >> 3) & 7;
+            let (src_gpr, mem) = if m >> 6 == 3 {
+                (m & 7, None)
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 2)? {
+                    Operand::Mem(x) => x,
+                    _ => return Ok(None),
+                };
+                (0, Some(mem))
+            };
+            let imm = d.u8()?;
+            Sse::Pinsrw {
+                dst,
+                src_gpr,
+                mem,
+                imm,
+                mmx: !p66,
+            }
+        }
+        // `pextrw r32, mm/xmm, imm8` (`0F C5`, `66` = xmm). O destino
+        // é o campo `r/m` (só registrador — memória é #UD).
+        0xC5 => {
+            let m = d.u8()?;
+            if m >> 6 != 3 {
+                return Ok(None);
+            }
+            let imm = d.u8()?;
+            Sse::Pextrw {
+                dst_gpr: m & 7,
+                src: (m >> 3) & 7,
+                imm,
+                mmx: !p66,
             }
         }
         _ => {

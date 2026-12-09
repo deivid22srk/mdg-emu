@@ -224,14 +224,16 @@ fn padd_e_psub_mmx_por_tamanho() {
     // paddq mm0,mm1 (0F D4): qword
     let regs = run1(&[0x0f, 0xd4, modrm(0, 1)], &[(0, a), (1, b)], &[]);
     assert_eq!(regs.mm[0], a.wrapping_add(b));
-    // psubb mm0,mm1 (0F E8): bytes com wrap (0x01-0x02=0xFF)
-    let regs = run1(&[0x0f, 0xe8, modrm(0, 1)], &[(0, a), (1, b)], &[]);
+    // psubb mm0,mm1 (0F F8): bytes com wrap (0x01-0x02=0xFF).
+    // (O teste anterior usava 0F E8 — que é `psubsb`, saturação —
+    // e passava só porque o decoder também estava errado.)
+    let regs = run1(&[0x0f, 0xf8, modrm(0, 1)], &[(0, a), (1, b)], &[]);
     assert_eq!(
         regs.mm[0].to_le_bytes(),
         [0xFF, 0xFF, 0xFE, 0x7E, 0x00, 0x00, 0x02, 0x01]
     );
-    // psubw mm0,mm1 (0F E9)
-    let regs = run1(&[0x0f, 0xe9, modrm(0, 1)], &[(0, a), (1, b)], &[]);
+    // psubw mm0,mm1 (0F F9)
+    let regs = run1(&[0x0f, 0xf9, modrm(0, 1)], &[(0, a), (1, b)], &[]);
     assert_eq!(regs.mm[0], {
         let mut out = [0u8; 8];
         let ab = a.to_le_bytes();
@@ -243,8 +245,11 @@ fn padd_e_psub_mmx_por_tamanho() {
         }
         u64::from_le_bytes(out)
     });
-    // psubd mm0,mm1 (0F EA)
-    let regs = run1(&[0x0f, 0xea, modrm(0, 1)], &[(0, a), (1, b)], &[]);
+    // psubd mm0,mm1 (0F FA)
+    let regs = run1(&[0x0f, 0xfa, modrm(0, 1)], &[(0, a), (1, b)], &[]);
+    assert_eq!(regs.mm[0], a.wrapping_sub(b));
+    // psubq mm0,mm1 (0F FB): qword
+    let regs = run1(&[0x0f, 0xfb, modrm(0, 1)], &[(0, a), (1, b)], &[]);
     assert_eq!(regs.mm[0], a.wrapping_sub(b));
 }
 
@@ -372,9 +377,11 @@ fn psat_mmx_satura() {
         &[],
     );
     assert_eq!(regs.mm[0].to_le_bytes(), [0, 0, 0, 0, 0, 0, 0, 0]);
-    // paddsb mm0,mm1 (0F E0): [100, -100, 127, -128] + [50, -50, 1, -1] -> [127, -128, 127, -128]
+    // paddsb mm0,mm1 (0F EC): [100, -100, 127, -128] + [50, -50, 1, -1] -> [127, -128, 127, -128]
+    // (O teste anterior usava 0F E0 — que é `pavgb` — e passava só
+    // porque o decoder também estava errado.)
     let regs = run1(
-        &[0x0f, 0xe0, modrm(0, 1)],
+        &[0x0f, 0xec, modrm(0, 1)],
         &[
             (0, b64([100, 0x9C, 127, 0x80, 0, 0, 0, 0])),
             (1, b64([50, 0xCE, 1, 0xFF, 0, 0, 0, 0])),
@@ -384,6 +391,48 @@ fn psat_mmx_satura() {
     assert_eq!(
         regs.mm[0].to_le_bytes(),
         [127, 0x80, 127, 0x80, 0, 0, 0, 0]
+    );
+    // paddsw mm0,mm1 (0F ED): words [1000, -1000, 32767, -32768] +
+    // [1000, -1000, 1, -1] -> [2000, -2000, 32767, -32768] (satura).
+    let regs = run1(
+        &[0x0f, 0xed, modrm(0, 1)],
+        &[
+            (0, b64([0xE8, 0x03, 0x18, 0xFC, 0xFF, 0x7F, 0x00, 0x80])),
+            (1, b64([0xE8, 0x03, 0x18, 0xFC, 0x01, 0x00, 0xFF, 0xFF])),
+        ],
+        &[],
+    );
+    assert_eq!(
+        regs.mm[0].to_le_bytes(),
+        [0xD0, 0x07, 0x30, 0xF8, 0xFF, 0x7F, 0x00, 0x80]
+    );
+    // psubsb mm0,mm1 (0F E8): [100, -100, 127, -128] - [50, -50, 1, -1]
+    // -> [50, -50, 126, -127].
+    let regs = run1(
+        &[0x0f, 0xe8, modrm(0, 1)],
+        &[
+            (0, b64([100, 0x9C, 127, 0x80, 0, 0, 0, 0])),
+            (1, b64([50, 0xCE, 1, 0xFF, 0, 0, 0, 0])),
+        ],
+        &[],
+    );
+    assert_eq!(
+        regs.mm[0].to_le_bytes(),
+        [50, 0xCE, 126, 0x81, 0, 0, 0, 0]
+    );
+    // psubsw mm0,mm1 (0F E9): words [1000, -1000, 32767, -32768] -
+    // [2000, -2000, 1, -1] -> [-1000, 1000, 32766, -32767].
+    let regs = run1(
+        &[0x0f, 0xe9, modrm(0, 1)],
+        &[
+            (0, b64([0xE8, 0x03, 0x18, 0xFC, 0xFF, 0x7F, 0x00, 0x80])),
+            (1, b64([0xD0, 0x07, 0x30, 0xF8, 0x01, 0x00, 0xFF, 0xFF])),
+        ],
+        &[],
+    );
+    assert_eq!(
+        regs.mm[0].to_le_bytes(),
+        [0x18, 0xFC, 0xE8, 0x03, 0xFE, 0x7F, 0x01, 0x80]
     );
 }
 
