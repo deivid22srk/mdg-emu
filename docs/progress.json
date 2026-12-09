@@ -796,10 +796,10 @@
   "cpu_instructions": {
     "total": {
       "total": 902,
-      "implemented": 544,
+      "implemented": 609,
       "partial": 29,
       "stub": 2,
-      "percent": 60
+      "percent": 67
     },
     "families": [
       {
@@ -823,11 +823,11 @@
       {
         "name": "0F (2-byte)",
         "total": 256,
-        "implemented": 124,
+        "implemented": 152,
         "partial": 0,
         "stub": 0,
-        "percent": 48,
-        "note": "124/256 op2 covered (57 in decode() + 67 in decode_sse()); 132 without coverage, including SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!, system opcodes."
+        "percent": 59,
+        "note": "152/256 op2 covered (85 in decode() + 67 in decode_sse()); 104 without coverage, mostly system opcodes and the SSE/SSE2/SSE3 holes (see those families). Added 2026-12-09 (impl/0f-3dnow): SHLD/SHRD, BT/BTS/BTR/BTC, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP, PREFETCH/FEMMS/3DNow!."
       },
       {
         "name": "x87",
@@ -850,20 +850,20 @@
       {
         "name": "SSE",
         "total": 70,
-        "implemented": 21,
+        "implemented": 28,
         "partial": 9,
         "stub": 0,
-        "percent": 30,
-        "note": "21/70 \u2014 THE biggest hole. 9 partial = scalar forms decoded as packed (ADDSS/MULSS/SUBSS/DIVSS as ADDPS/..., CVTSI2SS as CVTSI2SD) \u2014 ~520 occurrences in the games compute WRONG silently. Missing: MOVLPS/MOVHPS (Game.exe 276x, osr_dx8 287x \u2014 certain death when the 3D path runs), ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP (PS+SS), MIN/MAX (PS+SS), PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ, SFENCE, PREFETCH, FXSAVE/FXRSTOR."
+        "percent": 40,
+        "note": "28/70 \u2014 THE biggest hole. 9 partial = scalar forms decoded as packed (ADDSS/MULSS/SUBSS/DIVSS as ADDPS/..., CVTSI2SS as CVTSI2SD) \u2014 ~520 occurrences in the games compute WRONG silently. Missing: MOVLPS/MOVHPS (Game.exe 276x, osr_dx8 287x \u2014 certain death when the 3D path runs), ANDPS/ORPS/ANDNPS, UNPCKLPS/UNPCKHPS, CMPPS/CMPSS, COMISS/UCOMISS, MOVMSKPS, SQRT/RSQRT/RCP (PS+SS), MIN/MAX (PS+SS), PEXTRW/PINSRW, PMULHUW, PSHUFW, MOVNTPS/MOVNTQ. Added 2026-12-09 (impl/0f-3dnow): SFENCE, PREFETCHNTA/T0/T1/T2, FXSAVE/FXRSTOR."
       },
       {
         "name": "SSE2",
         "total": 144,
-        "implemented": 62,
+        "implemented": 65,
         "partial": 18,
         "stub": 0,
-        "percent": 43,
-        "note": "62/144 (total = canonical Wikipedia count; mnemonic enumeration reaches ~132 \u2014 counting convention, implemented is verified instruction by instruction). 18 partial = double forms decoded as float/packed (ADDSD as ADDPS, MOVSD as MOVUPS 128-bit, MOVDQU as MOVQ 64-bit, SHUFPD as SHUFPS). Missing: MOVLPD/MOVHPD, UNPCKLPD/UNPCKHPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/PUNPCKHQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ, LFENCE/MFENCE, CLFLUSH."
+        "percent": 45,
+        "note": "65/144 (total = canonical Wikipedia count; mnemonic enumeration reaches ~132 \u2014 counting convention, implemented is verified instruction by instruction). 18 partial = double forms decoded as float/packed (ADDSD as ADDPS, MOVSD as MOVUPS 128-bit, MOVDQU as MOVQ 64-bit, SHUFPD as SHUFPS). Missing: MOVLPD/MOVHPD, UNPCKLPD/UNPCKHPD, ANDPD/ORPD/ANDNPD, COMISD/UCOMISD, CMPPD/CMPSD, CVT*PD/PS/SD, PSHUFD/PSHUFLW/PSHUFHW, PUNPCKLQDQ/PUNPCKHQDQ, MOVDQ2Q/MOVQ2DQ, LDDQU, PSLLDQ. Added 2026-12-09 (impl/0f-3dnow): LFENCE/MFENCE, CLFLUSH."
       },
       {
         "name": "SSE3",
@@ -877,11 +877,11 @@
       {
         "name": "3DNow!",
         "total": 27,
-        "implemented": 0,
+        "implemented": 27,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "0/27 \u2014 in BOTH 3D games (~2,744x in Game.exe, ~2,874x in osr_dx8_vf.dll) in a real 3D math routine (pfmul/pfadd/pfsub/pfacc + femms). Not executed today because CPUID does not announce 3DNow! (extended CPUID returns 0) \u2014 but the SSE path the games take uses SSE1 instructions that also do not exist."
+        "percent": 100,
+        "note": "27/27 \u2014 all 24 suffixes (0F 0F /r ib) + FEMMS + PREFETCH + PREFETCHW implemented (impl/0f-3dnow, 2026-12-09). In BOTH 3D games (~2,744x in Game.exe, ~2,874x in osr_dx8_vf.dll) in a real 3D math routine (pfmul/pfadd/pfsub/pfacc + femms). Not executed today because CPUID does not announce 3DNow! (extended CPUID returns 0) \u2014 the bit stays OFF (decision in impl-0f-3dnow-findings.md \u00a7CPUID); the instructions exist for a 4th game that uses them."
       }
     ],
     "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (0 Sse variants compiled) and lives only in the findings.",
