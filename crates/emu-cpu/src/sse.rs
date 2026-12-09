@@ -290,8 +290,27 @@ pub enum Sse {
     /// `ldmxcsr`/`stmxcsr`.
     Ldmxcsr(MemOperand),
     Stmxcsr(MemOperand),
-    /// `sfence`/`lfence`/`mfence`.
+    /// `sfence`/`lfence`/`mfence` (0F AE /7,/5,/6 com mod=3): no-ops no
+    /// modelo de memória do emulador.
     Fence,
+    /// 3DNow! (0F 0F /r ib): opera sobre `regs.mm` (2× f32). `op` = byte
+    /// de sufixo (AMD 21928). Ver `dnow_op` e o módulo `dnow`.
+    ThreeDNow {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        op: u8,
+    },
+    /// `fxsave m512` (0F AE /0).
+    Fxsave(MemOperand),
+    /// `fxrstor m512` (0F AE /1).
+    Fxrstor(MemOperand),
+    /// `prefetch*` (0F 0D / 0F 18): no-op — dica de cache, sem efeito
+    /// arquitetural no modelo de memória do emulador (nunca falha, mesmo
+    /// com endereço inválido).
+    Prefetch,
+    /// `clflush m8` (0F AE /7, mod != 3): no-op — não há modelo de cache.
+    Clflush,
     /// Instrução SSE não tratada.
     Other,
 }
@@ -572,5 +591,259 @@ pub fn pshift_bytes(out: &mut [u8], a: &[u8], imm: u8, op: u8, size: usize) {
         };
         let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
         wr_u(out, i, size, r & mask);
+    }
+}
+
+// ---------------------------------------------------------------------
+// 3DNow! (AMD 21928 / AMD64 Architecture Programmer's Manual Vol. 5,
+// 26569 rev. 3.16, §1).
+//
+// Registradores mm (2× f32, little-endian). A aritmética 3DNow! NÃO é
+// IEEE puro: as tabelas de faixa numérica do manual (ex.: PFADD Tab.
+// 1-5, PFMUL Tab. 1-11, PFACC Tab. 1-4) definem que resultados
+// subnormais são descarregados para zero, estouros saturam no maior
+// normal (nunca ±inf) e operandos subnormais são tratados como zero (o
+// 3DNow! não tem denormais). `pf_flush`/`pf_sanitize` aplicam isso a
+// cada operando/resultado das ops aritméticas; as comparações usam os
+// valores crus (IEEE).
+//
+// Desvios documentados (deliberados):
+// - PFRCP/PFRSQRT usam f32 exato (mais preciso que os 14/15 bits do
+//   hardware) e as iterações PFRCPIT1/2/PFRSQIT1 operam em precisão
+//   plena, sem o Compress/Expand de 24 bits do hardware — o resultado
+//   final é mais preciso que o hardware (~1 ulp), e o próprio manual
+//   admite que o hardware erra 1 ulp em ~1% dos casos.
+// - PFADD/PFACC com src1 = -0, src2 = +0 dão +0 (IEEE); o manual pede
+//   -0 nesse único caso (só observável via divisão posterior ou teste
+//   de bit).
+// - PFMIN/PFMAX com NaN mantêm o destino (indefinido no manual; igual
+//   ao QEMU).
+// - PF2ID/PF2IW com NaN retornam 0x80000000 / 0xFFFF8000 (indefinido no
+//   manual; igual ao QEMU).
+// ---------------------------------------------------------------------
+
+/// Sufixos 3DNow! (0F 0F /r ib).
+pub mod dnow {
+    pub const PI2FW: u8 = 0x0C;
+    pub const PI2FD: u8 = 0x0D;
+    pub const PF2IW: u8 = 0x1C;
+    pub const PF2ID: u8 = 0x1D;
+    pub const PFNACC: u8 = 0x8A;
+    pub const PFPNACC: u8 = 0x8E;
+    pub const PFCMPGE: u8 = 0x90;
+    pub const PFMIN: u8 = 0x94;
+    pub const PFRCP: u8 = 0x96;
+    pub const PFRSQRT: u8 = 0x97;
+    pub const PFSUB: u8 = 0x9A;
+    pub const PFADD: u8 = 0x9E;
+    pub const PFCMPGT: u8 = 0xA0;
+    pub const PFMAX: u8 = 0xA4;
+    pub const PFRCPIT1: u8 = 0xA6;
+    pub const PFRSQIT1: u8 = 0xA7;
+    pub const PFSUBR: u8 = 0xAA;
+    pub const PFACC: u8 = 0xAE;
+    pub const PFCMPEQ: u8 = 0xB0;
+    pub const PFMUL: u8 = 0xB4;
+    pub const PFRCPIT2: u8 = 0xB6;
+    pub const PMULHRW: u8 = 0xB7;
+    pub const PSWAPD: u8 = 0xBB;
+    pub const PAVGUSB: u8 = 0xBF;
+}
+
+/// Descarrega um operando subnormal para zero (com sinal).
+fn pf_flush(v: f32) -> f32 {
+    if v.is_subnormal() {
+        if v.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        }
+    } else {
+        v
+    }
+}
+
+/// Sanitiza um resultado 3DNow!: subnormal → zero com sinal; ±inf de
+/// operandos finitos (estouro) → ±maior normal.
+fn pf_sanitize(v: f32) -> f32 {
+    if v.is_subnormal() {
+        if v.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        }
+    } else if v.is_infinite() {
+        if v.is_sign_negative() {
+            -f32::MAX
+        } else {
+            f32::MAX
+        }
+    } else {
+        v
+    }
+}
+
+/// `pfmin` com as regras da Tab. 1-10 do manual: `a<b?a:b`, exceto que
+/// dois zeros (qualquer combinação de sinal) dão +0.0.
+fn pf_min(a: f32, b: f32) -> f32 {
+    if a == 0.0 && b == 0.0 {
+        return 0.0;
+    }
+    if a < b {
+        a
+    } else if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `pfmax` com as regras da Tab. 1-9 do manual: `a>b?a:b`, exceto que
+/// dois zeros (qualquer combinação de sinal) dão +0.0.
+fn pf_max(a: f32, b: f32) -> f32 {
+    if a == 0.0 && b == 0.0 {
+        return 0.0;
+    }
+    if a > b {
+        a
+    } else if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// f32 → i16 com truncamento para zero e saturação (PF2IW): NaN →
+/// 0xFFFF8000 (-32768 com sign-extend); >= 32768 → 0x7FFF;
+/// <= -32768 → 0xFFFF8000.
+fn f32_to_i16_sat(v: f32) -> u32 {
+    if v.is_nan() {
+        return 0xFFFF_8000;
+    }
+    if v >= 32768.0 {
+        return 0x0000_7FFF;
+    }
+    if v <= -32768.0 {
+        return 0xFFFF_8000;
+    }
+    v as i32 as u32
+}
+
+/// f32 → i32 com truncamento para zero e saturação (PF2ID): NaN →
+/// 0x80000000; >= 2^31 → 0x7FFFFFFF; <= -2^31 → 0x80000000.
+fn f32_to_i32_sat(v: f32) -> u32 {
+    if v.is_nan() {
+        return 0x8000_0000;
+    }
+    if v >= 2147483648.0 {
+        return 0x7FFF_FFFF;
+    }
+    if v <= -2147483648.0 {
+        return 0x8000_0000;
+    }
+    v as i32 as u32
+}
+
+/// Executa uma instrução 3DNow! sobre dois registradores mm (64 bits,
+/// 2× f32 little-endian). `a` = destino (mmx1), `b` = fonte (mmx2/m64).
+/// O decoder valida o sufixo; um `op` desconhecido aqui é no-op.
+pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
+    use dnow::*;
+    let lane = |v: u64, i: usize| f32::from_bits((v >> (32 * i)) as u32);
+    let pack2 = |x0: f32, x1: f32| -> u64 {
+        (x0.to_bits() as u64) | ((x1.to_bits() as u64) << 32)
+    };
+    let (a0, a1) = (pf_flush(lane(a, 0)), pf_flush(lane(a, 1)));
+    let (b0, b1) = (pf_flush(lane(b, 0)), pf_flush(lane(b, 1)));
+    match op {
+        // Conversões inteiro → float.
+        PI2FW => {
+            // Words 0 e 2 (low word de cada dword) → f32.
+            let w0 = (b & 0xFFFF) as u16 as i16 as f32;
+            let w2 = ((b >> 32) & 0xFFFF) as u16 as i16 as f32;
+            pack2(w0, w2)
+        }
+        PI2FD => {
+            pack2(b as u32 as i32 as f32, (b >> 32) as u32 as i32 as f32)
+        }
+        // Conversões float → inteiro (truncamento + saturação).
+        PF2IW => {
+            let w0 = f32_to_i16_sat(b0);
+            let w1 = f32_to_i16_sat(b1);
+            (w0 as u64) | ((w1 as u64) << 32)
+        }
+        PF2ID => {
+            let d0 = f32_to_i32_sat(b0);
+            let d1 = f32_to_i32_sat(b1);
+            (d0 as u64) | ((d1 as u64) << 32)
+        }
+        // Aritmética (lanes independentes).
+        PFADD => pack2(pf_sanitize(a0 + b0), pf_sanitize(a1 + b1)),
+        PFSUB => pack2(pf_sanitize(a0 - b0), pf_sanitize(a1 - b1)),
+        PFSUBR => pack2(pf_sanitize(b0 - a0), pf_sanitize(b1 - a1)),
+        PFMUL => pack2(pf_sanitize(a0 * b0), pf_sanitize(a1 * b1)),
+        PFACC => pack2(pf_sanitize(a0 + a1), pf_sanitize(b0 + b1)),
+        PFNACC => pack2(pf_sanitize(a0 - a1), pf_sanitize(b0 - b1)),
+        PFPNACC => pack2(pf_sanitize(a0 + a1), pf_sanitize(b0 - b1)),
+        // Recíproco / raiz recíproca: só a lane BAIXA da fonte, resultado
+        // replicado nas duas lanes.
+        PFRCP => {
+            let r = pf_sanitize(1.0 / b0);
+            pack2(r, r)
+        }
+        PFRSQRT => {
+            let mut r = 1.0 / b0.abs().sqrt();
+            if b0.is_sign_negative() {
+                r = -r;
+            }
+            let r = pf_sanitize(r);
+            pack2(r, r)
+        }
+        // Iterações de Newton (o produto é comutativo — a ordem dos
+        // operandos é irrelevante).
+        PFRCPIT1 => pack2(pf_sanitize(2.0 - a0 * b0), pf_sanitize(2.0 - a1 * b1)),
+        PFRCPIT2 => pack2(pf_sanitize(a0 * b0), pf_sanitize(a1 * b1)),
+        PFRSQIT1 => pack2(
+            pf_sanitize((3.0 - a0 * b0) / 2.0),
+            pf_sanitize((3.0 - a1 * b1) / 2.0),
+        ),
+        // Comparações: máscara 0xFFFFFFFF se verdadeiro, 0 se falso
+        // (NaN → falso).
+        PFCMPGE => pack2(
+            if a0 >= b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a1 >= b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+        ),
+        PFCMPGT => pack2(
+            if a0 > b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a1 > b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+        ),
+        PFCMPEQ => pack2(
+            if a0 == b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a1 == b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+        ),
+        PFMIN => pack2(pf_min(a0, b0), pf_min(a1, b1)),
+        PFMAX => pack2(pf_max(a0, b0), pf_max(a1, b1)),
+        // Empacotamento inteiro.
+        PMULHRW => {
+            let mut out: u64 = 0;
+            for i in 0..4 {
+                let aw = ((a >> (16 * i)) & 0xFFFF) as u16 as i16 as i32;
+                let bw = ((b >> (16 * i)) & 0xFFFF) as u16 as i16 as i32;
+                let r = (((aw * bw) + 0x8000) >> 16) as u16 as u64;
+                out |= r << (16 * i);
+            }
+            out
+        }
+        PSWAPD => (a << 32) | (a >> 32),
+        PAVGUSB => {
+            let mut out: u64 = 0;
+            for i in 0..8 {
+                let ab = ((a >> (8 * i)) & 0xFF) as u32;
+                let bb = ((b >> (8 * i)) & 0xFF) as u32;
+                out |= (((ab + bb + 1) >> 1) as u64) << (8 * i);
+            }
+            out
+        }
+        _ => a,
     }
 }

@@ -1,6 +1,6 @@
 //! Interpretador x86-32 (referência de corretude).
 
-use crate::decode::{decode, effective_address_seg, Insn, Operand, ShiftCount};
+use crate::decode::{decode, effective_address_seg, Insn, MemOperand, Operand, ShiftCount};
 use crate::flags::{set_add_sub_flags, set_logic_flags};
 
 /// Lê um valor x87 de memória conforme o tipo.
@@ -126,6 +126,16 @@ fn set_flag(regs: &mut Registers, bit: EFlags, on: bool) {
     } else {
         regs.eflags &= !bit.bits();
     }
+}
+
+/// Flags do `shld`/`shrd`: SF/ZF/PF do resultado, CF/OF calculados; o
+/// AF é indefinido no manual e fica intacto.
+fn set_shift_double_flags(regs: &mut Registers, r: u32, size: u8, cf: bool, of: bool) {
+    let af = regs.eflags & EFlags::AF.bits();
+    set_logic_flags(&mut regs.eflags, r, size);
+    regs.eflags = (regs.eflags & !EFlags::AF.bits()) | af;
+    set_flag(regs, EFlags::CF, cf);
+    set_flag(regs, EFlags::OF, of);
 }
 
 fn mask(size: u8) -> u32 {
@@ -310,6 +320,158 @@ impl Interpreter {
                 for i in 0..8u8 {
                     self.fpu.free(i);
                 }
+            }
+            Insn::Shld { dst, src, count } | Insn::Shrd { dst, src, count } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let bits = size as u32 * 8;
+                let c = match count {
+                    ShiftCount::One => 1,
+                    ShiftCount::Imm(n) => n as u32,
+                    ShiftCount::Cl => regs.ecx & 0xFF,
+                };
+                // A contagem é mascarada em 5 bits (o MSVC gera `shld`
+                // com contagem em CL já mascarada; o SDM mascara em 5
+                // bits para 32 bits e em 5 bits para 16 bits).
+                let n = c & 31;
+                if n == 0 || n > bits {
+                    // Contagem 0: nada muda, nem as flags. Contagem >
+                    // largura (só possível em 16 bits): o resultado é
+                    // indefinido no manual — deixamos destino e flags
+                    // intactos (documentado).
+                } else {
+                    let a = Self::read_op(&dst, size, mem, regs)?;
+                    let b = Self::read_op(&src, size, mem, regs)?;
+                    let mask = mask(size);
+                    let is_shld = matches!(insn, Insn::Shld { .. });
+                    let (r, cf) = if is_shld {
+                        let r = ((a << n) | (b >> (bits - n))) & mask;
+                        (r, (a >> (bits - n)) & 1 != 0)
+                    } else {
+                        let r = ((a >> n) | (b << (bits - n))) & mask;
+                        (r, (a >> (n - 1)) & 1 != 0)
+                    };
+                    // OF = MSB(resultado) XOR MSB(destino original),
+                    // definido só para n == 1; para n > 1 é indefinido —
+                    // usamos a mesma fórmula (documentado).
+                    let of = ((r ^ a) >> (bits - 1)) & 1 != 0;
+                    set_shift_double_flags(regs, r, size, cf, of);
+                    Self::write_op(&dst, size, r, mem, regs)?;
+                }
+            }
+            Insn::BitTest { dst, src, op } => {
+                // Índice de bit (i32, com sinal — pode ser negativo).
+                let bit: i32 = match src {
+                    Operand::Imm(v, _) => v,
+                    _ => Self::read_op(&src, operand_size(&src), mem, regs)? as i32,
+                };
+                match dst {
+                    Operand::Mem(m) => {
+                        // O índice seleciona o byte: addr + (bit div 8,
+                        // aritmético); o tamanho do operando não mascara
+                        // o índice para memória.
+                        let byte_off = bit.div_euclid(8);
+                        let bit_in_byte = bit.rem_euclid(8) as u32;
+                        let addr = effective_address_seg(&m, regs)
+                            .wrapping_add(byte_off as u32);
+                        let byte = mem.read_u8(addr)?;
+                        set_flag(regs, EFlags::CF, (byte >> bit_in_byte) & 1 != 0);
+                        match op {
+                            1 => mem.write_u8(addr, byte | (1 << bit_in_byte))?,
+                            2 => mem.write_u8(addr, byte & !(1 << bit_in_byte))?,
+                            3 => mem.write_u8(addr, byte ^ (1 << bit_in_byte))?,
+                            _ => {}
+                        }
+                    }
+                    _ => {
+                        let size = operand_size(&dst);
+                        let bits = size as u32 * 8;
+                        let idx = (bit as u32) & (bits - 1);
+                        let v = Self::read_op(&dst, size, mem, regs)?;
+                        set_flag(regs, EFlags::CF, (v >> idx) & 1 != 0);
+                        match op {
+                            1 => Self::write_op(&dst, size, v | (1 << idx), mem, regs)?,
+                            2 => Self::write_op(&dst, size, v & !(1 << idx), mem, regs)?,
+                            3 => Self::write_op(&dst, size, v ^ (1 << idx), mem, regs)?,
+                            _ => {}
+                        }
+                    }
+                }
+                // Só o CF é afetado; as demais flags ficam intactas.
+            }
+            Insn::BitScan { dst, src, reverse } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let v = Self::read_op(&src, size, mem, regs)? & mask(size);
+                if v == 0 {
+                    // ZF = 1; destino indefinido no manual — deixamos
+                    // intacto (documentado).
+                    set_flag(regs, EFlags::ZF, true);
+                } else {
+                    set_flag(regs, EFlags::ZF, false);
+                    let idx = if reverse {
+                        31 - v.leading_zeros()
+                    } else {
+                        v.trailing_zeros()
+                    };
+                    Self::write_op(&dst, size, idx, mem, regs)?;
+                }
+            }
+            Insn::Cmpxchg { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let acc = match size {
+                    1 => regs.eax & 0xFF,
+                    2 => regs.eax & 0xFFFF,
+                    _ => regs.eax,
+                };
+                let v = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                // Flags como CMP (dst - acumulador); ZF=1 iff igual.
+                let raw = v.wrapping_sub(acc);
+                set_add_sub_flags(&mut regs.eflags, v, acc, raw, size, true);
+                if v == acc {
+                    Self::write_op(&dst, size, b, mem, regs)?;
+                } else {
+                    // AL/AX/EAX = destino.
+                    match size {
+                        1 => regs.eax = (regs.eax & !0xFF) | v,
+                        2 => regs.eax = (regs.eax & !0xFFFF) | v,
+                        _ => regs.eax = v,
+                    }
+                }
+            }
+            Insn::Xadd { dst, src } => {
+                let size = operand_size(&dst).max(operand_size(&src));
+                let a = Self::read_op(&dst, size, mem, regs)?;
+                let b = Self::read_op(&src, size, mem, regs)?;
+                let raw = a.wrapping_add(b);
+                let r = set_add_sub_flags(&mut regs.eflags, a, b, raw, size, false);
+                // Escreve a fonte ANTES do destino: se dst == src (mesmo
+                // registrador), o destino termina com a soma (o manual
+                // escreve DEST por último: TEMP ← DEST+SRC; SRC ← DEST;
+                // DEST ← TEMP).
+                Self::write_op(&src, size, a, mem, regs)?;
+                Self::write_op(&dst, size, r, mem, regs)?;
+            }
+            Insn::Cmpxchg8b { mem: m } => {
+                let addr = effective_address_seg(&m, regs);
+                let lo = mem.read_u32(addr)? as u64;
+                let hi = mem.read_u32(addr.wrapping_add(4))? as u64;
+                let cur = lo | (hi << 32);
+                let acc = (regs.eax as u64) | ((regs.edx as u64) << 32);
+                if cur == acc {
+                    set_flag(regs, EFlags::ZF, true);
+                    mem.write_u32(addr, regs.ebx)?;
+                    mem.write_u32(addr.wrapping_add(4), regs.ecx)?;
+                } else {
+                    set_flag(regs, EFlags::ZF, false);
+                    regs.eax = lo as u32;
+                    regs.edx = hi as u32;
+                }
+                // Só o ZF é afetado.
+            }
+            Insn::Bswap(r) => {
+                let v = Self::gpr_get(regs, r);
+                Self::gpr_set(regs, r, v.swap_bytes());
+                // Não afeta flags.
             }
             Insn::Mov { dst, src } => {
                 let size = operand_size(&dst).min(operand_size(&src));
@@ -1475,7 +1637,121 @@ impl Interpreter {
                 let addr = effective_address_seg(&m, regs);
                 mem.write_u32(addr, regs.mxcsr)?;
             }
-            Sse::Fence | Sse::Other => {}
+            Sse::ThreeDNow { dst, src, mem: m, op } => {
+                let b = mm_src(regs, mem, src, &m)?;
+                let a = regs.mm[dst as usize];
+                regs.mm[dst as usize] = crate::sse::dnow_op(op, a, b);
+            }
+            Sse::Fxsave(m) => {
+                self.fxsave(mem, regs, &m)?;
+            }
+            Sse::Fxrstor(m) => {
+                self.fxrstor(mem, regs, &m)?;
+            }
+            // Fences, prefetch e clflush são no-ops no modelo de memória
+            // do emulador (sem modelo de cache, sem reordenação).
+            Sse::Fence | Sse::Prefetch | Sse::Clflush | Sse::Other => {}
+        }
+        Ok(())
+    }
+
+    /// FXSAVE (0F AE /0): grava o estado x87/SSE em 512 bytes (layout
+    /// Intel SDM Tab. 10-1). Não modifica o estado da FPU. Não há
+    /// enforcement de alinhamento de 16 bytes (não há mecanismo #GP no
+    /// emulador — desvio documentado). Os bytes reservados 288–511 não
+    /// são tocados. O ponteiro do guest é validado pelos acessos
+    /// `read/write_u*` (falha se não mapeado).
+    fn fxsave(
+        &mut self,
+        mem: &mut dyn GuestMemory,
+        regs: &Registers,
+        m: &MemOperand,
+    ) -> EmuResult<()> {
+        let addr = effective_address_seg(m, regs);
+        // FSW com os bits TOP (11–13) compostos do `top` vivo — o campo
+        // `status` não os mantém em sincronia.
+        let fsw = (self.fpu.status & !0x3800) | (((self.fpu.top as u16) & 7) << 11);
+        let mut ftw: u8 = 0;
+        for i in 0..8u8 {
+            if self.fpu.is_empty(i) {
+                ftw |= 1 << i;
+            }
+        }
+        mem.write_u16(addr, self.fpu.control)?;
+        mem.write_u16(addr + 2, fsw)?;
+        mem.write_u8(addr + 4, ftw)?;
+        mem.write_u8(addr + 5, 0)?;
+        mem.write_u16(addr + 6, self.fpu.opcode)?;
+        mem.write_u32(addr + 8, self.fpu.ip)?;
+        mem.write_u16(addr + 12, 0)?; // FCS — seletor (modelo flat: 0)
+        mem.write_u16(addr + 14, 0)?;
+        mem.write_u32(addr + 16, self.fpu.data_ptr)?;
+        mem.write_u16(addr + 20, 0)?; // FDS
+        mem.write_u16(addr + 22, 0)?;
+        mem.write_u32(addr + 24, regs.mxcsr)?;
+        mem.write_u32(addr + 28, 0x0000_FFFF)?; // MXCSR_MASK
+        // ST0..ST7 (16 bytes cada; 10 bytes de f80 + 6 reservados = 0),
+        // em ordem lógica da pilha (st(0) primeiro).
+        for i in 0..8u8 {
+            let (mant, exp) = crate::x87::f64_to_f80(self.fpu.st(i));
+            let base = addr + 32 + 16 * i as u32;
+            mem.write_u32(base, mant as u32)?;
+            mem.write_u32(base + 4, (mant >> 32) as u32)?;
+            mem.write_u16(base + 8, exp)?;
+            mem.write_u32(base + 10, 0)?;
+            mem.write_u16(base + 14, 0)?;
+        }
+        // XMM0..XMM7.
+        for i in 0..8usize {
+            let base = addr + 160 + 16 * i as u32;
+            for j in 0..4 {
+                mem.write_u32(base + 4 * j as u32, regs.xmm[i][j])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// FXRSTOR (0F AE /1): restaura o estado x87/SSE de 512 bytes. O
+    /// MXCSR é mascarado para 0xFFFF (o hardware daria #GP em bits
+    /// reservados; aqui somos lenientes — desvio documentado). O FTW
+    /// abreviado (1 bit por registrador: 1 = vazio) restaura as tags.
+    fn fxrstor(
+        &mut self,
+        mem: &mut dyn GuestMemory,
+        regs: &mut Registers,
+        m: &MemOperand,
+    ) -> EmuResult<()> {
+        let addr = effective_address_seg(m, regs);
+        let fcw = mem.read_u16(addr)?;
+        let fsw = mem.read_u16(addr + 2)?;
+        let ftw = mem.read_u8(addr + 4)?;
+        let fop = mem.read_u16(addr + 6)?;
+        let fip = mem.read_u32(addr + 8)?;
+        let fdp = mem.read_u32(addr + 16)?;
+        let mxcsr = mem.read_u32(addr + 24)?;
+        regs.mxcsr = mxcsr & 0xFFFF;
+        self.fpu.control = fcw;
+        self.fpu.status = fsw;
+        self.fpu.top = ((fsw >> 11) & 7) as u8;
+        self.fpu.opcode = fop;
+        self.fpu.ip = fip;
+        self.fpu.data_ptr = fdp;
+        for i in 0..8u8 {
+            let base = addr + 32 + 16 * i as u32;
+            let mant =
+                (mem.read_u32(base)? as u64) | ((mem.read_u32(base + 4)? as u64) << 32);
+            let exp = mem.read_u16(base + 8)?;
+            if ftw & (1 << i) != 0 {
+                self.fpu.free(i);
+            } else {
+                self.fpu.set_st(i, crate::x87::f80_to_f64(mant, exp));
+            }
+        }
+        for i in 0..8usize {
+            let base = addr + 160 + 16 * i as u32;
+            for j in 0..4 {
+                regs.xmm[i][j] = mem.read_u32(base + 4 * j as u32)?;
+            }
         }
         Ok(())
     }

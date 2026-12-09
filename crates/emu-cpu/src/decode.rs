@@ -174,6 +174,41 @@ pub enum Insn {
     /// O Batman executa EMMS após MMX antes de voltar ao x87; sem ele o
     /// decoder rejeita a instrução e o jogo morre.
     Emms,
+    /// `shld r/m, r, imm8|CL` (0F A4/A5): shift duplo para a esquerda.
+    Shld {
+        dst: Operand,
+        src: Operand,
+        count: ShiftCount,
+    },
+    /// `shrd r/m, r, imm8|CL` (0F AC/AD): shift duplo para a direita.
+    Shrd {
+        dst: Operand,
+        src: Operand,
+        count: ShiftCount,
+    },
+    /// `bt/bts/btr/btc r/m, r|imm8` (0F A3/AB/B3/BB + 0F BA /4–/7).
+    /// `op`: 0=BT, 1=BTS, 2=BTR, 3=BTC. Só o CF é afetado.
+    BitTest {
+        dst: Operand,
+        src: Operand,
+        op: u8,
+    },
+    /// `bsf/bsr r, r/m` (0F BC/BD): `reverse=false` → BSF (bit menos
+    /// significativo), `true` → BSR (bit mais significativo).
+    BitScan {
+        dst: Operand,
+        src: Operand,
+        reverse: bool,
+    },
+    /// `cmpxchg r/m, r` (0F B0/B1): compara AL/AX/EAX com o destino.
+    Cmpxchg { dst: Operand, src: Operand },
+    /// `xadd r/m, r` (0F C0/C1).
+    Xadd { dst: Operand, src: Operand },
+    /// `cmpxchg8b m64` (0F C7 /1): compara EDX:EAX com a memória.
+    Cmpxchg8b { mem: MemOperand },
+    /// `bswap r32` (0F C8–CF): troca de endian (sempre 32 bits; o prefixo
+    /// 66 é ignorado).
+    Bswap(u8),
     /// Instrução `int3`/`int n`: no guest vira ponto de parada/HLE.
     Int(u8),
     Hlt,
@@ -1495,14 +1530,34 @@ fn decode_sse(
         }
         0xAE => {
             let m = d.u8()?;
-            let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
-                Operand::Mem(x) => x,
-                _ => return Ok(None),
-            };
-            match (m >> 3) & 7 {
-                2 => Sse::Ldmxcsr(mem),
-                3 => Sse::Stmxcsr(mem),
-                _ => return Ok(None),
+            let reg = (m >> 3) & 7;
+            if m >> 6 == 3 {
+                // Formas com registrador: só as fences são válidas
+                // (LFENCE /5, MFENCE /6, SFENCE /7); FXSAVE/FXRSTOR e
+                // LDMXCSR/STMXCSR com mod=3 são #UD.
+                match reg {
+                    5 | 6 | 7 => Sse::Fence,
+                    _ => return Err(DecodeError::Unknown),
+                }
+            } else {
+                let mem = match decode_rm(d, regs, m >> 6, m & 7, 4)? {
+                    Operand::Mem(x) => x,
+                    _ => {
+                        d.pos = start;
+                        return Ok(None);
+                    }
+                };
+                match reg {
+                    0 => Sse::Fxsave(mem),
+                    1 => Sse::Fxrstor(mem),
+                    2 => Sse::Ldmxcsr(mem),
+                    3 => Sse::Stmxcsr(mem),
+                    // clflush m8 (0F AE /7, mod != 3): no-op — não há
+                    // modelo de cache no emulador.
+                    7 => Sse::Clflush,
+                    // /4, /5, /6 com memória são reservados (#UD).
+                    _ => return Err(DecodeError::Unknown),
+                }
             }
         }
         _ => {
@@ -2116,6 +2171,152 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 0x0B => Insn::Ud2,
                 // EMMS (0F 77)
                 0x77 => Insn::Emms,
+                // FEMMS (0F 0E): igual a EMMS neste modelo (libera os 8
+                // registradores x87); sem ModRM.
+                0x0E => Insn::Emms,
+                // prefetch (0F 0D) e prefetchnta/t0/t1/t2 (0F 18): no-ops
+                // (dica de cache; nunca falham, mesmo com endereço
+                // inválido). Formas reservadas do 0F 0D são tratadas como
+                // prefetch, como na AMD; mod=3 também é no-op. O ModRM é
+                // decodificado só para consumir SIB/disp e acertar o
+                // tamanho da instrução.
+                0x0D | 0x18 => {
+                    let m = d.u8()?;
+                    let _ = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+                    Insn::Sse(crate::sse::Sse::Prefetch)
+                }
+                // 3DNow! (0F 0F /r ib): ModRM + byte de sufixo.
+                0x0F => {
+                    let m = d.u8()?;
+                    let dst = (m >> 3) & 7;
+                    let (src, mem) = if m >> 6 == 3 {
+                        (m & 7, None)
+                    } else {
+                        let mem = match decode_rm(&mut d, regs, m >> 6, m & 7, 8)? {
+                            Operand::Mem(x) => x,
+                            _ => return Err(DecodeError::Unknown),
+                        };
+                        (0, Some(mem))
+                    };
+                    let suffix = d.u8()?;
+                    // Sufixos válidos (AMD 21928): 0C 0D 1C 1D 8A 8E 90 94
+                    // 96 97 9A 9E A0 A4 A6 A7 AA AE B0 B4 B6 B7 BB BF.
+                    if !matches!(
+                        suffix,
+                        0x0C | 0x0D | 0x1C | 0x1D | 0x8A | 0x8E | 0x90 | 0x94 | 0x96 | 0x97
+                            | 0x9A | 0x9E | 0xA0 | 0xA4 | 0xA6 | 0xA7 | 0xAA | 0xAE | 0xB0
+                            | 0xB4 | 0xB6 | 0xB7 | 0xBB | 0xBF
+                    ) {
+                        return Err(DecodeError::Unknown);
+                    }
+                    Insn::Sse(crate::sse::Sse::ThreeDNow {
+                        dst,
+                        src,
+                        mem,
+                        op: suffix,
+                    })
+                }
+                // shld/shrd r/m, r, imm8 (0F A4/AC) ou CL (0F A5/AD)
+                0xA4 | 0xA5 | 0xAC | 0xAD => {
+                    let m = d.u8()?;
+                    let size = if d.op16 { 2 } else { 4 };
+                    let src = d.reg((m >> 3) & 7, size);
+                    let dst = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    let count = if op2 == 0xA4 || op2 == 0xAC {
+                        ShiftCount::Imm(d.u8()?)
+                    } else {
+                        ShiftCount::Cl
+                    };
+                    if op2 == 0xA4 || op2 == 0xA5 {
+                        Insn::Shld { dst, src, count }
+                    } else {
+                        Insn::Shrd { dst, src, count }
+                    }
+                }
+                // bt/bts/btr/btc r/m, r (0F A3/AB/B3/BB)
+                0xA3 | 0xAB | 0xB3 | 0xBB => {
+                    let m = d.u8()?;
+                    let size = if d.op16 { 2 } else { 4 };
+                    let src = d.reg((m >> 3) & 7, size);
+                    let dst = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    let op = match op2 {
+                        0xA3 => 0,
+                        0xAB => 1,
+                        0xB3 => 2,
+                        _ => 3,
+                    };
+                    Insn::BitTest { dst, src, op }
+                }
+                // bt/bts/btr/btc r/m, imm8 (0F BA /4–/7; /0–/3 → #UD)
+                0xBA => {
+                    let m = d.u8()?;
+                    let reg = (m >> 3) & 7;
+                    if !(4..=7).contains(&reg) {
+                        return Err(DecodeError::Unknown);
+                    }
+                    let size = if d.op16 { 2 } else { 4 };
+                    let dst = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    Insn::BitTest {
+                        dst,
+                        src: Operand::Imm(d.u8()? as i32, 1),
+                        op: reg - 4,
+                    }
+                }
+                // bsf/bsr r, r/m (0F BC/BD)
+                0xBC | 0xBD => {
+                    let m = d.u8()?;
+                    let size = if d.op16 { 2 } else { 4 };
+                    let dst = d.reg((m >> 3) & 7, size);
+                    let src = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    Insn::BitScan {
+                        dst,
+                        src,
+                        reverse: op2 == 0xBD,
+                    }
+                }
+                // cmpxchg r/m, r (0F B0/B1)
+                0xB0 | 0xB1 => {
+                    let m = d.u8()?;
+                    let size = if op2 == 0xB0 {
+                        1
+                    } else if d.op16 {
+                        2
+                    } else {
+                        4
+                    };
+                    let src = d.reg((m >> 3) & 7, size);
+                    let dst = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    Insn::Cmpxchg { dst, src }
+                }
+                // xadd r/m, r (0F C0/C1)
+                0xC0 | 0xC1 => {
+                    let m = d.u8()?;
+                    let size = if op2 == 0xC0 {
+                        1
+                    } else if d.op16 {
+                        2
+                    } else {
+                        4
+                    };
+                    let src = d.reg((m >> 3) & 7, size);
+                    let dst = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+                    Insn::Xadd { dst, src }
+                }
+                // cmpxchg8b m64 (0F C7 /1; só memória — mod=3 → #UD)
+                0xC7 => {
+                    let m = d.u8()?;
+                    if (m >> 3) & 7 != 1 || m >> 6 == 3 {
+                        return Err(DecodeError::Unknown);
+                    }
+                    let mem = match decode_rm(&mut d, regs, m >> 6, m & 7, 8)? {
+                        Operand::Mem(x) => x,
+                        _ => return Err(DecodeError::Unknown),
+                    };
+                    Insn::Cmpxchg8b { mem }
+                }
+                // bswap r32 (0F C8–CF; o prefixo 66 é ignorado — sempre
+                // 32 bits)
+                0xC8..=0xCF => Insn::Bswap(op2 - 0xC8),
                 _ => return Err(DecodeError::Unknown),
             }
         }
