@@ -2019,6 +2019,171 @@ fn iks_property_set(
 }
 
 /// `IDirectSound3DListener8`: setters/getters 3D (no-op).
+// ---------------------------------------------------------------------------
+// DirectSound: armazenamento de estado (volume/pan/frequência/formato/caps/3D).
+//
+// O áudio continua mudo (não há saída de som), mas os getters devolvem os
+// valores que os setters guardaram — o comportamento que os jogos esperam do
+// DirectSound real. Os defaults seguem o dsound.h / Microsoft Learn
+// (defaults de DS3DBUFFER/DS3DLISTENER, DSCAPS/DSBCAPS).
+// ---------------------------------------------------------------------------
+
+/// Slots de dados do `IDirectSound8` (criado com 8 slots em
+/// `direct_sound_create8`).
+const DS8_COOP_LEVEL: usize = 0; // DSSCL_NORMAL(1) por default
+const DS8_HWND: usize = 1;
+const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
+
+/// Slots de dados do `IDirectSoundBuffer8` (criado com 11 slots).
+const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
+const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
+const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
+const DSBUF_BYTES: usize = 3; // dwBufferBytes do DSBUFFERDESC
+const DSBUF_DESC_FLAGS: usize = 4; // dwFlags do DSBUFFERDESC
+const DSBUF_FMT_INIT: usize = 5; // 1 = formato armazenado nos slots 6..=10
+// Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
+
+/// WAVEFORMATEX default (PCM 22050 Hz estéreo 16-bit) — o formato do buffer
+/// primário quando o jogo não passa formato no DSBUFFERDESC.
+const DSBUF_DEFAULT_FMT: [u8; 18] = [
+    0x01, 0x00, // wFormatTag = WAVE_FORMAT_PCM
+    0x02, 0x00, // nChannels = 2
+    0x22, 0x56, 0x00, 0x00, // nSamplesPerSec = 22050
+    0x88, 0x58, 0x01, 0x00, // nAvgBytesPerSec = 88200
+    0x04, 0x00, // nBlockAlign = 4
+    0x10, 0x00, // wBitsPerSample = 16
+    0x00, 0x00, // cbSize = 0
+];
+
+/// Lê o WAVEFORMATEX (18 bytes) guardado nos slots 6..=10 do buffer.
+fn dsbuf_fmt(m: &Machine, this: Address) -> [u8; 18] {
+    let mut fmt = [0u8; 18];
+    for (i, slot) in (6..=10usize).enumerate() {
+        let v = m.com_data(this, slot);
+        for (j, b) in v.to_le_bytes().iter().enumerate() {
+            if i * 4 + j < 18 {
+                fmt[i * 4 + j] = *b;
+            }
+        }
+    }
+    fmt
+}
+
+/// Guarda o WAVEFORMATEX (18 bytes) nos slots 6..=10 do buffer.
+fn dsbuf_set_fmt(m: &mut Machine, this: Address, fmt: &[u8; 18]) {
+    for (i, slot) in (6..=10usize).enumerate() {
+        let mut bytes = [0u8; 4];
+        for j in 0..4 {
+            if i * 4 + j < 18 {
+                bytes[j] = fmt[i * 4 + j];
+            }
+        }
+        m.com_set_data(this, slot, u32::from_le_bytes(bytes));
+    }
+    m.com_set_data(this, DSBUF_FMT_INIT, 1);
+}
+
+/// Frequência de reprodução do buffer: o valor guardado, ou o nSamplesPerSec
+/// do formato (default 22050 Hz) quando nunca foi alterada.
+fn dsbuf_freq(m: &Machine, this: Address) -> u32 {
+    let f = m.com_data(this, DSBUF_FREQ);
+    if f != 0 {
+        return f;
+    }
+    let fmt = if m.com_data(this, DSBUF_FMT_INIT) != 0 {
+        dsbuf_fmt(m, this)
+    } else {
+        DSBUF_DEFAULT_FMT
+    };
+    u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]])
+}
+
+/// DS3DBUFFER default (64 bytes = 16 slots): posição/velocidade (0,0,0),
+/// ângulos de cone 360/360, orientação do cone (0,0,1), volume fora do cone
+/// 0 dB, min/max distance 1.0/1e9, modo normal.
+fn ds3d_buffer_defaults() -> [u32; 16] {
+    let mut d = [0u32; 16];
+    d[0] = 64; // dwSize
+    d[7] = 360; // dwInsideConeAngle (DS3D_DEFAULTCONEANGLE)
+    d[8] = 360; // dwOutsideConeAngle
+    d[11] = 0x3F80_0000; // vConeOrientation.z = 1.0
+    d[12] = 0; // lConeOutsideVolume = 0 dB (DS3D_DEFAULTCONEOUTSIDEVOLUME)
+    d[13] = 0x3F80_0000; // flMinDistance = 1.0 (DS3D_DEFAULTMINDISTANCE)
+    d[14] = 0x4E6E_6B28; // flMaxDistance = 1e9 (DS3D_DEFAULTMAXDISTANCE)
+    d[15] = 0; // dwMode = DS3DMODE_NORMAL
+    d
+}
+
+/// DS3DLISTENER default (64 bytes = 16 slots): posição/velocidade (0,0,0),
+/// frente (0,0,1), topo (0,1,0), distance/rolloff/doppler = 1.0.
+fn ds3d_listener_defaults() -> [u32; 16] {
+    let mut d = [0u32; 16];
+    d[0] = 64; // dwSize
+    d[9] = 0x3F80_0000; // vOrientFront.z = 1.0
+    d[11] = 0x3F80_0000; // vOrientTop.y = 1.0
+    d[13] = 0x3F80_0000; // flDistanceFactor = 1.0
+    d[14] = 0x3F80_0000; // flRolloffFactor = 1.0
+    d[15] = 0x3F80_0000; // flDopplerFactor = 1.0
+    d
+}
+
+/// Copia o struct 3D (DS3DBUFFER/DS3DLISTENER, até 64 bytes) do guest para os
+/// 16 slots do objeto.
+fn ds3d_store(m: &mut Machine, this: Address, p: Address, size: u32) {
+    if p == 0 {
+        return;
+    }
+    let n = (size as usize).min(64);
+    let mut buf = vec![0u8; n];
+    if m.memory_read_buf(p, &mut buf).is_err() {
+        return;
+    }
+    for (i, chunk) in buf.chunks(4).enumerate() {
+        let mut b = [0u8; 4];
+        b[..chunk.len()].copy_from_slice(chunk);
+        m.com_set_data(this, i, u32::from_le_bytes(b));
+    }
+}
+
+/// Copia os 64 bytes dos 16 slots do objeto para o guest.
+fn ds3d_load(m: &mut Machine, this: Address, out: Address) {
+    if out == 0 {
+        return;
+    }
+    let mut buf = [0u8; 64];
+    for i in 0..16 {
+        buf[i * 4..i * 4 + 4].copy_from_slice(&m.com_data(this, i).to_le_bytes());
+    }
+    let _ = m.memory_write_buf(out, &buf);
+}
+
+/// Escreve 3 floats (bits u32) no guest.
+fn ds_write_vec3(m: &mut Machine, out: Address, v: (u32, u32, u32)) -> EmuResult<()> {
+    if out != 0 {
+        m.memory_write_u32(out, v.0)?;
+        m.memory_write_u32(out + 4, v.1)?;
+        m.memory_write_u32(out + 8, v.2)?;
+    }
+    Ok(())
+}
+
+/// Lê 3 floats (bits u32) do guest (NULL vira (0,0,0)).
+fn ds_read_vec3(m: &mut Machine, p: Address) -> EmuResult<(u32, u32, u32)> {
+    if p == 0 {
+        return Ok((0, 0, 0));
+    }
+    Ok((
+        m.memory_read_u32(p)?,
+        m.memory_read_u32(p + 4)?,
+        m.memory_read_u32(p + 8)?,
+    ))
+}
+
+/// Erro DirectSound: DSERR_INVALIDPARAM.
+const DSERR_INVALIDPARAM: u32 = 0x8878_000A;
+
+/// `IDirectSound3DListener8`: os getters devolvem o estado guardado pelos
+/// setters (defaults de DS3DLISTENER); o áudio continua mudo.
 fn idirect_sound_3d_listener8(
     m: &mut Machine,
     index: usize,
@@ -2029,45 +2194,143 @@ fn idirect_sound_3d_listener8(
         0 => query_interface(m, this, args),
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
-        // GetAllParameters(pParams)
+        // GetAllParameters(pParams): DS3DLISTENER (64 bytes).
         3 => {
+            ds3d_load(m, this, args[0]);
+            Ok((0, 1))
+        }
+        // GetDistanceFactor(pValue)
+        4 => {
             let out = args[0];
             if out != 0 {
-                let zeros = vec![0u8; 64];
-                let _ = m.memory_write_buf(out, &zeros);
+                m.memory_write_u32(out, m.com_data(this, 13))?;
             }
             Ok((0, 1))
         }
-        // Get* (pValue / pVector)
-        4..=9 => {
+        // GetDopplerFactor(pValue)
+        5 => {
             let out = args[0];
             if out != 0 {
-                let zeros = vec![0u8; 12];
-                let _ = m.memory_write_buf(out, &zeros);
+                m.memory_write_u32(out, m.com_data(this, 15))?;
             }
+            Ok((0, 1))
+        }
+        // GetOrientation(pvOrientFront, pvOrientTop)
+        6 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 7),
+                    m.com_data(this, 8),
+                    m.com_data(this, 9),
+                ),
+            )?;
+            ds_write_vec3(
+                m,
+                args[1],
+                (
+                    m.com_data(this, 10),
+                    m.com_data(this, 11),
+                    m.com_data(this, 12),
+                ),
+            )?;
+            Ok((0, 2))
+        }
+        // GetPosition(pVector)
+        7 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 1),
+                    m.com_data(this, 2),
+                    m.com_data(this, 3),
+                ),
+            )?;
+            Ok((0, 1))
+        }
+        // GetRolloffFactor(pValue)
+        8 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 14))?;
+            }
+            Ok((0, 1))
+        }
+        // GetVelocity(pVector)
+        9 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 4),
+                    m.com_data(this, 5),
+                    m.com_data(this, 6),
+                ),
+            )?;
             Ok((0, 1))
         }
         // SetAllParameters(pcDs3dListener)
-        10 => Ok((0, 1)),
+        10 => {
+            let p = args[0];
+            let size = if p != 0 {
+                m.memory_read_u32(p).unwrap_or(64)
+            } else {
+                0
+            };
+            ds3d_store(m, this, p, size);
+            Ok((0, 1))
+        }
         // SetDistanceFactor(fValue, dwApply)
-        11 => Ok((0, 2)),
+        11 => {
+            m.com_set_data(this, 13, args[0]);
+            Ok((0, 2))
+        }
         // SetDopplerFactor(fValue, dwApply)
-        12 => Ok((0, 2)),
+        12 => {
+            m.com_set_data(this, 15, args[0]);
+            Ok((0, 2))
+        }
         // SetOrientation(fXFront, fYFront, fZFront, fXTop, fYTop, fZTop, dwApply)
-        13 => Ok((0, 7)),
+        13 => {
+            m.com_set_data(this, 7, args[0]);
+            m.com_set_data(this, 8, args[1]);
+            m.com_set_data(this, 9, args[2]);
+            m.com_set_data(this, 10, args[3]);
+            m.com_set_data(this, 11, args[4]);
+            m.com_set_data(this, 12, args[5]);
+            Ok((0, 7))
+        }
         // SetPosition(fX, fY, fZ, dwApply)
-        14 => Ok((0, 4)),
+        14 => {
+            m.com_set_data(this, 1, args[0]);
+            m.com_set_data(this, 2, args[1]);
+            m.com_set_data(this, 3, args[2]);
+            Ok((0, 4))
+        }
         // SetRolloffFactor(fValue, dwApply)
-        15 => Ok((0, 2)),
+        15 => {
+            m.com_set_data(this, 14, args[0]);
+            Ok((0, 2))
+        }
         // SetVelocity(fX, fY, fZ, dwApply)
-        16 => Ok((0, 4)),
-        // CommitDeferredSettings
+        16 => {
+            m.com_set_data(this, 4, args[0]);
+            m.com_set_data(this, 5, args[1]);
+            m.com_set_data(this, 6, args[2]);
+            Ok((0, 4))
+        }
+        // CommitDeferredSettings: os settings diferidos já foram aplicados
+        // imediatamente no nosso store.
         17 => Ok((0, 0)),
         _ => Ok((0, 0)),
     }
 }
 
-/// `IDirectSoundNotify8`: só `IUnknown` e `SetNotificationPositions` (no-op).
+/// `IDirectSoundNotify8`: `SetNotificationPositions` guarda as posições
+/// (os eventos nunca disparam — o áudio é mudo — mas o array fica
+/// armazenado como no DirectSound real).
 fn idirect_sound_notify8(
     m: &mut Machine,
     index: usize,
@@ -2078,13 +2341,36 @@ fn idirect_sound_notify8(
         0 => query_interface(m, this, args),
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
-        // SetNotificationPositions(dwPositionNotifies, pcPositionNotifies)
-        3 => Ok((0, 2)),
+        // SetNotificationPositions(dwPositionNotifies, pcPositionNotifies):
+        // DSBPOSITIONNOTIFY = {dwOffset(4), hEventNotify(4)} por entrada.
+        3 => {
+            let count = args[0];
+            let p = args[1];
+            m.com_set_data(this, 0, count);
+            if count > 0 && p != 0 {
+                let nbytes = count.saturating_mul(8);
+                let block = m.guest_alloc(nbytes, 4);
+                if block != 0 {
+                    let mut buf = vec![0u8; nbytes as usize];
+                    if m.memory_read_buf(p, &mut buf).is_ok() {
+                        let _ = m.memory_write_buf(block, &buf);
+                    }
+                    m.com_set_data(this, 1, block);
+                }
+            }
+            Ok((0, 2))
+        }
         _ => Ok((0, 0)),
     }
 }
 
-/// `IDirectSound3DBuffer8`: setters/getters 3D (no-op; áudio mudo).
+/// `IDirectSound3DBuffer8`: os getters devolvem o estado guardado pelos
+/// setters (defaults de DS3DBUFFER); o áudio continua mudo.
+///
+/// Correção em relação ao código anterior: `GetConeAngles` recebe DOIS
+/// ponteiros (inside/outside) e `GetMaxDistance`/`GetMinDistance`/`GetMode`
+/// recebem UM u32 — o código antigo escrevia 12 bytes no primeiro ponteiro,
+/// corrompendo a memória do guest além da variável de saída.
 fn idirect_sound_3d_buffer8(
     m: &mut Machine,
     index: usize,
@@ -2095,46 +2381,155 @@ fn idirect_sound_3d_buffer8(
         0 => query_interface(m, this, args),
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
-        // GetAllParameters(pParams)
+        // GetAllParameters(pParams): DS3DBUFFER (64 bytes).
         3 => {
-            let out = args[0];
-            if out != 0 {
-                let zeros = vec![0u8; 64];
-                let _ = m.memory_write_buf(out, &zeros);
-            }
+            ds3d_load(m, this, args[0]);
             Ok((0, 1))
         }
-        // Get* (pValue): ConeOutsideVolume/Position(3 floats)/Velocity(3) etc.
+        // GetConeOutsideVolume(pValue)
         4 => {
             let out = args[0];
             if out != 0 {
-                m.memory_write_u32(out, 0)?;
+                m.memory_write_u32(out, m.com_data(this, 12))?;
             }
             Ok((0, 1))
         }
-        // GetConeOrientation/GetPosition/GetVelocity(pVector): 3 floats
-        5..=11 => {
+        // GetConeOrientation(pVector)
+        5 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 9),
+                    m.com_data(this, 10),
+                    m.com_data(this, 11),
+                ),
+            )?;
+            Ok((0, 1))
+        }
+        // GetConeAngles(pdwInside, pdwOutside)
+        6 => {
+            let inside = args[0];
+            let outside = args[1];
+            if inside != 0 {
+                m.memory_write_u32(inside, m.com_data(this, 7))?;
+            }
+            if outside != 0 {
+                m.memory_write_u32(outside, m.com_data(this, 8))?;
+            }
+            Ok((0, 2))
+        }
+        // GetMaxDistance(pValue)
+        7 => {
             let out = args[0];
             if out != 0 {
-                let zeros = vec![0u8; 12];
-                let _ = m.memory_write_buf(out, &zeros);
+                m.memory_write_u32(out, m.com_data(this, 14))?;
             }
+            Ok((0, 1))
+        }
+        // GetMinDistance(pValue)
+        8 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 13))?;
+            }
+            Ok((0, 1))
+        }
+        // GetMode(pValue)
+        9 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, 15))?;
+            }
+            Ok((0, 1))
+        }
+        // GetPosition(pVector)
+        10 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 1),
+                    m.com_data(this, 2),
+                    m.com_data(this, 3),
+                ),
+            )?;
+            Ok((0, 1))
+        }
+        // GetVelocity(pVector)
+        11 => {
+            ds_write_vec3(
+                m,
+                args[0],
+                (
+                    m.com_data(this, 4),
+                    m.com_data(this, 5),
+                    m.com_data(this, 6),
+                ),
+            )?;
             Ok((0, 1))
         }
         // SetAllParameters(pParams)
-        12 => Ok((0, 1)),
+        12 => {
+            let p = args[0];
+            let size = if p != 0 {
+                m.memory_read_u32(p).unwrap_or(64)
+            } else {
+                0
+            };
+            ds3d_store(m, this, p, size);
+            Ok((0, 1))
+        }
         // SetConeOutsideVolume(lValue)
-        13 => Ok((0, 1)),
+        13 => {
+            m.com_set_data(this, 12, args[0]);
+            Ok((0, 1))
+        }
         // SetConeOrientation(pVector)
-        14 => Ok((0, 1)),
+        14 => {
+            let (x, y, z) = ds_read_vec3(m, args[0])?;
+            m.com_set_data(this, 9, x);
+            m.com_set_data(this, 10, y);
+            m.com_set_data(this, 11, z);
+            Ok((0, 1))
+        }
         // SetConeAngles(dwInside, dwOutside)
-        15 => Ok((0, 2)),
-        // SetMaxDistance / SetMinDistance(fValue)
-        16 | 17 => Ok((0, 1)),
+        15 => {
+            m.com_set_data(this, 7, args[0]);
+            m.com_set_data(this, 8, args[1]);
+            Ok((0, 2))
+        }
+        // SetMaxDistance(fValue)
+        16 => {
+            m.com_set_data(this, 14, args[0]);
+            Ok((0, 1))
+        }
+        // SetMinDistance(fValue)
+        17 => {
+            m.com_set_data(this, 13, args[0]);
+            Ok((0, 1))
+        }
         // SetMode(dwMode)
-        18 => Ok((0, 1)),
-        // SetPosition / SetVelocity(pVector)
-        19 | 20 => Ok((0, 1)),
+        18 => {
+            m.com_set_data(this, 15, args[0]);
+            Ok((0, 1))
+        }
+        // SetPosition(pVector)
+        19 => {
+            let (x, y, z) = ds_read_vec3(m, args[0])?;
+            m.com_set_data(this, 1, x);
+            m.com_set_data(this, 2, y);
+            m.com_set_data(this, 3, z);
+            Ok((0, 1))
+        }
+        // SetVelocity(pVector)
+        20 => {
+            let (x, y, z) = ds_read_vec3(m, args[0])?;
+            m.com_set_data(this, 4, x);
+            m.com_set_data(this, 5, y);
+            m.com_set_data(this, 6, z);
+            Ok((0, 1))
+        }
         _ => Ok((0, 0)),
     }
 }
@@ -2176,6 +2571,11 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         0x84, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
         0x60,
     ];
+    // IDirectSoundNotify = {B0210783-89CD-11D0-AF08-00A0C925CD16}
+    const IID_DSNOTIFY: [u8; 16] = [
+        0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25,
+        0xCD, 0x16,
+    ];
     // IID do objeto EAX DirectSound = {651B9AD0-0FC7-4AA9-9538-D89931010741}
     const IID_EAX: [u8; 16] = [
         0xD0, 0x9A, 0x1B, 0x65, 0xC7, 0x0F, 0xA9, 0x4A, 0x95, 0x38, 0xD8, 0x99, 0x31, 0x01, 0x07,
@@ -2200,6 +2600,8 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
             Some(("IKsPropertySet", crate::IKSPROPERTYSET))
         } else if kind == "IDirectSoundBuffer8" && guid == IID_DS3DBUFFER {
             Some(("IDirectSound3DBuffer8", crate::IDIRECTSOUND3DBUFFER8))
+        } else if kind == "IDirectSoundBuffer8" && guid == IID_DSNOTIFY {
+            Some(("IDirectSoundNotify8", crate::IDIRECTSOUNDNOTIFY8))
         } else if (kind == "IDirectSoundBuffer8" || kind == "IDirectSound8")
             && guid == IID_DS3DLISTENER
         {
@@ -2209,7 +2611,19 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         }
     };
     if let Some((k, methods)) = extra {
-        let obj = m.create_com_object(k, methods, vec![0; 4])?;
+        // Os objetos 3D guardam o struct inteiro (DS3DBUFFER/DS3DLISTENER,
+        // 64 bytes = 16 slots) e nascem com os defaults do DirectSound.
+        let (data, defaults): (Vec<u32>, Option<[u32; 16]>) = match k {
+            "IDirectSound3DBuffer8" => (vec![0; 16], Some(ds3d_buffer_defaults())),
+            "IDirectSound3DListener8" => (vec![0; 16], Some(ds3d_listener_defaults())),
+            _ => (vec![0; 4], None),
+        };
+        let obj = m.create_com_object(k, methods, data)?;
+        if let Some(d) = defaults {
+            for (i, v) in d.iter().enumerate() {
+                m.com_set_data(obj, i, *v);
+            }
+        }
         if out != 0 {
             m.memory_write_u32(out, obj)?;
         }
@@ -2256,7 +2670,9 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
     }
 }
 
-/// `IDirectSound8`: só o suficiente para o engine (o áudio ainda é mudo).
+/// `IDirectSound8`: caps reais (DSCAPS), cooperative level e speaker config
+/// guardados; `CreateSoundBuffer` lê o DSBUFFERDESC e inicializa o estado
+/// do buffer (tamanho, flags, formato). O áudio continua mudo.
 fn idirect_sound8(
     m: &mut Machine,
     index: usize,
@@ -2269,51 +2685,120 @@ fn idirect_sound8(
         2 => Ok((0, 0)),                     // Release
         // CreateSoundBuffer(pDesc, ppBuffer, pUnkOuter)
         3 => {
+            let desc = args[0];
             let out = args[1];
+            // DSBUFFERDESC (20 bytes): dwSize(0), dwFlags(4),
+            // dwBufferBytes(8), dwReserved(12), lpwfxFormat(16).
+            let (bytes, flags, fmt) = if desc != 0 {
+                let b = m.memory_read_u32(desc + 8).unwrap_or(0);
+                let f = m.memory_read_u32(desc + 4).unwrap_or(0);
+                let pfmt = m.memory_read_u32(desc + 16).unwrap_or(0);
+                let fmt = if pfmt != 0 {
+                    let mut buf = [0u8; 18];
+                    if m.memory_read_buf(pfmt, &mut buf).is_ok() {
+                        Some(buf)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (b, f, fmt)
+            } else {
+                (0, 0, None)
+            };
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
-                vec![0; 4],
+                vec![0; 11],
             )?;
+            m.com_set_data(buf, DSBUF_BYTES, bytes);
+            m.com_set_data(buf, DSBUF_DESC_FLAGS, flags);
+            if let Some(f) = fmt {
+                dsbuf_set_fmt(m, buf, &f);
+                let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
+                if rate != 0 {
+                    m.com_set_data(buf, DSBUF_FREQ, rate);
+                }
+            }
             if out != 0 {
                 m.memory_write_u32(out, buf)?;
             }
             Ok((0, 3))
         }
-        // GetCaps(pCaps)
+        // GetCaps(pCaps): DSCAPS (96 bytes). O chamador deve preencher
+        // dwSize; menor que 96 é DSERR_INVALIDPARAM (como no Wine).
         4 => {
             let out = args[0];
-            if out != 0 {
-                let zeros = vec![0u8; 96];
-                let _ = m.memory_write_buf(out, &zeros);
+            if out == 0 {
+                return Ok((DSERR_INVALIDPARAM, 1));
             }
+            let size = m.memory_read_u32(out).unwrap_or(0);
+            if size < 96 {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            let mut caps = [0u32; 24];
+            caps[0] = 96; // dwSize
+            // Emulado (sem hardware): estéreo 16-bit, taxa contínua,
+            // driver emulado, secundários estéreo 16-bit.
+            caps[1] = 0x0000_0A3A; // dwFlags
+            caps[2] = 8000; // dwMinSecondarySampleRate
+            caps[3] = 48000; // dwMaxSecondarySampleRate
+            caps[4] = 1; // dwPrimaryBuffers
+            // dwMaxHwMixing*/dwFreeHwMixing*/dwMaxHw3D*/dwFreeHw3D* = 0
+            // (sem mistura 3D/hardware); dwTotalHwMemBytes/dwFreeHwMemBytes/
+            // dwMaxContigFreeHwMemBytes/dwUnlockTransferRateHwBuffers/
+            // dwPlayCpu/dwReserved1/dwReserved2 = 0.
+            let mut buf = [0u8; 96];
+            for (i, v) in caps.iter().enumerate() {
+                buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            m.memory_write_buf(out, &buf)?;
             Ok((0, 1))
         }
-        // DuplicateSoundBuffer(pOriginal, ppDuplicate)
+        // DuplicateSoundBuffer(pOriginal, ppDuplicate): o duplicado herda o
+        // estado do original (volume/pan/frequência/formato/tamanho).
         5 => {
+            let orig = args[0];
             let out = args[1];
+            let mut data = vec![0u32; 11];
+            for (i, v) in data.iter_mut().enumerate() {
+                *v = m.com_data(orig, i);
+            }
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
-                vec![0; 4],
+                data,
             )?;
             if out != 0 {
                 m.memory_write_u32(out, buf)?;
             }
             Ok((0, 2))
         }
-        // SetCooperativeLevel(hwnd, level)
-        6 => Ok((0, 2)),
+        // SetCooperativeLevel(hwnd, level): DSSCL_NORMAL(1)..WRITEPRIMARY(4).
+        6 => {
+            let level = args[1];
+            if !(1..=4).contains(&level) {
+                return Ok((DSERR_INVALIDPARAM, 2));
+            }
+            m.com_set_data(this, DS8_HWND, args[0]);
+            m.com_set_data(this, DS8_COOP_LEVEL, level);
+            Ok((0, 2))
+        }
         7 => Ok((0, 0)), // Compact
         // GetSpeakerConfig(pConfig)
         8 => {
             let out = args[0];
             if out != 0 {
-                m.memory_write_u32(out, 0)?;
+                m.memory_write_u32(out, m.com_data(this, DS8_SPEAKER_CONFIG))?;
             }
             Ok((0, 1))
         }
-        9 => Ok((0, 1)),  // SetSpeakerConfig
+        // SetSpeakerConfig(dwConfig)
+        9 => {
+            m.com_set_data(this, DS8_SPEAKER_CONFIG, args[0]);
+            Ok((0, 1))
+        }
         10 => Ok((0, 1)), // Initialize
         11 => Ok((0, 1)), // VerifyCertification
         _ => Ok((0, 0)),
@@ -2331,13 +2816,32 @@ fn idirect_sound_buffer8(
         0 => query_interface(m, this, args),
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
-        // GetCaps(pCaps)
+        // GetCaps(pCaps): DSBCAPS (20 bytes). O chamador deve preencher
+        // dwSize; menor que 20 é DSERR_INVALIDPARAM (como no Wine).
         3 => {
             let out = args[0];
-            if out != 0 {
-                let zeros = vec![0u8; 20];
-                let _ = m.memory_write_buf(out, &zeros);
+            if out == 0 {
+                return Ok((DSERR_INVALIDPARAM, 1));
             }
+            let size = m.memory_read_u32(out).unwrap_or(0);
+            if size < 20 {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            // O buffer é software: tira LOCHARDWARE e põe LOCCOFTWARE.
+            let flags = (m.com_data(this, DSBUF_DESC_FLAGS) & !0x4) | 0x8;
+            let fmt = if m.com_data(this, DSBUF_FMT_INIT) != 0 {
+                dsbuf_fmt(m, this)
+            } else {
+                DSBUF_DEFAULT_FMT
+            };
+            let rate = u32::from_le_bytes([fmt[8], fmt[9], fmt[10], fmt[11]]);
+            let mut buf = [0u8; 20];
+            buf[0..4].copy_from_slice(&20u32.to_le_bytes()); // dwSize
+            buf[4..8].copy_from_slice(&flags.to_le_bytes()); // dwFlags
+            buf[8..12].copy_from_slice(&m.com_data(this, DSBUF_BYTES).to_le_bytes());
+            buf[12..16].copy_from_slice(&rate.to_le_bytes()); // dwUnlockTransferRate
+            buf[16..20].copy_from_slice(&0u32.to_le_bytes()); // dwPlayCpu
+            m.memory_write_buf(out, &buf)?;
             Ok((0, 1))
         }
         // GetCurrentPosition(pPlay, pWrite)
@@ -2357,20 +2861,51 @@ fn idirect_sound_buffer8(
             }
             Ok((0, 2))
         }
-        // GetFormat(pFormat, size, pSizeWritten)
+        // GetFormat(pFormat, dwSize, pdwSizeWritten): devolve o formato
+        // guardado (ou o default PCM 22050 Hz). dwSize < 18 é
+        // DSERR_INVALIDPARAM.
         5 => {
             let out = args[0];
+            let size = args[1];
+            let written = args[2];
+            if written != 0 {
+                m.memory_write_u32(written, 18)?;
+            }
             if out != 0 {
-                let zeros = vec![0u8; 18];
-                let _ = m.memory_write_buf(out, &zeros);
+                if size < 18 {
+                    return Ok((DSERR_INVALIDPARAM, 3));
+                }
+                let fmt = if m.com_data(this, DSBUF_FMT_INIT) != 0 {
+                    dsbuf_fmt(m, this)
+                } else {
+                    DSBUF_DEFAULT_FMT
+                };
+                m.memory_write_buf(out, &fmt)?;
             }
             Ok((0, 3))
         }
-        // GetVolume / GetPan / GetFrequency (pValue)
-        6..=8 => {
+        // GetVolume(pValue): o volume guardado (default 0 = DSBVOLUME_MAX).
+        6 => {
             let out = args[0];
             if out != 0 {
-                m.memory_write_u32(out, 0)?;
+                m.memory_write_u32(out, m.com_data(this, DSBUF_VOLUME))?;
+            }
+            Ok((0, 1))
+        }
+        // GetPan(pValue): o pan guardado (default 0 = centro).
+        7 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, m.com_data(this, DSBUF_PAN))?;
+            }
+            Ok((0, 1))
+        }
+        // GetFrequency(pValue): a frequência guardada, ou o nSamplesPerSec
+        // do formato (default 22050 Hz).
+        8 => {
+            let out = args[0];
+            if out != 0 {
+                m.memory_write_u32(out, dsbuf_freq(m, this))?;
             }
             Ok((0, 1))
         }
@@ -2426,14 +2961,51 @@ fn idirect_sound_buffer8(
         12 => Ok((0, 3)),
         // SetCurrentPosition(dwNewPosition)
         13 => Ok((0, 1)),
-        // SetFormat(pcfxFormat)
-        14 => Ok((0, 1)),
-        // SetVolume(lVolume)
-        15 => Ok((0, 1)),
-        // SetPan(lPan)
-        16 => Ok((0, 1)),
-        // SetFrequency(dwFrequency)
-        17 => Ok((0, 1)),
+        // SetFormat(pcfxFormat): guarda o formato; a frequência passa a ser
+        // o nSamplesPerSec do novo formato. NULL é DSERR_INVALIDPARAM.
+        14 => {
+            let p = args[0];
+            if p == 0 {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            let mut fmt = [0u8; 18];
+            if m.memory_read_buf(p, &mut fmt).is_err() {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            dsbuf_set_fmt(m, this, &fmt);
+            let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+            if rate != 0 {
+                m.com_set_data(this, DSBUF_FREQ, rate);
+            }
+            Ok((0, 1))
+        }
+        // SetVolume(lVolume): DSBVOLUME_MIN(-10000)..DSBVOLUME_MAX(0).
+        15 => {
+            let v = args[0] as i32;
+            if !(-10000..=0).contains(&v) {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            m.com_set_data(this, DSBUF_VOLUME, args[0]);
+            Ok((0, 1))
+        }
+        // SetPan(lPan): -10000 (esquerda)..10000 (direita).
+        16 => {
+            let v = args[0] as i32;
+            if !(-10000..=10000).contains(&v) {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            m.com_set_data(this, DSBUF_PAN, args[0]);
+            Ok((0, 1))
+        }
+        // SetFrequency(dwFrequency): DSBFREQUENCY_MIN(100)..MAX(100000).
+        17 => {
+            let f = args[0];
+            if !(100..=100000).contains(&f) {
+                return Ok((DSERR_INVALIDPARAM, 1));
+            }
+            m.com_set_data(this, DSBUF_FREQ, f);
+            Ok((0, 1))
+        }
         // Stop
         18 => Ok((0, 0)),
         // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2)
@@ -2460,6 +3032,29 @@ const D3D8_MODES: [(u32, u32); 8] = [
     (1600, 1200),
     (1920, 1080),
 ];
+
+/// Formatos de display/back buffer que o emulador aceita (o backend
+/// renderiza A8R8G8B8/X8R8G8B8/R5G6B5/X1R5G5B5/A1R5G5B5/A4R4G4B4).
+fn d3d_is_display_format(fmt: u32) -> bool {
+    matches!(fmt, 21 | 22 | 23 | 24 | 25 | 26)
+}
+
+/// Formatos de textura que o backend aceita (ver
+/// `d3d_fmt_to_texture_format`).
+fn d3d_is_texture_format(fmt: u32) -> bool {
+    matches!(
+        fmt,
+        21 | 22 | 23 | 24 | 25 | 26 | 28 | 41 | 50 | 51 | 60 | 75 | 80 | 827611204 | 861165636
+            | 894720068
+    )
+}
+
+/// Formatos de depth/stencil que o emulador suporta (D8VK §5.1: D32 (71),
+/// D15S1 (73) e D24X4S4 (79) não são suportados como depth/stencil — o
+/// mesmo corte do `CheckDepthStencilMatch`).
+fn d3d_is_depth_format(fmt: u32) -> bool {
+    matches!(fmt, 70 | 75 | 77 | 80)
+}
 
 fn idirect3d8(
     m: &mut Machine,
@@ -2546,12 +3141,85 @@ fn idirect3d8(
             }
             Ok((0, 2))
         }
-        // CheckDeviceType(adapter, type, adapterfmt, backbufferfmt, windowed)
-        9 => Ok((0, 5)),
-        // CheckDeviceFormat(adapter, type, adapterfmt, usage, rtype, rfmt)
-        10 => Ok((0, 6)),
-        // CheckDeviceMultiSampleType(adapter, type, fmt, windowed, mstype)
-        11 => Ok((0, 5)),
+        // CheckDeviceType(adapter, type, adapterfmt, backbufferfmt, windowed):
+        // o único adaptador é 0 e o único tipo é HAL (1). Os formatos de
+        // adaptador e de back buffer têm que ser formatos de display que o
+        // backend renderiza; D3DFMT_UNKNOWN (0) é INVALIDCALL.
+        9 => {
+            let adapter = args[0];
+            let dev_type = args[1];
+            let adapter_fmt = args[2];
+            let back_fmt = args[3];
+            if adapter != 0 || adapter_fmt == 0 || back_fmt == 0 {
+                Ok((D3DERR_INVALIDCALL, 5))
+            } else if dev_type != 1 {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            } else if !d3d_is_display_format(adapter_fmt)
+                || !d3d_is_display_format(back_fmt)
+            {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            } else {
+                Ok((0, 5))
+            }
+        }
+        // CheckDeviceFormat(adapter, type, adapterfmt, usage, rtype, rfmt):
+        // valida o formato para o uso pedido (render target, depth/stencil
+        // ou textura/vertex/index buffer). D3DFMT_UNKNOWN (0) é INVALIDCALL.
+        10 => {
+            let adapter = args[0];
+            let dev_type = args[1];
+            let adapter_fmt = args[2];
+            let usage = args[3];
+            let rtype = args[4];
+            let fmt = args[5];
+            if adapter != 0 || adapter_fmt == 0 || fmt == 0 {
+                Ok((D3DERR_INVALIDCALL, 6))
+            } else if dev_type != 1 {
+                Ok((D3DERR_NOTAVAILABLE, 6))
+            } else if !d3d_is_display_format(adapter_fmt) {
+                Ok((D3DERR_NOTAVAILABLE, 6))
+            } else {
+                // D3DUSAGE_DEPTHSTENCIL = 0x2, D3DUSAGE_RENDERTARGET = 0x1.
+                let ok = if usage & 0x2 != 0 {
+                    d3d_is_depth_format(fmt)
+                } else if usage & 0x1 != 0 {
+                    d3d_is_display_format(fmt)
+                } else {
+                    match rtype {
+                        // D3DRTYPE_VERTEXBUFFER = 6: só VERTEXDATA (100).
+                        6 => fmt == 100,
+                        // D3DRTYPE_INDEXBUFFER = 7: INDEX16 (101)/INDEX32 (102).
+                        7 => matches!(fmt, 101 | 102),
+                        // SURFACE/VOLUME/TEXTURE/VOLUMETEXTURE/CUBETEXTURE.
+                        _ => d3d_is_texture_format(fmt),
+                    }
+                };
+                if ok {
+                    Ok((0, 6))
+                } else {
+                    Ok((D3DERR_NOTAVAILABLE, 6))
+                }
+            }
+        }
+        // CheckDeviceMultiSampleType(adapter, type, fmt, windowed, mstype):
+        // o emulador não tem multisampling — só D3DMULTISAMPLE_NONE (0).
+        11 => {
+            let adapter = args[0];
+            let dev_type = args[1];
+            let fmt = args[2];
+            let ms_type = args[4];
+            if adapter != 0 || fmt == 0 {
+                Ok((D3DERR_INVALIDCALL, 5))
+            } else if dev_type != 1 {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            } else if !d3d_is_display_format(fmt) {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            } else if ms_type == 0 {
+                Ok((0, 5))
+            } else {
+                Ok((D3DERR_NOTAVAILABLE, 5))
+            }
+        }
         // CheckDepthStencilMatch(adapter, type, adapterfmt, rtf, dsf): o
         // D3D8 nativo não suporta `D32` (71), `D15S1` (73) nem `D24X4S4`
         // (79) como depth/stencil (D8VK §5.1) — recusa com NOTAVAILABLE.
@@ -5898,5 +6566,34 @@ mod tests {
         assert_eq!(fvf_for_up(0, 28), Some(0x144));
         assert_eq!(fvf_for_up(0, 36), Some(0x152));
         assert_eq!(fvf_for_up(0, 20), None);
+    }
+
+    #[test]
+    fn check_device_formatos() {
+        // Display/back buffer: os formatos que o backend renderiza.
+        for fmt in [21, 22, 23, 24, 25, 26] {
+            assert!(d3d_is_display_format(fmt), "fmt {fmt} é display");
+        }
+        for fmt in [0, 20, 28, 41, 50, 70, 75, 80, 100] {
+            assert!(!d3d_is_display_format(fmt), "fmt {fmt} não é display");
+        }
+        // Textura: os formatos de `d3d_fmt_to_texture_format` (+ DXT5).
+        for fmt in [21, 22, 23, 24, 25, 26, 28, 41, 50, 51, 60, 75, 80] {
+            assert!(d3d_is_texture_format(fmt), "fmt {fmt} é textura");
+        }
+        assert!(d3d_is_texture_format(827611204)); // DXT1
+        assert!(d3d_is_texture_format(861165636)); // DXT3
+        assert!(d3d_is_texture_format(894720068)); // DXT5
+        for fmt in [0, 20, 27, 70, 71, 73, 77, 79, 100, 101] {
+            assert!(!d3d_is_texture_format(fmt), "fmt {fmt} não é textura");
+        }
+        // Depth/stencil: D16/D24S8/D24X8/D16_LOCKABLE; D32/D15S1/D24X4S4
+        // não (D8VK §5.1 — o mesmo corte do CheckDepthStencilMatch).
+        for fmt in [70, 75, 77, 80] {
+            assert!(d3d_is_depth_format(fmt), "fmt {fmt} é depth");
+        }
+        for fmt in [0, 21, 22, 71, 73, 79] {
+            assert!(!d3d_is_depth_format(fmt), "fmt {fmt} não é depth");
+        }
     }
 }

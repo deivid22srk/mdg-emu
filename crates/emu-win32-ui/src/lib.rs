@@ -14,6 +14,158 @@ const MAIN_HWND: u32 = 0x0001_0000;
 /// HINSTANCE sintético.
 const HINSTANCE: u32 = 0x0040_0000;
 
+/// Índices do `GetWindowLong`/`SetWindowLong`.
+const GWL_WNDPROC: i32 = -4;
+const GWL_HINSTANCE: i32 = -6;
+const GWL_STYLE: i32 = -16;
+const GWL_EXSTYLE: i32 = -20;
+const GWL_USERDATA: i32 = -21;
+
+/// Estado por janela, guardado num static (o mesmo padrão do `AUTOENTER`
+/// do PeekMessageA e do set de `acquired` do DirectInput). O emulador só
+/// tem uma janela principal, mas o store é chaveado por hwnd para o caso
+/// de diálogos.
+#[derive(Default)]
+struct WindowState {
+    /// `GetWindowLong`/`SetWindowLong` por índice (GWL_*).
+    longs: std::collections::HashMap<i32, u32>,
+    /// Título da janela (`SetWindowText`/`GetWindowText`).
+    title: String,
+    /// Nome da classe (`CreateWindowExA`) ou atom (0xC001).
+    class_name: String,
+    class_atom: u32,
+    /// Visibilidade (`ShowWindow`).
+    visible: bool,
+    /// Retângulo da janela (`SetWindowPos`/`MoveWindow`); `None` = nunca
+    /// posicionada (o `GetWindowRect` devolve o tamanho do display).
+    rect: Option<(i32, i32, i32, i32)>,
+}
+
+static WINDOWS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u32, WindowState>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn with_window<T>(hwnd: u32, f: impl FnOnce(&mut WindowState) -> T) -> T {
+    let mut map = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let state = map.entry(hwnd).or_default();
+    f(state)
+}
+
+fn window_title(hwnd: u32) -> String {
+    WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&hwnd)
+        .map(|w| w.title.clone())
+        .unwrap_or_default()
+}
+
+/// Tabela virtual-key → scan code (Set 1 do PS/2) e → char (sem Shift).
+/// Só as teclas que os jogos usam (setas, Enter, Esc, Espaço, letras,
+/// dígitos, F1–F12, numpad).
+fn vk_to_scancode(vk: u32) -> u32 {
+    match vk {
+        0x08 => 0x0E, // VK_BACK
+        0x09 => 0x0F, // VK_TAB
+        0x0D => 0x1C, // VK_RETURN
+        0x10 => 0x2A, // VK_SHIFT
+        0x11 => 0x1D, // VK_CONTROL
+        0x12 => 0x38, // VK_MENU (Alt)
+        0x1B => 0x01, // VK_ESCAPE
+        0x20 => 0x39, // VK_SPACE
+        0x25 => 0x4B, // VK_LEFT
+        0x26 => 0x48, // VK_UP
+        0x27 => 0x4D, // VK_RIGHT
+        0x28 => 0x50, // VK_DOWN
+        0x30 => 0x0B, // VK_0
+        0x31..=0x39 => vk - 0x31 + 0x02, // VK_1..VK_9
+        0x41 => 0x1E, // A
+        0x42 => 0x30, // B
+        0x43 => 0x2E, // C
+        0x44 => 0x20, // D
+        0x45 => 0x12, // E
+        0x46 => 0x21, // F
+        0x47 => 0x22, // G
+        0x48 => 0x23, // H
+        0x49 => 0x17, // I
+        0x4A => 0x24, // J
+        0x4B => 0x25, // K
+        0x4C => 0x26, // L
+        0x4D => 0x32, // M
+        0x4E => 0x31, // N
+        0x4F => 0x18, // O
+        0x50 => 0x19, // P
+        0x51 => 0x10, // Q
+        0x52 => 0x13, // R
+        0x53 => 0x1F, // S
+        0x54 => 0x14, // T
+        0x55 => 0x16, // U
+        0x56 => 0x2F, // V
+        0x57 => 0x11, // W
+        0x58 => 0x2D, // X
+        0x59 => 0x15, // Y
+        0x5A => 0x2C, // Z
+        0x60 => 0x52, // VK_NUMPAD0
+        0x61 => 0x4F, // VK_NUMPAD1
+        0x62 => 0x50, // VK_NUMPAD2
+        0x63 => 0x51, // VK_NUMPAD3
+        0x64 => 0x4B, // VK_NUMPAD4
+        0x65 => 0x4C, // VK_NUMPAD5
+        0x66 => 0x4D, // VK_NUMPAD6
+        0x67 => 0x47, // VK_NUMPAD7
+        0x68 => 0x48, // VK_NUMPAD8
+        0x69 => 0x49, // VK_NUMPAD9
+        0x6A => 0x37, // VK_MULTIPLY
+        0x6B => 0x4E, // VK_ADD
+        0x6D => 0x4A, // VK_SUBTRACT
+        0x6E => 0x53, // VK_DECIMAL
+        0x6F => 0x35, // VK_DIVIDE
+        0x70..=0x79 => vk - 0x70 + 0x3B, // VK_F1..VK_F10
+        0x7A => 0x57, // VK_F11
+        0x7B => 0x58, // VK_F12
+        0xA0 => 0x2A, // VK_LSHIFT
+        0xA1 => 0x36, // VK_RSHIFT
+        0xA2 => 0x1D, // VK_LCONTROL
+        0xA3 => 0x1D, // VK_RCONTROL (estendido)
+        0xA4 => 0x38, // VK_LMENU
+        0xA5 => 0x38, // VK_RMENU (estendido)
+        _ => 0,
+    }
+}
+
+/// Scan code (Set 1) → virtual key (o inverso de `vk_to_scancode` para as
+/// teclas da tabela; 0 quando o scan code não tem tecla).
+fn scancode_to_vk(sc: u32) -> u32 {
+    // Inverte a tabela percorrendo as teclas conhecidas.
+    for vk in 0x08u32..=0xA5 {
+        if vk_to_scancode(vk) == sc && sc != 0 {
+            return vk;
+        }
+    }
+    0
+}
+
+/// Virtual key → char (sem Shift, como o `MapVirtualKey` com
+/// MAPVK_VK_TO_CHAR): letras minúsculas, dígitos, espaço e controles.
+fn vk_to_char(vk: u32) -> u32 {
+    match vk {
+        0x08 => 0x08, // Backspace
+        0x09 => 0x09, // Tab
+        0x0D => 0x0D, // Enter -> CR
+        0x1B => 0x1B, // Escape
+        0x20 => 0x20, // Espaço
+        0x30..=0x39 => vk,       // dígitos
+        0x41..=0x5A => vk + 0x20, // letras minúsculas
+        0x60..=0x69 => vk - 0x60 + b'0' as u32, // numpad
+        0x6A => b'*' as u32,
+        0x6B => b'+' as u32,
+        0x6D => b'-' as u32,
+        0x6E => b'.' as u32,
+        0x6F => b'/' as u32,
+        _ => 0,
+    }
+}
+
 fn get_active_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(if ctx.main_hwnd() != 0 {
         ctx.main_hwnd()
@@ -47,6 +199,59 @@ fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(MAIN_HWND);
+    // Guarda classe/título/estilo/retângulo para o GetWindowLong,
+    // GetWindowText, FindWindowA e GetWindowRect.
+    // CreateWindowExA(exStyle, className, windowName, style, x, y, w, h,
+    // parent, menu, hInstance, param).
+    let class_arg = ctx.arg32(1).unwrap_or(0);
+    let title_arg = ctx.arg32(2).unwrap_or(0);
+    let style = ctx.arg32(3).unwrap_or(0);
+    let (mut x, mut y, mut w, mut h) = (
+        ctx.arg32(4).unwrap_or(0) as i32,
+        ctx.arg32(5).unwrap_or(0) as i32,
+        ctx.arg32(6).unwrap_or(0) as i32,
+        ctx.arg32(7).unwrap_or(0) as i32,
+    );
+    // CW_USEDEFAULT (0x80000000): usa o tamanho do display.
+    let (dw, dh) = ctx.display_size();
+    if w as u32 == 0x8000_0000 {
+        w = dw as i32;
+    }
+    if h as u32 == 0x8000_0000 {
+        h = dh as i32;
+    }
+    if x as u32 == 0x8000_0000 {
+        x = 0;
+    }
+    if y as u32 == 0x8000_0000 {
+        y = 0;
+    }
+    let class_name = if class_arg != 0 && class_arg >= 0x10000 {
+        ctx.memory_read_cstr(class_arg, 256)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let class_atom = if class_arg != 0 && class_arg < 0x10000 {
+        class_arg
+    } else {
+        0
+    };
+    let title = if title_arg != 0 {
+        ctx.memory_read_cstr(title_arg, 512)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    with_window(MAIN_HWND, |s| {
+        s.class_name = class_name;
+        s.class_atom = class_atom;
+        s.title = title;
+        s.longs.insert(GWL_STYLE, style);
+        s.rect = Some((x, y, w, h));
+    });
     // A ativação (WM_ACTIVATE/WM_SETFOCUS/WM_PAINT) é agendada no `Machine` e
     // injetada só depois que o engine abrir o `*.stream` do nível — evita
     // renderizar o primeiro frame com o mundo RenderWare ainda vazio.
@@ -76,7 +281,26 @@ fn get_client_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_window_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    get_client_rect(ctx)
+    // O retângulo guardado (CreateWindowExA/SetWindowPos/MoveWindow);
+    // sem retângulo guardado, o tamanho do display (comportamento antigo).
+    let hwnd = ctx.arg32(0)?;
+    let rect = ctx.arg32(1)?;
+    if rect != 0 {
+        let stored = WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&hwnd)
+            .and_then(|w| w.rect);
+        if let Some((x, y, w, h)) = stored {
+            ctx.memory_write_u32(rect, x as u32)?;
+            ctx.memory_write_u32(rect + 4, y as u32)?;
+            ctx.memory_write_u32(rect + 8, (x + w) as u32)?;
+            ctx.memory_write_u32(rect + 12, (y + h) as u32)?;
+        } else {
+            return get_client_rect(ctx);
+        }
+    }
+    Ok(1)
 }
 
 fn adjust_window_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -146,8 +370,17 @@ fn change_display_settings_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0) // DISP_CHANGE_SUCCESSFUL
 }
 
-fn show_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn show_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ShowWindow(hwnd, nCmdShow): devolve TRUE se a janela já estava
+    // visível antes. SW_HIDE (0) esconde; qualquer outro comando mostra.
+    let hwnd = ctx.arg32(0)?;
+    let cmd = ctx.arg32(1)?;
+    let was_visible = with_window(hwnd, |s| {
+        let prev = s.visible;
+        s.visible = cmd != 0;
+        prev
+    });
+    Ok(if was_visible { 1 } else { 0 })
 }
 
 fn update_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -163,15 +396,45 @@ fn validate_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Devolve 0; o jogo guarda o `this`/WndProc depois de SetWindowLongA.
-    let _index = ctx.arg32(1)?;
-    let (w, h) = ctx.display_size();
-    let _ = (w, h);
-    Ok(0)
+    // Devolve o valor guardado pelo SetWindowLongA; sem valor guardado,
+    // os defaults: GWL_STYLE = WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+    // GWL_HINSTANCE = o HINSTANCE sintético, o resto 0.
+    let hwnd = ctx.arg32(0)?;
+    let index = ctx.arg32(1)? as i32;
+    let v = with_window(hwnd, |s| {
+        if let Some(v) = s.longs.get(&index) {
+            *v
+        } else {
+            match index {
+                GWL_STYLE => 0x10CF_0000, // WS_OVERLAPPEDWINDOW|WS_VISIBLE
+                GWL_HINSTANCE => HINSTANCE,
+                _ => 0,
+            }
+        }
+    });
+    Ok(v)
 }
 
-fn set_window_long_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn set_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetWindowLongA(hwnd, index, value): guarda o valor e devolve o
+    // anterior. GWL_WNDPROC (-4) também troca o WndProc do Machine
+    // (subclassing — o novo proc passa a receber as mensagens).
+    let hwnd = ctx.arg32(0)?;
+    let index = ctx.arg32(1)? as i32;
+    let value = ctx.arg32(2)?;
+    let prev = with_window(hwnd, |s| {
+        let prev = s.longs.get(&index).copied().unwrap_or(match index {
+            GWL_STYLE => 0x10CF_0000,
+            GWL_HINSTANCE => HINSTANCE,
+            _ => 0,
+        });
+        s.longs.insert(index, value);
+        prev
+    });
+    if index == GWL_WNDPROC {
+        ctx.set_wndproc(value);
+    }
+    Ok(prev)
 }
 
 fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -241,8 +504,18 @@ fn char_upper_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn map_virtual_key_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn map_virtual_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MapVirtualKeyA(uCode, uMapType): MAPVK_VK_TO_VSC (0) e
+    // MAPVK_VSC_TO_VK_EX (3) usam a tabela; MAPVK_VSC_TO_VK (1) é o
+    // inverso; MAPVK_VK_TO_CHAR (2) devolve o char sem Shift.
+    let code = ctx.arg32(0)?;
+    let map_type = ctx.arg32(1)?;
+    Ok(match map_type {
+        0 | 3 => vk_to_scancode(code),
+        1 => scancode_to_vk(code),
+        2 => vk_to_char(code),
+        _ => 0,
+    })
 }
 
 fn system_parameters_info_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -250,18 +523,61 @@ fn system_parameters_info_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn pt_in_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Sempre "dentro"; suficiente para o menu responder.
-    let _ = ctx.arg32(0)?;
+    // PtInRect(lprc, pt): o POINT vem por valor (pt.x = arg1, pt.y = arg2).
+    // Dentro quando left <= x < right e top <= y < bottom.
+    let rc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    if rc == 0 {
+        return Ok(0);
+    }
+    let left = ctx.memory_read_u32(rc)? as i32;
+    let top = ctx.memory_read_u32(rc + 4)? as i32;
+    let right = ctx.memory_read_u32(rc + 8)? as i32;
+    let bottom = ctx.memory_read_u32(rc + 12)? as i32;
+    Ok(if x >= left && x < right && y >= top && y < bottom {
+        1
+    } else {
+        0
+    })
+}
+
+fn set_window_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetWindowPos(hwnd, hwndInsertAfter, x, y, cx, cy, flags): guarda o
+    // retângulo (SWP_NOMOVE=0x2 não move, SWP_NOSIZE=0x1 não redimensiona).
+    let hwnd = ctx.arg32(0)?;
+    let x = ctx.arg32(2)? as i32;
+    let y = ctx.arg32(3)? as i32;
+    let cx = ctx.arg32(4)? as i32;
+    let cy = ctx.arg32(5)? as i32;
+    let flags = ctx.arg32(6)?;
+    with_window(hwnd, |s| {
+        let (mut rx, mut ry, mut rw, mut rh) =
+            s.rect.unwrap_or((0, 0, 0, 0));
+        if flags & 0x2 == 0 {
+            rx = x;
+            ry = y;
+        }
+        if flags & 0x1 == 0 {
+            rw = cx;
+            rh = cy;
+        }
+        s.rect = Some((rx, ry, rw, rh));
+    });
     Ok(1)
 }
 
-fn set_window_pos(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(1)
-}
-
-/// `MoveWindow(hwnd, x, y, w, h, repaint)`: move/redimensiona a janela.
-/// O Batman chama na inicialização da janela; devolve TRUE (1).
-fn move_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+/// `MoveWindow(hwnd, x, y, w, h, repaint)`: move/redimensiona a janela e
+/// guarda o retângulo (o `GetWindowRect` passa a devolvê-lo).
+fn move_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let w = ctx.arg32(3)? as i32;
+    let h = ctx.arg32(4)? as i32;
+    with_window(hwnd, |s| {
+        s.rect = Some((x, y, w, h));
+    });
     Ok(1)
 }
 
@@ -295,7 +611,15 @@ fn fill_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn set_rect(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn set_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetRect(lprc, xLeft, yTop, xRight, yBottom): escreve o retângulo.
+    let rc = ctx.arg32(0)?;
+    if rc != 0 {
+        ctx.memory_write_u32(rc, ctx.arg32(1)?)?;
+        ctx.memory_write_u32(rc + 4, ctx.arg32(2)?)?;
+        ctx.memory_write_u32(rc + 8, ctx.arg32(3)?)?;
+        ctx.memory_write_u32(rc + 12, ctx.arg32(4)?)?;
+    }
     Ok(1)
 }
 
@@ -522,11 +846,37 @@ fn get_last_active_popup(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.main_hwnd())
 }
 
-fn get_window_text_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn get_window_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindowTextA(hwnd, lpString, nMaxCount): copia no máximo
+    // nMaxCount-1 chars + NUL; devolve o nº de chars copiados (sem o NUL).
+    let hwnd = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let max = ctx.arg32(2)? as usize;
+    if out == 0 || max == 0 {
+        return Ok(0);
+    }
+    let title = window_title(hwnd);
+    let bytes = title.as_bytes();
+    let n = bytes.len().min(max - 1);
+    ctx.memory_write_buf(out, &bytes[..n])?;
+    ctx.memory_write_buf(out + n as u32, &[0])?;
+    Ok(n as u32)
 }
 
-fn set_window_text_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn set_window_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetWindowTextA(hwnd, lpString): guarda o título (NULL limpa).
+    let hwnd = ctx.arg32(0)?;
+    let text = ctx.arg32(1)?;
+    let title = if text != 0 {
+        ctx.memory_read_cstr(text, 512)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    with_window(hwnd, |s| {
+        s.title = title;
+    });
     Ok(1)
 }
 
@@ -606,19 +956,111 @@ fn screen_to_client(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_sys_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x0000_0000) // preto
+    // Cores do sistema (esquema clássico do Windows): COLOR_WINDOW branco,
+    // COLOR_WINDOWTEXT preto, COLOR_BTNFACE cinza 0xD4D0C8, etc.
+    let index = _ctx.arg32(0)?;
+    Ok(match index {
+        0 => 0xC8C8C8,  // COLOR_SCROLLBAR
+        1 => 0x008080,  // COLOR_BACKGROUND (teal)
+        2 => 0x000080,  // COLOR_ACTIVECAPTION
+        3 => 0x808080,  // COLOR_INACTIVECAPTION
+        4 => 0xFFFFFF,  // COLOR_MENU
+        5 => 0xFFFFFF,  // COLOR_WINDOW
+        6 => 0x000000,  // COLOR_WINDOWFRAME
+        7 => 0x000000,  // COLOR_MENUTEXT
+        8 => 0x000000,  // COLOR_WINDOWTEXT
+        9 => 0xFFFFFF,  // COLOR_CAPTIONTEXT
+        10 => 0xC8C8C8, // COLOR_ACTIVEBORDER
+        11 => 0xC8C8C8, // COLOR_INACTIVEBORDER
+        12 => 0x808080, // COLOR_APPWORKSPACE
+        13 => 0x000080, // COLOR_HIGHLIGHT
+        14 => 0xFFFFFF, // COLOR_HIGHLIGHTTEXT
+        15 => 0xD4D0C8, // COLOR_BTNFACE
+        16 => 0x808080, // COLOR_BTNSHADOW
+        17 => 0x808080, // COLOR_GRAYTEXT
+        18 => 0x000000, // COLOR_BTNTEXT
+        19 => 0xC8C8C8, // COLOR_INACTIVECAPTIONTEXT
+        20 => 0xFFFFFF, // COLOR_BTNHIGHLIGHT
+        21 => 0x404040, // COLOR_3DDKSHADOW
+        22 => 0xD4D0C8, // COLOR_3DLIGHT
+        23 => 0x000000, // COLOR_INFOTEXT
+        24 => 0xFFFFE1, // COLOR_INFOBK
+        26 => 0x000080, // COLOR_HOTLIGHT
+        27 => 0x000080, // COLOR_GRADIENTACTIVECAPTION
+        28 => 0x808080, // COLOR_GRADIENTINACTIVECAPTION
+        29 => 0x000080, // COLOR_MENUHILIGHT
+        30 => 0xFFFFFF, // COLOR_MENUBAR
+        _ => 0,
+    })
+}
+
+fn find_window_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FindWindowA(lpClassName, lpWindowName): devolve o MAIN_HWND quando a
+    // classe e/ou o título batem com a janela principal; NULL caso
+    // contrário. O nome da classe pode ser string ou atom (0xC001).
+    let class_arg = ctx.arg32(0)?;
+    let title_arg = ctx.arg32(1)?;
+    let main = ctx.main_hwnd();
+    if main == 0 {
+        return Ok(0);
+    }
+    let (class_name, class_atom, title) = {
+        let map = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(&main) {
+            Some(w) => (w.class_name.clone(), w.class_atom, w.title.clone()),
+            None => (String::new(), 0, String::new()),
+        }
+    };
+    let class_ok = if class_arg == 0 {
+        true
+    } else if class_arg < 0x10000 {
+        // Atom.
+        class_atom != 0 && class_atom == class_arg
+    } else {
+        let want = ctx
+            .memory_read_cstr(class_arg, 256)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        !want.is_empty() && want == class_name
+    };
+    let title_ok = if title_arg == 0 {
+        true
+    } else {
+        let want = ctx
+            .memory_read_cstr(title_arg, 512)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        !want.is_empty() && want == title
+    };
+    Ok(if class_ok && title_ok { main } else { 0 })
 }
 
 fn set_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-fn find_window_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
-}
-
 fn get_desktop_window(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0000_0001)
+}
+
+fn register_window_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `RegisterWindowMessageA(lpString)`: devolve um id de mensagem
+    // único para a string, na faixa `0xC000..=0xFFFF`. O Windows garante
+    // que a mesma string devolve o mesmo id na sessão; aqui usamos um
+    // hash determinístico (FNV-1a) mapeado para a faixa, sem estado —
+    // suficiente para o uso do jogo (registrar uma mensagem privada e
+    // compará-la depois). O Batman chama durante o init.
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        return Ok(0);
+    }
+    let s = ctx.memory_read_cstr(ptr, 260)?;
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in &s {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    Ok(0xC000 + (h % 0x4000))
 }
 
 fn end_paint(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -717,7 +1159,28 @@ fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-fn translate_message(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn translate_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // TranslateMessage(lpMsg): WM_KEYDOWN/WM_SYSKEYDOWN viram WM_CHAR/
+    // WM_SYSCHAR com o char da tecla (sem Shift), postado na fila; devolve
+    // TRUE quando traduziu (o jogo recebe o WM_CHAR no próximo Peek/Get).
+    let msg = ctx.arg32(0)?;
+    if msg == 0 {
+        return Ok(0);
+    }
+    let hwnd = ctx.memory_read_u32(msg)?;
+    let message = ctx.memory_read_u32(msg + 4)?;
+    let wparam = ctx.memory_read_u32(msg + 8)?;
+    let lparam = ctx.memory_read_u32(msg + 12)?;
+    let char_msg = match message {
+        0x0100 => 0x0102, // WM_KEYDOWN -> WM_CHAR
+        0x0104 => 0x0106, // WM_SYSKEYDOWN -> WM_SYSCHAR
+        _ => return Ok(0),
+    };
+    let c = vk_to_char(wparam);
+    if c == 0 {
+        return Ok(0);
+    }
+    ctx.post_msg(hwnd, char_msg, c, lparam);
     Ok(1)
 }
 
@@ -799,7 +1262,7 @@ pub fn module() -> HleModule {
             f("CharUpperA", 1, char_upper_a),
             f("MapVirtualKeyA", 2, map_virtual_key_a),
             f("SystemParametersInfoA", 4, system_parameters_info_a),
-            f("PtInRect", 2, pt_in_rect),
+            f("PtInRect", 3, pt_in_rect),
             f("SetWindowPos", 7, set_window_pos),
             f("MoveWindow", 6, move_window),
             f("IsIconic", 1, is_iconic),
@@ -849,6 +1312,7 @@ pub fn module() -> HleModule {
             f("SendMessageA", 4, send_message_a),
             f("GetMessageW", 4, get_message_a),
             f("PeekMessageW", 5, peek_message_a),
+            f("RegisterWindowMessageA", 1, register_window_message_a),
         ],
     }
 }

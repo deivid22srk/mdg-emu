@@ -48,10 +48,10 @@
     {
       "name": "IDirect3D8",
       "total": 13,
-      "implemented": 8,
+      "implemented": 11,
       "partial": 0,
-      "stub": 5,
-      "percent": 62
+      "stub": 2,
+      "percent": 85
     },
     {
       "name": "IDirect3DIndexBuffer8",
@@ -96,36 +96,52 @@
   ],
   "total": {
     "total": 195,
-    "implemented": 167,
+    "implemented": 170,
     "partial": 6,
-    "stub": 22,
-    "percent": 86
+    "stub": 19,
+    "percent": 87
   },
   "win32": {
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 149,
-        "implemented": 98,
-        "partial": 23,
-        "stub": 28,
-        "percent": 66
-      },
-      {
-        "name": "user32",
-        "total": 79,
-        "implemented": 28,
-        "partial": 13,
-        "stub": 38,
-        "percent": 35
+        "total": 164,
+        "implemented": 114,
+        "partial": 21,
+        "stub": 29,
+        "percent": 70
       },
       {
         "name": "msvcrt",
-        "total": 22,
-        "implemented": 14,
+        "total": 131,
+        "implemented": 123,
         "partial": 4,
         "stub": 4,
-        "percent": 64
+        "percent": 94
+      },
+      {
+        "name": "user32",
+        "total": 81,
+        "implemented": 42,
+        "partial": 13,
+        "stub": 26,
+        "percent": 52
+      },
+      {
+        "name": "winmm",
+        "total": 15,
+        "implemented": 11,
+        "partial": 4,
+        "stub": 0,
+        "percent": 73
+      },
+      {
+        "name": "opengl32",
+        "total": 10,
+        "implemented": 1,
+        "partial": 9,
+        "stub": 0,
+        "percent": 10
       },
       {
         "name": "advapi32",
@@ -136,6 +152,14 @@
         "percent": 100
       },
       {
+        "name": "gdi32",
+        "total": 6,
+        "implemented": 1,
+        "partial": 4,
+        "stub": 1,
+        "percent": 17
+      },
+      {
         "name": "ole32",
         "total": 5,
         "implemented": 1,
@@ -144,20 +168,12 @@
         "percent": 20
       },
       {
-        "name": "winmm",
-        "total": 4,
-        "implemented": 2,
-        "partial": 2,
-        "stub": 0,
-        "percent": 50
-      },
-      {
-        "name": "gdi32",
+        "name": "dinput",
         "total": 2,
-        "implemented": 0,
-        "partial": 1,
-        "stub": 1,
-        "percent": 0
+        "implemented": 2,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "shell32",
@@ -169,11 +185,11 @@
       }
     ],
     "total": {
-      "total": 269,
-      "implemented": 151,
-      "partial": 45,
-      "stub": 73,
-      "percent": 56
+      "total": 422,
+      "implemented": 303,
+      "partial": 57,
+      "stub": 62,
+      "percent": 72
     }
   },
   "directinput": {
@@ -216,34 +232,42 @@
       {
         "name": "IDirectSound3DBuffer8",
         "total": 18,
-        "implemented": 0,
+        "implemented": 18,
         "partial": 0,
-        "stub": 18,
-        "percent": 0
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IDirectSoundBuffer8",
         "total": 18,
-        "implemented": 1,
-        "partial": 7,
-        "stub": 10,
-        "percent": 6
+        "implemented": 10,
+        "partial": 2,
+        "stub": 6,
+        "percent": 56
       },
       {
         "name": "IDirectSound3DListener8",
         "total": 15,
-        "implemented": 0,
+        "implemented": 15,
         "partial": 0,
-        "stub": 15,
-        "percent": 0
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IDirectSound8",
         "total": 9,
-        "implemented": 2,
-        "partial": 2,
-        "stub": 5,
-        "percent": 22
+        "implemented": 6,
+        "partial": 0,
+        "stub": 3,
+        "percent": 67
+      },
+      {
+        "name": "dsound.dll",
+        "total": 4,
+        "implemented": 4,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
       },
       {
         "name": "IKsPropertySet",
@@ -254,28 +278,20 @@
         "percent": 0
       },
       {
-        "name": "dsound.dll",
-        "total": 2,
-        "implemented": 2,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
         "name": "IDirectSoundNotify8",
         "total": 1,
         "implemented": 0,
-        "partial": 0,
-        "stub": 1,
+        "partial": 1,
+        "stub": 0,
         "percent": 0
       }
     ],
     "total": {
-      "total": 66,
-      "implemented": 5,
-      "partial": 9,
-      "stub": 52,
-      "percent": 8
+      "total": 68,
+      "implemented": 53,
+      "partial": 3,
+      "stub": 12,
+      "percent": 78
     }
   },
   "d3d8_entry_points": {
@@ -333,10 +349,10 @@
       },
       {
         "name": "IMediaPosition",
-        "note": "NOT IMPLEMENTED: QueryInterface returns E_NOINTERFACE"
+        "note": "IMPLEMENTED: get/put Duration/CurrentPosition/StopTime/PrerollTime/Rate round-trip through per-object state (REFTIME doubles); CanSeekForward/Backward return OATRUE; defaults duration 0, rate 1.0"
       }
     ],
-    "note": "Minimal stub (9/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is not implemented."
+    "note": "Minimal stub (10/10 interfaces) in crates/emu-core/src/directshow.rs: the graph pretends the cutscene file loaded and finished instantly (RenderFile -> S_OK, Run -> S_OK, WaitForCompletion -> S_OK + EC_COMPLETE), so the Antz PlayCutscene passes without dereferencing the null IMediaControl. IMediaPosition is implemented (state round-trip)."
   },
   "d3dx8": {
     "implemented": 0,

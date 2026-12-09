@@ -253,6 +253,21 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         let _ = ctx.arg32(0)?;
         Ok(0)
     }
+    // Contador de ids para `timeSetEvent` (cada timer criado ganha um id).
+    static TIME_EVENT_NEXT_ID: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(1);
+    // timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent):
+    // cria um timer multimídia e devolve um id != 0. O callback
+    // (lpTimeProc) NÃO é disparado: o som do emulador é mudo/no-op e o
+    // jogo usa o timer para agendar áudio — sem o disparo, o áudio só
+    // não avança por aqui. O importante é devolver um id válido para o
+    // jogo não abortar o init do som (o SND do Batman chama).
+    fn time_set_event(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(TIME_EVENT_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+    fn time_kill_event(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0) // TIMERR_NOERROR
+    }
     // timeGetDevCaps(ptc, cbtc): TIMECAPS { wPeriodMin, wPeriodMax }.
     fn time_get_dev_caps(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(0)?;
@@ -497,6 +512,8 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             f("timeGetTime", 0, time_get_time),
             f("timeBeginPeriod", 1, time_begin_period),
             f("timeEndPeriod", 1, time_end_period),
+            f("timeSetEvent", 5, time_set_event),
+            f("timeKillEvent", 1, time_kill_event),
             f("timeGetDevCaps", 2, time_get_dev_caps),
             f("mmioOpenA", 3, mmio_open_a),
             f("mmioDescend", 4, mmio_descend),
@@ -752,9 +769,12 @@ pub fn dinput8_module() -> emu_api::hle::HleModule {
 pub fn dsound_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
     // DirectSoundCreate8(guid, ppDS8, pUnkOuter): devolve um objeto COM.
+    // Os dados nascem com os defaults do DirectSound: cooperative level
+    // DSSCL_NORMAL(1), hwnd 0, speaker config
+    // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12).
     fn direct_sound_create8(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(1)?;
-        let obj = ctx.create_com("IDirectSound8", IDIRECTSOUND8, &[0; 8]);
+        let obj = ctx.create_com("IDirectSound8", IDIRECTSOUND8, &[1, 0, 0x12, 0, 0, 0, 0, 0]);
         if out != 0 {
             ctx.memory_write_u32(out, obj)?;
         }
@@ -775,6 +795,13 @@ pub fn dsound_module() -> emu_api::hle::HleModule {
             f("DirectSoundCreate8", 3, direct_sound_create8),
             // O import por ordinal #11 e' o DirectSoundCreate8.
             f("ord#11", 3, direct_sound_create8),
+            // DirectSoundCreate (ordinal #1): devolve um IDirectSound.
+            // A vtable de IDirectSound (11 métodos) é um prefixo da de
+            // IDirectSound8 (12 métodos, +VerifyCertification); o objeto
+            // IDirectSound8 serve para os dois — o jogo só chama os
+            // slots 0–10. O SND do Batman importa por ordinal.
+            f("DirectSoundCreate", 3, direct_sound_create8),
+            f("ord#1", 3, direct_sound_create8),
         ],
     }
 }

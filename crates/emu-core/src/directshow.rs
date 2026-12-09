@@ -105,6 +105,12 @@ pub const IID_IMEDIASEEKING: [u8; 16] = [
     0x80, 0x38, 0xB7, 0x36, 0xC8, 0xC2, 0xCF, 0x11, 0x8B, 0x46, 0x00, 0x80, 0x5F, 0x6C, 0xEF, 0x60,
 ];
 
+/// IID_IMediaPosition = {56A868B2-0AD4-11CE-B03A-0020AF0BA770}.
+pub const IID_IMEDIAPOSITION: [u8; 16] = [
+    0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11, 0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7,
+    0x70,
+];
+
 // ---- HRESULTs / eventos ----
 
 /// S_OK.
@@ -367,6 +373,29 @@ pub const IMEDIASEEKING: &[&str] = &[
     "GetAvailable",
 ];
 
+/// `IMediaPosition` (18 slots): IUnknown + IDispatch (3–6) + IMediaPosition
+/// (7–17). REFTIME é double (8 bytes).
+pub const IMEDIAPOSITION: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetTypeInfoCount",
+    "GetTypeInfo",
+    "GetIDsOfNames",
+    "Invoke",
+    "get_Duration",
+    "put_CurrentPosition",
+    "get_CurrentPosition",
+    "put_StopTime",
+    "get_StopTime",
+    "put_PrerollTime",
+    "get_PrerollTime",
+    "put_Rate",
+    "get_Rate",
+    "CanSeekForward",
+    "CanSeekBackward",
+];
+
 // ---- Log ----
 
 /// `EMU_DSHOW_TRACE=1` liga o log de cada chamada DirectShow.
@@ -440,6 +469,7 @@ pub fn dispatch(
         "IBasicVideo" => basic_video(m, index, this, args)?,
         "IBasicAudio" => basic_audio(m, index, this, args)?,
         "IMediaSeeking" => media_seeking(m, index, this, args)?,
+        "IMediaPosition" => media_position(m, index, this, args)?,
         _ => {
             log(&format!("kind desconhecido {kind} slot {index}"));
             S_OK
@@ -511,10 +541,21 @@ fn query_interface(
         g if g == IID_IBASICVIDEO => Some(("IBasicVideo", IBASICVIDEO)),
         g if g == IID_IBASICAUDIO => Some(("IBasicAudio", IBASICAUDIO)),
         g if g == IID_IMEDIASEEKING => Some(("IMediaSeeking", IMEDIASEEKING)),
+        g if g == IID_IMEDIAPOSITION => Some(("IMediaPosition", IMEDIAPOSITION)),
         _ => None,
     };
     if let Some((k, methods)) = extra {
-        let obj = m.create_com_object(k, methods, vec![0; 4])?;
+        // O IMediaPosition guarda 12 slots (5 doubles + 2 LONGs) e nasce
+        // com rate 1.0 e CanSeek OATRUE; os outros objetos usam 4 slots.
+        let obj = if k == "IMediaPosition" {
+            let obj = m.create_com_object(k, methods, vec![0; 12])?;
+            dshow_f64_set(m, obj, 8, 1.0); // rate = 1.0
+            m.com_set_data(obj, 10, 0xFFFF_FFFF); // canSeekForward = OATRUE
+            m.com_set_data(obj, 11, 0xFFFF_FFFF); // canSeekBackward = OATRUE
+            obj
+        } else {
+            m.create_com_object(k, methods, vec![0; 4])?
+        };
         if out != 0 {
             m.memory_write_u32(out, obj)?;
         }
@@ -644,6 +685,24 @@ pub fn method_nargs(kind: &str, index: usize) -> u32 {
             15 => 2, // GetPositions
             19 => 2, // GetAvailable
             _ => 1,  // o resto tem 1 arg
+        },
+        "IMediaPosition" => match index {
+            3 => 1,  // GetTypeInfoCount
+            4 => 3,  // GetTypeInfo
+            5 => 5,  // GetIDsOfNames
+            6 => 8,  // Invoke
+            7 => 1,  // get_Duration
+            8 => 2,  // put_CurrentPosition (REFTIME = double = 2 dwords)
+            9 => 1,  // get_CurrentPosition
+            10 => 2, // put_StopTime (double)
+            11 => 1, // get_StopTime
+            12 => 2, // put_PrerollTime (double)
+            13 => 1, // get_PrerollTime
+            14 => 2, // put_Rate (double)
+            15 => 1, // get_Rate
+            16 => 1, // CanSeekForward
+            17 => 1, // CanSeekBackward
+            _ => 0,
         },
         _ => 0,
     }
@@ -983,6 +1042,107 @@ fn media_seeking(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8])
     }
 }
 
+/// Lê um f64 guardado em 2 slots de dados do objeto COM.
+fn dshow_f64_get(m: &Machine, this: Address, slot: usize) -> f64 {
+    let lo = m.com_data(this, slot) as u64;
+    let hi = m.com_data(this, slot + 1) as u64;
+    f64::from_bits(lo | (hi << 32))
+}
+
+/// Guarda um f64 em 2 slots de dados do objeto COM.
+fn dshow_f64_set(m: &mut Machine, this: Address, slot: usize, v: f64) {
+    let bits = v.to_bits();
+    m.com_set_data(this, slot, bits as u32);
+    m.com_set_data(this, slot + 1, (bits >> 32) as u32);
+}
+
+/// `IMediaPosition`: duração/posição/rate guardados por objeto (REFTIME é
+/// double). O grafo é um stub que "termina instantaneamente": duração 0,
+/// posição 0, rate 1.0 por default; os setters guardam e os getters
+/// devolvem (como o `IMediaSeeking`, que devolve 0/1.0).
+///
+/// Slots de dados (12): 0-1 duration (f64), 2-3 current (f64), 4-5 stop
+/// (f64), 6-7 preroll (f64), 8-9 rate (f64, default 1.0), 10 canSeekForward
+/// (OATRUE = -1), 11 canSeekBackward (OATRUE = -1).
+fn media_position(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<u32> {
+    // Um REFTIME passado por valor na pilha ocupa 2 dwords (low, high).
+    let arg_f64 = |i: usize| -> f64 {
+        f64::from_bits((args[i] as u64) | ((args[i + 1] as u64) << 32))
+    };
+    let write_f64 = |m: &mut Machine, addr: u32, v: f64| {
+        if addr != 0 {
+            let _ = m.memory_write_buf(addr, &v.to_le_bytes());
+        }
+    };
+    match index {
+        3..=6 => idispatch(m, index, args),
+        7 => {
+            // get_Duration
+            write_f64(m, args[0], dshow_f64_get(m, this, 0));
+            Ok(S_OK)
+        }
+        8 => {
+            // put_CurrentPosition
+            let v = arg_f64(0);
+            dshow_f64_set(m, this, 2, v);
+            Ok(S_OK)
+        }
+        9 => {
+            // get_CurrentPosition
+            write_f64(m, args[0], dshow_f64_get(m, this, 2));
+            Ok(S_OK)
+        }
+        10 => {
+            // put_StopTime
+            let v = arg_f64(0);
+            dshow_f64_set(m, this, 4, v);
+            Ok(S_OK)
+        }
+        11 => {
+            // get_StopTime
+            write_f64(m, args[0], dshow_f64_get(m, this, 4));
+            Ok(S_OK)
+        }
+        12 => {
+            // put_PrerollTime
+            let v = arg_f64(0);
+            dshow_f64_set(m, this, 6, v);
+            Ok(S_OK)
+        }
+        13 => {
+            // get_PrerollTime
+            write_f64(m, args[0], dshow_f64_get(m, this, 6));
+            Ok(S_OK)
+        }
+        14 => {
+            // put_Rate
+            let v = arg_f64(0);
+            dshow_f64_set(m, this, 8, v);
+            Ok(S_OK)
+        }
+        15 => {
+            // get_Rate
+            write_f64(m, args[0], dshow_f64_get(m, this, 8));
+            Ok(S_OK)
+        }
+        16 => {
+            // CanSeekForward: OATRUE (-1).
+            if args[0] != 0 {
+                m.memory_write_u32(args[0], m.com_data(this, 10))?;
+            }
+            Ok(S_OK)
+        }
+        17 => {
+            // CanSeekBackward: OATRUE (-1).
+            if args[0] != 0 {
+                m.memory_write_u32(args[0], m.com_data(this, 11))?;
+            }
+            Ok(S_OK)
+        }
+        _ => Ok(S_OK),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,6 +1174,10 @@ mod tests {
         assert_eq!(guid_string(&IID_IBASICVIDEO), "56a868b5-0ad4-11ce-b03a-0020af0ba770");
         assert_eq!(guid_string(&IID_IBASICAUDIO), "56a868b3-0ad4-11ce-b03a-0020af0ba770");
         assert_eq!(guid_string(&IID_IMEDIASEEKING), "36b73880-c2c8-11cf-8b46-00805f6cef60");
+        assert_eq!(
+            guid_string(&IID_IMEDIAPOSITION),
+            "56a868b2-0ad4-11ce-b03a-0020af0ba770"
+        );
     }
 
     #[test]
@@ -1027,6 +1191,7 @@ mod tests {
         assert_eq!(IBASICVIDEO.len(), 39);
         assert_eq!(IBASICAUDIO.len(), 11);
         assert_eq!(IMEDIASEEKING.len(), 20);
+        assert_eq!(IMEDIAPOSITION.len(), 18);
     }
 
     #[test]
