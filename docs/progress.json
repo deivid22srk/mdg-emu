@@ -884,7 +884,7 @@
         "note": "0/27 \u2014 in BOTH 3D games (~2,744x in Game.exe, ~2,874x in osr_dx8_vf.dll) in a real 3D math routine (pfmul/pfadd/pfsub/pfacc + femms). Not executed today because CPUID does not announce 3DNow! (extended CPUID returns 0) \u2014 but the SSE path the games take uses SSE1 instructions that also do not exist."
       }
     ],
-    "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (0 Sse variants compiled) and lives only in the findings.",
+    "method": "Total = complete researched x86 ISA map (Intel SDM / Linux kernel x86-opcode-map.txt / Wikipedia SIMD list / AMD 3DNow! manual). Implemented = what the INTERPRETER decodes AND executes correctly (prefixes included). Partial = decodes but with wrong semantics (silent mis-decodes, e.g. ADDSS as ADDPS). Stub = decodes to a no-op (x87 m80/BCD). Percent = implemented/total (partials do not count, same as the rest of the map). Families OVERLAP by design: '0F (2-byte)' counts all 256 op2 (including the MMX/SSE/SSE2/SSE3/3DNow! op2); the total 902 is a sum of families, NOT a partition of the ISA. JIT coverage is lower by design (55/65 Sse variants compiled, MMX stays in the interpreter) and lives only in the findings.",
     "generated_from": [
       "out/validate-render/opcode-coverage-audit-findings.md (opcode-coverage audit 2026-12-09, agent 3fe2487e, HEAD 24035d0)",
       "crates/emu-cpu/src/decode.rs (decode/decode_sse/decode_x87, mechanical extraction)",
@@ -1036,7 +1036,12 @@
         "translated": true
       },
       {
-        "family": "setcc / sbb / div / string ops / shifts by %cl / 1-operand mul / SSE",
+        "family": "SSE (Sse moves/FP/int/convers\u00f5es \u2014 55/65 variantes; MMX fica no interpretador)",
+        "dynamic_share_pct": 0.0,
+        "translated": true
+      },
+      {
+        "family": "setcc / sbb / div / string ops / shifts by %cl / 1-operand mul",
         "dynamic_share_pct": 0.3,
         "translated": false
       }
