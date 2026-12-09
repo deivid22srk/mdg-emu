@@ -233,7 +233,24 @@ fn get_foreground_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     get_active_window(ctx)
 }
 
-fn register_class_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn register_class_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WNDCLASS: style(0), lpfnWndProc(4), cbClsExtra(8), cbWndExtra(12),
+    // hInstance(16), hIcon(20), hCursor(24), hbrBackground(28),
+    // lpszMenuName(32), lpszClassName(36).
+    //
+    // BUG (Batman, fix 57): esta função só devolvia o atom e NUNCA lia o
+    // `lpfnWndProc` nem chamava `set_wndproc` — então `ctx.wndproc()`
+    // ficava 0 quando o jogo registra a classe com `RegisterClassA` (e não
+    // `RegisterClassExA`). Com isso o fix 56 não funcionou: o
+    // `SetWindowLongA(GWL_WNDPROC)` devolvia 0 como "proc anterior", o
+    // osr_dx8 guardava 0 em [prev] e o `CallWindowProcA` engolia o
+    // WM_KEYDOWN — a tela de idioma não confirmava.
+    let wc = ctx.arg32(0)?;
+    if wc != 0 {
+        if let Ok(proc) = ctx.memory_read_u32(wc + 4) {
+            ctx.set_wndproc(proc);
+        }
+    }
     // Atom sintético não-zero = sucesso.
     Ok(0xC001)
 }
@@ -651,18 +668,26 @@ fn validate_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // Devolve o valor guardado pelo SetWindowLongA; sem valor guardado,
     // os defaults: GWL_STYLE = WS_OVERLAPPEDWINDOW|WS_VISIBLE,
-    // GWL_HINSTANCE = o HINSTANCE sintético, o resto 0.
+    // GWL_HINSTANCE = o HINSTANCE sintético, GWL_WNDPROC = o WndProc
+    // corrente (o da classe registrada — mesmo motivo do fix 56 em
+    // `set_window_long_a`: sem ele o jogo lê 0 e o subclassing quebra),
+    // o resto 0.
     let hwnd = ctx.arg32(0)?;
     let index = ctx.arg32(1)? as i32;
+    let default = if index == GWL_WNDPROC {
+        ctx.wndproc()
+    } else {
+        match index {
+            GWL_STYLE => 0x10CF_0000, // WS_OVERLAPPEDWINDOW|WS_VISIBLE
+            GWL_HINSTANCE => HINSTANCE,
+            _ => 0,
+        }
+    };
     let v = with_window(hwnd, |s| {
         if let Some(v) = s.longs.get(&index) {
             *v
         } else {
-            match index {
-                GWL_STYLE => 0x10CF_0000, // WS_OVERLAPPEDWINDOW|WS_VISIBLE
-                GWL_HINSTANCE => HINSTANCE,
-                _ => 0,
-            }
+            default
         }
     });
     Ok(v)
@@ -672,15 +697,29 @@ fn set_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // SetWindowLongA(hwnd, index, value): guarda o valor e devolve o
     // anterior. GWL_WNDPROC (-4) também troca o WndProc do Machine
     // (subclassing — o novo proc passa a receber as mensagens).
+    //
+    // BUG (Batman, fix 56): o `prev` de GWL_WNDPROC era 0 quando nada
+    // tinha sido guardado — mas o WndProc corrente é o da classe registrada
+    // (`RegisterClassExA` → `set_wndproc`). No Windows real o SetWindowLong
+    // devolve esse proc anterior, e o osr_dx8 o guarda para repassar as
+    // mensagens via `CallWindowProcA`; com prev=0 o `CallWindowProcA`
+    // engolia tudo (WM_KEYDOWN nunca chegava ao engine) e a tela de idioma
+    // não confirmava. Sem valor guardado, GWL_WNDPROC devolve o wndproc
+    // corrente.
     let hwnd = ctx.arg32(0)?;
     let index = ctx.arg32(1)? as i32;
     let value = ctx.arg32(2)?;
-    let prev = with_window(hwnd, |s| {
-        let prev = s.longs.get(&index).copied().unwrap_or(match index {
+    let default_prev = if index == GWL_WNDPROC {
+        ctx.wndproc()
+    } else {
+        match index {
             GWL_STYLE => 0x10CF_0000,
             GWL_HINSTANCE => HINSTANCE,
             _ => 0,
-        });
+        }
+    };
+    let prev = with_window(hwnd, |s| {
+        let prev = s.longs.get(&index).copied().unwrap_or(default_prev);
         s.longs.insert(index, value);
         prev
     });
