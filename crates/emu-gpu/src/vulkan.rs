@@ -98,6 +98,16 @@ const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
 /// (com a textura do Z) são descartados e as formigas somem.
 const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
 
+/// FVF XYZ + NORMAL + TEX1 (12 + 12 + 8 = 32 bytes por vértice) — a
+/// geometria do MUNDO do Antz (RenderWare: pista/cenário). Sem difusa
+/// (a cor vem da luz/material — o backend não faz iluminação, então usa
+/// branco opaco, como o 0x102, e a textura dá a cor). O backend descarta
+/// a normal e expande para o layout 0x144 em `prepara_vertices`, como o
+/// 0x102/0x142/0x152. Sem ele, os draws do mundo são descartados ("FVF
+/// 0x112 sem pipeline") e a corrida fica com o mundo preto — só o kart
+/// (0x152) aparece. (racefix3.)
+const FVF_XYZ_NORMAL_TEX1: u32 = 0x112;
+
 /// Como o backend se apresenta.
 #[derive(Debug, Clone, Copy)]
 pub enum SurfaceKind {
@@ -1787,10 +1797,13 @@ impl VulkanGpu {
                     let y = v.add(1).read();
                     let z = v.add(2).read();
                     // Layout de entrada: 0x102 (20 bytes: x,y,z,u,v),
-                    // 0x142 (24 bytes: x,y,z,difusa,u,v) ou 0x152 (36
+                    // 0x142 (24 bytes: x,y,z,difusa,u,v), 0x152 (36
                     // bytes: x,y,z,normal,difusa,u,v — a normal é
-                    // descartada). A difusa do 0x142/0x152 é real
-                    // (preservada); a do 0x102 não existe (branca opaca).
+                    // descartada) ou 0x112 (32 bytes: x,y,z,normal,u,v
+                    // — a normal é descartada, sem difusa: branco
+                    // opaco, como o 0x102). A difusa do 0x142/0x152 é
+                    // real (preservada); a do 0x102/0x112 não existe
+                    // (branca opaca).
                     let (diffuse, u, vv) = if stride_in == 24 {
                         let d = (base_in.add(i * stride_in) as *const u32)
                             .add(3)
@@ -1801,6 +1814,10 @@ impl VulkanGpu {
                             .add(6)
                             .read();
                         (d, v.add(7).read(), v.add(8).read())
+                    } else if stride_in == 32 {
+                        // 0x112: normal em v[3..6] (descartada), UV em
+                        // v[6], v[7]; sem difusa.
+                        (0xffff_ffff, v.add(6).read(), v.add(7).read())
                     } else {
                         (0xffff_ffff, v.add(3).read(), v.add(4).read())
                     };
@@ -1885,7 +1902,7 @@ impl VulkanGpu {
 
     /// Pipeline para (FVF, topologia, stride, texturizado, blend), criado
     /// sob demanda e cacheado. Só o FVF 0x144 existe por enquanto (os
-    /// 0x102 e 0x142 são normalizados para 0x144/28 no
+    /// 0x102, 0x142, 0x152 e 0x112 são normalizados para 0x144/28 no
     /// `record_and_submit_frame`, porque o `prepara_vertices` expande os
     /// vértices); o chamador já filtra outros FVFs no `submit` (ver
     /// `draws_skipped_fvf`).
@@ -2102,15 +2119,16 @@ impl VulkanGpu {
                 self.textures.get(&t).map(|tex| tex.descriptor_set)
             });
             let textured = descriptor_set.is_some();
-            // Os FVFs 0x102, 0x142 e 0x152 usam o pipeline 0x144 (o
-            // `prepara_vertices` expande os vértices para o layout
+            // Os FVFs 0x102, 0x142, 0x152 e 0x112 usam o pipeline 0x144
+            // (o `prepara_vertices` expande os vértices para o layout
             // 0x144): mesma chave de cache, sem pipeline novo. Vale
             // também para o passe MODULATE (que lê o mesmo buffer
             // preparado, já com a difusa real do 0x142/0x152).
             let (pipeline_fvf, pipeline_stride) = match d.fvf {
-                FVF_XYZ_TEX1 | FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1 => {
-                    (FVF_XYZRHW_DIFFUSE_TEX1, 28)
-                }
+                FVF_XYZ_TEX1
+                | FVF_XYZ_DIFFUSE_TEX1
+                | FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                | FVF_XYZ_NORMAL_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, 28),
                 _ => (d.fvf, d.stride),
             };
             // MODULATE em dois passes: a aritmética float do FS devolve 0
@@ -2123,13 +2141,19 @@ impl VulkanGpu {
             // O FVF 0x102 não tem difusa (o `prepara_vertices` escreve
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
             // já é o resultado final. O 0x142 e o 0x152 TÊM difusa real,
-            // então o passe 2 roda para eles (como para o 0x144).
-            // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152 — o
+            // então o passe 2 roda para eles (como para o 0x144). O 0x112
+            // também não tem difusa (branco opaco) — passe 2 pulado, como
+            // o 0x102.
+            // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152/0x112 — o
             // `pipeline_fvf` já foi normalizado para 0x144, então usa o
             // `d.fvf` original). Os draws 2D 0x144 seguem a ordem de
             // pintor, como antes.
             let depth_test = d.fvf != FVF_XYZRHW_DIFFUSE_TEX1;
-            let modulate = if textured && !d.blend.0 && d.fvf != FVF_XYZ_TEX1 {
+            let modulate = if textured
+                && !d.blend.0
+                && d.fvf != FVF_XYZ_TEX1
+                && d.fvf != FVF_XYZ_NORMAL_TEX1
+            {
                 match self.pipeline_for(
                     pipeline_fvf,
                     d.primitive,
@@ -2857,19 +2881,21 @@ impl GpuBackend for VulkanGpu {
                 transform,
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
-                // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1) e 0x152
-                // (XYZ+NORMAL+DIFFUSE+TEX1, expandidos para o layout
-                // 0x144 em `prepara_vertices`) têm pipeline; outros FVFs
-                // são ignorados com contador (não pintam nada).
+                // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1), 0x152
+                // (XYZ+NORMAL+DIFFUSE+TEX1) e 0x112 (XYZ+NORMAL+TEX1,
+                // o mundo do Antz), expandidos para o layout 0x144 em
+                // `prepara_vertices`, têm pipeline; outros FVFs são
+                // ignorados com contador (não pintam nada).
                 if fvf != FVF_XYZRHW_DIFFUSE_TEX1
                     && fvf != FVF_XYZ_TEX1
                     && fvf != FVF_XYZ_DIFFUSE_TEX1
                     && fvf != FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                    && fvf != FVF_XYZ_NORMAL_TEX1
                 {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
                         eprintln!(
-                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152)"
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152/0x112)"
                         );
                     }
                     return Ok(());

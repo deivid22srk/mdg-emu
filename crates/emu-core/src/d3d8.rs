@@ -496,13 +496,25 @@ const FVF_XYZ_DIFFUSE_TEX1: u32 = 0x142;
 /// formigas somem (o 0x152 era o único FVF com a textura do Z).
 const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
 
-/// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142 e 0x152
-/// expandidos para o layout 0x144 pelo `prepara_vertices`).
+/// FVF XYZ+NORMAL+TEX1 (32 bytes: posição, normal, UV) — a geometria do
+/// MUNDO do Antz (RenderWare: pista/cenário). Sem difusa (a cor vem da
+/// luz/material — o backend não faz iluminação, então usa branco opaco,
+/// como o 0x102, e a textura dá a cor). O backend descarta a normal e
+/// expande para o layout 0x144, como o 0x102/0x142/0x152. Sem ele, os
+/// draws do mundo são descartados (sem pipeline) e a corrida fica com
+/// o mundo preto — só o kart (0x152) aparece. (racefix3: o histograma
+/// do FVF na corrida mostra 0x112 a partir do frame 1265, com
+/// vb_fvf=0x112 e stride=32.)
+const FVF_XYZ_NORMAL_TEX1: u32 = 0x112;
+
+/// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142, 0x152 e
+/// 0x112 expandidos para o layout 0x144 pelo `prepara_vertices`).
 fn fvf_supported(fvf: u32) -> bool {
     fvf == FVF_XYZRHW_DIFFUSE_TEX1
         || fvf == FVF_XYZ_TEX1
         || fvf == FVF_XYZ_DIFFUSE_TEX1
         || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
+        || fvf == FVF_XYZ_NORMAL_TEX1
 }
 
 /// Resolve o FVF de um draw com buffer (slots 70/71).
@@ -531,6 +543,9 @@ fn resolve_draw_fvf(vb_fvf: u32, current_fvf: u32, stride: u32) -> Option<u32> {
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 36 {
         return Some(FVF_XYZ_NORMAL_DIFFUSE_TEX1);
     }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 32 {
+        return Some(FVF_XYZ_NORMAL_TEX1);
+    }
     None
 }
 
@@ -556,6 +571,9 @@ fn fvf_for_up(current_fvf: u32, stride: u32) -> Option<u32> {
     }
     if (current_fvf == 0 || current_fvf < 0x100) && stride == 36 {
         return Some(FVF_XYZ_NORMAL_DIFFUSE_TEX1);
+    }
+    if (current_fvf == 0 || current_fvf < 0x100) && stride == 32 {
+        return Some(FVF_XYZ_NORMAL_TEX1);
     }
     None
 }
@@ -5333,11 +5351,17 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // evicção de recursos MANAGED (as texturas são enviadas à GPU no
         // `Unlock` e ficam lá). `D3D_OK`.
         5 => Ok((0, 1)),
-        // GetDirect3D(**ppD3D): devolve o IDirect3D8 (guardado em data[0])
+        // GetDirect3D(**ppD3D): devolve o IDirect3D8 (guardado em data[0]).
+        // Como QueryInterface, devolve uma NOVA referência: AddRef no
+        // objeto (o chamador vai dar Release nela). Sem isso o refcount
+        // cairia a 0 no Release do jogo e o objeto sumiria do registro.
         6 => {
             let d3d = m.com_data(this, 0);
             let out = args[0];
             if out != 0 {
+                if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == d3d) {
+                    o.refcount = o.refcount.saturating_add(1);
+                }
                 m.memory_write_u32(out, d3d)?;
             }
             Ok((0, 1))
@@ -6844,7 +6868,8 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 3))
         }
-        // GetStreamSource(stream, ppStreamData, pStride)
+        // GetStreamSource(stream, ppStreamData, pStride): devolve o VB
+        // com uma NOVA referência (AddRef; o chamador dá Release).
         84 => {
             let out = args[1];
             let stride_out = args[2];
@@ -6853,6 +6878,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 .map(|ss| (ss.vb, ss.stride))
                 .unwrap_or((0, 0));
             if out != 0 {
+                if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == vb) {
+                    o.refcount = o.refcount.saturating_add(1);
+                }
                 m.memory_write_u32(out, vb)?;
             }
             if stride_out != 0 {
@@ -6871,7 +6899,8 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             Ok((0, 2))
         }
-        // GetIndices(ppIndexData, pBaseVertexIndex)
+        // GetIndices(ppIndexData, pBaseVertexIndex): devolve o IB com
+        // uma NOVA referência (AddRef; o chamador dá Release).
         86 => {
             let out = args[0];
             let base_out = args[1];
@@ -6880,6 +6909,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 .map(|is| (is.ib, is.base_vertex))
                 .unwrap_or((0, 0));
             if out != 0 {
+                if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == ib) {
+                    o.refcount = o.refcount.saturating_add(1);
+                }
                 m.memory_write_u32(out, ib)?;
             }
             if base_out != 0 {
@@ -7577,13 +7609,6 @@ fn emit_draw(
         m.counters.draw_drop_vb_zero += 1;
         return;
     }
-    let vb_gpu = m.com_data(ss.vb, 3);
-    // A flag `data[4]` é a fonte da verdade: um `GpuResource(0)` é válido
-    // (o `NullGpu` começa em 0). Só não emite se o backend faltou na criação.
-    if m.com_data(ss.vb, 4) == 0 {
-        m.counters.draw_drop_no_gpu_res += 1;
-        return;
-    }
     // FVF e stride: o backend precisa deles para montar o vertex input.
     // `data[2]` do vb é o FVF do `CreateVertexBuffer`; o stride vem do
     // `SetStreamSource` (o jogo usa 28 para FVF 0x144). O FVF do draw
@@ -7594,6 +7619,13 @@ fn emit_draw(
     let stride = ss.stride;
     let vb_fvf = m.com_data(ss.vb, 2);
     let fvf = resolve_draw_fvf(vb_fvf, m.current_fvf, stride).unwrap_or(vb_fvf);
+    let vb_gpu = m.com_data(ss.vb, 3);
+    // A flag `data[4]` é a fonte da verdade: um `GpuResource(0)` é válido
+    // (o `NullGpu` começa em 0). Só não emite se o backend faltou na criação.
+    if m.com_data(ss.vb, 4) == 0 {
+        m.counters.draw_drop_no_gpu_res += 1;
+        return;
+    }
 
     let mut index_res: Option<GpuResource> = None;
     let mut index_format = 0u32;
@@ -7681,13 +7713,15 @@ fn emit_draw_resolved(
     stride: u32,
 ) -> bool {
     // Matriz de transformação (só para vértices não-transformados, FVF
-    // 0x102, 0x142 e 0x152): a combinada world × view × projection em
-    // vigor — ou o fallback ortográfico tela→NDC quando ela é não-finita
-    // (ver `resolve_transform`). Vértices pré-transformados (0x144) não
-    // levam matriz (`None`).
+    // 0x102, 0x142, 0x152 e 0x112): a combinada world × view × projection
+    // em vigor — ou o fallback ortográfico tela→NDC quando ela é
+    // não-finita (ver `resolve_transform`). Vértices pré-transformados
+    // (0x144) não levam matriz (`None`). O 0x112 (mundo do Antz) é
+    // não-transformado e PRECISA da matriz — sem ele o mundo não aparece.
     let transform = if fvf == FVF_XYZ_TEX1
         || fvf == FVF_XYZ_DIFFUSE_TEX1
         || fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1
+        || fvf == FVF_XYZ_NORMAL_TEX1
     {
         Some(resolve_transform(m))
     } else {
@@ -8574,9 +8608,11 @@ mod patch_tests {
     fn fvf_offsets_match_known_layouts() {
         // 0x144: XYZRHW(16) + DIFFUSE@16 + UV@20; 0x152: XYZ(12) +
         // NORMAL@12 + DIFFUSE@24 + UV@28; 0x102: XYZ(12) + UV@12.
+        // 0x112: XYZ(12) + NORMAL@12 + UV@24 (sem difusa).
         assert_eq!(fvf_component_offsets(0x144), (16, None, Some(16), Some(20)));
         assert_eq!(fvf_component_offsets(0x152), (12, Some(12), Some(24), Some(28)));
         assert_eq!(fvf_component_offsets(0x102), (12, None, None, Some(12)));
+        assert_eq!(fvf_component_offsets(0x112), (12, Some(12), None, Some(24)));
     }
 
     #[test]
@@ -9991,10 +10027,14 @@ mod tests {
         assert_eq!(resolve_draw_fvf(0, 0x144, 28), Some(0x144));
         assert_eq!(resolve_draw_fvf(0, 0x142, 24), Some(0x142));
         assert_eq!(resolve_draw_fvf(0, 0x152, 36), Some(0x152));
+        // Mundo do Antz: VB criado com fvf=0x112, shader 0x112, stride 32.
+        assert_eq!(resolve_draw_fvf(0x112, 0x112, 32), Some(0x112));
+        assert_eq!(resolve_draw_fvf(0, 0x112, 32), Some(0x112));
         // Fallback por stride quando o shader não é um FVF.
         assert_eq!(resolve_draw_fvf(0, 0, 28), Some(0x144));
         assert_eq!(resolve_draw_fvf(0, 0, 24), Some(0x142));
         assert_eq!(resolve_draw_fvf(0, 0, 36), Some(0x152));
+        assert_eq!(resolve_draw_fvf(0, 0, 32), Some(0x112));
         assert_eq!(resolve_draw_fvf(0, 1, 28), Some(0x144)); // handle
         assert_eq!(resolve_draw_fvf(0, 0, 20), None);
         // Madagascar: VB com FVF válido preserva o comportamento antigo

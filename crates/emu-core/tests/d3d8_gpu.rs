@@ -428,7 +428,15 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
     assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
     assert_eq!(stride, 32, "stride do SetStreamSource");
-    assert_eq!(transform, None, "draw pré-transformado não leva matriz");
+    // 0x112 (XYZ+NORMAL+TEX1) é 3D, não pré-transformado: leva a matriz
+    // combinada. Sem matrizes setadas na máquina de teste, é a identidade.
+    // (racefix3: antes o 0x112 não estava na lista de transform e o teste
+    // esperava None — esse era o bug que deixava o mundo do Antz preto.)
+    assert_eq!(
+        transform,
+        Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        "draw 3D (0x112) leva a matriz combinada (identidade sem SetTransform)"
+    );
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -521,7 +529,15 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
     assert_eq!(prim, emu_api::gpu::Primitive::TriangleList);
     assert_eq!(fvf, 0x112, "FVF do CreateVertexBuffer");
     assert_eq!(stride, 32, "stride do SetStreamSource");
-    assert_eq!(transform, None, "draw pré-transformado não leva matriz");
+    // 0x112 (XYZ+NORMAL+TEX1) é 3D, não pré-transformado: leva a matriz
+    // combinada. Sem matrizes setadas na máquina de teste, é a identidade.
+    // (racefix3: antes o 0x112 não estava na lista de transform e o teste
+    // esperava None — esse era o bug que deixava o mundo do Antz preto.)
+    assert_eq!(
+        transform,
+        Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        "draw 3D (0x112) leva a matriz combinada (identidade sem SetTransform)"
+    );
 }
 
 #[test]
