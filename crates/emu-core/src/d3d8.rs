@@ -7350,6 +7350,11 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     with_dev_state(m, this, |st| {
                         st.palette.copy_from_slice(&vals);
                     });
+                    // Propaga ao backend: texturas P8 já enviadas são
+                    // reconvertidas com a paleta nova.
+                    if let (Some(gpu), Ok(pal)) = (m.gpu.as_mut(), <[u32; 256]>::try_from(vals.as_slice())) {
+                        gpu.set_palette(pal);
+                    }
                 }
             }
             Ok((0, 2))

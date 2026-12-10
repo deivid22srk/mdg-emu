@@ -49,6 +49,9 @@ struct VkTexture {
     depth: u32,
     /// Nº de níveis mip da imagem (1 = só nível 0).
     levels: u32,
+    /// Dados-fonte retidos por (mip, layer) das texturas P8 — p/
+    /// reconversão quando a paleta muda (`set_palette`). Só P8 2D/cubo.
+    host_p8: std::collections::HashMap<(u32, u32), (Vec<u8>, u32, Extent2D, (u32, u32))>,
 }
 
 /// Tipo de textura no backend: decide o tipo da imagem Vulkan, o tipo
@@ -198,6 +201,9 @@ pub struct VulkanGpu {
     prof_record_ns: u64,
     prof_wait_ns: u64,
     prof_resolve_ns: u64,
+    /// Paleta P8 corrente do device (ver `set_palette`).
+    current_palette: [u32; 256],
+    palette_set: bool,
     /// Fusão de draws consecutivos (ver record loop); `EMU_NO_MERGE=1` desliga p/ A/B.
     merge_draws: bool,
     prof_cmd_ns: u64,
@@ -711,6 +717,8 @@ impl VulkanGpu {
             prof_record_ns: 0,
             prof_wait_ns: 0,
             prof_resolve_ns: 0,
+            current_palette: [0; 256],
+            palette_set: false,
             merge_draws: std::env::var_os("EMU_NO_MERGE").is_none(),
             prof_cmd_ns: 0,
             prof_submit_ns: 0,
@@ -1748,6 +1756,16 @@ impl VulkanGpu {
         if mip >= tex_levels {
             return Ok(());
         }
+        // Retém os dados-fonte das P8 (2D/cubo) p/ reconversão quando a
+        // paleta mudar (`set_palette`).
+        if format == TextureFormat::P8 && kind != TextureKind::Volume {
+            if let Some(texm) = self.textures.get_mut(&texture) {
+                texm.host_p8.insert(
+                    (mip, layer),
+                    (data.to_vec(), row_pitch, extent, offset),
+                );
+            }
+        }
         // Face do cubo fora do alcance (o HLE valida 0..=5) ou fatias
         // fora da profundidade: ignora (nunca deve acontecer).
         if kind == TextureKind::Cube && layer > 5 {
@@ -1777,13 +1795,21 @@ impl VulkanGpu {
                     row_pitch,
                     extent.width,
                     extent.height,
+                    if self.palette_set { Some(self.current_palette) } else { None },
                 );
                 pitch = p;
                 out.extend_from_slice(&b);
             }
             (out, pitch)
         } else {
-            convert_texture_bytes(format, data, row_pitch, extent.width, extent.height)
+            convert_texture_bytes(
+                format,
+                data,
+                row_pitch,
+                extent.width,
+                extent.height,
+                if self.palette_set { Some(self.current_palette) } else { None },
+            )
         };
         let bpp = texel_bytes(vk_format);
         if bpp == 0 || eff_pitch == 0 {
@@ -3653,6 +3679,7 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
         A8 | L8 | A8L8 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         // DXT1/3/5: decodifica na CPU p/ BGRA8 (`convert_texture_bytes`).
         Dxt1 | Dxt3 | Dxt5 => (Some(vk::Format::B8G8R8A8_UNORM), true),
+        P8 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         _ => (None, false),
     }
 }
@@ -3672,6 +3699,7 @@ fn convert_texture_bytes(
     row_pitch: u32,
     width: u32,
     height: u32,
+    palette: Option<[u32; 256]>,
 ) -> (Vec<u8>, u32) {
     use TextureFormat::*;
     match format {
@@ -3761,6 +3789,35 @@ fn convert_texture_bytes(
             (out, width * 4)
         }
         Dxt1 | Dxt3 | Dxt5 => decode_dxt(format, data, row_pitch, width, height),
+        P8 => {
+            // Índice → cor da paleta (`PALETTEENTRY`: R|G<<8|B<<16|flags<<24
+            // em u32 LE); sem paleta ainda, cinza pelo índice (a troca de
+            // paleta reconverte via dados retidos — ver `set_palette`).
+            let in_stride = row_pitch as usize;
+            let mut out = vec![0u8; (width as usize) * 4 * (height as usize)];
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = y * in_stride + x;
+                    if i >= data.len() {
+                        break;
+                    }
+                    let idx = data[i];
+                    let (r, g, b) = match palette {
+                        Some(pal) => {
+                            let e = pal[idx as usize];
+                            ((e & 0xFF) as u8, ((e >> 8) & 0xFF) as u8, ((e >> 16) & 0xFF) as u8)
+                        }
+                        None => (idx, idx, idx),
+                    };
+                    let o = (y * width as usize + x) * 4;
+                    out[o] = b;
+                    out[o + 1] = g;
+                    out[o + 2] = r;
+                    out[o + 3] = 0xFF;
+                }
+            }
+            (out, width * 4)
+        }
         _ => (data.to_vec(), row_pitch),
     }
 }
@@ -4103,6 +4160,7 @@ impl GpuBackend for VulkanGpu {
                     _ => 1,
                 },
                 levels,
+                host_p8: std::collections::HashMap::new(),
             },
         );
         Ok(r)
@@ -4589,6 +4647,32 @@ impl GpuBackend for VulkanGpu {
 
     fn name(&self) -> &'static str {
         "vulkan"
+    }
+
+    fn set_palette(&mut self, palette: [u32; 256]) {
+        self.current_palette = palette;
+        self.palette_set = true;
+        // Reconverte as texturas P8 já enviadas com os novos dados retidos.
+        let p8_textures: Vec<GpuResource> = self
+            .textures
+            .iter()
+            .filter(|(_, t)| t.format == TextureFormat::P8 && !t.host_p8.is_empty())
+            .map(|(r, _)| *r)
+            .collect();
+        for r in p8_textures {
+            let entries: Vec<((u32, u32), Vec<u8>, u32, Extent2D, (u32, u32))> =
+                match self.textures.get(&r) {
+                    Some(tex) => tex
+                        .host_p8
+                        .iter()
+                        .map(|(k, (d, p, e, o))| (*k, d.clone(), *p, *e, *o))
+                        .collect(),
+                    None => Vec::new(),
+                };
+            for ((mip, layer), data, pitch, extent, offset) in entries {
+                let _ = self.update_texture(r, mip, offset, extent, &data, pitch, layer, 0, 1);
+            }
+        }
     }
 
     fn prof_timings(&self) -> String {
@@ -6017,7 +6101,7 @@ mod tests {
         // 2x1: px0 = A=F R=8 G=4 B=0 (0xF840); px1 = A=0 R=0 G=0 B=F (0x000F).
         let data = [0x40u8, 0xF8, 0x0F, 0x00];
         let (out, pitch) =
-            convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1);
+            convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1, None);
         assert_eq!(pitch, 8);
         assert_eq!(
             out,
@@ -6031,7 +6115,7 @@ mod tests {
         // Bloco único: c0 = vermelho puro, c1 = preto, índices todos 0.
         let mut blk = vec![0u8; 8];
         blk[0..2].copy_from_slice(&0xF800u16.to_le_bytes());
-        let (out, pitch) = convert_texture_bytes(TextureFormat::Dxt1, &blk, 8, 4, 4);
+        let (out, pitch) = convert_texture_bytes(TextureFormat::Dxt1, &blk, 8, 4, 4, None);
         assert_eq!(pitch, 16);
         assert_eq!(&out[0..4], &[0, 0, 255, 255]); // BGRA: vermelho opaco
         // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
@@ -6039,7 +6123,7 @@ mod tests {
         blk2[0..2].copy_from_slice(&0x0000u16.to_le_bytes());
         blk2[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
         blk2[4..8].fill(0xFF); // todos os índices = 3
-        let (out2, _) = convert_texture_bytes(TextureFormat::Dxt1, &blk2, 8, 4, 4);
+        let (out2, _) = convert_texture_bytes(TextureFormat::Dxt1, &blk2, 8, 4, 4, None);
         assert_eq!(&out2[0..4], &[0, 0, 0, 0]);
     }
 
@@ -6050,7 +6134,7 @@ mod tests {
         let mut blk = vec![0u8; 16];
         blk[0] = 0x08; // texel0 (baixo) = 8, texel1 (alto) = 0
         blk[8..10].copy_from_slice(&0xF800u16.to_le_bytes());
-        let (out, _) = convert_texture_bytes(TextureFormat::Dxt3, &blk, 16, 4, 4);
+        let (out, _) = convert_texture_bytes(TextureFormat::Dxt3, &blk, 16, 4, 4, None);
         assert_eq!(out[3], 136);
         assert_eq!(out[7], 0);
         // DXT5: a0=255, a1=0 → índice 2 => (5*255+0)/7 = 182.
@@ -6059,9 +6143,26 @@ mod tests {
         blk5[1] = 0;
         blk5[2] = 0b00_010_010; // texel0=2 (bits0-2), texel1=2 (bits3-5)
         blk5[8..10].copy_from_slice(&0xF800u16.to_le_bytes());
-        let (out5, _) = convert_texture_bytes(TextureFormat::Dxt5, &blk5, 16, 4, 4);
+        let (out5, _) = convert_texture_bytes(TextureFormat::Dxt5, &blk5, 16, 4, 4, None);
         assert_eq!(out5[3], 182);
         assert_eq!(out5[7], 182);
+    }
+
+    #[test]
+    fn p8_converte_indices_com_paleta() {
+        use emu_api::gpu::TextureFormat;
+        let mut pal = [0u32; 256];
+        pal[1] = 0x0000_FF00; // G=255 (PALETTEENTRY: R|G<<8|B<<16)
+        pal[2] = 0x00FF_0000; // B=255
+        let data = [1u8, 2u8];
+        let (out, pitch) =
+            convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, Some(pal));
+        assert_eq!(pitch, 8);
+        assert_eq!(&out[0..4], &[0, 255, 0, 255]); // BGRA do índice 1 (verde)
+        assert_eq!(&out[4..8], &[255, 0, 0, 255]); // BGRA do índice 2 (azul)
+        // Sem paleta: cinza pelo índice.
+        let (out2, _) = convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, None);
+        assert_eq!(&out2[0..4], &[1, 1, 1, 255]);
     }
 
     /// Lote 5 (progress map round 3): `Clear(ZBUFFER, z)` usa `z` como

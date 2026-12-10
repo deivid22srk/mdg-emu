@@ -271,6 +271,12 @@ pub trait GpuBackend {
     fn prof_timings(&self) -> String {
         String::new()
     }
+
+    /// Paleta P8 corrente do device (256 entradas `PALETTEENTRY` u32,
+    /// `peRed | peGreen<<8 | peBlue<<16 | peFlags<<24`). Backends que
+    /// convertem P8→RGBA na CPU devem reconverter as texturas P8 já
+    /// enviadas. Default: ignora (texturas P8 ficam no placeholder).
+    fn set_palette(&mut self, _palette: [u32; 256]) {}
 }
 
 /// Chave de cache de pipeline: hash do estado de FFP/shaders.
