@@ -5896,6 +5896,214 @@ mod tests {
         );
     }
 
+    /// Textura P8: índice 1 → cor da paleta corrente; trocar a paleta
+    /// reconverte sem novo upload do jogo (dados retidos no backend).
+    #[test]
+    fn draw_p8_pinta_cor_da_paleta_e_reconverte() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        let mut pal = [0u32; 256];
+        pal[1] = 0x0000_FF00; // G=255
+        gpu.set_palette(pal);
+
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::P8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![1u8],
+            row_pitch: 1,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+
+        let draw_quad = |gpu: &mut VulkanGpu| {
+            const STRIDE: u32 = 20;
+            let vb = gpu
+                .create_buffer(BufferDesc {
+                    size: 4 * STRIDE as u64,
+                    usage: BufferUsage::Vertex,
+                    dynamic: false,
+                })
+                .unwrap();
+            let mut data = Vec::new();
+            for (x, y, u, v) in [
+                (-0.5f32, -0.5f32, 0.0f32, 0.0f32),
+                (0.5, -0.5, 1.0, 0.0),
+                (0.5, 0.5, 1.0, 1.0),
+                (-0.5, 0.5, 0.0, 1.0),
+            ] {
+                data.extend_from_slice(&x.to_le_bytes());
+                data.extend_from_slice(&y.to_le_bytes());
+                data.extend_from_slice(&0.0f32.to_le_bytes());
+                data.extend_from_slice(&u.to_le_bytes());
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            gpu.submit(GpuCommand::UpdateBuffer {
+                buffer: vb,
+                offset: 0,
+                data,
+            })
+            .unwrap();
+            gpu.submit(GpuCommand::Draw {
+                vertex_buffer: vb,
+                index_buffer: None,
+                texture: Some(tex),
+                vertex_count: 4,
+                first_vertex: 0,
+                first_index: 0,
+                vertex_offset: 0,
+                index_format: 0,
+                primitive: Primitive::TriangleFan,
+                fvf: FVF_XYZ_TEX1,
+                stride: STRIDE,
+                transform: Some([
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ]),
+                world_view: None,
+                texcoord_index: 0,
+                local_viewer: true,
+            })
+            .unwrap();
+            gpu.submit(GpuCommand::Present).unwrap();
+            let px = gpu.readback().unwrap();
+            let i = (100 * 320 + 160) * 4;
+            (px[i], px[i + 1], px[i + 2], px[i + 3])
+        };
+
+        assert_eq!(draw_quad(&mut gpu), (0, 255, 0, 255), "P8 índice 1 = verde da paleta");
+        // Troca a paleta (sem novo upload): o backend reconverte.
+        let mut pal2 = [0u32; 256];
+        pal2[1] = 0x0000_00FF; // R=255
+        gpu.set_palette(pal2);
+        assert_eq!(draw_quad(&mut gpu), (0, 0, 255, 255), "P8 reconvertido = vermelho");
+    }
+
+    /// Textura cubo: direção (1,0,0) em todos os vértices amostra a face
+    /// +X (vermelho), validando cadeia cubo (upload por face + VS/FS vec3).
+    #[test]
+    fn draw_cubo_amostra_face_positiva_x() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 6,
+                depth: 1,
+            })
+            .unwrap();
+        // Faces +X,-X,+Y,-Y,+Z,-Z (BGRA8).
+        let faces: [[u8; 4]; 6] = [
+            [0, 0, 255, 255],
+            [0, 255, 0, 255],
+            [255, 0, 0, 255],
+            [0, 255, 255, 255],
+            [255, 0, 255, 255],
+            [255, 255, 0, 255],
+        ];
+        for (face, px) in faces.iter().enumerate() {
+            gpu.submit(GpuCommand::UpdateTexture {
+                texture: tex,
+                mip: 0,
+                offset: (0, 0),
+                extent: Extent2D { width: 1, height: 1 },
+                data: px.to_vec(),
+                row_pitch: 4,
+                layer: face as u32,
+                offset_z: 0,
+                extent_depth: 1,
+            })
+            .unwrap();
+        }
+
+        const FVF_030102_STRIDE: u32 = 24; // XYZ + TEXCOORDSIZE3(0)
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_030102_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // direção +X
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: 0x30102,
+            stride: FVF_030102_STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let i = (100 * 320 + 160) * 4;
+        assert_eq!(
+            (px[i], px[i + 1], px[i + 2], px[i + 3]),
+            (0, 0, 255, 255),
+            "cubo direção +X deveria ser a face vermelha"
+        );
+    }
+
     /// Textura branca com alfa 128 + blend SRC_ALPHA/INV_SRC_ALPHA sobre
     /// preto: o triângulo sai cinza ≈ 127. Valida o pipeline de blend
     /// (`SetBlend` → pipeline com blend) de ponta a ponta.
