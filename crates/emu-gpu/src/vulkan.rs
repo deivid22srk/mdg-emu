@@ -226,7 +226,10 @@ pub struct VulkanGpu {
     scratch_offset: vk::DeviceSize,
     /// Buffers de scratch aposentados por crescimento no meio do frame:
     /// draws já gravados ainda os referenciam, então só são destruídos
-    /// no `Drop` (após `device_wait_idle`).
+    /// no início do frame seguinte (`record_and_submit_frame`, após o
+    /// fence do frame anterior) — nunca no meio do frame que os usa, e
+    /// nunca acumulados até o `Drop` (isso vazava 64 MB por refil da
+    /// arena; ver o dreno em `record_and_submit_frame`).
     retired_scratch: Vec<VkBuffer>,
     /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
     pipelines: HashMap<
@@ -2335,6 +2338,26 @@ impl VulkanGpu {
         // A arena de scratch é por frame: o frame anterior já foi
         // submetido + esperado, então o reuso é seguro.
         self.scratch_offset = 0;
+        // Drena os buffers de scratch aposentados no frame anterior:
+        // o command buffer do frame anterior foi submetido + esperado
+        // (fence) no fim de `record_and_submit_frame`, então nenhum
+        // draw em voo os referencia mais. Sem este dreno, cada
+        // crescimento da arena no meio de um frame vazava o buffer
+        // antigo até o fim do processo (`retired_scratch` só era
+        // destruído no `Drop`) — no Antz, o fim de corrida empurra
+        // ~45 MB/s de vértices pela arena e cada refil de 64 MB
+        // aposentava um buffer de 64 MB para sempre (OOM em ~130 s).
+        // O dreno é por frame: o pico retido é no máximo os
+        // aposentados de UM frame, não o acumulado do processo.
+        if !self.retired_scratch.is_empty() {
+            for s in self.retired_scratch.drain(..) {
+                // SAFETY: buffer e memória válidos; sem draws em voo.
+                unsafe {
+                    self.device.destroy_buffer(s.buffer, None);
+                    self.device.free_memory(s.memory, None);
+                }
+            }
+        }
         let draws = std::mem::take(&mut self.pending_draws);
         // Resolve pipelines e vertex buffers antes de gravar (empréstimo
         // mutável); o registro depois só lê os valores resolvidos.
@@ -5599,5 +5622,64 @@ mod tests {
             (255, 0, 0, 255),
             "centro do quad deveria ser azul (fatia 2 do volume), saiu BGRA=({b},{g},{r},{a})"
         );
+    }
+
+    /// Regressão (memleak): a arena de scratch aposentada no meio de um
+    /// frame é destruída no início do frame seguinte — não acumulada até
+    /// o `Drop`. Sem o dreno, cada refil de 64 MB da arena vazava um
+    /// buffer de 64 MB até o fim do processo (Antz: fim de corrida,
+    /// ~45 MB/s, OOM em ~130 s — 48 fatias de 64 MB no memfd do
+    /// lavapipe aos 600M de instruções).
+    #[test]
+    fn retired_scratch_e_drenado_no_proximo_frame() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Força 1 aposentadoria: a arena nasce com 128 MB (70 MB →
+        // next_power_of_two de max(70 MB, 64 MB)); o 2º alloc de 70 MB
+        // não cabe no resto (70+70 > 128) e aposenta a arena.
+        let mb = 1024 * 1024u64;
+        let (_b1, _m1, _o1) = gpu.scratch_alloc(70 * mb).unwrap();
+        assert!(
+            gpu.retired_scratch.is_empty(),
+            "nada aposentado antes do refil"
+        );
+        let (_b2, _m2, _o2) = gpu.scratch_alloc(70 * mb).unwrap();
+        assert_eq!(
+            gpu.retired_scratch.len(),
+            1,
+            "o refil deveria aposentar 1 arena"
+        );
+        assert_eq!(gpu.retired_scratch[0].size, 128 * mb);
+
+        // O próximo frame drena: a aposentadoria some.
+        gpu.record_and_submit_frame(
+            false,
+            ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            1.0,
+            0,
+        )
+        .unwrap();
+        assert!(
+            gpu.retired_scratch.is_empty(),
+            "retired_scratch deveria estar vazio após o frame"
+        );
+
+        // A arena corrente continua utilizável depois do dreno.
+        let (_b3, _m3, _o3) = gpu.scratch_alloc(1024).unwrap();
     }
 }
