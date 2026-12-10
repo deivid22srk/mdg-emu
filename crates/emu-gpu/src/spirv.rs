@@ -53,6 +53,8 @@ mod op {
     pub const VECTOR_SHUFFLE: u16 = 79;
     pub const F_NEGATE: u16 = 127;
     pub const F_ADD: u16 = 129;
+    pub const F_SUB: u16 = 131;
+    pub const F_MUL: u16 = 133;
     pub const VECTOR_TIMES_SCALAR: u16 = 142;
     pub const SELECT: u16 = 169;
     pub const I_EQUAL: u16 = 170;
@@ -522,6 +524,137 @@ pub fn transform_vs(with_col: bool, with_normal: bool) -> Vec<u32> {
         b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, col, f1, f1, f1, f1]);
         b.instr(op::STORE, &[out_col, col]);
     }
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+
+    b.finish()
+}
+
+/// Vertex shader RHW: converte espaço de tela (x,y em pixels, z, rhw)
+/// para NDC na GPU: `clip = (x*sx-1, y*sy-1, 2*z*rhw-1, 1)` com
+/// `sx/sy` em push constants (vec4 em offset 0 do bloco). Entradas
+/// iguais às do passthrough (pos vec4 loc0, difusa loc1, UV loc2/vec3
+/// em cubos). Substitui a conversão por vértice da CPU no caminho
+/// 0x144 (o upload vira memcpy puro). Só fora do llvmpipe (gate no
+/// backend, como o `transform_vs`).
+pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]); // Shader
+    b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
+
+    let void = b.id();
+    let float = b.id();
+    let vec2 = b.id();
+    let vec4 = b.id();
+    let push_struct = b.id();
+    let ptr_push = b.id();
+    let ptr_in_vec4 = b.id();
+    let ptr_in_vec_uv = b.id();
+    let ptr_out_vec4 = b.id();
+    let ptr_out_vec_uv = b.id();
+    let fn_ty = b.id();
+    let in_pos = b.id();
+    let in_col = b.id();
+    let in_uv = b.id();
+    let out_pos = b.id();
+    let out_col = b.id();
+    let out_uv = b.id();
+    let push_var = b.id();
+    let main = b.id();
+
+    let mut ep = vec![exec_model::VERTEX, main];
+    ep.extend(Builder::string_words("main"));
+    ep.extend([in_pos, in_col, in_uv, out_pos, out_col, out_uv]);
+    b.instr(op::ENTRY_POINT, &ep);
+
+    b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
+    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
+    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    // UV: vec2 (2D) ou vec3 (cubo/volume) conforme o chamador.
+    let vec_uv = if uv_dim == 3 { b.id() } else { vec2 };
+    if uv_dim == 3 {
+        b.instr(op::TYPE_VECTOR, &[vec_uv, float, 3]);
+    }
+    b.instr(op::TYPE_STRUCT, &[push_struct, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    let ptr_in_uv = b.id();
+    b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    let ptr_out_uv = b.id();
+    b.instr(op::TYPE_POINTER, &[ptr_out_uv, storage::OUTPUT, vec_uv]);
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+
+    let f1 = b.id();
+    b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
+    let f2 = b.id();
+    b.instr(op::CONSTANT, &[float, f2, 2.0f32.to_bits()]);
+    let cvec2_1 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec2, cvec2_1, f1, f1]);
+
+    b.instr(op::VARIABLE, &[ptr_push, push_var, storage::PUSH_CONSTANT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_uv, in_uv, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_uv, out_uv, storage::OUTPUT]);
+
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+
+    let sb_struct = b.id();
+    b.instr(op::LOAD, &[push_struct, sb_struct, push_var]);
+    let sb = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[vec4, sb, sb_struct, 0]);
+    let pos = b.id();
+    b.instr(op::LOAD, &[vec4, pos, in_pos]);
+    let px = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, px, pos, 0]);
+    let py = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, py, pos, 1]);
+    let pz = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, pz, pos, 2]);
+    let prhw = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, prhw, pos, 3]);
+    let sx = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, sx, sb, 0]);
+    let sy = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, sy, sb, 1]);
+    let cx_pre = b.id();
+    b.instr(op::F_MUL, &[float, cx_pre, px, sx]);
+    let cx = b.id();
+    b.instr(op::F_SUB, &[float, cx, cx_pre, f1]);
+    let cy_pre = b.id();
+    b.instr(op::F_MUL, &[float, cy_pre, py, sy]);
+    let cy = b.id();
+    b.instr(op::F_SUB, &[float, cy, cy_pre, f1]);
+    let z_pre = b.id();
+    b.instr(op::F_MUL, &[float, z_pre, pz, prhw]);
+    let z2 = b.id();
+    b.instr(op::F_MUL, &[float, z2, z_pre, f2]);
+    let cz = b.id();
+    b.instr(op::F_SUB, &[float, cz, z2, f1]);
+    let clip = b.id();
+    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, clip, cx, cy, cz, f1]);
+    b.instr(op::STORE, &[out_pos, clip]);
+    let col = b.id();
+    b.instr(op::LOAD, &[vec4, col, in_col]);
+    b.instr(op::STORE, &[out_col, col]);
+    let uv = b.id();
+    b.instr(op::LOAD, &[vec_uv, uv, in_uv]);
+    b.instr(op::STORE, &[out_uv, uv]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 

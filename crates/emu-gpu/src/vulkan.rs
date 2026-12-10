@@ -255,6 +255,7 @@ pub struct VulkanGpu {
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
     vs_xform_modules: std::collections::HashMap<(bool, bool), vk::ShaderModule>,
+    rhw_vs_modules: std::collections::HashMap<u32, vk::ShaderModule>,
     /// VS de transformação (matriz via push constants) liberado neste
     /// device — desligado no llvmpipe (VS com float não produz fragmentos
     /// lá; ver `spirv::transform_vs`).
@@ -300,6 +301,7 @@ pub struct VulkanGpu {
             Blend,
             bool,
             TextureKind,
+            u8,
         ),
         vk::Pipeline,
     >,
@@ -733,6 +735,7 @@ impl VulkanGpu {
             pipeline_layout: None,
             vs_module: None,
             vs_xform_modules: std::collections::HashMap::new(),
+            rhw_vs_modules: std::collections::HashMap::new(),
             vs_module3: None,
             fs_module: None,
             fs_textured_module: None,
@@ -2334,6 +2337,18 @@ impl VulkanGpu {
         Ok(module)
     }
 
+    fn rhw_vs_module(&mut self, uv_dim: u32) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.rhw_vs_modules.get(&uv_dim) {
+            return Ok(*m);
+        }
+        let words = spirv::rhw_vs(uv_dim);
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS RHW inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.rhw_vs_modules.insert(uv_dim, module);
+        Ok(module)
+    }
+
     /// Pipeline para (FVF, topologia, stride, texturizado, blend, kind),
     /// criado sob demanda e cacheado. Só o FVF 0x144 existe por enquanto
     /// (os 0x102, 0x142, 0x152 e 0x112 são normalizados para 0x144/28 no
@@ -2352,10 +2367,11 @@ impl VulkanGpu {
         blend: (bool, Blend, Blend),
         depth_test: bool,
         kind: TextureKind,
+        variant: u8,
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
         let key = (
-            fvf, topology, stride, textured, blend.0, blend.1, blend.2, depth_test, kind,
+            fvf, topology, stride, textured, blend.0, blend.1, blend.2, depth_test, kind, variant,
         );
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
@@ -2372,7 +2388,10 @@ impl VulkanGpu {
         }
         let vs_with_col = matches!(fvf, FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
         let vs_with_normal = matches!(fvf, FVF_XYZ_NORMAL_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
-        let vs = if vs_transform {
+        let vs = if variant == 2 {
+            // RHW na GPU (escala via push constants; ver `spirv::rhw_vs`).
+            self.rhw_vs_module(if kind == TextureKind::TwoD { 2 } else { 3 })?
+        } else if vs_transform {
             self.vs_xform_module(vs_with_col, vs_with_normal)?
         } else if kind == TextureKind::TwoD {
             self.vs_module()?
@@ -2745,6 +2764,7 @@ impl VulkanGpu {
                 (false, Blend::One, Blend::Zero),
                 false,
                 TextureKind::TwoD,
+                0,
             )
             .ok()?;
         let text = format!("{} FPS", self.fps_value);
@@ -2911,9 +2931,9 @@ impl VulkanGpu {
             // consecutivos no registro (ver o loop de gravação).
             u32,
             usize,
-            // Draw transformado na GPU (VS + push constants) em vez da
-            // pré-transformação na CPU (`prepara_vertices`).
-            bool,
+            // Variante do draw: 0 = CPU (`prepara_vertices`), 1 = VS de
+            // transformação, 2 = VS RHW (escala via push constants).
+            u8,
         )> = Vec::with_capacity(draws.len());
         for d in draws {
             // A textura pode ter sido destruída depois do Draw: nesse caso
@@ -2966,8 +2986,25 @@ impl VulkanGpu {
                         | FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 )
                 && tex.tex_dim() == 2;
+            // RHW (0x144) na GPU: upload é memcpy puro, escala/screen→NDC
+            // no VS via push constants. Só 2D (cubo/volume ficam na CPU,
+            // que sintetiza a 3ª componente de UV).
+            let use_rhw = self.use_vs_transform
+                && d.transform.is_none()
+                && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
+                && tex.tex_dim() == 2
+                && !use_vs;
+            let variant: u8 = if use_vs {
+                1
+            } else if use_rhw {
+                2
+            } else {
+                0
+            };
             let (pipeline_fvf, pipeline_stride) = if use_vs {
                 (d.fvf & 0xFFFF, d.stride)
+            } else if use_rhw {
+                (FVF_XYZRHW_DIFFUSE_TEX1, d.stride)
             } else {
                 match d.fvf & 0xFFFF {
                 FVF_XYZ_TEX1
@@ -3010,6 +3047,7 @@ impl VulkanGpu {
                     (true, Blend::DstColor, Blend::Zero),
                     depth_test,
                     kind,
+                    variant,
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -3028,6 +3066,7 @@ impl VulkanGpu {
                 d.blend,
                 depth_test,
                 kind,
+                variant,
             ) {
                 Ok(p) => p,
                 Err(e) => {
@@ -3095,7 +3134,7 @@ impl VulkanGpu {
             } else {
                 None
             };
-            let prep_res = if use_vs {
+            let prep_res = if use_vs || use_rhw {
                 self.upload_range_copy(src_bytes)
             } else {
                 self.prepara_vertices(src_bytes, d.fvf, d.stride, d.transform.as_ref(), &tex)
@@ -3105,13 +3144,13 @@ impl VulkanGpu {
             }
             match prep_res {
                 Ok((buf, off)) => {
-                    let (prep_stride, prep_bytes) = if use_vs {
+                    let (prep_stride, prep_bytes) = if variant != 0 {
                         (d.stride, src_bytes.len())
                     } else {
                         let s = 20 + tex.tex_dim() * 4;
                         (s, src_bytes.len() / d.stride as usize * s as usize)
                     };
-                    prepared.push((d, p, buf, off, descriptor_set, modulate, prep_stride, prep_bytes, use_vs));
+                    prepared.push((d, p, buf, off, descriptor_set, modulate, prep_stride, prep_bytes, variant));
                 }
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -3238,7 +3277,7 @@ impl VulkanGpu {
             let mut last_set: Option<vk::DescriptorSet> = None;
             let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
             let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
-            let mut last_push: Option<([f32; 16], [f32; 16], u32, u32)> = None;
+            let mut last_push: Option<PushKey> = None;
             // Fusão de draws consecutivos do mesmo estado (sem MODULATE):
             // runs com pipeline/textura/IB iguais e vértices contíguos na
             // arena viram UM cmd_draw — economiza bind+draw por draw dentro
@@ -3246,7 +3285,7 @@ impl VulkanGpu {
             // na ordem dos draws e o draw fundido as rasteriza em sequência).
             let mut pi = 0usize;
             while pi < prepared.len() {
-                let (d, pipeline, vb_buf, vb_off, descriptor_set, modulate, prep_stride, prep_bytes, vs_draw) =
+                let (d, pipeline, vb_buf, vb_off, descriptor_set, modulate, prep_stride, prep_bytes, draw_kind) =
                     &prepared[pi];
                 let mut run_end = pi + 1;
                 let mut total_count = d.vertex_count;
@@ -3255,10 +3294,10 @@ impl VulkanGpu {
                 // (15k px no A/B de screenshot 1B — interior de UI sumia),
                 // apesar das condições de contiguidade/verificação de
                 // vertex_offset; não-indexados são pixel-idênticos no A/B.
-                if modulate.is_none() && self.merge_draws && d.ib.is_none() && !*vs_draw {
+                if modulate.is_none() && self.merge_draws && d.ib.is_none() && *draw_kind != 1 {
                     while run_end < prepared.len() {
-                        let (dn, pn, bn, on, sn, mn, _stn, bsn, vsn) = &prepared[run_end];
-                        if mn.is_some() || *vsn || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
+                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn) = &prepared[run_end];
+                        if mn.is_some() || *kindn == 1 || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
                             break;
                         }
                         if *on != *vb_off + run_bytes {
@@ -3318,13 +3357,13 @@ impl VulkanGpu {
                 }
                 // Matriz do VS de transformação (push constants; o passe 2
                 // do MODULATE reutiliza os mesmos valores).
-                if *vs_draw {
+                if *draw_kind == 1 {
                     if let Some(m) = &d.transform {
                         let adj = adjusted_matrix(m);
                         let wv = d.world_view.unwrap_or([0.0; 16]);
                         let tci = (d.texcoord_index >> 16) & 0xFFFF;
                         let viewer = if d.local_viewer { 1u32 } else { 0u32 };
-                        let key = (adj, wv, tci, viewer);
+                        let key = PushKey::Xform(adj, wv, tci, viewer);
                         if last_push != Some(key) {
                             if let Some(layout) = self.pipeline_layout {
                                 let mut words = [0u32; 34];
@@ -3349,6 +3388,29 @@ impl VulkanGpu {
                             }
                             last_push = Some(key);
                         }
+                    }
+                }
+                if *draw_kind == 2 {
+                    let sb = (
+                        2.0 / self.rt_extent.width.max(1) as f32,
+                        2.0 / self.rt_extent.height.max(1) as f32,
+                    );
+                    let key = PushKey::Rhw(sb.0, sb.1);
+                    if last_push != Some(key) {
+                        if let Some(layout) = self.pipeline_layout {
+                            let words = [sb.0.to_bits(), sb.1.to_bits(), 0, 0];
+                            let bytes = unsafe {
+                                std::slice::from_raw_parts(words.as_ptr() as *const u8, 16)
+                            };
+                            device.cmd_push_constants(
+                                cmd,
+                                layout,
+                                vk::ShaderStageFlags::VERTEX,
+                                0,
+                                bytes,
+                            );
+                        }
+                        last_push = Some(key);
                     }
                 }
                 if let Some(ib_res) = d.ib {
@@ -4877,6 +4939,13 @@ fn gen_texcoord(
 /// após a divisão (z' = 0.5*(z+w)). A matriz sobe row-major nos bytes
 /// do push constant e é lida como column-major pelo shader
 /// (`M * vec4(pos,1)` equivale a `pos * M` row-major — ver `spirv::transform_vs`).
+/// Chave do último push de constantes (transformação ou escala RHW).
+#[derive(Clone, Copy, PartialEq)]
+enum PushKey {
+    Xform([f32; 16], [f32; 16], u32, u32),
+    Rhw(f32, f32),
+}
+
 fn adjusted_matrix(m: &[f32; 16]) -> [f32; 16] {
     // A matriz sobe row-major e é lida column-major pelo shader:
     // result_i = Σ_j mem[j*4+i] · v_j. Negar o Y e remapear o Z mexe
