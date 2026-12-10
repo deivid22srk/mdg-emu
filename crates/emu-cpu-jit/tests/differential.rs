@@ -406,11 +406,16 @@ fn jit_traduz_memoria_32bits() {
 }
 
 #[test]
-fn jit_recusa_16_bits() {
-    // `cmp ax, 1` é 16 bits: deve ficar no interpretador.
+fn jit_traduz_alu16() {
+    // `cmp ax, 1` é 16 bits: antes do fix 2.1 (ALU 8/16 bits) ficava no
+    // interpretador; agora é traduzido (o canal de tamanho `W_FLAG_SIZE`
+    // cobre o tamanho 2). O `xchg` continua sem suporte.
     use emu_cpu_jit::block::translate;
     let code = [0x66u8, 0x83, 0xF8, 0x01]; // cmp ax, 1
     let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).expect("alu16 deve ser traduzida");
+    assert_eq!(blk.x86_len, 4);
+    let code = [0x66u8, 0x87, 0xD8]; // xchg ax, bx
     assert!(translate(&code, 0x1000, &regs, false).is_err());
 }
 
@@ -1327,3 +1332,184 @@ fn diferencial_mov8_mov16_mem() {
     assert_eq!(w, iw, "[0x3004..0x3005] divergiu");
     assert_eq!(w, [0xEF, 0xBE], "[0x3004] deveria ser EF BE (little-endian)");
 }
+
+// ---- ALU 8/16 bits (fix 2.1) -------------------------------------------
+//
+// Cada teste termina logo após a operação que seta as flags, para o
+// `eflags` final (comparado por `compare`, máscara 0x8D5 = CF/PF/AF/ZF/
+// SF/OF) refletir exatamente essa operação. O ponto delicado é o canal
+// de tamanho (`W_FLAG_SIZE`): sem ele, `flags_to_x86` calcularia as
+// flags do byte como se fossem de 32 bits (CF/SF/OF errados).
+
+#[test]
+fn tradutor_alu8_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add al,1 ; sub bl,2 ; and cl,0x0F ; or al,0xF0 ; xor bl,0xFF ;
+    // cmp al,0x80 ; test bl,0x80 ; neg cl ; not al ; ret
+    let code = [
+        0x80u8, 0xC0, 0x01, // add al,1
+        0x80, 0xEB, 0x02, // sub bl,2
+        0x80, 0xE1, 0x0F, // and cl,0x0F
+        0x80, 0xC8, 0xF0, // or al,0xF0
+        0x80, 0xF3, 0xFF, // xor bl,0xFF
+        0x80, 0xF8, 0x80, // cmp al,0x80
+        0xF6, 0xC3, 0x80, // test bl,0x80
+        0xF6, 0xD9, // neg cl
+        0xF6, 0xD0, // not al
+        0xC3, // ret
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    // 9 ops ALU8/Not/Neg + o `ret` (que conta no `insn_count`).
+    assert_eq!(blk.insn_count, 10);
+}
+
+#[test]
+fn diferencial_alu8_add_carry() {
+    // mov eax,0xFF ; add al,1 -> al=0x00, CF=1, ZF=1, PF=1, AF=1.
+    let code = [
+        0xB8u8, 0xFF, 0x00, 0x00, 0x00, // mov eax,0xFF
+        0x80, 0xC0, 0x01, // add al,1
+    ];
+    compare(&code, 2, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_add_overflow() {
+    // mov eax,0x7F ; add al,1 -> al=0x80, OF=1, SF=1, CF=0, PF=0.
+    let code = [
+        0xB8u8, 0x7F, 0x00, 0x00, 0x00, // mov eax,0x7F
+        0x80, 0xC0, 0x01, // add al,1
+    ];
+    compare(&code, 2, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_sub_borrow() {
+    // mov eax,0x00 ; sub al,1 -> al=0xFF, CF=1, SF=1, OF=0, PF=1.
+    let code = [
+        0xB8u8, 0x00, 0x00, 0x00, 0x00, // mov eax,0x00
+        0x80, 0xE8, 0x01, // sub al,1
+    ];
+    compare(&code, 2, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_test_logic() {
+    // mov eax,0x80 ; test al,0x80 -> ZF=0, SF=1, CF=0, OF=0, PF=0.
+    // and al,0x0F -> al=0x00, ZF=1, SF=0, PF=1.
+    let code = [
+        0xB8u8, 0x80, 0x00, 0x00, 0x00, // mov eax,0x80
+        0xF6, 0xC0, 0x80, // test al,0x80
+        0x80, 0xE0, 0x0F, // and al,0x0F
+    ];
+    compare(&code, 3, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_neg_overflow() {
+    // mov eax,0x80 ; neg al -> al=0x80, OF=1, CF=1, SF=1, ZF=0.
+    // (O caso que distingue 8 de 32 bits: OF de 32 bits seria 0.)
+    let code = [
+        0xB8u8, 0x80, 0x00, 0x00, 0x00, // mov eax,0x80
+        0xF6, 0xD8, // neg al
+    ];
+    compare(&code, 2, Registers::default());
+}
+
+#[test]
+fn diferencial_not_preserva_flags() {
+    // mov eax,0x80 ; neg al (OF=1, CF=1, SF=1) ; not al (al=0x7F,
+    // flags inalteradas) ; mov ebx,eax. O eflags final tem que ser o
+    // do NEG — se o NOT escrevesse metadados, as flags mudariam.
+    let code = [
+        0xB8u8, 0x80, 0x00, 0x00, 0x00, // mov eax,0x80
+        0xF6, 0xD8, // neg al
+        0xF6, 0xD0, // not al
+        0x89, 0xC3, // mov ebx,eax
+    ];
+    compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_misto_32() {
+    // A armadilha do tamanho velho: um flag-setter 8 bits seguido de um
+    // 32 bits no mesmo bloco. O eflags final tem que refletir o de 32
+    // bits (SF=0); com o tamanho velho (1), SF seria 1.
+    // mov eax,0x100 ; add al,0xFF (al=0xFF, SF=1) ;
+    // add eax,0xFF (eax=0x1FF, size 4: SF=0, CF=0, PF=1).
+    let code = [
+        0xB8u8, 0x00, 0x01, 0x00, 0x00, // mov eax,0x100
+        0x80, 0xC0, 0xFF, // add al,0xFF
+        0x83, 0xC0, 0xFF, // add eax,0xFF
+        0x89, 0xC3, // mov ebx,eax
+    ];
+    compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_alu8_mem() {
+    // mov al,[0x3000] ; add al,1 ; mov [0x3001],al ; mov bl,[0x3001] ;
+    // test byte [0x3000],0x80.
+    // [0x3000]=0xFF: al=0x00 (CF=1, ZF=1), [0x3001]=0x00, ebx=0,
+    // test: ZF=0, SF=1, CF=0, OF=0.
+    let code = [
+        0x8Au8, 0x05, 0x00, 0x30, 0x00, 0x00, // mov al,[0x3000]
+        0x80, 0xC0, 0x01, // add al,1
+        0x88, 0x05, 0x01, 0x30, 0x00, 0x00, // mov [0x3001],al
+        0x8A, 0x1D, 0x01, 0x30, 0x00, 0x00, // mov bl,[0x3001]
+        0xF6, 0x05, 0x00, 0x30, 0x00, 0x00, 0x80, // test byte [0x3000],0x80
+    ];
+    let mk_arena = || {
+        let mut a = emu_mem::GuestArena::reserve().unwrap();
+        a.map_region(0x1000, 0x4000, 7).unwrap();
+        a.write(0x1000, &code).unwrap();
+        a.write(0x3000, &[0xFF]).unwrap();
+        a
+    };
+    // interpretador: 5 passos.
+    let mut ia = mk_arena();
+    let mut ir = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    for _ in 0..5 {
+        emu_cpu::Interpreter::new().step(&mut ir, &mut ia).unwrap();
+    }
+    // JIT: um bloco só (tudo traduzido).
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    let ja = mk_arena();
+    let mut jr = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let base = ja.base() as *mut u8;
+    let mut buf = [0u8; 64];
+    ja.read(0x1000, &mut buf).unwrap();
+    let mut cov = 0u32;
+    let mut bo = false;
+    let ran =
+        unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+    assert!(ran, "JIT recusou o bloco alu8/mem");
+    assert_eq!(cov, 5, "o bloco deveria cobrir 5 instruções");
+    assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);
+    assert_eq!(jr.ebx, ir.ebx, "ebx: jit={:#x} interp={:#x}", jr.ebx, ir.ebx);
+    assert_eq!(
+        jr.eflags & 0x8D5,
+        ir.eflags & 0x8D5,
+        "flags divergiram: jit={:#x} interp={:#x}",
+        jr.eflags,
+        ir.eflags
+    );
+    let mut b = [0u8; 1];
+    ja.read(0x3001, &mut b).unwrap();
+    assert_eq!(b[0], 0x00, "[0x3001] deveria ser 0x00");
+}
+

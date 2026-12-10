@@ -103,6 +103,21 @@ const W_OPB: u32 = 12;
 const W_KIND: u32 = 10;
 const W_RES: u32 = 15;
 
+/// Slot 21 (`W_FLAG_SIZE`): tamanho do operando (1/2/4) do último
+/// flag-setter do despacho — lido por `flags_to_x86` (`jit.rs`) para
+/// passar o tamanho às funções de flags. 0 = 4 (nenhum flag-setter
+/// 8/16 bits escreveu ainda; o array é zerado a cada despacho em
+/// `regs_to_array`). TODO emissor que escreve `W_KIND` deve escrever
+/// este slot junto (ver `store_flag_size`), antes do `store_op`.
+const W_FLAG_SIZE: u32 = 21;
+
+/// Grava o tamanho do operando no slot 21 (`W_FLAG_SIZE`), logo após o
+/// `W_KIND`. Custo: 2 instruções de host (`movz` + `str`).
+fn store_flag_size(asm: &mut Asm, size: u32) {
+    asm.mov_imm_w(X10, size);
+    asm.str_w(X10, X0, W_FLAG_SIZE * 4);
+}
+
 /// Slot de recuperação: informação de fault empacotada, gravada antes de
 /// cada acesso à memória do guest.
 ///
@@ -462,10 +477,39 @@ pub fn translate(
         }
         // Atualiza o rastreio de flags vivas em `NZCV`. `mov`/`push`/`pop`/`lea`
         // não mexem em flags (nem no x86 nem no ARM), então preservam o estado.
+        // Só as formas de 32 bits mantêm o NZCV vivo: nas de 8/16 bits o
+        // `adds`/`subs` de 32 bits sobre o byte/word zero-extended não
+        // produz o NZCV do operando (N é o bit 31, C/V são do 32 bits) —
+        // o `jcc` seguinte lê os metadados (ver 2.2).
         match &insn {
-            Insn::Add { .. } => last_flag = Some(FlagOp::Add),
-            Insn::Sub { .. } | Insn::Cmp { .. } => last_flag = Some(FlagOp::Sub),
-            Insn::And { .. } | Insn::Test { .. } => last_flag = Some(FlagOp::Logic),
+            Insn::Add { dst, .. } => {
+                last_flag = if op_size(dst) == Some(4) {
+                    Some(FlagOp::Add)
+                } else {
+                    None
+                }
+            }
+            Insn::Sub { dst, .. } | Insn::Cmp { dst, .. } => {
+                last_flag = if op_size(dst) == Some(4) {
+                    Some(FlagOp::Sub)
+                } else {
+                    None
+                }
+            }
+            Insn::And { dst, .. } | Insn::Test { dst, .. } => {
+                last_flag = if op_size(dst) == Some(4) {
+                    Some(FlagOp::Logic)
+                } else {
+                    None
+                }
+            }
+            Insn::Neg(op) => {
+                last_flag = if op_size(op) == Some(4) {
+                    Some(FlagOp::Sub)
+                } else {
+                    None
+                }
+            }
             // `or`/`xor` zeram o rastreio por conservadorismo: o `xor` usa
             // `EOR` (sem `S`), então NZCV fica obsoleto; o `or` é agrupado
             // com ele. `inc`/`dec` têm semântica de CF diferente: as flags
@@ -704,11 +748,31 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         Operand::Mem(m) => m.size == 4,
         _ => false,
     };
-    // ALU com no máximo um operando de memória (32 bits): o outro é
-    // registrador ou imediato.
+    // Registrador de qualquer tamanho (32/8/16) ou imediato.
+    let reg_any = |o: &Operand| {
+        matches!(
+            o,
+            Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
+        ) || imm(o).is_some()
+    };
+    // Memória de qualquer tamanho (1/2/4).
+    let mem_any =
+        |o: &Operand| matches!(o, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4);
+    // ALU com no máximo um operando de memória: o outro é registrador ou
+    // imediato. Os tamanhos dos dois lados têm que coincidir; imediato é
+    // agnóstico (já vem estendido pelo decoder e o store mascara).
+    // (8/16 bits: o `load_op`/`store_op` já tratam o tamanho — ver MOV8.)
     let alu_ok = |dst: &Operand, src: &Operand| {
-        (is_reg32(dst) && (reg_or_imm(src) || mem32(src)))
-            || (mem32(dst) && reg_or_imm(src))
+        let size_ok = match (op_size(dst), op_size(src)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        ((matches!(
+            dst,
+            Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
+        ) && (reg_any(src) || mem_any(src)))
+            || (mem_any(dst) && reg_any(src)))
+            && size_ok
     };
     match insn {
         Insn::Nop => true,
@@ -722,15 +786,6 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
             // usa `ldrb`/`ldrh`/`strb`/`strh` (ver `load_op`/`store_op`).
             // Os tamanhos dos dois lados têm que coincidir; imediato é
             // agnóstico (já vem estendido pelo decoder e o store mascara).
-            let reg_any = |o: &Operand| {
-                matches!(
-                    o,
-                    Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
-                ) || imm(o).is_some()
-            };
-            let mem_any = |o: &Operand| {
-                matches!(o, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4)
-            };
             let size_ok = match (op_size(dst), op_size(src)) {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
@@ -758,6 +813,15 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         | Insn::Xor { dst, src }
         | Insn::Cmp { dst, src }
         | Insn::Test { dst, src } => alu_ok(dst, src),
+        // NOT não mexe em flags; NEG é SUB de 0 (flags via metadados).
+        // `Mul`/`Imul`/`Div`/`Idiv` ficam no interpretador (DIV tem #DE
+        // em divisor zero — precisa de guarda).
+        Insn::Not(op) | Insn::Neg(op) => {
+            matches!(
+                op,
+                Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
+            ) || mem_any(op)
+        }
         Insn::Inc(op) | Insn::Dec(op) => reg_or_imm(op) || mem32(op),
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
             (is_reg32(dst) || mem32(dst))
@@ -1025,6 +1089,7 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Xor { .. }
             | Insn::Cmp { .. }
             | Insn::Test { .. }
+            | Insn::Neg(_)
             | Insn::Inc(_)
             | Insn::Dec(_)
             | Insn::Shl { .. }
@@ -1040,7 +1105,7 @@ fn sets_flags_insn(insn: &Insn) -> bool {
 fn flag_kind(insn: &Insn) -> u32 {
     match insn {
         Insn::Add { .. } => KIND_ADD,
-        Insn::Sub { .. } | Insn::Cmp { .. } => KIND_SUB,
+        Insn::Sub { .. } | Insn::Cmp { .. } | Insn::Neg(_) => KIND_SUB,
         Insn::And { .. } | Insn::Or { .. } | Insn::Xor { .. } | Insn::Test { .. } => {
             KIND_LOGIC
         }
@@ -1765,6 +1830,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             };
             asm.mov_imm_w(X10, kind);
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(dst).unwrap_or(4));
             store_op(asm, dst, X_VAL);
         }
         Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
@@ -1778,6 +1844,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_LOGIC);
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(dst).unwrap_or(4));
             store_op(asm, dst, X_VAL);
         }
         Insn::Cmp { dst, src } => {
@@ -1789,6 +1856,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_SUB);
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(dst).unwrap_or(4));
         }
         Insn::Test { dst, src } => {
             load_op(asm, dst, X_VAL);
@@ -1797,6 +1865,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_LOGIC);
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(dst).unwrap_or(4));
         }
         Insn::Inc(op) | Insn::Dec(op) => {
             load_op(asm, op, X_VAL);
@@ -1812,6 +1881,30 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(op).unwrap_or(4));
+            store_op(asm, op, X_VAL);
+        }
+        Insn::Not(op) => {
+            load_op(asm, op, X_VAL);
+            // NOT: `~a`. Não mexe em flags (o interpretador também não).
+            // Não há `mvn` escalar no Asm — `eor` com 0xFFFFFFFF (sem `S`,
+            // não toca o NZCV). O `store_op` mascara para o tamanho.
+            asm.mov_imm_w(X_VAL2, 0xFFFF_FFFF);
+            asm.eor_reg_w(X_VAL, X_VAL, X_VAL2);
+            store_op(asm, op, X_VAL);
+        }
+        Insn::Neg(op) => {
+            load_op(asm, op, X_VAL);
+            asm.str_w(X_VAL, X0, W_OPB * 4);
+            asm.mov_imm_w(X10, 0);
+            asm.str_w(X10, X0, W_OPA * 4);
+            // NEG = 0 - a (`SUBS Wd, WZR, Wm`); as flags são as de um SUB
+            // (o interpretador chama `set_add_sub_flags(0, a, r, size, true)`).
+            asm.subs_reg_w(X_VAL, WZR, X_VAL);
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_SUB);
+            asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, op_size(op).unwrap_or(4));
             store_op(asm, op, X_VAL);
         }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
@@ -1864,6 +1957,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
                 };
                 asm.mov_imm_w(X10, kind);
                 asm.str_w(X10, X0, W_KIND * 4);
+                store_flag_size(asm, op_size(dst).unwrap_or(4));
                 store_op(asm, dst, X_VAL);
             }
         }
@@ -1887,6 +1981,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_IMUL);
             asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, 4);
             store_op(asm, d, X_VAL);
         }
         Insn::Lea { dst, mem } => {
@@ -2938,6 +3033,9 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             asm.str_w(X10, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_COMIS);
             asm.str_w(X10, X0, W_KIND * 4);
+            // Comis não usa tamanho nas flags, mas grava 4 para manter o
+            // invariante (todo `W_KIND` vem com `W_FLAG_SIZE`).
+            store_flag_size(asm, 4);
         }
         // -- (e) conversões, Movmsk/Pextrw/Pinsrw --------------------
         Cvtsi2s { dst, src, mem, single, .. } => {
