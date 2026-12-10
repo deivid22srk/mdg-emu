@@ -113,8 +113,8 @@
       },
       {
         "name": "msvcrt",
-        "total": 137,
-        "implemented": 137,
+        "total": 138,
+        "implemented": 138,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -123,6 +123,22 @@
         "name": "user32",
         "total": 83,
         "implemented": 83,
+        "partial": 0,
+        "stub": 0,
+        "percent": 100
+      },
+      {
+        "name": "wsock32",
+        "total": 65,
+        "implemented": 44,
+        "partial": 21,
+        "stub": 0,
+        "percent": 68
+      },
+      {
+        "name": "oleaut32",
+        "total": 18,
+        "implemented": 18,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -168,6 +184,22 @@
         "percent": 100
       },
       {
+        "name": "ddraw",
+        "total": 6,
+        "implemented": 0,
+        "partial": 6,
+        "stub": 0,
+        "percent": 0
+      },
+      {
+        "name": "comctl32",
+        "total": 5,
+        "implemented": 3,
+        "partial": 2,
+        "stub": 0,
+        "percent": 60
+      },
+      {
         "name": "dinput",
         "total": 2,
         "implemented": 2,
@@ -185,11 +217,11 @@
       }
     ],
     "total": {
-      "total": 450,
-      "implemented": 448,
-      "partial": 2,
+      "total": 545,
+      "implemented": 514,
+      "partial": 31,
       "stub": 0,
-      "percent": 100
+      "percent": 94
     }
   },
   "directinput": {
@@ -410,7 +442,7 @@
   },
   "missing": {
     "total": 6850,
-    "implemented": 12,
+    "implemented": 73,
     "interfaces": [
       {
         "name": "DirectMusic",
@@ -424,11 +456,11 @@
       {
         "name": "DirectDraw",
         "total": 353,
-        "implemented": 0,
+        "implemented": 6,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these."
+        "percent": 1,
+        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
       },
       {
         "name": "D3DX8 (full surface)",
@@ -478,11 +510,11 @@
       {
         "name": "oleaut32",
         "total": 418,
-        "implemented": 0,
+        "implemented": 18,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation."
+        "percent": 4,
+        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString), VARIANT (Init/Clear/Copy) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."
       },
       {
         "name": "shlwapi",
@@ -586,11 +618,11 @@
       {
         "name": "comctl32",
         "total": 114,
-        "implemented": 0,
+        "implemented": 4,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it."
+        "percent": 3,
+        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): InitCommonControlsEx (name + ord#17), InitCommonControls, ImageList_Create/Destroy."
       },
       {
         "name": "imagehlp",
@@ -640,11 +672,11 @@
       {
         "name": "wsock32",
         "total": 66,
-        "implemented": 0,
+        "implemented": 33,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116) \u2014 multiplayer/network."
+        "percent": 50,
+        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): WSAStartup/WSACleanup (+ord#115/#116), socket lifecycle with fake handles (no real transport), inet/htons family, gethostname, __WSAFDIsSet (ord#151) and ordinal aliases."
       },
       {
         "name": "glu32",
@@ -902,6 +934,10 @@
       "winmm": 189,
       "opengl32": 361,
       "shell32": 365,
+      "comctl32": 114,
+      "ddraw": 353,
+      "wsock32": 66,
+      "oleaut32": 418,
       "dinput": 7
     },
     "directinput": {
@@ -1049,7 +1085,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 448 unique functions across 10 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 542 unique functions across 14 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."

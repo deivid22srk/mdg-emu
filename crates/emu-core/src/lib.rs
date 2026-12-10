@@ -34,6 +34,7 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
 
 pub mod com;
 pub mod d3d8;
+pub mod ddraw;
 pub mod d3dx_image;
 pub mod directshow;
 pub mod imalloc;
@@ -991,6 +992,999 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
     }
 }
 
+/// Módulo HLE mínimo de `comctl32.dll` (common controls).
+///
+/// O `antzextremeracing.exe` importa só `ord#17` = `InitCommonControlsEx`
+/// por ordinal. As duas `Init*` são no-op que devolvem TRUE (nenhum
+/// controle visual é criado de fato — a UI é do guest). `ImageList_Create`
+/// devolve um handle fake não-nulo e `ImageList_Destroy` TRUE: stub
+/// mínimo para código que aloca uma image list no boot não abortar;
+/// nenhum pixel sai daí.
+pub fn comctl32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn init_common_controls_ex(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _picce = ctx.arg32(0)?;
+        Ok(1) // TRUE
+    }
+    fn init_common_controls(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1) // TRUE
+    }
+    fn image_list_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // ImageList_Create(cx, cy, flags, cInitial, cGrow): handle fake.
+        for i in 0..5 {
+            let _ = ctx.arg32(i)?;
+        }
+        Ok(ctx.alloc_handle(HandleTag::Other))
+    }
+    fn image_list_destroy(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let himl = ctx.arg32(0)?;
+        if himl != 0 {
+            ctx.close_handle(himl);
+        }
+        Ok(1) // TRUE
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "comctl32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "comctl32.dll",
+        functions: vec![
+            f("InitCommonControlsEx", 1, init_common_controls_ex),
+            // O import por ordinal #17 é o InitCommonControlsEx.
+            f("ord#17", 1, init_common_controls_ex),
+            f("InitCommonControls", 0, init_common_controls),
+            f("ImageList_Create", 5, image_list_create),
+            f("ImageList_Destroy", 1, image_list_destroy),
+        ],
+    }
+}
+
+/// Módulo HLE mínimo de `ddraw.dll` (DirectDraw 7).
+///
+/// Funções flat de criação/enumeração; os objetos COM vivem em
+/// `crate::ddraw` (dispatch próprio, roteado no `call_com`). Stub
+/// aproximado documentado lá.
+pub fn ddraw_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    // DirectDrawCreate(lpGUID, lplpDD, pUnkOuter) -> DD_OK + IDirectDraw7.
+    fn direct_draw_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _guid = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if out == 0 {
+            return Ok(0x8000_4003); // E_POINTER
+        }
+        let obj = crate::ddraw::create_direct_draw(ctx);
+        ctx.memory_write_u32(out, obj)?;
+        Ok(0) // DD_OK
+    }
+    // DirectDrawCreateEx(lpGUID, lplpDD, riid, pUnkOuter): mesmo objeto;
+    // a IID pedida cai no QI do dispatch (aceitamos DD7/DD4/IUnknown).
+    fn direct_draw_create_ex(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _guid = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if out == 0 {
+            return Ok(0x8000_4003); // E_POINTER
+        }
+        let obj = crate::ddraw::create_direct_draw(ctx);
+        ctx.memory_write_u32(out, obj)?;
+        Ok(0) // DD_OK
+    }
+    fn enumerate_ex_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        crate::ddraw::enumerate(ctx, false, true)
+    }
+    fn enumerate_ex_w(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        crate::ddraw::enumerate(ctx, true, true)
+    }
+    fn enumerate_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        crate::ddraw::enumerate(ctx, false, false)
+    }
+    fn enumerate_w(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        crate::ddraw::enumerate(ctx, true, false)
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "ddraw.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "ddraw.dll",
+        functions: vec![
+            f("DirectDrawCreate", 3, direct_draw_create),
+            f("DirectDrawCreateEx", 4, direct_draw_create_ex),
+            f("DirectDrawEnumerateExA", 3, enumerate_ex_a),
+            f("DirectDrawEnumerateExW", 3, enumerate_ex_w),
+            f("DirectDrawEnumerateA", 2, enumerate_a),
+            f("DirectDrawEnumerateW", 2, enumerate_w),
+        ],
+    }
+}
+
+/// Módulo HLE mínimo de `wsock32.dll` (Winsock 1.1).
+///
+/// O Batman (`NetDll_vf.dll`) importa 1 função por ordinal (ord#116).
+/// Mapeamento de ordinais conforme a spec do Wine
+/// (`dlls/wsock32/wsock32.spec`, que reproduz a numeração do
+/// `wsock32.dll` real): 1=accept, 2=bind, 3=closesocket, 4=connect,
+/// 5=getpeername, 6=getsockname, 7=getsockopt, 8=htonl, 9=htons,
+/// 10=inet_addr, 11=inet_ntoa, 12=ioctlsocket, 13=listen, 14=ntohl,
+/// 15=ntohs, 16=recv, 17=recvfrom, 18=select, 19=send, 20=sendto,
+/// 21=setsockopt, 22=shutdown, 23=socket, 52=gethostbyname,
+/// 57=gethostname, 101..114=WSAAsync*/WSA* (bloqueantes),
+/// 115=WSAStartup, 116=WSACleanup, 151=__WSAFDIsSet.
+/// Portanto ord#116 == WSACleanup (certeza alta: a spec do Wine é a
+/// fonte que este projeto já usa para contagens de superfície).
+///
+/// Sem rede real: sockets são handles fake (`HandleTag::Other` do
+/// `Machine`, via `ctx.alloc_handle` — nenhum outro módulo usa essa
+/// tag). Semântica segura documentada por função abaixo; onde o
+/// comportamento real seria bloquear (accept/recv/select), devolvemos
+/// erro de não-pronto ou 0 resultados em vez de bloquear o guest.
+/// O refcount de `WSAStartup` segue o precedente de `COM_INIT_COUNT`
+/// em `ole32_module` (estático `AtomicU32`).
+pub fn wsock32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    const SOCKET_ERROR: u32 = 0xFFFF_FFFF; // -1
+    const INVALID_SOCKET: u32 = 0xFFFF_FFFF;
+    const WSANOTINITIALISED: u32 = 10093;
+    const WSANOTNITSOCK: u32 = 10038;
+    const WSAEFAULT: u32 = 10014;
+    const WSAEINVAL: u32 = 10022;
+    const WSAEWOULDBLOCK: u32 = 10035;
+    const WSAHOST_NOT_FOUND: u32 = 11001;
+    const WSAVERNOTSUPPORTED: u32 = 10092;
+    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
+
+    fn wsa_inited() -> bool {
+        WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+    fn fail(ctx: &mut dyn emu_api::hle::HleContext, code: u32) -> emu_api::EmuResult<u32> {
+        ctx.set_last_error(code);
+        Ok(SOCKET_ERROR)
+    }
+    fn sock_ok(ctx: &dyn emu_api::hle::HleContext, s: u32) -> bool {
+        ctx.handle_tag(s) == Some(HandleTag::Other)
+    }
+    fn check(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        s: u32,
+    ) -> emu_api::EmuResult<Option<u32>> {
+        if !wsa_inited() {
+            return Ok(Some(WSANOTINITIALISED));
+        }
+        if !sock_ok(ctx, s) {
+            return Ok(Some(WSANOTNITSOCK));
+        }
+        Ok(None)
+    }
+    fn write_sockaddr_in(ctx: &mut dyn emu_api::hle::HleContext, name: u32) -> emu_api::EmuResult<()> {
+        // sockaddr_in mínimo: sin_family=AF_INET(2), resto zerado (0.0.0.0:0).
+        let mut sa = [0u8; 16];
+        sa[0..2].copy_from_slice(&2u16.to_le_bytes());
+        ctx.memory_write_buf(name, &sa)
+    }
+
+    fn wsa_startup(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let req = ctx.arg32(0)?;
+        let lp = ctx.arg32(1)?;
+        if lp == 0 {
+            return Ok(WSANOTINITIALISED);
+        }
+        // WSADATA (396 bytes): wVersion, wHighVersion, szDescription[257],
+        // szSystemStatus[129], iMaxUdpDg, lpVendorInfo. Anunciamos 2.2.
+        let mut buf = [0u8; 396];
+        buf[0..2].copy_from_slice(&0x0202u16.to_le_bytes());
+        buf[2..4].copy_from_slice(&0x0202u16.to_le_bytes());
+        let desc = b"WinSock 2.2";
+        buf[4..4 + desc.len()].copy_from_slice(desc);
+        let status = b"Running";
+        buf[261..261 + status.len()].copy_from_slice(status);
+        buf[390..392].copy_from_slice(&512u16.to_le_bytes());
+        ctx.memory_write_buf(lp, &buf)?;
+        let major = req & 0xFF;
+        if major != 1 && major != 2 {
+            // wVersion já recebeu a maior suportada (2.2), como no MSDN.
+            return Ok(WSAVERNOTSUPPORTED);
+        }
+        WSA_INIT_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(0)
+    }
+    fn wsa_cleanup(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // NOTA: sockets abertos NÃO são invalidados (o real invalida);
+        // o refcount é só o de inicialização.
+        let prev = WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst);
+        if prev == 0 {
+            return fail(ctx, WSANOTINITIALISED);
+        }
+        WSA_INIT_COUNT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(0)
+    }
+    fn socket_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let af = ctx.arg32(0)?;
+        let ty = ctx.arg32(1)?;
+        let _protocol = ctx.arg32(2)?;
+        if !wsa_inited() {
+            ctx.set_last_error(WSANOTINITIALISED);
+            return Ok(INVALID_SOCKET);
+        }
+        // AF_INET(2)/AF_UNSPEC(0) e SOCK_STREAM/DGRAM/RAW são os únicos
+        // que o Winsock 1.1 conhece; o resto é WSAEINVAL.
+        if (af != 2 && af != 0) || !(1..=3).contains(&ty) {
+            ctx.set_last_error(WSAEINVAL);
+            return Ok(INVALID_SOCKET);
+        }
+        Ok(ctx.alloc_handle(HandleTag::Other))
+    }
+    fn bind_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let name = ctx.arg32(1)?;
+        let _len = ctx.arg32(2)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if name == 0 {
+            return fail(ctx, WSAEFAULT);
+        }
+        Ok(0) // endereço fake aceito sem registro real
+    }
+    fn listen_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _backlog = ctx.arg32(1)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(0)
+    }
+    fn connect_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let name = ctx.arg32(1)?;
+        let _len = ctx.arg32(2)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if name == 0 {
+            return fail(ctx, WSAEFAULT);
+        }
+        Ok(0) // "conectado" fake: send finge sucesso, recv devolve 0 (EOF)
+    }
+    fn accept_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _addr = ctx.arg32(1)?;
+        let _addrlen = ctx.arg32(2)?;
+        if let Some(e) = check(ctx, s)? {
+            ctx.set_last_error(e);
+            return Ok(INVALID_SOCKET);
+        }
+        // Nenhuma conexão pendente de verdade: em vez de bloquear como
+        // o accept real, devolvemos o equivalente não-bloqueante.
+        ctx.set_last_error(WSAEWOULDBLOCK);
+        Ok(INVALID_SOCKET)
+    }
+    fn getpeername_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let name = ctx.arg32(1)?;
+        let len_ptr = ctx.arg32(2)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if name == 0 {
+            return fail(ctx, WSAEFAULT);
+        }
+        write_sockaddr_in(ctx, name)?;
+        if len_ptr != 0 {
+            ctx.memory_write_u32(len_ptr, 16)?;
+        }
+        Ok(0)
+    }
+    fn getsockname_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        getpeername_fn(ctx)
+    }
+    fn getsockopt_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _level = ctx.arg32(1)?;
+        let _optname = ctx.arg32(2)?;
+        let optval = ctx.arg32(3)?;
+        let optlen_ptr = ctx.arg32(4)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if optval == 0 || optlen_ptr == 0 {
+            return fail(ctx, WSAEFAULT);
+        }
+        ctx.memory_write_u32(optval, 0)?;
+        ctx.memory_write_u32(optlen_ptr, 4)?;
+        Ok(0)
+    }
+    fn setsockopt_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _level = ctx.arg32(1)?;
+        let _optname = ctx.arg32(2)?;
+        let _optval = ctx.arg32(3)?;
+        let _optlen = ctx.arg32(4)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(0) // opções ignoradas (sem transporte real)
+    }
+    fn shutdown_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _how = ctx.arg32(1)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(0)
+    }
+    fn ioctlsocket_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _cmd = ctx.arg32(1)?;
+        let argp = ctx.arg32(2)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if argp != 0 {
+            ctx.memory_write_u32(argp, 0)?; // FIONREAD=0 / FIONBIO arg
+        }
+        Ok(0)
+    }
+    fn closesocket_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        if !wsa_inited() {
+            return fail(ctx, WSANOTINITIALISED);
+        }
+        if sock_ok(ctx, s) && ctx.close_handle(s) {
+            Ok(0)
+        } else {
+            fail(ctx, WSANOTNITSOCK)
+        }
+    }
+    fn recv_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _buf = ctx.arg32(1)?;
+        let _len = ctx.arg32(2)?;
+        let _flags = ctx.arg32(3)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(0) // par "fechou graciosamente" (sem transporte real)
+    }
+    fn recvfrom_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _buf = ctx.arg32(1)?;
+        let _len = ctx.arg32(2)?;
+        let _flags = ctx.arg32(3)?;
+        let from = ctx.arg32(4)?;
+        let fromlen_ptr = ctx.arg32(5)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        if from != 0 {
+            write_sockaddr_in(ctx, from)?;
+            if fromlen_ptr != 0 {
+                ctx.memory_write_u32(fromlen_ptr, 16)?;
+            }
+        }
+        Ok(0)
+    }
+    fn send_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _buf = ctx.arg32(1)?;
+        let len = ctx.arg32(2)?;
+        let _flags = ctx.arg32(3)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(len) // finge que enviou tudo (o par é fake)
+    }
+    fn sendto_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let _buf = ctx.arg32(1)?;
+        let len = ctx.arg32(2)?;
+        let _flags = ctx.arg32(3)?;
+        let _to = ctx.arg32(4)?;
+        let _tolen = ctx.arg32(5)?;
+        if let Some(e) = check(ctx, s)? {
+            return fail(ctx, e);
+        }
+        Ok(len)
+    }
+    fn select_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _nfds = ctx.arg32(0)?;
+        let readfds = ctx.arg32(1)?;
+        let writefds = ctx.arg32(2)?;
+        let exceptfds = ctx.arg32(3)?;
+        let timeout = ctx.arg32(4)?;
+        // Sem transporte real nada fica pronto: avança o relógio virtual
+        // pelo timeout (capado em 5 s) e devolve 0 "timeout", zerando os
+        // contadores dos fd_sets como o real faz nesse caminho.
+        if timeout != 0 {
+            let mut tv = [0u8; 8];
+            if ctx.memory_read_buf(timeout, &mut tv).is_ok() {
+                let sec = u32::from_le_bytes(tv[0..4].try_into().unwrap()) as u64;
+                let usec = u32::from_le_bytes(tv[4..8].try_into().unwrap()) as u64;
+                ctx.advance_clock((sec * 1_000_000 + usec).min(5_000_000));
+            }
+        }
+        for set in [readfds, writefds, exceptfds] {
+            if set != 0 {
+                let _ = ctx.memory_write_u32(set, 0);
+            }
+        }
+        Ok(0)
+    }
+    fn gethostname_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let name = ctx.arg32(0)?;
+        let len = ctx.arg32(1)?;
+        if name == 0 || len == 0 {
+            return fail(ctx, WSAEFAULT);
+        }
+        let host = b"localhost";
+        let n = (host.len() as u32).min(len - 1) as usize;
+        ctx.memory_write_buf(name, &host[..n])?;
+        ctx.memory_write_buf(name + n as u32, &[0])?;
+        Ok(0)
+    }
+    fn gethostbyname_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let _name = ctx.arg32(0)?;
+        // Sem DNS: NULL + WSAHOST_NOT_FOUND (decisão documentada).
+        ctx.set_last_error(WSAHOST_NOT_FOUND);
+        Ok(0)
+    }
+    fn inet_addr_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let cp = ctx.arg32(0)?;
+        if cp == 0 {
+            return Ok(0xFFFF_FFFF); // INADDR_NONE
+        }
+        let bytes = ctx.memory_read_cstr(cp, 64)?;
+        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+        match text.parse::<std::net::Ipv4Addr>() {
+            Ok(ip) => {
+                let o = ip.octets();
+                // s_addr em ordem de rede: o byte menos significativo
+                // (em LE) é o primeiro octeto.
+                Ok(o[0] as u32 | (o[1] as u32) << 8 | (o[2] as u32) << 16 | (o[3] as u32) << 24)
+            }
+            Err(_) => Ok(0xFFFF_FFFF), // INADDR_NONE
+        }
+    }
+    fn inet_ntoa_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // struct in_addr passado por valor (4 bytes na pilha).
+        let v = ctx.arg32(0)?;
+        let o = v.to_le_bytes();
+        let s = format!("{}.{}.{}.{}", o[0], o[1], o[2], o[3]);
+        // O real devolve ponteiro para buffer estático interno; aqui cada
+        // chamada aloca um bloco novo no heap do guest (nunca liberado —
+        // vazamento pequeno e delimitado, como o buffer estático real
+        // que a próxima chamada sobrescreveria).
+        let addr = ctx.guest_alloc(s.len() as u32 + 1, 1);
+        if addr != 0 {
+            ctx.memory_write_buf(addr, s.as_bytes())?;
+            ctx.memory_write_buf(addr + s.len() as u32, &[0])?;
+        }
+        Ok(addr)
+    }
+    fn htons_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let v = (ctx.arg32(0)? & 0xFFFF) as u16;
+        Ok(v.swap_bytes() as u32)
+    }
+    fn htonl_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let v = ctx.arg32(0)?;
+        Ok(v.swap_bytes())
+    }
+    fn get_last_error_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Compartilha o storage do GetLastError do Machine (o Winsock
+        // real tem storage próprio por thread — aproximação aceita).
+        Ok(ctx.last_error())
+    }
+    fn set_last_error_fn(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let e = ctx.arg32(0)?;
+        ctx.set_last_error(e);
+        Ok(0)
+    }
+    fn zero_fn(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0) // WSAIsBlocking(FALSE)/WSACancelBlockingCall(stub)
+    }
+    fn wsa_unhook_blocking_hook(
+        _ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        Ok(0) // FALSE: nenhum hook instalado para remover (stub)
+    }
+    fn wsa_fd_is_set(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let s = ctx.arg32(0)?;
+        let set = ctx.arg32(1)?;
+        if set == 0 {
+            return Ok(0);
+        }
+        // fd_set { u32 fd_count; SOCKET fd_array[FD_SETSIZE(64)] }.
+        let count = ctx.memory_read_u32(set)?.min(1024);
+        for i in 0..count {
+            let entry = match ctx.memory_read_u32(set + 4 + 4 * i) {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            if entry == s {
+                return Ok(1);
+            }
+        }
+        Ok(0)
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "wsock32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "wsock32.dll",
+        functions: vec![
+            f("WSAStartup", 2, wsa_startup),
+            f("WSACleanup", 0, wsa_cleanup),
+            // ord#116 do Wine/MS == WSACleanup (ver doc do módulo).
+            f("ord#116", 0, wsa_cleanup),
+            f("socket", 3, socket_fn),
+            f("ord#23", 3, socket_fn),
+            f("bind", 3, bind_fn),
+            f("ord#2", 3, bind_fn),
+            f("listen", 2, listen_fn),
+            f("ord#13", 2, listen_fn),
+            f("connect", 3, connect_fn),
+            f("ord#4", 3, connect_fn),
+            f("accept", 3, accept_fn),
+            f("ord#1", 3, accept_fn),
+            f("getpeername", 3, getpeername_fn),
+            f("ord#5", 3, getpeername_fn),
+            f("getsockname", 3, getsockname_fn),
+            f("ord#6", 3, getsockname_fn),
+            f("getsockopt", 5, getsockopt_fn),
+            f("ord#7", 5, getsockopt_fn),
+            f("setsockopt", 5, setsockopt_fn),
+            f("ord#21", 5, setsockopt_fn),
+            f("shutdown", 2, shutdown_fn),
+            f("ord#22", 2, shutdown_fn),
+            f("ioctlsocket", 3, ioctlsocket_fn),
+            f("ord#12", 3, ioctlsocket_fn),
+            f("closesocket", 1, closesocket_fn),
+            f("ord#3", 1, closesocket_fn),
+            f("recv", 4, recv_fn),
+            f("ord#16", 4, recv_fn),
+            f("recvfrom", 6, recvfrom_fn),
+            f("ord#17", 6, recvfrom_fn),
+            f("send", 4, send_fn),
+            f("ord#19", 4, send_fn),
+            f("sendto", 6, sendto_fn),
+            f("ord#20", 6, sendto_fn),
+            f("select", 5, select_fn),
+            f("ord#18", 5, select_fn),
+            f("gethostname", 2, gethostname_fn),
+            f("ord#57", 2, gethostname_fn),
+            f("gethostbyname", 1, gethostbyname_fn),
+            f("ord#52", 1, gethostbyname_fn),
+            f("inet_addr", 1, inet_addr_fn),
+            f("ord#10", 1, inet_addr_fn),
+            f("inet_ntoa", 1, inet_ntoa_fn),
+            f("ord#11", 1, inet_ntoa_fn),
+            f("htons", 1, htons_fn),
+            f("ord#9", 1, htons_fn),
+            f("htonl", 1, htonl_fn),
+            f("ord#8", 1, htonl_fn),
+            f("ntohs", 1, htons_fn),
+            f("ord#15", 1, htons_fn),
+            f("ntohl", 1, htonl_fn),
+            f("ord#14", 1, htonl_fn),
+            f("WSAGetLastError", 0, get_last_error_fn),
+            f("ord#111", 0, get_last_error_fn),
+            f("WSASetLastError", 1, set_last_error_fn),
+            f("ord#112", 1, set_last_error_fn),
+            f("WSAIsBlocking", 0, zero_fn),
+            f("ord#114", 0, zero_fn),
+            f("WSACancelBlockingCall", 0, zero_fn),
+            f("ord#113", 0, zero_fn),
+            f("WSAUnhookBlockingHook", 0, wsa_unhook_blocking_hook),
+            f("ord#110", 0, wsa_unhook_blocking_hook),
+            f("__WSAFDIsSet", 2, wsa_fd_is_set),
+            f("ord#151", 2, wsa_fd_is_set),
+        ],
+    }
+}
+
+/// Módulo HLE núcleo de `oleaut32.dll` (BSTR/VARIANT/SafeArray).
+///
+/// O MSVBVM60.DLL (runtime VB6 do Antz) importa 69 funções daqui, mas o
+/// runtime VB6 em si NÃO é implementado (decisão em docs/progress.md:
+/// "do not implement ThunRTMain") — este módulo é o núcleo reutilizável
+/// de automação: strings BSTR, VARIANT de 16 bytes e SAFEARRAY, sobre o
+/// heap do guest (`guest_alloc`/`guest_free`, como o `CoTaskMemAlloc`
+/// do ole32).
+///
+/// Layouts (Win32, 32 bits):
+/// - BSTR: `u32 byte_len` imediatamente antes dos dados UTF-16 + NUL.
+/// - VARIANT: vt u16@0, reservados@2..8, payload u64@8 (BSTR* em @8).
+/// - SAFEARRAY: cDims u16@0, fFeatures u16@2, cbElements u32@4,
+///   cLocks u32@8, pvData*@12, bounds {cElements u32, lLbound i32}@16.
+pub fn oleaut32_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    const E_INVALIDARG: u32 = 0x8007_0057;
+    const E_OUTOFMEMORY: u32 = 0x8007_000E;
+    const E_POINTER: u32 = 0x8000_4003;
+
+    fn rd_u16(ctx: &mut dyn emu_api::hle::HleContext, addr: u32) -> emu_api::EmuResult<u16> {
+        let mut b = [0u8; 2];
+        ctx.memory_read_buf(addr, &mut b)?;
+        Ok(u16::from_le_bytes(b))
+    }
+    fn rd_u32(ctx: &mut dyn emu_api::hle::HleContext, addr: u32) -> emu_api::EmuResult<u32> {
+        ctx.memory_read_u32(addr)
+    }
+    fn wr_u16(ctx: &mut dyn emu_api::hle::HleContext, addr: u32, v: u16) -> emu_api::EmuResult<()> {
+        ctx.memory_write_buf(addr, &v.to_le_bytes())
+    }
+    // ---- BSTR ----
+    fn alloc_bstr(ctx: &mut dyn emu_api::hle::HleContext, units: &[u16]) -> u32 {
+        let byte_len = (units.len() * 2) as u32;
+        let base = ctx.guest_alloc(4 + byte_len + 2, 4);
+        if base == 0 {
+            return 0;
+        }
+        let mut data = Vec::with_capacity(units.len() * 2 + 2);
+        for u in units {
+            data.extend_from_slice(&u.to_le_bytes());
+        }
+        data.extend_from_slice(&0u16.to_le_bytes());
+        let _ = ctx.memory_write_u32(base, byte_len);
+        let _ = ctx.memory_write_buf(base + 4, &data);
+        base + 4
+    }
+    fn bstr_byte_len(ctx: &mut dyn emu_api::hle::HleContext, bstr: u32) -> u32 {
+        if bstr == 0 {
+            return 0;
+        }
+        rd_u32(ctx, bstr - 4).unwrap_or(0)
+    }
+    fn free_bstr(ctx: &mut dyn emu_api::hle::HleContext, bstr: u32) {
+        if bstr != 0 {
+            ctx.guest_free(bstr - 4);
+        }
+    }
+    fn read_bstr_units(ctx: &mut dyn emu_api::hle::HleContext, bstr: u32) -> Vec<u16> {
+        let blen = bstr_byte_len(ctx, bstr);
+        let mut buf = vec![0u8; blen as usize];
+        if blen > 0 && ctx.memory_read_buf(bstr, &mut buf).is_err() {
+            return Vec::new();
+        }
+        buf.chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect()
+    }
+    fn sys_alloc_string(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psz = ctx.arg32(0)?;
+        if psz == 0 {
+            return Ok(0); // SysAllocString(NULL) == NULL (MSDN)
+        }
+        let units = ctx.memory_read_wide(psz, 0x1_0000)?;
+        Ok(alloc_bstr(ctx, &units))
+    }
+    fn sys_free_string(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let bstr = ctx.arg32(0)?;
+        free_bstr(ctx, bstr);
+        Ok(0)
+    }
+    fn sys_string_len(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let bstr = ctx.arg32(0)?;
+        Ok(bstr_byte_len(ctx, bstr) / 2)
+    }
+    fn sys_string_byte_len(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let bstr = ctx.arg32(0)?;
+        Ok(bstr_byte_len(ctx, bstr))
+    }
+    fn sys_alloc_string_len(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psz = ctx.arg32(0)?;
+        let len = ctx.arg32(1)? as usize;
+        let mut units = vec![0u16; len];
+        if psz != 0 && len > 0 {
+            let mut buf = vec![0u8; len * 2];
+            ctx.memory_read_buf(psz, &mut buf)?;
+            for (i, c) in buf.chunks_exact(2).enumerate() {
+                units[i] = u16::from_le_bytes([c[0], c[1]]);
+            }
+        }
+        Ok(alloc_bstr(ctx, &units))
+    }
+    fn sys_alloc_string_byte_len(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        let psz = ctx.arg32(0)?;
+        let byte_len = ctx.arg32(1)? as usize;
+        let nbytes = byte_len & !1; // unidades UTF-16 inteiras
+        let mut units = vec![0u16; nbytes / 2];
+        if psz != 0 && nbytes > 0 {
+            let mut buf = vec![0u8; nbytes];
+            ctx.memory_read_buf(psz, &mut buf)?;
+            for (i, c) in buf.chunks_exact(2).enumerate() {
+                units[i] = u16::from_le_bytes([c[0], c[1]]);
+            }
+        }
+        Ok(alloc_bstr(ctx, &units))
+    }
+    fn sys_realloc_string(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let pbstr = ctx.arg32(0)?;
+        let psz = ctx.arg32(1)?;
+        if pbstr == 0 {
+            return Ok(E_POINTER);
+        }
+        let old = rd_u32(ctx, pbstr)?;
+        let newb = if psz == 0 {
+            0 // SysReAllocString(&b, NULL): libera e zera *b
+        } else {
+            let units = ctx.memory_read_wide(psz, 0x1_0000)?;
+            let v = alloc_bstr(ctx, &units);
+            if v == 0 {
+                return Ok(E_OUTOFMEMORY); // mantém o antigo intacto
+            }
+            v
+        };
+        free_bstr(ctx, old);
+        ctx.memory_write_u32(pbstr, newb)?;
+        Ok(0) // S_OK
+    }
+    // ---- VARIANT ----
+    fn variant_clear_at(ctx: &mut dyn emu_api::hle::HleContext, pv: u32) -> emu_api::EmuResult<()> {
+        let vt = rd_u16(ctx, pv)?;
+        if vt == 8 {
+            // VT_BSTR simples: libera a string (VT_BSTR|VT_BYREF e outros
+            // tipos com posse indireta NÃO são liberados — fora do núcleo).
+            let p = rd_u32(ctx, pv + 8)?;
+            free_bstr(ctx, p);
+        }
+        ctx.memory_write_buf(pv, &[0u8; 16])
+    }
+    fn variant_init(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let pv = ctx.arg32(0)?;
+        if pv == 0 {
+            return Ok(E_POINTER);
+        }
+        ctx.memory_write_buf(pv, &[0u8; 16])?; // vt = VT_EMPTY(0)
+        Ok(0)
+    }
+    fn variant_clear(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let pv = ctx.arg32(0)?;
+        if pv == 0 {
+            return Ok(E_POINTER);
+        }
+        variant_clear_at(ctx, pv)?;
+        Ok(0) // S_OK
+    }
+    fn variant_copy(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let dest = ctx.arg32(0)?;
+        let src = ctx.arg32(1)?;
+        if dest == 0 || src == 0 {
+            return Ok(E_POINTER);
+        }
+        let vt = rd_u16(ctx, src)?;
+        let mut raw = [0u8; 16];
+        ctx.memory_read_buf(src, &mut raw)?;
+        variant_clear_at(ctx, dest)?; // libera o destino antigo, como o real
+        ctx.memory_write_buf(dest, &raw)?;
+        if vt == 8 {
+            let p = rd_u32(ctx, src + 8)?;
+            if p != 0 {
+                let units = read_bstr_units(ctx, p);
+                let np = alloc_bstr(ctx, &units);
+                if np == 0 {
+                    return Ok(E_OUTOFMEMORY);
+                }
+                ctx.memory_write_u32(dest + 8, np)?;
+            }
+        }
+        Ok(0) // S_OK
+    }
+    // ---- SAFEARRAY ----
+    fn elem_size(vt: u32) -> u32 {
+        // vt sem os bits VT_ARRAY/VT_BYREF/VT_VECTOR.
+        match vt & 0x0FFF {
+            16 | 17 => 1,                        // VT_I1/VT_UI1
+            2 | 11 | 18 => 2,                    // VT_I2/VT_BOOL/VT_UI2
+            5 | 6 | 7 | 20 | 21 => 8,            // VT_R8/VT_CY/VT_DATE/VT_I8/VT_UI8
+            12 | 14 => 16,                       // VT_VARIANT/VT_DECIMAL
+            _ => 4, // I4/R4/BSTR/DISPATCH/ERROR/UNKNOWN/UI4/INT/UINT/HRESULT/PTR...
+        }
+    }
+    fn bound_at(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        psa: u32,
+        dim1: u32,
+    ) -> emu_api::EmuResult<Option<(u32, i32)>> {
+        let cdims = rd_u16(ctx, psa)? as u32;
+        if dim1 == 0 || dim1 > cdims {
+            return Ok(None);
+        }
+        let at = psa + 16 + (dim1 - 1) * 8;
+        let elems = rd_u32(ctx, at)?;
+        let lbound = rd_u32(ctx, at + 4)? as i32;
+        Ok(Some((elems, lbound)))
+    }
+    fn sa_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let vt = ctx.arg32(0)?;
+        let cdims = ctx.arg32(1)?;
+        let bounds_ptr = ctx.arg32(2)?;
+        if cdims == 0 || cdims > 32 || bounds_ptr == 0 {
+            return Ok(0); // NULL (sem erro para reportar: retorno é o ponteiro)
+        }
+        let cb = elem_size(vt);
+        let mut bounds = Vec::new();
+        let mut total: u64 = 1;
+        for i in 0..cdims {
+            let at = bounds_ptr + i * 8;
+            let elems = rd_u32(ctx, at)?;
+            let lbound = rd_u32(ctx, at + 4)?;
+            bounds.push((elems, lbound));
+            total = total.saturating_mul(elems as u64);
+            if total > 1 << 24 {
+                return Ok(0); // guarda contra alocação gigante/absurda
+            }
+        }
+        let data_size = ((total * cb as u64) as u32).max(1);
+        let data = ctx.guest_alloc(data_size, 8);
+        if data == 0 {
+            return Ok(0);
+        }
+        let _ = ctx.memory_write_buf(data, &vec![0u8; data_size as usize]);
+        let desc_size = 16 + 8 * cdims;
+        let desc = ctx.guest_alloc(desc_size, 8);
+        if desc == 0 {
+            ctx.guest_free(data);
+            return Ok(0);
+        }
+        let _ = ctx.memory_write_buf(desc, &vec![0u8; desc_size as usize]);
+        wr_u16(ctx, desc, cdims as u16)?;
+        wr_u16(ctx, desc + 2, 0)?; // fFeatures
+        ctx.memory_write_u32(desc + 4, cb)?;
+        ctx.memory_write_u32(desc + 8, 0)?; // cLocks
+        ctx.memory_write_u32(desc + 12, data)?;
+        for (i, (elems, lbound)) in bounds.iter().enumerate() {
+            ctx.memory_write_u32(desc + 16 + (i as u32) * 8, *elems)?;
+            ctx.memory_write_u32(desc + 16 + (i as u32) * 8 + 4, *lbound)?;
+        }
+        Ok(desc)
+    }
+    fn sa_destroy(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        if psa == 0 {
+            return Ok(E_INVALIDARG);
+        }
+        let data = rd_u32(ctx, psa + 12).unwrap_or(0);
+        if data != 0 {
+            ctx.guest_free(data);
+        }
+        ctx.guest_free(psa);
+        Ok(0) // S_OK
+    }
+    fn sa_get_dim(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        if psa == 0 {
+            return Ok(0);
+        }
+        Ok(rd_u16(ctx, psa)? as u32)
+    }
+    fn sa_bound(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        upper: bool,
+    ) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        let dim = ctx.arg32(1)?;
+        let out = ctx.arg32(2)?;
+        if psa == 0 || out == 0 {
+            return Ok(E_INVALIDARG);
+        }
+        match bound_at(ctx, psa, dim)? {
+            Some((elems, lbound)) => {
+                let v = if upper {
+                    lbound + elems as i32 - 1
+                } else {
+                    lbound
+                };
+                ctx.memory_write_u32(out, v as u32)?;
+                Ok(0) // S_OK
+            }
+            None => Ok(E_INVALIDARG),
+        }
+    }
+    fn sa_access_data(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if psa == 0 {
+            return Ok(E_INVALIDARG);
+        }
+        if out == 0 {
+            return Ok(E_POINTER);
+        }
+        let data = rd_u32(ctx, psa + 12)?;
+        ctx.memory_write_u32(out, data)?;
+        let locks = rd_u32(ctx, psa + 8)?;
+        ctx.memory_write_u32(psa + 8, locks + 1)?;
+        Ok(0)
+    }
+    fn sa_unaccess_data(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        if psa == 0 {
+            return Ok(E_INVALIDARG);
+        }
+        let locks = rd_u32(ctx, psa + 8)?;
+        ctx.memory_write_u32(psa + 8, locks.saturating_sub(1))?;
+        Ok(0)
+    }
+    fn sa_ptr_of_index(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let psa = ctx.arg32(0)?;
+        let indices_ptr = ctx.arg32(1)?;
+        let out = ctx.arg32(2)?;
+        if psa == 0 || indices_ptr == 0 || out == 0 {
+            return Ok(E_INVALIDARG);
+        }
+        let cdims = rd_u16(ctx, psa)? as u32;
+        let cb = rd_u32(ctx, psa + 4)?;
+        let data = rd_u32(ctx, psa + 12)?;
+        let mut linear: u64 = 0;
+        for d in 0..cdims {
+            let (elems, lbound) = match bound_at(ctx, psa, d + 1)? {
+                Some(v) => v,
+                None => return Ok(E_INVALIDARG),
+            };
+            let idx = rd_u32(ctx, indices_ptr + d * 4)? as i32;
+            let rel = idx.wrapping_sub(lbound);
+            if rel < 0 || rel as u32 >= elems {
+                ctx.memory_write_u32(out, 0)?;
+                return Ok(E_INVALIDARG); // fora dos limites
+            }
+            linear = linear * elems as u64 + rel as u64;
+        }
+        ctx.memory_write_u32(out, data + (linear * cb as u64) as u32)?;
+        Ok(0) // S_OK
+    }
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "oleaut32.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "oleaut32.dll",
+        functions: vec![
+            f("SysAllocString", 1, sys_alloc_string),
+            f("SysFreeString", 1, sys_free_string),
+            f("SysStringLen", 1, sys_string_len),
+            f("SysStringByteLen", 1, sys_string_byte_len),
+            f("SysReAllocString", 2, sys_realloc_string),
+            f("SysAllocStringLen", 2, sys_alloc_string_len),
+            f("SysAllocStringByteLen", 2, sys_alloc_string_byte_len),
+            f("VariantInit", 1, variant_init),
+            f("VariantClear", 1, variant_clear),
+            f("VariantCopy", 2, variant_copy),
+            f("SafeArrayCreate", 3, sa_create),
+            f("SafeArrayDestroy", 1, sa_destroy),
+            f("SafeArrayGetDim", 1, sa_get_dim),
+            f("SafeArrayGetLBound", 3, |ctx| sa_bound(ctx, false)),
+            f("SafeArrayGetUBound", 3, |ctx| sa_bound(ctx, true)),
+            f("SafeArrayAccessData", 2, sa_access_data),
+            f("SafeArrayUnaccessData", 1, sa_unaccess_data),
+            f("SafeArrayPtrOfIndex", 3, sa_ptr_of_index),
+        ],
+    }
+}
+
 /// Módulo HLE de `opengl32.dll` (mínimo, só o `wgl*`).
 ///
 /// O Batman (osr_opengl_vf.dll) resolve as funções `wgl*` por
@@ -1774,6 +2768,10 @@ impl Machine {
                 r.add_module(dinput8_module());
                 r.add_module(opengl32_module());
                 r.add_module(shell32_module());
+                r.add_module(wsock32_module());
+                r.add_module(oleaut32_module());
+                r.add_module(comctl32_module());
+                r.add_module(ddraw_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -4074,6 +5072,15 @@ impl Machine {
         // objeto do registro).
         let (result, n) = if kind == "IMalloc" {
             crate::imalloc::dispatch(self, index, this, &args)?
+        } else if matches!(
+            kind,
+            "IDirectDraw7"
+                | "IDirectDrawSurface7"
+                | "IDirectDrawClipper"
+                | "IDirectDrawPalette"
+        ) {
+            // DirectDraw mínimo (ddraw.rs): dispatch próprio, como o IMalloc.
+            crate::ddraw::dispatch(self, kind, index, this, &args)?
         } else {
             crate::d3d8::dispatch(self, kind, index, this, &args)?
         };
@@ -5295,5 +6302,242 @@ mod opstats_tests {
         // mov 16 bits (66 89) continua op_66.
         let m = machine_with_code(&[0x66, 0x89, 0xC3]);
         assert_eq!(m.current_mnemonic().as_deref(), Some("op_66"));
+    }
+}
+
+#[cfg(test)]
+mod wsock_oleaut_tests {
+    use super::*;
+    use emu_api::hle::HleContext as _;
+    use emu_api::memory::GuestMemory as _;
+
+    const STACK: u32 = 0x7FFF_0000;
+
+    fn call(m: &mut Machine, dll: &str, name: &str, args: &[u32]) -> u32 {
+        let handler = m
+            .hle
+            .resolve(dll, name)
+            .unwrap_or_else(|| panic!("{dll}!{name} nao resolve"))
+            .handler;
+        let _ = m.mem.map_region(
+            STACK,
+            0x1_0000,
+            emu_api::memory::perms::READ
+                | emu_api::memory::perms::WRITE
+                | emu_api::memory::perms::EXEC,
+        );
+        m.regs.esp = STACK;
+        m.memory_write_u32(STACK, 0xDEAD_0000).unwrap();
+        for (i, a) in args.iter().enumerate() {
+            m.memory_write_u32(STACK + 4 + 4 * i as u32, *a).unwrap();
+        }
+        handler(m).unwrap()
+    }
+
+    fn rd32(m: &mut Machine, addr: u32) -> u32 {
+        m.memory_read_u32(addr).unwrap()
+    }
+    fn rd16(m: &mut Machine, addr: u32) -> u16 {
+        let mut b = [0u8; 2];
+        m.memory_read_buf(addr, &mut b).unwrap();
+        u16::from_le_bytes(b)
+    }
+    fn wr_wide(m: &mut Machine, s: &str) -> u32 {
+        let addr = m.guest_alloc(s.len() as u32 * 2 + 2, 2);
+        let mut bytes = Vec::new();
+        for u in s.encode_utf16().chain(std::iter::once(0u16)) {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        m.memory_write_buf(addr, &bytes).unwrap();
+        addr
+    }
+
+    #[test]
+    fn registro_resolve_wsock_e_oleaut() {
+        let m = Machine::new().unwrap();
+        for (dll, name) in [
+            ("wsock32.dll", "WSAStartup"),
+            ("wsock32.dll", "WSACleanup"),
+            ("wsock32.dll", "ord#116"),
+            ("wsock32.dll", "socket"),
+            ("wsock32.dll", "__WSAFDIsSet"),
+            ("wsock32.dll", "htons"),
+            ("oleaut32.dll", "SysAllocString"),
+            ("oleaut32.dll", "SysStringLen"),
+            ("oleaut32.dll", "VariantInit"),
+            ("oleaut32.dll", "VariantClear"),
+            ("oleaut32.dll", "SafeArrayCreate"),
+            ("oleaut32.dll", "SafeArrayPtrOfIndex"),
+        ] {
+            assert!(m.hle.resolve(dll, name).is_some(), "{dll}!{name}");
+        }
+    }
+
+    // Um único teste para todo o estado do wsock32: o refcount do
+    // WSAStartup é um estático do processo (precedente COM_INIT_COUNT),
+    // então checks dependentes da contagem não podem rodar em paralelo.
+    #[test]
+    fn wsock_fluxo_completo() {
+        let mut m = Machine::new().unwrap();
+        // htons/htonl round-trip (puros, sem estado).
+        let swapped = call(&mut m, "wsock32.dll", "htons", &[0x1234]);
+        assert_eq!(swapped, 0x3412);
+        assert_eq!(call(&mut m, "wsock32.dll", "ntohs", &[swapped]), 0x1234);
+        assert_eq!(call(&mut m, "wsock32.dll", "htonl", &[0x1234_5678]), 0x7856_3412);
+        assert_eq!(call(&mut m, "wsock32.dll", "ntohl", &[0x7856_3412]), 0x1234_5678);
+
+        // WSAStartup escreve WSADATA com wVersion 2.2.
+        let wsadata = m.guest_alloc(512, 8);
+        assert_eq!(call(&mut m, "wsock32.dll", "WSAStartup", &[0x0101, wsadata]), 0);
+        assert_eq!(rd16(&mut m, wsadata), 0x0202);
+        let mut desc = [0u8; 11];
+        m.memory_read_buf(wsadata + 4, &mut desc).unwrap();
+        assert_eq!(&desc, b"WinSock 2.2");
+
+        // socket fake + operações básicas.
+        let sock = call(&mut m, "wsock32.dll", "socket", &[2, 1, 0]);
+        assert_ne!(sock, 0);
+        assert_ne!(sock, 0xFFFF_FFFF);
+        let sa = m.guest_alloc(16, 2);
+        assert_eq!(call(&mut m, "wsock32.dll", "bind", &[sock, sa, 16]), 0);
+        assert_eq!(call(&mut m, "wsock32.dll", "connect", &[sock, sa, 16]), 0);
+        assert_eq!(call(&mut m, "wsock32.dll", "send", &[sock, sa, 5, 0]), 5);
+        assert_eq!(call(&mut m, "wsock32.dll", "recv", &[sock, sa, 5, 0]), 0);
+
+        // __WSAFDIsSet sobre um fd_set {count, [sock, 999]}.
+        let set = m.guest_alloc(4 + 64 * 4, 4);
+        m.memory_write_u32(set, 2).unwrap();
+        m.memory_write_u32(set + 4, sock).unwrap();
+        m.memory_write_u32(set + 8, 999).unwrap();
+        assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[sock, set]), 1);
+        assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[12345, set]), 0);
+
+        // gethostname.
+        let host = m.guest_alloc(64, 1);
+        assert_eq!(call(&mut m, "wsock32.dll", "gethostname", &[host, 64]), 0);
+        let mut name = [0u8; 10];
+        m.memory_read_buf(host, &mut name).unwrap();
+        assert_eq!(&name, b"localhost\0");
+
+        // gethostbyname: NULL + WSAHOST_NOT_FOUND (11001).
+        let name_ptr = m.guest_alloc(16, 1);
+        m.memory_write_buf(name_ptr, b"example.com\0").unwrap();
+        assert_eq!(call(&mut m, "wsock32.dll", "gethostbyname", &[name_ptr]), 0);
+        assert_eq!(call(&mut m, "wsock32.dll", "WSAGetLastError", &[]), 11001);
+
+        // inet_addr/inet_ntoa.
+        let ip_ptr = m.guest_write_str("127.0.0.1");
+        let ip = call(&mut m, "wsock32.dll", "inet_addr", &[ip_ptr]);
+        assert_eq!(ip, 0x0100_007F);
+        let s_ptr = call(&mut m, "wsock32.dll", "inet_ntoa", &[ip]);
+        let bytes = m.memory_read_cstr(s_ptr, 32).unwrap();
+        assert_eq!(bytes, b"127.0.0.1");
+
+        // closesocket válido, depois inválido com WSANOTNITSOCK.
+        assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0);
+        assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0xFFFF_FFFF);
+        assert_eq!(call(&mut m, "wsock32.dll", "WSAGetLastError", &[]), 10038);
+
+        // ord#116 == WSACleanup (spec do Wine): zera o refcount.
+        assert_eq!(call(&mut m, "wsock32.dll", "ord#116", &[]), 0);
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "socket", &[2, 1, 0]),
+            0xFFFF_FFFF
+        );
+        assert_eq!(call(&mut m, "wsock32.dll", "WSAGetLastError", &[]), 10093);
+    }
+
+    #[test]
+    fn oleaut_bstr_e_variant() {
+        let mut m = Machine::new().unwrap();
+        // SysAllocString("hello") -> len 5, byte len 10, prefixo u32.
+        let src = wr_wide(&mut m, "hello");
+        let bstr = call(&mut m, "oleaut32.dll", "SysAllocString", &[src]);
+        assert_ne!(bstr, 0);
+        assert_eq!(rd32(&mut m, bstr - 4), 10);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr]), 5);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringByteLen", &[bstr]), 10);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[0]), 0);
+
+        // SysAllocStringLen(NULL, 3): 3 unidades zeradas.
+        let empty = call(&mut m, "oleaut32.dll", "SysAllocStringLen", &[0, 3]);
+        assert_ne!(empty, 0);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[empty]), 3);
+        assert_eq!(rd16(&mut m, empty), 0);
+
+        // SysReAllocString(&bstr, "hi!").
+        let slot = m.guest_alloc(4, 4);
+        m.memory_write_u32(slot, bstr).unwrap();
+        let src2 = wr_wide(&mut m, "hi!");
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysReAllocString", &[slot, src2]), 0);
+        let bstr2 = rd32(&mut m, slot);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr2]), 3);
+        call(&mut m, "oleaut32.dll", "SysFreeString", &[bstr2]);
+        call(&mut m, "oleaut32.dll", "SysFreeString", &[empty]);
+
+        // VariantInit zera (VT_EMPTY); VariantClear com VT_BSTR libera e zera.
+        let var = m.guest_alloc(16, 8);
+        m.memory_write_buf(var, &[0xFFu8; 16]).unwrap();
+        call(&mut m, "oleaut32.dll", "VariantInit", &[var]);
+        assert_eq!(rd16(&mut m, var), 0);
+        assert_eq!(rd32(&mut m, var + 8), 0);
+
+        let src3 = wr_wide(&mut m, "x");
+        let bx = call(&mut m, "oleaut32.dll", "SysAllocString", &[src3]);
+        m.memory_write_buf(var, &[0xFFu8; 16]).unwrap();
+        m.memory_write_buf(var, &8u16.to_le_bytes()).unwrap(); // vt=VT_BSTR
+        m.memory_write_u32(var + 8, bx).unwrap();
+        assert_eq!(call(&mut m, "oleaut32.dll", "VariantClear", &[var]), 0);
+        assert_eq!(rd16(&mut m, var), 0);
+        assert_eq!(rd32(&mut m, var + 8), 0);
+
+        // VariantCopy de VT_I4.
+        let vsrc = m.guest_alloc(16, 8);
+        let vdst = m.guest_alloc(16, 8);
+        call(&mut m, "oleaut32.dll", "VariantInit", &[vsrc]);
+        call(&mut m, "oleaut32.dll", "VariantInit", &[vdst]);
+        m.memory_write_buf(vsrc, &3u16.to_le_bytes()).unwrap(); // VT_I4
+        m.memory_write_u32(vsrc + 8, 42).unwrap();
+        assert_eq!(call(&mut m, "oleaut32.dll", "VariantCopy", &[vdst, vsrc]), 0);
+        assert_eq!(rd16(&mut m, vdst), 3);
+        assert_eq!(rd32(&mut m, vdst + 8), 42);
+    }
+
+    #[test]
+    fn oleaut_safearray() {
+        let mut m = Machine::new().unwrap();
+        // bounds: dim0 {elems=3, lbound=0}, dim1 {elems=4, lbound=5}
+        let bounds = m.guest_alloc(16, 4);
+        m.memory_write_u32(bounds, 3).unwrap();
+        m.memory_write_u32(bounds + 4, 0).unwrap();
+        m.memory_write_u32(bounds + 8, 4).unwrap();
+        m.memory_write_u32(bounds + 12, 5).unwrap();
+        // VT_I4=3, 2 dims
+        let psa = call(&mut m, "oleaut32.dll", "SafeArrayCreate", &[3, 2, bounds]);
+        assert_ne!(psa, 0);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetDim", &[psa]), 2);
+
+        let out = m.guest_alloc(4, 4);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetLBound", &[psa, 2, out]), 0);
+        assert_eq!(rd32(&mut m, out), 5);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetUBound", &[psa, 2, out]), 0);
+        assert_eq!(rd32(&mut m, out), 8);
+
+        let pvslot = m.guest_alloc(4, 4);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayAccessData", &[psa, pvslot]), 0);
+        let data = rd32(&mut m, pvslot);
+        assert_ne!(data, 0);
+
+        // PtrOfIndex([1,6]) = data + (1*4 + (6-5)) * 4 = data + 20
+        let idx = m.guest_alloc(8, 4);
+        m.memory_write_u32(idx, 1).unwrap();
+        m.memory_write_u32(idx + 4, 6).unwrap();
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayPtrOfIndex", &[psa, idx, pvslot]), 0);
+        assert_eq!(rd32(&mut m, pvslot), data + 20);
+        m.memory_write_u32(data + 20, 777).unwrap();
+        assert_eq!(rd32(&mut m, data + 20), 777);
+
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]), 0);
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayDestroy", &[psa]), 0);
     }
 }
