@@ -66,6 +66,10 @@ struct Compiled {
     chain_ptr: *mut u8,
     /// Bloco traduzido com regalloc de GPRs (prólogo carrega EAX–EBX).
     regalloc: bool,
+    /// Elos de encadeamento (posições em palavras): (b antecipado, SETUP,
+    /// bl do SETUP, ret) — o `unpatch_links_to` os usa p/ restaurar o `b`
+    /// antecipado ao SETUP quando o alvo é invalidado.
+    chain_links: Vec<(usize, usize, usize, usize)>,
 }
 
 /// Cache de blocos + execução.
@@ -356,6 +360,10 @@ unsafe extern "C" fn chain_resolve(
     _mem_base: *mut u8,
     _fs_ptr: *mut u8,
     bl_addr: u64,
+    _save_fs: u64,
+    _save_array: u64,
+    _save_mem: u64,
+    setup_addr: u64,
 ) -> *mut u8 {
     // SAFETY: chamado só pelo código gerado durante `run_block`.
     unsafe {
@@ -524,21 +532,28 @@ unsafe extern "C" fn chain_resolve(
             };
             return target;
         }
-        // Remenda o `bl` para um `b` direto ao alvo (mesmo campo de offset
-        // de 26 bits, ±128 MiB). Se o alvo estiver fora do alcance, não
-        // remenda — o `br` do caminho não-remendado ainda funciona.
+        // O ponto remendável é o `b` ANTECIPADO (`bl_addr`): inicialmente
+        // aponta para o SETUP; remendar = remapear esse `b` p/ o alvo (o
+        // caminho quente vira só limite+`b`, sem os saves do SETUP). Se o
+        // `b` já aponta p/ outro lugar, a aresta foi remendada antes
+        // (defensivo: arestas remendadas não passam pelo resolvedor).
         let word = core::ptr::read_unaligned(bl_addr as *const u32);
-        if (target_is_regalloc || (c.has_x87 && jit.x87_patch_poisoned.get()))
-            && (word >> 26) == 0b100101
-        {
+        if target_is_regalloc || (c.has_x87 && jit.x87_patch_poisoned.get()) {
             // regalloc nunca remenda (cadeia entra pelo ptr); x87 com
             // despacho sem FPU já visto: devolve o alvo sem remendar.
             jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
             return target;
         }
-        if (word >> 26) == 0b100101 {
-            // É um `bl`: remenda. `bl_addr` é um endereço de EXECUÇÃO — o
-            // remendo é escrito via o mapeamento RW do chunk.
+        if (word >> 26) == 0b000101 {
+            let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
+            let cur = (bl_addr as isize).wrapping_add((off as isize) * 4);
+            if cur as u64 != setup_addr {
+                // Já remendado: devolve o alvo atual do `b`.
+                return cur as *mut u8;
+            }
+            // Não remendado (aponta p/ o SETUP): remapeia p/ o alvo (mesmo
+            // campo de offset de 26 bits, ±128 MiB). `bl_addr` é endereço
+            // de EXECUÇÃO — escrita via mapeamento RW do chunk.
             let off = (target as isize - bl_addr as isize) / 4;
             if (-(1 << 25)..(1 << 25)).contains(&off) {
                 let b = 0x1400_0000u32 | ((off as u32) & 0x03FF_FFFF);
@@ -550,11 +565,6 @@ unsafe extern "C" fn chain_resolve(
                 jit.resolve_patches.set(jit.resolve_patches.get() + 1);
                 flush_icache(bl_addr as *mut u8, 4);
             }
-        } else if (word >> 26) == 0b000101 {
-            // Já é um `b` (remendado antes): devolve o alvo dele.
-            let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
-            let t = (bl_addr as isize).wrapping_add((off as isize) * 4);
-            return t as *mut u8;
         } else {
             return core::ptr::null_mut();
         }
@@ -2135,6 +2145,20 @@ impl Jit {
                 if target < start || target >= end {
                     continue;
                 }
+                // `b` antecipado de um elo deste bloco remendado p/ o bloco
+                // invalidado: restaura-o p/ o SETUP do próprio elo (a
+                // próxima execução volta a passar pelo resolvedor).
+                let idx = (addr as usize - b.ptr as usize) / 4;
+                if let Some(&(_, setup_pos, _, _)) = b.chain_links.iter().find(|&&(e, _, _, _)| e == idx) {
+                    let off = (setup_pos as i32 - idx as i32) as u32 & 0x03FF_FFFF;
+                    unsafe {
+                        let waddr = self.write_ptr(addr as *mut u8);
+                        core::ptr::write_unaligned(waddr as *mut u32, 0x1400_0000u32 | off);
+                        flush_icache(addr as *mut u8, 4);
+                    }
+                    restored += 1;
+                    continue;
+                }
                 // Restaura o `bl` ao trampolim do chunk deste bloco. `addr`
                 // é um endereço de EXECUÇÃO — escreve via o mapeamento RW.
                 let trampoline = self.trampoline_for(addr as *mut u8) as usize;
@@ -2173,7 +2197,7 @@ impl Jit {
         entry_eflags: bool,
         chain_offset: u32,
         regalloc: bool,
-        chain_links: &[(usize, usize)],
+        chain_links: &[(usize, usize, usize, usize)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         // Aloca o bloco num *chunk* grande (bump allocator, mapeamento duplo
@@ -2199,7 +2223,7 @@ impl Jit {
         // `ret` da sequência e a aresta volta ao despachante (correto, só
         // sem encadear).
         let trampoline = self.trampoline_for(ptr) as usize;
-        for &(bl_pos, ret_pos) in chain_links {
+        for &(early_pos, _setup_pos, bl_pos, ret_pos) in chain_links {
             // O offset do `bl` é relativo ao endereço de EXECUÇÃO do `bl`
             // (`ptr` + posição); a escrita vai para o endereço de ESCRITA
             // (`dst` + posição) — os dois mapeamentos têm bases diferentes,
@@ -2209,9 +2233,13 @@ impl Jit {
             let word = if (-(1 << 25)..(1 << 25)).contains(&off) {
                 0x9400_0000u32 | ((off as u32) & 0x03FF_FFFF)
             } else {
-                // Fora do alcance: `b` para o `ret` (sem encadear).
-                let b_off = (ret_pos as i32 - bl_pos as i32) as u32 & 0x03FF_FFFF;
-                0x1400_0000u32 | b_off
+                // Fora do alcance (não acontece — mesmo chunk): remapeia o
+                // `b` antecipado direto p/ o `ret` (sem encadear) e pula o
+                // `bl` (fica placeholder, nunca executado neste caminho).
+                let b_off = (ret_pos as i32 - early_pos as i32) as u32 & 0x03FF_FFFF;
+                let early_addr = unsafe { dst.add(early_pos) };
+                unsafe { std::ptr::write_unaligned(early_addr, 0x1400_0000u32 | b_off) };
+                continue;
             };
             let bl_addr = unsafe { dst.add(bl_pos) };
             unsafe { std::ptr::write_unaligned(bl_addr, word) };
@@ -2244,6 +2272,7 @@ impl Jit {
             entry_eflags,
             chain_ptr: unsafe { ptr.add(chain_offset as usize) },
             regalloc,
+            chain_links: chain_links.to_vec(),
         });
         Ok(self.blocks.len() - 1)
     }

@@ -21,9 +21,11 @@ fn tradutor_gera_eip_final() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.x86_len, 8);
-    // Termina com MOVZ/MOVK (eip=0x1008) + STR + RET.
+    // O RET do epílogo existe; o layout novo do `emit_chain` termina com
+    // o bloco SETUP do resolvedor (última insn = `br x7`).
     assert!(blk.code.len() >= 3);
-    assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // ret (X30)
+    assert!(blk.code.contains(&0xD65F_03C0), "ret (X30) do epílogo");
+    assert_eq!(*blk.code.last().unwrap(), 0xD61F_00E0); // br x7 (fim do SETUP)
 }
 
 #[test]
@@ -854,11 +856,14 @@ fn tradutor_epilogo_de_jmp_emite_encadeamento() {
     assert_eq!(blk.insn_count, 2);
     assert_eq!(blk.chain_links.len(), 1, "o epílogo deve ter 1 elo");
     // Marcadores da sequência de encadeamento (ver `emit_chain`):
-    // `bl` placeholder (offset 0, preenchido em `compile`), `br x7` e
-    // `adr x3, #4` (X3 = endereço do `bl`).
+    // `bl` placeholder (offset 0, preenchido em `compile`), `br x7`,
+    // `adr x3, ...` (X3 = endereço do `b` antecipado, offset negativo
+    // até ele) e `adr x7, ...` (X7 = endereço do SETUP).
     assert!(blk.code.contains(&0x9400_0000), "bl placeholder");
     assert!(blk.code.contains(&0xD61F_00E0), "br x7");
-    assert!(blk.code.contains(&0x1000_0023), "adr x3, #4");
+    let has_adr = |rd: u32| blk.code.iter().any(|&w| (w & 0x9F00_0000) == 0x1000_0000 && (w & 31) == rd);
+    assert!(has_adr(3), "adr x3 (endereço do b antecipado)");
+    assert!(has_adr(7), "adr x7 (endereço do SETUP)");
 }
 
 #[test]

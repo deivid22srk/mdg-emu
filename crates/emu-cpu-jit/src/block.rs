@@ -103,7 +103,9 @@ pub struct Block {
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
     /// resolvedor (`chain_resolve`), ou com um `b` para o `ret` se o
     /// resolvedor estiver fora do alcance do `bl` (±128 MiB).
-    pub chain_links: Vec<(usize, usize)>,
+    /// Elos de encadeamento: (pos do `b` antecipado, pos do SETUP, pos do
+    /// `bl` do SETUP, pos do `ret`) — ver `emit_chain`.
+    pub chain_links: Vec<(usize, usize, usize, usize)>,
 }
 
 /// Erro da tradução.
@@ -415,7 +417,7 @@ pub fn translate(
     // de cada `jcc` tomado.
     let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
-    let mut chain_links: Vec<(usize, usize)> = Vec::new();
+    let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
 
     // Regalloc desligado em blocos com SSE/x87 (os emissores deles escrevem
     // slots do array direto). Pré-varredura barata até o primeiro
@@ -1995,32 +1997,28 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32, dirty: u32, re
 /// tradutor só decide um `jcc` nativamente com flags do próprio bloco
 /// (`last_flag`), e o bloco-alvo nunca começa com um `jcc` nativo sem
 /// antes mexer em flags.
-fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>, spill_mask: u32, regalloc: bool) {
+fn emit_chain(
+    asm: &mut Asm,
+    links: &mut Vec<(usize, usize, usize, usize)>,
+    spill_mask: u32,
+    regalloc: bool,
+) {
     use crate::aarch64::cond;
+    // Layout novo (2026-12-10): o `b` para o alvo vem LOGO após o teste de
+    // limite; os saves do resolvedor ficam no bloco SETUP, depois do RET —
+    // no caminho remendado eles nunca executam (eram ~5 insns mortas por
+    // salto de cadeia). Layout:
+    //   ldr w10,count; cmp; b.hs RET; early_b: b SETUP|ALVO  <- remendável
+    //   RET: spill; restore; ret
+    //   SETUP: spill; str x30; movs; adr x3,early; adr x7,setup; bl tramp
+    //          mov x7,x0; movs restauram; ldr x30; cbz x7,RET; br x7
     asm.ldr_w(X10, X0, W_COUNT * 4);
     asm.cmp_imm_w(X10, CHAIN_LIMIT);
     let bhs_pos = asm.len();
-    asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo preenchido abaixo
-    // Spill ANTES do salto: o destino pode ser um bloco não-regalloc (lê os
-    // slots) — os valores dirty precisam estar no array ao entrar nele. No
-    // caminho de volta ao despachante o spill do ret_pos é redundante, mas
-    // idempotente (mesmos valores).
-    emit_spill_alloc(asm, spill_mask, regalloc);
-    asm.str_x(30, X0, W_SAVED_LR * 4); // X30 -> slots 16..=17 (salva o LR)
-    asm.mov_reg_x(X5, X0); // salva o array
-    asm.mov_reg_x(X6, X1); // salva a base do guest
-    asm.mov_reg_x(X4, X2); // salva a base do FS
-    asm.adr_x(X3, 4); // X3 = endereço do `bl` (próxima instrução)
-    let bl_pos = asm.len();
-    asm.bl(0); // placeholder; `compile` preenche com `chain_resolve`
-    asm.mov_reg_x(X7, X0); // alvo -> X7
-    asm.mov_reg_x(X0, X5); // restaura o array
-    asm.mov_reg_x(X1, X6); // restaura a base do guest
-    asm.mov_reg_x(X2, X4); // restaura a base do FS
-    asm.ldr_x(30, X0, W_SAVED_LR * 4); // restaura o LR
-    let cbz_pos = asm.len();
-    asm.cbz_w(X7, 0); // preenchido abaixo
-    asm.br_x(X7);
+    asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo = RET (remendado abaixo)
+    let early_pos = asm.len();
+    asm.b(0); // placeholder -> SETUP (remendado abaixo); o resolvedor o
+              // remapeia para o alvo na primeira resolução da aresta
     let ret_pos = asm.len();
     emit_spill_alloc(asm, spill_mask, regalloc);
     // Restaura X19–X22 do chamador (salvos no prólogo de entrada do
@@ -2029,9 +2027,36 @@ fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>, spill_mask: u32, r
     asm.ldp_x(X21, X22, 31, 16);
     asm.add_imm_x_sp(31, 31, 32);
     asm.ret();
+    let setup_pos = asm.len();
+    // Spill ANTES do salto ao resolvedor: o destino pode ser um bloco
+    // não-regalloc (lê os slots) — sincronizados no array. No caminho de
+    // volta ao despachante o spill do RET é redundante, mas idempotente.
+    emit_spill_alloc(asm, spill_mask, regalloc);
+    asm.str_x(30, X0, W_SAVED_LR * 4); // X30 -> slots 16..=17 (salva o LR)
+    asm.mov_reg_x(X5, X0); // salva o array
+    asm.mov_reg_x(X6, X1); // salva a base da memória do guest
+    asm.mov_reg_x(X4, X2); // salva a base do FS
+    // X3 = endereço do `b` antecipado (o ponto remendável); X7 (8º arg do
+    // resolvedor) = endereço do SETUP (distingue "não remendado" de "já
+    // remendado" no resolvedor sem busca reversa).
+    let adr3_pos = asm.len();
+    asm.adr_x(X3, ((early_pos as i32) - (adr3_pos as i32)) * 4);
+    let adr7_pos = asm.len();
+    asm.adr_x(X7, ((setup_pos as i32) - (adr7_pos as i32)) * 4);
+    let bl_pos = asm.len();
+    asm.bl(0); // placeholder; `compile` preenche com o TRAMPOLIM do chunk
+    asm.mov_reg_x(X7, X0); // alvo -> X7
+    asm.mov_reg_x(X0, X5); // restaura o array
+    asm.mov_reg_x(X1, X6); // restaura a base do guest
+    asm.mov_reg_x(X2, X4); // restaura a base do FS
+    asm.ldr_x(30, X0, W_SAVED_LR * 4); // restaura o LR (retorno p/ run_block)
+    let cbz_pos = asm.len();
+    asm.cbz_w(X7, 0); // preenchido abaixo
+    asm.br_x(X7);
+    asm.patch_branch(early_pos, setup_pos);
     asm.patch_bcond(bhs_pos, ret_pos);
     asm.patch_bcond(cbz_pos, ret_pos);
-    links.push((bl_pos, ret_pos));
+    links.push((early_pos, setup_pos, bl_pos, ret_pos));
 }
 
 /// Empilha o valor em `X_VAL` (`push`/`call`): `[esp-4] = X_VAL; esp -= 4`.

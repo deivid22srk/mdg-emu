@@ -299,8 +299,10 @@ impl Asm {
     /// `ADR Xd, #imm` (endereço de `PC + imm`, `imm` com sinal de 21 bits).
     pub fn adr_x(&mut self, rd: u32, imm: i32) {
         debug_assert!((-1 << 20..1 << 20).contains(&imm));
-        let u = imm as u32;
-        self.emit(0x1000_0000 | ((u & 3) << 29) | ((u & 0xFFFFC) << 3) | rd);
+        // imm21 com sinal: immlo = bits [1:0], immhi = bits [20:2].
+        // (A forma antiga mascarava 20 bits e quebrava offsets negativos.)
+        let u = (imm as u32) & 0x1F_FFFF;
+        self.emit(0x1000_0000 | ((u & 3) << 29) | (((u >> 2) & 0x7_FFFF) << 5) | rd);
     }
 
     /// `BL #off` (off em instruções, relativo a esta instrução).

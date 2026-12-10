@@ -99,7 +99,10 @@ fn tradutor_cobre_e_termina_com_ret() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.x86_len, 11); // inclui o `inc` (via commit de flags)
-    assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // termina em `ret` (X30)
+    // Layout novo do `emit_chain`: o `ret` existe no meio e o código
+    // termina com o SETUP do resolvedor (`br x7`).
+    assert!(blk.code.contains(&0xD65F_03C0), "ret (X30) do epílogo");
+    assert_eq!(*blk.code.last().unwrap(), 0xD61F_00E0); // br x7 (fim do SETUP)
 }
 
 #[test]
