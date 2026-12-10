@@ -155,6 +155,77 @@ fn antz_cdroot_seed_via_open_aninhado_como_o_jogo_faz() {
 }
 
 #[test]
+fn antz_cdroot_seed_via_open_ex_aninhado_como_o_jogo_faz() {
+    // O jogo NÃO usa RegOpenKeyA: ele só importa RegOpenKeyExA (5 args).
+    // O handler antigo lia phkResult em arg(2) (= ulOptions, 0) para as
+    // duas variantes — o handle nunca era escrito no out do jogo, o
+    // handle global ficava 0 e o leitor devolvia o default `c:\antz` sem
+    // nem chamar RegQueryValueExA. Este teste reproduz o fluxo exato do
+    // jogo (ExA aninhado) e falha sem o fix do handler Ex.
+    let mut m = new_machine();
+    write_cstr(&mut m, BUF, "SOFTWARE\\Empire Interactive");
+    let h1_out = SCRATCH + 0x2000;
+    let r = call(
+        &mut m,
+        "advapi32.dll",
+        "RegOpenKeyExA",
+        &[0x8000_0002, BUF, 0, 0x20019, h1_out],
+    );
+    assert_eq!(r, 0, "RegOpenKeyExA deve abrir a chave");
+    let h1 = m.mem.read_u32(h1_out).unwrap();
+    assert_ne!(h1, 0, "RegOpenKeyExA deve escrever o handle em arg(4)");
+
+    write_cstr(&mut m, BUF, "antz extreme racing");
+    let h2_out = SCRATCH + 0x2010;
+    let r = call(
+        &mut m,
+        "advapi32.dll",
+        "RegOpenKeyExA",
+        &[h1, BUF, 0, 0x20019, h2_out],
+    );
+    assert_eq!(r, 0, "open Ex aninhado deve abrir a chave");
+    let h2 = m.mem.read_u32(h2_out).unwrap();
+    assert_ne!(h2, 0, "RegOpenKeyExA aninhado deve escrever o handle");
+
+    write_cstr(&mut m, BUF, "CDroot");
+    let type_out = SCRATCH + 0x2020;
+    let cb_out = SCRATCH + 0x2030;
+    let data = SCRATCH + 0x2100;
+    m.mem.write_u32(cb_out, 260).unwrap();
+    let r = call(
+        &mut m,
+        "advapi32.dll",
+        "RegQueryValueExA",
+        &[h2, BUF, 0, type_out, data, cb_out],
+    );
+    assert_eq!(r, 0, "CDroot deve ser achado via open Ex aninhado");
+    assert_eq!(m.mem.read_u32(type_out).unwrap(), 1, "CDroot é REG_SZ");
+    assert_eq!(
+        String::from_utf8_lossy(&m.mem.read_cstr(data, 260).unwrap()),
+        "C:\\",
+        "CDroot via open Ex aninhado deve ser a raiz terminada em \\"
+    );
+}
+
+#[test]
+fn reg_create_key_ex_a_escreve_handle_em_arg7() {
+    // RegCreateKeyExA tem 9 args e phkResult é arg(7) — o handler antigo
+    // lia arg(2) (= Reserved, 0) e nunca entregava o handle.
+    let mut m = new_machine();
+    write_cstr(&mut m, BUF, "SOFTWARE\\Empire Interactive\\antz extreme racing");
+    let h_out = SCRATCH + 0x2000;
+    let r = call(
+        &mut m,
+        "advapi32.dll",
+        "RegCreateKeyExA",
+        &[0x8000_0002, BUF, 0, 0, 0, 0x20006, 0, h_out, 0],
+    );
+    assert_eq!(r, 0, "RegCreateKeyExA deve criar a chave");
+    let h = m.mem.read_u32(h_out).unwrap();
+    assert_ne!(h, 0, "RegCreateKeyExA deve escrever o handle em arg(7)");
+}
+
+#[test]
 fn antz_cdroot_seed_nao_mexe_no_seed_do_madagascar() {
     // O seed do Madagascar continua intacto (regressão do seed existente).
     let r = emu_core::seed_registry();

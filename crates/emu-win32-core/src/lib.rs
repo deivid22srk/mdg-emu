@@ -1772,10 +1772,9 @@ fn registry_dir(win_path: &str) -> String {
     p.trim_end_matches('\\').to_ascii_lowercase()
 }
 
-fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RegOpenKeyA(HKEY, lpSubKey, phkResult)
+fn reg_open_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
     let sub_ptr = ctx.arg32(1)?;
-    let out = ctx.arg32(2)?;
+    let out = ctx.arg32(out_arg)?;
     if sub_ptr == 0 {
         return Ok(2); // ERROR_FILE_NOT_FOUND
     }
@@ -1797,10 +1796,24 @@ fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
 }
 
-fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RegCreateKeyA(HKEY, lpSubKey, phkResult): o resultado é arg(2).
+fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegOpenKeyA(HKEY, lpSubKey, phkResult): o resultado é arg(2).
+    reg_open_key_impl(ctx, 2)
+}
+
+fn reg_open_key_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegOpenKeyExA(HKEY, lpSubKey, ulOptions, samDesired, phkResult):
+    // o resultado é arg(4). O handler antigo lia arg(2) (= ulOptions, 0)
+    // para as duas variantes — o handle nunca era entregue ao jogo, e
+    // todo RegQueryValueExA seguinte via o handle global 0 e devolvia o
+    // default (foi o que quebrou o CDroot do Antz: o jogo só importa a
+    // variante Ex e lia `c:\antz` em vez de `C:\`).
+    reg_open_key_impl(ctx, 4)
+}
+
+fn reg_create_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
     let sub_ptr = ctx.arg32(1)?;
-    let out = ctx.arg32(2)?;
+    let out = ctx.arg32(out_arg)?;
     let sub = if sub_ptr == 0 {
         String::new()
     } else {
@@ -1811,6 +1824,18 @@ fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.memory_write_u32(out, handle)?;
     }
     Ok(0)
+}
+
+fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegCreateKeyA(HKEY, lpSubKey, phkResult): o resultado é arg(2).
+    reg_create_key_impl(ctx, 2)
+}
+
+fn reg_create_key_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegCreateKeyExA(HKEY, lpSubKey, Reserved, lpClass, dwOptions,
+    // samDesired, lpSecurityAttributes, phkResult, lpdwDisposition):
+    // o resultado é arg(7). Mesmo bug do Open Ex (lia arg(2) = Reserved).
+    reg_create_key_impl(ctx, 7)
 }
 
 fn reg_close_key(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1886,9 +1911,9 @@ pub fn advapi_module() -> HleModule {
         dll: "advapi32.dll",
         functions: vec![
             g("RegOpenKeyA", 3, reg_open_key_a),
-            g("RegOpenKeyExA", 5, reg_open_key_a),
+            g("RegOpenKeyExA", 5, reg_open_key_ex_a),
             g("RegCreateKeyA", 3, reg_create_key_a),
-            g("RegCreateKeyExA", 9, reg_create_key_a),
+            g("RegCreateKeyExA", 9, reg_create_key_ex_a),
             g("RegCloseKey", 1, reg_close_key),
             g("RegQueryValueExA", 6, reg_query_value_ex_a),
             g("RegSetValueExA", 6, reg_set_value_ex_a),
