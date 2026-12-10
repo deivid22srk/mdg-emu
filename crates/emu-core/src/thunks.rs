@@ -6,6 +6,7 @@
 
 use emu_api::Address;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Base dos endereços de thunk (fora do PE principal e dos módulos comuns).
 pub const THUNK_BASE: Address = 0x7000_0000;
@@ -15,7 +16,9 @@ pub const THUNK_END: Address = 0x7FFF_0000;
 /// Mapa thunk → função HLE.
 #[derive(Default)]
 pub struct ThunkTable {
-    map: HashMap<Address, (String, String)>,
+    // `Rc<str>`: `lookup` é chamado a cada iteração do loop principal —
+    // clonar duas `String` por hit custava alocações no caminho quente.
+    map: HashMap<Address, (Rc<str>, Rc<str>)>,
     next: Address,
 }
 
@@ -40,12 +43,12 @@ impl ThunkTable {
         if self.next >= THUNK_END {
             self.next = THUNK_BASE;
         }
-        self.map.insert(addr, (dll.to_string(), func.to_string()));
+        self.map.insert(addr, (Rc::from(dll), Rc::from(func)));
         addr
     }
 
     /// Se `eip` for um thunk, devolve `(dll, func)`.
-    pub fn lookup(&self, eip: Address) -> Option<(String, String)> {
+    pub fn lookup(&self, eip: Address) -> Option<(Rc<str>, Rc<str>)> {
         self.map.get(&eip).cloned()
     }
 

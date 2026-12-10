@@ -266,6 +266,11 @@ pub trait GpuBackend {
 
     /// Nome do backend ("vulkan", "null").
     fn name(&self) -> &'static str;
+
+    /// Tempos acumulados de perfil (`EMU_PROF=1`); vazio nos demais casos.
+    fn prof_timings(&self) -> String {
+        String::new()
+    }
 }
 
 /// Chave de cache de pipeline: hash do estado de FFP/shaders.

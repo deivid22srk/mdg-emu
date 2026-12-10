@@ -11,6 +11,8 @@
 //! `com:<type>:<index>`. Quando o guest chama `call [vtable+4*index]`, o
 //! dispatcher do HLE identifica o método e o `this` (em `ecx`, thiscall).
 
+use std::collections::HashMap;
+
 use emu_api::Address;
 
 /// Um objeto COM alocado no espaço do guest.
@@ -41,6 +43,12 @@ pub struct ComObject {
 #[derive(Default)]
 pub struct ComRegistry {
     pub objects: Vec<ComObject>,
+    /// Índices `this → posição` / `id → posição` no `Vec` (objetos nunca são
+    /// removidos — ver o comentário do refcount — então as posições são
+    /// estáveis). Sem isto, `by_this`/`data`/`set_data` varriam a lista
+    /// inteira a cada chamada COM (milhares de objetos × milhões de draws).
+    by_this_idx: HashMap<Address, usize>,
+    by_id_idx: HashMap<u32, usize>,
     next_id: u32,
 }
 
@@ -48,6 +56,8 @@ impl ComRegistry {
     pub fn new() -> Self {
         Self {
             objects: Vec::new(),
+            by_this_idx: HashMap::new(),
+            by_id_idx: HashMap::new(),
             next_id: 1,
         }
     }
@@ -61,33 +71,43 @@ impl ComRegistry {
 
     /// Registra um objeto.
     pub fn register(&mut self, obj: ComObject) {
+        let pos = self.objects.len();
+        self.by_this_idx.insert(obj.this, pos);
+        self.by_id_idx.insert(obj.id, pos);
         self.objects.push(obj);
     }
 
     /// Encontra um objeto pelo `this`.
     pub fn by_this(&self, this: Address) -> Option<&ComObject> {
-        self.objects.iter().find(|o| o.this == this)
+        self.by_this_idx
+            .get(&this)
+            .and_then(|&i| self.objects.get(i))
+            .filter(|o| o.this == this)
     }
 
     /// Encontra um objeto pelo id.
     pub fn by_id(&self, id: u32) -> Option<&ComObject> {
-        self.objects.iter().find(|o| o.id == id)
+        self.by_id_idx
+            .get(&id)
+            .and_then(|&i| self.objects.get(i))
+            .filter(|o| o.id == id)
     }
 
     /// Muda um campo de dados de um objeto.
     pub fn set_data(&mut self, this: Address, index: usize, value: u32) {
-        if let Some(o) = self.objects.iter_mut().find(|o| o.this == this) {
-            if index < o.data.len() {
-                o.data[index] = value;
+        if let Some(&i) = self.by_this_idx.get(&this) {
+            if i < self.objects.len() && self.objects[i].this == this {
+                let o = &mut self.objects[i];
+                if index < o.data.len() {
+                    o.data[index] = value;
+                }
             }
         }
     }
 
     /// Lê um campo de dados de um objeto.
     pub fn data(&self, this: Address, index: usize) -> u32 {
-        self.objects
-            .iter()
-            .find(|o| o.this == this)
+        self.by_this(this)
             .and_then(|o| o.data.get(index).copied())
             .unwrap_or(0)
     }

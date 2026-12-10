@@ -121,6 +121,34 @@ carregamento de nível que ainda não é alcançado.
 
 - smoke X11: **60 frames em ~18 ms** (apresentação; não é FPS de jogo).
 - Espaço do guest reservado: 4 GiB virtuais (`MAP_NORESERVE`).
+- **Antz Extreme Racing (`-C2`, JIT, Turnip, headless, 2026-12-10):** passe de
+  performance em três frentes — fallback JIT→interpretador de ~25M para ~0,5M
+  de instruções a cada 1,5B (ALU 8/16 bits, `adc`/`sbb`, `setcc`/`cmov`,
+  `rep movs/stos/lods` com laço nativo, `jcc` por EFLAGS de entrada, cache
+  negativo de tradução, slots do cache de blocos 16k→512k, commit de flags no
+  slot 9 p/ mesclar blocos através de `imul`/`inc`/`dec`, encadeamento também
+  por `ret`/`jmp [mem]`); GPU (snapshot só do intervalo do draw com cache por
+  versão+intervalo, preparo só do intervalo, arena mapeada uma vez, binds em
+  cache, submit único render+blit); e dispatch/HLE (índice hash no registro
+  COM, cache de matrizes de transformação, `Unlock` por intervalo de `Lock`,
+  sync preguiçoso de FPU, `thunks` em `Rc<str>`) e pipelining de frames (o
+  submit não espera mais a fence: a espera fica p/ o início do próximo frame,
+  sobrepondo a GPU com a execução do guest). Tempo até 1B de instruções:
+  **156,7 s → 13,6 s (11,5×)**; tela-título estacionária: **33 → ~870 FPS** de
+  throughput (apresentações/s sem vsync). Trecho pesado (menu/corrida,
+  ~1,3M insn/frame do guest, ~400 draws/frame): **~44 FPS headless**
+  (~36-46 FPS na janela X11 com `EMU_PRESENT_IMMEDIATE=1`; em FIFO o compositor
+  limita a ~13 FPS em background) — perfil (`EMU_PROF=1`, a cada 1,2B insns):
+  execução nativa do JIT ~8s, HLE ~6s (Present incluso), restante ~5s; fallback
+  residual ~0,5M (x87 transcendental `fsin/fcos`, mul/div, shift por CL).
+  Overlay de FPS no canto superior esquerdo (backend Vulkan) em todos os
+  frames com draws. Regalloc de GPRs (EAX–EBX em X19–X22) foi implementado e
+  medido **negativo** neste workload (spill a cada fault-guard/salto de cadeia
+  > economia de acessos ao array) — gate `REGALLOC=false` em `block.rs`, com a
+  maquinaria pronta. Próximo passo p/ 60 FPS sustentados no trecho pesado:
+  aproveitar o regalloc existente só onde compensa (blocos com poucos acessos
+  à memória) ou reduzir o custo do código gerado por instrução (hoje cada
+  operando carrega/grava o array de registradores).
 
 ## Tamanho do binário
 

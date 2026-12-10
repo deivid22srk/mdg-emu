@@ -1268,6 +1268,23 @@ pub struct Machine {
     /// Último erro do guest.
     pub last_error: u32,
     /// Imprime cada instrução executada (diagnóstico).
+    /// `EMU_FORCE_ACTIVE` lido uma vez na construção (o loop principal o
+    /// testava a cada iteração — `env::var` aloca e varre o ambiente).
+    pub force_active: bool,
+    /// `EMU_OPSTATS` lido uma vez (idem, a cada passo do interpretador).
+    pub opstats_enabled: bool,
+    /// Perfil por seção (`EMU_PROF=1`): tempos acumulados do loop principal.
+    pub prof_enabled: bool,
+    prof_wall0: std::time::Instant,
+    prof_jit_ns: u64,
+    prof_interp_ns: u64,
+    prof_hle_ns: u64,
+    /// Por-função (só com `EMU_PROF=1`): "dll!func" → (chamadas, ns).
+    prof_hle_by_func: std::collections::HashMap<String, (u64, u64)>,
+    /// Cache de 1 entrada do lookup de thunk (o mesmo call-site COM repete
+    /// a cada draw; o `HashMap` custava por iteração do loop principal).
+    thunk_cache_eip: u32,
+    thunk_cache_val: Option<(std::rc::Rc<str>, std::rc::Rc<str>)>,
     pub trace: bool,
     /// Imprime apenas chamadas HLE (diagnóstico leve; não imprime instruções).
     pub hle_trace: bool,
@@ -1490,6 +1507,16 @@ pub struct Machine {
     pub transform_world: [f32; 16],
     pub transform_view: [f32; 16],
     pub transform_projection: [f32; 16],
+    /// Cache de `resolve_transform` (world×view×proj) e de `world×view`:
+    /// as matrizes mudam só no `SetTransform`, mas eram recombinadas (2
+    /// matmul 4×4) a CADA draw. Chave = bits das matrizes (+ viewport p/ o
+    /// fallback orto). Comparar 48 floats é ordens mais barato que multiplicar.
+    xform_cache_key: ([u32; 16], [u32; 16], [u32; 16], u32, u32),
+    xform_cache_val: [f32; 16],
+    xform_cache_valid: bool,
+    wv_cache_key: ([u32; 16], [u32; 16]),
+    wv_cache_val: [f32; 16],
+    wv_cache_valid: bool,
     /// Últimas matrizes já logadas no diagnóstico (`SetTransform` só
     /// loga a primeira de cada estado e quando a matriz muda):
     /// (world, view, projection) — `None` = ainda não logada.
@@ -1755,6 +1782,16 @@ impl Machine {
             exit_code: None,
             main_base: 0,
             echo_stdout: true,
+            force_active: std::env::var("EMU_FORCE_ACTIVE").is_ok(),
+            opstats_enabled: std::env::var("EMU_OPSTATS").is_ok(),
+            prof_enabled: std::env::var("EMU_PROF").is_ok(),
+            prof_wall0: std::time::Instant::now(),
+            prof_jit_ns: 0,
+            prof_interp_ns: 0,
+            prof_hle_ns: 0,
+            prof_hle_by_func: std::collections::HashMap::new(),
+            thunk_cache_eip: 0,
+            thunk_cache_val: None,
             teb_base: 0x7FFD_0000,
             handles: vec![
                 (0xF000_0010, HandleTag::StdIn),
@@ -1856,6 +1893,12 @@ impl Machine {
             transform_world: MAT4_IDENTITY,
             transform_view: MAT4_IDENTITY,
             transform_projection: MAT4_IDENTITY,
+            xform_cache_key: ([0; 16], [0; 16], [0; 16], 0, 0),
+            xform_cache_val: MAT4_IDENTITY,
+            xform_cache_valid: false,
+            wv_cache_key: ([0; 16], [0; 16]),
+            wv_cache_val: MAT4_IDENTITY,
+            wv_cache_valid: false,
             transform_logged: [None; 3],
             transform_log_lines: 0,
             viewport: (0, 0, 1024, 768, 0.0, 1.0),
@@ -2383,19 +2426,38 @@ impl Machine {
 
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
     fn schedule_threads(&mut self) {
+        // Caminho rápido (thread única, sem deadline, sem sentinela, sem
+        // yield): nada a expirar nem salvar — o loop principal chama isto a
+        // cada iteração e o `now_micros` (divisão u64) custava por despacho.
+        if self.threads.len() <= 1 && !self.thread_yield {
+            let idle = self.threads.first().map_or(true, |t| {
+                t.state == 0
+                    && t.wait_deadline_micros == 0
+                    && (t.sentinel == 0 || self.regs.eip != t.sentinel)
+            });
+            if idle {
+                return;
+            }
+        }
         // Wake por timeout finito: expira deadlines vencidas — mas só as
         // que já "cederam a vez" (ver `deadline_may_expire`). Roda aqui,
         // antes do early return de `thread_yield`, para o timeout expirar
         // perto da deadline (e não só no fim da fatia de 20k instruções).
         self.expire_due_deadlines();
-        // Salva o contexto da thread atual.
+        // Salva o contexto da thread atual — só quando ele pode ser lido:
+        // havendo mais de uma thread (troca de contexto/contextos de outras
+        // threads) ou ao terminar (retorno ao sentinela). Com uma thread só,
+        // copiar o `Registers` inteiro a cada iteração do loop principal era
+        // custo puro (o estado vivo já está em `self.regs`).
         if self.cur_thread < self.threads.len() {
-            self.threads[self.cur_thread].regs = self.regs;
             // Se a thread atual retornou ao sentinela, marque como terminada.
             let sent = self.threads[self.cur_thread].sentinel;
             if sent != 0 && self.regs.eip == sent {
+                self.threads[self.cur_thread].regs = self.regs;
                 let h = self.threads[self.cur_thread].handle;
                 self.thread_terminated(h);
+            } else if self.threads.len() > 1 {
+                self.threads[self.cur_thread].regs = self.regs;
             }
         }
         if !self.thread_yield {
@@ -2690,12 +2752,16 @@ impl Machine {
                 // código do guest, mas evita acordar threads no meio do
                 // init, quando o relógio virtual já andou segundos.
                 // Sem notificações armadas o custo é um teste de throttle.
-                crate::d3d8::dsound_poll_notifications(self);
+                // O poll já tem throttle interno por tempo virtual; chamar
+                // a cada 1024 instruções basta (o `now_micros` tem divisão).
+                if self.instructions & 0x3FF == 0 {
+                    crate::d3d8::dsound_poll_notifications(self);
+                }
             }
             // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
             // ativa (`0x631f3c=1` + estágio 3) a cada fatia, para verificar se a
             // inatividade é o que impede o `BeginScene`.
-            if std::env::var("EMU_FORCE_ACTIVE").is_ok() && self.main_base != 0 {
+            if self.force_active && self.main_base != 0 {
                 let _ = self.mem.write_u32(0x631f3c, 1);
                 let _ = self.mem.write_u32(0x631f34, 3);
             }
@@ -2720,7 +2786,21 @@ impl Machine {
                 }
             }
             // Intercepta thunk?
-            if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
+            let thunk_hit = if self.regs.eip == self.thunk_cache_eip {
+                self.thunk_cache_val.clone()
+            } else {
+                let v = if self.regs.eip.wrapping_sub(crate::thunks::THUNK_BASE)
+                        < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
+                    {
+                        self.thunks.lookup(self.regs.eip)
+                    } else {
+                        None
+                    };
+                self.thunk_cache_eip = self.regs.eip;
+                self.thunk_cache_val = v.clone();
+                v
+            };
+            if let Some((dll, func)) = thunk_hit {
                 if self.trace {
                     eprintln!("    -> HLE {dll}!{func} (esp={:#010x})", self.regs.esp);
                 }
@@ -2730,7 +2810,25 @@ impl Machine {
                         self.trace_count, self.regs.eip, self.regs.eax, self.regs.esp
                     );
                 }
-                self.call_hle(&dll, &func)?;
+                {
+                    let prof_t0 = if self.prof_enabled {
+                        Some(std::time::Instant::now())
+                    } else {
+                        None
+                    };
+                    let r = self.call_hle(&dll, &func);
+                    if let Some(t) = prof_t0 {
+                        let ns = t.elapsed().as_nanos() as u64;
+                        self.prof_hle_ns += ns;
+                        let e = self
+                            .prof_hle_by_func
+                            .entry(format!("{dll}!{func}"))
+                            .or_insert((0, 0));
+                        e.0 += 1;
+                        e.1 += ns;
+                    }
+                    r?;
+                }
                 if self.hle_trace {
                     eprintln!(
                         "           -> {func} ret={:#010x} esp_after={:#010x}",
@@ -2870,6 +2968,11 @@ impl Machine {
                         let mut jit = self.jit.take().unwrap();
                         // SAFETY: `base` é a base da memória do guest e o JIT só
                         // fica armado após `probe_exec_support` dar certo.
+                        let prof_t0 = if self.prof_enabled {
+                            Some(std::time::Instant::now())
+                        } else {
+                            None
+                        };
                         let ran = unsafe {
                             jit.try_run_fpu(
                                 &mut self.regs,
@@ -2882,6 +2985,9 @@ impl Machine {
                             )
                         }
                         .unwrap_or(false);
+                        if let Some(t) = prof_t0 {
+                            self.prof_jit_ns += t.elapsed().as_nanos() as u64;
+                        }
                         self.jit = Some(jit);
                         if ran {
                             executed += covered as u64;
@@ -2913,12 +3019,21 @@ impl Machine {
             // antigo; os baselines do agente de performance foram medidos
             // com ele, então os totais agregados continuam comparáveis mas
             // os buckets individuais mudam levemente).
-            let op_mnemonic = if std::env::var("EMU_OPSTATS").is_ok() {
+            let op_mnemonic = if self.opstats_enabled {
                 self.current_mnemonic()
             } else {
                 None
             };
-            match self.interp.step(&mut self.regs, &mut self.mem) {
+            let prof_t0 = if self.prof_enabled {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let step_res = self.interp.step(&mut self.regs, &mut self.mem);
+            if let Some(t) = prof_t0 {
+                self.prof_interp_ns += t.elapsed().as_nanos() as u64;
+            }
+            match step_res {
                 Ok(StepResult::Continue) => {
                     // Histograma de instruções executadas pelo interpretador
                     // (diagnóstico `EMU_OPSTATS`): mostra onde estender o JIT.
@@ -3598,14 +3713,45 @@ impl Machine {
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
     pub fn dump_op_stats(&self) {
-        if self.op_stats.is_empty() {
-            return;
+        if !self.op_stats.is_empty() {
+            let mut v: Vec<_> = self.op_stats.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            eprintln!("--- histograma de instruções (interpretador) ---");
+            for (name, count) in v.iter().take(30) {
+                eprintln!("  {name:24} {count}");
+            }
         }
-        let mut v: Vec<_> = self.op_stats.iter().collect();
-        v.sort_by(|a, b| b.1.cmp(a.1));
-        eprintln!("--- histograma de instruções (interpretador) ---");
-        for (name, count) in v.iter().take(30) {
-            eprintln!("  {name:24} {count}");
+        if self.prof_enabled {
+            let (p_tr, p_nat, p_rb) = self
+                .jit
+                .as_ref()
+                .map(|j| j.prof_timings())
+                .unwrap_or((0, 0, 0));
+            let wall = self.prof_wall0.elapsed().as_nanos() as u64;
+            let accounted = self.prof_jit_ns + self.prof_interp_ns + self.prof_hle_ns;
+            let gpu = self
+                .gpu
+                .as_ref()
+                .map(|g| g.prof_timings())
+                .unwrap_or_default();
+            let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
+            eprintln!(
+                "[prof] wall={} jit={} (translate={} native={} runblock={}) interp={} hle={} loop_other={} gpu[{}]",
+                s(wall),
+                s(self.prof_jit_ns),
+                s(p_tr),
+                s(p_nat),
+                s(p_rb),
+                s(self.prof_interp_ns),
+                s(self.prof_hle_ns),
+                s(wall.saturating_sub(accounted)),
+                gpu
+            );
+            let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
+            by.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+            for (name, (calls, ns)) in by.iter().take(15) {
+                eprintln!("  [prof-hle] {name:44} calls={calls} {:.2}s", *ns as f64 / 1e9);
+            }
         }
     }
 
@@ -3745,10 +3891,16 @@ impl Machine {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2} dispatches={}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={}",
                 jit.block_count(),
                 jit.average_insn_per_block(),
-                jit.dispatch_count()
+                jit.dispatch_count(),
+                jit.resolve_stats().0,
+                jit.resolve_stats().1,
+                jit.resolve_stats().2,
+                jit.resolve_stats().3,
+                jit.resolve_stats().4,
+                jit.resolve_stats().5
             );
         }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
@@ -4614,14 +4766,55 @@ impl HleContext for Machine {
                         );
                     }
                 }
-                if let Some((dll, func)) = self.thunks.lookup(self.regs.eip) {
-                    self.call_hle(&dll, &func)?;
+                let thunk_hit = if self.regs.eip == self.thunk_cache_eip {
+                    self.thunk_cache_val.clone()
+                } else {
+                    let v = if self.regs.eip.wrapping_sub(crate::thunks::THUNK_BASE)
+                        < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
+                    {
+                        self.thunks.lookup(self.regs.eip)
+                    } else {
+                        None
+                    };
+                    self.thunk_cache_eip = self.regs.eip;
+                    self.thunk_cache_val = v.clone();
+                    v
+                };
+                if let Some((dll, func)) = thunk_hit {
+                    {
+                    let prof_t0 = if self.prof_enabled {
+                        Some(std::time::Instant::now())
+                    } else {
+                        None
+                    };
+                    let r = self.call_hle(&dll, &func);
+                    if let Some(t) = prof_t0 {
+                        let ns = t.elapsed().as_nanos() as u64;
+                        self.prof_hle_ns += ns;
+                        let e = self
+                            .prof_hle_by_func
+                            .entry(format!("{dll}!{func}"))
+                            .or_insert((0, 0));
+                        e.0 += 1;
+                        e.1 += ns;
+                    }
+                    r?;
+                }
                     continue;
                 }
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
                 self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                 let cur_eip = self.regs.eip;
-                match self.interp.step(&mut self.regs, &mut self.mem) {
+                let prof_t0 = if self.prof_enabled {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let step_res = self.interp.step(&mut self.regs, &mut self.mem);
+            if let Some(t) = prof_t0 {
+                self.prof_interp_ns += t.elapsed().as_nanos() as u64;
+            }
+            match step_res {
                     Ok(StepResult::Continue) => {}
                     Ok(other) => {
                         self.regs.eip = saved_eip;

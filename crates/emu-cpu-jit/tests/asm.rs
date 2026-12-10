@@ -73,28 +73,155 @@ fn tradutor_jcc_be_apos_add_cai_no_interpretador() {
 }
 
 #[test]
-fn tradutor_jcc_apos_or_cai_no_interpretador() {
+fn tradutor_jcc_apos_or_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
-    // or eax,ebx ; jne +1 : `or`/`xor` zeram o rastreio de flags por
-    // conservadorismo (o `xor` usa `EOR` sem `S`, então NZCV fica obsoleto;
-    // o `or` é agrupado com ele).
+    // or eax,ebx ; jne +1 ; nop — o emissor completa o `or` com
+    // `ANDS tmp,res,res` (o AArch64 não tem ORRS de registrador), então o
+    // NZCV fica vivo como `Logic` e o `jne` é decidido nativamente.
     let code = [0x09u8, 0xD8, 0x75, 0x01, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 2);
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 5);
+    assert!(!blk.entry_eflags, "decidido pelo NZCV, não pelo slot 9");
 }
 
 #[test]
-fn tradutor_jcc_apos_inc_cai_no_interpretador() {
+fn tradutor_jcc_apos_inc_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
-    // inc eax ; jne +1 : `inc` preserva CF no x86 mas o `ADDS` do ARM o
-    // altera, então as flags ficam inconsistentes para `jcc`.
+    // inc eax ; jne +1 ; nop — `jne` não depende de CF: o N/Z/V do `ADDS`
+    // valem para o inc/dec (mapeamento `IncDec`), então o `jcc` fica
+    // nativo. Condições com CF (`jb`/`jae`…) continuam caindo fora.
     let code = [0x40u8, 0x75, 0x01, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 1);
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 4);
+    assert!(!blk.entry_eflags, "decidido pelo NZCV, não pelo slot 9");
+}
+
+#[test]
+fn tradutor_jcc_no_inicio_usa_eflags_de_entrada() {
+    use emu_cpu_jit::block::translate;
+    // jne +1 ; nop — sem flag-setter antes no bloco, o `jcc` era `Empty`
+    // (interpretador). Agora ele é decidido pelos bits do slot 9 (EFLAGS
+    // de entrada) e o bloco é marcado `entry_eflags` (não encadeável).
+    let code = [0x75u8, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 3);
+    assert!(blk.entry_eflags, "o jcc lê o EFLAGS de entrada");
+    // jne para o próprio início sem progresso continua rejeitado.
+    let code = [0x75u8, 0xFE];
+    assert!(translate(&code, 0x1000, &regs, false).is_err());
+}
+
+#[test]
+fn emissor_cbnz_w_codifica() {
+    use emu_cpu_jit::aarch64::Asm;
+    let mut a = Asm::new();
+    a.cbnz_w(4, 0x10);
+    assert_eq!(a.code[0], 0x3500_0000 | (0x10 << 5) | 4);
+    a.cbz_w(4, 0x10);
+    assert_eq!(a.code[1], 0x3400_0000 | (0x10 << 5) | 4);
+}
+
+#[test]
+fn tradutor_fwait_cdq_cwde_sahf_lahf_entram_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // fwait ; cdq ; cwde ; nop
+    let code = [0x9Bu8, 0x99, 0x98, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    assert_eq!(blk.x86_len, 4);
+    assert!(!blk.entry_eflags);
+    // sahf ; lahf ; nop — leem/gravam o slot 9: bloco não encadeável.
+    let code = [0x9Eu8, 0x9F, 0x90];
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert!(blk.entry_eflags, "sahf/lahf dependem do EFLAGS de entrada");
+}
+
+#[test]
+fn tradutor_setcc_cmov_apos_cmp_entram_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx ; setl cl ; cmovl eax,ebx ; nop
+    let code = [0x39u8, 0xD8, 0x0F, 0x9C, 0xC1, 0x0F, 0x44, 0xC3, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    assert_eq!(blk.x86_len, 9);
+    assert!(!blk.entry_eflags, "decidido pelo NZCV do cmp");
+    // setl cl na cabeça do bloco: decidido pelo EFLAGS de entrada.
+    let code = [0x0Fu8, 0x9C, 0xC1, 0x90];
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert!(blk.entry_eflags);
+}
+
+#[test]
+fn tradutor_jecxz_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // jecxz +1 ; nop
+    let code = [0xE3u8, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 3);
+}
+
+#[test]
+fn tradutor_alu16_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add ax,1 (66 83 C0 01) ; cmp ax,bx (66 39 D8) ; nop
+    let code = [0x66u8, 0x83, 0xC0, 0x01, 0x66, 0x39, 0xD8, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 8);
+}
+
+#[test]
+fn tradutor_alu_byte_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add al,5 (80 C0 05) ; cmp al,0x10 (80 F8 10) ; nop
+    let code = [0x80u8, 0xC0, 0x05, 0x80, 0xF8, 0x10, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 7);
+    // inc al (FE C0) ; neg al (F6 D8) ; not al (F6 D0) ; nop
+    let code = [0xFEu8, 0xC0, 0xF6, 0xD8, 0xF6, 0xD0, 0x90];
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 4);
+    assert_eq!(blk.x86_len, 7);
+}
+
+#[test]
+fn tradutor_dec_apos_neg_commita_sem_quebrar() {
+    use emu_cpu_jit::block::translate;
+    // neg eax ; dec eax — o `dec` preserva o CF do `neg`: as flags do neg
+    // são commitadas no slot 9 e o bloco segue (antes quebrava — e sem o
+    // commit a guarda nem disparava pois `neg` não estava em
+    // `sets_flags_insn`: divergência de CF no VERIFY em 0x52ce0c).
+    let code = [0xF7u8, 0xD8, 0x48];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 3);
+}
+
+#[test]
+fn tradutor_neg_not_32_entram_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // neg eax (F7 D8) ; not ebx (F7 D3) ; nop
+    let code = [0xF7u8, 0xD8, 0xF7, 0xD3, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 5);
 }
 
 #[test]
@@ -417,7 +544,9 @@ fn tradutor_acesso_pilha_usa_ldur_stur() {
         blk.code.contains(&0xB85F_00A6),
         "o load [ebp-0x10] deve usar LDUR"
     );
-    // STUR W6, [X5, #-20]: disp -20 → 0x1EC.
+    // STUR W6 (X_VAL), [X5, #-20]: disp -20 → 0x1EC. (Com `REGALLOC` ligado
+    // o valor viria de X19/EAX alocado — medido mais lento neste workload,
+    // gate desligado.)
     assert!(
         blk.code.contains(&0xB81E_C0A6),
         "o store [ebp-0x14] deve usar STUR"
@@ -445,7 +574,7 @@ fn tradutor_push_grava_esp_depois_do_store() {
     let pos_store = blk
         .code
         .iter()
-        .position(|&w| w == 0xB900_00A6) // STR W6, [X5]
+        .position(|&w| w == 0xB900_00A6) // STR W6, [X5] (valor em X_VAL)
         .expect("o push deve guardar o valor na pilha");
     let pos_esp = blk
         .code
@@ -675,16 +804,32 @@ fn tradutor_movzx_mem_entra_no_bloco() {
 }
 
 #[test]
-fn tradutor_imul_apos_add_termina_bloco() {
+fn tradutor_imul_apos_add_commita_sem_quebrar() {
     use emu_cpu_jit::block::translate;
-    // add $0xc,%esp ; imul $0x18,%ecx,%ecx — o imul preserva SF/ZF/AF/PF,
-    // então o bloco termina antes dele (o guarda de flags). Regressão da
-    // divergência em 0x4decf3 (VERIFY).
+    // add $0xc,%esp ; imul $0x18,%ecx,%ecx — o imul preserva SF/ZF/AF/PF:
+    // antes o bloco terminava antes dele (guarda de flags, divergência em
+    // 0x4decf3 no VERIFY); agora as flags do `add` são commitadas no slot 9
+    // e o bloco segue inteiro.
     let code = [0x83u8, 0xC4, 0x0C, 0x6B, 0xC9, 0x18];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 2);
+    assert_eq!(blk.x86_len, 6);
+}
+
+#[test]
+fn tradutor_inc_apos_cmp_commita_sem_quebrar() {
+    use emu_cpu_jit::block::translate;
+    // cmp eax,ebx ; inc eax ; nop — o inc preserva o CF do cmp via commit.
+    let code = [0x39u8, 0xD8, 0x40, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 4);
+    // imul eax,ebx ; inc eax — último kind é IMUL (não commitável): quebra.
+    let code = [0x0Fu8, 0xAF, 0xC3, 0x40, 0x90];
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 3);
 }
 
 #[test]
@@ -717,14 +862,16 @@ fn tradutor_epilogo_de_jmp_emite_encadeamento() {
 }
 
 #[test]
-fn tradutor_bloco_dinamico_nao_encadeia() {
+fn tradutor_bloco_dinamico_encadeia_sem_remendar() {
     use emu_cpu_jit::block::translate;
-    // `ret` sozinho: alvo dinâmico — o epílogo retorna sem encadear.
+    // `ret` sozinho: alvo dinâmico — o epílogo encadeia via resolvedor
+    // (marcador no slot 45 impede o remendo `bl→b`, pois o mesmo `ret`
+    // pode voltar para chamadores diferentes).
     let code = [0xC3u8];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 1);
-    assert!(blk.chain_links.is_empty(), "saída dinâmica não encadeia");
+    assert_eq!(blk.chain_links.len(), 1, "saída dinâmica encadeia via resolvedor");
 }
 
 #[test]

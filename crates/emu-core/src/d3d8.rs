@@ -702,19 +702,52 @@ fn ortho_screen_to_ndc(w: f32, h: f32) -> [f32; 16] {
 /// completo: é um orto puro, então o `VIEW` espelho-em-X do jogo não
 /// espelha a textura.
 fn resolve_transform(m: &mut Machine) -> [f32; 16] {
+    // Cache por valor das matrizes (+ viewport p/ o fallback): o
+    // `SetTransform` é raro comparado aos draws que consomem a combinada.
+    let key = (
+        m.transform_world.map(f32::to_bits),
+        m.transform_view.map(f32::to_bits),
+        m.transform_projection.map(f32::to_bits),
+        m.viewport.2,
+        m.viewport.3,
+    );
+    if m.xform_cache_valid && m.xform_cache_key == key {
+        return m.xform_cache_val;
+    }
     let combined = combined_transform(m);
-    if combined.iter().all(|v| v.is_finite()) {
-        return combined;
-    }
-    m.counters.transform_fallback += 1;
-    if m.counters.transform_fallback <= 3 {
+    let val = if combined.iter().all(|v| v.is_finite()) {
+        combined
+    } else {
+        m.counters.transform_fallback += 1;
+        if m.counters.transform_fallback <= 3 {
+            let (_, _, w, h, _, _) = m.viewport;
+            eprintln!(
+                "[xform] matriz combinada não-finita — fallback orto tela→NDC (viewport {w}x{h})"
+            );
+        }
         let (_, _, w, h, _, _) = m.viewport;
-        eprintln!(
-            "[xform] matriz combinada não-finita — fallback orto tela→NDC (viewport {w}x{h})"
-        );
+        ortho_screen_to_ndc(w as f32, h as f32)
+    };
+    m.xform_cache_key = key;
+    m.xform_cache_val = val;
+    m.xform_cache_valid = true;
+    val
+}
+
+/// `world × view` cacheado por valor (usado p/ TCI no caminho do draw).
+fn cached_world_view(m: &mut Machine) -> [f32; 16] {
+    let key = (
+        m.transform_world.map(f32::to_bits),
+        m.transform_view.map(f32::to_bits),
+    );
+    if m.wv_cache_valid && m.wv_cache_key == key {
+        return m.wv_cache_val;
     }
-    let (_, _, w, h, _, _) = m.viewport;
-    ortho_screen_to_ndc(w as f32, h as f32)
+    let v = mat_mul(&m.transform_world, &m.transform_view);
+    m.wv_cache_key = key;
+    m.wv_cache_val = v;
+    m.wv_cache_valid = true;
+    v
 }
 
 /// Uma matriz em uma linha só, 3 casas decimais (log de diagnóstico).
@@ -5737,18 +5770,31 @@ fn present_backbuffer_size(m: &Machine, params: Address) -> (u32, u32, u32) {
 /// `Unlock` faz) — usado também pelo `ProcessVertices`, que escreve no
 /// buffer de destino sem passar pelo `Lock`/`Unlock` do jogo.
 fn vb_upload_to_gpu(m: &mut Machine, vb: Address) {
+    vb_upload_to_gpu_range(m, vb, 0, 0);
+}
+
+/// Sobe `[off, off+size)` do buffer do guest p/ a GPU (`size == 0` = até o
+/// fim, como no `Lock` do D3D8). O `Unlock` passa o intervalo do último
+/// `Lock` — subir o buffer inteiro a cada unlock custava ~150µs/chamada.
+fn vb_upload_to_gpu_range(m: &mut Machine, vb: Address, off: u32, size: u32) {
     let gpu = m.com_data(vb, 3);
     // `data[4]` é a fonte da verdade (GpuResource(0) é válido).
     let has_gpu = m.com_data(vb, 4) != 0;
     let base = m.com_data(vb, 0);
     let len = m.com_data(vb, 1);
-    if has_gpu && base != 0 && len > 0 {
-        let mut data = vec![0u8; len as usize];
-        let _ = m.mem.read(base, &mut data);
+    let start = (off as usize).min(len as usize);
+    let end = if size == 0 {
+        len as usize
+    } else {
+        ((off as u64 + size as u64).min(len as u64)) as usize
+    };
+    if has_gpu && base != 0 && end > start {
+        let mut data = vec![0u8; end - start];
+        let _ = m.mem.read(base + start as u32, &mut data);
         if let Some(backend) = m.gpu.as_mut() {
             let _ = backend.submit(GpuCommand::UpdateBuffer {
                 buffer: GpuResource(gpu),
-                offset: 0,
+                offset: start as u64,
                 data,
             });
             m.counters.draw_update_buf += 1;
@@ -6424,7 +6470,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 // Layout: [0]=addr, [1]=len, [2]=fvf, [3]=gpu, [4]=has_gpu,
                 // [5]=device, [6]=head da lista de private data,
                 // [7]=prioridade, [8]=usage, [9]=pool.
-                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3]],
+                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3], 0, 0],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -6442,7 +6488,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 RESOURCE_BUFFER8_METHODS,
                 // Mesmo layout do vertex buffer; [7]=prioridade,
                 // [8]=usage, [9]=pool.
-                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3]],
+                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3], 0, 0],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -8185,6 +8231,8 @@ const RESOURCE_BUFFER8_METHODS: &[&str] = &[
 /// - `[7]` = prioridade (`SetPriority`/`GetPriority`).
 /// - `[8]` = usage (para o `GetDesc`).
 /// - `[9]` = pool (para o `GetDesc` e o gate do `SetPriority`).
+/// - `[10]` = offset do último `Lock`; `[11]` = tamanho do último `Lock`
+///   (o `Unlock` sobe só esse intervalo para a GPU).
 fn resource_buffer8(
     m: &mut Machine,
     kind: &str,
@@ -8238,6 +8286,9 @@ fn resource_buffer8(
             let out = args[2];
             let base = m.com_data(this, 0);
             let len = m.com_data(this, 1);
+            // Intervalo travado p/ o Unlock subir só ele (size=0 = inteiro).
+            m.com_set_data(this, 10, offset);
+            m.com_set_data(this, 11, size);
             if out != 0 {
                 if base != 0 {
                     // Aponta para dentro do buffer real do guest.
@@ -8251,9 +8302,12 @@ fn resource_buffer8(
             let _ = size;
             Ok((0, 4))
         }
-        // Unlock() — synca o conteúdo para a GPU via UpdateBuffer.
+        // Unlock() — synca o conteúdo para a GPU via UpdateBuffer (só o
+        // intervalo do último Lock).
         12 => {
-            vb_upload_to_gpu(m, this);
+            let off = m.com_data(this, 10);
+            let size = m.com_data(this, 11);
+            vb_upload_to_gpu_range(m, this, off, size);
             Ok((0, 0))
         }
         // GetDesc(pDesc): `D3DVERTEXBUFFER_DESC` (24 bytes: Format@0,
@@ -8455,7 +8509,7 @@ fn emit_draw_resolved(
     });
     let tci = (texcoord_index >> 16) & 0xFFFF;
     let (world_view, local_viewer) = if tci != 0 {
-        let wv = mat_mul(&m.transform_world, &m.transform_view);
+        let wv = cached_world_view(m);
         let lv = with_dev_state(m, device, |st| {
             st.render_states
                 .get(&142)

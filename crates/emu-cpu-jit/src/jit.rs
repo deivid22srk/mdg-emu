@@ -8,8 +8,10 @@ use emu_api::cpu::Registers;
 
 use crate::block::translate;
 use crate::block::{
-    KIND_ADD, KIND_COMIS, KIND_DEC, KIND_IMUL, KIND_INC, KIND_LOGIC, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
-    KIND_SHIFT_SHR, KIND_SUB,
+    KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
+    KIND_DEC16, KIND_DEC8, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC, KIND_LOGIC16,
+    KIND_LOGIC8, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR,
+    KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
 /// Erro do JIT.
@@ -55,6 +57,15 @@ struct Compiled {
     /// ser executado com o estado da FPU (via `try_run_fpu`): o `try_run`
     /// sem FPU recusa executá-lo (devolve `false` e o interpretador assume).
     has_x87: bool,
+    /// `true` se algum `jcc` do bloco lê o slot de EFLAGS de entrada
+    /// (slot 9). Só válido na entrada pelo despachante — o resolvedor de
+    /// encadeamento recusa este bloco como alvo (ver `Block::entry_eflags`).
+    entry_eflags: bool,
+    /// Endereço da entrada pela cadeia (pula o prólogo de regalloc):
+    /// `ptr + chain_offset` do bloco traduzido.
+    chain_ptr: *mut u8,
+    /// Bloco traduzido com regalloc de GPRs (prólogo carrega EAX–EBX).
+    regalloc: bool,
 }
 
 /// Cache de blocos + execução.
@@ -63,6 +74,15 @@ pub struct Jit {
     /// Cache direto `eip -> índice em `blocks`` (tabela de tamanho fixo,
     /// indexada por um hash do `eip`). Evita o custo de um `HashMap`.
     table: Vec<u32>,
+    /// Cache negativo, paralelo à `table`: marca os slots cujo `eip` já
+    /// falhou na tradução para a época de página/variante (`(epoch<<1)|fpu`)
+    /// gravada. Sem isto, TODA visita a uma instrução não traduzível
+    /// re-traduzia o bloco inteiro (decodificando até o erro) antes de
+    /// cair no interpretador — o custo dominante dos loops com fallback.
+    /// Colisões de slot só causam re-tradução ou um desvio a mais ao
+    /// interpretador (que é a referência semântica): nunca um bloco errado,
+    /// porque a chave inclui a época da página (auto-patch invalida).
+    dead: Vec<u32>,
     /// Chunks de memória executável (mapeamento duplo W^X — ver `ExecChunk`).
     ///
     /// O código gerado é alocado num *bump allocator* sobre chunks grandes
@@ -99,6 +119,24 @@ pub struct Jit {
     /// comprimento médio da cadeia. Medida independente de carga do host
     /// (ao contrário do tempo de parede sob QEMU).
     dispatches: u64,
+    /// Chamadas ao resolvedor de encadeamento (diagnóstico EMU_OPSTATS-ish:
+    /// mede o custo Rust por salto de cadeia não-remendado).
+    resolve_calls: core::cell::Cell<u64>,
+    /// Recusas do resolvedor por `entry_eflags` do alvo.
+    resolve_refuse_entry_eflags: core::cell::Cell<u64>,
+    /// Remendos BL->B gravados pelo resolvedor.
+    resolve_patches: core::cell::Cell<u64>,
+    /// Retornos do resolvedor sem remendar: x87 já sincronizado/não, saída dinâmica, sem cache.
+    resolve_x87_unpatched: core::cell::Cell<u64>,
+    /// Arestas x87 já remendadas BL->B: (endereço do BL, palavra original).
+    /// Se um despacho futuro vier sem FPU (`try_run` seco), são restauradas
+    /// antes de executar (`run_block`) — ver o resolvedor.
+    x87_patches: core::cell::RefCell<Vec<(usize, u32)>>,
+    /// Algum despacho já veio sem FPU: não remendar novas arestas x87.
+    x87_patch_poisoned: core::cell::Cell<bool>,
+    resolve_dynexit: core::cell::Cell<u64>,
+    resolve_no_cache: core::cell::Cell<u64>,
+    resolve_ok_unpatched_other: core::cell::Cell<u64>,
     /// `true` se a cadeia executada pelo último `run_block` escreveu na
     /// memória do guest (qualquer bloco da cadeia, não só o primeiro).
     /// O verificador diferencial (`EMU_JIT_VERIFY`) usa isso como
@@ -109,6 +147,18 @@ pub struct Jit {
     /// resolvedor (`chain_resolve`, via `CHAIN_JIT`) atualiza o flag
     /// durante `run_block` por referência compartilhada.
     chain_wrote_mem: core::cell::Cell<bool>,
+    /// A cadeia em execução tocou a FPU (slots 22..=44 sincronizados)?
+    /// Começa com o `has_x87` do bloco de entrada; o `chain_resolve` liga
+    /// ao entrar no primeiro bloco x87 da cadeia (sincronizando na hora).
+    /// Sem isto, todo despacho copiava a FPU inteira de/para o array —
+    /// a maioria dos despachos não tem x87 nenhum.
+    chain_has_x87: core::cell::Cell<bool>,
+    /// Perfil opcional (`EMU_PROF=1`): tempos acumulados (ns) de tradução
+    /// (miss de cache), execução nativa (`f()`) e `run_block` inteiro.
+    prof: bool,
+    prof_translate_ns: u64,
+    prof_native_ns: u64,
+    prof_runblock_ns: u64,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -122,6 +172,16 @@ const W_RESOLVER: usize = 18;
 /// que o epílogo/stub de cada bloco da cadeia grava quando o bloco escreve
 /// na memória do guest. `run_block` lê depois da cadeia.
 const W_CHAIN_WROTE_MEM: usize = 20;
+/// Slot 47 (`W_CHAIN_X87`): algum bloco da cadeia executou insn x87
+/// (ver `block.rs`). Deve bater com `block.rs`.
+#[allow(dead_code)]
+const W_CHAIN_X87: usize = 47;
+/// Slot 21 do array (`W_CF_IN`, ver `block.rs`): carry de entrada de um
+/// `adc`/`sbb` (kinds `KIND_ADC`/`KIND_SBB`).
+const W_CF_IN: usize = 21;
+/// Slot 45 do array (`W_DYN_EXIT`, ver `block.rs`): saída dinâmica — o
+/// resolvedor não remenda o elo (`bl` continua passando por ele).
+const W_DYN_EXIT: usize = 45;
 
 /// Tamanho do array de estado que o código gerado recebe (`X0`).
 ///
@@ -203,8 +263,13 @@ const BLOCK_ALIGN: usize = 16;
 /// com custo só de recompilação.
 const MAX_BLOCKS: usize = 400_000;
 
-/// Tamanho da tabela de cache direto (potência de 2).
-const CACHE_SLOTS: usize = 16384;
+/// Tamanho da tabela de cache direto (potência de 2). Era 16384: com
+/// centenas de milhares de blocos distintos, colisões constantes faziam o
+/// mesmo EIP recompilar a cada visita (o slot guardava outro bloco) e o
+/// `Vec` crescia com duplicados até o teto — tempestade de recompilação
+/// no meio da fase de render. 512k slots (2 MiB de tabela) cortam as
+/// colisões por ~32×.
+const CACHE_SLOTS: usize = 524288;
 /// Valor sentinela "vazio" na tabela.
 const CACHE_EMPTY: u32 = u32::MAX;
 
@@ -223,6 +288,13 @@ static mut JIT_ACTIVE: u32 = 0;
 /// limpa ao voltar).
 #[cfg(target_arch = "aarch64")]
 static mut CHAIN_JIT: *const Jit = core::ptr::null();
+/// FPU do guest durante `run_block` (mesmo padrão do `CHAIN_JIT`): o
+/// `chain_resolve` sincroniza os slots 22..=44 ao entrar no primeiro bloco
+/// x87 de uma cadeia cujo bloco de entrada não tinha x87. Nulo quando o
+/// chamador não forneceu FPU (`try_run` sem `try_run_fpu`) — nesse caso o
+/// resolvedor recusa encadear para bloco x87.
+#[cfg(target_arch = "aarch64")]
+static mut CHAIN_FPU: *mut emu_cpu::x87::Fpu = core::ptr::null_mut();
 
 /// Resolve um elo de encadeamento: o código gerado chama com o EIP-alvo já
 /// no slot 8 do array (`array[8]`) e o endereço do `bl` em `bl_addr`
@@ -252,6 +324,7 @@ unsafe extern "C" fn chain_resolve(
             return core::ptr::null_mut();
         }
         let jit = &*CHAIN_JIT;
+        jit.resolve_calls.set(jit.resolve_calls.get() + 1);
         if !jit.chaining {
             return core::ptr::null_mut();
         }
@@ -259,6 +332,7 @@ unsafe extern "C" fn chain_resolve(
         let s = slot(target_eip);
         let cached = jit.table[s];
         if cached == CACHE_EMPTY {
+            jit.resolve_no_cache.set(jit.resolve_no_cache.get() + 1);
             return core::ptr::null_mut();
         }
         let c = &jit.blocks[cached as usize];
@@ -281,6 +355,15 @@ unsafe extern "C" fn chain_resolve(
         {
             return core::ptr::null_mut();
         }
+        // Idem para `jcc` decidido pelo slot de EFLAGS de entrada: numa
+        // cadeia o slot 9 ainda guarda as flags de entrada da CADEIA, não
+        // as do bloco anterior. Como primeiro da cadeia (despachante) o
+        // slot é regenerado de `regs.eflags` a cada despacho — seguro.
+        if c.entry_eflags {
+            jit.resolve_refuse_entry_eflags
+                .set(jit.resolve_refuse_entry_eflags.get() + 1);
+            return core::ptr::null_mut();
+        }
         // Época da página do alvo: se o jogo reescreveu o código desde a
         // compilação, o bloco está obsoleto (auto-patch). Sem tabela
         // (testes), pula a checagem — a arena é estática no teste.
@@ -295,17 +378,57 @@ unsafe extern "C" fn chain_resolve(
                 return core::ptr::null_mut();
             }
         }
-        let target = c.ptr;
+        // Alvo x87: os slots da FPU são sincronizados pelo `run_block` no
+        // início de TODO despacho com FPU (custo aceito em troca de poder
+        // remendar arestas x87 — antes cada salto para bloco x87 pagava
+        // esta chamada ao resolvedor, ~12M vezes no Antz). Sem FPU
+        // fornecida (`try_run` seco), recusa o elo: o bloco leria slots
+        // zerados. `chain_has_x87` continua marcado p/ o caminho de volta
+        // (o slot 47 W_CHAIN_X87 cobre os elos remendados).
+        if c.has_x87 {
+            if CHAIN_FPU.is_null() {
+                return core::ptr::null_mut();
+            }
+            jit.chain_has_x87.set(true);
+        }
+        // Alvo regalloc SEMPRE entra pelo ptr (prólogo recarrega EAX–EBX
+        // dos slots): assim nenhum estado "registradores vivos" precisa
+        // ser mantido entre elos — arestas remendadas BL->B contornam este
+        // resolvedor (ex.: regalloc->não-regalloc remendada), e um flag
+        // stale fazia um elo não-regalloc->regalloc entrar pela chain_ptr
+        // com X19–X22 velhos (corrupção de heap determinística no Antz,
+        // 2026-12-10). O custo é 4 `ldr` no prólogo do alvo; arestas para
+        // regalloc nunca são remendadas (abaixo), então o resolvedor roda
+        // a cada salto para elas — correto e simples.
+        let target_is_regalloc = c.regalloc;
+        let target = if target_is_regalloc { c.ptr } else { c.chain_ptr };
         // A cadeia pode escrever memória neste bloco — o verificador
         // (`skip_cmp`) precisa saber da cadeia inteira, não só do bloco de
         // entrada (falso positivo em 0x55acf9). `Cell`, então funciona por
         // referência compartilhada mesmo com `c` vivo.
         jit.chain_wrote_mem
             .set(jit.chain_wrote_mem.get() | c.writes_mem);
+        // Saída dinâmica (`ret`/`jmp [mem]`): devolve o alvo DESTE despacho
+        // sem remendar o `bl` — o mesmo local pode ir para alvos diferentes
+        // (retornos de funções diferentes chamam o mesmo epílogo). O
+        // marcador é limpo para o próximo elo (estático) poder remendar.
+        if unsafe { *array.add(W_DYN_EXIT) != 0 } {
+            unsafe { *array.add(W_DYN_EXIT) = 0 };
+            jit.resolve_dynexit.set(jit.resolve_dynexit.get() + 1);
+            return target;
+        }
         // Remenda o `bl` para um `b` direto ao alvo (mesmo campo de offset
         // de 26 bits, ±128 MiB). Se o alvo estiver fora do alcance, não
         // remenda — o `br` do caminho não-remendado ainda funciona.
         let word = core::ptr::read_unaligned(bl_addr as *const u32);
+        if (target_is_regalloc || (c.has_x87 && jit.x87_patch_poisoned.get()))
+            && (word >> 26) == 0b100101
+        {
+            // regalloc nunca remenda (cadeia entra pelo ptr); x87 com
+            // despacho sem FPU já visto: devolve o alvo sem remendar.
+            jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
+            return target;
+        }
         if (word >> 26) == 0b100101 {
             // É um `bl`: remenda. `bl_addr` é um endereço de EXECUÇÃO — o
             // remendo é escrito via o mapeamento RW do chunk.
@@ -314,6 +437,10 @@ unsafe extern "C" fn chain_resolve(
                 let b = 0x1400_0000u32 | ((off as u32) & 0x03FF_FFFF);
                 let waddr = jit.write_ptr(bl_addr as *mut u8);
                 core::ptr::write_unaligned(waddr as *mut u32, b);
+                if c.has_x87 {
+                    jit.x87_patches.borrow_mut().push((bl_addr as usize, word));
+                }
+                jit.resolve_patches.set(jit.resolve_patches.get() + 1);
                 flush_icache(bl_addr as *mut u8, 4);
             }
         } else if (word >> 26) == 0b000101 {
@@ -1133,6 +1260,7 @@ impl Jit {
         Self {
             blocks: Vec::new(),
             table: vec![CACHE_EMPTY; CACHE_SLOTS],
+            dead: vec![u32::MAX; CACHE_SLOTS],
             #[cfg(target_arch = "aarch64")]
             chunks: Vec::new(),
             #[cfg(target_arch = "aarch64")]
@@ -1145,7 +1273,21 @@ impl Jit {
             #[cfg(target_arch = "aarch64")]
             chaining: true,
             dispatches: 0,
+            resolve_calls: core::cell::Cell::new(0),
+            resolve_refuse_entry_eflags: core::cell::Cell::new(0),
+            resolve_patches: core::cell::Cell::new(0),
+            resolve_x87_unpatched: core::cell::Cell::new(0),
+            x87_patches: core::cell::RefCell::new(Vec::with_capacity(1 << 16)),
+            x87_patch_poisoned: core::cell::Cell::new(false),
+            resolve_dynexit: core::cell::Cell::new(0),
+            resolve_no_cache: core::cell::Cell::new(0),
+            resolve_ok_unpatched_other: core::cell::Cell::new(0),
             chain_wrote_mem: core::cell::Cell::new(false),
+            chain_has_x87: core::cell::Cell::new(false),
+            prof: std::env::var("EMU_PROF").is_ok(),
+            prof_translate_ns: 0,
+            prof_native_ns: 0,
+            prof_runblock_ns: 0,
         }
     }
 
@@ -1190,8 +1332,26 @@ impl Jit {
     }
 
     /// Nº de despachos ao código gerado (ver o campo `dispatches`).
+    /// Tempos de perfil acumulados (translate+compile, execução nativa `f()`,
+    /// `run_block` inteiro) em nanossegundos — só coletam com `EMU_PROF=1`.
+    pub fn prof_timings(&self) -> (u64, u64, u64) {
+        (self.prof_translate_ns, self.prof_native_ns, self.prof_runblock_ns)
+    }
+
     pub fn dispatch_count(&self) -> u64 {
         self.dispatches
+    }
+
+    /// (chamadas ao resolvedor, recusas entry_eflags, remendos) — diagnóstico.
+    pub fn resolve_stats(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.resolve_calls.get(),
+            self.resolve_refuse_entry_eflags.get(),
+            self.resolve_patches.get(),
+            self.resolve_x87_unpatched.get(),
+            self.resolve_dynexit.get(),
+            self.resolve_no_cache.get(),
+        )
     }
 
     /// Número de chunks de código (estatística; deve ficar pequeno).
@@ -1265,8 +1425,13 @@ impl Jit {
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
+        self.x87_patches.borrow_mut().clear();
+        self.x87_patch_poisoned.set(false);
         for v in self.table.iter_mut() {
             *v = CACHE_EMPTY;
+        }
+        for v in self.dead.iter_mut() {
+            *v = u32::MAX;
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -1387,6 +1552,8 @@ impl Jit {
                     let sets_flags = c.sets_flags;
                     let writes_mem = c.writes_mem;
                     let touches_mem = c.touches_mem;
+                    let block_has_x87 = c.has_x87;
+                    let block_regalloc = c.regalloc;
                     return unsafe {
                         self.run_block(
                             ptr,
@@ -1394,6 +1561,8 @@ impl Jit {
                             sets_flags,
                             writes_mem,
                             touches_mem,
+                            block_has_x87,
+                            block_regalloc,
                             regs,
                             mem_base,
                             covered,
@@ -1410,12 +1579,31 @@ impl Jit {
                 self.table[s] = CACHE_EMPTY;
             }
         }
-        // Erro na tradução → interpretador.
+        // Cache negativo: este `eip` já falhou na tradução nesta época de
+        // página/variante de FPU — nem tenta de novo (o interpretador, que
+        // é a referência, executa a instrução). Sem isto, cada visita a
+        // uma instrução não traduzível repetia a tradução inteira.
+        let dead_key = page_epoch
+            .wrapping_mul(2)
+            .wrapping_add(if fpu.is_some() { 1 } else { 0 });
+        if self.dead[s] == dead_key {
+            return Ok(false);
+        }
+        // Erro na tradução → interpretador (e marca o slot como morto).
+        let prof_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let blk = match translate(bytes, regs.eip, regs, fpu.is_some()) {
             Ok(b) => b,
-            Err(_) => return Ok(false),
+            Err(_) => {
+                self.dead[s] = dead_key;
+                return Ok(false);
+            }
         };
         if blk.code.is_empty() {
+            self.dead[s] = dead_key;
             return Ok(false);
         }
         let idx = self.compile(
@@ -1430,10 +1618,16 @@ impl Jit {
             blk.last_flag_kind,
             blk.first_flag_kind,
             blk.has_x87,
+            blk.entry_eflags,
+            blk.chain_offset,
+            blk.regalloc,
             &blk.chain_links,
         )?;
+        if let Some(t) = prof_t0 {
+            self.prof_translate_ns += t.elapsed().as_nanos() as u64;
+        }
         self.table[s] = idx as u32;
-        let (ptr, insn_count, sets_flags, writes_mem, touches_mem) = {
+        let (ptr, insn_count, sets_flags, writes_mem, touches_mem, block_has_x87, block_regalloc) = {
             let c = &self.blocks[idx];
             (
                 c.ptr,
@@ -1441,6 +1635,8 @@ impl Jit {
                 c.sets_flags,
                 c.writes_mem,
                 c.touches_mem,
+                c.has_x87,
+                c.regalloc,
             )
         };
         unsafe {
@@ -1450,6 +1646,8 @@ impl Jit {
                 sets_flags,
                 writes_mem,
                 touches_mem,
+                block_has_x87,
+                block_regalloc,
                 regs,
                 mem_base,
                 covered,
@@ -1469,6 +1667,8 @@ impl Jit {
         sets_flags: bool,
         writes_mem: bool,
         touches_mem: bool,
+        block_has_x87: bool,
+        block_regalloc: bool,
         regs: &mut Registers,
         mem_base: *mut u8,
         covered: &mut u32,
@@ -1479,17 +1679,50 @@ impl Jit {
         // cadeia inteira. Contar despachos (não blocos) é o que mede o
         // efeito do encadeamento (ver `dispatches`).
         self.dispatches += 1;
+        let prof_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         // `chain_wrote_mem` começa com o flag do bloco de entrada; o
         // resolvedor faz OR com o de cada alvo encadeado (ver
         // `chain_resolve`). Sem isso o verificador usaria só o primeiro
         // bloco e daria falso positivo quando a cadeia escreve memória.
         self.chain_wrote_mem.set(writes_mem);
         let mut regarray = regs_to_array(regs);
-        // Estado da FPU (só quando o chamador o fornece — `try_run_fpu`):
-        // o código gerado lê/escreve os slots 22..=44 do array.
-        if let Some(f) = fpu.as_deref_mut() {
-            fpu_to_array(f, &mut regarray);
+        // Estado da FPU: sincroniza SÓ se o bloco de entrada tem x87 (o
+        // código gerado lê/escreve os slots 22..=44). Se um elo posterior
+        // da cadeia tiver x87, o `chain_resolve` sincroniza ao entrar nele
+        // (via `CHAIN_FPU`). Despachos sem x87 nenhum pulam as duas cópias
+        // de 23 slots — era custo por despacho à toa (dezenas de milhões).
+        let entry_has_x87 = block_has_x87 && fpu.is_some();
+        if fpu.is_some() {
+            // Sync da FPU em TODO despacho com FPU: permite remendar arestas
+            // para blocos x87 no meio da cadeia (os slots já estão atuais
+            // ao entrar neles). O custo (8 registradores) é menor que o
+            // resolvedor por salto x87 (~12M no Antz).
+            if let Some(f) = fpu.as_deref_mut() {
+                fpu_to_array(f, &mut regarray);
+            }
+        } else {
+            // Despacho sem FPU: desfaz remendos x87 (um elo remendado leria
+            // slots zerados) e impede novos remendos x87 neste Jit.
+            self.x87_patch_poisoned.set(true);
+            let patches = std::mem::take(&mut *self.x87_patches.borrow_mut());
+            for (bl_addr, orig) in patches {
+                let waddr = self.write_ptr(bl_addr as *mut u8);
+                unsafe {
+                    core::ptr::write_unaligned(waddr as *mut u32, orig);
+                    flush_icache(bl_addr as *mut u8, 4);
+                }
+            }
         }
+        self.chain_has_x87.set(entry_has_x87);
+        let _ = block_regalloc;
+        let fpu_ptr = fpu
+            .as_deref_mut()
+            .map(|f| f as *mut emu_cpu::x87::Fpu)
+            .unwrap_or(core::ptr::null_mut());
         // Endereço do resolvedor de encadeamento (slots 18..=19, 64 bits):
         // o trampolim de cada chunk o lê daqui (`ldr x9, [x0, #72]`).
         // `regs_to_array` zera o array, então grava aqui, a cada despacho.
@@ -1508,10 +1741,16 @@ impl Jit {
         // cache por este estático. Só vale durante a chamada a `f`.
         unsafe {
             CHAIN_JIT = self as *const Jit;
+            CHAIN_FPU = fpu_ptr;
         }
         // Só precisa do `setjmp` (e do contador global) se o bloco acessa
         // memória do guest; blocos puramente de registrador/imediato não podem
         // gerar SIGSEGV. Isso evita o custo do `sigsetjmp` no caminho quente.
+        let prof_native_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let faulted = if touches_mem {
             // SAFETY: o buffer é estático e só usado nesta thread; o handler faz
             // `jmp_back` para cá se o código gerado tocar memória inválida.
@@ -1532,6 +1771,10 @@ impl Jit {
         };
         unsafe {
             CHAIN_JIT = core::ptr::null();
+            CHAIN_FPU = core::ptr::null_mut();
+        }
+        if let Some(t) = prof_native_t0 {
+            self.prof_native_ns += t.elapsed().as_nanos() as u64;
         }
         if faulted {
             // Precise resume (§2 do design em
@@ -1557,8 +1800,10 @@ impl Jit {
             // do valor empacotado. `covered` = soma dos dois. Sem cadeia o
             // slot 14 é 0 no fault, então o resultado é o mesmo de antes.
             array_to_regs(&regarray, regs);
-            if let Some(f) = fpu.as_deref_mut() {
-                array_to_fpu(&regarray, f);
+            if entry_has_x87 || regarray[W_CHAIN_X87] != 0 || self.chain_has_x87.get() {
+                if let Some(f) = fpu.as_deref_mut() {
+                    array_to_fpu(&regarray, f);
+                }
             }
             if sets_flags || regarray[10] != 0 {
                 regs.eflags = flags_to_x86(&regarray, regs.eflags);
@@ -1576,11 +1821,16 @@ impl Jit {
             regs.eip = regs.eip.wrapping_add(delta);
             *covered = regarray[14] + count;
             *bailout = true;
+            if let Some(t) = prof_t0 {
+                self.prof_runblock_ns += t.elapsed().as_nanos() as u64;
+            }
             return Ok(false);
         }
         array_to_regs(&regarray, regs);
-        if let Some(f) = fpu.as_deref_mut() {
-            array_to_fpu(&regarray, f);
+        if entry_has_x87 || regarray[W_CHAIN_X87] != 0 || self.chain_has_x87.get() {
+            if let Some(f) = fpu.as_deref_mut() {
+                array_to_fpu(&regarray, f);
+            }
         }
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
         // `sets_flags` é do PRIMEIRO bloco da cadeia; `W_KIND != 0` diz se
@@ -1603,6 +1853,9 @@ impl Jit {
         // `writes_mem` é lido pelo chamador via `block_writes_mem` antes de
         // rodar; aqui só mantemos o parâmetro para simetria do cache.
         let _ = writes_mem;
+        if let Some(t) = prof_t0 {
+            self.prof_runblock_ns += t.elapsed().as_nanos() as u64;
+        }
         Ok(true)
     }
 
@@ -1807,6 +2060,9 @@ impl Jit {
         last_flag_kind: u32,
         first_flag_kind: u32,
         has_x87: bool,
+        entry_eflags: bool,
+        chain_offset: u32,
+        regalloc: bool,
         chain_links: &[(usize, usize)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
@@ -1875,6 +2131,9 @@ impl Jit {
             last_flag_kind,
             first_flag_kind,
             has_x87,
+            entry_eflags,
+            chain_ptr: unsafe { ptr.add(chain_offset as usize) },
+            regalloc,
         });
         Ok(self.blocks.len() - 1)
     }
@@ -2022,14 +2281,106 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
         KIND_SUB => {
             set_add_sub_flags(&mut f, aa, bb, r, 4, true);
         }
+        // ALU de 8 bits: metadados sem deslocar, reconstrução com size=1.
+        KIND_ADD8 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 1, false);
+        }
+        KIND_SUB8 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 1, true);
+        }
         KIND_LOGIC => {
             set_logic_flags(&mut f, r, 4);
+        }
+        KIND_LOGIC8 => {
+            set_logic_flags(&mut f, r, 1);
         }
         KIND_INC | KIND_DEC => {
             // inc/dec preservam CF.
             let cf = f & EFlags::CF.bits();
             set_add_sub_flags(&mut f, aa, bb, r, 4, kind == KIND_DEC);
             f = (f & !EFlags::CF.bits()) | cf;
+        }
+        KIND_INC8 | KIND_DEC8 => {
+            let cf = f & EFlags::CF.bits();
+            set_add_sub_flags(&mut f, aa, bb, r, 1, kind == KIND_DEC8);
+            f = (f & !EFlags::CF.bits()) | cf;
+        }
+        KIND_ADD16 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 2, false);
+        }
+        KIND_SUB16 => {
+            set_add_sub_flags(&mut f, aa, bb, r, 2, true);
+        }
+        KIND_LOGIC16 => {
+            set_logic_flags(&mut f, r, 2);
+        }
+        KIND_INC16 | KIND_DEC16 => {
+            let cf = f & EFlags::CF.bits();
+            set_add_sub_flags(&mut f, aa, bb, r, 2, kind == KIND_DEC16);
+            f = (f & !EFlags::CF.bits()) | cf;
+        }
+        KIND_ADC | KIND_SBB | KIND_ADC8 | KIND_SBB8 | KIND_ADC16 | KIND_SBB16 => {
+            // `adc`/`sbb`: operandos crus + carry de entrada (slot 21). O
+            // `set_add_sub_flags` mascara o B antes do CF — com B+carry
+            // podendo estourar a largura (0xFF+1), o CF/OF seriam errados;
+            // refazemos a conta em u64 com o B efetivo completo.
+            let size = if kind == KIND_ADC || kind == KIND_SBB {
+                4u32
+            } else if kind == KIND_ADC8 || kind == KIND_SBB8 {
+                1u32
+            } else {
+                2u32
+            };
+            let is_adc = kind == KIND_ADC || kind == KIND_ADC8 || kind == KIND_ADC16;
+            let mask: u64 = match size {
+                1 => 0xFF,
+                2 => 0xFFFF,
+                _ => 0xFFFF_FFFF,
+            };
+            let sign: u64 = 1u64 << (size * 8 - 1);
+            let a_m = aa as u64 & mask;
+            let b_full = (bb as u64 & mask) + (a[W_CF_IN] as u64 & 1);
+            let r_m = r as u64 & mask;
+            let cf = if is_adc {
+                a_m + b_full > mask
+            } else {
+                a_m < b_full
+            };
+            let of = if is_adc {
+                ((a_m ^ r_m) & (b_full ^ r_m) & sign) != 0
+            } else {
+                ((a_m ^ b_full) & (a_m ^ r_m) & sign) != 0
+            };
+            let af = ((a_m ^ b_full ^ r_m) & 0x10) != 0;
+            let zf = r_m == 0;
+            let sf = (r_m & sign) != 0;
+            let pf = ((r_m as u32) & 0xFF).count_ones().is_multiple_of(2);
+            const CLEAR: u32 = EFlags::CF.bits()
+                | EFlags::PF.bits()
+                | EFlags::AF.bits()
+                | EFlags::ZF.bits()
+                | EFlags::SF.bits()
+                | EFlags::OF.bits();
+            let mut bits = 0u32;
+            if cf {
+                bits |= EFlags::CF.bits();
+            }
+            if pf {
+                bits |= EFlags::PF.bits();
+            }
+            if af {
+                bits |= EFlags::AF.bits();
+            }
+            if zf {
+                bits |= EFlags::ZF.bits();
+            }
+            if sf {
+                bits |= EFlags::SF.bits();
+            }
+            if of {
+                bits |= EFlags::OF.bits();
+            }
+            f = (f & !CLEAR) | bits;
         }
         KIND_SHIFT_SHL | KIND_SHIFT_SHR | KIND_SHIFT_SAR => {
             // shift: `aa` = valor original, `bb` = contagem, `r` = resultado.

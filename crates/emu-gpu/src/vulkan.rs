@@ -69,7 +69,19 @@ struct PendingDraw {
     /// o backend transformava os vértices só no Present, lendo o VB já
     /// sobrescrito, e todos os draws 2D usavam os vértices do último
     /// write. O snapshot congela o conteúdo do Draw, como o D3D8 real).
-    vb_snapshot: Vec<u8>,
+    /// Compartilhado via `Rc` com o cache de snapshots do backend: draws
+    /// repetidos do mesmo VB (sem `UpdateBuffer` entre eles) não copiam
+    /// os bytes de novo. `None` = a cópia no submit falhou; o `Present`
+    /// lê o VB vivo (fallback antigo).
+    vb_snapshot: Option<std::rc::Rc<Vec<u8>>>,
+    /// Intervalo `[start, end)` dos bytes do snapshot que este draw usa
+    /// de fato (não-indexado: `[first_vertex, first_vertex+vertex_count)`
+    /// em vértices; indexado: `[min_guest, max_guest]` derivado do IB).
+    /// `first_vertex`/`vertex_offset` já foram ajustados para este
+    /// intervalo (`first_vertex` vira 0 no não-indexado fatiado;
+    /// `vertex_offset` vira `voff - start_guest` no indexado), então o
+    /// `prepara_vertices` só transforma o intervalo, não o VB inteiro.
+    vb_range: (usize, usize),
     ib: Option<GpuResource>,
     texture: Option<GpuResource>,
     blend: (bool, Blend, Blend),
@@ -166,6 +178,32 @@ pub struct VulkanGpu {
 
     /// Buffers reais (`GpuResource` → `vk::Buffer` + memória).
     buffers: HashMap<GpuResource, VkBuffer>,
+    /// Cache de snapshots de VB por (buffer, versão): a cópia do VB no
+    /// momento do Draw (`PendingDraw::vb_snapshot`) era refeita — map +
+    /// cópia do buffer INTEIRO + alloc — a cada draw, mesmo para VBs
+    /// estáticos redesenhados centenas de vezes por frame. A versão
+    /// (`vb_versions`) incrementa a cada `UpdateBuffer`, que também
+    /// derruba a entrada do cache. Teto de ~128 MiB: ao passar, limpa tudo
+    /// (a próxima passada recopia sob demanda).
+    vb_snapshots: HashMap<(GpuResource, u64, usize, usize), std::rc::Rc<Vec<u8>>>,
+    vb_versions: HashMap<GpuResource, u64>,
+    vb_snapshot_bytes: usize,
+    /// Perfil opcional (`EMU_PROF=1`): tempos acumulados (ns) de snapshot de
+    /// VB, `prepara_vertices`, `record_and_submit_frame` e espera de fence.
+    prof: bool,
+    prof_snapshot_ns: u64,
+    prof_prepara_ns: u64,
+    prof_record_ns: u64,
+    prof_wait_ns: u64,
+    /// Há um submit em voo (fence `self.fence` ainda não esperado): o
+    /// próximo reuso do cmd/scratch espera primeiro (`wait_pending`), o que
+    /// sobrepõe a execução GPU do frame anterior com o trabalho da CPU.
+    frame_pending: bool,
+    /// Overlay de FPS (canto superior esquerdo, desenhado sobre o frame):
+    /// conta os `Present` numa janela de 1 s e publica `fps_value`.
+    fps_frames: u32,
+    fps_window_start: std::time::Instant,
+    fps_value: u32,
     /// Texturas reais (`GpuResource` → imagem + view + descriptor set).
     textures: HashMap<GpuResource, VkTexture>,
     /// Layout de descriptor set das texturas (binding 0, sampler combinado).
@@ -231,6 +269,14 @@ pub struct VulkanGpu {
     /// nunca acumulados até o `Drop` (isso vazava 64 MB por refil da
     /// arena; ver o dreno em `record_and_submit_frame`).
     retired_scratch: Vec<VkBuffer>,
+    /// Mapeamento persistente da arena de scratch corrente (memória → ptr):
+    /// o `prepara_vertices` mapeava e desmapeava a arena a cada draw.
+    /// Mapear uma vez por arena troca isso por uma comparação de handle.
+    scratch_mapped: Option<(vk::DeviceMemory, usize)>,
+    /// Cache do scan de IB do `draw_vb_range`: (ib, first_index, count,
+    /// formato, versão) → (min_idx, max_idx) crus. Sem isto, todo draw
+    /// indexado mapeava o IB e varria os índices outra vez.
+    ib_ranges: HashMap<(GpuResource, u32, u32, u32, u64), (i64, i64)>,
     /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
     pipelines: HashMap<
         (
@@ -482,11 +528,7 @@ impl VulkanGpu {
             // SAFETY: válidos.
             let modes = unsafe { sl.get_physical_device_surface_present_modes(physical, surface) }
                 .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
-            let present_mode = if modes.contains(&vk::PresentModeKHR::MAILBOX) {
-                vk::PresentModeKHR::MAILBOX
-            } else {
-                vk::PresentModeKHR::FIFO
-            };
+            let present_mode = choose_present_mode(&modes);
             // SAFETY: válidos.
             let caps = unsafe { sl.get_physical_device_surface_capabilities(physical, surface) }
                 .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
@@ -640,6 +682,18 @@ impl VulkanGpu {
             queue,
             queue_family,
             buffers: HashMap::new(),
+            vb_snapshots: HashMap::new(),
+            vb_versions: HashMap::new(),
+            vb_snapshot_bytes: 0,
+            fps_frames: 0,
+            fps_window_start: std::time::Instant::now(),
+            fps_value: 0,
+            prof: std::env::var("EMU_PROF").is_ok(),
+            prof_snapshot_ns: 0,
+            prof_prepara_ns: 0,
+            prof_record_ns: 0,
+            prof_wait_ns: 0,
+            frame_pending: false,
             textures: HashMap::new(),
             descriptor_set_layout: None,
             descriptor_pool: None,
@@ -667,6 +721,8 @@ impl VulkanGpu {
             scratch: None,
             scratch_offset: 0,
             retired_scratch: Vec::new(),
+            scratch_mapped: None,
+            ib_ranges: HashMap::new(),
             pipelines: HashMap::new(),
             draws_skipped_fvf: 0,
             skipped_fvf_logged: HashSet::new(),
@@ -743,6 +799,7 @@ impl VulkanGpu {
         target: vk::Image,
         to_present: bool,
     ) -> EmuResult<()> {
+        self.wait_pending()?;
         let device = &self.device;
         // SAFETY: o buffer de comando foi criado com RESET_COMMAND_BUFFER.
         unsafe {
@@ -838,21 +895,25 @@ impl VulkanGpu {
     /// os semáforos e apresenta. Ao fim, a swap image está em
     /// `PRESENT_SRC_KHR`. Só chamar quando `swap_blit` é true (a swap
     /// image foi criada com `TRANSFER_DST`).
-    fn blit_to_swapchain(&mut self, swap_image: vk::Image) -> EmuResult<()> {
+    fn blit_to_swapchain(&mut self, swap_image: vk::Image, fresh: bool) -> EmuResult<()> {
         let device = &self.device;
         let cmd = self.cmd;
         let src_extent = self.rt_extent;
         let dst_extent = self.swap_extent;
         // SAFETY: command buffer com RESET_COMMAND_BUFFER; imagens válidas.
+        // `fresh=false`: o cmd já está gravando (frame mesclado no mesmo
+        // submit — o chamador termina o buffer antes de submeter).
         unsafe {
-            device
-                .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("reset_command_buffer: {e}")))?;
-            let begin = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            device
-                .begin_command_buffer(cmd, &begin)
-                .map_err(|e| EmuError::Gpu(format!("begin_command_buffer: {e}")))?;
+            if fresh {
+                device
+                    .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                    .map_err(|e| EmuError::Gpu(format!("reset_command_buffer: {e}")))?;
+                let begin = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                device
+                    .begin_command_buffer(cmd, &begin)
+                    .map_err(|e| EmuError::Gpu(format!("begin_command_buffer: {e}")))?;
+            }
             let range = vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .base_mip_level(0)
@@ -935,9 +996,11 @@ impl VulkanGpu {
                 &[],
                 &[to_present],
             );
-            device
-                .end_command_buffer(cmd)
-                .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+            if fresh {
+                device
+                    .end_command_buffer(cmd)
+                    .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+            }
         }
         Ok(())
     }
@@ -967,8 +1030,12 @@ impl VulkanGpu {
     /// primeira Surface em retrato e a definitiva em paisagem) recriam o
     /// swapchain: sem isto o Present falhava para sempre e nada aparecia.
     fn present_surface(&mut self, color: ClearColor, depth: f32, stencil: u32) -> EmuResult<()> {
-        if !self.pending_draws.is_empty() {
-            self.record_and_submit_frame(false, color, depth, stencil)
+        // `merged`: o frame foi gravado SEM submeter (cmd aberto) — o blit
+        // entra no mesmo command buffer e sai num submit só (1 espera de
+        // fence por frame em vez de 2).
+        let merged = !self.pending_draws.is_empty();
+        if merged {
+            self.record_and_submit_frame(false, color, depth, stencil, false)
                 .map_err(|e| {
                     self.present_err_submit += 1;
                     self.set_present_err(format!("render_frame: {e}"));
@@ -978,7 +1045,7 @@ impl VulkanGpu {
             // Sem draws: só a limpeza no `rt_image`.
             let image = self.rt_image;
             self.record_and_submit_clear(color, image, false)
-                .and_then(|()| self.submit_and_wait())
+                .and_then(|()| self.submit_frame())
                 .map_err(|e| {
                     self.present_err_submit += 1;
                     self.set_present_err(format!("render_clear: {e}"));
@@ -992,8 +1059,20 @@ impl VulkanGpu {
             // Copia o frame renderizado para a swap image, com escala
             // (`rt_image` é o back buffer do jogo, ex. 1024x768; a swap
             // image é a superfície, ex. 2400x1080). Grava no `self.cmd` —
-            // o submit com os semáforos abaixo o envia.
-            self.blit_to_swapchain(image).map_err(|e| {
+            // o submit com os semáforos abaixo o envia. No caminho mesclado
+            // o cmd já está gravando (sem reset/begin/end aqui dentro).
+            let blit_res = self
+                .blit_to_swapchain(image, !merged)
+                .and_then(|()| {
+                    if merged {
+                        // SAFETY: cmd válido e gravando.
+                        unsafe { self.device.end_command_buffer(self.cmd) }
+                            .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
+                    } else {
+                        Ok(())
+                    }
+                });
+            blit_res.map_err(|e| {
                 self.present_err_blit += 1;
                 self.set_present_err(format!("blit: {e}"));
                 e
@@ -1035,12 +1114,10 @@ impl VulkanGpu {
             self.set_present_err(format!("queue_submit: {e}"));
             return Err(EmuError::Gpu(format!("queue_submit: {e}")));
         }
-        let fence_res = unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) };
-        if let Err(e) = fence_res {
-            self.present_err_submit += 1;
-            self.set_present_err(format!("wait_for_fences: {e}"));
-            return Err(EmuError::Gpu(format!("wait_for_fences: {e}")));
-        }
+        // Sem espera de fence aqui: o `queue_present` sincroniza pelo
+        // semáforo de renderização; a fence fica pendente para o quadrado
+        // `wait_pending` do próximo frame (pipelining de frames).
+        self.frame_pending = true;
         let present = vk::PresentInfoKHR::default()
             .wait_semaphores(std::slice::from_ref(&render_finished))
             .swapchains(std::slice::from_ref(&self.swapchain))
@@ -1135,6 +1212,7 @@ impl VulkanGpu {
         // SAFETY: device válido.
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        self.frame_pending = false;
         // SAFETY: superfície e physical válidos.
         let formats = unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
             .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
@@ -1150,11 +1228,7 @@ impl VulkanGpu {
         // SAFETY: válidos.
         let modes = unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
-        let present_mode = if modes.contains(&vk::PresentModeKHR::MAILBOX) {
-            vk::PresentModeKHR::MAILBOX
-        } else {
-            vk::PresentModeKHR::FIFO
-        };
+        let present_mode = choose_present_mode(&modes);
         // SAFETY: válidos.
         let caps = unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
             .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
@@ -1239,7 +1313,15 @@ impl VulkanGpu {
     }
 
     /// Submete o comando já gravado e espera a fence.
-    fn submit_and_wait(&mut self) -> EmuResult<()> {
+    /// Submete o `self.cmd` gravado com `self.fence` SEM esperar: a espera
+    /// fica para o próximo reuso do command buffer (`wait_pending`), de modo
+    /// que a GPU executa o frame enquanto a CPU já roda o próximo.
+    fn submit_frame(&mut self) -> EmuResult<()> {
+        let prof_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let device = &self.device;
         let cmd = self.cmd;
         // SAFETY: comando gravado; fence válida.
@@ -1251,9 +1333,22 @@ impl VulkanGpu {
             device
                 .queue_submit(self.queue, &[submit], self.fence)
                 .map_err(|e| EmuError::Gpu(format!("queue_submit: {e}")))?;
-            device
-                .wait_for_fences(&[self.fence], true, u64::MAX)
+        }
+        self.frame_pending = true;
+        if let Some(t) = prof_t0 {
+            self.prof_wait_ns += t.elapsed().as_nanos() as u64;
+        }
+        Ok(())
+    }
+
+    /// Espera o frame em voo (se houver) terminar — chamar antes de reusar
+    /// `self.cmd` (reset) ou de zerar a arena de scratch.
+    fn wait_pending(&mut self) -> EmuResult<()> {
+        if self.frame_pending {
+            // SAFETY: fence válida e já submetida.
+            unsafe { self.device.wait_for_fences(&[self.fence], true, u64::MAX) }
                 .map_err(|e| EmuError::Gpu(format!("wait_for_fences: {e}")))?;
+            self.frame_pending = false;
         }
         Ok(())
     }
@@ -1561,6 +1656,7 @@ impl VulkanGpu {
     where
         F: FnOnce(&ash::Device, vk::CommandBuffer) -> EmuResult<()>,
     {
+        self.wait_pending()?;
         let device = &self.device;
         let cmd = self.cmd;
         // SAFETY: command buffer com RESET_COMMAND_BUFFER; objetos válidos.
@@ -1581,7 +1677,7 @@ impl VulkanGpu {
                 .end_command_buffer(cmd)
                 .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
         }
-        self.submit_and_wait()
+        self.submit_frame()
     }
 
     /// Copia bytes do guest para uma textura (mip 0): staging buffer +
@@ -1806,6 +1902,13 @@ impl VulkanGpu {
         let have = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
         if offset + size > have {
             if let Some(old) = self.scratch.take() {
+                if let Some((mem, _)) = self.scratch_mapped {
+                    if mem == old.memory {
+                        // SAFETY: mapeamento nosso, ainda não desmapeado.
+                        unsafe { self.device.unmap_memory(mem) };
+                        self.scratch_mapped = None;
+                    }
+                }
                 self.retired_scratch.push(old);
             }
             let new_size = size.max(64 * 1024 * 1024).next_power_of_two();
@@ -1826,6 +1929,36 @@ impl VulkanGpu {
         let s = self.scratch.as_ref().unwrap();
         self.scratch_offset = offset + size;
         Ok((s.buffer, s.memory, offset))
+    }
+
+    /// Ponteiro base do mapeamento persistente da arena (`size` = tamanho
+    /// total da arena corrente): mapeia uma vez por memória e reutiliza —
+    /// o `prepara_vertices` chamava map/unmap a cada draw. O mapeamento só
+    /// é desfeito quando a arena é aposentada (ver `scratch_alloc`) ou no
+    /// `Drop`. O ponteiro devolvido fica válido enquanto a memória for a
+    /// arena corrente.
+    fn scratch_write_ptr(
+        &mut self,
+        memory: vk::DeviceMemory,
+        size: vk::DeviceSize,
+    ) -> Option<*mut u8> {
+        if let Some((mem, ptr)) = self.scratch_mapped {
+            if mem == memory {
+                return Some(ptr as *mut u8);
+            }
+            // SAFETY: mapeamento nosso anterior (arena aposentada fora do
+            // caminho de `scratch_alloc`, por garantia).
+            unsafe { self.device.unmap_memory(mem) };
+            self.scratch_mapped = None;
+        }
+        // SAFETY: memória host-visible da arena de scratch.
+        let ptr = unsafe {
+            self.device
+                .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+                .ok()?
+        };
+        self.scratch_mapped = Some((memory, ptr as usize));
+        Some(ptr as *mut u8)
     }
 
     /// Copia o vertex buffer `src` para a arena de scratch já com as
@@ -1902,18 +2035,21 @@ impl VulkanGpu {
         let (buffer, memory, offset) = self.scratch_alloc(size)?;
         let w = self.rt_extent.width as f32;
         let h = self.rt_extent.height as f32;
+        // Mapeamento persistente da arena (uma vez por memória, não por
+        // draw): o ponteiro base + offset do `scratch_alloc`.
+        let arena_size = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let dst_base = self
+            .scratch_write_ptr(memory, arena_size)
+            .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
         // SAFETY: buffers host-visible + coerentes; intervalos verificados
         // (a arena tem `offset + size` bytes; `src_bytes` é o snapshot do
         // VB no momento do Draw).
         unsafe {
             let src_ptr = src_bytes.as_ptr();
-            let dst_ptr = self
-                .device
-                .map_memory(memory, offset, size, vk::MemoryMapFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+            let dst_ptr = dst_base.add(offset as usize);
             if let Some(m) = transform {
                 let base_in = src_ptr;
-                let base_out = dst_ptr as *mut u8;
+                let base_out = dst_ptr;
                 let count = src_bytes.len() / stride_in;
                 // Layout de entrada pelo FVF (não pelo stride — o
                 // `D3DFVF_TEXCOORDSIZE3(0)` muda o nº de componentes da
@@ -1996,7 +2132,7 @@ impl VulkanGpu {
                     } else {
                         (0.0, 0.0)
                     };
-                    let o = (dst_ptr as *mut u8).add(i * out_stride) as *mut f32;
+                    let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
                     o.add(2).write((z * rhw).clamp(0.0, 1.0));
@@ -2009,14 +2145,14 @@ impl VulkanGpu {
             } else if stride_in == 28 {
                 std::ptr::copy_nonoverlapping(
                     src_ptr,
-                    dst_ptr as *mut u8,
+                    dst_ptr,
                     src_bytes.len(),
                 );
                 // Converte cada vértice in loco no scratch: (x, y) de tela
                 // para NDC, `rhw` para 1.0 e `z` para profundidade NDC.
                 let stride = stride as usize;
                 let count = src_bytes.len() / stride;
-                let base = dst_ptr as *mut u8;
+                let base = dst_ptr;
                 for i in 0..count {
                     let v = base.add(i * stride) as *mut f32;
                     let x = v.read();
@@ -2050,7 +2186,7 @@ impl VulkanGpu {
                     } else {
                         (0.0, 0.0)
                     };
-                    let o = (dst_ptr as *mut u8).add(i * out_stride) as *mut f32;
+                    let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
                     o.add(2).write((z * rhw).clamp(0.0, 1.0));
@@ -2060,7 +2196,8 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                 }
             }
-            self.device.unmap_memory(memory);
+            // Sem unmap: o mapeamento da arena é persistente (ver
+            // `scratch_write_ptr`).
         }
         // `scratch_alloc` já avançou `scratch_offset`.
         Ok((buffer, offset))
@@ -2286,6 +2423,260 @@ impl VulkanGpu {
     }
 
     /// Copia bytes do guest para um buffer real (memória host-visible).
+    /// Snapshot dos bytes do VB (cópia no momento do Draw), com cache por
+    /// (buffer, versão): `UpdateBuffer` incrementa a versão e derruba a
+    /// entrada, então um VB estático é copiado uma vez só, não por draw.
+    /// `None` se o buffer não existe ou é grande demais (o chamador cai
+    /// para a leitura viva no `Present`, como antes).
+    fn vb_snapshot_range(
+        &mut self,
+        buffer: GpuResource,
+        start: usize,
+        end: usize,
+    ) -> Option<std::rc::Rc<Vec<u8>>> {
+        let version = *self.vb_versions.get(&buffer).unwrap_or(&0);
+        let key = (buffer, version, start, end);
+        if let Some(rc) = self.vb_snapshots.get(&key) {
+            return Some(rc.clone());
+        }
+        let vb = self.buffers.get(&buffer)?;
+        if start >= end || end > vb.size as usize {
+            return None;
+        }
+        let (mem, len) = (vb.memory, (end - start) as u64);
+        // SAFETY: memória host-visible + coerente; intervalo verificado.
+        let bytes = unsafe {
+            let ptr = self
+                .device
+                .map_memory(mem, start as u64, len, vk::MemoryMapFlags::empty())
+                .ok()?;
+            let mut bytes = vec![0u8; len as usize];
+            std::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), len as usize);
+            self.device.unmap_memory(mem);
+            bytes
+        };
+        if self.vb_snapshot_bytes > 128 * 1024 * 1024 {
+            self.vb_snapshots.clear();
+            self.vb_snapshot_bytes = 0;
+        }
+        self.vb_snapshot_bytes += bytes.len();
+        let rc = std::rc::Rc::new(bytes);
+        self.vb_snapshots.insert(key, rc.clone());
+        Some(rc)
+    }
+
+    /// Remove do cache de snapshots todas as entradas do buffer (update
+    /// invalida o conteúdo; destroy libera o recurso).
+    fn vb_snapshots_evict(&mut self, buffer: GpuResource) {
+        let keys: Vec<_> = self
+            .vb_snapshots
+            .keys()
+            .filter(|k| k.0 == buffer)
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(old) = self.vb_snapshots.remove(&k) {
+                self.vb_snapshot_bytes = self.vb_snapshot_bytes.saturating_sub(old.len());
+            }
+        }
+    }
+
+    /// Intervalo de bytes do snapshot que este draw realmente usa +
+    /// ajustes de `first_vertex`/`vertex_offset` para o buffer preparado a
+    /// partir desse intervalo (ver `PendingDraw::vb_range`). Casos
+    /// degenerados (stride 0, IB ilegível, intervalo vazio) caem para o
+    /// VB inteiro com os valores originais (comportamento antigo).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_vb_range(
+        &mut self,
+        vb_size: usize,
+        ib: Option<GpuResource>,
+        vertex_count: u32,
+        first_vertex: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        index_format: u32,
+        stride: u32,
+    ) -> ((usize, usize), u32, i32) {
+        let whole = |len: usize| ((0, len), first_vertex, vertex_offset);
+        let size = vb_size as u64;
+        if stride == 0 {
+            return whole(vb_size);
+        }
+        let st = stride as u64;
+        if ib.is_none() {
+            // Não-indexado: vértices `[first_vertex, +vertex_count)`.
+            let s = (first_vertex as u64 * st).min(size) as usize;
+            let e = (((first_vertex as u64) + vertex_count as u64) * st).min(size) as usize;
+            if e <= s {
+                return whole(vb_size);
+            }
+            return ((s, e), 0, vertex_offset);
+        }
+        // Indexado: o intervalo vai do menor ao maior vértice realmente
+        // referenciado pelos índices (já com o `base_vertex` somado). O
+        // scan do IB é cacheado por (ib, intervalo, formato, versão do IB)
+        // com min/max dos índices CRUS — o `vertex_offset` entra depois,
+        // fora da chave.
+        let Some(ibres) = ib else { return whole(vb_size) };
+        let ib_version = *self.vb_versions.get(&ibres).unwrap_or(&0);
+        let key = (ibres, first_index, vertex_count, index_format, ib_version);
+        let (lo_raw, hi_raw) = if let Some(v) = self.ib_ranges.get(&key) {
+            *v
+        } else {
+            let Some(ibbuf) = self.buffers.get(&ibres) else {
+                return whole(vb_size);
+            };
+            let (ib_mem, ib_size) = (ibbuf.memory, ibbuf.size);
+            let is32 = index_format == 102;
+            let isz: u64 = if is32 { 4 } else { 2 };
+            let startb = first_index as u64 * isz;
+            let endb = (startb + vertex_count as u64 * isz).min(ib_size);
+            if endb <= startb {
+                return whole(vb_size);
+            }
+            // SAFETY: memória host-visible + coerente; intervalo verificado.
+            let (mut lo, mut hi): (i64, i64) = (i64::MAX, i64::MIN);
+            let read_ok = unsafe {
+                match self
+                    .device
+                    .map_memory(ib_mem, startb, endb - startb, vk::MemoryMapFlags::empty())
+                {
+                    Ok(p) => {
+                        let base = p as *const u8;
+                        let n = ((endb - startb) / isz) as usize;
+                        for i in 0..n {
+                            let idx = if is32 {
+                                (base.add(i * 4) as *const u32).read() as i64
+                            } else {
+                                (base.add(i * 2) as *const u16).read() as i64
+                            };
+                            if idx < lo {
+                                lo = idx;
+                            }
+                            if idx > hi {
+                                hi = idx;
+                            }
+                        }
+                        self.device.unmap_memory(ib_mem);
+                        n > 0
+                    }
+                    Err(_) => false,
+                }
+            };
+            if !read_ok || lo == i64::MAX {
+                return whole(vb_size);
+            }
+            if self.ib_ranges.len() > 8192 {
+                self.ib_ranges.clear();
+            }
+            self.ib_ranges.insert(key, (lo, hi));
+            (lo, hi)
+        };
+        let lo = lo_raw + vertex_offset as i64;
+        let hi = hi_raw + vertex_offset as i64;
+        let guest_lo = lo.max(0) as u64;
+        let guest_hi_excl = (hi + 1).max(0) as u64;
+        let s = (guest_lo * st).min(size) as usize;
+        let e = (guest_hi_excl * st).min(size) as usize;
+        if e <= s {
+            return whole(vb_size);
+        }
+        let adj = (vertex_offset as i64 - guest_lo as i64) as i32;
+        ((s, e), first_vertex, adj)
+    }
+
+    /// Conta um `Present` para o overlay de FPS (janela de 1 s).
+    fn fps_tick(&mut self) {
+        self.fps_frames += 1;
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(self.fps_window_start).as_secs_f32();
+        if elapsed >= 1.0 {
+            self.fps_value = (self.fps_frames as f32 / elapsed).round() as u32;
+            self.fps_frames = 0;
+            self.fps_window_start = now;
+        }
+    }
+
+    /// Prepara os quads do overlay "<N> FPS" no canto superior esquerdo
+    /// (fundo escuro + texto branco, fonte bitmap 5×7 própria, escala 2×),
+    /// na arena de scratch do frame. Devolve (pipeline difuso sem depth,
+    /// buffer, offset, nº de vértices) para desenhar por cima dos draws.
+    /// `None` se o pipeline não pôde ser criado (overlay é opcional).
+    fn prepare_fps_overlay(
+        &mut self,
+    ) -> Option<(vk::Pipeline, vk::Buffer, vk::DeviceSize, u32)> {
+        let pipeline = self
+            .pipeline_for(
+                FVF_XYZRHW_DIFFUSE_TEX1,
+                Primitive::TriangleList,
+                28,
+                false,
+                (false, Blend::One, Blend::Zero),
+                false,
+                TextureKind::TwoD,
+            )
+            .ok()?;
+        let text = format!("{} FPS", self.fps_value);
+        let scale = 3.0f32;
+        let pad = 8.0f32;
+        let advance = 6.0 * scale;
+        let text_w = advance * text.chars().count() as f32 - scale;
+        let text_h = 7.0 * scale;
+        let (w, h) = (
+            self.rt_extent.width as f32,
+            self.rt_extent.height as f32,
+        );
+        let mut bytes: Vec<u8> = Vec::new();
+        let quad = |x: f32, y: f32, qw: f32, qh: f32, color: u32, bytes: &mut Vec<u8>| {
+            let ndc = |px: f32, py: f32| (px * 2.0 / w - 1.0, py * 2.0 / h - 1.0);
+            let (x0, y0) = ndc(x, y);
+            let (x1, y1) = ndc(x + qw, y + qh);
+            // Dois triângulos, layout canônico 0x144 (28 B): pos4, difusa, uv2.
+            for &(vx, vy) in &[(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
+                bytes.extend_from_slice(&vx.to_le_bytes());
+                bytes.extend_from_slice(&vy.to_le_bytes());
+                bytes.extend_from_slice(&0.5f32.to_le_bytes());
+                bytes.extend_from_slice(&1.0f32.to_le_bytes());
+                bytes.extend_from_slice(&color.to_le_bytes());
+                bytes.extend_from_slice(&0.0f32.to_le_bytes());
+                bytes.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+        };
+        // Fundo.
+        quad(8.0, 8.0, text_w + pad * 2.0, text_h + pad * 2.0, 0xE6141414, &mut bytes);
+        // Glifos.
+        for (ci, ch) in text.chars().enumerate() {
+            let glyph = fps_glyph(ch);
+            let gx = 8.0 + pad + ci as f32 * advance;
+            let gy = 8.0 + pad;
+            for (row, bits) in glyph.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (1 << (4 - col)) != 0 {
+                        quad(
+                            gx + col as f32 * scale,
+                            gy + row as f32 * scale,
+                            scale,
+                            scale,
+                            0xFFFFFFFF,
+                            &mut bytes,
+                        );
+                    }
+                }
+            }
+        }
+        let count = (bytes.len() / 28) as u32;
+        let (buffer, memory, offset) = self.scratch_alloc(bytes.len() as vk::DeviceSize).ok()?;
+        let arena_size = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let base = self.scratch_write_ptr(memory, arena_size)?;
+        // SAFETY: arena host-visible + coerente; intervalo recém-alocado.
+        unsafe {
+            let ptr = base.add(offset as usize);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        }
+        Some((pipeline, buffer, offset, count))
+    }
+
     fn update_buffer(
         &mut self,
         buffer: GpuResource,
@@ -2317,6 +2708,9 @@ impl VulkanGpu {
             std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
             self.device.unmap_memory(memory);
         }
+        // O conteúdo mudou: a próxima passada tira um snapshot novo.
+        *self.vb_versions.entry(buffer).or_insert(0) += 1;
+        self.vb_snapshots_evict(buffer);
         Ok(())
     }
 
@@ -2334,7 +2728,17 @@ impl VulkanGpu {
         clear: ClearColor,
         depth: f32,
         stencil: u32,
+        wait: bool,
     ) -> EmuResult<()> {
+        let prof_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        // Pipelining: o frame anterior pode estar em voo na GPU — espera
+        // ele terminar ANTES de zerar a arena e regravar o mesmo cmd
+        // (sobrepõe a execução GPU dele com a execução do guest até aqui).
+        self.wait_pending()?;
         // A arena de scratch é por frame: o frame anterior já foi
         // submetido + esperado, então o reuso é seguro.
         self.scratch_offset = 0;
@@ -2472,8 +2876,15 @@ impl VulkanGpu {
             // `PendingDraw::vb_snapshot`); sem snapshot (não deve
             // acontecer), lê o VB vivo como antes.
             let vb_bytes: Vec<u8>;
-            let src_bytes: &[u8] = if !d.vb_snapshot.is_empty() {
-                &d.vb_snapshot
+            // Snapshot (cacheado) fatiado ao intervalo do draw; o fallback
+            // vivo também é fatiado pelo mesmo intervalo.
+            let src_bytes: &[u8] = if let Some(snap) = &d.vb_snapshot {
+                let s = d.vb_range.0.min(snap.len());
+                let e = d.vb_range.1.min(snap.len());
+                if e <= s {
+                    continue;
+                }
+                &snap[s..e]
             } else {
                 match self.buffers.get(&d.vb) {
                     Some(vb) => {
@@ -2503,18 +2914,34 @@ impl VulkanGpu {
                             b
                         };
                         vb_bytes = bytes;
-                        &vb_bytes
+                        let s = d.vb_range.0.min(vb_bytes.len());
+                        let e = d.vb_range.1.min(vb_bytes.len());
+                        if e <= s {
+                            continue;
+                        }
+                        &vb_bytes[s..e]
                     }
                     None => continue, // buffer destruído depois do Draw; ignora
                 }
             };
-            match self.prepara_vertices(src_bytes, d.fvf, d.stride, d.transform.as_ref(), &tex) {
+            let prof_t0 = if self.prof {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let prep_res = self.prepara_vertices(src_bytes, d.fvf, d.stride, d.transform.as_ref(), &tex);
+            if let Some(t) = prof_t0 {
+                self.prof_prepara_ns += t.elapsed().as_nanos() as u64;
+            }
+            match prep_res {
                 Ok((buf, off)) => prepared.push((d, p, buf, off, descriptor_set, modulate)),
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
             }
         }
+        // Overlay de FPS sobre o frame (canto superior esquerdo).
+        let fps_overlay = self.prepare_fps_overlay();
         let render_pass = self.render_pass(load)?;
         let framebuffer = self.framebuffer()?;
         let extent = self.rt_extent;
@@ -2620,31 +3047,48 @@ impl VulkanGpu {
             };
             device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
 
+            // Cache de binds: draws seguidos com o mesmo pipeline/textura/IB
+            // são a norma (runs do mesmo material), e cada `cmd_bind_*` é
+            // uma chamada ao driver. O VB muda por draw (offset novo na
+            // arena), exceto no passe 2 do MODULATE logo abaixo.
+            let mut last_pipeline: Option<vk::Pipeline> = None;
+            let mut last_set: Option<vk::DescriptorSet> = None;
+            let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
+            let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
             for (d, pipeline, vb_buf, vb_off, descriptor_set, modulate) in &prepared {
-                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
+                if last_pipeline != Some(*pipeline) {
+                    device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
+                    last_pipeline = Some(*pipeline);
+                }
                 // Textura ligada: amarra o descriptor set dela (set 0) antes
                 // do draw — o FS texturizado amostra dele.
                 if let Some(set) = descriptor_set {
-                    let layout = self.pipeline_layout;
-                    if let Some(layout) = layout {
-                        device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            layout,
-                            0,
-                            std::slice::from_ref(set),
-                            &[],
-                        );
+                    if last_set != Some(*set) {
+                        let layout = self.pipeline_layout;
+                        if let Some(layout) = layout {
+                            device.cmd_bind_descriptor_sets(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                layout,
+                                0,
+                                std::slice::from_ref(set),
+                                &[],
+                            );
+                            last_set = Some(*set);
+                        }
                     }
                 }
                 // O buffer amarrado é o scratch pré-transformado (tela→NDC);
                 // `vb_off` é o offset da cópia deste draw na arena.
-                device.cmd_bind_vertex_buffers(
-                    cmd,
-                    0,
-                    std::slice::from_ref(vb_buf),
-                    std::slice::from_ref(vb_off),
-                );
+                if last_vb != Some((*vb_buf, *vb_off)) {
+                    device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        std::slice::from_ref(vb_buf),
+                        std::slice::from_ref(vb_off),
+                    );
+                    last_vb = Some((*vb_buf, *vb_off));
+                }
                 if let Some(ib_res) = d.ib {
                     let Some(ib) = self.buffers.get(&ib_res) else {
                         continue;
@@ -2654,7 +3098,10 @@ impl VulkanGpu {
                     } else {
                         vk::IndexType::UINT16
                     };
-                    device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                    if last_ib != Some((ib.buffer, ty)) {
+                        device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                        last_ib = Some((ib.buffer, ty));
+                    }
                     device.cmd_draw_indexed(
                         cmd,
                         d.vertex_count,
@@ -2672,17 +3119,23 @@ impl VulkanGpu {
                 // é `difusa × texel` (cor e alfa). Sem depth, o segundo
                 // passe cobre exatamente os mesmos pixels do primeiro.
                 if let Some(mod_pipeline) = modulate {
-                    device.cmd_bind_pipeline(
-                        cmd,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        *mod_pipeline,
-                    );
-                    device.cmd_bind_vertex_buffers(
-                        cmd,
-                        0,
-                        std::slice::from_ref(vb_buf),
-                        std::slice::from_ref(vb_off),
-                    );
+                    if last_pipeline != Some(*mod_pipeline) {
+                        device.cmd_bind_pipeline(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            *mod_pipeline,
+                        );
+                        last_pipeline = Some(*mod_pipeline);
+                    }
+                    if last_vb != Some((*vb_buf, *vb_off)) {
+                        device.cmd_bind_vertex_buffers(
+                            cmd,
+                            0,
+                            std::slice::from_ref(vb_buf),
+                            std::slice::from_ref(vb_off),
+                        );
+                        last_vb = Some((*vb_buf, *vb_off));
+                    }
                     if let Some(ib_res) = d.ib {
                         let Some(ib) = self.buffers.get(&ib_res) else {
                             continue;
@@ -2692,7 +3145,10 @@ impl VulkanGpu {
                         } else {
                             vk::IndexType::UINT16
                         };
-                        device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                        if last_ib != Some((ib.buffer, ty)) {
+                            device.cmd_bind_index_buffer(cmd, ib.buffer, 0, ty);
+                            last_ib = Some((ib.buffer, ty));
+                        }
                         device.cmd_draw_indexed(
                             cmd,
                             d.vertex_count,
@@ -2705,6 +3161,18 @@ impl VulkanGpu {
                         device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
                     }
                 }
+            }
+
+            // Overlay de FPS por cima de tudo (pipeline sem depth test).
+            if let Some((pipe, buf, off, count)) = fps_overlay {
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
+                device.cmd_bind_vertex_buffers(
+                    cmd,
+                    0,
+                    std::slice::from_ref(&buf),
+                    std::slice::from_ref(&off),
+                );
+                device.cmd_draw(cmd, count, 1, 0, 0);
             }
 
             device.cmd_end_render_pass(cmd);
@@ -2728,17 +3196,64 @@ impl VulkanGpu {
                 &[to_src],
             );
 
-            device
-                .end_command_buffer(cmd)
-                .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+            if wait {
+                device
+                    .end_command_buffer(cmd)
+                    .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
+            }
         }
-        self.submit_and_wait()?;
         self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        if wait {
+            self.submit_frame()?;
+        }
+        if let Some(t) = prof_t0 {
+            self.prof_record_ns += t.elapsed().as_nanos() as u64;
+        }
+        // `!wait`: o cmd fica aberto para o chamador gravar o blit em cima
+        // e submeter uma vez só (Present com superfície).
         Ok(())
     }
 }
 
 /// Mapeia um fator de blend do emulador para o fator Vulkan.
+/// Glifo 5×7 do overlay de FPS (7 linhas, 5 bits — bit 4 = pixel esquerdo).
+/// Só o alfabeto do texto "<N> FPS".
+fn fps_glyph(c: char) -> [u8; 7] {
+    match c {
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        'F' => [0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000, 0b10000],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        _ => [0; 7],
+    }
+}
+
+/// Modo de apresentação do swapchain: MAILBOX se houver (sem travar no
+/// vsync, triple-buffer), senão FIFO. Com `EMU_PRESENT_IMMEDIATE=1`,
+/// IMMEDIATE tem prioridade (sem limite de refresh — útil para medir o
+/// throughput real do emulador na janela; pode dar tearing).
+fn choose_present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    if std::env::var("EMU_PRESENT_IMMEDIATE").is_ok()
+        && modes.contains(&vk::PresentModeKHR::IMMEDIATE)
+    {
+        return vk::PresentModeKHR::IMMEDIATE;
+    }
+    if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+        vk::PresentModeKHR::MAILBOX
+    } else {
+        vk::PresentModeKHR::FIFO
+    }
+}
+
 fn blend_factor(b: Blend) -> vk::BlendFactor {
     match b {
         Blend::Zero => vk::BlendFactor::ZERO,
@@ -3252,40 +3767,44 @@ impl GpuBackend for VulkanGpu {
                 // O `UpdateBuffer` do `Unlock` já foi aplicado (o submit
                 // é síncrono e ordenado), então o VB tem o conteúdo
                 // deste Draw agora.
-                let vb_snapshot = self
+                // Só o intervalo de vértices deste draw é preparado no
+                // Present (o VB inteiro era transformado a cada draw) — e o
+                // snapshot copia só esse intervalo, não o VB inteiro.
+                let vb_size = self
                     .buffers
                     .get(&vertex_buffer)
-                    .and_then(|vb| {
-                        let mem = vb.memory;
-                        let size = vb.size;
-                        if size == 0 || size > 64 * 1024 * 1024 {
-                            return None;
-                        }
-                        // SAFETY: memória host-visible + coerente.
-                        unsafe {
-                            let ptr = self
-                                .device
-                                .map_memory(
-                                    mem,
-                                    0,
-                                    size,
-                                    vk::MemoryMapFlags::empty(),
-                                )
-                                .ok()?;
-                            let mut bytes = vec![0u8; size as usize];
-                            std::ptr::copy_nonoverlapping(
-                                ptr as *const u8,
-                                bytes.as_mut_ptr(),
-                                size as usize,
-                            );
-                            self.device.unmap_memory(mem);
-                            Some(bytes)
-                        }
-                    })
-                    .unwrap_or_default();
+                    .map(|vb| vb.size as usize)
+                    .unwrap_or(0);
+                let (range0, first_vertex, vertex_offset) = self.draw_vb_range(
+                    vb_size,
+                    index_buffer,
+                    vertex_count,
+                    first_vertex,
+                    first_index,
+                    vertex_offset,
+                    index_format,
+                    stride,
+                );
+                let prof_t0 = if self.prof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
+                let snapped = self.vb_snapshot_range(vertex_buffer, range0.0, range0.1);
+                if let Some(t) = prof_t0 {
+                    self.prof_snapshot_ns += t.elapsed().as_nanos() as u64;
+                }
+                let (vb_snapshot, vb_range) = match snapped {
+                    Some(rc) => {
+                        let l = rc.len();
+                        (Some(rc), (0, l))
+                    }
+                    None => (None, range0),
+                };
                 self.pending_draws.push(PendingDraw {
                     vb: vertex_buffer,
                     vb_snapshot,
+                    vb_range,
                     ib: index_buffer,
                     texture,
                     blend: self.blend,
@@ -3305,6 +3824,7 @@ impl GpuBackend for VulkanGpu {
                 Ok(())
             }
             GpuCommand::Present => {
+                self.fps_tick();
                 let color = self.clear_pending.take().unwrap_or(ClearColor {
                     r: 0.0,
                     g: 0.0,
@@ -3324,12 +3844,12 @@ impl GpuBackend for VulkanGpu {
                     // Sem draws: só a limpeza, como antes.
                     let image = self.rt_image;
                     self.record_and_submit_clear(color, image, false)?;
-                    self.submit_and_wait()?;
+                    self.submit_frame()?;
                     self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
                 } else {
                     // Frame com draws: render pass + draws, terminando com
                     // o alvo em TRANSFER_SRC_OPTIMAL para o readback.
-                    self.record_and_submit_frame(false, color, depth, stencil)?;
+                    self.record_and_submit_frame(false, color, depth, stencil, true)?;
                 }
                 Ok(())
             }
@@ -3361,7 +3881,9 @@ impl GpuBackend for VulkanGpu {
     fn flush(&mut self) -> EmuResult<()> {
         // SAFETY: device válido.
         unsafe { self.device.device_wait_idle() }
-            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))
+            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        self.frame_pending = false;
+        Ok(())
     }
 
     fn resize(&mut self, extent: Extent2D) -> EmuResult<()> {
@@ -3395,6 +3917,7 @@ impl GpuBackend for VulkanGpu {
         // antes de destruir recursos (nada em voo).
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        self.frame_pending = false;
         // SAFETY: recursos válidos; device idle, nada em uso. O
         // framebuffer vai primeiro (referencia a view antiga).
         unsafe {
@@ -3472,7 +3995,7 @@ impl GpuBackend for VulkanGpu {
                 g: 0.0,
                 b: 0.0,
                 a: 1.0,
-            }, 1.0, 0)?;
+            }, 1.0, 0, true)?;
         } else {
             // Garante que o trabalho anterior terminou antes de copiar.
             // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
@@ -3483,7 +4006,9 @@ impl GpuBackend for VulkanGpu {
             // SAFETY: device válido.
             unsafe { self.device.device_wait_idle() }
                 .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+            self.frame_pending = false;
         }
+        self.wait_pending()?;
         let device = &self.device;
         let cmd = self.cmd;
         // SAFETY: objetos válidos.
@@ -3543,11 +4068,14 @@ impl GpuBackend for VulkanGpu {
                 out.extend_from_slice(std::slice::from_raw_parts(src, row_bytes));
             }
             device.unmap_memory(self.rt_buffer_memory);
+            self.frame_pending = false;
             Ok(out)
         }
     }
 
     fn destroy(&mut self, res: GpuResource) -> EmuResult<()> {
+        self.vb_snapshots_evict(res);
+        self.vb_versions.remove(&res);
         if let Some(vb) = self.buffers.remove(&res) {
             // SAFETY: buffer e memória válidos. Draws pendentes que o
             // referenciam são ignorados na gravação do frame.
@@ -3571,6 +4099,20 @@ impl GpuBackend for VulkanGpu {
 
     fn name(&self) -> &'static str {
         "vulkan"
+    }
+
+    fn prof_timings(&self) -> String {
+        if !self.prof {
+            return String::new();
+        }
+        let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
+        format!(
+            "snapshot={} prepara={} record={} wait={}",
+            s(self.prof_snapshot_ns),
+            s(self.prof_prepara_ns),
+            s(self.prof_record_ns),
+            s(self.prof_wait_ns)
+        )
     }
 }
 
@@ -3621,6 +4163,9 @@ impl Drop for VulkanGpu {
             }
             if let Some(rp) = self.render_pass_load.take() {
                 self.device.destroy_render_pass(rp, None);
+            }
+            if let Some((mem, _)) = self.scratch_mapped.take() {
+                self.device.unmap_memory(mem);
             }
             if let Some(s) = self.scratch.take() {
                 self.device.destroy_buffer(s.buffer, None);
@@ -5672,6 +6217,7 @@ mod tests {
             },
             1.0,
             0,
+            true,
         )
         .unwrap();
         assert!(

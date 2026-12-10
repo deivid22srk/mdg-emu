@@ -24,6 +24,18 @@ pub const X10: u32 = 10;
 pub const X11: u32 = 11;
 pub const X12: u32 = 12;
 pub const X13: u32 = 13;
+pub const X14: u32 = 14;
+pub const X15: u32 = 15;
+pub const X16: u32 = 16;
+pub const X17: u32 = 17;
+pub const X18: u32 = 18;
+/// Registradores callee-saved usados pelo regalloc de GPRs do bloco
+/// (EAX/ECX/EDX/EBX do guest): preservados entre elos da cadeia e através
+/// das chamadas ao resolvedor (convenção AAPCS).
+pub const X19: u32 = 19;
+pub const X20: u32 = 20;
+pub const X21: u32 = 21;
+pub const X22: u32 = 22;
 pub const WZR: u32 = 31;
 pub const XZR: u32 = 31;
 
@@ -592,6 +604,13 @@ impl Asm {
         self.emit(0x3400_0000 | (imm19 << 5) | rt);
     }
 
+    /// `CBNZ Wt, #off` (off em instruções, relativo a esta instrução).
+    /// Mesmo campo imm19 do `CBZ`/`B.cond` — `patch_bcond` serve para os três.
+    pub fn cbnz_w(&mut self, rt: u32, off_words: i32) {
+        let imm19 = (off_words as u32) & 0x7FFFF;
+        self.emit(0x3500_0000 | (imm19 << 5) | rt);
+    }
+
     /// `B #off` (off em instruções, relativo a esta instrução).
     pub fn b(&mut self, off_words: i32) {
         let imm26 = (off_words as u32) & 0x03FF_FFFF;
@@ -613,6 +632,18 @@ impl Asm {
     /// `ADD Xd, Xn, #imm` (SP permitido).
     pub fn add_imm_x_sp(&mut self, rd: u32, rn: u32, imm: u32) {
         self.emit(0x9100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
+    /// `STP Xt1, Xt2, [Xn, #imm]` (imm múltiplo de 8, faixa ±512).
+    pub fn stp_x(&mut self, rt: u32, rt2: u32, rn: u32, imm: i32) {
+        let imm7 = ((imm / 8) as u32) & 0x7F;
+        self.emit(0xA900_0000 | (imm7 << 15) | (rt2 << 10) | (rn << 5) | rt);
+    }
+
+    /// `LDP Xt1, Xt2, [Xn, #imm]` (imm múltiplo de 8, faixa ±512).
+    pub fn ldp_x(&mut self, rt: u32, rt2: u32, rn: u32, imm: i32) {
+        let imm7 = ((imm / 8) as u32) & 0x7F;
+        self.emit(0xA940_0000 | (imm7 << 15) | (rt2 << 10) | (rn << 5) | rt);
     }
 
     /// `RET` (retorna para `X30`, o link register).

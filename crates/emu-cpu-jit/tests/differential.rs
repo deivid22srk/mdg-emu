@@ -91,14 +91,14 @@ fn compare(code: &[u8], n: usize, mut regs: Registers) {
 #[test]
 fn tradutor_cobre_e_termina_com_ret() {
     use emu_cpu_jit::block::translate;
-    // mov eax,5 ; add eax,3 ; mov ecx,eax  (o `inc` seguinte termina o bloco,
-    // pois preserva o CF e já houve flags no bloco).
+    // mov eax,5 ; add eax,3 ; mov ecx,eax ; inc ecx — o `inc` preserva o CF:
+    // as flags do `add` são commitadas no slot 9 e o bloco cobre tudo.
     let code = [
         0xB8u8, 0x05, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x03, 0x89, 0xC1, 0x41,
     ];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.x86_len, 10); // para antes do `inc`
+    assert_eq!(blk.x86_len, 11); // inclui o `inc` (via commit de flags)
     assert_eq!(*blk.code.last().unwrap(), 0xD65F_03C0); // termina em `ret` (X30)
 }
 
@@ -156,13 +156,341 @@ fn tradutor_jcc_apos_cmp_entra_no_bloco() {
 }
 
 #[test]
-fn tradutor_jcc_sem_flags_termina_antes() {
+fn tradutor_jcc_sem_flags_usa_eflags_de_entrada() {
     use emu_cpu_jit::block::translate;
-    // jne +1 na *primeira* instrução: sem flag viva, o bloco fica vazio e o
-    // interpretador resolve.
+    // jne +1 na *primeira* instrução: sem flag viva em NZCV, o `jcc` é
+    // decidido pelos bits do slot de EFLAGS de entrada (slot 9) — o bloco
+    // é marcado `entry_eflags` e o resolvedor o recusa como alvo de cadeia.
     let code = [0x75u8, 0x01];
     let regs = Registers::default();
-    assert!(translate(&code, 0x1000, &regs, false).is_err());
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert!(blk.entry_eflags);
+}
+
+#[test]
+fn diferencial_jcc_eflags_tomado_e_nao_tomado() {
+    // `jne` na primeira instrução: decidido pelos bits do slot de EFLAGS
+    // de entrada (slot 9), sem nenhum flag-setter no bloco.
+    // jne +5 (0x1002+5 = 0x1007) ; mov eax,1 ; mov eax,2
+    let code = [
+        0x75u8, 0x05, // jne +5
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2
+    ];
+    // ZF=0 → tomado (pula o mov eax,1).
+    compare(&code, 2, Registers::default());
+    // ZF=1 → não tomado (executa os dois movs).
+    let mut regs = Registers::default();
+    regs.eflags = emu_api::cpu::EFlags::ZF.bits();
+    compare(&code, 3, regs);
+    // `jp` (PF) também só é decidível pelo EFLAGS de entrada.
+    let code = [
+        0x7Au8, 0x05, // jp +5
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2
+    ];
+    let mut regs = Registers::default();
+    regs.eflags = emu_api::cpu::EFlags::PF.bits();
+    compare(&code, 2, regs);
+}
+
+#[test]
+fn diferencial_alu_byte_flags() {
+    // add al,1 com al=0x7F: resultado 0x80 — SF=1, OF=1, AF=1, PF=0.
+    let code = [
+        0xB8u8, 0x7F, 0x00, 0x00, 0x00, // mov eax,0x7F
+        0x80, 0xC0, 0x01, // add al,1
+    ];
+    compare(&code, 2, Registers::default());
+    // inc ah (byte alto de eax) com ah=0x7F.
+    let code = [
+        0xB8u8, 0x00, 0x7F, 0x00, 0x00, // mov eax,0x7F00
+        0xFE, 0xC4, // inc ah
+    ];
+    compare(&code, 2, Registers::default());
+    // cmp al,5 ; je tomado (byte no topo + NZCV Sub) ; mov eax,9 ; mov ecx,3
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x80, 0xF8, 0x05, // cmp al,5
+        0x74, 0x05, // je +5 -> mov ecx,3
+        0xB8, 0x09, 0x00, 0x00, 0x00, // mov eax,9
+        0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx,3
+    ];
+    compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_neg_not_byte_e_xor_jcc() {
+    // neg al com al=5: 0xFB, CF=1, SF=1.
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0xF6, 0xD8, // neg al
+    ];
+    compare(&code, 2, Registers::default());
+    // not al com al=0x0F: 0xF0, sem tocar nas flags.
+    let code = [
+        0xB8u8, 0x0F, 0x00, 0x00, 0x00, // mov eax,0x0F
+        0xF6, 0xD0, // not al
+    ];
+    compare(&code, 2, Registers::default());
+    // xor eax,eax ; je tomado — o `je` logo após o xor decide pelo NZCV
+    // que o `ANDS` do emissor deixou vivo (Logic).
+    let code = [
+        0x31u8, 0xC0, // xor eax,eax
+        0x74, 0x05, // je +5 -> mov ecx,7
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB9, 0x07, 0x00, 0x00, 0x00, // mov ecx,7
+    ];
+    compare(&code, 3, Registers::default());
+}
+
+#[test]
+fn diferencial_setcc_cmov_apos_cmp() {
+    // mov eax,3 ; mov ebx,5 ; cmp eax,ebx ; setl cl ; cmovl eax,ebx
+    // 3 < 5 (com sinal): cl=1 e eax=5.
+    let code = [
+        0xB8u8, 0x03, 0x00, 0x00, 0x00, // mov eax,3
+        0xBB, 0x05, 0x00, 0x00, 0x00, // mov ebx,5
+        0x39, 0xD8, // cmp eax,ebx
+        0x0F, 0x9C, 0xC1, // setl cl
+        0x0F, 0x44, 0xC3, // cmovl eax,ebx
+    ];
+    compare(&code, 5, Registers::default());
+}
+
+#[test]
+fn diferencial_cdq_cwde_fwait() {
+    // mov eax,-5 ; cdq (edx=~0) ; fwait ; mov eax,0x12348000 ; cwde
+    let code = [
+        0xB8u8, 0xFB, 0xFF, 0xFF, 0xFF, // mov eax,-5
+        0x99, // cdq
+        0x9B, // fwait
+        0xB8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x98, // cwde -> eax=0xFFFF8000
+    ];
+    compare(&code, 5, Registers::default());
+}
+
+#[test]
+fn diferencial_sahf_lahf() {
+    // mov eax,0x8000 (AH=0x80) ; sahf (SF=1, resto 0) ; lahf (AH=0x82)
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x00, 0x00, // mov eax,0x8000
+        0x9E, // sahf
+        0x9F, // lahf
+    ];
+    compare(&code, 3, Registers::default());
+}
+
+#[test]
+fn diferencial_jecxz_tomado_e_nao_tomado() {
+    // jecxz +5 ; mov eax,1 ; mov eax,2
+    let code = [
+        0xE3u8, 0x05, // jecxz +5
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2
+    ];
+    compare(&code, 2, Registers::default()); // ecx=0: tomado
+    let mut regs = Registers::default();
+    regs.ecx = 7;
+    compare(&code, 3, regs); // ecx≠0: não tomado
+    // ECX escrito no mesmo bloco antes do jecxz: com regalloc (EMU_REGALLOC=1)
+    // o valor vivo está em X20, não no slot 1 — ler do slot dava o salto errado.
+    // mov ecx,0 ; jecxz +5 ; mov eax,1 ; mov eax,2
+    let code2 = [
+        0xB9u8, 0x00, 0x00, 0x00, 0x00, // mov ecx,0
+        0xE3, 0x05, // jecxz +5
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2
+    ];
+    let mut regs = Registers::default();
+    regs.ecx = 7;
+    compare(&code2, 3, regs); // ecx virou 0 no bloco: tomado
+    // mov ecx,9 ; jecxz +5 ; mov eax,1 ; mov eax,2
+    let code3 = [
+        0xB9u8, 0x09, 0x00, 0x00, 0x00, // mov ecx,9
+        0xE3, 0x05, // jecxz +5
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0xB8, 0x02, 0x00, 0x00, 0x00, // mov eax,2
+    ];
+    compare(&code3, 4, Registers::default()); // ecx=9 no bloco: não tomado
+}
+
+#[test]
+fn diferencial_adc_sbb() {
+    // xor ebx,ebx ; mov eax,-1 ; add eax,1 (CF=1) ; adc ebx,0 -> ebx=1
+    let code = [
+        0x31u8, 0xDB, // xor ebx,ebx
+        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax,-1
+        0x83, 0xC0, 0x01, // add eax,1
+        0x83, 0xD3, 0x00, // adc ebx,0
+    ];
+    compare(&code, 4, Registers::default());
+    // mov eax,3 ; mov ebx,5 ; cmp eax,ebx (CF=1) ; sbb ecx,ecx -> ecx=-1
+    let code = [
+        0xB8u8, 0x03, 0x00, 0x00, 0x00, // mov eax,3
+        0xBB, 0x05, 0x00, 0x00, 0x00, // mov ebx,5
+        0x39, 0xD8, // cmp eax,ebx
+        0x19, 0xC9, // sbb ecx,ecx
+    ];
+    compare(&code, 4, Registers::default());
+    // mov eax,7 ; neg eax (CF=1) ; sbb ebx,ebx — o idioma quente do jogo
+    let code = [
+        0xB8u8, 0x07, 0x00, 0x00, 0x00, // mov eax,7
+        0xF7, 0xD8, // neg eax
+        0x19, 0xDB, // sbb ebx,ebx
+    ];
+    compare(&code, 3, Registers::default());
+    // xor ebx,ebx ; mov eax,0xFF ; add al,1 (CF=1) ; adc bl,0 -> ebx=1
+    let code = [
+        0x31u8, 0xDB, // xor ebx,ebx
+        0xB8, 0xFF, 0x00, 0x00, 0x00, // mov eax,0xFF
+        0x80, 0xC0, 0x01, // add al,1
+        0x80, 0xD3, 0x00, // adc bl,0
+    ];
+    compare(&code, 4, Registers::default());
+}
+
+#[test]
+fn diferencial_rep_movs_stos_lods() {
+    // mov esi,0x1100 ; mov edi,0x1200 ; mov ecx,3 ; rep movsl ;
+    // mov edi,0x1300 ; mov eax,0xAABBCCDD ; mov ecx,2 ; rep stosl ;
+    // mov esi,0x1100 ; lodsd ;
+    // mov esi,0x110B ; mov edi,0x120B ; mov ecx,3 ; std ; rep movsb ; cld
+    let code: &[u8] = &[
+        0xBE, 0x00, 0x11, 0x00, 0x00, 0xBF, 0x00, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00,
+        0x00, 0xF3, 0xA5, 0xBF, 0x00, 0x13, 0x00, 0x00, 0xB8, 0xDD, 0xCC, 0xBB, 0xAA, 0xB9,
+        0x02, 0x00, 0x00, 0x00, 0xF3, 0xAB, 0xBE, 0x00, 0x11, 0x00, 0x00, 0xAD, 0xBE, 0x0B,
+        0x11, 0x00, 0x00, 0xBF, 0x0B, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xFD,
+        0xF3, 0xA4, 0xFC,
+    ];
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    emu_cpu_jit::Jit::install_fault_handler();
+    let setup = |a: &mut emu_mem::GuestArena| {
+        a.map_region(0x1000, 0x3000, 7).unwrap();
+        a.write(0x1000, code).unwrap();
+        a.write_u32(0x1100, 0x1122_3344).unwrap();
+        a.write_u32(0x1104, 0x5566_7788).unwrap();
+        a.write_u32(0x1108, 0x99AA_BBCC).unwrap();
+    };
+    let mut ia = emu_mem::GuestArena::reserve().unwrap();
+    setup(&mut ia);
+    let mut ir = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    let mut it = emu_cpu::Interpreter::new();
+    for _ in 0..16 {
+        match it.step(&mut ir, &mut ia).unwrap() {
+            StepResult::Continue => {}
+            _ => break,
+        }
+    }
+    let mut ja = emu_mem::GuestArena::reserve().unwrap();
+    setup(&mut ja);
+    let mut jr = Registers {
+        eip: 0x1000,
+        ..Registers::default()
+    };
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let base = ja.base() as *mut u8;
+    let mut steps = 0;
+    while jr.eip != ir.eip && steps < 100 {
+        let mut buf = [0u8; 64];
+        let _ = ja.read(jr.eip, &mut buf);
+        let slice = &buf[..(0x1000 + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        let mut cov = 0u32;
+        let mut bo = false;
+        let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap();
+        assert!(ran, "JIT recusou em {:#x}", jr.eip);
+        steps += 1;
+    }
+    assert_eq!(jr.eip, ir.eip, "eip divergiu");
+    assert_eq!(jr.eax, ir.eax, "eax divergiu");
+    assert_eq!(jr.ecx, ir.ecx, "ecx divergiu");
+    assert_eq!(jr.esi, ir.esi, "esi divergiu");
+    assert_eq!(jr.edi, ir.edi, "edi divergiu");
+    assert_eq!(
+        jr.eflags & 0x8D5,
+        ir.eflags & 0x8D5,
+        "flags divergiram"
+    );
+    let (mut jb, mut ib) = ([0u8; 0x300], [0u8; 0x300]);
+    ja.read(0x1000, &mut jb).unwrap();
+    ia.read(0x1000, &mut ib).unwrap();
+    assert_eq!(jb, ib, "memória divergiu");
+}
+
+#[test]
+fn diferencial_rep_stos_preserva_esi() {
+    // mov esi,0x1100 ; mov edi,esi ; mov ecx,2 ; xor eax,eax ; rep stosl
+    // O ESI não avança num STOS (regressão: fault em 0x4fe450 no Antz).
+    let code = [
+        0xBEu8, 0x00, 0x11, 0x00, 0x00, // mov esi,0x1100
+        0x8B, 0xFE, // mov edi,esi
+        0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx,2
+        0x31, 0xC0, // xor eax,eax
+        0xF3, 0xAB, // rep stosl
+    ];
+    compare_with_mem(&code, 0x1000, 5, &[(0x1100, 0xDEAD_BEEFu32)], Registers::default());
+}
+
+#[test]
+fn diferencial_alu16_flags() {
+    // mov eax,0x7FFF ; add ax,1 -> ax=0x8000, SF=1, OF=1, AF=1, PF=1
+    let code = [
+        0xB8u8, 0xFF, 0x7F, 0x00, 0x00, // mov eax,0x7FFF
+        0x66, 0x83, 0xC0, 0x01, // add ax,1
+    ];
+    compare(&code, 2, Registers::default());
+    // mov eax,0x12345678 ; mov ebx,0x5678 ; cmp ax,bx -> ZF=1
+    let code = [
+        0xB8u8, 0x78, 0x56, 0x34, 0x12, // mov eax,0x12345678
+        0xBB, 0x78, 0x56, 0x00, 0x00, // mov ebx,0x5678
+        0x66, 0x39, 0xD8, // cmp ax,bx
+    ];
+    compare(&code, 3, Registers::default());
+    // mov eax,0xFFFF ; add eax,1 (CF=1) ; inc ax (ax=0, CF preservado)
+    let code = [
+        0xB8u8, 0xFF, 0xFF, 0x00, 0x00, // mov eax,0xFFFF
+        0x83, 0xC0, 0x01, // add eax,1
+        0x66, 0x40, // inc ax
+    ];
+    compare(&code, 3, Registers::default());
+}
+
+#[test]
+fn diferencial_imul_inc_apos_flag_setter() {
+    // mov eax,6 ; mov ebx,3 ; cmp eax,ebx (PF=1) ; imul ecx,eax,7
+    // O imul preserva PF/SF/ZF/AF do cmp (commit no slot 9).
+    let code = [
+        0xB8u8, 0x06, 0x00, 0x00, 0x00, // mov eax,6
+        0xBB, 0x03, 0x00, 0x00, 0x00, // mov ebx,3
+        0x39, 0xD8, // cmp eax,ebx
+        0x6B, 0xC8, 0x07, // imul ecx,eax,7
+    ];
+    compare(&code, 4, Registers::default());
+    // mov eax,5 ; add eax,0xC (AF=1, PF=1) ; imul ecx,eax,3
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x83, 0xC0, 0x0C, // add eax,0xC
+        0x6B, 0xC8, 0x03, // imul ecx,eax,3
+    ];
+    compare(&code, 3, Registers::default());
+    // mov eax,-1 ; add eax,1 (CF=1) ; inc ebx (preserva CF)
+    let code = [
+        0xB8u8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax,-1
+        0x83, 0xC0, 0x01, // add eax,1
+        0x43, // inc ebx
+    ];
+    compare(&code, 3, Registers::default());
 }
 
 #[test]
@@ -217,7 +545,9 @@ fn compare_one_block(code: &[u8], mut regs: Registers) {
     let base = ja.base() as *mut u8;
     let mut cov = 0u32;
     let mut bo = false;
-    let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+    // Fatia ao tamanho do código: sem isto, os zeros do buffer viram
+    // `add [eax],al` (ALU de 8 bits) estendendo o bloco além do teste.
+    let ran = unsafe { jit.try_run(&mut regs, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco");
     let jit_eip = regs.eip;
     // Interp: a partir do estado inicial, executa até atingir o mesmo EIP.
@@ -406,12 +736,15 @@ fn jit_traduz_memoria_32bits() {
 }
 
 #[test]
-fn jit_recusa_16_bits() {
-    // `cmp ax, 1` é 16 bits: deve ficar no interpretador.
+fn jit_traduz_16_bits() {
+    // `cmp ax, 1` é 16 bits: agora é traduzido (valor no topo do registrador,
+    // `<<16`, flags reconstruidas com size=2). Antes ficava no interpretador.
     use emu_cpu_jit::block::translate;
     let code = [0x66u8, 0x83, 0xF8, 0x01]; // cmp ax, 1
     let regs = Registers::default();
-    assert!(translate(&code, 0x1000, &regs, false).is_err());
+    let blk = translate(&code, 0x1000, &regs, false).expect("16 bits deve traduzir");
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 4);
 }
 
 /// Executa um bloco pelo JIT e pelo interpretador sobre **arenas separadas**
@@ -447,6 +780,11 @@ fn compare_with_mem(code: &[u8], at: u32, n: usize, setup: &[(u32, u32)], regs: 
     let ja = mk_arena();
     let mut jr = regs;
     jr.eip = at;
+    // O buffer de 64B tem zeros após o código: com a ALU de 8 bits no JIT,
+    // eles viram `add [eax],al` dentro do bloco e podem faltar — o handler
+    // de fault (precise resume) precisa estar instalado, como no
+    // `Machine` real (`enable_jit`).
+    emu_cpu_jit::Jit::install_fault_handler();
     let mut jit = emu_cpu_jit::Jit::new();
     jit.set_enabled_raw(true);
     for _ in 0..n {
@@ -455,7 +793,8 @@ fn compare_with_mem(code: &[u8], at: u32, n: usize, setup: &[(u32, u32)], regs: 
         let mut covered = 0u32;
         let base = ja.base() as *mut u8;
         let mut bo = false;
-        let ran = unsafe { jit.try_run(&mut jr, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let slice = &buf[..(at as usize + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut covered, &mut bo, 0) }.unwrap();
         if !ran {
             break;
         }
@@ -509,6 +848,7 @@ fn diferencial_mov_index_scale8() {
         edi: 4,
         ..Registers::default()
     };
+    emu_cpu_jit::Jit::install_fault_handler();
     let mut jit = emu_cpu_jit::Jit::new();
     jit.set_enabled_raw(true);
     let base = a.base() as *mut u8;
@@ -517,7 +857,7 @@ fn diferencial_mov_index_scale8() {
     let mut cov = 0u32;
     let mut bo = false;
     unsafe {
-        jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0).unwrap();
+        jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0).unwrap();
     }
     assert_eq!(
         jr.edx, ir.edx,
@@ -601,6 +941,9 @@ fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)])
     let ja = mk();
     let mut jr = regs;
     jr.eip = 0x1000;
+    // Idem ao `compare_with_mem`: handler de fault instalado (os zeros do
+    // buffer de 64B agora são traduzidos como ALU de 8 bits).
+    emu_cpu_jit::Jit::install_fault_handler();
     let mut jit = emu_cpu_jit::Jit::new();
     jit.set_enabled_raw(true);
     // Para quando o eip alcançar o do interpretador (como `compare` faz):
@@ -613,7 +956,8 @@ fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)])
         let mut cov = 0u32;
         let mut bo = false;
         let base = ja.base() as *mut u8;
-        if !unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap() {
+        let slice = &buf[..(0x1000 + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        if !unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap() {
             break;
         }
         steps += 1;
@@ -780,7 +1124,8 @@ fn run_mixed(
         let base = arena.base() as *mut u8;
         let mut cov = 0u32;
         let mut bo = false;
-        let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+        let slice = &buf[..(end - regs.eip).min(64) as usize];
+        let ran = unsafe { jit.try_run(&mut regs, base, slice, &mut cov, &mut bo, 0) }.unwrap();
         if !ran || bo {
             // JIT recusou (ex.: x87) ou o bloco sofreu fault: um passo no
             // interpretador, que é o dono do estado da FPU.
@@ -1308,7 +1653,7 @@ fn diferencial_mov8_mov16_mem() {
     let mut cov = 0u32;
     let mut bo = false;
     let ran =
-        unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+        unsafe { jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco mov8/mov16");
     assert_eq!(cov, 6, "o bloco deveria cobrir 6 instruções");
     assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);

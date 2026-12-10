@@ -37,6 +37,10 @@ enum FlagOp {
     Sub,
     /// `AND`/`TEST`: `CF=OF=0`; só `N`/`Z` importam.
     Logic,
+    /// `INC`/`DEC`: o `ADDS`/`SUBS` do host deixa `N`/`Z`/`V` como os do x86,
+    /// mas o `C` do host é o carry da soma/subtração — o x86 **preserva** o
+    /// CF. Só decidem condições que não dependem de CF.
+    IncDec,
 }
 
 /// Resultado da tradução de um bloco.
@@ -82,6 +86,18 @@ pub struct Block {
     /// `true` se alguma instrução traduzida é x87. O `Jit` só executa um
     /// bloco assim com o estado da FPU (via `try_run_fpu`).
     pub has_x87: bool,
+    /// `true` se algum `jcc` do bloco foi decidido pelos bits do slot de
+    /// EFLAGS de ENTRADA (slot 9 do array). Esse slot só é válido na entrada
+    /// pelo despachante: numa cadeia, o bloco anterior mexeu em NZCV sem
+    /// atualizar o slot. O `chain_resolve` recusa encadear PARA um bloco
+    /// assim (como faz com `imul`/`inc`/`dec` como primeiro flag-setter).
+    pub entry_eflags: bool,
+    /// Offset (em bytes desde o início do bloco) da entrada pela CADEIA:
+    /// pula o prólogo que recarrega os GPRs alocados do array (só existe
+    /// quando o regalloc está ligado p/ este bloco; senão 0).
+    pub chain_offset: u32,
+    /// Bloco traduzido com regalloc de GPRs (prólogo carrega EAX–EBX).
+    pub regalloc: bool,
     /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
     /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
@@ -157,6 +173,24 @@ const W_COUNT: u32 = 14;
 /// `skip_cmp`. Não dá para confiar só no `chain_resolve`: um elo já
 /// remendado para `b` salta direto sem passar pelo resolvedor.
 const W_CHAIN_WROTE_MEM: u32 = 20;
+/// Slot 21 (`W_CF_IN`): carry de entrada (0/1) de um `adc`/`sbb`. Livre
+/// (16/17 = LR salvo, 18/19 = resolvedor, 20 = chain-wrote, 22+ = FPU).
+const W_CF_IN: u32 = 21;
+/// Slot 45 (`W_DYN_EXIT`): marca saída dinâmica (`ret`/`jmp [mem]`/`call
+/// [mem]`) no epílogo — o `chain_resolve` devolve o alvo DESTE despacho sem
+/// remendar o `bl` para `b` (o mesmo local pode ir para alvos diferentes).
+/// Livre (44 = fim da FPU, 48+ = XMM).
+const W_DYN_EXIT: u32 = 45;
+/// Slot 46 (`W_SAVED_MARK`): ≠0 (0x100) = X19–X22 do chamador já salvos na pilha
+/// neste despacho (prólogo da entrada pelo despachante; zerado a cada
+/// despacho pelo `regs_to_array`).
+const W_SAVED_MARK: u32 = 46;
+/// Slot 47 (`W_CHAIN_X87`): flag pegajoso (1) gravado pelo primeiro insn x87
+/// do bloco (e epílogo/stub se o bloco tem x87). O `run_block` usa-o p/
+/// saber se ALGUM bloco da cadeia tocou a FPU (inclusive elos remendados,
+/// que não passam pelo resolvedor) e copiar os slots 22..=44 de volta.
+/// Deve bater com `jit.rs`.
+const W_CHAIN_X87: u32 = 47;
 
 /// Slots da FPU x87 no array (devem bater com `jit.rs`):
 /// 22..=37 = os 8 registradores físicos (`f64` em 2 slots little-endian:
@@ -237,6 +271,30 @@ pub const KIND_IMUL: u32 = 9;
 /// Comparação SSE (`comiss`/`comisd`/`ucomiss`/`ucomisd`): `W_RES` guarda
 /// os bits CF=1, PF=4, ZF=64 já computados pelo codegen. OF/SF/AF = 0.
 pub const KIND_COMIS: u32 = 10;
+/// ALU de 8 bits (`add`/`sub`/`and`/`or`/`xor`/`cmp`/`test` byte): mesmos
+/// metadados dos kinds de 32 bits, mas o `flags_to_x86` reconstrói as flags
+/// com `size = 1` (SF = bit 7, PF = paridade do byte baixo, AF = nibble).
+pub const KIND_ADD8: u32 = 11;
+pub const KIND_SUB8: u32 = 12;
+pub const KIND_LOGIC8: u32 = 13;
+/// `inc`/`dec` de 8 bits: idem ao `KIND_INC`/`KIND_DEC`, com `size = 1`.
+pub const KIND_INC8: u32 = 14;
+pub const KIND_DEC8: u32 = 15;
+/// `adc`/`sbb`: `W_OPA`/`W_OPB` = operandos SEM o carry; o carry de entrada
+/// (0/1) vai para o slot 21 (`W_CF_IN`) e o `flags_to_x86` soma na conta.
+pub const KIND_ADC: u32 = 16;
+pub const KIND_SBB: u32 = 17;
+pub const KIND_ADC8: u32 = 18;
+pub const KIND_SBB8: u32 = 19;
+/// ALU de 16 bits: idem aos kinds de 8 bits, com `size = 2` na
+/// reconstrução de flags (byte no topo do registrador, `<<16`).
+pub const KIND_ADD16: u32 = 20;
+pub const KIND_SUB16: u32 = 21;
+pub const KIND_LOGIC16: u32 = 22;
+pub const KIND_INC16: u32 = 23;
+pub const KIND_DEC16: u32 = 24;
+pub const KIND_ADC16: u32 = 25;
+pub const KIND_SBB16: u32 = 26;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -250,6 +308,65 @@ const X_VAL2: u32 = X7;
 /// `has_fpu = true` permite traduzir instruções x87 (o chamador garante
 /// que o estado da FPU está no array — via `try_run_fpu`); `false` termina
 /// o bloco antes de qualquer x87, como antes.
+/// `true` se o bloco (até o primeiro terminador) contém SSE ou x87 —
+/// nesses casos o regalloc de GPRs fica desligado (ver `REGALLOC`).
+fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
+    // Métricas do bloco (até o primeiro terminador, máx. 64 insns):
+    // total, acessos à memória do guest e presença de SSE/x87/string-ops.
+    let mut pos = 0usize;
+    let mut total: u32 = 0;
+    let mut mem_ops: u32 = 0;
+    let mut has_sse_x87 = false;
+    let mut has_string = false;
+    while pos < code.len() && total < 64 {
+        let (insn, n) = match decode(&code[pos..], regs) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        match &insn {
+            Insn::Sse(_) | Insn::X87(_) => has_sse_x87 = true,
+            Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) => has_string = true,
+            _ => {}
+        }
+        if insn_touches_mem(&insn) {
+            mem_ops += 1;
+        }
+        let term = matches!(
+            insn,
+            Insn::JmpRel(_)
+                | Insn::JmpRm(_)
+                | Insn::CallRel(_)
+                | Insn::CallRm(_)
+                | Insn::Ret
+                | Insn::RetImm(_)
+                | Insn::Jcc { .. }
+        );
+        total += 1;
+        pos += n as usize;
+        if term {
+            break;
+        }
+    }
+    if has_sse_x87 {
+        return false;
+    }
+    // A/B via env (só na compilação do bloco, custo desprezível):
+    // EMU_REGALLOC=0 desliga; =1 liga em todo bloco sem SSE/x87;
+    // =2 (default) é o modo seletivo abaixo.
+    match std::env::var("EMU_REGALLOC").ok().as_deref() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => {
+            // Seletivo: o spill de EAX-EBX a cada fault-guard custa quando
+            // o bloco acessa memória com frequência, e string-ops mexem
+            // nos slots direto (reload de 4). Liga só em blocos longos o
+            // bastante p/ amortizar prólogo/spills e com <= 1/3 de acessos
+            // à memória. Medido no Antz 2026-12-10 (ver REGALLOC abaixo).
+            !has_string && total >= 8 && mem_ops * 3 <= total
+        }
+    }
+}
+
 pub fn translate(
     code: &[u8],
     start_eip: u32,
@@ -265,6 +382,7 @@ pub fn translate(
     // `true` se alguma instrução traduzida é x87 (para o `Jit` recusar o
     // bloco sem FPU).
     let mut has_x87 = false;
+    let mut x87_flag_written = false;
     // Tipo da última operação do bloco que deixou `NZCV` consistente com as
     // flags x86 (necessário para decidir um `jcc` nativamente).
     let mut last_flag: Option<FlagOp> = None;
@@ -282,11 +400,63 @@ pub fn translate(
     // fall-through. `call rel32`/`jmp rel32` têm alvo estático e usam
     // `final_eip`.
     let mut dynamic_eip = false;
+    // O slot 9 do array (EFLAGS de entrada do bloco, escrito pelo
+    // despachante em `regs_to_array`) só reflete o estado atual enquanto
+    // nenhuma instrução que mexe em flags foi emitida: depois dela, o slot
+    // fica obsoleto (o NZCV é quem está vivo). Enquanto `eflags_live`,
+    // um `jcc` sem NZCV decidível pode ser resolvido testando os BITS do
+    // slot 9 (ver `emit_eflags_jcc_branch`) — era o caso dominante de
+    // fallback pro interpretador (todo bloco que começa com `jcc`, ou cujo
+    // `jcc` vem depois de um `or`/`xor`/`inc`/`imul`).
+    let mut eflags_live = true;
+    // Algum `jcc` usou o slot 9 de entrada (ver `Block::entry_eflags`).
+    let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
     let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize)> = Vec::new();
+
+    // Regalloc desligado em blocos com SSE/x87 (os emissores deles escrevem
+    // slots do array direto). Pré-varredura barata até o primeiro
+    // terminador; na dúvida (termina cedo) é conservador: pode desligar à
+    // toa, nunca ligar errado.
+    let regalloc = REGALLOC && pre_scan_regalloc(code, regs);
+    let mut alloc_dirty: u32 = 0;
+    // Prólogo (só na entrada pelo despachante; a cadeia entra em
+    // `chain_offset`, depois disto): salva X19–X22 do chamador UMA vez por
+    // despacho (slot 46 = "já salvo"; cadeias mistas regalloc↔não-regalloc
+    // reutilizam o mesmo save — o restore é no `ret_pos` do `emit_chain`)
+    // e, em blocos regalloc, carrega os GPRs do guest dos slots.
+    {
+        asm.ldr_w(X10, X0, W_SAVED_MARK * 4);
+        let save_branch = asm.len();
+        asm.cbz_w(X10, 0); // placeholder → save (remendado abaixo)
+        if regalloc {
+            asm.ldr_w(alloc_reg32(0).unwrap(), X0, 0);
+            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 1 * 4);
+            asm.ldr_w(alloc_reg32(2).unwrap(), X0, 2 * 4);
+            asm.ldr_w(alloc_reg32(3).unwrap(), X0, 3 * 4);
+        }
+        let body_branch = asm.len();
+        asm.b(0); // placeholder → corpo (remendado abaixo)
+        let save_pos = asm.len();
+        asm.patch_bcond(save_branch, save_pos);
+        asm.sub_imm_x_sp(31, 31, 32);
+        asm.stp_x(X19, X20, 31, 0);
+        asm.stp_x(X21, X22, 31, 16);
+        asm.mov_imm_w(X10, 0x100);
+        asm.str_w(X10, X0, W_SAVED_MARK * 4);
+        if regalloc {
+            asm.ldr_w(alloc_reg32(0).unwrap(), X0, 0);
+            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 1 * 4);
+            asm.ldr_w(alloc_reg32(2).unwrap(), X0, 2 * 4);
+            asm.ldr_w(alloc_reg32(3).unwrap(), X0, 3 * 4);
+        }
+        let body_pos = asm.len();
+        asm.patch_branch(body_branch, body_pos);
+    }
+    let chain_offset = (asm.len() * 4) as u32;
 
     while pos < code.len() && count < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -320,9 +490,10 @@ pub fn translate(
                 break;
             }
             Insn::Jcc { cond, rel } => {
-                // Só decidimos nativamente se as flags testadas estão vivas em
-                // `NZCV` (operações do próprio bloco). Senão, o bloco termina
-                // antes do `jcc` e o interpretador resolve — sem regressão.
+                // Decisão nativa, em ordem: (1) flags vivas em `NZCV` (operação
+                // do próprio bloco); (2) slot de EFLAGS de entrada ainda vivo
+                // (`eflags_live`). Sem nenhum dos dois, o bloco termina antes
+                // do `jcc` e o interpretador resolve — sem regressão.
                 match last_flag.and_then(|op| arm_cond(*cond, op)) {
                     Some(c) => {
                         let target = (next_eip as i32).wrapping_add(*rel) as u32;
@@ -341,6 +512,18 @@ pub fn translate(
                         // `jcc` não altera flags: segue pelo caminho reto.
                         continue;
                     }
+                    None if eflags_live => {
+                        let target = (next_eip as i32).wrapping_add(*rel) as u32;
+                        if target == start_eip && count == 0 {
+                            break;
+                        }
+                        let at = emit_eflags_jcc_branch(&mut asm, *cond);
+                        entry_eflags = true;
+                        pos += n as usize;
+                        count += 1;
+                        jcc_stubs.push((at, target, count));
+                        continue;
+                    }
                     None => break,
                 }
             }
@@ -349,9 +532,9 @@ pub fn translate(
             // isso, cada `call` forçava um round-trip ao interpretador.
             Insn::CallRel(rel) => {
                 let target = (next_eip as i32).wrapping_add(*rel) as u32;
-                emit_fault_guard(&mut asm, pos as u32, count);
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                 asm.mov_imm_w(X_VAL, next_eip);
-                emit_push_xval(&mut asm);
+                emit_push_xval(&mut asm, X_VAL);
                 // O `push` escreve memória, mas este braço sai do laço antes
                 // da atualização de `writes_mem`/`touches_mem` no fim dele —
                 // sem estas linhas o bloco diria que não escreve memória e o
@@ -371,14 +554,14 @@ pub fn translate(
                 if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
                     break;
                 }
-                emit_fault_guard(&mut asm, pos as u32, count);
-                load_op(&mut asm, op, X_VAL2);
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                let r = load_op(&mut asm, op, X_VAL2, regalloc);
                 asm.mov_imm_w(X_VAL, next_eip);
-                emit_push_xval(&mut asm);
+                emit_push_xval(&mut asm, X_VAL);
                 // Idem ao `call rel32`: o `push` escreve memória.
                 writes_mem = true;
                 touches_mem = true;
-                asm.str_w(X_VAL2, X0, 8 * 4); // eip = alvo
+                asm.str_w(r, X0, 8 * 4); // eip = alvo
                 dynamic_eip = true;
                 pos += n as usize;
                 count += 1;
@@ -389,12 +572,12 @@ pub fn translate(
                 if !(is_reg32(op) || matches!(op, Operand::Mem(m) if m.size == 4)) {
                     break;
                 }
-                emit_fault_guard(&mut asm, pos as u32, count);
-                load_op(&mut asm, op, X_VAL);
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                let r = load_op(&mut asm, op, X_VAL, regalloc);
                 // O alvo indireto é lido (da memória ou do registrador);
                 // este braço também sai do laço antes da atualização.
                 touches_mem = true;
-                asm.str_w(X_VAL, X0, 8 * 4); // eip = alvo
+                asm.str_w(r, X0, 8 * 4); // eip = alvo
                 dynamic_eip = true;
                 pos += n as usize;
                 count += 1;
@@ -403,7 +586,7 @@ pub fn translate(
             // `ret`: desempilha o endereço de retorno para o EIP. O `pop`
             // pode faltar (pilha inválida) — o guarda cobre o acesso.
             Insn::Ret => {
-                emit_fault_guard(&mut asm, pos as u32, count);
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                 emit_pop_xval(&mut asm, 0);
                 // O `pop` lê a pilha; este braço sai do laço antes da
                 // atualização de `touches_mem` (sem ela, um bloco que é só
@@ -416,7 +599,7 @@ pub fn translate(
                 break;
             }
             Insn::RetImm(extra) => {
-                emit_fault_guard(&mut asm, pos as u32, count);
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                 emit_pop_xval(&mut asm, *extra as u32);
                 touches_mem = true;
                 asm.str_w(X_VAL, X0, 8 * 4); // eip = [esp]
@@ -425,36 +608,301 @@ pub fn translate(
                 count += 1;
                 break;
             }
+            // `movs`/`stos`/`lods` (com ou sem REP): laço nativo com o
+            // store-back de ESI/EDI/ECX a cada iteração (fault no meio =
+            // retoma no interpretador do elemento que faltou). Não mexe
+            // nas flags do guest; o DF vem do slot 9 (`cld`/`std` gravam
+            // nele e ele é seguro entre elos da cadeia).
+            Insn::Movs(size, rep) | Insn::Stos(size, rep) | Insn::Lods(size, rep) => {
+                let op = if matches!(insn, Insn::Movs(..)) {
+                    StrOp::Movs
+                } else if matches!(insn, Insn::Stos(..)) {
+                    StrOp::Stos
+                } else {
+                    StrOp::Lods
+                };
+                emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                touches_mem = true;
+                if op != StrOp::Lods {
+                    writes_mem = true;
+                }
+                emit_string_op(&mut asm, op, *size as u32, *rep != 0);
+                if regalloc {
+                    // O laço mexeu nos slots de ECX/ESI/EDI direto: recarrega.
+                    emit_reload_alloc(&mut asm, regalloc);
+                    alloc_dirty = 0;
+                }
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            // `adc`/`sbb`: o carry de entrada sai do NZCV vivo (Add/Sub),
+            // é 0 após lógica, ou do bit CF do slot 9 (entrada). Guardado
+            // no slot 21; os metadados levam os operandos crus e o
+            // `flags_to_x86` (kinds ADC/SBB) refaz as flags com carry.
+            Insn::Adc { dst, src } | Insn::Sbb { dst, src } => {
+                let is_adc = matches!(insn, Insn::Adc { .. });
+                let (shift, bits) = top_shift(dst);
+            let byte = shift != 0;
+                let dst_ok = is_reg32(dst)
+                    || matches!(dst, Operand::Reg8(_) | Operand::Reg16(_))
+                    || matches!(dst, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4);
+                let src_ok = is_reg32(src)
+                    || matches!(src, Operand::Reg8(_) | Operand::Reg16(_))
+                    || imm(src).is_some()
+                    || matches!(src, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4);
+                let size_ok = match (op_size(dst), op_size(src)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if !(dst_ok && src_ok && size_ok) {
+                    break;
+                }
+                // 0 = carry 0 (Logic), 1 = carry do ARM (Add), 2 = !carry
+                // do ARM (Sub), 3 = bit CF do EFLAGS de entrada.
+                let cf_mode: u32 = match last_flag {
+                    Some(FlagOp::Add) => 1,
+                    Some(FlagOp::Sub) => 2,
+                    Some(FlagOp::Logic) => 0,
+                    Some(FlagOp::IncDec) => break,
+                    None if eflags_live => 3,
+                    None => break,
+                };
+                if is_mem(dst) || is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                    if is_mem(dst) {
+                        writes_mem = true;
+                    }
+                }
+                let rd = load_op(&mut asm, dst, X_VAL, regalloc);
+                let mut rs = load_op(&mut asm, src, X_VAL2, regalloc);
+                if rd == rs {
+                    // dst == src alocado: o ajuste b+cf destruiria o dst.
+                    asm.mov_reg_w(X_VAL2, rs);
+                    rs = X_VAL2;
+                }
+                if byte {
+                    asm.ubfm_w(rd, rd, 0, bits);
+                    asm.ubfm_w(rs, rs, 0, bits);
+                }
+                match cf_mode {
+                    0 => asm.mov_imm_w(X10, 0),
+                    1 => {
+                        asm.mov_imm_w(X10, 1);
+                        asm.csel_w(X10, X10, 31, crate::aarch64::cond::CS);
+                    }
+                    2 => {
+                        asm.mov_imm_w(X10, 1);
+                        asm.csel_w(X10, X10, 31, crate::aarch64::cond::CC);
+                    }
+                    _ => {
+                        asm.ldr_w(X10, X0, 9 * 4);
+                        asm.ubfm_w(X10, X10, 0, 0);
+                        entry_eflags = true;
+                    }
+                }
+                asm.str_w(X10, X0, W_CF_IN * 4);
+                // Metadados com os operandos crus (antes do ajuste).
+                asm.str_w(rd, X0, W_OPA * 4);
+                asm.str_w(rs, X0, W_OPB * 4);
+                asm.add_reg_w(rs, rs, X10); // b + cf (só p/ o resultado)
+                if byte {
+                    asm.lsl_imm_w(rd, rd, shift);
+                    asm.lsl_imm_w(rs, rs, shift);
+                }
+                if is_adc {
+                    asm.adds_reg_w(rd, rd, rs);
+                } else {
+                    asm.subs_reg_w(rd, rd, rs);
+                }
+                let kind = match (is_adc, shift) {
+                    (true, 24) => KIND_ADC8,
+                    (true, 16) => KIND_ADC16,
+                    (true, _) => KIND_ADC,
+                    (false, 24) => KIND_SBB8,
+                    (false, 16) => KIND_SBB16,
+                    (false, _) => KIND_SBB,
+                };
+                if byte {
+                    asm.lsr_imm_w(X10, rd, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, kind);
+                    asm.lsr_imm_w(rd, rd, shift);
+                } else {
+                    asm.str_w(rd, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, kind);
+                }
+                asm.str_w(X10, X0, W_KIND * 4);
+                store_op(&mut asm, dst, rd, regalloc);
+                // Estado do tradutor (este braço pula o pós-processamento):
+                sets_flags = true;
+                last_flag_kind = Some(kind);
+                if first_flag_kind.is_none() {
+                    first_flag_kind = last_flag_kind;
+                }
+                eflags_live = false;
+                last_flag = Some(if is_adc { FlagOp::Add } else { FlagOp::Sub });
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            // `setcc r/m8`: byte = condição (NZCV vivo ou EFLAGS de
+            // entrada). Não mexe em flags; o NZCV continua válido.
+            Insn::Setcc { cond, dst } => {
+                let dst_ok = matches!(dst, Operand::Reg8(_))
+                    || matches!(dst, Operand::Mem(m) if m.size == 1);
+                if !dst_ok {
+                    break;
+                }
+                let arm = last_flag.and_then(|op| arm_cond(*cond, op));
+                if arm.is_none() && !eflags_live {
+                    break;
+                }
+                if is_mem(dst) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    writes_mem = true;
+                    touches_mem = true;
+                }
+                match arm {
+                    Some(c) => {
+                        asm.mov_imm_w(X10, 1);
+                        asm.csel_w(X4, X10, 31, c);
+                    }
+                    None => {
+                        emit_eflags_cond_bit(&mut asm, *cond);
+                        entry_eflags = true;
+                    }
+                }
+                store_op(&mut asm, dst, X4, regalloc);
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            // `cmovcc r32, r/m32`: move condicional (flags intactas).
+            Insn::Cmov { cond, dst, src } => {
+                let shapes_ok = (is_reg32(dst)
+                    || matches!(dst, Operand::Mem(m) if m.size == 4))
+                    && (is_reg32(src)
+                        || matches!(src, Operand::Mem(m) if m.size == 4));
+                if !shapes_ok {
+                    break;
+                }
+                let arm = last_flag.and_then(|op| arm_cond(*cond, op));
+                if arm.is_none() && !eflags_live {
+                    break;
+                }
+                if is_mem(dst) || is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                    if is_mem(dst) {
+                        writes_mem = true;
+                    }
+                }
+                let rd = load_op(&mut asm, dst, X_VAL, regalloc);
+                let rs = load_op(&mut asm, src, X_VAL2, regalloc);
+                match arm {
+                    Some(c) => {
+                        asm.csel_w(rd, rs, rd, c);
+                    }
+                    None => {
+                        emit_eflags_cond_bit(&mut asm, *cond);
+                        entry_eflags = true;
+                        asm.csel_w(rd, rs, rd, crate::aarch64::cond::NE);
+                    }
+                }
+                store_op(&mut asm, dst, rd, regalloc);
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            // `jecxz rel8`: salta se ECX == 0. O `CMP` do host só decide
+            // ESTE salto (o x86 não mexe nas flags): o NZCV morre aqui,
+            // mas o slot 9 (EFLAGS) continua válido para os próximos.
+            Insn::Jecxz(rel) => {
+                let target = (next_eip as i32).wrapping_add(*rel) as u32;
+                if target == start_eip && count == 0 {
+                    break;
+                }
+                // ECX via load_op: com regalloc o valor vivo está em X20
+                // (o slot 1 está stale se ECX foi escrito neste bloco).
+                let ecx = load_op(&mut asm, &Operand::Reg32(1), X3, regalloc);
+                asm.mov_imm_w(X4, 0);
+                asm.cmp_reg_w(ecx, X4);
+                let at = asm.len();
+                asm.b_cond(crate::aarch64::cond::EQ, 0);
+                pos += n as usize;
+                count += 1;
+                jcc_stubs.push((at, target, count));
+                last_flag = None;
+                continue;
+            }
             _ => {}
         }
         if !supported(&insn, has_fpu) {
             break;
         }
-        // `inc`/`dec` preservam o CF: se já houve flags no bloco, termina aqui
-        // para o CF de entrada do próximo bloco ser o correto.
-        if count > 0 && sets_flags && matches!(insn, Insn::Inc(_) | Insn::Dec(_)) {
-            break;
-        }
-        // `imul` preserva SF/ZF/AF/PF (só muda CF/OF): se já houve outra
-        // instrução que mexe em flags no bloco, termina aqui — senão o
-        // `flags_to_x86` (kind IMUL) reconstruiria SF/ZF/AF/PF a partir das
-        // flags de entrada do bloco, não das da instrução anterior.
-        // Divergência real em 0x4decf3 (VERIFY): `add $0xc,%esp` (AF=1, PF=0)
-        // seguido de `imul $0x18,%ecx,%ecx` — o JIT devolveu PF=1/AF=0.
-        // `imul` após `imul` é seguro (o primeiro não muda SF/ZF/AF/PF).
-        if count > 0
+        // `inc`/`dec` preservam o CF e `imul` preserva SF/ZF/AF/PF: a
+        // conversão de saída (`flags_to_x86`) reconstrói os bits preservados
+        // a partir das flags de ENTRADA do bloco — errado se um setter
+        // anterior já mexeu nelas (divergência real em 0x4decf3: `add
+        // $0xc,%esp` seguido de `imul` devolvia PF/AF errados). Em vez de
+        // terminar o bloco aqui (um despacho extra por `imul`/`inc` — hot
+        // path de matemática do jogo), COMMITA as flags correntes no slot 9
+        // e segue no mesmo bloco: a conversão parte do slot já correto.
+        // Só kinds com NZCV fiel são commitáveis; shift/comis/imul mantêm o
+        // término antigo. `imul` após `imul` segue sem commit (o primeiro
+        // não muda SF/ZF/AF/PF).
+        let needs_commit = count > 0
             && sets_flags
-            && matches!(insn, Insn::Imul { .. })
-            && last_flag_kind != Some(KIND_IMUL)
-        {
-            break;
+            && (matches!(insn, Insn::Inc(_) | Insn::Dec(_))
+                || (matches!(insn, Insn::Imul { .. }) && last_flag_kind != Some(KIND_IMUL)));
+        if needs_commit {
+            match last_flag_kind {
+                Some(k) if committable_kind(k) => {
+                    emit_flag_commit(&mut asm, k);
+                }
+                _ => break,
+            }
         }
-        emit_insn(&mut asm, &insn, pos as u32, count);
+        if matches!(insn, Insn::X87(_)) && !x87_flag_written {
+            // Marca a cadeia como tocante de FPU já no primeiro insn x87
+            // (um fault posterior neste bloco precisa copiar os slots de
+            // volta — ver W_CHAIN_X87).
+            asm.mov_imm_w(X10, 1);
+            asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+            x87_flag_written = true;
+        }
+        emit_insn(&mut asm, &insn, pos as u32, count, regalloc, alloc_dirty);
+        if regalloc {
+            alloc_dirty |= insn_alloc_dst(&insn);
+        }
         if matches!(insn, Insn::X87(_)) {
             has_x87 = true;
         }
+        // `sahf`/`lahf` leem/gravam o slot 9: em cadeia ele guarda as flags
+        // de entrada da cadeia (obsoleto) — o bloco não pode ser alvo de
+        // encadeamento (mesma recusa dos `jcc` por EFLAGS de entrada).
+        if matches!(insn, Insn::Sahf | Insn::Lahf) {
+            entry_eflags = true;
+        }
         if sets_flags_insn(&insn) {
             sets_flags = true;
+            // O NZCV passou a ser a fonte das flags: o slot 9 (EFLAGS de
+            // entrada) está obsoleto para os `jcc` seguintes deste bloco.
+            eflags_live = false;
             last_flag_kind = Some(flag_kind(&insn));
             if first_flag_kind.is_none() {
                 first_flag_kind = last_flag_kind;
@@ -463,14 +911,23 @@ pub fn translate(
         // Atualiza o rastreio de flags vivas em `NZCV`. `mov`/`push`/`pop`/`lea`
         // não mexem em flags (nem no x86 nem no ARM), então preservam o estado.
         match &insn {
-            Insn::Add { .. } => last_flag = Some(FlagOp::Add),
+            Insn::Add { .. } | Insn::Adc { .. } => last_flag = Some(FlagOp::Add),
+            Insn::Sbb { .. } => last_flag = Some(FlagOp::Sub),
             Insn::Sub { .. } | Insn::Cmp { .. } => last_flag = Some(FlagOp::Sub),
             Insn::And { .. } | Insn::Test { .. } => last_flag = Some(FlagOp::Logic),
-            // `or`/`xor` zeram o rastreio por conservadorismo: o `xor` usa
-            // `EOR` (sem `S`), então NZCV fica obsoleto; o `or` é agrupado
-            // com ele. `inc`/`dec` têm semântica de CF diferente: as flags
-            // ficam inconsistentes para um `jcc`.
-            Insn::Or { .. } | Insn::Xor { .. } | Insn::Inc(_) | Insn::Dec(_) => last_flag = None,
+            // `or`/`xor`: o AArch64 não tem `ORRS`/`EORS` de registrador
+            // deslocado; o emissor completa com `ANDS tmp, res, res`, que
+            // deixa NZCV = N/Z do resultado, C=V=0 — exatamente a semântica
+            // x86 das lógicas. O NZCV fica vivo como `Logic`.
+            // `neg`: `SUBS` a partir de 0 — o mapeamento `Sub` vale inteiro.
+            // `inc`/`dec`: N/Z/V do `ADDS`/`SUBS` valem; o C não (o x86
+            // preserva o CF) — condições com CF caem no `None` do `arm_cond`.
+            Insn::Or { .. } | Insn::Xor { .. } => last_flag = Some(FlagOp::Logic),
+            Insn::Neg(_) => last_flag = Some(FlagOp::Sub),
+            Insn::Inc(_) | Insn::Dec(_) => last_flag = Some(FlagOp::IncDec),
+            // `sahf` reescreve o slot 9 (EFLAGS) no código gerado, mas o
+            // NZCV fica obsoleto (o slot continua sendo a fonte válida).
+            Insn::Sahf => last_flag = None,
             // `shl $1` usa `ADDS x,x`: as flags são exatamente as de uma soma,
             // então o NZCV fica vivo com o mapeamento Add. Os outros shifts
             // usam LSL/LSR/ASR (sem `S`) e zeram o rastreio — exceto com
@@ -559,15 +1016,21 @@ pub fn translate(
         asm.mov_imm_w(X10, 1);
         asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
     }
-    if dynamic_eip {
-        // Alvo dinâmico (desconhecido na tradução): não dá para encadear;
-        // volta ao despachante.
-        asm.ret();
-    } else {
-        // Saída direta (`jmp`/`call`/`fall-through`): encadeia para o
-        // próximo bloco sem voltar ao despachante.
-        emit_chain(&mut asm, &mut chain_links);
+    if has_x87 {
+        asm.mov_imm_w(X10, 1);
+        asm.str_w(X10, X0, W_CHAIN_X87 * 4);
     }
+    if dynamic_eip {
+        // Saída dinâmica (`ret`/`jmp [mem]`/`call [mem]`): encadeia pela
+        // MESMA via do resolvedor (ele lê o alvo do slot 8), mas sem
+        // remendar `bl→b` — o marcador no slot 45 avisa o resolvedor.
+        asm.mov_imm_w(X10, 1);
+        asm.str_w(X10, X0, W_DYN_EXIT * 4);
+    }
+    // Saída direta (`jmp`/`call`/`fall-through`) ou dinâmica marcada:
+    // encadeia para o próximo bloco sem voltar ao despachante (o LIMIT de
+    // instruções da cadeia devolve ao despachante periodicamente).
+    emit_chain(&mut asm, &mut chain_links, if regalloc { 0b1111 } else { 0 }, regalloc);
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
@@ -583,11 +1046,15 @@ pub fn translate(
             asm.mov_imm_w(X10, 1);
             asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
         }
+        if has_x87 {
+            asm.mov_imm_w(X10, 1);
+            asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+        }
         asm.mov_imm_w(X10, target);
         asm.str_w(X10, X0, 8 * 4);
         // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
         // é quase sempre um `jcc` tomado).
-        emit_chain(&mut asm, &mut chain_links);
+        emit_chain(&mut asm, &mut chain_links, if regalloc { 0b1111 } else { 0 }, regalloc);
         asm.patch_bcond(branch_pos, stub);
     }
 
@@ -601,8 +1068,330 @@ pub fn translate(
         last_flag_kind: last_flag_kind.unwrap_or(0),
         first_flag_kind: first_flag_kind.unwrap_or(0),
         has_x87,
+        entry_eflags,
+        chain_offset,
+        regalloc,
         chain_links,
     })
+}
+
+/// Operação de string para o emissor de loop (`movs`/`stos`/`lods`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StrOp {
+    Movs,
+    Stos,
+    Lods,
+}
+
+/// Corpo de UMA iteração da string op (sem o controle de contagem):
+/// transfere `size` bytes e avança ESI/EDI, gravando os três registradores
+/// de volta nos slots a cada iteração — um fault no meio do REP retoma no
+/// interpretador exatamente do elemento que faltou (como no passo único do
+/// interpretador, que roda o REP inteiro num `step`).
+/// Registradores: X3 = ESI convidado, X4 = EDI convidado, X5 = base+ESI,
+/// X7 = base+EDI, X_VAL = valor. Nenhuma forma com `S`: as flags do guest
+/// não são tocadas (o DF vem do slot 9, atualizado por `cld`/`std`).
+fn emit_string_body(asm: &mut Asm, op: StrOp, size: u32, backward: bool) {
+    asm.ldr_w(X3, X0, 6 * 4); // esi
+    asm.ldr_w(X4, X0, 7 * 4); // edi
+    asm.add_x_xtw(X5, X1, X3);
+    asm.add_x_xtw(X7, X1, X4);
+    match op {
+        StrOp::Movs => {
+            match size {
+                1 => asm.ldrb_w(X_VAL, X5, 0),
+                2 => asm.ldrh_w(X_VAL, X5, 0),
+                _ => asm.ldr_w(X_VAL, X5, 0),
+            }
+            match size {
+                1 => asm.strb_w(X_VAL, X7, 0),
+                2 => asm.strh_w(X_VAL, X7, 0),
+                _ => asm.str_w(X_VAL, X7, 0),
+            }
+        }
+        StrOp::Stos => {
+            asm.ldr_w(X_VAL, X0, 0); // eax (o store mascara por tamanho)
+            match size {
+                1 => asm.strb_w(X_VAL, X7, 0),
+                2 => asm.strh_w(X_VAL, X7, 0),
+                _ => asm.str_w(X_VAL, X7, 0),
+            }
+        }
+        StrOp::Lods => {
+            match size {
+                1 => asm.ldrb_w(X_VAL, X5, 0),
+                2 => asm.ldrh_w(X_VAL, X5, 0),
+                _ => asm.ldr_w(X_VAL, X5, 0),
+            }
+            if size == 4 {
+                asm.str_w(X_VAL, X0, 0);
+            } else {
+                let mask: u32 = if size == 1 { 0xFF } else { 0xFFFF };
+                asm.ldr_w(X_VAL2, X0, 0);
+                asm.mov_imm_w(X10, mask);
+                asm.bic_reg_w(X_VAL2, X_VAL2, X10);
+                asm.and_reg_w(X_VAL, X_VAL, X10);
+                asm.orr_reg_w(X_VAL2, X_VAL2, X_VAL);
+                asm.str_w(X_VAL2, X0, 0);
+            }
+        }
+    }
+    // Avanço dos ponteiros como no interpretador: `movs` avança os dois,
+    // `stos` só o EDI, `lods` só o ESI (avançar os dois corrompia o ponteiro
+    // da struct do jogo após um `rep stosl` — fault em 0x4fe450 no Antz).
+    let step = |asm: &mut Asm, reg: u32, backward: bool| {
+        if backward {
+            asm.sub_imm_w(reg, reg, size);
+        } else {
+            asm.add_imm_w(reg, reg, size);
+        }
+    };
+    match op {
+        StrOp::Movs => {
+            step(asm, X3, backward);
+            step(asm, X4, backward);
+            asm.str_w(X3, X0, 6 * 4);
+            asm.str_w(X4, X0, 7 * 4);
+        }
+        StrOp::Stos => {
+            step(asm, X4, backward);
+            asm.str_w(X4, X0, 7 * 4);
+        }
+        StrOp::Lods => {
+            step(asm, X3, backward);
+            asm.str_w(X3, X0, 6 * 4);
+        }
+    }
+}
+
+/// Laço de uma direção (ou corpo único, se `!rep`): testa ECX no topo
+/// (só REP), corpo, decrementa ECX gravando no slot, volta ao topo.
+fn emit_string_loop(
+    asm: &mut Asm,
+    op: StrOp,
+    size: u32,
+    rep: bool,
+    backward: bool,
+    exits: &mut Vec<usize>,
+) {
+    let loop_top = asm.len();
+    if rep {
+        asm.ldr_w(X11, X0, 1 * 4); // ecx
+        let exit = asm.len();
+        asm.cbz_w(X11, 0);
+        exits.push(exit);
+    }
+    emit_string_body(asm, op, size, backward);
+    if rep {
+        asm.sub_imm_w(X11, X11, 1);
+        asm.str_w(X11, X0, 1 * 4);
+        let off = loop_top as i32 - asm.len() as i32;
+        asm.b(off);
+    }
+}
+
+/// String op completa com o DF lido do slot 9 em tempo de execução:
+/// bifurca para o laço backward (DF=1) ou forward (DF=0). Os `CBZ` de
+/// saída e o `B` final são remendados para depois dos laços.
+fn emit_string_op(asm: &mut Asm, op: StrOp, size: u32, rep: bool) {
+    asm.ldr_w(X3, X0, 9 * 4);
+    asm.ubfm_w(X4, X3, 10, 10); // DF = bit 10 de EFLAGS
+    let fwd_branch = asm.len();
+    asm.cbz_w(X4, 0); // DF=0 → forward (remendado abaixo)
+    let mut exits: Vec<usize> = Vec::new();
+    emit_string_loop(asm, op, size, rep, true, &mut exits);
+    let done_branch = asm.len();
+    asm.b(0); // → done (remendado no fim)
+    let fwd_pos = asm.len();
+    asm.patch_bcond(fwd_branch, fwd_pos);
+    emit_string_loop(asm, op, size, rep, false, &mut exits);
+    let done_pos = asm.len();
+    for p in exits {
+        asm.patch_bcond(p, done_pos);
+    }
+    asm.patch_branch(done_branch, done_pos);
+}
+
+/// Kind pode ter as flags materializadas no slot 9 pelo `emit_flag_commit`
+/// (NZCV fiel ao último setter): add/sub/lógica/adc/sbb/inc/dec em qualquer
+/// tamanho. Shift (NZCV destruído salvo `shl $1`), comis e imul ficam fora —
+/// nesses casos o bloco termina antes do `imul`/`inc`/`dec`, como antes.
+fn committable_kind(k: u32) -> bool {
+    matches!(
+        k,
+        KIND_ADD
+            | KIND_ADD8
+            | KIND_ADD16
+            | KIND_SUB
+            | KIND_SUB8
+            | KIND_SUB16
+            | KIND_LOGIC
+            | KIND_LOGIC8
+            | KIND_LOGIC16
+            | KIND_ADC
+            | KIND_ADC8
+            | KIND_ADC16
+            | KIND_SBB
+            | KIND_SBB8
+            | KIND_SBB16
+            | KIND_INC
+            | KIND_INC8
+            | KIND_INC16
+            | KIND_DEC
+            | KIND_DEC8
+            | KIND_DEC16
+    )
+}
+
+/// Materializa as flags correntes (do último setter completo, com NZCV
+/// vivo) no slot 9 (EFLAGS), para um `imul`/`inc`/`dec` seguinte preservar
+/// os bits certos na conversão de saída. Não toca no NZCV nem nos
+/// metadados (W_KIND/W_OPA/W_OPB/W_RES continuam do setter anterior até o
+/// `imul`/`inc` sobrescrever o kind). Só registradores de rascunho mortos
+/// entre instruções.
+fn emit_flag_commit(asm: &mut Asm, kind: u32) {
+    let is_logic = matches!(kind, KIND_LOGIC | KIND_LOGIC8 | KIND_LOGIC16);
+    let is_incdec = matches!(
+        kind,
+        KIND_INC | KIND_INC8 | KIND_INC16 | KIND_DEC | KIND_DEC8 | KIND_DEC16
+    );
+    let is_sub = matches!(
+        kind,
+        KIND_SUB | KIND_SUB8 | KIND_SUB16 | KIND_SBB | KIND_SBB8 | KIND_SBB16
+    );
+    let is_adc_sbb = matches!(
+        kind,
+        KIND_ADC | KIND_ADC8 | KIND_ADC16 | KIND_SBB | KIND_SBB8 | KIND_SBB16
+    );
+    asm.mrs_nzcv_to_x12();
+    asm.ldr_w(X10, X0, 9 * 4);
+    if is_incdec {
+        // CF preservado: é o bit 0 do slot 9 como está.
+        asm.ubfm_w(X11, X10, 0, 0);
+    }
+    asm.mov_imm_w(X7, 0x8D5);
+    asm.bic_reg_w(X10, X10, X7);
+    // SF←N (31→7), ZF←Z (30→6), OF←V (28→11).
+    for (nzbit, ebit) in [(31u32, 7u32), (30, 6), (28, 11)] {
+        asm.ubfm_w(X7, X12, nzbit, nzbit);
+        asm.lsl_imm_w(X7, X7, ebit);
+        asm.orr_reg_w(X10, X10, X7);
+    }
+    // CF: lógica=0 (já limpo), inc/dec=slot9, sub/sbb=!C, add/adc=C.
+    if is_logic {
+    } else if is_incdec {
+        asm.orr_reg_w(X10, X10, X11);
+    } else if is_sub {
+        asm.ubfm_w(X7, X12, 29, 29);
+        asm.mov_imm_w(X11, 1);
+        asm.eor_reg_w(X7, X7, X11);
+        asm.orr_reg_w(X10, X10, X7);
+    } else {
+        asm.ubfm_w(X7, X12, 29, 29);
+        asm.orr_reg_w(X10, X10, X7);
+    }
+    if !is_logic {
+        // AF = ((opa ^ opb_eff ^ res) >> 4) & 1 → bit 4.
+        asm.ldr_w(X11, X0, 11 * 4);
+        asm.ldr_w(X7, X0, 12 * 4);
+        if is_adc_sbb {
+            asm.ldr_w(X3, X0, W_CF_IN * 4);
+            asm.add_reg_w(X7, X7, X3);
+        }
+        asm.ldr_w(X_VAL, X0, 15 * 4);
+        asm.eor_reg_w(X11, X11, X7);
+        asm.eor_reg_w(X11, X11, X_VAL);
+        asm.ubfm_w(X11, X11, 4, 4);
+        asm.lsl_imm_w(X11, X11, 4);
+        asm.orr_reg_w(X10, X10, X11);
+    }
+    // PF = paridade par do BYTE BAIXO de res → bit 2 (mascara antes do fold:
+    // paridade de 32 bits daria o PF errado para resultados ≥ 256).
+    asm.ldr_w(X11, X0, 15 * 4);
+    asm.ubfm_w(X11, X11, 0, 7);
+    asm.lsr_imm_w(X7, X11, 16);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.lsr_imm_w(X7, X11, 8);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.lsr_imm_w(X7, X11, 4);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.lsr_imm_w(X7, X11, 2);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.lsr_imm_w(X7, X11, 1);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.ubfm_w(X11, X11, 0, 0);
+    asm.mov_imm_w(X7, 1);
+    asm.eor_reg_w(X11, X11, X7);
+    asm.lsl_imm_w(X11, X11, 2);
+    asm.orr_reg_w(X10, X10, X11);
+    asm.str_w(X10, X0, 9 * 4);
+}
+
+/// Emite a sequência que desvia para o stub do `jcc` quando a condição
+/// `cond` vale nos bits do slot 9 (EFLAGS de entrada). Devolve a posição do
+/// `CBZ`/`CBNZ` final (para entrar em `jcc_stubs` e ser remendado ao stub).
+///
+/// Cada condição vira UM bit isolado em `X4` (via `UBFM`), combinado sem
+/// desvios: condições de 1 bit direto; `Be`/`A` com `CF` deslocado para a
+/// posição do `ZF` e `OR`; `L`/`Ge` com o `XOR` `SF^OF` alinhado por `>>4`;
+/// `Le`/`G` combinando os dois. `X3`/`X4` são rascunho morto entre
+/// instruções.
+fn emit_eflags_jcc_branch(asm: &mut Asm, cond: Cond) -> usize {
+    let when_one = emit_eflags_cond_bit(asm, cond);
+    let at = asm.len();
+    if when_one {
+        asm.cbnz_w(X4, 0);
+    } else {
+        asm.cbz_w(X4, 0);
+    }
+    at
+}
+
+/// Emite o cálculo do bit de condição (0/1 isolado em `X4`) a partir dos
+/// bits do slot 9 (EFLAGS de entrada). Devolve `true` se a condição vale
+/// quando o bit é 1. Base do `emit_eflags_jcc_branch` e dos `setcc`/`cmov`
+/// decididos pelo EFLAGS de entrada. Nenhuma fonte usa forma com `S`, então
+/// o NZCV fica intacto.
+fn emit_eflags_cond_bit(asm: &mut Asm, cond: Cond) -> bool {
+    // Bits de EFLAGS: CF=0, PF=2, ZF=6, SF=7, OF=11.
+    asm.ldr_w(X3, X0, 9 * 4);
+    // (registrador com o valor, bit desejado, desvia-se quando o bit=1?)
+    let (src, bit, when_one): (u32, u32, bool) = match cond {
+        Cond::O => (X3, 11, true),
+        Cond::No => (X3, 11, false),
+        Cond::B => (X3, 0, true),
+        Cond::Ae => (X3, 0, false),
+        Cond::E => (X3, 6, true),
+        Cond::Ne => (X3, 6, false),
+        Cond::S => (X3, 7, true),
+        Cond::Ns => (X3, 7, false),
+        Cond::P => (X3, 2, true),
+        Cond::Np => (X3, 2, false),
+        Cond::Be | Cond::A => {
+            // bit6 := ZF | CF  (CF deslocado da posição 0 para a 6)
+            asm.lsl_imm_w(X4, X3, 6);
+            asm.orr_reg_w(X4, X4, X3);
+            (X4, 6, matches!(cond, Cond::Be))
+        }
+        Cond::L | Cond::Ge => {
+            // bit7 := SF ^ OF  (OF deslocado da posição 11 para a 7)
+            asm.lsr_imm_w(X4, X3, 4);
+            asm.eor_reg_w(X4, X4, X3);
+            (X4, 7, matches!(cond, Cond::L))
+        }
+        Cond::Le | Cond::G => {
+            // bit6 := ZF | (SF ^ OF): `X3 ^ (X3>>4)` alinha OF na posição do
+            // SF (bit7) e na do ZF... `>>1` traz SF^OF para a posição 6, e o
+            // `OR` com o EFLAGS cru soma o ZF.
+            asm.lsr_imm_w(X4, X3, 4);
+            asm.eor_reg_w(X4, X4, X3);
+            asm.lsr_imm_w(X4, X4, 1);
+            asm.orr_reg_w(X4, X4, X3);
+            (X4, 6, matches!(cond, Cond::Le))
+        }
+    };
+    asm.ubfm_w(X4, src, bit, bit);
+    when_one
 }
 
 /// Mapeia uma condição x86 para o código de condição do AArch64, **somente**
@@ -670,6 +1459,22 @@ fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
             Cond::G => GT,  // !Z && N==0
             Cond::B | Cond::Ae | Cond::O | Cond::No | Cond::P | Cond::Np => return None,
         },
+        FlagOp::IncDec => match cond {
+            // `C` do host ≠ CF do x86 (o inc/dec preserva o CF): condições
+            // com CF não são decidíveis pelo NZCV.
+            Cond::B | Cond::Ae | Cond::Be | Cond::A => return None,
+            Cond::O => VS,
+            Cond::No => VC,
+            Cond::E => EQ,
+            Cond::Ne => NE,
+            Cond::S => MI,
+            Cond::Ns => PL,
+            Cond::L => LT,
+            Cond::Ge => GE,
+            Cond::Le => LE,
+            Cond::G => GT,
+            Cond::P | Cond::Np => return None,
+        },
     })
 }
 
@@ -679,8 +1484,9 @@ fn arm_cond(cond: Cond, op: FlagOp) -> Option<u32> {
 /// bits** (o `mov_r_m`/`mov_m_r` domina o jogo). O acesso direto à memória é
 /// protegido pelo slot `W_FAULT_INFO` + handler de SIGSEGV: se o endereço não
 /// estiver mapeado, o host retoma no interpretador na instrução exata
-/// (precise resume). Operações de 8/16 bits continuam no interpretador
-/// (evita flags e semânticas erradas). `jmp`/`jcc`/`call`/`ret` são tratados
+/// (precise resume). ALU de 8/16 bits é traduzida com o valor no topo do
+/// registrador (`<<24`/`<<16`, kinds `KIND_*8`/`KIND_*16`).
+/// `jmp`/`jcc`/`call`/`ret` são tratados
 /// antes desta função (ver `translate`) e nunca chegam aqui.
 ///
 /// ALU com memória: `add`/`sub`/`and`/`or`/`xor`/`cmp`/`test` e `inc`/`dec`
@@ -709,6 +1515,23 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
     let alu_ok = |dst: &Operand, src: &Operand| {
         (is_reg32(dst) && (reg_or_imm(src) || mem32(src)))
             || (mem32(dst) && reg_or_imm(src))
+    };
+    // ALU de 8 bits: destino byte (registrador `Reg8` ou memória de 1 byte),
+    // fonte byte ou imediato. O emissor posiciona o byte no TOPO do
+    // registrador (`<<24`) para SF/ZF/CF/OF do host coincidirem com os do
+    // x86 de 8 bits (ver o braço `Add`/`Sub` de `emit_insn`).
+    let byte_op = |o: &Operand| {
+        matches!(o, Operand::Reg8(_)) || matches!(o, Operand::Mem(m) if m.size == 1)
+    };
+    let byte_alu_ok = |dst: &Operand, src: &Operand| {
+        byte_op(dst) && (byte_op(src) || imm(src).is_some())
+    };
+    // ALU de 16 bits: mesmo truque do topo (`<<16`) do caminho de 8 bits.
+    let op16_op = |o: &Operand| {
+        matches!(o, Operand::Reg16(_)) || matches!(o, Operand::Mem(m) if m.size == 2)
+    };
+    let alu16_ok = |dst: &Operand, src: &Operand| {
+        op16_op(dst) && (op16_op(src) || imm(src).is_some())
     };
     match insn {
         Insn::Nop => true,
@@ -752,13 +1575,35 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         Insn::Pop(_) => true,
         Insn::Leave => true,
         Insn::Add { dst, src }
+        | Insn::Adc { dst, src }
+        | Insn::Sbb { dst, src }
         | Insn::Sub { dst, src }
         | Insn::And { dst, src }
         | Insn::Or { dst, src }
         | Insn::Xor { dst, src }
         | Insn::Cmp { dst, src }
-        | Insn::Test { dst, src } => alu_ok(dst, src),
-        Insn::Inc(op) | Insn::Dec(op) => reg_or_imm(op) || mem32(op),
+        | Insn::Test { dst, src } => {
+            alu_ok(dst, src) || byte_alu_ok(dst, src) || alu16_ok(dst, src)
+        }
+        Insn::Inc(op) | Insn::Dec(op) => {
+            reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op)
+        }
+        // `neg` (flags de subtração a partir de 0) e `not` (sem flags).
+        Insn::Neg(op) | Insn::Not(op) => {
+            reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op)
+        }
+        // Sem flags, sem memória: `fwait` é nop (FPU síncrona), `cdq`/`cwde`
+        // são shifts de sinal de registrador, `sahf`/`lahf` leem/gravam o
+        // slot 9 / o AH (ver `emit_insn`).
+        Insn::Fwait | Insn::Cdq | Insn::Cwde | Insn::Sahf | Insn::Lahf => true,
+        // Tratados no pré-tratamento do `translate` (laço nativo / DF).
+        Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) | Insn::Cld | Insn::Std => true,
+        // Forma válida; a decisão por flags é do pré-tratamento em
+        // `translate` (NZCV/EFLAGS), que termina o bloco se não der.
+        Insn::Setcc { dst, .. } => byte_op(dst),
+        Insn::Cmov { dst, src, .. } => {
+            (is_reg32(dst) || mem32(dst)) && (is_reg32(src) || mem32(src))
+        }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
             (is_reg32(dst) || mem32(dst))
                 && matches!(count, ShiftCount::One | ShiftCount::Imm(_))
@@ -1019,6 +1864,8 @@ fn sets_flags_insn(insn: &Insn) -> bool {
     matches!(
         insn,
         Insn::Add { .. }
+            | Insn::Adc { .. }
+            | Insn::Sbb { .. }
             | Insn::Sub { .. }
             | Insn::And { .. }
             | Insn::Or { .. }
@@ -1027,6 +1874,7 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Test { .. }
             | Insn::Inc(_)
             | Insn::Dec(_)
+            | Insn::Neg(_)
             | Insn::Shl { .. }
             | Insn::Shr { .. }
             | Insn::Sar { .. }
@@ -1038,14 +1886,26 @@ fn sets_flags_insn(insn: &Insn) -> bool {
 /// Kind de flags (`W_KIND`) que uma instrução grava — usado pelo guarda do
 /// `imul` (só pode seguir outro `imul`) e pelo `flags_to_x86`.
 fn flag_kind(insn: &Insn) -> u32 {
+    // Kind por tamanho do destino: 1 → *8, 2 → *16, demais → 32 bits.
+    let dst8_16_32 = |dst: &Operand, k8: u32, k16: u32, k32: u32| match op_size(dst) {
+        Some(1) => k8,
+        Some(2) => k16,
+        _ => k32,
+    };
     match insn {
-        Insn::Add { .. } => KIND_ADD,
-        Insn::Sub { .. } | Insn::Cmp { .. } => KIND_SUB,
-        Insn::And { .. } | Insn::Or { .. } | Insn::Xor { .. } | Insn::Test { .. } => {
-            KIND_LOGIC
+        Insn::Add { dst, .. } => dst8_16_32(dst, KIND_ADD8, KIND_ADD16, KIND_ADD),
+        Insn::Adc { dst, .. } => dst8_16_32(dst, KIND_ADC8, KIND_ADC16, KIND_ADC),
+        Insn::Sbb { dst, .. } => dst8_16_32(dst, KIND_SBB8, KIND_SBB16, KIND_SBB),
+        Insn::Sub { dst, .. } | Insn::Cmp { dst, .. } => {
+            dst8_16_32(dst, KIND_SUB8, KIND_SUB16, KIND_SUB)
         }
-        Insn::Inc(_) => KIND_INC,
-        Insn::Dec(_) => KIND_DEC,
+        Insn::Neg(op) => dst8_16_32(op, KIND_SUB8, KIND_SUB16, KIND_SUB),
+        Insn::And { dst, .. }
+        | Insn::Or { dst, .. }
+        | Insn::Xor { dst, .. }
+        | Insn::Test { dst, .. } => dst8_16_32(dst, KIND_LOGIC8, KIND_LOGIC16, KIND_LOGIC),
+        Insn::Inc(op) => dst8_16_32(op, KIND_INC8, KIND_INC16, KIND_INC),
+        Insn::Dec(op) => dst8_16_32(op, KIND_DEC8, KIND_DEC16, KIND_DEC),
         Insn::Shl { .. } => KIND_SHIFT_SHL,
         Insn::Shr { .. } => KIND_SHIFT_SHR,
         Insn::Sar { .. } => KIND_SHIFT_SAR,
@@ -1069,7 +1929,10 @@ fn flag_kind(insn: &Insn) -> u32 {
 /// para o eip absoluto, `movz`+`str` para o count) — no loop quente do
 /// jogo (Morton, ~12 acessos à pilha a cada 15 instruções) o guarda era
 /// ~metade do custo do bloco.
-fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32) {
+fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32, dirty: u32, regalloc: bool) {
+    // Precise resume: os GPRs alocados sujos precisam estar nos slots antes
+    // do acesso que pode faltar (o interpretador retoma daqui).
+    emit_spill_alloc(asm, dirty, regalloc);
     debug_assert!(
         delta < 1024,
         "delta do guarda de fault fora do alcance: {delta}"
@@ -1132,12 +1995,17 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32) {
 /// tradutor só decide um `jcc` nativamente com flags do próprio bloco
 /// (`last_flag`), e o bloco-alvo nunca começa com um `jcc` nativo sem
 /// antes mexer em flags.
-fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>) {
+fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>, spill_mask: u32, regalloc: bool) {
     use crate::aarch64::cond;
     asm.ldr_w(X10, X0, W_COUNT * 4);
     asm.cmp_imm_w(X10, CHAIN_LIMIT);
     let bhs_pos = asm.len();
     asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo preenchido abaixo
+    // Spill ANTES do salto: o destino pode ser um bloco não-regalloc (lê os
+    // slots) — os valores dirty precisam estar no array ao entrar nele. No
+    // caminho de volta ao despachante o spill do ret_pos é redundante, mas
+    // idempotente (mesmos valores).
+    emit_spill_alloc(asm, spill_mask, regalloc);
     asm.str_x(30, X0, W_SAVED_LR * 4); // X30 -> slots 16..=17 (salva o LR)
     asm.mov_reg_x(X5, X0); // salva o array
     asm.mov_reg_x(X6, X1); // salva a base do guest
@@ -1154,6 +2022,12 @@ fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>) {
     asm.cbz_w(X7, 0); // preenchido abaixo
     asm.br_x(X7);
     let ret_pos = asm.len();
+    emit_spill_alloc(asm, spill_mask, regalloc);
+    // Restaura X19–X22 do chamador (salvos no prólogo de entrada do
+    // despachante — sempre executou neste despacho, ver o prólogo).
+    asm.ldp_x(X19, X20, 31, 0);
+    asm.ldp_x(X21, X22, 31, 16);
+    asm.add_imm_x_sp(31, 31, 32);
     asm.ret();
     asm.patch_bcond(bhs_pos, ret_pos);
     asm.patch_bcond(cbz_pos, ret_pos);
@@ -1166,12 +2040,12 @@ fn emit_chain(asm: &mut Asm, links: &mut Vec<(usize, usize)>) {
 /// Se o store faltar, o estado sincronizado é o pré-`push` e o interpretador
 /// reexecuta a instrução (faltando dentro dela, com `esp` já decrementado),
 /// exatamente como sem JIT.
-fn emit_push_xval(asm: &mut Asm) {
+fn emit_push_xval(asm: &mut Asm, val_reg: u32) {
     asm.ldr_w(X3, X0, 4 * 4); // esp
     asm.sub_imm_x_sp(X3, X3, 4);
     // ponteiro do host = base do guest + esp
     asm.add_x_xtw(X_EA, X1, X3);
-    asm.str_w(X_VAL, X_EA, 0);
+    asm.str_w(val_reg, X_EA, 0);
     asm.str_w(X3, X0, 4 * 4); // salva esp (só depois do store)
 }
 
@@ -1211,6 +2085,10 @@ fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
         | Insn::Xor { dst, .. }
         | Insn::Inc(dst)
         | Insn::Dec(dst)
+        | Insn::Neg(dst)
+        | Insn::Not(dst)
+        | Insn::Setcc { dst, .. }
+        | Insn::Cmov { dst, .. }
         | Insn::Shl { dst, .. }
         | Insn::Shr { dst, .. }
         | Insn::Sar { dst, .. } => match dst {
@@ -1395,7 +2273,7 @@ fn emit_fpu_set_cc(asm: &mut Asm, less: u32, eq: u32, unord: u32) {
 /// O endereço efetivo vai para `X_EA` (via `emit_ea`); o guarda de fault
 /// já foi emitido pelo `emit_insn`. Destrói `X3`/`X4` (EA) e `X_VAL`.
 fn emit_fpu_load_mem(asm: &mut Asm, m: &MemOperand, kind: X87MemKind, d: u32) {
-    emit_ea(asm, m);
+    emit_ea(asm, m, false);
     match kind {
         X87MemKind::F32 => {
             asm.ldr_s(d, X_EA, 0);
@@ -1423,7 +2301,7 @@ fn emit_fpu_load_mem(asm: &mut Asm, m: &MemOperand, kind: X87MemKind, d: u32) {
 /// Escreve `Dd` na memória (`m`), conforme `kind`. Destrói `X3`/`X4` (EA)
 /// e `X_VAL` (e `D_TMP` para F32).
 fn emit_fpu_store_mem(asm: &mut Asm, m: &MemOperand, kind: X87MemKind, d: u32) {
-    emit_ea(asm, m);
+    emit_ea(asm, m, false);
     match kind {
         X87MemKind::F32 => {
             asm.fcvt_s_d(D_TMP, d);
@@ -1660,17 +2538,17 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
             asm.str_w(X10, X0, 0);
         }
         StoreStatusMem(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.ldr_w(X10, X0, W_FPU_STATUS * 4);
             asm.strh_w(X10, X_EA, 0);
         }
         StoreControlMem(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.ldr_w(X10, X0, W_FPU_CONTROL * 4);
             asm.strh_w(X10, X_EA, 0);
         }
         LoadControlMem(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.ldrh_w(X10, X_EA, 0);
             asm.str_w(X10, X0, W_FPU_CONTROL * 4);
         }
@@ -1729,35 +2607,67 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
     }
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
+fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32) {
     // Guarda de fault: antes de qualquer acesso à memória do guest, grava
     // o offset desta instrução e quantas instruções já foram completadas.
     // Se o acesso faltar, `run_block` retoma exatamente aqui, com o estado
     // parcial já sincronizado (precise resume). Ver o design em
     // `out/validate-render/jit-speed-findings.md` §2.
     if insn_touches_mem(insn) {
-        emit_fault_guard(asm, delta, count_before);
+        emit_fault_guard(asm, delta, count_before, dirty, regalloc);
     }
     match insn {
         Insn::Nop => {}
         Insn::Mov { dst, src } => {
-            load_op(asm, src, X_VAL);
-            store_op(asm, dst, X_VAL);
+            let r = load_op(asm, src, X_VAL, regalloc);
+            store_op(asm, dst, r, regalloc);
         }
         Insn::Add { dst, src } | Insn::Sub { dst, src } => {
-            load_op(asm, dst, X_VAL);
-            load_op(asm, src, X_VAL2);
-            asm.str_w(X_VAL, X0, W_OPA * 4);
-            asm.str_w(X_VAL2, X0, W_OPB * 4);
+            let (shift, bits) = top_shift(dst);
+            let byte = shift != 0;
+            let rd = load_op(asm, dst, X_VAL, regalloc);
+            let rs = load_op(asm, src, X_VAL2, regalloc);
+            if byte {
+                // Byte no topo: N=SF, Z, C=CF e V=OF do host passam a ser os
+                // do x86 de 8 bits (o carry para fora do bit 31 é o carry
+                // para fora do bit 7; idem o V, carry-in do bit 31 = do 7).
+                // Os metadados de flags guardam os bytes SEM deslocar — o
+                // `flags_to_x86` reconstrói AF/PF com `size = 1`.
+                asm.ubfm_w(rd, rd, 0, bits);
+                asm.ubfm_w(rs, rs, 0, bits);
+            }
+            asm.str_w(rd, X0, W_OPA * 4);
+            asm.str_w(rs, X0, W_OPB * 4);
+            if byte {
+                asm.lsl_imm_w(rd, rd, shift);
+                asm.lsl_imm_w(rs, rs, shift);
+            }
             if matches!(insn, Insn::Add { .. }) {
-                asm.adds_reg_w(X_VAL, X_VAL, X_VAL2);
+                asm.adds_reg_w(rd, rd, rs);
             } else {
-                asm.subs_reg_w(X_VAL, X_VAL, X_VAL2);
+                asm.subs_reg_w(rd, rd, rs);
+            }
+            if byte {
+                // Resultado sem deslocar nos metadados; o valor guardado
+                // volta ao byte baixo para o `store_op`.
+                asm.lsr_imm_w(X10, rd, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                let kind = match (matches!(insn, Insn::Add { .. }), shift) {
+                    (true, 24) => KIND_ADD8,
+                    (true, _) => KIND_ADD16,
+                    (false, 24) => KIND_SUB8,
+                    (false, _) => KIND_SUB16,
+                };
+                asm.mov_imm_w(X10, kind);
+                asm.str_w(X10, X0, W_KIND * 4);
+                asm.lsr_imm_w(rd, rd, shift);
+                store_op(asm, dst, rd, regalloc);
+                return;
             }
             // Metadados de flags ANTES do store: se o destino for memória e
             // o store faltar, o interpretador já teria as flags novas (ele
             // calcula as flags antes de escrever o destino).
-            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.str_w(rd, X0, W_RES * 4);
             let kind = if matches!(insn, Insn::Add { .. }) {
                 KIND_ADD
             } else {
@@ -1765,54 +2675,169 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             };
             asm.mov_imm_w(X10, kind);
             asm.str_w(X10, X0, W_KIND * 4);
-            store_op(asm, dst, X_VAL);
+            store_op(asm, dst, rd, regalloc);
         }
         Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
-            load_op(asm, dst, X_VAL);
-            load_op(asm, src, X_VAL2);
-            match insn {
-                Insn::And { .. } => asm.ands_reg_w(X_VAL, X_VAL, X_VAL2),
-                Insn::Or { .. } => asm.orrs_reg_w(X_VAL, X_VAL, X_VAL2),
-                _ => asm.eor_reg_w(X_VAL, X_VAL, X_VAL2),
+            let (shift, bits) = top_shift(dst);
+            let byte = shift != 0;
+            let rd = load_op(asm, dst, X_VAL, regalloc);
+            let rs = load_op(asm, src, X_VAL2, regalloc);
+            if byte {
+                asm.ubfm_w(rd, rd, 0, bits);
+                asm.ubfm_w(rs, rs, 0, bits);
+                asm.lsl_imm_w(rd, rd, shift);
+                asm.lsl_imm_w(rs, rs, shift);
             }
-            asm.str_w(X_VAL, X0, W_RES * 4);
-            asm.mov_imm_w(X10, KIND_LOGIC);
-            asm.str_w(X10, X0, W_KIND * 4);
-            store_op(asm, dst, X_VAL);
+            match insn {
+                Insn::And { .. } => asm.ands_reg_w(rd, rd, rs),
+                Insn::Or { .. } => asm.orr_reg_w(rd, rd, rs),
+                _ => asm.eor_reg_w(rd, rd, rs),
+            }
+            // `orr`/`eor` de registrador deslocado NÃO têm forma com S no
+            // AArch64: o NZCV ficaria obsoleto para o `jcc` seguinte.
+            // `ANDS tmp, res, res` reproduz exatamente as flags x86 das
+            // lógicas (N/Z do resultado, C=V=0) — no modo byte o resultado
+            // ainda está no topo, então N=SF e Z valem para os 8 bits.
+            if !matches!(insn, Insn::And { .. }) {
+                asm.ands_reg_w(X10, rd, rd);
+            }
+            if byte {
+                asm.lsr_imm_w(X10, rd, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+                asm.str_w(X10, X0, W_KIND * 4);
+                asm.lsr_imm_w(rd, rd, shift);
+            } else {
+                asm.str_w(rd, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_LOGIC);
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
+            store_op(asm, dst, rd, regalloc);
         }
         Insn::Cmp { dst, src } => {
-            load_op(asm, dst, X_VAL);
-            load_op(asm, src, X_VAL2);
-            asm.str_w(X_VAL, X0, W_OPA * 4);
-            asm.str_w(X_VAL2, X0, W_OPB * 4);
-            asm.subs_reg_w(X_VAL, X_VAL, X_VAL2);
-            asm.str_w(X_VAL, X0, W_RES * 4);
-            asm.mov_imm_w(X10, KIND_SUB);
+            let (shift, bits) = top_shift(dst);
+            let byte = shift != 0;
+            let rd = load_op_scratch(asm, dst, X_VAL, regalloc);
+            let rs = load_op(asm, src, X_VAL2, regalloc);
+            if byte {
+                asm.ubfm_w(rd, rd, 0, bits);
+                asm.ubfm_w(rs, rs, 0, bits);
+            }
+            asm.str_w(rd, X0, W_OPA * 4);
+            asm.str_w(rs, X0, W_OPB * 4);
+            if byte {
+                asm.lsl_imm_w(rd, rd, shift);
+                asm.lsl_imm_w(rs, rs, shift);
+            }
+            asm.subs_reg_w(rd, rd, rs);
+            if byte {
+                asm.lsr_imm_w(X10, rd, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
+            } else {
+                asm.str_w(X_VAL, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_SUB);
+            }
             asm.str_w(X10, X0, W_KIND * 4);
         }
         Insn::Test { dst, src } => {
-            load_op(asm, dst, X_VAL);
-            load_op(asm, src, X_VAL2);
-            asm.ands_reg_w(X_VAL, X_VAL, X_VAL2);
-            asm.str_w(X_VAL, X0, W_RES * 4);
-            asm.mov_imm_w(X10, KIND_LOGIC);
+            let (shift, bits) = top_shift(dst);
+            let byte = shift != 0;
+            let rd = load_op_scratch(asm, dst, X_VAL, regalloc);
+            let rs = load_op(asm, src, X_VAL2, regalloc);
+            if byte {
+                asm.ubfm_w(rd, rd, 0, bits);
+                asm.ubfm_w(rs, rs, 0, bits);
+                asm.lsl_imm_w(rd, rd, shift);
+                asm.lsl_imm_w(rs, rs, shift);
+            }
+            asm.ands_reg_w(rd, rd, rs);
+            if byte {
+                asm.lsr_imm_w(X10, rd, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+            } else {
+                asm.str_w(X_VAL, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_LOGIC);
+            }
             asm.str_w(X10, X0, W_KIND * 4);
         }
         Insn::Inc(op) | Insn::Dec(op) => {
-            load_op(asm, op, X_VAL);
+            let (shift, bits) = top_shift(op);
+            let byte = shift != 0;
+            let r = load_op(asm, op, X_VAL, regalloc);
             let inc = matches!(insn, Insn::Inc(_));
-            asm.str_w(X_VAL, X0, W_OPA * 4);
+            if byte {
+                asm.ubfm_w(r, r, 0, bits);
+            }
+            asm.str_w(r, X0, W_OPA * 4);
             asm.mov_imm_w(X10, 1);
             asm.str_w(X10, X0, W_OPB * 4);
-            if inc {
-                asm.adds_imm_w(X_VAL, X_VAL, 1);
-            } else {
-                asm.subs_imm_w(X_VAL, X_VAL, 1);
+            if byte {
+                // Byte no topo: `ADDS`/`SUBS` de `1<<24` reproduz N/Z/V de
+                // 8 bits (o C do host é ignorado — o `flags_to_x86`
+                // preserva o CF de entrada, como no x86).
+                asm.lsl_imm_w(r, r, shift);
+                asm.mov_imm_w(X10, 1 << shift);
+                if inc {
+                    asm.adds_reg_w(r, r, X10);
+                } else {
+                    asm.subs_reg_w(r, r, X10);
+                }
+                asm.lsr_imm_w(X10, r, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                asm.mov_imm_w(X10, match (inc, shift) { (true, 24) => KIND_INC8, (true, _) => KIND_INC16, (false, 24) => KIND_DEC8, (false, _) => KIND_DEC16 });
+                asm.str_w(X10, X0, W_KIND * 4);
+                asm.lsr_imm_w(r, r, shift);
+                store_op(asm, op, r, regalloc);
+                return;
             }
-            asm.str_w(X_VAL, X0, W_RES * 4);
+            if inc {
+                asm.adds_imm_w(r, r, 1);
+            } else {
+                asm.subs_imm_w(r, r, 1);
+            }
+            asm.str_w(r, X0, W_RES * 4);
             asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
             asm.str_w(X10, X0, W_KIND * 4);
-            store_op(asm, op, X_VAL);
+            store_op(asm, op, r, regalloc);
+        }
+        Insn::Neg(op) => {
+            // `neg x` = `0 - x`: flags de subtração (kind SUB/SUB8 com
+            // `a = 0`); o `SUBS` deixa o NZCV no mapeamento `Sub`.
+            let (shift, bits) = top_shift(op);
+            let byte = shift != 0;
+            let r = load_op(asm, op, X_VAL, regalloc);
+            if byte {
+                asm.ubfm_w(r, r, 0, bits);
+            }
+            asm.mov_imm_w(X10, 0);
+            asm.str_w(X10, X0, W_OPA * 4);
+            asm.str_w(r, X0, W_OPB * 4);
+            if byte {
+                asm.lsl_imm_w(r, r, shift);
+            }
+            asm.mov_imm_w(X_VAL2, 0);
+            asm.subs_reg_w(r, X_VAL2, r);
+            if byte {
+                asm.lsr_imm_w(X10, r, shift);
+                asm.str_w(X10, X0, W_RES * 4);
+                asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
+                asm.lsr_imm_w(r, r, shift);
+            } else {
+                asm.str_w(r, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_SUB);
+            }
+            asm.str_w(X10, X0, W_KIND * 4);
+            store_op(asm, op, r, regalloc);
+        }
+        Insn::Not(op) => {
+            // Sem flags: `~x` via `EOR` com tudo-1 (o `store_op` mascara
+            // para o tamanho do destino).
+            let r = load_op(asm, op, X_VAL, regalloc);
+            asm.mov_imm_w(X_VAL2, 0xFFFF_FFFF);
+            asm.eor_reg_w(r, r, X_VAL2);
+            store_op(asm, op, r, regalloc);
         }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
             // Contagem efetiva (o interpretador mascara com & 31).
@@ -1833,13 +2858,13 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
                 // load/store ainda é necessário (o endereço pode faltar);
                 // para registrador é um no-op total.
                 if is_mem(dst) {
-                    load_op(asm, dst, X_VAL);
-                    store_op(asm, dst, X_VAL);
+                    let r = load_op(asm, dst, X_VAL, regalloc);
+                    store_op(asm, dst, r, regalloc);
                 }
             } else {
-                load_op(asm, dst, X_VAL);
+                let r = load_op(asm, dst, X_VAL, regalloc);
                 // Valor original e contagem para o cálculo de CF/OF no host.
-                asm.str_w(X_VAL, X0, W_OPA * 4);
+                asm.str_w(r, X0, W_OPA * 4);
                 asm.mov_imm_w(X10, n);
                 asm.str_w(X10, X0, W_OPB * 4);
                 match dir {
@@ -1848,15 +2873,15 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
                             // `ADDS x,x`: as flags do shl-by-1 são exatamente
                             // as de uma soma (C=CF, V=OF, N=SF, Z=ZF), então
                             // o NZCV fica vivo para um `jcc` seguinte.
-                            asm.adds_reg_w(X_VAL, X_VAL, X_VAL);
+                            asm.adds_reg_w(r, r, r);
                         } else {
-                            asm.lsl_imm_w(X_VAL, X_VAL, n);
+                            asm.lsl_imm_w(r, r, n);
                         }
                     }
-                    1 => asm.lsr_imm_w(X_VAL, X_VAL, n),
-                    _ => asm.asr_imm_w(X_VAL, X_VAL, n),
+                    1 => asm.lsr_imm_w(r, r, n),
+                    _ => asm.asr_imm_w(r, r, n),
                 }
-                asm.str_w(X_VAL, X0, W_RES * 4);
+                asm.str_w(r, X0, W_RES * 4);
                 let kind = match dir {
                     0 => KIND_SHIFT_SHL,
                     1 => KIND_SHIFT_SHR,
@@ -1864,7 +2889,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
                 };
                 asm.mov_imm_w(X10, kind);
                 asm.str_w(X10, X0, W_KIND * 4);
-                store_op(asm, dst, X_VAL);
+                store_op(asm, dst, r, regalloc);
             }
         }
         Insn::Imul { dst, src, imm } => {
@@ -1872,63 +2897,54 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             let Some(d) = dst else {
                 unreachable!("imul de 1 operando não é traduzido");
             };
-            if let Some(iv) = imm {
-                // 3 operandos: prod = src * imm.
-                load_op(asm, src, X_VAL);
+            let (rd, rs) = if let Some(iv) = imm {
+                // 3 operandos: prod = src * imm. A fonte vai p/ scratch:
+                // o produto é escrito no destino, que pode ser a fonte.
+                let rs = load_op_scratch(asm, src, X_VAL, regalloc);
                 asm.mov_imm_w(X_VAL2, *iv as u32);
+                (rs, X_VAL2)
             } else {
                 // 2 operandos: prod = dst * src.
-                load_op(asm, d, X_VAL);
-                load_op(asm, src, X_VAL2);
-            }
-            asm.str_w(X_VAL, X0, W_OPA * 4);
-            asm.str_w(X_VAL2, X0, W_OPB * 4);
-            asm.mul_w(X_VAL, X_VAL, X_VAL2);
-            asm.str_w(X_VAL, X0, W_RES * 4);
+                let rd = load_op(asm, d, X_VAL, regalloc);
+                let rs = load_op(asm, src, X_VAL2, regalloc);
+                (rd, rs)
+            };
+            asm.str_w(rd, X0, W_OPA * 4);
+            asm.str_w(rs, X0, W_OPB * 4);
+            asm.mul_w(rd, rd, rs);
+            asm.str_w(rd, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_IMUL);
             asm.str_w(X10, X0, W_KIND * 4);
-            store_op(asm, d, X_VAL);
+            store_op(asm, d, rd, regalloc);
         }
         Insn::Lea { dst, mem } => {
             // Só calcula o endereço efetivo (sem acesso à memória) e guarda
             // no registrador de destino. Não mexe em flags.
-            emit_ea_raw(asm, mem);
+            emit_ea_raw(asm, mem, regalloc);
             if mem.seg == 0x64 {
                 // fs_base = X2 - X1 (o JIT recebe o ponteiro FS em X2 e a
                 // base do guest em X1).
                 asm.sub_reg_x(X4, X2, X1);
                 asm.add_reg_w(X3, X3, X4);
             }
-            store_op(asm, &Operand::Reg32(*dst), X3);
+            store_op(asm, &Operand::Reg32(*dst), X3, regalloc);
         }
         Insn::Movzx { dst, src } | Insn::Movsx { dst, src } => {
             // Não mexe em flags. `Reg8` idx 4..7 (ah/ch/dh/bh) é bits [15:8]
             // do registrador correspondente (ver `reg8_get` no interpretador).
             let sx = matches!(insn, Insn::Movsx { .. });
             match src {
-                Operand::Reg8(i) => {
-                    let (reg, immr, imms) = if *i < 4 {
-                        (*i, 0, 7)
-                    } else {
-                        (*i - 4, 8, 15)
-                    };
-                    asm.ldr_w(X_VAL, X0, reg as u32 * 4);
+                Operand::Reg8(_) | Operand::Reg16(_) => {
+                    // `load_op` já extrai com zero-extensão (movzx pronto);
+                    // movsx sinaliza a partir do bit de sinal do tamanho.
+                    let r = load_op(asm, src, X_VAL, regalloc);
                     if sx {
-                        asm.sbfm_w(X_VAL, X_VAL, immr, imms);
-                    } else {
-                        asm.ubfm_w(X_VAL, X_VAL, immr, imms);
-                    }
-                }
-                Operand::Reg16(i) => {
-                    asm.ldr_w(X_VAL, X0, *i as u32 * 4);
-                    if sx {
-                        asm.sbfm_w(X_VAL, X_VAL, 0, 15);
-                    } else {
-                        asm.ubfm_w(X_VAL, X_VAL, 0, 15);
+                        let imms = if matches!(src, Operand::Reg8(_)) { 7 } else { 15 };
+                        asm.sbfm_w(r, r, 0, imms);
                     }
                 }
                 Operand::Mem(m) => {
-                    emit_ea(asm, m);
+                    emit_ea(asm, m, regalloc);
                     if m.size == 1 {
                         asm.ldrb_w(X_VAL, X_EA, 0);
                     } else {
@@ -1941,19 +2957,19 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
                 }
                 _ => unreachable!("movzx/movsx com fonte inválida"),
             }
-            store_op(asm, dst, X_VAL);
+            store_op(asm, dst, X_VAL, regalloc);
         }
         Insn::Push(op) => {
-            load_op(asm, op, X_VAL);
+            let r = load_op(asm, op, X_VAL, regalloc);
             // O `esp` do array só é atualizado DEPOIS do store: se o store
             // faltar, o estado sincronizado é o pré-`push` — o interpretador
             // reexecuta a instrução e falta dentro dela (com `esp` já
             // decrementado), exatamente como sem JIT. Ver §2 do design.
-            emit_push_xval(asm);
+            emit_push_xval(asm, r);
         }
         Insn::Pop(i) => {
             emit_pop_xval(asm, 0);
-            store_op(asm, &Operand::Reg32(*i), X_VAL);
+            store_op(asm, &Operand::Reg32(*i), X_VAL, regalloc);
         }
         Insn::Leave => {
             // esp = ebp; ebp = [esp]; esp += 4
@@ -1965,8 +2981,74 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32) {
             asm.add_imm_x_sp(X3, X3, 4);
             asm.str_w(X3, X0, 4 * 4);
         }
-        Insn::X87(x) => emit_x87(asm, x),
-        Insn::Sse(s) => emit_sse(asm, s),
+        Insn::Cld => {
+            // DF := 0 no slot 9 (os laços de string leem daqui).
+            asm.ldr_w(X_VAL, X0, 9 * 4);
+            asm.mov_imm_w(X10, 0x400);
+            asm.bic_reg_w(X_VAL, X_VAL, X10);
+            asm.str_w(X_VAL, X0, 9 * 4);
+        }
+        Insn::Std => {
+            asm.ldr_w(X_VAL, X0, 9 * 4);
+            asm.mov_imm_w(X10, 0x400);
+            asm.orr_reg_w(X_VAL, X_VAL, X10);
+            asm.str_w(X_VAL, X0, 9 * 4);
+        }
+        Insn::Cdq => {
+            // EDX = sinal de EAX (0 ou ~0): shift aritmético por 31.
+            let r = load_op(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.asr_imm_w(X_VAL, r, 31);
+            store_op(asm, &Operand::Reg32(2), X_VAL, regalloc);
+        }
+        Insn::Cwde => {
+            // EAX = sinal do AX (bit 15) estendido para 32 bits.
+            let r = load_op(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.sbfm_w(X_VAL, r, 0, 15);
+            store_op(asm, &Operand::Reg32(0), X_VAL, regalloc);
+        }
+        Insn::Sahf => {
+            // Slot 9 := (slot9 & !0xFF) | (AH & 0xD5) — espelha o
+            // interpretador (SF:ZF:AF:PF:CF nas mesmas posições).
+            let r = load_op(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.ubfm_w(X_VAL, r, 8, 15);
+            asm.mov_imm_w(X10, 0xD5);
+            asm.and_reg_w(X_VAL, X_VAL, X10);
+            asm.ldr_w(X_VAL2, X0, 9 * 4);
+            asm.mov_imm_w(X10, 0xFF);
+            asm.bic_reg_w(X_VAL2, X_VAL2, X10);
+            asm.orr_reg_w(X_VAL2, X_VAL2, X_VAL);
+            asm.str_w(X_VAL2, X0, 9 * 4);
+        }
+        Insn::Lahf => {
+            // AH := (EFLAGS & 0xD5) | 0x02 (o bit 1 é sempre 1 no x86).
+            asm.ldr_w(X_VAL, X0, 9 * 4);
+            asm.mov_imm_w(X10, 0xD5);
+            asm.and_reg_w(X_VAL, X_VAL, X10);
+            asm.mov_imm_w(X10, 0x02);
+            asm.orr_reg_w(X_VAL, X_VAL, X10);
+            store_op(asm, &Operand::Reg8(4), X_VAL, regalloc);
+        }
+        Insn::X87(x) => {
+            // Blocos com x87/SSE não usam regalloc (decidido no translate),
+            // então isto é só segurança: garante slots atuais mesmo se a
+            // decisão mudar.
+            if regalloc {
+                emit_spill_alloc(asm, dirty, regalloc);
+            }
+            emit_x87(asm, x);
+            if regalloc {
+                emit_reload_alloc(asm, regalloc);
+            }
+        }
+        Insn::Sse(s) => {
+            if regalloc {
+                emit_spill_alloc(asm, dirty, regalloc);
+            }
+            emit_sse(asm, s);
+            if regalloc {
+                emit_reload_alloc(asm, regalloc);
+            }
+        }
         _ => {}
     }
 }
@@ -1999,7 +3081,7 @@ fn emit_xmm_store_q(asm: &mut Asm, q: u32, i: u8) {
 fn emit_xmm_src(asm: &mut Asm, q: u32, src: u8, mem: &Option<MemOperand>) {
     match mem {
         Some(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.ldr_q(q, X_EA, 0);
         }
         None => emit_xmm_load_q(asm, q, src),
@@ -2043,7 +3125,7 @@ fn emit_fp_arith_vec(
 fn emit_fp_src_scalar(asm: &mut Asm, q: u32, src: u8, mem: &Option<MemOperand>, single: bool) {
     match mem {
         Some(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             if single {
                 asm.ldr_w(X10, X_EA, 0);
                 asm.fmov_s_w(q, X10);
@@ -2437,13 +3519,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
     match s {
         // -- (a) moves -------------------------------------------------
         Load { dst, mem, .. } => {
-            emit_ea(asm, mem);
+            emit_ea(asm, mem, false);
             asm.ldr_q(Q_A, X_EA, 0);
             emit_xmm_store_q(asm, Q_A, *dst);
         }
         Store { src, mem, .. } => {
             emit_xmm_load_q(asm, Q_A, *src);
-            emit_ea(asm, mem);
+            emit_ea(asm, mem, false);
             asm.str_q(Q_A, X_EA, 0);
         }
         MovReg { dst, src } => {
@@ -2452,7 +3534,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         }
         Movd { dst, mem, src_xmm } => {
             if let Some(m) = mem {
-                emit_ea(asm, m);
+                emit_ea(asm, m, false);
                 asm.ldr_w(X10, X_EA, 0);
                 asm.str_w(X10, X0, xmm_off(*dst));
                 emit_xmm_zero_words(asm, *dst, 1);
@@ -2472,7 +3554,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 asm.str_w(X10, X0, xmm_off(*dst));
             } else if let Some(m) = mem {
                 // de memória: lane 0 = m32, lanes 1..3 zeradas.
-                emit_ea(asm, m);
+                emit_ea(asm, m, false);
                 asm.ldr_w(X10, X_EA, 0);
                 asm.str_w(X10, X0, xmm_off(*dst));
                 emit_xmm_zero_words(asm, *dst, 1);
@@ -2481,7 +3563,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         MovssStore { src, mem } => {
             emit_xmm_load_q(asm, Q_A, *src);
             asm.umov_w(X10, Q_A, 0, 2);
-            emit_ea(asm, mem);
+            emit_ea(asm, mem, false);
             asm.str_w(X10, X_EA, 0);
         }
         MovsdLoad { dst, src_xmm, mem } => {
@@ -2492,7 +3574,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 asm.str_x(X10, X0, xmm_off(*dst));
             } else if let Some(m) = mem {
                 // de memória: double baixo = m64, double alto zerado.
-                emit_ea(asm, m);
+                emit_ea(asm, m, false);
                 asm.ldr_x(X10, X_EA, 0);
                 asm.str_x(X10, X0, xmm_off(*dst));
                 emit_xmm_zero_words(asm, *dst, 2);
@@ -2501,7 +3583,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         MovsdStore { src, mem } => {
             emit_xmm_load_q(asm, Q_A, *src);
             asm.umov_x(X10, Q_A, 0);
-            emit_ea(asm, mem);
+            emit_ea(asm, mem, false);
             asm.str_x(X10, X_EA, 0);
         }
         MovLps { dst, src, mem, high, store } => {
@@ -2511,13 +3593,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 if let Some(m) = mem {
                     emit_xmm_load_q(asm, Q_A, *src);
                     asm.umov_x(X10, Q_A, half);
-                    emit_ea(asm, m);
+                    emit_ea(asm, m, false);
                     asm.str_x(X10, X_EA, 0);
                 }
             } else if let Some(m) = mem {
                 // Load de 64 bits; a outra metade é preservada.
                 emit_xmm_load_q(asm, Q_A, *dst);
-                emit_ea(asm, m);
+                emit_ea(asm, m, false);
                 asm.ldr_x(X10, X_EA, 0);
                 asm.ins_v_gpr(Q_A, half, X10, 3);
                 emit_xmm_store_q(asm, Q_A, *dst);
@@ -2550,7 +3632,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         MovdStore { src, mem } => {
             emit_xmm_load_q(asm, Q_A, *src);
             asm.umov_w(X10, Q_A, 0, 2);
-            emit_ea(asm, mem);
+            emit_ea(asm, mem, false);
             asm.str_w(X10, X_EA, 0);
         }
         MovQ2 { dst, src, to_xmm } => {
@@ -2568,7 +3650,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         }
         MovqXmm { dst, src_xmm, mem } => {
             if let Some(m) = mem {
-                emit_ea(asm, m);
+                emit_ea(asm, m, false);
                 asm.ldr_x(X10, X_EA, 0);
                 asm.str_x(X10, X0, xmm_off(*dst));
                 emit_xmm_zero_words(asm, *dst, 2);
@@ -2581,13 +3663,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             // Sem fonte: o interpretador não faz nada.
         }
         Ldmxcsr(m) => {
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.ldr_w(X10, X_EA, 0);
             asm.str_w(X10, X0, MXCSR_OFF);
         }
         Stmxcsr(m) => {
             asm.ldr_w(X10, X0, MXCSR_OFF);
-            emit_ea(asm, m);
+            emit_ea(asm, m, false);
             asm.str_w(X10, X_EA, 0);
         }
         Fence => {}
@@ -2945,7 +4027,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             // o campo `width` é ignorado): GPR ou memória.
             match mem {
                 Some(m) => {
-                    emit_ea(asm, m);
+                    emit_ea(asm, m, false);
                     asm.ldr_w(X10, X_EA, 0);
                 }
                 None => asm.ldr_w(X10, X0, *src as u32 * 4),
@@ -3046,7 +4128,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             // Fonte: 64 bits do `mm` ou da memória.
             match mem {
                 Some(m) => {
-                    emit_ea(asm, m);
+                    emit_ea(asm, m, false);
                     asm.ldr_x(X10, X_EA, 0);
                 }
                 None => asm.ldr_x(X10, X0, mm_off(*src_mm)),
@@ -3135,7 +4217,7 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         Pinsrw { dst, src_gpr, mem, imm, .. } => {
             match mem {
                 Some(m) => {
-                    emit_ea(asm, m);
+                    emit_ea(asm, m, false);
                     asm.ldrh_w(X10, X_EA, 0);
                 }
                 None => asm.ldr_w(X10, X0, *src_gpr as u32 * 4),
@@ -3163,15 +4245,30 @@ fn mem_ldur_form(m: &MemOperand) -> Option<(u8, i32)> {
 
 /// Calcula o ponteiro do host para `[reg+disp]` (caminho rápido LDUR) em
 /// `X_EA`: `segbase + reg`. Destrói `W3`.
-fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8) {
+fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
     let segbase = if m.seg == 0x64 { X2 } else { X1 };
+    if regalloc {
+        if let Some(hr) = alloc_reg32(base as u32) {
+            asm.mov_reg_w(X3, hr);
+            asm.add_x_xtw(X_EA, segbase, X3);
+            return;
+        }
+    }
     asm.ldr_w(X3, X0, base as u32 * 4);
     asm.add_x_xtw(X_EA, segbase, X3);
 }
 
-fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
+fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
     match op {
-        Operand::Reg32(i) => asm.ldr_w(dst, X0, *i as u32 * 4),
+        Operand::Reg32(i) => {
+            if regalloc {
+                if let Some(hr) = alloc_reg32(*i as u32) {
+                    return hr;
+                }
+            }
+            asm.ldr_w(dst, X0, *i as u32 * 4);
+            dst
+        }
         // `Reg8` idx 4..7 (ah/ch/dh/bh) é bits [15:8] do registrador
         // correspondente (mesmo padrão do `movzx`).
         Operand::Reg8(i) => {
@@ -3180,29 +4277,62 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
             } else {
                 (*i - 4, 8, 15)
             };
+            // Com regalloc o valor vivo está no registrador host (o slot
+            // está stale): extrai dele, não do array.
+            if regalloc {
+                if let Some(hr) = alloc_reg32(reg as u32) {
+                    asm.mov_reg_w(dst, hr);
+                    asm.ubfm_w(dst, dst, immr, imms);
+                    return dst;
+                }
+            }
             asm.ldr_w(dst, X0, reg as u32 * 4);
             asm.ubfm_w(dst, dst, immr, imms);
+            dst
         }
         Operand::Reg16(i) => {
+            if regalloc {
+                if let Some(hr) = alloc_reg32(*i as u32) {
+                    asm.mov_reg_w(dst, hr);
+                    asm.ubfm_w(dst, dst, 0, 15);
+                    return dst;
+                }
+            }
             asm.ldr_w(dst, X0, *i as u32 * 4);
             asm.ubfm_w(dst, dst, 0, 15);
+            dst
         }
-        Operand::Imm(v, _) => asm.mov_imm_w(dst, *v as u32),
+        Operand::Imm(v, _) => {
+            asm.mov_imm_w(dst, *v as u32);
+            dst
+        }
         Operand::Mem(m) => {
             let size = m.size;
             if let Some((base, disp)) = mem_ldur_form(m) {
-                emit_ea_ldur(asm, m, base);
+                emit_ea_ldur(asm, m, base, regalloc);
                 asm.ldur_w(dst, X_EA, disp);
-                return;
+                return dst;
             }
-            emit_ea(asm, m);
+            emit_ea(asm, m, regalloc);
             match size {
                 1 => asm.ldrb_w(dst, X_EA, 0),
                 2 => asm.ldrh_w(dst, X_EA, 0),
                 _ => asm.ldr_w(dst, X_EA, 0),
             }
+            dst
         }
     }
+}
+
+/// Como `load_op`, mas o valor SEMPRE fica no registrador `dst`
+/// (p/ operandos que não podem ser modificados in-place: destino de
+/// `cmp`/`test`, que não escrevem o registrador do guest).
+fn load_op_scratch(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
+    let r = load_op(asm, op, dst, regalloc);
+    if r != dst {
+        asm.mov_reg_w(dst, r);
+    }
+    dst
 }
 
 /// Guarda `W src` em `op` (registrador ou memória).
@@ -3212,12 +4342,41 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32) {
 /// `X_VAL2`); o rascunho é `X_VAL2` e a máscara é `X10` (morto no caminho do
 /// `mov` — e os braços novos só são alcançáveis pelo `mov`, pois `supported`
 /// só aceita `Reg8`/`Reg16` nele).
-fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
+fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
     match op {
-        Operand::Reg32(i) => asm.str_w(src, X0, *i as u32 * 4),
+        Operand::Reg32(i) => {
+            if regalloc {
+                if let Some(hr) = alloc_reg32(*i as u32) {
+                    if src != hr {
+                        asm.mov_reg_w(hr, src);
+                    }
+                    return;
+                }
+            }
+            asm.str_w(src, X0, *i as u32 * 4);
+        }
         Operand::Reg8(i) => {
             let (reg, shift) = if *i < 4 { (*i, 0) } else { (*i - 4, 8) };
             let mask: u32 = if shift == 0 { 0xFF } else { 0xFF00 };
+            if regalloc {
+                if let Some(hr) = alloc_reg32(reg as u32) {
+                    // RMW no próprio registrador host (alias src==hr via cópia).
+                    let s = if src == hr {
+                        asm.mov_reg_w(X_VAL2, hr);
+                        X_VAL2
+                    } else {
+                        src
+                    };
+                    asm.mov_imm_w(X10, mask);
+                    asm.bic_reg_w(hr, hr, X10);
+                    if shift != 0 {
+                        asm.lsl_imm_w(s, s, shift);
+                    }
+                    asm.and_reg_w(s, s, X10);
+                    asm.orr_reg_w(hr, hr, s);
+                    return;
+                }
+            }
             asm.ldr_w(X_VAL2, X0, reg as u32 * 4);
             asm.mov_imm_w(X10, mask);
             asm.bic_reg_w(X_VAL2, X_VAL2, X10);
@@ -3229,6 +4388,21 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
             asm.str_w(X_VAL2, X0, reg as u32 * 4);
         }
         Operand::Reg16(i) => {
+            if regalloc {
+                if let Some(hr) = alloc_reg32(*i as u32) {
+                    let s = if src == hr {
+                        asm.mov_reg_w(X_VAL2, hr);
+                        X_VAL2
+                    } else {
+                        src
+                    };
+                    asm.mov_imm_w(X10, 0xFFFF);
+                    asm.bic_reg_w(hr, hr, X10);
+                    asm.and_reg_w(s, s, X10);
+                    asm.orr_reg_w(hr, hr, s);
+                    return;
+                }
+            }
             asm.ldr_w(X_VAL2, X0, *i as u32 * 4);
             asm.mov_imm_w(X10, 0xFFFF);
             asm.bic_reg_w(X_VAL2, X_VAL2, X10);
@@ -3239,11 +4413,11 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
         Operand::Mem(m) => {
             let size = m.size;
             if let Some((base, disp)) = mem_ldur_form(m) {
-                emit_ea_ldur(asm, m, base);
+                emit_ea_ldur(asm, m, base, regalloc);
                 asm.stur_w(src, X_EA, disp);
                 return;
             }
-            emit_ea(asm, m);
+            emit_ea(asm, m, regalloc);
             match size {
                 1 => asm.strb_w(src, X_EA, 0),
                 2 => asm.strh_w(src, X_EA, 0),
@@ -3259,13 +4433,31 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32) {
 /// em `X3`.
 ///
 /// Destrói `W3`/`W4`.
-fn emit_ea_raw(asm: &mut Asm, m: &MemOperand) {
+fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
     match m.base {
-        Some(b) => asm.ldr_w(X3, X0, b as u32 * 4),
+        Some(b) => {
+            if regalloc {
+                if let Some(hr) = alloc_reg32(b as u32) {
+                    asm.mov_reg_w(X3, hr);
+                } else {
+                    asm.ldr_w(X3, X0, b as u32 * 4);
+                }
+            } else {
+                asm.ldr_w(X3, X0, b as u32 * 4);
+            }
+        }
         None => asm.mov_imm_w(X3, 0),
     }
     if let Some(idx) = m.index {
-        asm.ldr_w(X4, X0, idx as u32 * 4);
+        if regalloc {
+            if let Some(hr) = alloc_reg32(idx as u32) {
+                asm.mov_reg_w(X4, hr);
+            } else {
+                asm.ldr_w(X4, X0, idx as u32 * 4);
+            }
+        } else {
+            asm.ldr_w(X4, X0, idx as u32 * 4);
+        }
         // `m.scale` é o multiplicador real (1, 2, 4, 8) → desloca por log2.
         match m.scale {
             2 => asm.lsl_imm_w(X4, X4, 1),
@@ -3285,8 +4477,8 @@ fn emit_ea_raw(asm: &mut Asm, m: &MemOperand) {
 /// já somado à base correta: `X1` para DS/SS ou `X2` para FS).
 ///
 /// Destrói `W3`/`W4`.
-fn emit_ea(asm: &mut Asm, m: &MemOperand) {
-    emit_ea_raw(asm, m);
+fn emit_ea(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
+    emit_ea_raw(asm, m, regalloc);
     let segbase = if m.seg == 0x64 { X2 } else { X1 };
     asm.add_x_xtw(X_EA, segbase, X3);
 }
@@ -3304,6 +4496,138 @@ fn op_size(op: &Operand) -> Option<u32> {
         Operand::Reg8(_) => Some(1),
         Operand::Mem(m) => Some(m.size as u32),
         Operand::Imm(_, _) => None,
+    }
+}
+
+/// Truque do operando no topo para ALU de 8/16 bits: `(shift, bits)` para
+/// posicionar o valor no topo do registrador (8 bits → shift 24, 16 bits →
+/// shift 16) e mascarar com `UBFM 0..bits`. Para 32 bits, `(0, 31)` (sem
+/// truque — o chamador só usa quando `shift != 0`).
+fn top_shift(op: &Operand) -> (u32, u32) {
+    match op_size(op) {
+        Some(1) => (24, 7),
+        Some(2) => (16, 15),
+        _ => (0, 31),
+    }
+}
+
+/// Regalloc de GPRs: EAX/ECX/EDX/EBX vivem em X19–X22 durante o bloco
+/// (callee-saved: sobrevivem aos `BL` do resolvedor e aos elos da cadeia).
+/// Entrada pelo despachante carrega do array (prólogo); entrada pela cadeia
+/// pula o prólogo (`Block::chain_offset`). Saídas ao despachante e
+/// fault-guards descarregam (`emit_spill_alloc`, só os sujos).
+/// Desligável p/ A/B (`false` = codegen antigo, byte a byte).
+/// Medido no Antz (2026-12-10): ligado em tudo (sem SSE) = 14,6s e com SSE
+/// = 15,0s contra desligado = 13,6s — o spill de EAX–EBX a cada fault-guard
+/// e salto de cadeia custa mais do que economiza em blocos com acesso
+/// frequente à memória. Por isso o uso é SELETIVO por bloco
+/// (`pre_scan_regalloc`: sem SSE/x87/string, >=8 insns, <=1/3 acessos à
+/// memória; `EMU_REGALLOC=0/1` força desligado/tudo p/ A/B).
+const REGALLOC: bool = true;
+
+/// Registrador host de um GPR alocado (eax=0, ecx=1, edx=2, ebx=3).
+fn alloc_reg32(i: u32) -> Option<u32> {
+    // `REGALLOC` é só o gate de compilação da maquinaria; o uso por bloco
+    // é decidido em `pre_scan_regalloc` (parâmetro `regalloc`).
+    match i {
+        0 => Some(X19),
+        1 => Some(X20),
+        2 => Some(X21),
+        3 => Some(X22),
+        _ => None,
+    }
+}
+
+/// Bit (na dirty-mask por índice de GPR 0..3) se o operando é um GPR alocado.
+fn alloc_bit(op: &Operand) -> u32 {
+    match op {
+        Operand::Reg32(i) => {
+            if alloc_reg32(*i as u32).is_some() {
+                1 << *i
+            } else {
+                0
+            }
+        }
+        Operand::Reg8(i) => {
+            let r = if *i < 4 { *i } else { *i - 4 };
+            if alloc_reg32(r as u32).is_some() {
+                1 << r
+            } else {
+                0
+            }
+        }
+        Operand::Reg16(i) => {
+            if alloc_reg32(*i as u32).is_some() {
+                1 << *i
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Máscara de GPRs alocados ESCRITOS por esta instrução (p/ sujar/perder a
+/// sincronia com o array). Cmp/Test não escrevem; string ops são tratadas
+/// no braço próprio (reload explícito).
+fn insn_alloc_dst(insn: &Insn) -> u32 {
+    match insn {
+        Insn::Mov { dst, .. }
+        | Insn::Movzx { dst, .. }
+        | Insn::Movsx { dst, .. }
+        | Insn::Add { dst, .. }
+        | Insn::Adc { dst, .. }
+        | Insn::Sbb { dst, .. }
+        | Insn::Sub { dst, .. }
+        | Insn::And { dst, .. }
+        | Insn::Or { dst, .. }
+        | Insn::Xor { dst, .. } => alloc_bit(dst),
+        Insn::Inc(op) | Insn::Dec(op) | Insn::Neg(op) | Insn::Not(op) => alloc_bit(op),
+        Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => alloc_bit(dst),
+        Insn::Imul { dst: Some(d), .. } => alloc_bit(d),
+        Insn::Lea { dst, .. } => {
+            if alloc_reg32(*dst as u32).is_some() {
+                1 << *dst
+            } else {
+                0
+            }
+        }
+        Insn::Pop(i) => {
+            if alloc_reg32(*i as u32).is_some() {
+                1 << *i
+            } else {
+                0
+            }
+        }
+        Insn::Setcc { dst, .. } => alloc_bit(dst),
+        Insn::Cmov { dst, .. } => alloc_bit(dst),
+        Insn::Cdq => 1 << 2,
+        Insn::Cwde => 1 << 0,
+        Insn::Lahf => 1 << 0,
+        _ => 0,
+    }
+}
+
+/// Descarrega os GPRs alocados sujos (máscara) de volta aos slots 0..3.
+fn emit_spill_alloc(asm: &mut Asm, dirty: u32, regalloc: bool) {
+    if !regalloc || dirty == 0 {
+        return;
+    }
+    for i in 0..4u32 {
+        if dirty & (1 << i) != 0 {
+            asm.str_w(alloc_reg32(i).unwrap(), X0, i * 4);
+        }
+    }
+}
+
+/// Recarrega os 4 GPRs alocados dos slots (após string op, que mexe nos
+/// slots diretamente).
+fn emit_reload_alloc(asm: &mut Asm, regalloc: bool) {
+    if !regalloc {
+        return;
+    }
+    for i in 0..4u32 {
+        asm.ldr_w(alloc_reg32(i).unwrap(), X0, i * 4);
     }
 }
 
@@ -3328,7 +4652,10 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         | Insn::Xor { dst, src }
         | Insn::Cmp { dst, src }
         | Insn::Test { dst, src } => is_mem(dst) || is_mem(src),
-        Insn::Inc(op) | Insn::Dec(op) => is_mem(op),
+        Insn::Inc(op) | Insn::Dec(op) | Insn::Neg(op) | Insn::Not(op) => is_mem(op),
+        Insn::Setcc { dst, .. } => is_mem(dst),
+        Insn::Cmov { dst, src, .. } => is_mem(dst) || is_mem(src),
+        Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) => true,
         Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => is_mem(dst),
         Insn::Imul { src, .. } => is_mem(src),
         Insn::Movzx { src, .. } | Insn::Movsx { src, .. } => is_mem(src),
@@ -3367,6 +4694,10 @@ fn insn_writes_mem(insn: &Insn) -> bool {
         | Insn::Xor { dst, .. }
         | Insn::Inc(dst)
         | Insn::Dec(dst)
+        | Insn::Neg(dst)
+        | Insn::Not(dst)
+        | Insn::Setcc { dst, .. }
+        | Insn::Cmov { dst, .. }
         | Insn::Shl { dst, .. }
         | Insn::Shr { dst, .. }
         | Insn::Sar { dst, .. } => dst_mem(dst),
