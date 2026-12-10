@@ -73,16 +73,17 @@ fn tradutor_jcc_be_apos_add_cai_no_interpretador() {
 }
 
 #[test]
-fn tradutor_jcc_apos_or_cai_no_interpretador() {
+fn tradutor_jcc_apos_or_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
-    // or eax,ebx ; jne +1 : `or`/`xor` zeram o rastreio de flags por
-    // conservadorismo (o `xor` usa `EOR` sem `S`, então NZCV fica obsoleto;
-    // o `or` é agrupado com ele).
+    // or eax,ebx ; jne +1 : o `or` zera o rastreio de flags vivas (o `EOR`
+    // sem `S` do `xor` é agrupado com ele), mas o fix 2.2 materializa o
+    // NZCV dos metadados (kind LOGIC, resultado em W_RES) — o `jcc`
+    // entra no bloco em vez de cair no interpretador.
     let code = [0x09u8, 0xD8, 0x75, 0x01, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 2);
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 5);
 }
 
 #[test]

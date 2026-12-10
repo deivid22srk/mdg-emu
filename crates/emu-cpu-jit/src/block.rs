@@ -287,6 +287,10 @@ pub fn translate(
     // `imul`: ele preserva SF/ZF/AF/PF, então só pode seguir outro `imul` —
     // ver o guarda antes de `emit_insn`).
     let mut last_flag_kind: Option<u32> = None;
+    // Tamanho do operando da última instrução que mexeu em flags no bloco
+    // (para a materialização de NZCV do fix 2.2: o `jcc` seguinte lê os
+    // metadados do último flag-setter, e o tamanho decide o shift).
+    let mut last_flag_size: Option<u32> = None;
     // Kind da PRIMEIRA instrução que mexeu em flags no bloco (para o
     // encadeamento: ver `first_flag_kind` no `Block`).
     let mut first_flag_kind: Option<u32> = None;
@@ -335,10 +339,21 @@ pub fn translate(
                 break;
             }
             Insn::Jcc { cond, rel } => {
-                // Só decidimos nativamente se as flags testadas estão vivas em
-                // `NZCV` (operações do próprio bloco). Senão, o bloco termina
-                // antes do `jcc` e o interpretador resolve — sem regressão.
-                match last_flag.and_then(|op| arm_cond(*cond, op)) {
+                // Decide nativamente se as flags testadas estão vivas em
+                // `NZCV` (operações Add/Sub do próprio bloco) ou se podem
+                // ser materializadas dos metadados do último flag-setter
+                // (fix 2.2: ADD/SUB/LOGIC de qualquer tamanho). `Logic`
+                // vivo tem C/V obsoleto (o `ands`/`orrs` não os zera —
+                // risco §1.4), então sempre materializa em vez de usar o
+                // NZCV vivo. Senão, o bloco termina antes do `jcc` e o
+                // interpretador resolve — sem regressão.
+                let arm = match last_flag {
+                    Some(FlagOp::Add) | Some(FlagOp::Sub) => {
+                        last_flag.and_then(|op| arm_cond(*cond, op))
+                    }
+                    _ => materialize_jcc(&mut asm, *cond, last_flag_kind, last_flag_size),
+                };
+                match arm {
                     Some(c) => {
                         let target = (next_eip as i32).wrapping_add(*rel) as u32;
                         // Ver comentário do `jmp`: alvo == início só é
@@ -471,6 +486,7 @@ pub fn translate(
         if sets_flags_insn(&insn) {
             sets_flags = true;
             last_flag_kind = Some(flag_kind(&insn));
+            last_flag_size = flag_op_size(&insn);
             if first_flag_kind.is_none() {
                 first_flag_kind = last_flag_kind;
             }
@@ -647,6 +663,98 @@ pub fn translate(
         has_x87,
         chain_links,
     })
+}
+
+/// Tamanho do operando (1/2/4) da instrução que mexe em flags, ou `None`
+/// quando o tamanho não é relevante para a materialização (`imul` de 2/3
+/// operandos e `comis` ficam no interpretador — ver `materialize_jcc`).
+fn flag_op_size(insn: &Insn) -> Option<u32> {
+    match insn {
+        Insn::Add { dst, .. }
+        | Insn::Sub { dst, .. }
+        | Insn::And { dst, .. }
+        | Insn::Or { dst, .. }
+        | Insn::Xor { dst, .. }
+        | Insn::Cmp { dst, .. }
+        | Insn::Test { dst, .. } => op_size(dst),
+        Insn::Neg(op) | Insn::Inc(op) | Insn::Dec(op) => op_size(op),
+        Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => {
+            op_size(dst)
+        }
+        _ => None,
+    }
+}
+
+/// Materializa o `NZCV` a partir dos metadados do último flag-setter do
+/// bloco (fix 2.2) e devolve o código de condição ARM para o `jcc`.
+///
+/// O bloco é reto, então o último flag-setter antes do `jcc` em ordem de
+/// programa é o que executou — seu emissor gravou `W_OPA`/`W_OPB`/`W_RES`,
+/// `W_KIND` e `W_FLAG_SIZE` no array. A materialização restaura o `NZCV`
+/// que a instrução ARM correspondente deixaria, e o mapeamento é o mesmo
+/// `arm_cond` do caminho vivo:
+///
+/// * ADD: `adds` sobre `a`/`b` deixa C=CF e V=OF (mapeamento `Add`).
+/// * SUB (incl. `cmp`/`neg`): `subs` deixa C=!CF e V=OF (`Sub`).
+/// * LOGIC: `adds #0` sobre o resultado deixa N/Z certos e C=V=0
+///   (`Logic`) — o `ands`/`orrs` vivo NÃO zera C/V, por isso o caminho
+///   materializado é mais correto que o vivo (risco §1.4).
+///
+/// Tamanhos 8/16 bits usam o truque do shift: `a`/`b` (ou o resultado)
+/// deslocados para o topo (`<< (32-8*size)`) fazem o `adds`/`subs` de 32
+/// bits produzir exatamente as flags do operando — N é o bit de sinal, Z
+/// é o resultado mascarado ser zero, C é o carry do bit de sinal e V é o
+/// overflow do tamanho.
+///
+/// Escopo da v1: só ADD/SUB/LOGIC. INC/DEC/IMUL/SHIFT/COMIS, `W_KIND`
+/// desconhecido e PF (`P`/`Np`, que não existe no `NZCV`) devolvem
+/// `None` e o `jcc` fica no interpretador. O mapeamento é checado ANTES
+/// de emitir qualquer coisa, então `None` nunca deixa código morto.
+fn materialize_jcc(
+    asm: &mut Asm,
+    cond: Cond,
+    kind: Option<u32>,
+    size: Option<u32>,
+) -> Option<u32> {
+    let (k, s) = match (kind, size) {
+        (Some(k), Some(s)) => (k, s),
+        _ => return None,
+    };
+    let op = match k {
+        KIND_ADD => FlagOp::Add,
+        KIND_SUB => FlagOp::Sub,
+        KIND_LOGIC => FlagOp::Logic,
+        _ => return None,
+    };
+    let c = arm_cond(cond, op)?;
+    // Deslocamento para o topo: 24 (8 bits), 16 (16 bits), 0 (32 bits).
+    let shift = 32u32.saturating_sub(8 * s);
+    match k {
+        KIND_ADD | KIND_SUB => {
+            asm.ldr_w(X_VAL, X0, W_OPA * 4);
+            asm.ldr_w(X_VAL2, X0, W_OPB * 4);
+            if shift > 0 {
+                asm.lsl_imm_w(X_VAL, X_VAL, shift);
+                asm.lsl_imm_w(X_VAL2, X_VAL2, shift);
+            }
+            if k == KIND_ADD {
+                asm.adds_reg_w(X10, X_VAL, X_VAL2);
+            } else {
+                asm.subs_reg_w(X10, X_VAL, X_VAL2);
+            }
+        }
+        KIND_LOGIC => {
+            asm.ldr_w(X_VAL, X0, W_RES * 4);
+            if shift > 0 {
+                asm.lsl_imm_w(X_VAL, X_VAL, shift);
+            }
+            // `ADDS x, x, #0`: N/Z do valor, C=0 (sem carry somando 0) e
+            // V=0 (somar 0 nunca dá overflow) — exatamente as flags lógicas.
+            asm.adds_imm_w(X_VAL, X_VAL, 0);
+        }
+        _ => unreachable!(),
+    }
+    Some(c)
 }
 
 /// Mapeia uma condição x86 para o código de condição do AArch64, **somente**

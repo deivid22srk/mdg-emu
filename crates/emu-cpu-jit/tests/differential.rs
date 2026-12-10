@@ -1513,3 +1513,235 @@ fn diferencial_alu8_mem() {
     assert_eq!(b[0], 0x00, "[0x3001] deveria ser 0x00");
 }
 
+
+/// Fix 2.2 — materialização de NZCV no `jcc` a partir dos metadados do
+/// último flag-setter (ADD/SUB/LOGIC de qualquer tamanho).
+
+#[test]
+fn tradutor_jcc_apos_test8_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // test al,al (84 C0) ; je +1 (74 01) ; nop — o `test` 8 bits zera o
+    // rastreio de flags vivas, mas o 2.2 materializa o NZCV dos metadados
+    // (kind LOGIC, W_RES) e o `jcc` entra no bloco.
+    let code = [0x84u8, 0xC0, 0x74, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 5);
+}
+
+#[test]
+fn tradutor_jcc_apos_add8_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // add al,1 (80 C0 01) ; jo +1 (70 01) ; nop — idem, kind ADD, size 1.
+    let code = [0x80u8, 0xC0, 0x01, 0x70, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 6);
+}
+
+#[test]
+fn tradutor_jcc_rel32_apos_cmp8_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // cmp al,bl (38 D8) ; je rel32 +1 (0F 84 01 00 00 00) ; nop — o
+    // `jcc` rel32 usa o mesmo caminho do rel8.
+    let code = [0x38u8, 0xD8, 0x0F, 0x84, 0x01, 0x00, 0x00, 0x00, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 9);
+}
+
+#[test]
+fn tradutor_jcc_apos_test32_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // test eax,eax (85 C0) ; je +1 (74 01) ; nop — 32 bits: antes o `jcc`
+    // usava o NZCV vivo (com C/V obsoleto — risco §1.4); agora
+    // materializa (kind LOGIC, size 4). A contagem não muda.
+    let code = [0x85u8, 0xC0, 0x74, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 5);
+}
+
+#[test]
+fn tradutor_jcc_jp_apos_test8_cai_no_interpretador() {
+    use emu_cpu_jit::block::translate;
+    // test al,al ; jp +1 : PF não existe no NZCV — o `jcc` fica no
+    // interpretador mesmo com a materialização.
+    let code = [0x84u8, 0xC0, 0x7A, 0x01, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 2);
+}
+
+/// Matriz de condições após ALU 8 bits (add/sub/cmp/test), via
+/// `compare_one_block`: `mov al,a ; mov bl,b ; <op> al,bl ; jcc +1 ;
+/// inc ecx`. Cada par exercita um canto das flags de 8 bits (carry,
+/// overflow, zero, sinal) — o caso que distingue o `adds`/`subs` de 32
+/// bits do de 8 bits é o par (0xFF, 0x01): soma 0x100 (ZF 32 bits = 0,
+/// ZF 8 bits = 1).
+#[test]
+fn diferencial_jcc_apos_alu8() {
+    let ops = [
+        [0x00u8, 0xD8], // add al,bl
+        [0x28, 0xD8],   // sub al,bl
+        [0x38, 0xD8],   // cmp al,bl
+        [0x84, 0xD8],   // test al,bl
+    ];
+    let jccs = [
+        0x74u8, // JE
+        0x75,   // JNE
+        0x72,   // JB
+        0x73,   // JAE
+        0x76,   // JBE
+        0x77,   // JA
+        0x7C,   // JL
+        0x7D,   // JGE
+        0x7E,   // JLE
+        0x7F,   // JG
+        0x78,   // JS
+        0x79,   // JNS
+        0x70,   // JO
+        0x71,   // JNO
+    ];
+    let pairs: [(u8, u8); 6] = [
+        (0xFF, 0x01),
+        (0x7F, 0x01),
+        (0x00, 0x00),
+        (0x01, 0x00),
+        (0x80, 0x01),
+        (0x05, 0x05),
+    ];
+    for op in ops {
+        for &jcc in &jccs {
+            for &(a, b) in &pairs {
+                let code = [0xB0u8, a, 0xB3, b, op[0], op[1], jcc, 0x01, 0x41];
+                compare_one_block(&code, Registers::default());
+            }
+        }
+    }
+}
+
+/// Matriz de condições após ALU 16 bits (add/sub/cmp).
+#[test]
+fn diferencial_jcc_apos_alu16() {
+    let ops = [
+        [0x66u8, 0x01, 0xD8], // add ax,bx
+        [0x66, 0x29, 0xD8],   // sub ax,bx
+        [0x66, 0x39, 0xD8],   // cmp ax,bx
+    ];
+    let jccs = [
+        0x74u8, // JE
+        0x75,   // JNE
+        0x72,   // JB
+        0x73,   // JAE
+        0x76,   // JBE
+        0x77,   // JA
+        0x7C,   // JL
+        0x7D,   // JGE
+        0x7E,   // JLE
+        0x7F,   // JG
+    ];
+    let pairs: [(u16, u16); 4] = [
+        (0x7FFF, 0x0001),
+        (0xFFFF, 0x0001),
+        (0x8000, 0x0001),
+        (0x0005, 0x0005),
+    ];
+    for op in ops {
+        for &jcc in &jccs {
+            for &(a, b) in &pairs {
+                let code = [
+                    0x66u8,
+                    0xB8,
+                    (a & 0xFF) as u8,
+                    (a >> 8) as u8, // mov ax,a
+                    0x66,
+                    0xBB,
+                    (b & 0xFF) as u8,
+                    (b >> 8) as u8, // mov bx,b
+                    op[0],
+                    op[1],
+                    op[2], // <op> ax,bx
+                    jcc,
+                    0x01, // jcc +1
+                    0x41, // inc ecx
+                ];
+                compare_one_block(&code, Registers::default());
+            }
+        }
+    }
+}
+
+/// Condições após `neg al` (kind SUB, a=0, b=src).
+#[test]
+fn diferencial_jcc_apos_neg8() {
+    let jccs = [
+        0x74u8, // JE
+        0x75,   // JNE
+        0x72,   // JB
+        0x73,   // JAE
+        0x7C,   // JL
+        0x7D,   // JGE
+        0x7E,   // JLE
+        0x7F,   // JG
+        0x78,   // JS
+        0x70,   // JO
+    ];
+    for &jcc in &jccs {
+        for &a in &[0x00u8, 0x01, 0x80, 0xFF] {
+            // mov al,a ; neg al ; jcc +1 ; inc ecx
+            let code = [0xB0u8, a, 0xF6, 0xD8, jcc, 0x01, 0x41];
+            compare_one_block(&code, Registers::default());
+        }
+    }
+}
+
+/// `jcc` rel32 após `cmp` 8 bits.
+#[test]
+fn diferencial_jcc_rel32_apos_cmp8() {
+    for &(a, b) in &[(5u8, 5u8), (3, 7), (7, 3), (0xFF, 0x01)] {
+        // mov al,a ; mov bl,b ; cmp al,bl ; je rel32 +1 ; inc ecx
+        let code = [
+            0xB0u8, a, 0xB3, b, 0x38, 0xD8, 0x0F, 0x84, 0x01, 0x00, 0x00, 0x00, 0x41,
+        ];
+        compare_one_block(&code, Registers::default());
+    }
+}
+
+/// Risco latente §1.4: `TEST` seguido de `JLE`/`JG` com V=1 residual.
+///
+/// `add eax,0x7fffffff` (eax=1) deixa V=1 no NZCV vivo; o `test cl,cl`
+/// (cl=1: ZF=0, SF=0) usa `ands`, que NÃO zera V — o caminho vivo
+/// decidiria `JLE` como tomado (N≠V com N=0, V=1) e `JG` como não
+/// tomado, ambos errados (o certo é V=0: `JLE` não tomado, `JG`
+/// tomado). A materialização (LOGIC: `adds #0` → C=V=0) decide certo.
+/// Sem o 2.2, este teste falha sob `MDG_JIT_EXEC=1`.
+#[test]
+fn diferencial_jcc_test_v_residual() {
+    // mov eax,1 ; add eax,0x7fffffff ; mov ecx,1 ; test cl,cl ;
+    // jle +1 ; inc edx
+    let code_le = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0x05, 0xFF, 0xFF, 0xFF, 0x7F, // add eax,0x7fffffff (V=1)
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0x84, 0xC9, // test cl,cl (ZF=0, SF=0, V deve ser 0)
+        0x7E, 0x01, // jle +1 (certo: NÃO tomado)
+        0x42, // inc edx
+    ];
+    compare_one_block(&code_le, Registers::default());
+    // Mesmo setup, `jg +1` (certo: tomado).
+    let code_g = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+        0x05, 0xFF, 0xFF, 0xFF, 0x7F, // add eax,0x7fffffff (V=1)
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0x84, 0xC9, // test cl,cl
+        0x7F, 0x01, // jg +1 (certo: tomado)
+        0x42, // inc edx
+    ];
+    compare_one_block(&code_g, Registers::default());
+}
