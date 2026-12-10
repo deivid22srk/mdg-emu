@@ -3524,6 +3524,18 @@ impl Machine {
         if let Some(sse) = self.sse_mnemonic_detail(op) {
             return Some(sse);
         }
+        // Detalhe 0F não-SSE: `two_byte:<op2>` (jcc rel32, SETCC,
+        // MOVZX/MOVSX, IMUL, CMPXCHG, BT...). O agregado `two_byte` fica
+        // só para o caso em que a leitura do op2 falha (fim de página).
+        if let Some(two) = self.two_byte_mnemonic_detail(op) {
+            return Some(two);
+        }
+        // Detalhe de grupos com ModRM: `f6:<sub>` / `f7:<sub>` / `80:<sub>`,
+        // onde `sub` = campo reg do ModRM (0=TEST/ADD, 1=OR, 2=ADC/NOT,
+        // 3=SBB/NEG, 4=AND/MUL, 5=SUB/IMUL, 6=XOR/DIV, 7=CMP/IDIV).
+        if let Some(grp) = self.grp_mnemonic_detail(op) {
+            return Some(grp);
+        }
         Some(
             match op {
                 0x50..=0x5F => {
@@ -3594,6 +3606,39 @@ impl Machine {
             Some(p) => format!("sse:{p:02x}_{op2:02x}"),
             None => format!("sse:--_{op2:02x}"),
         })
+    }
+
+    /// Detalhe 0F não-SSE para o histograma, ou `None` quando não é `0F`.
+    ///
+    /// Só o caso sem prefixo (`0F op2`): com prefixo 66/F2/F3 a primeira
+    /// byte lida é o prefixo e o agregado continua sendo `op_66`. As ops
+    /// SSE já foram capturadas por `sse_mnemonic_detail` (que retorna
+    /// `Some` para elas) — aqui só chegam os op2 não-SSE.
+    fn two_byte_mnemonic_detail(&self, op: u8) -> Option<String> {
+        if op != 0x0F {
+            return None;
+        }
+        let mut op2 = [0u8; 1];
+        self.mem.read(self.regs.eip.wrapping_add(1), &mut op2).ok()?;
+        Some(format!("two_byte:{:02x}", op2[0]))
+    }
+
+    /// Detalhe de grupo com ModRM para o histograma, ou `None`.
+    ///
+    /// Para `0xF6`/`0xF7` (grupo 3: TEST/NOT/NEG/MUL/IMUL/DIV/IDIV) e
+    /// `0x80` (grupo 1 imediato 8 bits: ADD/OR/ADC/SBB/AND/SUB/XOR/CMP),
+    /// devolve `<op>:<sub>` com `sub` = campo reg do ModRM. A leitura do
+    /// ModRM pode falhar no fim de página — aí o agregado continua valendo.
+    fn grp_mnemonic_detail(&self, op: u8) -> Option<String> {
+        let tag = match op {
+            0xF6 => "f6",
+            0xF7 => "f7",
+            0x80 => "80",
+            _ => return None,
+        };
+        let mut modrm = [0u8; 1];
+        self.mem.read(self.regs.eip.wrapping_add(1), &mut modrm).ok()?;
+        Some(format!("{tag}:{}", (modrm[0] >> 3) & 7))
     }
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
@@ -5096,11 +5141,37 @@ mod opstats_tests {
         // addss xmm0, xmm1 (F3 0F 58 C1).
         let m = machine_with_code(&[0xF3, 0x0F, 0x58, 0xC1]);
         assert_eq!(m.current_mnemonic().as_deref(), Some("sse:f3_58"));
-        // jcc rel32 (0F 80) continua no agregado.
+        // jcc rel32 (0F 80) agora tem detalhe por op2.
         let m = machine_with_code(&[0x0F, 0x80, 0x00, 0x00, 0x00, 0x00]);
-        assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte"));
+        assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte:80"));
         // mov 16 bits (66 89) continua op_66.
         let m = machine_with_code(&[0x66, 0x89, 0xC3]);
         assert_eq!(m.current_mnemonic().as_deref(), Some("op_66"));
+    }
+
+    #[test]
+    fn mnemonic_detalha_grupos_e_two_byte() {
+        // F6 /0 = TEST r/m8, imm8.
+        let m = machine_with_code(&[0xF6, 0xC0, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("f6:0"));
+        // F6 /6 = DIV r/m8.
+        let m = machine_with_code(&[0xF6, 0xF0]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("f6:6"));
+        // F7 /3 = NEG r/m32.
+        let m = machine_with_code(&[0xF7, 0xD8]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("f7:3"));
+        // 80 /0 = ADD r/m8, imm8; /3 = SBB r/m8, imm8.
+        let m = machine_with_code(&[0x80, 0xC0, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("80:0"));
+        let m = machine_with_code(&[0x80, 0xD8, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("80:3"));
+        // 0F 80 = jcc rel32 (JO); 0F B6 = MOVZX.
+        let m = machine_with_code(&[0x0F, 0x80, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte:80"));
+        let m = machine_with_code(&[0x0F, 0xB6, 0xC0]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte:b6"));
+        // 0F 28 continua SSE (o detalhe SSE tem precedência).
+        let m = machine_with_code(&[0x0F, 0x28, 0x05, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(m.current_mnemonic().as_deref(), Some("sse:--_28"));
     }
 }
