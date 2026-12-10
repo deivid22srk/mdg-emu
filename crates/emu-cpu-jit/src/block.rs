@@ -168,6 +168,12 @@ const W_FAULT_INFO: u32 = 13;
 /// é o `covered` que o `run_block` devolve. No caminho sem cadeia o slot
 /// começa em 0 (`regs_to_array`), então somar é igual a escrever.
 const W_COUNT: u32 = 14;
+/// Registrador host do contador de instruções da cadeia (W23): zerado no
+/// prólogo do despacho, somado a cada epílogo/stub e descarregado no slot
+/// `W_COUNT` a cada bloco (p/ o caminho de fault). Salvo/restaurado junto
+/// com X19–X22 (frame de 48B no prólogo/RET). O teste de limite da cadeia
+/// compara direto nele (sem o `ldr` do slot a cada salto).
+const X_COUNT: u32 = 23;
 /// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
 /// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
 /// O `run_block` zera o array a cada despacho, então depois da cadeia o
@@ -444,9 +450,14 @@ pub fn translate(
         asm.b(0); // placeholder → corpo (remendado abaixo)
         let save_pos = asm.len();
         asm.patch_bcond(save_branch, save_pos);
-        asm.sub_imm_x_sp(31, 31, 32);
+        asm.sub_imm_x_sp(31, 31, 48);
         asm.stp_x(X19, X20, 31, 0);
         asm.stp_x(X21, X22, 31, 16);
+        asm.str_x(X_COUNT, 31, 32);
+        // Zera o contador DEPOIS de salvar o X23 do chamador (zerar antes
+        // fazia o RET restaurar 0 no registrador do chamador Rust, que
+        // guardava `self` nele — crash dependente de alocação).
+        asm.mov_imm_w(X_COUNT, 0);
         asm.mov_imm_w(X10, 0x100);
         asm.str_w(X10, X0, W_SAVED_MARK * 4);
         if regalloc {
@@ -1019,18 +1030,16 @@ pub fn translate(
     }
 
     let end_eip = final_eip.unwrap_or_else(|| start_eip.wrapping_add(pos as u32));
-    // Epílogo: EIP final (exceto quando ele já está no slot 8 por um alvo
-    // dinâmico — `call [mem]`/`jmp [mem]`/`ret` — ver `dynamic_eip`).
-    if !dynamic_eip {
-        asm.mov_imm_w(X10, end_eip);
-        asm.str_w(X10, X0, 8 * 4);
-    }
-    // Caminho reto: todas as instruções do bloco executaram. A contagem
-    // SOMA ao `W_COUNT` (não sobrescreve): numa cadeia, cada bloco soma a
-    // sua e o `run_block` lê o total da cadeia como `covered`.
-    asm.ldr_w(X10, X0, W_COUNT * 4);
-    asm.add_imm_w(X10, X10, count);
-    asm.str_w(X10, X0, W_COUNT * 4);
+    // Epílogo: o EIP final NÃO é mais gravado aqui — o caminho remendado
+    // (o quente) pulava o store à toa em todo salto. Ele vai ao slot 8 só
+    // nas saídas: no RET do `emit_chain` (volta ao despachante) e no SETUP
+    // (o resolvedor lê o alvo). Em saídas dinâmicas o slot 8 já foi
+    // gravado pelos braços call/ret. O EIP de retomada de fault vem do
+    // registro de faixas de bloco pelo PC (ver `jit.rs`).
+    // Contagem no registrador X23 (zerado por despacho), descarregada no
+    // slot 14 a cada bloco p/ o caminho de fault (`covered`).
+    asm.add_imm_w(X_COUNT, X_COUNT, count);
+    asm.str_w(X_COUNT, X0, W_COUNT * 4);
     // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
     // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
     if writes_mem {
@@ -1051,17 +1060,16 @@ pub fn translate(
     // Saída direta (`jmp`/`call`/`fall-through`) ou dinâmica marcada:
     // encadeia para o próximo bloco sem voltar ao despachante (o LIMIT de
     // instruções da cadeia devolve ao despachante periodicamente).
-    emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc);
+    emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc, if dynamic_eip { None } else { Some(end_eip) });
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
     for (branch_pos, target, executed) in jcc_stubs {
         let stub = asm.len();
-        // Só as instruções até este `jcc` executaram (soma ao `W_COUNT`
-        // acumulado da cadeia, como no epílogo).
-        asm.ldr_w(X10, X0, W_COUNT * 4);
-        asm.add_imm_w(X10, X10, executed);
-        asm.str_w(X10, X0, W_COUNT * 4);
+        // Só as instruções até este `jcc` executaram (soma ao contador
+        // X23 da cadeia, como no epílogo, e descarrega no slot 14).
+        asm.add_imm_w(X_COUNT, X_COUNT, executed);
+        asm.str_w(X_COUNT, X0, W_COUNT * 4);
         // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
         if writes_mem {
             asm.mov_imm_w(X10, 1);
@@ -1075,7 +1083,8 @@ pub fn translate(
         asm.str_w(X10, X0, 8 * 4);
         // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
         // é quase sempre um `jcc` tomado).
-        emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc);
+        // O stub já gravou o alvo no slot 8: RET/SETUP não regravam EIP.
+        emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc, None);
         asm.patch_bcond(branch_pos, stub);
     }
 
@@ -2027,6 +2036,7 @@ fn emit_chain(
     links: &mut Vec<(usize, usize, usize, usize)>,
     spill_mask: u32,
     regalloc: bool,
+    ret_eip: Option<u32>,
 ) {
     use crate::aarch64::cond;
     // Layout novo (2026-12-10): o `b` para o alvo vem LOGO após o teste de
@@ -2037,8 +2047,7 @@ fn emit_chain(
     //   RET: spill; restore; ret
     //   SETUP: spill; str x30; movs; adr x3,early; adr x7,setup; bl tramp
     //          mov x7,x0; movs restauram; ldr x30; cbz x7,RET; br x7
-    asm.ldr_w(X10, X0, W_COUNT * 4);
-    asm.cmp_imm_w(X10, CHAIN_LIMIT);
+    asm.cmp_imm_w(X_COUNT, CHAIN_LIMIT);
     let bhs_pos = asm.len();
     asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo = RET (remendado abaixo)
     // Spill ANTES do `b` antecipado: o caminho remendado salta direto p/ o
@@ -2053,21 +2062,39 @@ fn emit_chain(
               // remapeia para o alvo na primeira resolução da aresta
     let ret_pos = asm.len();
     emit_spill_alloc(asm, spill_mask, regalloc);
-    // Restaura X19–X22 do chamador (salvos no prólogo de entrada do
-    // despachante — sempre executou neste despacho, ver o prólogo).
+    // Saída ao despachante: grava o EIP estático no slot 8 (só aqui ele é
+    // lido — `array_to_regs`). Dinâmicos/stubs já gravaram (None).
+    if let Some(eip) = ret_eip {
+        asm.mov_imm_w(X10, eip);
+        asm.str_w(X10, X0, 8 * 4);
+    }
+    // Restaura X19–X22+contador do chamador (salvos no prólogo de entrada
+    // do despachante — sempre executou neste despacho, ver o prólogo).
     asm.ldp_x(X19, X20, 31, 0);
     asm.ldp_x(X21, X22, 31, 16);
-    asm.add_imm_x_sp(31, 31, 32);
+    asm.ldr_x(X_COUNT, 31, 32);
+    asm.add_imm_x_sp(31, 31, 48);
     asm.ret();
     let setup_pos = asm.len();
     // Spill ANTES do salto ao resolvedor: o destino pode ser um bloco
     // não-regalloc (lê os slots) — sincronizados no array. No caminho de
     // volta ao despachante o spill do RET é redundante, mas idempotente.
     emit_spill_alloc(asm, spill_mask, regalloc);
-    asm.str_x(30, X0, W_SAVED_LR * 4); // X30 -> slots 16..=17 (salva o LR)
-    asm.mov_reg_x(X5, X0); // salva o array
-    asm.mov_reg_x(X6, X1); // salva a base da memória do guest
-    asm.mov_reg_x(X4, X2); // salva a base do FS
+    // Saves através do `bl` vão para a PILHA (não em X4–X6: são
+    // registradores de argumento caller-saved e o resolvedor — código
+    // Rust — pode clobberá-los; um `memcpy` de causa raiz: o array
+    // restaurado de X5 vinha adulterado e o `ldr x30` faultava).
+    asm.sub_imm_x_sp(31, 31, 32);
+    asm.str_x(X0, 31, 0); // array
+    asm.str_x(X1, 31, 8); // base da memória do guest
+    asm.str_x(X2, 31, 16); // base do FS
+    asm.str_x(30, 31, 24); // LR (retorno ao run_block)
+    // O resolvedor lê o alvo do slot 8: grava o EIP estático aqui (o
+    // caminho remendado não passa pelo SETUP e não precisa dele).
+    if let Some(eip) = ret_eip {
+        asm.mov_imm_w(X10, eip);
+        asm.str_w(X10, X0, 8 * 4);
+    }
     // X3 = endereço do `b` antecipado (o ponto remendável); X7 (8º arg do
     // resolvedor) = endereço do SETUP (distingue "não remendado" de "já
     // remendado" no resolvedor sem busca reversa).
@@ -2078,10 +2105,11 @@ fn emit_chain(
     let bl_pos = asm.len();
     asm.bl(0); // placeholder; `compile` preenche com o TRAMPOLIM do chunk
     asm.mov_reg_x(X7, X0); // alvo -> X7
-    asm.mov_reg_x(X0, X5); // restaura o array
-    asm.mov_reg_x(X1, X6); // restaura a base do guest
-    asm.mov_reg_x(X2, X4); // restaura a base do FS
-    asm.ldr_x(30, X0, W_SAVED_LR * 4); // restaura o LR (retorno p/ run_block)
+    asm.ldr_x(X0, 31, 0); // restaura o array
+    asm.ldr_x(X1, 31, 8); // restaura a base do guest
+    asm.ldr_x(X2, 31, 16); // restaura a base do FS
+    asm.ldr_x(30, 31, 24); // restaura o LR (retorno p/ run_block)
+    asm.add_imm_x_sp(31, 31, 32);
     let cbz_pos = asm.len();
     asm.cbz_w(X7, 0); // preenchido abaixo
     asm.br_x(X7);

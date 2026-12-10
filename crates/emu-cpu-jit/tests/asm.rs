@@ -269,24 +269,24 @@ fn tradutor_epilogo_e_stub_gravam_contagem_executada() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 3);
-    // STR W10, [X0, #56] (slot 14): epílogo (3) + stub (2) = 2 ocorrências.
-    // A contagem agora SOMA ao valor acumulado (`ldr`+`add`+`str`) em vez
-    // de `movz`+`str` (ver `emit_chain`/encadeamento).
-    let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
+    // STR W23, [X0, #56] (slot 14): epílogo (3) + stub (2) = 2 ocorrências.
+    // A contagem vive no registrador W23 (zerado por despacho) e é
+    // descarregada no slot 14 a cada bloco (ver `emit_chain`).
+    let str_slot14 = 0xB900_0000 | (14 << 10) | 23;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot14).count(),
         2,
         "epílogo e stub devem gravar a contagem no slot 14"
     );
-    // ADD W10, W10, #3 (só o epílogo) e ADD W10, W10, #2 (só o stub).
+    // ADD W23, W23, #3 (só o epílogo) e ADD W23, W23, #2 (só o stub).
     // ADD Wd, Wn, #imm: 0x11000000 | (imm << 10) | (rn << 5) | rd.
     assert_eq!(
-        blk.code.iter().filter(|&&w| w == 0x1100_0D4A).count(),
+        blk.code.iter().filter(|&&w| w == 0x1100_0EF7).count(),
         1,
         "só o epílogo deve somar 3"
     );
     assert_eq!(
-        blk.code.iter().filter(|&&w| w == 0x1100_094A).count(),
+        blk.code.iter().filter(|&&w| w == 0x1100_0AF7).count(),
         1,
         "só o stub deve somar 2"
     );
@@ -522,16 +522,16 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
     // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2 → 450.
     assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 17)));
     assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 17)));
-    // STR W10, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
-    // escreve mais a contagem aqui — ela vai empacotada no slot 13).
-    let str_slot14 = 0xB900_0000 | (14 << 10) | 10;
+    // STR W23, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
+    // escreve mais a contagem aqui — ela vai empacotada no marcador).
+    let str_slot14 = 0xB900_0000 | (14 << 10) | 23;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot14).count(),
         1,
         "só o epílogo grava a contagem no slot 14"
     );
-    // ADD W10, W10, #3 (epílogo: total traduzido, somado ao W_COUNT).
-    assert!(blk.code.contains(&0x1100_0D4A));
+    // ADD W23, W23, #3 (epílogo: total traduzido, somado ao contador).
+    assert!(blk.code.contains(&0x1100_0EF7));
 }
 
 #[test]

@@ -155,6 +155,10 @@ pub struct Jit {
     /// PC no caminho de fault do `run_block`. Ordenado sob demanda
     /// (faults são raros); limpo no `invalidate`.
     fault_sites: Vec<(usize, u32)>,
+    /// Faixas (início, fim, eip) dos blocos compilados: o EIP de retomada
+    /// de fault vem daqui (o slot 8 não é mais atualizado a cada salto de
+    /// cadeia — só nas saídas ao despachante/SETUP).
+    fault_blocks: Vec<(usize, usize, u32)>,
     fault_sites_sorted: bool,
     resolve_dynexit: core::cell::Cell<u64>,
     resolve_no_cache: core::cell::Cell<u64>,
@@ -1413,6 +1417,7 @@ impl Jit {
             resolve_cache: Box::new(core::cell::UnsafeCell::new([ResolveEntry::EMPTY; 256])),
             resolve_gen: core::cell::Cell::new(1),
             fault_sites: Vec::new(),
+            fault_blocks: Vec::new(),
             fault_sites_sorted: true,
             resolve_dynexit: core::cell::Cell::new(0),
             resolve_no_cache: core::cell::Cell::new(0),
@@ -1561,6 +1566,7 @@ impl Jit {
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
         self.fault_sites.clear();
+        self.fault_blocks.clear();
         self.fault_sites_sorted = true;
         self.resolve_gen.set(self.resolve_gen.get().wrapping_add(1));
         self.x87_patches.borrow_mut().clear();
@@ -1958,6 +1964,7 @@ impl Jit {
             let packed = {
                 if !self.fault_sites_sorted {
                     self.fault_sites.sort_unstable();
+                    self.fault_blocks.sort_unstable();
                     self.fault_sites_sorted = true;
                 }
                 let pc = unsafe { FAULT_PC } as usize;
@@ -1969,7 +1976,26 @@ impl Jit {
             };
             let delta = packed >> 6;
             let count = packed & 63;
-            regs.eip = regs.eip.wrapping_add(delta);
+            // EIP da instrução que faltou: faixa do bloco pelo PC
+            // (o slot 8 não acompanha mais os saltos remendados).
+            let pc = unsafe { FAULT_PC } as usize;
+            let block_eip = self
+                .fault_blocks
+                .binary_search_by(|&(start, end, _)| {
+                    if pc < start {
+                        core::cmp::Ordering::Greater
+                    } else if pc >= end {
+                        core::cmp::Ordering::Less
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
+                })
+                .ok()
+                .map(|i| self.fault_blocks[i].2);
+            regs.eip = match block_eip {
+                Some(be) => be.wrapping_add(delta),
+                None => regs.eip.wrapping_add(delta),
+            };
             *covered = regarray[14] + count;
             *bailout = true;
             if let Some(t) = prof_t0 {
@@ -2260,6 +2286,7 @@ impl Jit {
                 self.fault_sites.push((ptr as usize + i * 4, (w >> 5) & 0xFFFF));
             }
         }
+        self.fault_blocks.push((ptr as usize, ptr as usize + bytes, eip));
         self.fault_sites_sorted = false;
         let trampoline = self.trampoline_for(ptr) as usize;
         for &(early_pos, _setup_pos, bl_pos, ret_pos) in chain_links {
