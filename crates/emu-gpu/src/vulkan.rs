@@ -6535,7 +6535,7 @@ mod tests {
         for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.0, 0.5)] {
             data.extend_from_slice(&x.to_le_bytes());
             data.extend_from_slice(&y.to_le_bytes());
-            data.extend_from_slice(&0.7f32.to_le_bytes());
+            data.extend_from_slice(&0.9f32.to_le_bytes());
             data.extend_from_slice(&0xffff_0000u32.to_le_bytes());
             data.extend_from_slice(&0.0f32.to_le_bytes());
             data.extend_from_slice(&0.0f32.to_le_bytes());
@@ -6582,8 +6582,9 @@ mod tests {
                 .count()
         };
 
-        // Frame A: depth limpo para 0.5 — o triângulo (z=0.7) reprova
-        // no teste Z e não aparece: o readback é todo preto.
+        // Frame A: depth limpo para 0.5 — o triângulo (z=0.9) reprova
+        // no teste Z e não aparece (centro preto; o overlay de FPS é a
+        // única coisa pintada, fora do centro).
         gpu.submit(GpuCommand::Clear {
             color: Some(black),
             depth: Some(0.5),
@@ -6601,12 +6602,20 @@ mod tests {
         assert_eq!(
             centro(&px),
             [0, 0, 0],
-            "triângulo z=0.7 não deveria aparecer com depth limpo para 0.5"
+            "triângulo z=0.9 não deveria aparecer com depth limpo para 0.5"
         );
+        // Fora da caixa do overlay (canto superior esquerdo), nada pintado.
+        let fora_overlay = px
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(idx, p)| {
+                let (x, y) = ((idx % 320) as i32, (idx / 320) as i32);
+                !(x < 200 && y < 60) && (p[0] != 0 || p[1] != 0 || p[2] != 0)
+            })
+            .count();
         assert_eq!(
-            nao_pretos(&px),
-            0,
-            "nenhum pixel deveria ser pintado com depth limpo para 0.5"
+            fora_overlay, 0,
+            "nenhum pixel fora do overlay deveria ser pintado com depth limpo para 0.5"
         );
 
         // Frame B: sem clear de depth (padrão 1.0) — o triângulo passa
@@ -6623,7 +6632,7 @@ mod tests {
         assert_ne!(
             centro(&px),
             [0, 0, 0],
-            "triângulo z=0.7 deveria aparecer sem clear de depth"
+            "triângulo z=0.9 deveria aparecer sem clear de depth"
         );
         assert!(
             nao_pretos(&px) > 1000,
