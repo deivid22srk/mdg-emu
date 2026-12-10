@@ -1,18 +1,21 @@
 //! Leitor ISO9660 somente leitura (PVD + Joliet).
 //!
-//! Abre um `.iso` (setores lógicos de 2048 bytes), lê o Primary Volume
-//! Descriptor (setor 16) e, se houver, o Supplementary Volume Descriptor
-//! Joliet (escape `%/@`, `%/C` ou `%/E` → nomes UCS-2). Lista diretórios e
-//! lê arquivos por caminho, sem diferenciar caixa — o mesmo contrato que o
-//! VFS já oferece para diretórios do host.
+//! Abre um `.iso` (setores lógicos de 2048 bytes) ou um par BIN/CUE
+//! (`MODE1/2352`, `MODE2/2352`, `MODE1/2048`, `MODE2/2048`): lê o Primary
+//! Volume Descriptor (setor 16) e, se houver, o Supplementary Volume
+//! Descriptor Joliet (escape `%/@`, `%/C` ou `%/E` → nomes UCS-2). Lista
+//! diretórios e lê arquivos por caminho, sem diferenciar caixa — o mesmo
+//! contrato que o VFS já oferece para diretórios do host.
 //!
-//! Referência de formato: `android/app/.../install/Iso9660.kt` (o leitor
-//! do instalador, validado contra o BIN do Antz). Este módulo é uma
-//! reimplementação em Rust, não uma tradução linha a linha.
+//! Referência de formato: `android/app/.../install/Iso9660.kt`/`CdImage.kt`
+//! (o leitor do instalador Android, validado contra o BIN do Antz). Um
+//! setor cru de 2352 bytes guarda só 2048 bytes de dados de usuário
+//! (offset 16 em MODE1, 24 em MODE2/Form1); o mapeamento lógico→cru é
+//! `arquivo = (start_frame + lba) * raw_size + data_offset`.
 //!
 //! Limitações conhecidas (documentadas, não silenciosas):
-//! - Setores de 2048 bytes apenas (ISOs "cozidos"; `.bin` MODE2/2352 não
-//!   são aceitos — o instalador Android já converte esses via `CdImage`).
+//! - Só a primeira trilha de dados (MODE1/MODE2) é exposta; trilhas de
+//!   áudio (CD-DA) não têm filesystem e são ignoradas.
 //! - Arquivos multi-extent (flag 0x80) não são suportados: só a primeira
 //!   extensão é lida (na prática, ISOs de jogos não usam multi-extent).
 //! - Sem Rock Ridge (extensão Unix); ISOs de jogos Windows usam Joliet.
@@ -44,13 +47,36 @@ pub struct IsoFile {
 /// Uma imagem ISO9660 aberta (somente leitura).
 pub struct IsoImage {
     file: File,
+    /// Comprimento lógico visível (setores de 2048): para `.iso` é o
+    /// tamanho do arquivo; para BIN/CUE é `(end_frame-start_frame)*2048`.
     file_len: u64,
+    /// Tamanho do setor cru no arquivo (2048 em `.iso`, 2352 em BIN/CUE).
+    raw_sector_size: u64,
+    /// Offset dos dados de usuário dentro do setor cru (0/16/24).
+    data_offset: u64,
+    /// Frame cru onde a trilha de dados começa (INDEX 01 do `.cue`).
+    start_frame: u64,
     joliet: bool,
     volume_label: String,
     /// Todos os arquivos e diretórios, ordenados por caminho minúsculo.
     files: Vec<IsoFile>,
     /// Caminho minúsculo (`/` como separador) -> índice em `files`.
     index: HashMap<String, usize>,
+}
+
+/// Uma trilha de um `.cue` (ver `parse_cue`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CueTrack {
+    /// Número da trilha (1, 2, ...).
+    pub number: u32,
+    /// Modo ("MODE1/2352", "MODE2/2352", "MODE1/2048", "AUDIO", ...).
+    pub mode: String,
+    /// Arquivo (`FILE`) da trilha, como escrito no `.cue`.
+    pub file: String,
+    /// Início dos dados em frames (INDEX 01; 1 frame = 1 setor cru).
+    pub start_frames: u64,
+    /// Início da pregap em frames (INDEX 00 ou INDEX 01 − PREGAP), se houver.
+    pub pregap_start_frames: Option<u64>,
 }
 
 impl IsoImage {
@@ -64,12 +90,126 @@ impl IsoImage {
         let mut img = IsoImage {
             file,
             file_len,
+            raw_sector_size: SECTOR_SIZE,
+            data_offset: 0,
+            start_frame: 0,
             joliet: false,
             volume_label: String::new(),
             files: Vec::new(),
             index: HashMap::new(),
         };
         img.parse()?;
+        Ok(img)
+    }
+
+    /// Abre um par BIN/CUE pela folha `.cue`: parseia as trilhas, escolhe a
+    /// primeira trilha de dados (MODE1/MODE2), resolve o `.bin` ao lado do
+    /// `.cue` (sem diferenciar caixa — os `.cue` antigos referenciam
+    /// `RLD-X.BIN` e o arquivo real é `rld-x.bin`) e indexa o ISO9660
+    /// como em `open`, lendo os 2048 bytes de dados de cada setor cru.
+    pub fn open_cue(cue_path: &Path) -> Result<IsoImage, String> {
+        let text = std::fs::read_to_string(cue_path)
+            .map_err(|e| format!("não consegui ler o .cue {}: {e}", cue_path.display()))?;
+        let tracks = parse_cue(&text)?;
+        let track = tracks
+            .iter()
+            .find(|t| t.mode.to_ascii_uppercase().starts_with("MODE"))
+            .ok_or_else(|| format!("o .cue {} não tem trilha de dados (MODE1/MODE2)", cue_path.display()))?;
+        let (raw_size, data_offset) = mode_geometry(&track.mode)?;
+        let cue_dir = cue_path.parent().unwrap_or_else(|| Path::new("."));
+        let bin_path = resolve_cue_file(cue_dir, &track.file)
+            .ok_or_else(|| format!("não consegui achar o .bin \"{}\" referenciado pelo .cue {}", track.file, cue_path.display()))?;
+        let file = File::open(&bin_path)
+            .map_err(|e| format!("não consegui abrir {}: {e}", bin_path.display()))?;
+        let raw_len = file
+            .metadata()
+            .map_err(|e| format!("não consegui ler metadados de {}: {e}", bin_path.display()))?
+            .len();
+        let file_frames = raw_len / raw_size;
+        // A trilha de dados termina na próxima trilha do mesmo arquivo
+        // (início da pregap dela, se houver) ou no fim do arquivo.
+        let mut end_frame = file_frames;
+        for t in &tracks {
+            if t.number == track.number {
+                continue;
+            }
+            if !t.file.eq_ignore_ascii_case(&track.file) {
+                continue;
+            }
+            let s = t.pregap_start_frames.unwrap_or(t.start_frames);
+            if s > track.start_frames && s < end_frame {
+                end_frame = s;
+            }
+        }
+        if track.start_frames >= end_frame {
+            return Err(format!(
+                "trilha de dados inválida no .cue {} (início {} >= fim {})",
+                cue_path.display(),
+                track.start_frames,
+                end_frame
+            ));
+        }
+        let mut img = IsoImage {
+            file,
+            file_len: (end_frame - track.start_frames) * SECTOR_SIZE,
+            raw_sector_size: raw_size,
+            data_offset,
+            start_frame: track.start_frames,
+            joliet: false,
+            volume_label: String::new(),
+            files: Vec::new(),
+            index: HashMap::new(),
+        };
+        img.parse()?;
+        Ok(img)
+    }
+
+    /// Abre um disco por caminho, despachando pela extensão: `.iso` →
+    /// `open`, `.cue` → `open_cue`, `.bin` → o `.cue` de mesmo nome ao
+    /// lado (sem caixa) ou, sem `.cue`, sondagem MODE1/2352.
+    pub fn open_disc(path: &Path) -> Result<IsoImage, String> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "iso" => Self::open(path),
+            "cue" => Self::open_cue(path),
+            "bin" => {
+                if let Some(cue) = sibling_cue(path) {
+                    return Self::open_cue(&cue);
+                }
+                Self::open_bin_bare(path)
+            }
+            _ => Err(format!(
+                "extensão não suportada para imagem de disco: {} (use .iso, .cue ou .bin)",
+                path.display()
+            )),
+        }
+    }
+
+    /// `.bin` sem `.cue`: assume MODE1/2352 começando no frame 0 (o caso
+    /// comum dos rips antigos); confirma sondando o PVD no setor 16.
+    fn open_bin_bare(path: &Path) -> Result<IsoImage, String> {
+        let file = File::open(path).map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
+        let raw_len = file
+            .metadata()
+            .map_err(|e| format!("não consegui ler metadados de {}: {e}", path.display()))?
+            .len();
+        let mut img = IsoImage {
+            file,
+            file_len: (raw_len / 2352) * SECTOR_SIZE,
+            raw_sector_size: 2352,
+            data_offset: 16,
+            start_frame: 0,
+            joliet: false,
+            volume_label: String::new(),
+            files: Vec::new(),
+            index: HashMap::new(),
+        };
+        img.parse().map_err(|e| {
+            format!("não consegui abrir {} como MODE1/2352 sem .cue: {e}", path.display())
+        })?;
         Ok(img)
     }
 
@@ -227,8 +367,63 @@ impl IsoImage {
         sorted.into_iter().next()
     }
 
+    /// Encontra o instalador do disco (para instalar de verdade, em vez
+    /// de rodar o jogo direto): o `setup.exe` mais raso vence — raiz do
+    /// disco primeiro (Shrek 2: `setup.exe` InstallShield → MSI), depois
+    /// `Setup/setup.exe` (ATV), depois variantes (`setupe.exe`,
+    /// `install.exe`), depois qualquer `*setup*.exe` que não seja
+    /// redist de sistema (DirectX/`dxsetup`). Desempate: mais raso,
+    /// maior, alfabético. `None` se o disco não tiver instalador.
+    pub fn setup_exe(&self) -> Option<&IsoFile> {
+        let mut cands: Vec<&IsoFile> = self
+            .files
+            .iter()
+            .filter(|f| !f.is_dir && f.path.to_ascii_lowercase().ends_with(".exe"))
+            .filter(|f| {
+                let base = f
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&f.path)
+                    .to_ascii_lowercase();
+                // Fora redist de sistema e desinstaladores.
+                !base.contains("unins")
+                    && !base.contains("dxsetup")
+                    && !base.contains("dsetup")
+                    && !base.contains("vcredist")
+                    && !base.contains("dotnet")
+                    && !base.contains("directx")
+                    && (base.contains("setup") || base.contains("install"))
+            })
+            .collect();
+        if cands.is_empty() {
+            return None;
+        }
+        fn rank(path: &str) -> u32 {
+            let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+            match base.as_str() {
+                "setup.exe" => 0,
+                "setupe.exe" => 1,
+                "install.exe" => 2,
+                "inst.exe" => 3,
+                _ if base.starts_with("setup") => 4,
+                _ => 5,
+            }
+        }
+        cands.sort_by(|a, b| {
+            rank(&a.path)
+                .cmp(&rank(&b.path))
+                .then_with(|| a.path.matches('/').count().cmp(&b.path.matches('/').count()))
+                .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()))
+        });
+        cands.into_iter().next()
+    }
+
     /// Lê `len` bytes a partir de `offset` dentro dos dados que começam
     /// no setor `lba` (atravessa setores). `None` se sair do arquivo.
+    /// Em BIN/CUE cada setor lógico vem do seu setor cru (2352), então a
+    /// leitura é fatiada setor a setor — nunca atravessa o padding cru.
     fn read_range(&self, lba: u32, offset: u64, len: usize) -> Option<Vec<u8>> {
         let start = lba as u64 * SECTOR_SIZE + offset;
         let end = start.checked_add(len as u64)?;
@@ -236,23 +431,31 @@ impl IsoImage {
             return None;
         }
         let mut buf = vec![0u8; len];
-        let mut read = 0usize;
-        while read < len {
-            match self.file.read_at(&mut buf[read..], start + read as u64) {
+        let mut done = 0usize;
+        while done < len {
+            let pos = start + done as u64;
+            let sector = pos / SECTOR_SIZE;
+            let within = pos % SECTOR_SIZE;
+            let want = ((SECTOR_SIZE - within) as usize).min(len - done);
+            let raw_off = (self.start_frame + sector) * self.raw_sector_size
+                + self.data_offset
+                + within;
+            match self.file.read_at(&mut buf[done..done + want], raw_off) {
                 Ok(0) => return None,
-                Ok(n) => read += n,
+                Ok(n) => done += n,
                 Err(_) => return None,
             }
         }
         Some(buf)
     }
 
-    /// Lê um setor lógico completo.
+    /// Lê um setor lógico completo (2048 bytes de dados do setor cru).
     fn read_sector(&self, lba: u64) -> io::Result<Vec<u8>> {
         let mut buf = vec![0u8; SECTOR_SIZE as usize];
+        let raw_off = (self.start_frame + lba) * self.raw_sector_size + self.data_offset;
         let mut read = 0usize;
         while read < buf.len() {
-            match self.file.read_at(&mut buf[read..], lba * SECTOR_SIZE + read as u64) {
+            match self.file.read_at(&mut buf[read..], raw_off + read as u64) {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -392,6 +595,161 @@ impl IsoImage {
         }
         Ok(())
     }
+}
+
+/// Geometria de um modo de trilha do `.cue`: `(tamanho do setor cru,
+/// offset dos dados de usuário)`. Espelha `CdImage.fromCue` (Kotlin):
+/// MODE1/2352 → (2352, 16); MODE2/2352 → (2352, 24) (Form 1);
+/// MODE1/2048 e MODE2/2048 → (2048, 0).
+fn mode_geometry(mode: &str) -> Result<(u64, u64), String> {
+    match mode.trim().to_ascii_uppercase().as_str() {
+        "MODE1/2352" => Ok((2352, 16)),
+        "MODE2/2352" => Ok((2352, 24)),
+        "MODE1/2048" | "MODE2/2048" => Ok((2048, 0)),
+        other => Err(format!("modo de trilha não suportado: {other}")),
+    }
+}
+
+/// Parse do texto de um `.cue`: `FILE`/`TRACK`/`INDEX 00|01`/`PREGAP`.
+/// Linhas que não são essas (REM, CATALOG, FLAGS, ...) são ignoradas —
+/// igual ao `CueFile.kt` do app. Os tempos MSF (`mm:ss:ff`) são relativos
+/// ao `FILE` corrente.
+/// Erro se não houver nenhuma trilha.
+pub fn parse_cue(text: &str) -> Result<Vec<CueTrack>, String> {
+    let mut tracks: Vec<CueTrack> = Vec::new();
+    let mut cur_file = String::new();
+    let mut cur: Option<CueTrack> = None;
+    let mut pregap_len: u64 = 0;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let upper = line.to_ascii_uppercase();
+        if let Some(rest) = upper.strip_prefix("FILE ") {
+            if let Some(t) = cur.take() {
+                tracks.push(t);
+            }
+            pregap_len = 0;
+            // FILE "nome com espaços" BINARY — o nome está entre aspas.
+            let _ = rest;
+            if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) {
+                if b > a {
+                    cur_file = line[a + 1..b].to_string();
+                }
+            }
+            if cur_file.is_empty() {
+                cur_file = line[5..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .to_string();
+            }
+        } else if upper.starts_with("TRACK ") {
+            if let Some(t) = cur.take() {
+                tracks.push(t);
+            }
+            pregap_len = 0;
+            let mut it = line.split_whitespace();
+            let _ = it.next(); // TRACK
+            let number: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let mode = it.next().unwrap_or("").to_ascii_uppercase();
+            cur = Some(CueTrack {
+                number,
+                mode,
+                file: cur_file.clone(),
+                start_frames: 0,
+                pregap_start_frames: None,
+            });
+        } else if upper.starts_with("INDEX ") {
+            if let Some(t) = cur.as_mut() {
+                let mut it = line.split_whitespace();
+                let _ = it.next(); // INDEX
+                let idx = it.next().unwrap_or("");
+                let frames = it.next().map(parse_msf).unwrap_or(0);
+                if idx == "01" {
+                    t.start_frames = frames;
+                    if pregap_len > 0 {
+                        t.pregap_start_frames =
+                            Some(frames.saturating_sub(pregap_len));
+                    }
+                } else if idx == "00" {
+                    t.pregap_start_frames = Some(frames);
+                }
+            }
+        } else if upper.starts_with("PREGAP ") {
+            pregap_len = line
+                .split_whitespace()
+                .nth(1)
+                .map(parse_msf)
+                .unwrap_or(0);
+            if let Some(t) = cur.as_mut() {
+                if pregap_len > 0 {
+                    t.pregap_start_frames =
+                        Some(t.start_frames.saturating_sub(pregap_len));
+                }
+            }
+        }
+        // REM/CATALOG/ISRC/FLAGS/...: ignorados.
+    }
+    if let Some(t) = cur.take() {
+        tracks.push(t);
+    }
+    if tracks.is_empty() {
+        return Err("o .cue não tem nenhuma trilha".to_string());
+    }
+    Ok(tracks)
+}
+
+/// `"mm:ss:ff"` → frames (75 frames por segundo).
+fn parse_msf(msf: &str) -> u64 {
+    let mut it = msf.split(':');
+    let m: u64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let s: u64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let f: u64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    ((m * 60) + s) * 75 + f
+}
+
+/// Resolve o arquivo referenciado por um `FILE` do `.cue` dentro de
+/// `dir`: exato primeiro, depois sem diferenciar caixa (o `.cue` diz
+/// `RLD-ATV.BIN`, o disco real é `rld-atv.bin`).
+fn resolve_cue_file(dir: &Path, file: &str) -> Option<std::path::PathBuf> {
+    let direct = dir.join(file);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let base = std::path::Path::new(file)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.to_string());
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        if e.file_name().to_string_lossy().eq_ignore_ascii_case(&base) {
+            return Some(e.path());
+        }
+    }
+    None
+}
+
+/// O `.cue` de mesmo nome ao lado de um `.bin` (sem diferenciar caixa).
+fn sibling_cue(bin_path: &Path) -> Option<std::path::PathBuf> {
+    let stem = bin_path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let dir = bin_path.parent()?;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let is_cue = p
+            .extension()
+            .map(|x| x.eq_ignore_ascii_case("cue"))
+            .unwrap_or(false);
+        let same_stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().eq_ignore_ascii_case(&stem))
+            .unwrap_or(false);
+        if is_cue && same_stem {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// LBA e tamanho do registro de diretório raiz dentro de um descritor
@@ -699,6 +1057,85 @@ mod tests {
             is_dir: false,
         });
         assert!(img.game_exe().is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Envolve os setores lógicos de 2048 do ISO sintético em setores
+    /// crus de 2352 (MODE1: 16 bytes antes; MODE2: 24) e escreve
+    /// `.bin` + `.cue` temporários. O `.cue` referencia o `.bin` em
+    /// maiúsculas de propósito (o arquivo real é minúsculo, como nos
+    /// discos rld-*). Devolve `(bin, cue)`.
+    fn build_test_bin_cue(mode: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let iso_path = build_test_iso(true);
+        let logical = std::fs::read(&iso_path).unwrap();
+        let _ = std::fs::remove_file(&iso_path);
+        let (raw_size, data_off) = if mode == "MODE2/2352" { (2352usize, 24usize) } else { (2352usize, 16usize) };
+        let mut raw = Vec::new();
+        for sector in logical.chunks_exact(2048) {
+            let mut s = vec![0xEEu8; raw_size];
+            s[data_off..data_off + 2048].copy_from_slice(sector);
+            raw.extend_from_slice(&s);
+        }
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bin = std::env::temp_dir().join(format!("emu-bincue-{}-{}-{}.bin", mode.replace('/', "_"), std::process::id(), n));
+        let cue = bin.with_extension("cue");
+        std::fs::write(&bin, &raw).unwrap();
+        // Nome em maiúsculas no .cue, minúsculo no disco: deve resolver
+        // sem diferenciar caixa.
+        let bin_upper = bin.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
+        std::fs::write(&cue, format!("FILE \"{bin_upper}\" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n")).unwrap();
+        (bin, cue)
+    }
+
+    #[test]
+    fn bin_cue_mode1_2352_le_igual_iso() {
+        let (bin, cue) = build_test_bin_cue("MODE1/2352");
+        for path in [&cue, &bin] {
+            let img = IsoImage::open_disc(path).unwrap();
+            assert!(img.is_joliet());
+            assert_eq!(img.volume_label(), "TEST");
+            assert_eq!(img.read_file("DATA/GAME.EXE").unwrap(), b"MZ\x90\x00");
+            assert_eq!(img.read_file("Readme.txt").unwrap(), b"Hello");
+            assert_eq!(img.list_dir("").len(), 2);
+            assert_eq!(img.game_exe().map(|f| f.path.as_str()), Some("Data/Game.exe"));
+        }
+        let _ = std::fs::remove_file(&bin);
+        let _ = std::fs::remove_file(&cue);
+    }
+
+    #[test]
+    fn bin_cue_mode2_2352_le_igual_iso() {
+        let (bin, cue) = build_test_bin_cue("MODE2/2352");
+        let img = IsoImage::open_cue(&cue).unwrap();
+        assert_eq!(img.read_file("Data/Game.exe").unwrap(), b"MZ\x90\x00");
+        assert_eq!(img.read_file("Readme.txt").unwrap(), b"Hello");
+        let _ = std::fs::remove_file(&bin);
+        let _ = std::fs::remove_file(&cue);
+    }
+
+    #[test]
+    fn cue_parse_trilhas_pregap_e_msf() {
+        let text = "REM disco\nFILE \"GAME.BIN\" BINARY\n  TRACK 01 MODE1/2352\n    PREGAP 00:02:00\n    INDEX 01 00:02:00\n  TRACK 02 AUDIO\n    INDEX 01 10:00:00\n";
+        let tracks = parse_cue(text).unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].mode, "MODE1/2352");
+        assert_eq!(tracks[0].file, "GAME.BIN");
+        assert_eq!(tracks[0].start_frames, 150);
+        assert_eq!(tracks[0].pregap_start_frames, Some(0));
+        assert_eq!(tracks[1].start_frames, 45000);
+        assert!(parse_cue("REM nada\n").is_err());
+    }
+
+    #[test]
+    fn setup_exe_prefere_raiz_e_setup() {
+        let path = build_test_iso(true);
+        let mut img = IsoImage::open(&path).unwrap();
+        img.files.push(IsoFile { path: "Setup/setup.exe".into(), size: 74_000_000, lba: 0, is_dir: false });
+        img.files.push(IsoFile { path: "DirectX/dxsetup.exe".into(), size: 33_000_000, lba: 0, is_dir: false });
+        assert_eq!(img.setup_exe().map(|f| f.path.as_str()), Some("Setup/setup.exe"));
+        img.files.push(IsoFile { path: "setup.exe".into(), size: 229_376, lba: 0, is_dir: false });
+        assert_eq!(img.setup_exe().map(|f| f.path.as_str()), Some("setup.exe"));
         let _ = std::fs::remove_file(&path);
     }
 

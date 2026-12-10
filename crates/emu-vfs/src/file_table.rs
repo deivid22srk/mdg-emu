@@ -192,6 +192,26 @@ impl FileTable {
     /// Resolve um caminho Windows (sem caixa) para o host ou para o ISO.
     /// Relativo ao diretório do exe (`game_root` ou `iso_exe_dir`); para
     /// o ISO, tenta o exe dir primeiro e a raiz do ISO depois.
+    /// Resolve componentes sob o `write_root` (overlay de escrita do
+    /// disco montado), sem diferenciar caixa. É o copy-on-write do ISO:
+    /// o que o instalador/jogo escreveu (diretórios criados, arquivos
+    /// copiados, `.ini` gerados) sombreia o conteúdo do disco para
+    /// LEITURA também — sem isto, um instalador que cria um arquivo e
+    /// depois o relê (ou enumera a pasta que acabou de criar) enxergava
+    /// só o disco intocado e falhava. `None` fora do modo ISO ou se o
+    /// caminho não existir no overlay.
+    fn overlay_resolve(&self, comps: &[String]) -> Option<PathBuf> {
+        if self.iso.is_none() {
+            return None;
+        }
+        let root = self.write_root.as_ref()?;
+        let mut cur = root.clone();
+        for comp in comps {
+            cur = resolve_case_insensitive(&cur, comp)?;
+        }
+        Some(cur)
+    }
+
     fn resolve_any(&self, win_path: &str) -> Option<Resolved> {
         let comps = normalize_comps(win_path);
         if let Some(iso) = &self.iso {
@@ -203,6 +223,11 @@ impl FileTable {
                     self.iso_exe_dir.clone()
                 };
                 return Some(Resolved::Iso(dir));
+            }
+            // Overlay de escrita primeiro (copy-on-write): arquivo que
+            // o instalador/jogo escreveu sombreia o do disco.
+            if let Some(p) = self.overlay_resolve(&comps) {
+                return Some(Resolved::Host(p));
             }
             // Relativo ao exe dir.
             let mut rel = self.iso_exe_dir.clone();
@@ -242,6 +267,11 @@ impl FileTable {
         if let Some(iso) = &self.iso {
             if comps.is_empty() {
                 return Some(Resolved::Iso(self.iso_exe_dir.clone()));
+            }
+            // Overlay (arquivos instalados no workdir) vale como
+            // "diretório do exe": é a instalação em cima do disco.
+            if let Some(p) = self.overlay_resolve(&comps) {
+                return Some(Resolved::Host(p));
             }
             let mut rel = self.iso_exe_dir.clone();
             for c in &comps {
@@ -456,6 +486,8 @@ impl FileTable {
                 }
             }
         }
+        // O workdir mudou: o índice por basename pode estar velho.
+        self.basename_index = None;
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true).write(true).create(create);
         if truncate {
@@ -482,6 +514,7 @@ impl FileTable {
     /// Cria um arquivo novo (truncando), devolvendo handle.
     /// Num ISO, cria sob o `write_root`.
     pub fn create_new(&mut self, win_path: &str) -> u32 {
+        self.basename_index = None;
         let path = match self.resolve_for_write(win_path) {
             Some(p) => p,
             None => return 0,
@@ -706,9 +739,45 @@ impl FileTable {
         if self.basename_index.is_none() {
             let mut index: HashMap<String, Vec<Resolved>> = HashMap::new();
             if let Some(iso) = self.iso.clone() {
-                // Raiz ISO: indexa o ISO inteiro.
+                // Overlay primeiro: arquivos do workdir (instalados)
+                // entram no índice e sombreiam o arquivo do disco de
+                // mesmo caminho relativo (sem isto o fallback por nome
+                // contaria os dois e desistiria por ambiguidade).
+                let mut overlay_rel: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                if let Some(wr) = self.write_root.clone() {
+                    let mut host_index: HashMap<String, Vec<Resolved>> = HashMap::new();
+                    collect_files(&wr, &mut host_index);
+                    for (name, hits) in host_index {
+                        for h in hits {
+                            if let Resolved::Host(p) = &h {
+                                if let Ok(rel) = p.strip_prefix(&wr) {
+                                    overlay_rel.insert(
+                                        rel.to_string_lossy()
+                                            .replace('\\', "/")
+                                            .to_ascii_lowercase(),
+                                    );
+                                }
+                            }
+                            index.entry(name.clone()).or_default().push(h);
+                        }
+                    }
+                }
+                // Raiz ISO: indexa o ISO inteiro (menos o sombreado).
+                let exe_prefix = if self.iso_exe_dir.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}/", self.iso_exe_dir.to_ascii_lowercase())
+                };
                 for f in iso.list_files() {
                     if f.is_dir {
+                        continue;
+                    }
+                    let lower_path = f.path.to_ascii_lowercase();
+                    let guest_rel = lower_path
+                        .strip_prefix(&exe_prefix)
+                        .unwrap_or(&lower_path);
+                    if overlay_rel.contains(guest_rel) || overlay_rel.contains(&lower_path) {
                         continue;
                     }
                     let name = f
@@ -962,6 +1031,29 @@ impl FileTable {
         }
     }
 
+    /// Remove um diretório vazio (`RemoveDirectoryA`). Num ISO, só
+    /// remove diretórios do overlay (`write_root`); no host, o
+    /// diretório resolvido (falha se não estiver vazio, como no
+    /// Windows, via `remove_dir` do `std`).
+    pub fn remove_dir(&self, win_path: &str) -> bool {
+        if self.iso.is_some() {
+            let comps = normalize_comps(win_path);
+            let Some(root) = self.write_root.as_ref() else { return false };
+            let mut cur = root.clone();
+            for comp in &comps {
+                match resolve_case_insensitive(&cur, comp) {
+                    Some(c) => cur = c,
+                    None => return false,
+                }
+            }
+            return std::fs::remove_dir(cur).is_ok();
+        }
+        match self.resolve(win_path) {
+            Some(p) => std::fs::remove_dir(p).is_ok(),
+            None => false,
+        }
+    }
+
     /// Inicia uma enumeração (`FindFirstFileA`).
     pub fn find_first(&mut self, pattern: &str) -> Option<(u32, FindEntry)> {
         let (dir_part, file_mask) = split_pattern(pattern);
@@ -970,32 +1062,81 @@ impl FileTable {
         } else {
             dir_part
         };
-        // Raiz ISO: enumera do índice do ISO.
+        // Raiz ISO: enumera do disco MESCLADO com o overlay de escrita
+        // (o instalador enumera as pastas que acabou de criar/extrair).
         if self.iso.is_some() {
-            let resolved = self.resolve_any(&dir)?;
-            let iso_dir = match resolved {
-                Resolved::Iso(p) => p,
-                Resolved::Host(_) => return None,
-            };
-            let iso = self.iso.as_ref()?;
-            let mut entries = Vec::new();
-            for f in iso.list_dir(&iso_dir) {
-                let name = f
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&f.path)
-                    .to_string();
-                if !wildcard_match(&file_mask, &name) {
-                    continue;
+            let comps = normalize_comps(&dir);
+            // Diretório no disco: o resolvido (exe dir/raiz), ou a
+            // reconstrução exe-dir+comps / comps se o dir só existir no
+            // overlay (aí list_dir devolve vazio e só o overlay conta).
+            let iso_dir: Option<String> = match self.resolve_any(&dir) {
+                Some(Resolved::Iso(p)) => Some(p),
+                Some(Resolved::Host(_)) => {
+                    let mut rel = self.iso_exe_dir.clone();
+                    for c in &comps {
+                        if !rel.is_empty() {
+                            rel.push('/');
+                        }
+                        rel.push_str(c);
+                    }
+                    if rel.is_empty() || self.iso.as_ref().is_some_and(|i| i.is_dir(&rel)) {
+                        Some(rel)
+                    } else if self.iso.as_ref().is_some_and(|i| i.is_dir(&comps.join("/"))) {
+                        Some(comps.join("/"))
+                    } else {
+                        None
+                    }
                 }
-                entries.push(FindEntry {
-                    name,
-                    attributes: if f.is_dir { 0x10 } else { 0x20 },
-                    size: f.size as u32,
-                    creation_lo: 0xD000_0000,
-                    creation_hi: 0x01C0_0000,
-                });
+                None => None,
+            };
+            let mut entries = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            // Overlay primeiro (sombreia o disco de mesmo nome).
+            if let Some(host_dir) = self.overlay_resolve(&comps) {
+                if let Ok(rd) = std::fs::read_dir(&host_dir) {
+                    for e in rd.flatten() {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if !wildcard_match(&file_mask, &name) {
+                            continue;
+                        }
+                        if !seen.insert(name.to_ascii_lowercase()) {
+                            continue;
+                        }
+                        let md = e.metadata().ok();
+                        let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                        let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+                        entries.push(FindEntry {
+                            name,
+                            attributes: if is_dir { 0x10 } else { 0x20 },
+                            size: size as u32,
+                            creation_lo: 0xD000_0000,
+                            creation_hi: 0x01C0_0000,
+                        });
+                    }
+                }
+            }
+            if let (Some(iso), Some(iso_dir)) = (self.iso.as_ref(), &iso_dir) {
+                for f in iso.list_dir(iso_dir) {
+                    let name = f
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&f.path)
+                        .to_string();
+                    if !wildcard_match(&file_mask, &name) {
+                        continue;
+                    }
+                    if !seen.insert(name.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    entries.push(FindEntry {
+                        name,
+                        attributes: if f.is_dir { 0x10 } else { 0x20 },
+                        size: f.size as u32,
+                        creation_lo: 0xD000_0000,
+                        creation_hi: 0x01C0_0000,
+                    });
+                }
             }
             if entries.is_empty() {
                 return None;
@@ -1504,13 +1645,54 @@ mod tests {
         assert!(work.join("savegame.dat").exists());
         assert_eq!(std::fs::read(work.join("savegame.dat")).unwrap(), b"SAVE");
         // E o ISO continua intacto (só leitura: não dá para escrever nele).
-        let h2 = table.open("Game.exe", true, false, false);
-        assert_ne!(h2, 0, "abrir para escrita um arquivo do ISO cai no workdir");
-        // Escrita num handle do ISO falha (somente leitura).
+        // (Antes de qualquer escrita: o handle vem do ISO e é imutável.
+        // Depois do copy-on-write o arquivo vive no workdir como host e
+        // se comporta como host — ver o teste de overlay abaixo.)
         let h3 = table.open("Game.exe", false, false, false);
         assert_ne!(h3, 0);
         assert_eq!(table.write(h3, b"X"), None);
         assert!(!table.set_end(h3));
+        let h2 = table.open("Game.exe", true, false, false);
+        assert_ne!(h2, 0, "abrir para escrita um arquivo do ISO cai no workdir");
+        let _ = std::fs::remove_file(&iso_path);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// Overlay: o que o instalador escreve no workdir pode ser RELIDO
+    /// (só leitura), tem metadados/atributos e aparece na enumeração
+    /// mesclada com o disco. Antes, `resolve_any` só olhava o ISO e um
+    /// arquivo recém-criado sumia para a leitura seguinte.
+    #[test]
+    fn iso_overlay_leitura_e_enumeracao() {
+        let (iso_path, work) = iso_for_table("overlay");
+        let iso = IsoImage::open(&iso_path).unwrap();
+        let mut table = FileTable::new();
+        table.set_iso_root(iso, "Data", work.clone());
+        // Instalador: cria pasta + arquivo e fecha.
+        assert!(table.create_dir("C:\\Installed"));
+        let h = table.open("C:\\Installed\\game.dat", true, true, true);
+        assert_ne!(h, 0);
+        assert_eq!(table.write(h, b"DATA").unwrap(), 4);
+        assert!(table.close(h));
+        // Relê só-leitura pelo caminho do guest.
+        let h = table.open("C:\\installed\\GAME.DAT", false, false, false);
+        assert_ne!(h, 0, "overlay relê o arquivo recém-criado");
+        assert_eq!(table.read(h, 16).unwrap(), b"DATA");
+        assert_eq!(table.metadata_of("C:\\Installed\\game.dat").unwrap().1, 4);
+        assert_ne!(table.attributes("C:\\Installed\\game.dat"), u32::MAX);
+        // Enumeração da raiz mescla overlay (Installed/) com o disco
+        // (exe dir Data: GAME.EXE, OSR.INI).
+        let (fh, _first) = table.find_first("C:\\*.*").expect("enumera mesclado");
+        let mut names = vec![_first.name.to_ascii_lowercase()];
+        while let Some(e) = table.find_next(fh) {
+            names.push(e.name.to_ascii_lowercase());
+        }
+        assert!(names.contains(&"installed".to_string()), "overlay na enumeração: {names:?}");
+        assert!(names.contains(&"game.exe".to_string()), "disco na enumeração: {names:?}");
+        // E enumeração da subpasta só do overlay.
+        let (fh2, first2) = table.find_first("C:\\Installed\\*.*").expect("enumera overlay");
+        assert_eq!(first2.name.to_ascii_lowercase(), "game.dat");
+        assert!(table.find_next(fh2).is_none());
         let _ = std::fs::remove_file(&iso_path);
         let _ = std::fs::remove_dir_all(&work);
     }

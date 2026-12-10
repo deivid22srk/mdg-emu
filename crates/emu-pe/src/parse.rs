@@ -46,6 +46,21 @@ pub struct ImportDll {
     pub functions: Vec<ImportRef>,
 }
 
+/// Diretório TLS do PE (`IMAGE_TLS_DIRECTORY32`, 24 bytes).
+#[derive(Debug, Clone, Copy)]
+pub struct TlsDir {
+    /// VA do início dos dados crus do template.
+    pub start_raw: u32,
+    /// VA do fim dos dados crus do template.
+    pub end_raw: u32,
+    /// VA do dword que o loader preenche com o índice do slot.
+    pub address_of_index: u32,
+    /// VA do array de callbacks (terminado em 0).
+    pub address_of_callbacks: u32,
+    /// Bytes zerados após o template.
+    pub zero_fill: u32,
+}
+
 /// PE carregado (só os metadados que interessam nesta fase).
 #[derive(Debug, Clone)]
 pub struct PeFile {
@@ -61,6 +76,9 @@ pub struct PeFile {
     /// Exportações: `(nome, RVA)`.
     pub exports: Vec<(String, u32)>,
     pub has_tls: bool,
+    /// Diretório TLS (índice 9), se presente: faixas VA do template,
+    /// endereço do índice, callbacks e zero-fill.
+    pub tls_dir: Option<TlsDir>,
     pub has_relocations: bool,
     pub relocation_size: u32,
     /// Dados brutos do arquivo (para o loader no M3).
@@ -202,10 +220,25 @@ pub fn parse(data: &[u8]) -> Result<PeFile, PeError> {
         imports: Vec::new(),
         exports: Vec::new(),
         has_tls: dir(9).0 != 0,
+        tls_dir: None,
         has_relocations: dir(5).0 != 0,
         relocation_size: dir(5).1,
         bytes: data.to_vec(),
     };
+
+    // Diretório TLS (9): 24 bytes com VAs do template/índice/callbacks.
+    if dir(9).0 != 0 {
+        if let Some(off) = pe.rva_to_offset(dir(9).0).map(|o| o as usize) {
+            let rd = |i: usize| u32_at(&pe.bytes, off + i * 4).unwrap_or(0);
+            pe.tls_dir = Some(TlsDir {
+                start_raw: rd(0),
+                end_raw: rd(1),
+                address_of_index: rd(2),
+                address_of_callbacks: rd(3),
+                zero_fill: rd(4),
+            });
+        }
+    }
 
     // Importações (diretório 1).
     pe.imports = parse_imports(&pe).unwrap_or_default();

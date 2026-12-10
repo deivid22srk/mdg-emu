@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.mdgemu.install.InstallableDetector
 import com.mdgemu.install.InstallableGame
+import com.mdgemu.install.IsoImage
 import com.mdgemu.install.Iso9660Reader
 import com.mdgemu.install.IsoMetadata
 import com.mdgemu.install.RandomAccessFileInput
@@ -36,6 +37,11 @@ import java.io.File
  *     [IsoMetadata]) quando existirem — sem eles, o nome é o do arquivo
  *     e a capa é a da pasta, como hoje. A capa lida do ISO é guardada
  *     em cache ([IsoCoverCache]) para a UI receber uma URI.
+ *  7. pares `.bin`+`.cue` jogáveis direto do disco (com `.exe` de jogo
+ *     no ISO9660) viram entradas como os `.iso` do passo 6 — o launcher
+ *     passa o caminho do `.cue` ao core, que monta o BIN/CUE via
+ *     `IsoImage::open_disc` (o mesmo caminho do `.iso`). Discos só com
+ *     instalador continuam como instaláveis (passo 5).
  *
  * A leitura é síncrona; chame de uma thread de trabalho.
  */
@@ -69,6 +75,19 @@ object GameScanner {
         fun toInfo() = GameGrouping.ExeInfo(relativePath, fileName, sizeBytes)
     }
 
+    /** Um par `.bin`+`.cue` (candidato a jogo direto do disco, como o ISO). */
+    private data class CueCandidate(
+        val bin: DocumentFile,
+        val cue: DocumentFile,
+        val fileName: String,
+        val relativePath: String,
+        val binRelativePath: String,
+        /** Pasta do `.cue`, relativa à raiz ("" na raiz). */
+        val folderPrefix: String,
+        /** Imagens da mesma pasta (para procurar a capa). */
+        val images: List<DocumentFile>,
+    )
+
     /** Um `.iso` encontrado na varredura (candidato a jogo direto do ISO). */
     private data class IsoCandidate(
         val iso: DocumentFile,
@@ -85,11 +104,12 @@ object GameScanner {
         val root = GameFolder.fromTree(context, treeUri) ?: return ScanResult(emptyList(), emptyList())
         val candidates = ArrayList<ExeCandidate>()
         val isoCandidates = ArrayList<IsoCandidate>()
+        val cueCandidates = ArrayList<CueCandidate>()
         val installableCandidates = ArrayList<InstallableDetector.ScannedFile>()
         val iconCache = GameIconCache(context)
         val isoCoverCache = IsoCoverCache(context)
         val treeRootName = GameFolder.displayName(treeUri)
-        walk(root, "", 0, candidates, isoCandidates, installableCandidates)
+        walk(root, "", 0, candidates, isoCandidates, cueCandidates, installableCandidates)
         // Um jogo por pasta: todos os `.exe` de uma mesma pasta viram uma
         // única entrada, com o executável padrão selecionado. Nome, capa e
         // ícone vêm do `.exe` padrão.
@@ -143,6 +163,32 @@ object GameScanner {
             )
             playableIsos.add(iso.relativePath)
         }
+        // BIN/CUE jogáveis: mesmo tratamento, com o `.cue` como caminho
+        // do jogo (o core monta o par via `open_disc`). O `.bin` jogável
+        // sai dos instaláveis (a chave dele é o caminho do `.bin`).
+        val playableCueBins = ArrayList<String>()
+        for (cue in cueCandidates) {
+            val info = readCueInfo(treeUri, cue.binRelativePath, cue.relativePath) ?: continue
+            if (!info.playable) continue
+            val name = info.metadata?.metadata?.name ?: prettyName(cue.fileName)
+            val cover = info.metadata?.coverBytes?.let { bytes ->
+                val key = isoCoverCache.keyFor(
+                    treeUri, cue.relativePath, cue.bin.length(), cue.bin.lastModified(),
+                )
+                isoCoverCache.lookup(key) ?: isoCoverCache.store(key, bytes)
+            } ?: findCover(cue.cue, cue.fileName, cue.images)
+            games.add(
+                GameEntry(
+                    name = name,
+                    relativeExe = cue.relativePath,
+                    coverUri = cover,
+                    iconUri = null,
+                    folderLabel = cue.fileName.substringBeforeLast('.'),
+                    executables = listOf(cue.relativePath),
+                ),
+            )
+            playableCueBins.add(cue.binRelativePath)
+        }
         games.sortBy { it.name.lowercase() }
         // Jogos já instalados não aparecem para instalar: o arquivo de
         // origem é mantido por padrão após instalar, então sem este filtro
@@ -154,7 +200,7 @@ object GameScanner {
         val installables = InstallableDetector.filterInstalled(
             InstallableDetector.detect(installableCandidates),
             installedFolders,
-        ).filterNot { it.relativePath in playableIsos }
+        ).filterNot { it.relativePath in playableIsos || it.relativePath in playableCueBins }
         return ScanResult(
             games = games,
             installables = installables,
@@ -167,6 +213,7 @@ object GameScanner {
         depth: Int,
         out: MutableList<ExeCandidate>,
         isos: MutableList<IsoCandidate>,
+        cues: MutableList<CueCandidate>,
         candidates: MutableList<InstallableDetector.ScannedFile>,
     ) {
         if (depth > 2) return
@@ -174,6 +221,8 @@ object GameScanner {
         // Primeiro passa: coleta exes, ISOs e imagens desta pasta.
         val exes = ArrayList<Pair<DocumentFile, String>>()
         val isoFiles = ArrayList<Pair<DocumentFile, String>>()
+        val cueFiles = ArrayList<Pair<DocumentFile, String>>()
+        val binFiles = ArrayList<Pair<DocumentFile, String>>()
         val images = ArrayList<DocumentFile>()
         val subdirs = ArrayList<DocumentFile>()
         for (child in children) {
@@ -195,6 +244,12 @@ object GameScanner {
                 if (ext == "iso") {
                     isoFiles.add(child to name)
                 }
+                if (ext == "cue") {
+                    cueFiles.add(child to name)
+                }
+                if (ext == "bin") {
+                    binFiles.add(child to name)
+                }
             }
         }
 
@@ -207,6 +262,29 @@ object GameScanner {
                     iso = iso,
                     fileName = fileName,
                     relativePath = rel,
+                    folderPrefix = prefix,
+                    images = images.toList(),
+                ),
+            )
+        }
+
+        // BIN/CUE: candidatos a jogo direto do disco (a jogabilidade é
+        // decidida no scan, abrindo o par; aqui só casa cue↔bin pelo
+        // nome base, sem diferenciar caixa).
+        for ((cue, fileName) in cueFiles) {
+            val cueBase = fileName.substringBeforeLast('.').lowercase()
+            val bin = binFiles.firstOrNull { (f, n) ->
+                n.substringBeforeLast('.').lowercase() == cueBase
+            } ?: continue
+            val rel = if (prefix.isEmpty()) fileName else "$prefix/$fileName"
+            val binRel = if (prefix.isEmpty()) bin.second else "$prefix/${bin.second}"
+            cues.add(
+                CueCandidate(
+                    bin = bin.first,
+                    cue = cue,
+                    fileName = fileName,
+                    relativePath = rel,
+                    binRelativePath = binRel,
                     folderPrefix = prefix,
                     images = images.toList(),
                 ),
@@ -235,7 +313,7 @@ object GameScanner {
             val name = sub.name ?: continue
             if (name.startsWith(".")) continue
             val childPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
-            walk(sub, childPrefix, depth + 1, out, isos, candidates)
+            walk(sub, childPrefix, depth + 1, out, isos, cues, candidates)
         }
     }
 
@@ -279,6 +357,36 @@ object GameScanner {
                 }
                 IsoInfo(playable, metadata)
             }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Como [readIsoInfo], mas para um par `.bin`+`.cue`: abre via
+     * [IsoImage.openBinCue] (setores crus 2352→2048 conforme o modo da
+     * trilha) e aplica a mesma regra de jogabilidade. `null` se o par
+     * não mapear/abrir (aí fica só como instalável).
+     */
+    private fun readCueInfo(treeUri: Uri, relativeBin: String, relativeCue: String): IsoInfo? {
+        val root = GameFolder.treeUriToPath(treeUri) ?: return null
+        val binFile = File(root, relativeBin.replace('/', File.separatorChar))
+        val cueFile = File(root, relativeCue.replace('/', File.separatorChar))
+        if (!binFile.isFile || !cueFile.isFile) return null
+        return try {
+            val reader = IsoImage.openBinCue(binFile, cueFile)
+            val playable = reader.listFiles().any { isoFile ->
+                val name = isoFile.path.substringAfterLast('/')
+                val folderSegments = isoFile.path.split('/').dropLast(1)
+                name.lowercase().endsWith(".exe") &&
+                    !GameGrouping.isExcludedExe(name, folderSegments)
+            }
+            val metadata = if (playable) {
+                runCatching { IsoMetadata.read(reader) }.getOrNull()
+            } else {
+                null
+            }
+            IsoInfo(playable, metadata)
         } catch (_: Exception) {
             null
         }

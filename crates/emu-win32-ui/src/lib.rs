@@ -1737,6 +1737,23 @@ fn dialog_box_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.dialog_result().unwrap_or(IDOK))
 }
 
+/// `CreateDialogParamA(hInstance, lpTemplateName, hWndParent,
+/// lpDialogFunc, dwInitParam)`: diálogo modeless. Sem UI real, isto
+/// chama o proc com WM_INITDIALOG na janela principal e devolve o
+/// HWND dela (o loop de mensagens do instalador — ex.: o wizard do
+/// InstallShield no Shrek 2 — segue o fluxo normal de
+/// PeekMessage/DispatchMessage). Diferente do `DialogBoxParamA`, NÃO
+/// simula clique: o usuário (ou um harness) dirige os comandos.
+fn create_dialog_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let proc = ctx.arg32(3)?;
+    let init_param = ctx.arg32(4)?;
+    const WM_INITDIALOG: u32 = 0x110;
+    if proc != 0 {
+        ctx.call_guest(proc, &[MAIN_HWND, WM_INITDIALOG, 0, init_param])?;
+    }
+    Ok(MAIN_HWND)
+}
+
 /// `EndDialog(hDlg, nResult)`: encerra o diálogo modal; o resultado fica
 /// guardado para `DialogBoxParamA` devolver. Devolve TRUE.
 fn end_dialog(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2080,6 +2097,402 @@ fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(auto_key_state(ctx.arg32(0)?))
 }
 
+// ---- Teclado/clipboard/menu/janela: stubs para a UI do instalador ----
+// (init do VCL do Inno Setup no ATV chama vários destes; sem janela e
+// sem teclado reais, as respostas plausíveis bastam para fluir.)
+
+fn ret_zero(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0) }
+fn ret_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
+fn ret_neg_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(u32::MAX) }
+fn ret_clipboard_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x3000_0010) }
+fn ret_submenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x4000_0004) }
+fn ret_sysmenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x4000_0008) }
+fn ret_atom(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0xC000) }
+fn ret_keyboard_layout(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x0409_0409) }
+fn char_lower_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
+fn char_lower_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
+fn char_upper_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, true) }
+fn copy_icon(ctx: &mut dyn HleContext) -> EmuResult<u32> { ctx.arg32(0) }
+
+fn lookup_class(ctx: &mut dyn HleContext, name_arg: u32) -> Option<WndClass> {
+    let name_ptr = ctx.arg32(name_arg).ok()?;
+    let atom = if name_ptr <= 0xFFFF {
+        name_ptr
+    } else {
+        let name = read_guest_cstr(ctx, name_ptr, 256)?;
+        let by_name = CLASS_BY_NAME.lock().unwrap_or_else(|e| e.into_inner());
+        *by_name.get(&name)?
+    };
+    let classes = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
+    let c = classes.get(&atom)?;
+    Some(WndClass {
+        style: c.style,
+        wndproc: c.wndproc,
+        hinstance: c.hinstance,
+        hicon: c.hicon,
+        hcursor: c.hcursor,
+        hbr_background: c.hbr_background,
+        menu_name: c.menu_name.clone(),
+        class_name: c.class_name.clone(),
+    })
+}
+
+fn get_class_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetClassInfoA(hInstance, lpClassName, lpWndClass): WNDCLASSA
+    // (32 bytes) da classe registrada; 0 se não existe.
+    let out = ctx.arg32(2)?;
+    let Some(c) = lookup_class(ctx, 1) else { return Ok(0) };
+    if out == 0 {
+        return Ok(0);
+    }
+    let fields = [
+        c.style, c.wndproc, 0, 0, c.hinstance, c.hicon, c.hcursor, c.hbr_background, 0, 0,
+    ];
+    for (i, v) in fields.iter().enumerate() {
+        ctx.memory_write_u32(out + (i as u32) * 4, *v)?;
+    }
+    Ok(1)
+}
+
+fn get_class_info_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetClassInfoExA: WNDCLASSEX (48 bytes, cbSize incluído).
+    let out = ctx.arg32(2)?;
+    let Some(c) = lookup_class(ctx, 1) else { return Ok(0) };
+    if out == 0 {
+        return Ok(0);
+    }
+    let fields = [
+        48u32, c.style, c.wndproc, 0, 0, c.hinstance, c.hicon, c.hcursor,
+        c.hbr_background, 0, 0, c.hicon,
+    ];
+    for (i, v) in fields.iter().enumerate() {
+        ctx.memory_write_u32(out + (i as u32) * 4, *v)?;
+    }
+    Ok(1)
+}
+
+fn unregister_class_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // UnregisterClassA(lpClassName, hInstance)
+    let name_ptr = ctx.arg32(0)?;
+    let atom = if name_ptr <= 0xFFFF {
+        name_ptr
+    } else {
+        match read_guest_cstr(ctx, name_ptr, 256) {
+            Some(name) => {
+                let by = CLASS_BY_NAME.lock().unwrap_or_else(|e| e.into_inner());
+                match by.get(&name).copied() {
+                    Some(a) => a,
+                    None => return Ok(0),
+                }
+            }
+            None => return Ok(0),
+        }
+    };
+    let mut classes = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = classes.remove(&atom) {
+        let mut by = CLASS_BY_NAME.lock().unwrap_or_else(|e| e.into_inner());
+        by.remove(&c.class_name);
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn read_rect(ctx: &mut dyn HleContext, ptr: u32) -> (i32, i32, i32, i32) {
+    let mut b = [0u8; 16];
+    let _ = ctx.memory_read_buf(ptr, &mut b);
+    (
+        i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+        i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+        i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+    )
+}
+fn write_rect(ctx: &mut dyn HleContext, ptr: u32, r: (i32, i32, i32, i32)) {
+    let _ = ctx.memory_write_u32(ptr, r.0 as u32);
+    let _ = ctx.memory_write_u32(ptr + 4, r.1 as u32);
+    let _ = ctx.memory_write_u32(ptr + 8, r.2 as u32);
+    let _ = ctx.memory_write_u32(ptr + 12, r.3 as u32);
+}
+
+fn offset_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let dx = ctx.arg32(1)? as i32;
+    let dy = ctx.arg32(2)? as i32;
+    let (l, t, r, b) = read_rect(ctx, ptr);
+    write_rect(ctx, ptr, (l + dx, t + dy, r + dx, b + dy));
+    Ok(1)
+}
+fn inflate_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let dx = ctx.arg32(1)? as i32;
+    let dy = ctx.arg32(2)? as i32;
+    let (l, t, r, b) = read_rect(ctx, ptr);
+    write_rect(ctx, ptr, (l - dx, t - dy, r + dx, b + dy));
+    Ok(1)
+}
+fn is_rect_empty(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let (l, t, r, b) = read_rect(ctx, ptr);
+    Ok(if r <= l || b <= t { 1 } else { 0 })
+}
+fn intersect_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IntersectRect(lprcDst, lpcSrc1, lpcSrc2) -> TRUE se não-vazio
+    let dst = ctx.arg32(0)?;
+    let s1 = ctx.arg32(1)?;
+    let (l1, t1, r1, b1) = read_rect(ctx, s1);
+    let s2 = ctx.arg32(2)?;
+    let (l2, t2, r2, b2) = read_rect(ctx, s2);
+    let r = (l1.max(l2), t1.max(t2), r1.min(r2), b1.min(b2));
+    write_rect(ctx, dst, r);
+    Ok(if r.2 <= r.0 || r.3 <= r.1 { 0 } else { 1 })
+}
+fn equal_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let pa = ctx.arg32(0)?;
+    let a = read_rect(ctx, pa);
+    let pb = ctx.arg32(1)?;
+    let b = read_rect(ctx, pb);
+    Ok(if a == b { 1 } else { 0 })
+}
+fn union_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let s1 = ctx.arg32(1)?;
+    let (l1, t1, r1, b1) = read_rect(ctx, s1);
+    let s2 = ctx.arg32(2)?;
+    let (l2, t2, r2, b2) = read_rect(ctx, s2);
+    write_rect(ctx, dst, (l1.min(l2), t1.min(t2), r1.max(r2), b1.max(b2)));
+    Ok(1)
+}
+fn subtract_rect(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SubtractRect: sem regiões reais, dst = src1 (aproximação).
+    let dst = ctx.arg32(0)?;
+    let s = ctx.arg32(1)?;
+    let r = read_rect(ctx, s);
+    write_rect(ctx, dst, r);
+    Ok(1)
+}
+fn draw_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DrawTextA(hdc, lpString, nCount, lpRect, uFormat): com
+    // DT_CALCRECT (0x400) mede; as métricas são as do texto virtual
+    // (8px/char, 16px de altura). Sem CALCRECT desenhar é no-op e
+    // devolve a altura. O VCL usa CALCRECT para layout de botões.
+    let str_ptr = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as i32;
+    let rect_ptr = ctx.arg32(3)?;
+    let flags = ctx.arg32(4)?;
+    let len = if count < 0 {
+        if str_ptr == 0 {
+            0
+        } else {
+            ctx.memory_read_cstr(str_ptr, 4096).map(|v| v.len()).unwrap_or(0)
+        }
+    } else {
+        count as usize
+    };
+    let width = (len * 8) as i32;
+    let height = 16i32;
+    if flags & 0x400 != 0 && rect_ptr != 0 {
+        write_rect(ctx, rect_ptr, (0, 0, width, height));
+    }
+    Ok(height as u32)
+}
+
+fn get_window_thread_process_id(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindowThreadProcessId(hwnd, lpdwProcessId): um processo só.
+    let out = ctx.arg32(1)?;
+    if out != 0 {
+        let _ = ctx.memory_write_u32(out, 1);
+    }
+    Ok(1)
+}
+fn get_window_rgn(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindowRgn(hwnd, hRgn): sem região real, NULLREGION (1).
+    let _ = ctx.arg32(0)?;
+    Ok(1)
+}
+
+fn get_keyboard_layout(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409_0409) // en-US
+}
+fn get_keyboard_layout_list(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetKeyboardLayoutList(nKLID, lpkl): 1 layout (en-US).
+    let out = ctx.arg32(1)?;
+    if out != 0 {
+        let _ = ctx.memory_write_u32(out, 0x0409_0409);
+    }
+    Ok(1)
+}
+fn get_key_name_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetKeyNameTextA(lParam, lpString, nSize): nome vazio.
+    let out = ctx.arg32(1)?;
+    let max = ctx.arg32(2)?;
+    if out != 0 && max > 0 {
+        let _ = ctx.memory_write_buf(out, &[0]);
+    }
+    Ok(0)
+}
+fn char_case_buff(ctx: &mut dyn HleContext, upper: bool) -> EmuResult<u32> {
+    // CharLowerBuffA/CharUpperBuffA(lpStr, cch): converte no lugar;
+    // LPSTR > 0xFFFF é ponteiro, senão é o próprio char (como o
+    // CharUpperA existente trata).
+    let ptr = ctx.arg32(0)?;
+    let len = ctx.arg32(1)?;
+    if ptr > 0xFFFF {
+        let mut buf = vec![0u8; len as usize];
+        if ctx.memory_read_buf(ptr, &mut buf).is_ok() {
+            for b in &mut buf {
+                if upper { b.make_ascii_uppercase() } else { b.make_ascii_lowercase() }
+            }
+            let _ = ctx.memory_write_buf(ptr, &buf);
+        }
+        return Ok(ptr);
+    }
+    let c = ptr as u8 as char;
+    Ok(if upper { c.to_ascii_uppercase() as u32 } else { c.to_ascii_lowercase() as u32 })
+}
+
+/// Propriedades de janela (`SetPropA`/`GetPropA`/`RemovePropA`):
+/// mapa global `(hwnd, nome minúsculo) -> valor`.
+static WINDOW_PROPS: std::sync::Mutex<
+    Option<std::collections::HashMap<(u32, String), u32>>,
+> = std::sync::Mutex::new(None);
+
+fn prop_name(ctx: &mut dyn HleContext, arg: u32) -> String {
+    match ctx.arg32(arg) {
+        Ok(ptr) if ptr > 0xFFFF => ctx
+            .memory_read_cstr(ptr, 256)
+            .map(|b| String::from_utf8_lossy(&b).to_ascii_lowercase())
+            .unwrap_or_default(),
+        Ok(atom) => format!("atom:{atom:#x}"),
+        Err(_) => String::new(),
+    }
+}
+fn set_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let name = prop_name(ctx, 1);
+    let val = ctx.arg32(2)?;
+    let mut map = WINDOW_PROPS.lock().unwrap_or_else(|e| e.into_inner());
+    map.get_or_insert_with(Default::default).insert((hwnd, name), val);
+    Ok(1)
+}
+fn get_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let name = prop_name(ctx, 1);
+    let map = WINDOW_PROPS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(map.as_ref().and_then(|m| m.get(&(hwnd, name)).copied()).unwrap_or(0))
+}
+fn remove_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    let name = prop_name(ctx, 1);
+    let mut map = WINDOW_PROPS.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = map
+        .get_or_insert_with(Default::default)
+        .insert((hwnd, name), 0)
+        .unwrap_or(0);
+    Ok(prev)
+}
+
+fn get_window_placement(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindowPlacement(hwnd, lpwndpl): WINDOWPLACEMENT de 44 bytes,
+    // janela normal (showCmd=1) 1024x768 em (0,0).
+    let out = ctx.arg32(1)?;
+    if out == 0 {
+        return Ok(0);
+    }
+    let mut buf = [0u8; 44];
+    buf[0..4].copy_from_slice(&44u32.to_le_bytes());
+    buf[8..12].copy_from_slice(&1u32.to_le_bytes()); // flags
+    buf[12..16].copy_from_slice(&1u32.to_le_bytes()); // showCmd = SW_SHOWNORMAL
+    buf[16..20].copy_from_slice(&(-1i32).to_le_bytes()); // ptMin [-1,-1]
+    buf[20..24].copy_from_slice(&(-1i32).to_le_bytes());
+    buf[24..28].copy_from_slice(&(-4i32).to_le_bytes()); // ptMax
+    buf[28..32].copy_from_slice(&(-4i32).to_le_bytes());
+    buf[36..40].copy_from_slice(&1024u32.to_le_bytes()); // rcNormal right
+    buf[40..44].copy_from_slice(&768u32.to_le_bytes()); // bottom
+    ctx.memory_write_buf(out, &buf)?;
+    Ok(1)
+}
+
+fn is_window_visible(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(if ctx.arg32(0)? != 0 { 1 } else { 0 })
+}
+fn is_window_enabled(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(if ctx.arg32(0)? != 0 { 1 } else { 0 })
+}
+fn get_ancestor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.arg32(0)?)
+}
+fn get_window_text_length_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hwnd = ctx.arg32(0)?;
+    Ok(window_title(hwnd).len() as u32)
+}
+fn get_dlg_item_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Sem controles de diálogo reais: texto vazio.
+    let out = ctx.arg32(2)?;
+    let max = ctx.arg32(3)?;
+    if out != 0 && max > 0 {
+        let _ = ctx.memory_write_buf(out, &[0]);
+    }
+    Ok(0)
+}
+static NEXT_TIMER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+fn set_timer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc): id sintético.
+    let id = ctx.arg32(1)?;
+    if id != 0 {
+        return Ok(id);
+    }
+    Ok(NEXT_TIMER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+fn get_dc_any(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindowDC/GetDCEx: DC sintético (os desenhos são no-op).
+    Ok(0x3000_0000)
+}
+fn get_cursor(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x3000_0004)
+}
+static NEXT_MENU_HANDLE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x4000_0000);
+fn create_menu(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(NEXT_MENU_HANDLE.fetch_add(4, std::sync::atomic::Ordering::Relaxed))
+}
+fn menu_count_zero(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetMenuItemCount: menu vazio sintético tem 0 itens.
+    Ok(0)
+}
+fn get_menu_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(2)?;
+    let max = ctx.arg32(3)?;
+    if out != 0 && max > 0 {
+        let _ = ctx.memory_write_buf(out, &[0]);
+    }
+    Ok(0)
+}
+fn get_icon_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetIconInfo(hIcon, piconinfo): ICONINFO zerado com handles
+    // sintéticos nos campos de bitmap. 16 bytes.
+    let out = ctx.arg32(1)?;
+    if out == 0 {
+        return Ok(0);
+    }
+    let mut buf = [0u8; 16];
+    buf[4..8].copy_from_slice(&0x3000_0008u32.to_le_bytes());
+    buf[8..12].copy_from_slice(&0x3000_000Cu32.to_le_bytes());
+    let _ = ctx.memory_write_buf(out, &buf);
+    Ok(1)
+}
+fn oem_to_char_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // OemToCharA(src, dst): ANSI == OEM aqui; copia a string.
+    let src = ctx.arg32(0)?;
+    let dst = ctx.arg32(1)?;
+    if src != 0 || dst != 0 {
+        let data = ctx.memory_read_cstr(src, 4096)?;
+        let mut v = data;
+        v.push(0);
+        ctx.memory_write_buf(dst, &v)?;
+    }
+    Ok(1)
+}
+
 /// `SetWindowsHookExA(idHook, lpfn, hmod, dwThreadId)`: instala o hook e
 /// devolve um HHOOK único (0xC001 em diante). O proc do jogo nunca é
 /// chamado pelo emulador (não há loop de hooks do Windows — o teclado
@@ -2147,6 +2560,31 @@ fn auto_key_state(vk: u32) -> u32 {
 
 fn screen_to_client(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
+}
+
+/// `GetKeyboardType(nTypeParam)`: tipo de teclado do PC (o setup do
+/// ATV/Inno chama no init do Delphi RTL). 0=tipo (1=IBM PC),
+/// 1=subtipo (0), 2=nº de teclas de função (12).
+fn get_keyboard_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let param = ctx.arg32(0)?;
+    Ok(match param {
+        0 => 1,
+        1 => 0,
+        2 => 12,
+        _ => 1,
+    })
+}
+
+/// `LoadStringA(hInstance, uID, lpBuffer, nBufferMax)`: sem recursos
+/// de string do guest no HLE, devolve buffer vazio e 0 (o chamador
+/// cai no texto alternativo dele). O setup do ATV chama no init.
+fn load_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let buf = ctx.arg32(2)?;
+    let max = ctx.arg32(3)?;
+    if buf != 0 && max > 0 {
+        ctx.memory_write_buf(buf, &[0])?;
+    }
+    Ok(0)
 }
 
 fn get_sys_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2544,11 +2982,118 @@ pub fn module() -> HleModule {
             f("SetForegroundWindow", 1, set_foreground_window),
             f("BringWindowToTop", 1, bring_window_to_top),
             f("GetKeyState", 1, get_key_state),
+            f("GetKeyboardType", 1, get_keyboard_type),
+            f("LoadStringA", 4, load_string_a),
             f("GetAsyncKeyState", 1, get_async_key_state),
+            // teclado/clipboard/menu/janela (UI de instalador)
+            f("GetClassInfoA", 3, get_class_info_a),
+            f("GetClassInfoExA", 3, get_class_info_ex_a),
+            f("UnregisterClassA", 2, unregister_class_a),
+            f("GetKeyboardLayout", 1, get_keyboard_layout),
+            f("GetKeyboardLayoutList", 2, get_keyboard_layout_list),
+            f("ActivateKeyboardLayout", 2, ret_keyboard_layout),
+            f("GetKeyNameTextA", 3, get_key_name_text_a),
+            f("ToAscii", 6, ret_zero),
+            f("CharLowerA", 1, char_lower_a),
+            f("CharLowerBuffA", 2, char_lower_a),
+            f("CharUpperBuffA", 2, char_upper_buff_a),
+            f("OemToCharA", 2, oem_to_char_a),
+            f("OpenClipboard", 1, ret_one),
+            f("CloseClipboard", 0, ret_one),
+            f("EmptyClipboard", 0, ret_one),
+            f("GetClipboardData", 1, ret_zero),
+            f("SetClipboardData", 2, ret_clipboard_handle),
+            f("CountClipboardFormats", 0, ret_zero),
+            f("GetClipboardFormatNameA", 3, ret_zero),
+            f("IsClipboardFormatAvailable", 1, ret_zero),
+            f("RegisterClipboardFormatA", 1, ret_atom),
+            f("CreateMenu", 0, create_menu),
+            f("CreatePopupMenu", 0, create_menu),
+            f("DestroyMenu", 1, ret_one),
+            f("GetSubMenu", 2, ret_submenu_handle),
+            f("GetMenuItemCount", 1, menu_count_zero),
+            f("GetMenuState", 3, ret_neg_one),
+            f("GetMenuStringA", 5, get_menu_string_a),
+            f("InsertMenuA", 6, ret_one),
+            f("InsertMenuItemA", 3, ret_one),
+            f("AppendMenuA", 3, ret_one),
+            f("RemoveMenu", 3, ret_one),
+            f("DeleteMenu", 3, ret_one),
+            f("EnableMenuItem", 3, ret_zero),
+            f("CheckMenuItem", 3, ret_zero),
+            f("DrawMenuBar", 1, ret_one),
+            f("TrackPopupMenu", 7, ret_one),
+            f("GetSystemMenu", 2, ret_sysmenu_handle),
+            f("SetMenu", 2, ret_one),
+            f("GetWindowDC", 1, get_dc_any),
+            f("GetDCEx", 3, get_dc_any),
+            f("WindowFromPoint", 2, ret_zero), // POINT por valor = 2 slots
+            f("GetCursor", 0, get_cursor),
+            f("GetCapture", 0, ret_zero),
+            f("SetTimer", 4, set_timer),
+            f("KillTimer", 2, ret_one),
+            f("GetWindowPlacement", 2, get_window_placement),
+            f("SetWindowPlacement", 2, ret_one),
+            f("IsWindowVisible", 1, is_window_visible),
+            f("IsWindowEnabled", 1, is_window_enabled),
+            f("IsZoomed", 1, ret_zero),
+            f("GetAncestor", 2, get_ancestor),
+            f("GetWindowTextLengthA", 1, get_window_text_length_a),
+            f("GetDlgItemTextA", 4, get_dlg_item_text_a),
+            f("GetDlgCtrlID", 1, ret_zero),
+            f("SetPropA", 3, set_prop_a),
+            f("GetPropA", 2, get_prop_a),
+            f("RemovePropA", 2, remove_prop_a),
+            f("GetIconInfo", 2, get_icon_info),
+            f("DrawIcon", 3, ret_one),
+            f("DrawIconEx", 8, ret_one),
+            f("DestroyIcon", 1, ret_one),
+            f("CopyIcon", 1, copy_icon),
+            f("GetScrollPos", 2, ret_zero),
+            f("SetScrollPos", 4, ret_zero),
+            f("GetScrollInfo", 3, ret_zero),
+            f("SetScrollInfo", 4, ret_one),
+            f("EnumWindows", 2, ret_one),
+            f("GetClassNameA", 3, ret_zero),
+            f("LoadStringW", 4, load_string_a),
+            f("IsDialogMessageA", 2, ret_zero),
+            f("DefMDIChildProcA", 4, def_window_proc),
+            f("DefFrameProcA", 5, def_window_proc),
+            f("TranslateMDISysAccel", 2, ret_zero),
+            f("ShowOwnedPopups", 2, ret_one),
+            f("WinHelpA", 4, ret_zero),
+            f("WaitMessage", 0, ret_one),
+            f("SetWindowRgn", 4, ret_one),
+            f("OffsetRect", 3, offset_rect),
+            f("InflateRect", 3, inflate_rect),
+            f("IsRectEmpty", 1, is_rect_empty),
+            f("IntersectRect", 3, intersect_rect),
+            f("UnionRect", 3, union_rect),
+            f("SubtractRect", 3, subtract_rect),
+            f("EqualRect", 2, equal_rect),
+            f("DrawTextA", 5, draw_text_a),
+            f("ScrollWindow", 6, ret_one),
+            f("FrameRect", 3, ret_one),
+            f("DrawEdge", 4, ret_one),
+            f("DestroyCursor", 1, ret_one),
+            f("CreateIcon", 7, ret_clipboard_handle),
+            f("EnumThreadWindows", 3, ret_one),
+            f("GetSysColorBrush", 1, get_sys_color_brush),
+            f("WaitForInputIdle", 2, wait_for_input_idle),
+            f("MsgWaitForMultipleObjects", 5, msg_wait_for_multiple_objects),
+            f("ExitWindowsEx", 2, exit_windows_ex),
+            f("CharNextA", 1, char_next_a),
+            f("CharPrevA", 2, char_prev_a),
+            f("AnsiNextA", 1, char_next_a),
+            f("AnsiPrevA", 2, char_prev_a),
+            f("GetWindowThreadProcessId", 2, get_window_thread_process_id),
+            f("GetWindowRgn", 2, get_window_rgn),
             f("SetWindowsHookExA", 4, set_windows_hook_ex_a),
             f("UnhookWindowsHookEx", 1, unhook_windows_hook_ex),
             f("CallNextHookEx", 4, call_next_hook_ex),
             f("DialogBoxParamA", 5, dialog_box_param_a),
+            f("CreateDialogParamA", 5, create_dialog_param_a),
+            f("CreateDialogIndirectParamA", 5, create_dialog_param_a),
             f("EndDialog", 2, end_dialog),
             f("SendDlgItemMessageA", 5, send_dlg_item_message_a),
             f("SetFocus", 1, set_focus),
@@ -2574,6 +3119,16 @@ pub fn module() -> HleModule {
             f("PeekMessageW", 5, peek_message_a),
             f("RegisterWindowMessageA", 1, register_window_message_a),
         ],
+    }
+}
+
+fn gf(name: &'static str, stack_args: u32, handler: HleHandler) -> HleFunction {
+    HleFunction {
+        dll: "gdi32.dll",
+        name,
+        convention: CallingConvention::Stdcall,
+        stack_args,
+        handler,
     }
 }
 
@@ -2694,8 +3249,504 @@ pub fn gdi_module() -> HleModule {
                 stack_args: 8,
                 handler: text_out,
             },
+            // Objetos/desenho no-op para a UI do instalador (VCL/Inno)
+            gf("CreatePalette", 1, create_palette),
+            gf("CreateHalftonePalette", 1, create_gdi_object),
+            gf("SelectPalette", 3, select_palette),
+            gf("RealizePalette", 1, realize_palette),
+            gf("UnrealizeObject", 1, unrealize_palette),
+            gf("GetPaletteEntries", 4, get_palette_entries),
+            gf("GetSystemPaletteEntries", 4, get_system_palette_entries),
+            gf("CreatePenIndirect", 1, create_gdi_object),
+            gf("CreateBrushIndirect", 1, create_gdi_object),
+            gf("CreateSolidBrush", 1, create_gdi_object),
+            gf("CreateFontIndirectA", 1, create_gdi_object),
+            gf("CreateFontA", 7, create_gdi_object),
+            gf("CreateCompatibleDC", 1, create_gdi_object),
+            gf("CreateCompatibleBitmap", 2, create_gdi_object),
+            gf("CreateBitmap", 5, create_gdi_object),
+            gf("CreateDIBitmap", 6, create_gdi_object),
+            gf("CreateDIBSection", 5, create_dib_section),
+            gf("CreateRectRgn", 4, create_gdi_object),
+            gf("CreateRectRgnIndirect", 1, create_gdi_object),
+            gf("SelectObject", 2, select_object),
+            gf("DeleteObject", 1, delete_gdi_object),
+            gf("DeleteDC", 1, delete_gdi_object),
+            gf("GetObjectA", 3, get_object_a),
+            gf("BitBlt", 9, draw_noop),
+            gf("PatBlt", 4, draw_noop),
+            gf("StretchBlt", 11, draw_noop),
+            gf("MaskBlt", 12, draw_noop),
+            gf("Rectangle", 5, draw_noop),
+            gf("SetBkColor", 2, set_bk_color),
+            gf("SetTextColor", 2, set_text_color),
+            gf("SetBkMode", 2, set_bk_mode),
+            gf("SetStretchBltMode", 2, set_stretch_blt_mode),
+            gf("SetROP2", 2, set_rop2),
+            gf("MoveToEx", 4, move_to_ex),
+            gf("LineTo", 3, draw_noop),
+            gf("GetCurrentPositionEx", 2, get_current_position_ex),
+            gf("SaveDC", 1, save_dc),
+            gf("RestoreDC", 2, restore_dc),
+            gf("IntersectClipRect", 5, clip_rect_noop),
+            gf("ExcludeClipRect", 5, clip_rect_noop),
+            gf("GetPixel", 3, get_pixel),
+            gf("SetPixel", 4, set_pixel_gdi),
+            gf("EnumFontsA", 4, enum_fonts_noop),
+            gf("EnumFontFamiliesExA", 5, enum_fonts_noop),
+            gf("GetDIBColorTable", 4, dib_color_table),
+            gf("SetDIBColorTable", 4, dib_color_table),
+            gf("GetTextExtentI", 3, draw_noop),
+            gf("RectVisible", 2, ret_one_gdi),
+            gf("PtVisible", 3, ret_one_gdi),
+            gf("GetClipBox", 2, get_clip_box),
+            gf("TranslateCharsetInfo", 3, translate_charset_info),
+            gf("Ellipse", 5, draw_noop),
+            gf("RoundRect", 7, draw_noop),
+            gf("Polygon", 3, draw_noop),
+            gf("Polyline", 3, draw_noop),
+            gf("PolyPolygon", 4, draw_noop),
+            gf("PolyPolyline", 4, draw_noop),
+            gf("Arc", 9, draw_noop),
+            gf("Chord", 9, draw_noop),
+            gf("Pie", 9, draw_noop),
+            gf("FloodFill", 4, draw_noop),
+            gf("GetRegionData", 3, ret_zero_gdi),
+            gf("CombineRgn", 4, ret_region_gdi),
+            gf("ExtCreateRegion", 3, create_gdi_object),
+            gf("OffsetRgn", 3, ret_region_gdi),
+            gf("StartDocA", 3, ret_one_gdi),
+            gf("StartPage", 1, ret_positive_gdi),
+            gf("EndPage", 1, ret_positive_gdi),
+            gf("EndDoc", 1, ret_positive_gdi),
+            gf("AbortDoc", 1, ret_one_gdi),
+            gf("GetObjectW", 3, get_object_a),
+            gf("GetBitmapBits", 3, ret_zero_gdi),
+            gf("SetBitmapBits", 3, ret_zero_gdi),
+            gf("GetDIBits", 7, ret_zero_gdi),
+            gf("SetDIBits", 7, ret_positive_gdi),
+            gf("SetDIBitsToDevice", 12, ret_positive_gdi),
+            gf("GetWindowOrgEx", 2, get_window_org_ex),
+            gf("GetViewportOrgEx", 2, get_viewport_org_ex),
+            gf("GetWindowExtEx", 2, get_window_ext_ex),
+            gf("GetViewportExtEx", 2, get_viewport_ext_ex),
+            gf("SetWindowOrgEx", 4, set_window_org_ex),
+            gf("SetViewportOrgEx", 4, set_viewport_org_ex),
+            gf("SetWindowExtEx", 4, set_window_ext_ex),
+            gf("SetViewportExtEx", 4, set_viewport_ext_ex),
+            gf("ScaleWindowExtEx", 5, set_window_ext_ex),
+            gf("ScaleViewportExtEx", 5, set_viewport_ext_ex),
+            gf("SetMapMode", 2, ret_positive_gdi),
+            gf("GetMapMode", 1, ret_one_gdi),
         ],
     }
+}
+
+// ---- Stubs de GDI para UI de instalador (VCL/Inno, InstallShield) ----
+//
+// O instalador do ATV (Delphi/VCL) cria paletas, pincéis, fontes e
+// bitmaps no init da UI. Sem estes imports o boot morria no primeiro
+// `CreatePalette`. Não há DC real headless: todo handle de objeto GDI
+// é sintético (contador), as operações de desenho são no-op TRUE e
+// paletas guardam as entradas do LOGPALETTE para `GetPaletteEntries`.
+// Nada disto é apresentado — é só para a lógica do instalador fluir.
+
+static NEXT_GDI_HANDLE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x2000_0000);
+static GDI_PALETTES: std::sync::Mutex<Option<std::collections::HashMap<u32, Vec<[u8; 4]>>>> =
+    std::sync::Mutex::new(None);
+static GDI_POINTS: std::sync::Mutex<Option<std::collections::HashMap<u32, (i32, i32)>>> =
+    std::sync::Mutex::new(None);
+
+fn gdi_handle() -> u32 {
+    NEXT_GDI_HANDLE.fetch_add(4, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn create_gdi_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(gdi_handle())
+}
+
+fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateDIBSection(hdc, pbmi, iUsage, ppvBits, hSection, dwOffset):
+    // aloca os bits (tamanho do BITMAPINFOHEADER em pbmi) e grava o
+    // ponteiro em *ppvBits. Sem isso o chamador (o VCL carregando o
+    // bitmap do formulário do setup) copiava os dados do bitmap para
+    // um ponteiro de pilha não inicializado.
+    let pbmi = ctx.arg32(1)?;
+    let ppv_bits = ctx.arg32(3)?;
+    let mut size_image: u32 = 0;
+    let (mut w, mut h, bpp) = (0i32, 0i32, 0u32);
+    if pbmi != 0 {
+        let rd = |ctx: &mut dyn HleContext, off: u32| ctx.memory_read_u32(pbmi + off).unwrap_or(0);
+        w = rd(ctx, 4) as i32;
+        h = rd(ctx, 8) as i32;
+        let planes = rd(ctx, 12) & 0xFFFF;
+        let bpp_v = (rd(ctx, 12) >> 16) & 0xFFFF;
+        let bpp = if bpp_v != 0 { bpp_v } else { 32 };
+        let _ = (planes, bpp);
+        size_image = rd(ctx, 20);
+        if size_image == 0 && w > 0 && h != 0 {
+            let row = (((w as u32) * bpp + 31) / 32) * 4;
+            size_image = row * (h as u32);
+        }
+    }
+    let _ = (w, h, bpp);
+    let bits = if size_image > 0 {
+        ctx.guest_alloc(size_image, 8)
+    } else {
+        ctx.guest_alloc(4, 8)
+    };
+    if ppv_bits != 0 && bits != 0 {
+        let _ = ctx.memory_write_u32(ppv_bits, bits);
+    }
+    Ok(gdi_handle())
+}
+
+fn create_palette(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreatePalette(lpLogPalette): guarda as entradas para
+    // GetPaletteEntries (palVersion u16, palNumEntries u16, depois
+    // PALETTEENTRY de 4 bytes: R,G,B,flags).
+    let ptr = ctx.arg32(0)?;
+    let h = gdi_handle();
+    if ptr != 0 {
+        let mut hdr = [0u8; 4];
+        if ctx.memory_read_buf(ptr, &mut hdr).is_ok() {
+            let n = u16::from_le_bytes([hdr[2], hdr[3]]) as usize;
+            if n > 0 && n <= 4096 {
+                let mut entries = vec![[0u8; 4]; n];
+                let mut buf = vec![0u8; n * 4];
+                if ctx.memory_read_buf(ptr + 4, &mut buf).is_ok() {
+                    for (e, c) in entries.iter_mut().zip(buf.chunks_exact(4)) {
+                        e.copy_from_slice(c);
+                    }
+                    let mut map = GDI_PALETTES.lock().unwrap_or_else(|e| e.into_inner());
+                    map.get_or_insert_with(Default::default).insert(h, entries);
+                }
+            }
+        }
+    }
+    Ok(h)
+}
+
+fn get_palette_entries(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetPaletteEntries(hPal, iStartIndex, nEntries, lppe)
+    let h = ctx.arg32(0)?;
+    let start = ctx.arg32(1)? as usize;
+    let count = ctx.arg32(2)? as usize;
+    let out = ctx.arg32(3)?;
+    if out == 0 || count == 0 {
+        return Ok(0);
+    }
+    let stored = {
+        let map = GDI_PALETTES.lock().unwrap_or_else(|e| e.into_inner());
+        map.as_ref().and_then(|m| m.get(&h).cloned())
+    };
+    let mut written = 0u32;
+    for i in 0..count {
+        let e = stored
+            .as_ref()
+            .and_then(|v| v.get(start + i).copied())
+            .unwrap_or([0, 0, 0, 0]);
+        let _ = ctx.memory_write_buf(out + (i as u32) * 4, &e);
+        written += 1;
+    }
+    Ok(written)
+}
+
+fn get_system_palette_entries(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetSystemPaletteEntries(hdc, iStart, nEntries, lppe): rampa de
+    // cinzas plausível (as 20 cores estáticas do Windows seriam o
+    // ideal; o chamador só precisa de entradas preenchidas).
+    let start = ctx.arg32(1)?;
+    let count = ctx.arg32(2)?;
+    let out = ctx.arg32(3)?;
+    if out == 0 {
+        return Ok(0);
+    }
+    for i in 0..count {
+        let v = ((start + i) & 0xFF) as u8;
+        let _ = ctx.memory_write_buf(out + i * 4, &[v, v, v, 0]);
+    }
+    Ok(count)
+}
+
+fn select_palette(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SelectPalette: devolve um handle de paleta anterior sintético.
+    Ok(gdi_handle())
+}
+fn realize_palette(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(256)
+}
+fn unrealize_palette(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn delete_gdi_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn ret_one_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
+fn ret_zero_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0) }
+fn ret_positive_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
+fn ret_region_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(2) }
+fn draw_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BitBlt/PatBlt/StretchBlt/MaskBlt/Rectangle/TextOut já tratado:
+    // sem DC real, desenhar é sucesso silencioso.
+    Ok(1)
+}
+fn set_bk_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x00FF_FFFF)
+}
+fn set_text_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn set_bk_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(2)
+}
+fn set_stretch_blt_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(3)
+}
+fn set_rop2(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(13)
+}
+fn select_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SelectObject(hdc, h): devolve o objeto anterior anterior
+    // sintético (o VCL guarda e restaura).
+    let _ = ctx.arg32(1)?;
+    Ok(gdi_handle())
+}
+fn get_object_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetObjectA(hObj, cbBuffer, lpvObject): estrutura zerada
+    // (BITMAP/LOGFONT/layout) — o chamador headless não depende dos
+    // campos. Devolve cbBuffer (bytes escritos).
+    let cb = ctx.arg32(1)?;
+    let out = ctx.arg32(2)?;
+    if out != 0 && cb > 0 {
+        let zeros = vec![0u8; cb as usize];
+        let _ = ctx.memory_write_buf(out, &zeros);
+    }
+    Ok(cb)
+}
+fn move_to_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MoveToEx(hdc, x, y, lpptOld): guarda a posição por DC.
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let old_ptr = ctx.arg32(3)?;
+    let mut map = GDI_POINTS.lock().unwrap_or_else(|e| e.into_inner());
+    let old = map
+        .get_or_insert_with(Default::default)
+        .insert(hdc, (x, y))
+        .unwrap_or((0, 0));
+    drop(map);
+    if old_ptr != 0 {
+        let _ = ctx.memory_write_u32(old_ptr, old.0 as u32);
+        let _ = ctx.memory_write_u32(old_ptr + 4, old.1 as u32);
+    }
+    Ok(1)
+}
+fn get_current_position_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let (x, y) = {
+        let map = GDI_POINTS.lock().unwrap_or_else(|e| e.into_inner());
+        map.as_ref().and_then(|m| m.get(&hdc).copied()).unwrap_or((0, 0))
+    };
+    if out != 0 {
+        let _ = ctx.memory_write_u32(out, x as u32);
+        let _ = ctx.memory_write_u32(out + 4, y as u32);
+    }
+    Ok(1)
+}
+fn save_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(gdi_handle() & 0xFFFF | 1)
+}
+fn restore_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn clip_rect_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IntersectClipRect/ExcludeClipRect: SIMPLEREGION (2).
+    Ok(2)
+}
+fn get_pixel(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn set_pixel_gdi(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _ = ctx.arg32(3)?;
+    Ok(0)
+}
+fn enum_fonts_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // EnumFontsA/EnumFontFamiliesExA: nenhuma fonte (o chamador segue
+    // com a padrão). 0 = enumeração terminada sem erro.
+    Ok(0)
+}
+fn translate_charset_info(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // TranslateCharsetInfo(lpCharsetInfo, dwTranslation, dwSourceCharset):
+    // preenche CHARSETINFO (16 bytes) com ANSI (1) / CP1252.
+    let out = ctx.arg32(0)?;
+    if out == 0 {
+        return Ok(0);
+    }
+    let mut buf = [0u8; 16];
+    buf[0] = 1; // ciCharset = ANSI_CHARSET
+    buf[4..8].copy_from_slice(&1252u32.to_le_bytes()); // ciCodePage
+    ctx.memory_write_buf(out, &buf)?;
+    Ok(1)
+}
+
+fn get_clip_box(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetClipBox(hdc, lprc): retângulo da tela toda, SIMPLEREGION.
+    let out = ctx.arg32(1)?;
+    if out != 0 {
+        let (w, h) = ctx.display_size();
+        let _ = ctx.memory_write_u32(out, 0);
+        let _ = ctx.memory_write_u32(out + 4, 0);
+        let _ = ctx.memory_write_u32(out + 8, w);
+        let _ = ctx.memory_write_u32(out + 12, h);
+    }
+    Ok(1)
+}
+
+static GDI_ORG: std::sync::Mutex<
+    Option<std::collections::HashMap<u32, [(i32, i32); 4]>>,
+> = std::sync::Mutex::new(None);
+
+/// Slots de origem/extensão por DC: [0]=winOrg [1]=vpOrg [2]=winExt [3]=vpExt.
+fn dc_org_slot(hdc: u32, slot: usize) -> (i32, i32) {
+    let mut map = GDI_ORG.lock().unwrap_or_else(|e| e.into_inner());
+    let e = map
+        .get_or_insert_with(Default::default)
+        .entry(hdc)
+        .or_insert([(0, 0), (0, 0), (1, 1), (1, 1)]);
+    e[slot]
+}
+fn dc_org_set(hdc: u32, slot: usize, v: (i32, i32)) -> (i32, i32) {
+    let mut map = GDI_ORG.lock().unwrap_or_else(|e| e.into_inner());
+    let e = map
+        .get_or_insert_with(Default::default)
+        .entry(hdc)
+        .or_insert([(0, 0), (0, 0), (1, 1), (1, 1)]);
+    let old = e[slot];
+    e[slot] = v;
+    old
+}
+fn write_point(ctx: &mut dyn HleContext, ptr: u32, v: (i32, i32)) {
+    if ptr != 0 {
+        let _ = ctx.memory_write_u32(ptr, v.0 as u32);
+        let _ = ctx.memory_write_u32(ptr + 4, v.1 as u32);
+    }
+}
+fn get_sys_color_brush(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetSysColorBrush(nIndex): pincel sintético por índice de cor.
+    let i = ctx.arg32(0)?;
+    Ok(0x3000_2000u32.wrapping_add(i))
+}
+fn wait_for_input_idle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WaitForInputIdle(hProcess, dwMilliseconds): sem processo filho.
+    Ok(0) // WAIT_OBJECT_0
+}
+fn msg_wait_for_multiple_objects(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MsgWaitForMultipleObjects: sinaliza objeto + mensagem prontos.
+    Ok(0) // WAIT_OBJECT_0
+}
+fn exit_windows_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ExitWindowsEx: não desliga nada; TRUE (o chamador segue).
+    Ok(1)
+}
+
+fn char_next_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CharNextA(lpString): ponteiro do próximo char (ANSI; DBCS simples:
+    // byte líder 0x81..0x9F/0xE0..0xFC consome 2 se o 2º não for NUL).
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        return Ok(0);
+    }
+    let first = ctx.memory_read_u32(ptr).unwrap_or(0) as u8;
+    if first == 0 {
+        return Ok(ptr);
+    }
+    if (0x81..=0x9F).contains(&first) || (0xE0..=0xFC).contains(&first) {
+        let second = ctx.memory_read_u32(ptr + 1).unwrap_or(0) as u8;
+        if second != 0 {
+            return Ok(ptr + 2);
+        }
+    }
+    Ok(ptr + 1)
+}
+fn char_prev_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CharPrevA(lpStringBegin, lpString): char anterior (ANSI = -1,
+    // sem voltar antes do início).
+    let begin = ctx.arg32(0)?;
+    let ptr = ctx.arg32(1)?;
+    if ptr <= begin {
+        return Ok(begin);
+    }
+    Ok(ptr - 1)
+}
+
+fn get_window_org_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    write_point(ctx, out, dc_org_slot(hdc, 0));
+    Ok(1)
+}
+fn get_viewport_org_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    write_point(ctx, out, dc_org_slot(hdc, 1));
+    Ok(1)
+}
+fn get_window_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    write_point(ctx, out, dc_org_slot(hdc, 2));
+    Ok(1)
+}
+fn get_viewport_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    write_point(ctx, out, dc_org_slot(hdc, 3));
+    Ok(1)
+}
+fn set_window_org_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    let old = dc_org_set(hdc, 0, (x, y));
+    write_point(ctx, out, old);
+    Ok(1)
+}
+fn set_viewport_org_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    let old = dc_org_set(hdc, 1, (x, y));
+    write_point(ctx, out, old);
+    Ok(1)
+}
+fn set_window_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    let old = dc_org_set(hdc, 2, (x, y));
+    write_point(ctx, out, old);
+    Ok(1)
+}
+fn set_viewport_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let out = ctx.arg32(3)?;
+    let old = dc_org_set(hdc, 3, (x, y));
+    write_point(ctx, out, old);
+    Ok(1)
+}
+
+fn dib_color_table(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetDIBColorTable/SetDIBColorTable: nenhuma cor definida (0).
+    let _ = ctx.arg32(0)?;
+    Ok(0)
 }
 
 /// `DescribePixelFormat(hdc, ipfd, nbytes, ppfd)`: preenche um

@@ -528,6 +528,14 @@ impl Interpreter {
                 let v = Self::pop32(mem, regs)?;
                 Self::gpr_set(regs, i, v);
             }
+            Insn::PopRm(op) => {
+                // `pop r/m`: lê o topo (e avança ESP) ANTES de computar
+                // o endereço de destino — é o que o teardown SEH do
+                // Delphi espera (`pop fs:[0]` restaura a cadeia toda).
+                let v = Self::pop32(mem, regs)?;
+                let size = operand_size(&op);
+                Self::write_op(&op, size, v, mem, regs)?;
+            }
             Insn::Add { dst, src } | Insn::Sub { dst, src } | Insn::Cmp { dst, src } => {
                 let size = operand_size(&dst).max(operand_size(&src));
                 let a = Self::read_op(&dst, size, mem, regs)?;

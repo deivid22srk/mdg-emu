@@ -175,15 +175,18 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
 }
 
 /// Se `path` é um diretório, escolhe o primeiro `.exe`; se é arquivo, usa ele.
-/// Se é um `.iso`, devolve o próprio caminho do ISO (o `run_game` monta o
-/// ISO e localiza o `.exe` dentro dele).
+/// Se é uma imagem de disco (`.iso`, `.cue` ou `.bin`), devolve o próprio
+/// caminho (o `run_game` monta o disco via `IsoImage::open_disc` e
+/// localiza o `.exe` dentro dele — o jogo, ou o instalador se o disco
+/// não tiver exe de jogo).
 fn resolve_exe(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
     if p.is_file()
-        && p
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("iso"))
-            .unwrap_or(false)
+        && p.extension().is_some_and(|e| {
+            e.eq_ignore_ascii_case("iso")
+                || e.eq_ignore_ascii_case("cue")
+                || e.eq_ignore_ascii_case("bin")
+        })
     {
         return Some(path.to_string());
     }
@@ -269,18 +272,28 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir(
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
 /// `exe` pode ser um `.exe` ou um `.iso` (montado, sem extrair).
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
-    // Se é um `.iso`, monta o ISO, localiza o `.exe` dentro dele e lê os
-    // bytes do exe do ISO.
-    let (bytes, iso_mount) = if exe.to_ascii_lowercase().ends_with(".iso") {
-        let iso = match emu_vfs::IsoImage::open(std::path::Path::new(exe)) {
+    // Se é imagem de disco (`.iso`/`.cue`/`.bin`), monta o disco,
+    // localiza o `.exe` dentro dele e lê os bytes do exe do disco.
+    // Sem exe de jogo no disco, roda o instalador (`setup_exe`) —
+    // é a rota de instalação via setup pelo libemu (mesma do CLI).
+    let is_disc = {
+        let e = exe.to_ascii_lowercase();
+        e.ends_with(".iso") || e.ends_with(".cue") || e.ends_with(".bin")
+    };
+    let (bytes, iso_mount, guest_exe_name) = if is_disc {
+        let iso = match emu_vfs::IsoImage::open_disc(std::path::Path::new(exe)) {
             Ok(i) => i,
             Err(e) => {
-                set_last_error(format!("não consegui abrir o ISO {exe}: {e}"));
+                set_last_error(format!("não consegui abrir o disco {exe}: {e}"));
                 return false;
             }
         };
-        let Some(game_exe) = iso.game_exe() else {
-            set_last_error(format!("nenhum .exe encontrado no ISO {exe}"));
+        let game_exe = match iso.game_exe() {
+            Some(g) => Some(g),
+            None => iso.setup_exe(),
+        };
+        let Some(game_exe) = game_exe else {
+            set_last_error(format!("nenhum .exe encontrado no disco {exe}"));
             return false;
         };
         let exe_path = game_exe.path.clone();
@@ -297,10 +310,15 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             iso.volume_label(),
             if iso.is_joliet() { "Joliet" } else { "ISO9660" },
         );
-        (bytes, Some((iso, exe_dir)))
+        let guest_name = exe_path.rsplit('/').next().unwrap_or(&exe_path).to_string();
+        (bytes, Some((iso, exe_dir)), guest_name)
     } else {
+        let guest_name = std::path::Path::new(exe)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "game.exe".to_string());
         match std::fs::read(exe) {
-            Ok(b) => (b, None),
+            Ok(b) => (b, None, guest_name),
             Err(e) => {
                 set_last_error(format!("não consegui ler o .exe {exe}: {e}"));
                 return false;
@@ -314,6 +332,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             return false;
         }
     };
+    // Caminho guest do módulo (`GetModuleFileNameA`/argv[0]): a pasta
+    // do exe vira `C:\` — instaladores releem o próprio exe por este
+    // caminho (o Inno lê o overlay de dados dele mesmo).
+    machine.module_path = format!("C:\\{guest_exe_name}");
 
     // Argumentos de linha de comando do jogo (o mesmo `EMU_CMDLINE` do
     // `emu run`): vão para a linha de comando do guest

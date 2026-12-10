@@ -36,6 +36,7 @@ fn usage() {
     println!("  emu headless-frame ARQUIVO    limpa offscreen e salva PNG");
     println!("  emu mem-info                  reserva 4 GB do guest");
     println!("  emu run ARQUIVO.exe           executa um PE (M3)");
+    println!("  emu run DISCO.iso|.cue|.bin   monta o disco; EMU_SETUP=1 roda o instalador, EMU_EXE=<exe no disco> roda um exe exato");
 }
 
 fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
@@ -181,15 +182,58 @@ fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
     dir
 }
 
+/// `true` se o caminho é imagem de disco (`.iso`, `.cue` ou `.bin`).
+fn is_disc_image(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with(".iso") || p.ends_with(".cue") || p.ends_with(".bin")
+}
+
 fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
-    // Se o caminho é um `.iso`, monta o ISO, localiza o `.exe` dentro
-    // dele e lê os bytes do exe do ISO (sem extrair). Senão, lê o `.exe`
-    // do disco como antes.
-    let (bytes, iso_mount) = if path.to_ascii_lowercase().ends_with(".iso") {
-        let iso = emu_vfs::IsoImage::open(std::path::Path::new(path))
+    // Se o caminho é um `.iso`/`.cue`/`.bin`, monta o disco, localiza o
+    // `.exe` dentro dele e lê os bytes do exe do disco (sem extrair).
+    // Senão, lê o `.exe` do disco como antes.
+    //
+    // Seleção do exe dentro do disco:
+    // - `EMU_EXE=<caminho no disco>`: aquele exe exato (ex.:
+    //   `EMU_EXE=Setup/setupe.exe emu run disco.cue`) — como rodar o
+    //   setup do ATV ou o `Shrek 2.exe` de dentro do disco do Shrek 2;
+    // - `EMU_SETUP=1`: o instalador (`IsoImage::setup_exe`);
+    // - senão o exe do jogo (`game_exe`); se o disco não tiver exe de
+    //   jogo (só instalador, como os dois discos de referência), cai
+    //   para o instalador em vez de falhar — `emu run disco.cue` instala.
+    let (bytes, iso_mount, guest_exe_name) = if is_disc_image(path) {
+        let iso = emu_vfs::IsoImage::open_disc(std::path::Path::new(path))
             .map_err(emu_api::EmuError::Io)?;
-        let exe = iso.game_exe().ok_or_else(|| {
-            emu_api::EmuError::Io(format!("nenhum .exe encontrado no ISO {path}"))
+        let exe_owned;
+        let exe = if let Ok(want) = std::env::var("EMU_EXE") {
+            if want.trim().is_empty() {
+                iso.game_exe()
+            } else {
+                match iso.find(&want) {
+                    Some(f) if !f.is_dir => {
+                        exe_owned = f.clone();
+                        Some(&exe_owned)
+                    }
+                    _ => {
+                        return Err(emu_api::EmuError::Io(format!(
+                            "EMU_EXE={want:?} não encontrado no disco {path}"
+                        )))
+                    }
+                }
+            }
+        } else if std::env::var("EMU_SETUP").is_ok() {
+            iso.setup_exe()
+        } else {
+            match iso.game_exe() {
+                Some(g) => Some(g),
+                None => {
+                    eprintln!("[disc] {path}: nenhum .exe de jogo no disco; usando o instalador (EMU_SETUP=1 ou EMU_EXE=<exe> p/ escolher)");
+                    iso.setup_exe()
+                }
+            }
+        };
+        let exe = exe.ok_or_else(|| {
+            emu_api::EmuError::Io(format!("nenhum .exe encontrado no disco {path}"))
         })?;
         let exe_path = exe.path.clone();
         let exe_dir = exe_path
@@ -204,15 +248,27 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             iso.volume_label(),
             if iso.is_joliet() { "Joliet" } else { "ISO9660" },
         );
-        (bytes, Some((iso, exe_dir)))
+        let guest_name = exe_path.rsplit('/').next().unwrap_or(&exe_path).to_string();
+        (bytes, Some((iso, exe_dir)), guest_name)
     } else {
+        let guest_name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "game.exe".to_string());
         (
             std::fs::read(path).map_err(|e| emu_api::EmuError::Io(e.to_string()))?,
             None,
+            guest_name,
         )
     };
 
     let mut machine = emu_core::Machine::new()?;
+    // Caminho guest do módulo (`GetModuleFileNameA`, argv[0], CWD):
+    // a pasta do exe vira `C:\`, então é `C:\<nome do exe>`. Antes era
+    // um fake fixo (`C:\game\game.exe`) — instaladores que releem o
+    // próprio exe (o Inno lê o overlay de dados dele mesmo via esse
+    // caminho) falhavam no CreateFileA.
+    machine.module_path = format!("C:\\{guest_exe_name}");
     // Argumentos extras da linha de comando do guest (ex.: EMU_CMDLINE="-C3"
     // para o Antz Extreme Racing, que exige um `-C<n>` e sai com 123 sem ele).
     if let Ok(args) = std::env::var("EMU_CMDLINE") {

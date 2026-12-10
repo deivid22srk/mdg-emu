@@ -112,6 +112,420 @@ fn load_library_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.load_library(&name))
 }
 
+/// Lê um nome de caminho ANSI (`memory_read_cstr` limitado) já como
+/// `String` — Atalho dos handlers `*A` novos (CopyFile/MoveFile/...).
+fn read_ansi(ctx: &mut dyn HleContext, ptr: u32) -> EmuResult<String> {
+    if ptr == 0 {
+        return Ok(String::new());
+    }
+    Ok(String::from_utf8_lossy(&ctx.memory_read_cstr(ptr, 4096)?).into_owned())
+}
+
+/// Lê um nome de caminho wide (UTF-16) como `String`.
+fn read_wide_path(ctx: &mut dyn HleContext, ptr: u32) -> EmuResult<String> {
+    if ptr == 0 {
+        return Ok(String::new());
+    }
+    let units = ctx.memory_read_wide(ptr, 4096)?;
+    Ok(String::from_utf16_lossy(&units))
+}
+
+/// Como `read_ansi`/`read_wide_path`, mas lendo o ponteiro do argumento
+/// `idx` primeiro (evita borrow duplo de `ctx` na chamada).
+fn read_ansi_arg(ctx: &mut dyn HleContext, idx: u32) -> EmuResult<String> {
+    let ptr = ctx.arg32(idx)?;
+    read_ansi(ctx, ptr)
+}
+
+/// Versão wide de `read_ansi_arg`.
+fn read_wide_arg(ctx: &mut dyn HleContext, idx: u32) -> EmuResult<String> {
+    let ptr = ctx.arg32(idx)?;
+    read_wide_path(ctx, ptr)
+}
+
+/// `LoadLibraryExA(lpLibFileName, hFile, dwFlags)`: como o
+/// `LoadLibraryA` (as flags — `LOAD_WITH_ALTERED_SEARCH_PATH`,
+/// `DONT_RESOLVE_DLL_REFERENCES` — não mudam nada para o HLE; uma DLL
+/// do guest é carregada inteira de qualquer forma). Nome NULL devolve
+/// a base do módulo principal. Era o primeiro import que o setup do
+/// ATV Mudracer (Delphi/Inno) chamava e não existia.
+fn load_library_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    if name_ptr == 0 {
+        return Ok(ctx.main_module_base());
+    }
+    let name = read_ansi(ctx, name_ptr)?;
+    if let Some(base) = ctx.load_guest_module(&name) {
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!("[LoadLibraryExA] {name} -> guest base {base:#010x}");
+        }
+        return Ok(base);
+    }
+    Ok(ctx.load_library(&name))
+}
+
+/// `LoadLibraryExW`: a versão wide do acima.
+fn load_library_ex_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name_ptr = ctx.arg32(0)?;
+    if name_ptr == 0 {
+        return Ok(ctx.main_module_base());
+    }
+    let name = read_wide_path(ctx, name_ptr)?;
+    if let Some(base) = ctx.load_guest_module(&name) {
+        return Ok(base);
+    }
+    Ok(ctx.load_library(&name))
+}
+
+/// Copia um arquivo do guest usando só as primitivas do contexto
+/// (abre origem/destino e despeja em blocos), para `CopyFileA/W` e
+/// `MoveFileA/W`: funciona igual em raiz de host e em disco montado
+/// (a origem pode vir do disco/ISO e o destino cai no workdir).
+/// Devolve `false` se a origem não abre ou o destino não cria/escreve.
+fn guest_copy_file(ctx: &mut dyn HleContext, src: &str, dst: &str) -> bool {
+    let trace = std::env::var("EMU_FILE_TRACE").is_ok();
+    let hs = ctx.file_open(src, false, false);
+    if hs == 0 {
+        if trace {
+            eprintln!("[CopyFile] origem não abre: {src:?}");
+        }
+        return false;
+    }
+    // Cria/trunca o destino; garante a pasta pai via CreateDirectory
+    // do VFS quando dá (o `open_for_write_iso`/`create_new` já cria
+    // pais, mas em raiz de host o pai precisa existir).
+    if let Some(i) = dst.rfind('\\') {
+        let _ = ctx.file_create_dir(&dst[..i]);
+    }
+    let hd = ctx.file_open(dst, true, true);
+    if hd == 0 {
+        let _ = ctx.file_close(hs);
+        return false;
+    }
+    let mut ok = true;
+    loop {
+        match ctx.file_read(hs, 64 * 1024) {
+            Some(chunk) => {
+                if chunk.is_empty() {
+                    break;
+                }
+                if ctx.file_write(hd, &chunk) != chunk.len() {
+                    ok = false;
+                    break;
+                }
+            }
+            None => {
+                ok = false;
+                break;
+            }
+        }
+    }
+    let _ = ctx.file_close(hd);
+    let _ = ctx.file_close(hs);
+    if trace {
+        eprintln!("[CopyFile] {src:?} -> {dst:?} ok={ok}");
+    }
+    ok
+}
+
+/// `CopyFileA(lpExistingFileName, lpNewFileName, bFailIfExists)`.
+fn copy_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let src = read_ansi_arg(ctx, 0)?;
+    let dst = read_ansi_arg(ctx, 1)?;
+    let fail_if_exists = ctx.arg32(2)? != 0;
+    if src.is_empty() || dst.is_empty() {
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    if fail_if_exists && ctx.file_attributes(&dst) != u32::MAX {
+        ctx.set_last_error(80); // ERROR_FILE_EXISTS
+        return Ok(0);
+    }
+    if guest_copy_file(ctx, &src, &dst) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(2);
+        Ok(0)
+    }
+}
+
+/// `CopyFileW`.
+fn copy_file_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let src = read_wide_arg(ctx, 0)?;
+    let dst = read_wide_arg(ctx, 1)?;
+    let fail_if_exists = ctx.arg32(2)? != 0;
+    if src.is_empty() || dst.is_empty() {
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    if fail_if_exists && ctx.file_attributes(&dst) != u32::MAX {
+        ctx.set_last_error(80);
+        return Ok(0);
+    }
+    if guest_copy_file(ctx, &src, &dst) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(2);
+        Ok(0)
+    }
+}
+
+/// `MoveFileA(lpExistingFileName, lpNewFileName)`: copia + apaga a
+/// origem (numa raiz só, é o bastante; origem no disco somente-leitura
+/// fica no disco, o destino é o que importa para o instalador).
+fn move_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let src = read_ansi_arg(ctx, 0)?;
+    let dst = read_ansi_arg(ctx, 1)?;
+    if src.is_empty() || dst.is_empty() || src.eq_ignore_ascii_case(&dst) {
+        if !src.is_empty() && src.eq_ignore_ascii_case(&dst) {
+            return Ok(1);
+        }
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    if !guest_copy_file(ctx, &src, &dst) {
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    let _ = ctx.file_remove(&src);
+    Ok(1)
+}
+
+/// `MoveFileW`.
+fn move_file_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let src = read_wide_arg(ctx, 0)?;
+    let dst = read_wide_arg(ctx, 1)?;
+    if src.is_empty() || dst.is_empty() {
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    if !guest_copy_file(ctx, &src, &dst) {
+        ctx.set_last_error(2);
+        return Ok(0);
+    }
+    let _ = ctx.file_remove(&src);
+    Ok(1)
+}
+
+/// `RemoveDirectoryA(lpPathName)`.
+fn remove_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name = read_ansi_arg(ctx, 0)?;
+    if ctx.file_remove_dir(&name) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(3); // ERROR_PATH_NOT_FOUND (ou não-vazia)
+        Ok(0)
+    }
+}
+
+/// `RemoveDirectoryW`.
+fn remove_directory_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name = read_wide_arg(ctx, 0)?;
+    if ctx.file_remove_dir(&name) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(3);
+        Ok(0)
+    }
+}
+
+/// `DeleteFileW`.
+fn delete_file_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name = read_wide_arg(ctx, 0)?;
+    Ok(ctx.file_remove(&name) as u32)
+}
+
+/// `CreateDirectoryW`.
+fn create_directory_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name = read_wide_arg(ctx, 0)?;
+    Ok(ctx.file_create_dir(&name) as u32)
+}
+
+fn open_file_legacy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // OpenFile(lpFileName, lpReOpenBuff, fuMode) -> HFILE (-1 em erro).
+    // fuMode: OF_READ=0, OF_WRITE=1, OF_READWRITE=2, OF_CREATE=0x1000.
+    let name = read_ansi_arg(ctx, 0)?;
+    let buff = ctx.arg32(1)?;
+    let mode = ctx.arg32(2)?;
+    let write = mode & 0x3 != 0;
+    let create = mode & 0x1000 != 0;
+    let h = ctx.file_open(&name, write || create, create);
+    if h == 0 {
+        ctx.set_last_error(2);
+        if buff != 0 {
+            let _ = ctx.memory_write_buf(buff + 2, &2u16.to_le_bytes());
+        }
+        return Ok(u32::MAX);
+    }
+    if buff != 0 {
+        // OFSTRUCT (136 bytes): cBytes, fFixedDisk, nErrCode (WORD),
+        // reserved1 (DWORD), szPathName[128] no offset 8. Escreve só
+        // cabeçalho + caminho — zerar o struct inteiro passava do
+        // buffer do guest e atropelava o frame dele (saved EBP/ret).
+        let _ = ctx.memory_write_buf(buff, &[136, 1]);
+        let _ = ctx.memory_write_buf(buff + 2, &0u16.to_le_bytes());
+        let n = name.len().min(127);
+        let _ = ctx.memory_write_buf(buff + 8, &name.as_bytes()[..n]);
+        let _ = ctx.memory_write_buf(buff + 8 + n as u32, &[0]);
+    }
+    Ok(h)
+}
+
+fn l_open(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _lopen(lpPathName, iReadWrite): OF_READ=0/OF_WRITE=1/OF_READWRITE=2.
+    let name = read_ansi_arg(ctx, 0)?;
+    let mode = ctx.arg32(1)?;
+    let write = mode & 0x3 != 0;
+    let h = ctx.file_open(&name, write, false);
+    if h == 0 {
+        ctx.set_last_error(2);
+        return Ok(u32::MAX);
+    }
+    Ok(h)
+}
+fn l_close(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    Ok(if ctx.file_close(h) { 0 } else { u32::MAX })
+}
+fn l_read(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _lread(hFile, lpBuffer, uBytes) -> bytes lidos ou -1 (HFILE_ERROR)
+    let h = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    match ctx.file_read(h, count) {
+        Some(data) => {
+            if buf != 0 && !data.is_empty() {
+                let _ = ctx.memory_write_buf(buf, &data);
+            }
+            Ok(data.len() as u32)
+        }
+        None => Ok(u32::MAX),
+    }
+}
+fn l_write(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    let buf = ctx.arg32(1)?;
+    let count = ctx.arg32(2)? as usize;
+    let mut data = vec![0u8; count];
+    if ctx.memory_read_buf(buf, &mut data).is_err() {
+        return Ok(u32::MAX);
+    }
+    let n = ctx.file_write(h, &data);
+    Ok(if n == 0 && count > 0 { u32::MAX } else { n as u32 })
+}
+fn l_lseek(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _llseek(hFile, lOffset, iOrigin) -> novo ponteiro ou -1
+    let h = ctx.arg32(0)?;
+    let off = ctx.arg32(1)? as i32;
+    let origin = ctx.arg32(2)?;
+    match ctx.file_seek(h, off as i64, origin) {
+        Some(p) => Ok(p),
+        None => Ok(u32::MAX),
+    }
+}
+fn l_creat(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let name = read_ansi_arg(ctx, 0)?;
+    let h = ctx.file_open(&name, true, true);
+    Ok(if h == 0 { u32::MAX } else { h })
+}
+
+fn is_valid_code_page(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // IsValidCodePage(uCodePage): TRUE para as páginas conhecidas.
+    let cp = ctx.arg32(0)?;
+    let ok = matches!(
+        cp,
+        0 | 37 | 437 | 708 | 720 | 737 | 775 | 850 | 852 | 855 | 857 | 858 | 860 | 861 | 862
+            | 863 | 864 | 865 | 866 | 869 | 870 | 874 | 932 | 936 | 949 | 950 | 1250 | 1251
+            | 1252 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258 | 20866 | 28591 | 28592 | 28593
+            | 28594 | 28595 | 28596 | 28597 | 28598 | 28599 | 28603 | 28605 | 50220 | 50221
+            | 50222 | 65000 | 65001
+    );
+    Ok(if ok { 1 } else { 0 })
+}
+fn get_system_default_lcid(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409)
+}
+fn ver_language_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // VerLanguageNameA(wLang, szLang, cchSize): "English" (en-US).
+    let out = ctx.arg32(1)?;
+    let cch = ctx.arg32(2)? as usize;
+    let s = "English";
+    if out != 0 && cch > 0 {
+        let n = s.len().min(cch - 1);
+        let _ = ctx.memory_write_buf(out, &s.as_bytes()[..n]);
+        let _ = ctx.memory_write_buf(out + n as u32, &[0]);
+        return Ok((n + 1) as u32);
+    }
+    Ok((s.len() + 1) as u32)
+}
+fn get_short_path_name_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetShortPathNameA(lpLongPath, lpszShortPath, cchBuffer): sem
+    // alias 8.3 neste VFS — devolve o próprio caminho (truncado se
+    // preciso) e o comprimento necessário.
+    let long_ptr = ctx.arg32(0)?;
+    let short_ptr = ctx.arg32(1)?;
+    let cch = ctx.arg32(2)? as usize;
+    let long = read_ansi(ctx, long_ptr)?;
+    let need = long.len() as u32 + 1;
+    if short_ptr == 0 || cch == 0 {
+        return Ok(need);
+    }
+    let n = long.len().min(cch - 1);
+    ctx.memory_write_buf(short_ptr, &long.as_bytes()[..n])?;
+    ctx.memory_write_buf(short_ptr + n as u32, &[0])?;
+    Ok(long.len() as u32)
+}
+fn search_path_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SearchPathA(lpPath, lpFileName, lpExtension, nBufferLength,
+    // lpBuffer, lpFilePart): procura lpPath (lista `;`) + diretórios
+    // padrão do emulador; devolve o comprimento copiado ou 0.
+    let path_ptr = ctx.arg32(0)?;
+    let file_ptr = ctx.arg32(1)?;
+    let buf_ptr = ctx.arg32(3)?;
+    let size = ctx.arg32(4)? as usize;
+    let part_ptr = ctx.arg32(5)?;
+    let file = read_ansi(ctx, file_ptr)?;
+    if file.is_empty() {
+        return Ok(0);
+    }
+    let mut dirs: Vec<String> = Vec::new();
+    if path_ptr != 0 {
+        let p = read_ansi(ctx, path_ptr)?;
+        for d in p.split(';') {
+            if !d.is_empty() {
+                dirs.push(d.to_string());
+            }
+        }
+    }
+    dirs.push("C:\\WINDOWS\\SYSTEM32".to_string());
+    dirs.push("C:\\WINDOWS".to_string());
+    dirs.push("C:\\".to_string());
+    let mut found: Option<String> = None;
+    if ctx.file_attributes(&file) != u32::MAX {
+        found = Some(file.clone());
+    } else {
+        for d in &dirs {
+            let cand = format!("{}\\{}", d.trim_end_matches('\\'), file);
+            if ctx.file_attributes(&cand) != u32::MAX {
+                found = Some(cand);
+                break;
+            }
+        }
+    }
+    let Some(cand) = found else { return Ok(0) };
+    let need = cand.len() as u32 + 1;
+    if buf_ptr != 0 && size >= need as usize {
+        ctx.memory_write_buf(buf_ptr, cand.as_bytes())?;
+        ctx.memory_write_buf(buf_ptr + cand.len() as u32, &[0])?;
+        if part_ptr != 0 {
+            let off = cand.rfind('\\').map(|i| i + 1).unwrap_or(0) as u32;
+            ctx.memory_write_u32(part_ptr, buf_ptr + off)?;
+        }
+        return Ok(cand.len() as u32);
+    }
+    Ok(need)
+}
+
 fn get_proc_address(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let module = ctx.arg32(0)?;
     let name_ptr = ctx.arg32(1)?;
@@ -413,6 +827,442 @@ fn heap_validate(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
         Ok(0)
     }
+}
+
+fn local_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LocalAlloc(uFlags, dwBytes). LMEM_ZEROINIT = 0x40. O setup do ATV
+    // (Delphi) aloca assim no init — sem ele o boot morria no 1º uso.
+    let flags = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let p = ctx.guest_alloc(size, 8);
+    if flags & 0x40 != 0 && p != 0 && size > 0 {
+        let zeros = vec![0u8; size as usize];
+        let _ = ctx.memory_write_buf(p, &zeros);
+    }
+    Ok(p)
+}
+
+fn local_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LocalFree(hMem): devolve NULL em sucesso.
+    let h = ctx.arg32(0)?;
+    if h != 0 {
+        ctx.guest_free(h);
+    }
+    Ok(0)
+}
+
+fn local_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LocalReAlloc(hMem, dwBytes, uFlags): novo bloco + cópia, como o
+    // HeapReAlloc.
+    let old = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let flags = ctx.arg32(2)?;
+    let new = ctx.guest_alloc(size, 8);
+    if new != 0 && old != 0 {
+        let copy = ctx.heap_size(old).min(size);
+        if copy > 0 {
+            let mut buf = vec![0u8; copy as usize];
+            ctx.memory_read_buf(old, &mut buf)?;
+            ctx.memory_write_buf(new, &buf)?;
+        }
+        ctx.guest_free(old);
+    }
+    if flags & 0x40 != 0 && new != 0 && size > 0 {
+        let zeros = vec![0u8; size as usize];
+        let _ = ctx.memory_write_buf(new, &zeros);
+    }
+    Ok(new)
+}
+
+fn set_file_time(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetFileTime(hFile, lpCreationTime, lpLastAccessTime, lpLastWriteTime):
+    // os tempos não são observados pelo guest aqui; TRUE.
+    Ok(1)
+}
+
+fn get_disk_free_space_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetDiskFreeSpaceA(root, lpSectorsPerCluster, lpBytesPerSector,
+    // lpNumberOfFreeClusters, lpTotalNumberOfClusters): mesmos valores
+    // do host do `GetDiskFreeSpaceExA`, em clusters de 4 KiB.
+    let root = ctx.arg32(0)?;
+    let spc = ctx.arg32(1)?;
+    let bps = ctx.arg32(2)?;
+    let free_c = ctx.arg32(3)?;
+    let total_c = ctx.arg32(4)?;
+    let (avail, total) =
+        disk_free_space(ctx, root).unwrap_or((0x1000_00000000, 0x2000_00000000));
+    if spc != 0 {
+        ctx.memory_write_u32(spc, 8)?;
+    }
+    if bps != 0 {
+        ctx.memory_write_u32(bps, 512)?;
+    }
+    if free_c != 0 {
+        ctx.memory_write_u32(free_c, (avail / 4096) as u32)?;
+    }
+    if total_c != 0 {
+        ctx.memory_write_u32(total_c, (total / 4096) as u32)?;
+    }
+    Ok(1)
+}
+
+fn format_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FormatMessageA: sem tabela de mensagens do Windows aqui; buffer
+    // vazio, 0 (o chamador usa o texto alternativo dele).
+    let buf = ctx.arg32(4)?;
+    let size = ctx.arg32(5)?;
+    if buf != 0 && size > 0 {
+        ctx.memory_write_buf(buf, &[0])?;
+    }
+    Ok(0)
+}
+
+// ---- Recursos do PE do guest (FindResource/LoadResource/...) ----
+//
+// O setup do ATV (Inno/Delphi) carrega strings de RT_STRING via
+// FindResource: com o stub NULL ele lançava a exceção Delphi
+// 0xEEDFADE e saía sem instalar. Aqui a árvore de recursos é lida da
+// memória do guest mapeada (imagem do PE carregada), então
+// Load/LockResource devolvem o VA real dos dados no módulo — o guest
+// lê dali como no Windows. Handles são sintéticos (mapa estático
+// handle -> (VA, tamanho)).
+
+static RESOURCE_HANDLES: std::sync::Mutex<Option<std::collections::HashMap<u32, (u32, u32)>>> =
+    std::sync::Mutex::new(None);
+static NEXT_RESOURCE_HANDLE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x5100_0000);
+
+fn resource_store(handle: u32, va: u32, size: u32) {
+    let mut map = RESOURCE_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    map.get_or_insert_with(Default::default).insert(handle, (va, size));
+}
+fn resource_lookup(handle: u32) -> Option<(u32, u32)> {
+    let map = RESOURCE_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    map.as_ref().and_then(|m| m.get(&handle).copied())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ResWant {
+    Id(u32),
+    Name(String),
+}
+
+fn res_want(ctx: &mut dyn HleContext, ptr: u32) -> Option<ResWant> {
+    if ptr <= 0xFFFF {
+        Some(ResWant::Id(ptr))
+    } else {
+        let bytes = ctx.memory_read_cstr(ptr, 512).ok()?;
+        Some(ResWant::Name(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+fn res_entry_matches(
+    ctx: &mut dyn HleContext,
+    res_base: u32,
+    name_field: u32,
+    want: &ResWant,
+) -> bool {
+    if name_field & 0x8000_0000 != 0 {
+        // String: u16 len + UTF-16 em res_base + (name_field & 0x7FFFFFFF).
+        let ResWant::Name(w) = want else { return false };
+        let sp = res_base.wrapping_add(name_field & 0x7FFF_FFFF);
+        let Ok(len) = ctx.memory_read_u32(sp) else { return false };
+        let n = (len & 0xFFFF) as usize;
+        let mut units = Vec::with_capacity(n);
+        for i in 0..n {
+            match ctx.memory_read_u32(sp + 2 + (i as u32) * 2) {
+                Ok(v) => units.push((v & 0xFFFF) as u16),
+                Err(_) => return false,
+            }
+        }
+        String::from_utf16_lossy(&units).eq_ignore_ascii_case(w)
+    } else {
+        matches!(want, ResWant::Id(id) if (name_field & 0xFFFF) == *id)
+    }
+}
+
+/// Acha, num diretório de recursos, a entrada que casa `want`;
+/// devolve o OffsetToData da entrada.
+fn res_find_entry(
+    ctx: &mut dyn HleContext,
+    res_base: u32,
+    dir: u32,
+    want: &ResWant,
+) -> Option<u32> {
+    let ru32 = |ctx: &mut dyn HleContext, a: u32| ctx.memory_read_u32(a).ok();
+    let named = (ru32(ctx, dir + 12).unwrap_or(0) & 0xFFFF) as usize;
+    let ids = (ru32(ctx, dir + 14).unwrap_or(0) & 0xFFFF) as usize;
+    let total = named + ids;
+    if total > 4096 {
+        return None;
+    }
+    for i in 0..total {
+        let entry = dir + 16 + (i as u32) * 8;
+        let name_field = ru32(ctx, entry)?;
+        if res_entry_matches(ctx, res_base, name_field, want) {
+            return ru32(ctx, entry + 4);
+        }
+    }
+    None
+}
+
+/// Procura `(type, name)` em qualquer linguagem no módulo `base`
+/// (imagem PE mapeada na memória do guest). Devolve `(VA, tamanho)`.
+fn find_resource_in(
+    ctx: &mut dyn HleContext,
+    base: u32,
+    type_want: &ResWant,
+    name_want: &ResWant,
+) -> Option<(u32, u32)> {
+    let ru32 = |ctx: &mut dyn HleContext, a: u32| ctx.memory_read_u32(a).ok();
+    let mz = ru32(ctx, base).unwrap_or(0);
+    if mz & 0xFFFF != 0x5A4D {
+        return None;
+    }
+    let e_lfanew = ru32(ctx, base + 0x3C)?;
+    if ru32(ctx, base + e_lfanew).unwrap_or(0) != 0x0000_4550 {
+        return None;
+    }
+    let opt = base + e_lfanew + 24;
+    let num_dirs = ru32(ctx, opt + 92).unwrap_or(0);
+    if num_dirs < 3 {
+        return None;
+    }
+    let res_rva = ru32(ctx, opt + 96 + 16)?;
+    if res_rva == 0 {
+        return None;
+    }
+    let res_base = base.wrapping_add(res_rva);
+    let type_off = res_find_entry(ctx, res_base, res_base, type_want)?;
+    if type_off & 0x8000_0000 == 0 {
+        return None;
+    }
+    let name_off = res_find_entry(ctx, res_base, res_base + (type_off & 0x7FFF_FFFF), name_want)?;
+    // Idioma: a primeira entrada serve (FindResourceA não pede idioma).
+    let lang_dir = if name_off & 0x8000_0000 != 0 {
+        res_base + (name_off & 0x7FFF_FFFF)
+    } else {
+        return None;
+    };
+    let lang_off = ru32(ctx, lang_dir + 16 + 4)?;
+    if lang_off & 0x8000_0000 != 0 {
+        return None;
+    }
+    let data_entry = res_base + lang_off;
+    let data_rva = ru32(ctx, data_entry)?;
+    let size = ru32(ctx, data_entry + 4)?;
+    Some((base.wrapping_add(data_rva), size))
+}
+
+fn find_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FindResourceA(hModule, lpName, lpType) -> HGLOBAL (0 se não acha)
+    let hmod = ctx.arg32(0)?;
+    let name_p = ctx.arg32(1)?;
+    let type_p = ctx.arg32(2)?;
+    let (Some(nw), Some(tw)) = (res_want(ctx, name_p), res_want(ctx, type_p)) else {
+        return Ok(0);
+    };
+    let main = ctx.main_module_base();
+    let mut found = None;
+    if hmod != 0 {
+        found = find_resource_in(ctx, hmod, &tw, &nw);
+    }
+    if found.is_none() && hmod != main {
+        // hModule sintético (handle de LoadLibrary) ou 0: módulo principal.
+        found = find_resource_in(ctx, main, &tw, &nw);
+    }
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!(
+            "[FindResourceA] hmod={hmod:#010x} name={nw:?} type={tw:?} -> {found:?}"
+        );
+    }
+    match found {
+        Some((va, size)) => {
+            let h = NEXT_RESOURCE_HANDLE.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+            resource_store(h, va, size);
+            Ok(h)
+        }
+        None => Ok(0),
+    }
+}
+
+fn load_resource(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LoadResource(hResInfo): HGLOBAL -> ponteiro para os dados (o VA
+    // real na imagem mapeada). O chamador Delphi empilha (hmod,
+    // handle) — 2 args — então se o arg0 não é um handle nosso,
+    // tenta o arg1.
+    let h0 = ctx.arg32(0)?;
+    let h = if resource_lookup(h0).is_some() {
+        h0
+    } else {
+        ctx.arg32(1).unwrap_or(0)
+    };
+    Ok(resource_lookup(h).map(|(va, _)| va).unwrap_or(0))
+}
+fn lock_resource(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LockResource(hResData): handle de LoadResource É o ponteiro;
+    // aceita também o HGLOBAL direto (e o arg1, convenção Delphi).
+    let h0 = ctx.arg32(0)?;
+    if let Some((va, _)) = resource_lookup(h0) {
+        return Ok(va);
+    }
+    let h1 = ctx.arg32(1).unwrap_or(0);
+    if let Some((va, _)) = resource_lookup(h1) {
+        return Ok(va);
+    }
+    Ok(h0)
+}
+fn sizeof_resource(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h0 = ctx.arg32(0)?;
+    let h = if resource_lookup(h0).is_some() {
+        h0
+    } else {
+        ctx.arg32(1).unwrap_or(0)
+    };
+    Ok(resource_lookup(h).map(|(_, s)| s).unwrap_or(0))
+}
+fn free_resource(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Os dados vivem na imagem mapeada; nada a liberar.
+    Ok(1)
+}
+
+fn dos_to_filetime(dos_date: u32, dos_time: u32) -> u64 {
+    // DOS date: bits 15-9 ano-1980, 8-5 mês, 4-0 dia; time: 15-11 hora,
+    // 10-5 minuto, 4-0 2*segundos. FILETIME: 100ns desde 1601-01-01.
+    let year = 1980 + ((dos_date >> 9) & 0x7F) as i64;
+    let month = ((dos_date >> 5) & 0xF) as i64;
+    let day = (dos_date & 0x1F) as i64;
+    let hour = ((dos_time >> 11) & 0x1F) as i64;
+    let min = ((dos_time >> 5) & 0x3F) as i64;
+    let sec = ((dos_time & 0x1F) * 2) as i64;
+    // Dias desde 1601-01-01 (algoritmo civil de Hinnant, era 400 anos).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days_since_epoch = era * 146097 + doe - 134774; // 1601..1970 = 134774
+    let secs = days_since_epoch * 86400 + hour * 3600 + min * 60 + sec;
+    (secs.max(0) as u64) * 10_000_000
+}
+
+fn filetime_to_dos(ft: u64) -> (u32, u32) {
+    let secs_total = (ft / 10_000_000) as i64;
+    let days = secs_total / 86400;
+    let rem = secs_total % 86400;
+    // Inverso do civil: dias desde 1601 -> data.
+    let z = days + 134774;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    let dos_date = (((year - 1980).clamp(0, 127) as u32) << 9)
+        | ((month.clamp(1, 12) as u32) << 5)
+        | (day.clamp(1, 31) as u32);
+    let dos_time = (((rem / 3600) as u32) << 11)
+        | ((((rem / 60) % 60) as u32) << 5)
+        | (((rem % 60) / 2) as u32);
+    (dos_date, dos_time)
+}
+
+fn dos_date_time_to_file_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DosDateTimeToFileTime(wDosDate, wDosTime, lpFileTime)
+    let d = ctx.arg32(0)?;
+    let t = ctx.arg32(1)?;
+    let out = ctx.arg32(2)?;
+    if out == 0 {
+        ctx.set_last_error(87);
+        return Ok(0);
+    }
+    let ft = dos_to_filetime(d & 0xFFFF, t & 0xFFFF);
+    ctx.memory_write_u32(out, ft as u32)?;
+    ctx.memory_write_u32(out + 4, (ft >> 32) as u32)?;
+    Ok(1)
+}
+
+fn file_time_to_dos_date_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // FileTimeToDosDateTime(lpFileTime, lpDosDate, lpDosTime)
+    let inp = ctx.arg32(0)?;
+    let d_out = ctx.arg32(1)?;
+    let t_out = ctx.arg32(2)?;
+    if inp == 0 || d_out == 0 || t_out == 0 {
+        ctx.set_last_error(87);
+        return Ok(0);
+    }
+    let lo = ctx.memory_read_u32(inp)?;
+    let hi = ctx.memory_read_u32(inp + 4)?;
+    let (d, t) = filetime_to_dos(((hi as u64) << 32) | lo as u64);
+    ctx.memory_write_u32(d_out, d)?;
+    ctx.memory_write_u32(t_out, t)?;
+    Ok(1)
+}
+
+fn local_file_time_to_file_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LocalFileTimeToFileTime: hora local == UTC neste emulador
+    // (GetLocalTime == GetSystemTime) — cópia de 64 bits.
+    copy_filetime_arg(ctx)
+}
+fn file_time_to_local_file_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    copy_filetime_arg(ctx)
+}
+fn copy_filetime_arg(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let inp = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    if inp == 0 || out == 0 {
+        ctx.set_last_error(87);
+        return Ok(0);
+    }
+    let lo = ctx.memory_read_u32(inp)?;
+    let hi = ctx.memory_read_u32(inp + 4)?;
+    ctx.memory_write_u32(out, lo)?;
+    ctx.memory_write_u32(out + 4, hi)?;
+    Ok(1)
+}
+
+static NEXT_ATOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xC000);
+fn global_add_atom_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalAddAtomA: átomos sintéticos monotônicos a partir de 0xC000.
+    Ok(NEXT_ATOM.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+fn global_delete_atom(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn global_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalHandle(lpMem): o handle É o ponteiro (GMEM_FIXED).
+    Ok(ctx.arg32(0)?)
+}
+
+fn mul_div(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MulDiv(nNumber1, nNumber2, nDenominator): -1 se denominador 0.
+    let a = ctx.arg32(0)? as i32 as i64;
+    let b = ctx.arg32(1)? as i32 as i64;
+    let c = ctx.arg32(2)? as i32 as i64;
+    if c == 0 {
+        ctx.set_last_error(11); // ERROR_BAD_FORMAT-ish; -1 é o contrato
+        return Ok(u32::MAX);
+    }
+    Ok(((a * b) / c) as u32)
+}
+
+fn create_process_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateProcessA: o emulador roda UM PE; não há spawn de processo
+    // filho. FALSE + ERROR_NOT_SUPPORTED deixa o instalador seguir o
+    // caminho de erro em vez de esperar um handle que nunca viria.
+    // (Se um instalador precisar do filho — ex.: rodar o setup de um
+    // segundo disco — fica como gap diagnosticado.)
+    if std::env::var("EMU_TRACE").is_ok() {
+        let app = read_ansi_arg(ctx, 0).unwrap_or_default();
+        let cmd = read_ansi_arg(ctx, 1).unwrap_or_default();
+        eprintln!("[CreateProcessA] não suportado: app={app:?} cmd={cmd:?}");
+    }
+    ctx.set_last_error(50); // ERROR_NOT_SUPPORTED
+    Ok(0)
 }
 
 // ---- GlobalAlloc family (GMEM) ----
@@ -1139,6 +1989,60 @@ fn get_environment_variable(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
         None => Ok(0),
     }
+}
+
+fn expand_environment_strings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ExpandEnvironmentStringsA(lpSrc, lpDst, nSize): expande %VAR%
+    // do ambiente virtual (case-insensitive); variável desconhecida
+    // fica como %VAR% (comportamento do Windows). Devolve o tamanho
+    // necessário incluindo o NUL se o buffer for pequeno/NULL.
+    let src_ptr = ctx.arg32(0)?;
+    let dst_ptr = ctx.arg32(1)?;
+    let size = ctx.arg32(2)? as usize;
+    let src = String::from_utf8_lossy(&ctx.memory_read_cstr(src_ptr, 4096)?).into_owned();
+    let env_lookup = |name: &str| -> Option<String> {
+        if let Some(v) = crt_env_get(name) {
+            return Some(v);
+        }
+        crt_env_ensure_defaults();
+        if let Ok(g) = CRT_ENV.lock() {
+            if let Some(m) = g.as_ref() {
+                for (k, v) in m {
+                    if k.eq_ignore_ascii_case(name) {
+                        return Some(v.clone());
+                    }
+                }
+            }
+        }
+        None
+    };
+    let mut out = String::with_capacity(src.len());
+    let chars: Vec<char> = src.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '%') {
+                let name: String = chars[i + 1..i + 1 + end].iter().collect();
+                if !name.is_empty() {
+                    match env_lookup(&name) {
+                        Some(v) => out.push_str(&v),
+                        None => out.extend(&chars[i..i + 1 + end + 1]),
+                    }
+                    i += 1 + end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    let need = out.len() + 1;
+    if dst_ptr != 0 && size >= need {
+        ctx.memory_write_buf(dst_ptr, out.as_bytes())?;
+        ctx.memory_write_buf(dst_ptr + out.len() as u32, &[0])?;
+        return Ok(out.len() as u32);
+    }
+    Ok(need as u32)
 }
 
 fn set_environment_variable_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1880,6 +2784,114 @@ fn reg_query_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
 }
 
+fn reg_query_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegQueryValueA(HKEY, lpValueName, lpData, lpcbData): como o Ex,
+    // sem o tipo de saída. Retorna código de erro (0 = sucesso).
+    let h = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let data = ctx.arg32(2)?;
+    let cb_ptr = ctx.arg32(3)?;
+    let name = if name_ptr == 0 {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
+    };
+    match ctx.registry_get(h, &name) {
+        Some((_ty, bytes)) => {
+            if cb_ptr != 0 {
+                let cb = ctx.memory_read_u32(cb_ptr)?;
+                ctx.memory_write_u32(cb_ptr, bytes.len() as u32)?;
+                if data == 0 || cb < bytes.len() as u32 {
+                    return Ok(234); // ERROR_MORE_DATA
+                }
+            }
+            if data != 0 {
+                ctx.memory_write_buf(data, &bytes)?;
+            }
+            Ok(0)
+        }
+        None => Ok(2),
+    }
+}
+
+fn reg_delete_value_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegDeleteValueA: o registro virtual não expõe delete; S_OK no-op.
+    Ok(0)
+}
+fn reg_delete_key_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn reg_enum_value_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegEnumValueA: enumeração não exposta pelo trait do registro.
+    Ok(259) // ERROR_NO_MORE_ITEMS
+}
+fn open_process_token(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // OpenProcessToken/OpenThreadToken(h, access, *token): token fake.
+    let out = ctx.arg32(2)?;
+    if out != 0 {
+        ctx.memory_write_u32(out, 0x7000_0001)?;
+    }
+    Ok(1)
+}
+fn get_token_information(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetTokenInformation: devolve o tamanho necessário; buffer zerado
+    // quando há espaço (o chamador só precisa do tamanho/privacidade).
+    let out = ctx.arg32(2)?;
+    let len = ctx.arg32(3)? as usize;
+    let ret = ctx.arg32(4)?;
+    let need: u32 = 64;
+    if ret != 0 {
+        ctx.memory_write_u32(ret, need)?;
+    }
+    if out != 0 && len > 0 {
+        let zeros = vec![0u8; len.min(need as usize)];
+        let _ = ctx.memory_write_buf(out, &zeros);
+        return Ok(1);
+    }
+    Ok(1)
+}
+fn lookup_privilege_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // LookupPrivilegeValueA(lpSystemName, lpName, lpLuid)
+    let out = ctx.arg32(2)?;
+    if out != 0 {
+        ctx.memory_write_u32(out, 0x14)?; // SeShutdownPrivilege
+        ctx.memory_write_u32(out + 4, 0)?;
+    }
+    Ok(1)
+}
+fn adjust_token_privileges(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // AdjustTokenPrivileges: aceita tudo (sem privilégios reais).
+    let prev = ctx.arg32(4)?;
+    if prev != 0 {
+        ctx.memory_write_u32(prev, 0)?;
+    }
+    Ok(1)
+}
+fn allocate_and_initialize_sid(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // AllocateAndInitializeSid(pIdentifierAuthority, nSubAuthorityCount,
+    // dwSubAuthority0..., *pSid): SID sintético zerado no heap do guest.
+    let count = ctx.arg32(1)? as usize;
+    let out = ctx.arg32(2 + count as u32)?;
+    let size = 8 + 4 + (count as u32) * 4;
+    let sid = ctx.guest_alloc(size, 8);
+    if sid != 0 && out != 0 {
+        let _ = ctx.memory_write_u32(out, sid);
+    }
+    Ok(if sid != 0 { 1 } else { 0 })
+}
+fn equal_sid(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let a = ctx.arg32(0)?;
+    let b = ctx.arg32(1)?;
+    Ok(if a == b && a != 0 { 1 } else { 0 })
+}
+fn free_sid(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    if ptr != 0 {
+        ctx.guest_free(ptr);
+    }
+    Ok(0)
+}
+
 fn reg_set_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // RegSetValueExA(HKEY, lpValueName, reserved, dwType, lpData, cbData)
     let h = ctx.arg32(0)?;
@@ -1916,6 +2928,18 @@ pub fn advapi_module() -> HleModule {
             g("RegCreateKeyExA", 9, reg_create_key_ex_a),
             g("RegCloseKey", 1, reg_close_key),
             g("RegQueryValueExA", 6, reg_query_value_ex_a),
+            g("RegQueryValueA", 4, reg_query_value_a),
+            g("RegDeleteValueA", 2, reg_delete_value_a),
+            g("RegDeleteKeyA", 2, reg_delete_key_a),
+            g("RegEnumValueA", 8, reg_enum_value_a),
+            g("OpenProcessToken", 3, open_process_token),
+            g("OpenThreadToken", 4, open_process_token),
+            g("GetTokenInformation", 5, get_token_information),
+            g("LookupPrivilegeValueA", 3, lookup_privilege_value_a),
+            g("AdjustTokenPrivileges", 6, adjust_token_privileges),
+            g("AllocateAndInitializeSid", 11, allocate_and_initialize_sid),
+            g("EqualSid", 2, equal_sid),
+            g("FreeSid", 1, free_sid),
             g("RegSetValueExA", 6, reg_set_value_ex_a),
         ],
     }
@@ -2907,6 +3931,23 @@ pub fn module() -> HleModule {
             f("GetCommandLineA", 0, get_command_line_a),
             f("GetModuleHandleA", 1, get_module_handle_a),
             f("LoadLibraryA", 1, load_library_a),
+            f("LoadLibraryExA", 3, load_library_ex_a),
+            f("LoadLibraryExW", 3, load_library_ex_w),
+            f("CopyFileA", 3, copy_file_a),
+            f("CopyFileW", 3, copy_file_w),
+            f("MoveFileA", 2, move_file_a),
+            f("MoveFileW", 2, move_file_w),
+            f("RemoveDirectoryA", 1, remove_directory_a),
+            f("RemoveDirectoryW", 1, remove_directory_w),
+            f("DeleteFileW", 1, delete_file_w),
+            f("CreateDirectoryW", 2, create_directory_w),
+            f("OpenFile", 3, open_file_legacy),
+            f("_lopen", 2, l_open),
+            f("_lclose", 1, l_close),
+            f("_lread", 3, l_read),
+            f("_lwrite", 3, l_write),
+            f("_llseek", 3, l_lseek),
+            f("_lcreat", 1, l_creat),
             f("GetProcAddress", 2, get_proc_address),
             f("FreeLibrary", 1, free_library),
             f("IsBadReadPtr", 2, is_bad_read_ptr),
@@ -2934,6 +3975,27 @@ pub fn module() -> HleModule {
             f("GlobalUnlock", 1, global_unlock),
             f("GlobalSize", 1, global_size),
             f("GlobalReAlloc", 3, global_realloc),
+            // LocalAlloc family + utilitários de instalador (ATV/Inno)
+            f("LocalAlloc", 2, local_alloc),
+            f("LocalFree", 1, local_free),
+            f("LocalReAlloc", 3, local_realloc),
+            f("SetFileTime", 4, set_file_time),
+            f("GetDiskFreeSpaceA", 5, get_disk_free_space_a),
+            f("FormatMessageA", 7, format_message_a),
+            f("FindResourceA", 3, find_resource_a),
+            f("LoadResource", 2, load_resource),
+            f("LockResource", 1, lock_resource),
+            f("SizeofResource", 2, sizeof_resource),
+            f("FreeResource", 1, free_resource),
+            f("DosDateTimeToFileTime", 3, dos_date_time_to_file_time),
+            f("FileTimeToDosDateTime", 3, file_time_to_dos_date_time),
+            f("LocalFileTimeToFileTime", 2, local_file_time_to_file_time),
+            f("FileTimeToLocalFileTime", 2, file_time_to_local_file_time),
+            f("GlobalAddAtomA", 1, global_add_atom_a),
+            f("GlobalDeleteAtom", 1, global_delete_atom),
+            f("GlobalHandle", 1, global_handle),
+            f("MulDiv", 3, mul_div),
+            f("CreateProcessA", 10, create_process_a),
             // memória virtual
             f("VirtualAlloc", 4, virtual_alloc),
             f("VirtualFree", 3, virtual_free),
@@ -3016,6 +4078,14 @@ pub fn module() -> HleModule {
             f("FreeEnvironmentStringsA", 1, free_environment_strings),
             f("SetEnvironmentVariableA", 2, set_environment_variable_a),
             f("GetEnvironmentVariableA", 3, get_environment_variable),
+            f("ExpandEnvironmentStringsA", 3, expand_environment_strings_a),
+            f("IsValidCodePage", 1, is_valid_code_page),
+            f("GetSystemDefaultLCID", 0, get_system_default_lcid),
+            f("GetUserDefaultLCID", 0, get_system_default_lcid),
+            f("VerLanguageNameA", 3, ver_language_name_a),
+            f("GetShortPathNameA", 3, get_short_path_name_a),
+            f("SearchPathA", 6, search_path_a),
+            f("ExpandEnvironmentStringsW", 3, expand_environment_strings_a),
             f("IsProcessorFeaturePresent", 1, is_processor_feature_present), // sistema/arquivos (stubs com valores plausíveis)
             f("GetSystemMetrics", 1, get_system_metrics),
             f("GetDriveTypeA", 1, get_drive_type),
@@ -5591,6 +6661,49 @@ fn get_private_profile_int_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(def as u32)
 }
 
+fn get_private_profile_section_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetPrivateProfileSectionA(app, lpReturnedString, nSize, lpFileName):
+    // todas as `key=value` da seção, cada uma NUL-terminada, lista
+    // fechada por NUL extra. Devolve os bytes escritos (sem o NUL final).
+    let app_ptr = ctx.arg32(0)?;
+    let out = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    let file_ptr = ctx.arg32(3)?;
+    if out == 0 || n == 0 || app_ptr == 0 || file_ptr == 0 {
+        return Ok(0);
+    }
+    let app = String::from_utf8_lossy(&ctx.memory_read_cstr(app_ptr, 260)?).into_owned();
+    let file = String::from_utf8_lossy(&ctx.memory_read_cstr(file_ptr, 260)?).into_owned();
+    let mut text = String::new();
+    let h = ctx.file_open(&file, false, false);
+    if h != 0 {
+        if let Some(data) = ctx.file_read_all(h) {
+            text = String::from_utf8_lossy(&data).into_owned();
+        }
+        let _ = ctx.file_close(h);
+    }
+    let mut blob: Vec<u8> = Vec::new();
+    let mut in_section = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if let Some(end) = t.find(']') {
+                in_section = t[1..end].eq_ignore_ascii_case(&app);
+                continue;
+            }
+        }
+        if in_section && !t.is_empty() && !t.starts_with(';') {
+            blob.extend_from_slice(t.as_bytes());
+            blob.push(0);
+        }
+    }
+    blob.push(0);
+    let m = blob.len().min(n);
+    ctx.memory_write_buf(out, &blob[..m])?;
+    // Bytes escritos excluindo o NUL final da lista.
+    Ok(m.saturating_sub(1) as u32)
+}
+
 fn write_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // `WritePrivateProfileStringA(app, key, value, file)`: escreve (ou
     // apaga) `key=value` na seção `[app]` do INI. O Batman chama durante
@@ -6013,6 +7126,7 @@ pub fn kernel32_extra_module() -> HleModule {
         dll: "kernel32.dll",
         functions: vec![
             g("GetPrivateProfileStringA", 6, get_private_profile_string_a),
+            g("GetPrivateProfileSectionA", 4, get_private_profile_section_a),
             g("GetPrivateProfileIntA", 4, get_private_profile_int_a),
             g("WritePrivateProfileStringA", 4, write_private_profile_string_a),
             g("SetPriorityClass", 2, set_priority_class),

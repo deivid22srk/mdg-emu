@@ -63,6 +63,11 @@ pub enum Insn {
     },
     Push(Operand),
     Pop(u8),
+    /// `pop r/m` (8F /0): tira o topo da pilha para um operando de
+    /// memória/registrador. É o idioma de teardown SEH do Delphi
+    /// (`pop dword ptr fs:[0]`, 64 8F 05 …) — sem ele nenhum app
+    /// Delphi/Inno roda. O JIT não traduz (cai para o interpretador).
+    PopRm(Operand),
     Add {
         dst: Operand,
         src: Operand,
@@ -2839,6 +2844,17 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 },
                 6 => Insn::Div(rm),
                 7 => Insn::Idiv(rm),
+                _ => return Err(DecodeError::Unknown),
+            }
+        }
+        // grupo 1A (8F): pop r/m (só /0 é válido)
+        0x8F => {
+            let m = d.u8()?;
+            let sub = (m >> 3) & 7;
+            let size = if d.op16 { 2 } else { 4 };
+            let rm = decode_rm(&mut d, regs, m >> 6, m & 7, size)?;
+            match sub {
+                0 => Insn::PopRm(rm),
                 _ => return Err(DecodeError::Unknown),
             }
         }

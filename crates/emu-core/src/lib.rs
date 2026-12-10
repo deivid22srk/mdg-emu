@@ -316,6 +316,93 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_buf(lpsz, &bytes)?;
         Ok(39)
     }
+    fn string_from_clsid(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // StringFromCLSID(rclsid, lplpsz): aloca (CoTaskMem) a string
+        // wide "{...}" e grava o ponteiro em *lplpsz.
+        let rguid = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        if rguid == 0 || out == 0 {
+            return Ok(0x8000_4003); // E_POINTER
+        }
+        let mut guid = [0u8; 16];
+        ctx.memory_read_buf(rguid, &mut guid)?;
+        let d1 = u32::from_le_bytes(guid[0..4].try_into().unwrap());
+        let d2 = u16::from_le_bytes(guid[4..6].try_into().unwrap());
+        let d3 = u16::from_le_bytes(guid[6..8].try_into().unwrap());
+        let d4 = &guid[8..16];
+        let s = format!(
+            "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+            d1, d2, d3, d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+        );
+        let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0u16)).collect();
+        let p = ctx.guest_alloc((units.len() * 2) as u32, 8);
+        if p == 0 {
+            return Ok(0x8007_000E); // E_OUTOFMEMORY
+        }
+        let mut bytes = Vec::with_capacity(units.len() * 2);
+        for w in units {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        ctx.memory_write_buf(p, &bytes)?;
+        ctx.memory_write_u32(out, p)?;
+        Ok(0) // S_OK
+    }
+    fn co_create_guid(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // CoCreateGuid(pguid): GUID pseudoaleatório (contador+tick).
+        let out = ctx.arg32(0)?;
+        if out == 0 {
+            return Ok(0x8000_4003);
+        }
+        static GUID_SEQ: std::sync::atomic::AtomicU32 =
+            std::sync::atomic::AtomicU32::new(0x9E37_79B9);
+        let a = GUID_SEQ.fetch_add(0x85EB_CA6B, std::sync::atomic::Ordering::Relaxed);
+        let b = (ctx.tick_count() ^ a.rotate_left(7)) as u32;
+        let mut guid = [0u8; 16];
+        guid[0..4].copy_from_slice(&a.to_le_bytes());
+        guid[4..8].copy_from_slice(&b.to_le_bytes());
+        guid[8..12].copy_from_slice(&(a ^ b).to_le_bytes());
+        guid[12..16].copy_from_slice(&b.rotate_left(13).to_le_bytes());
+        ctx.memory_write_buf(out, &guid)?;
+        Ok(0)
+    }
+    fn get_running_object_table(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // GetRunningObjectTable(riid, pprot): nenhuma ROT neste emulador.
+        let out = ctx.arg32(1)?;
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(0x8004_01E3) // CO_E_OBJNOTREGISTERED-ish
+    }
+    fn stg_is_storage_file(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // StgIsStorageFile(pwcsName): S_OK se o arquivo existe.
+        let name = match ctx.arg32(0) {
+            Ok(ptr) if ptr != 0 => ctx
+                .memory_read_wide(ptr, 1024)
+                .map(|u| String::from_utf16_lossy(&u))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        Ok(if ctx.file_attributes(&name) != u32::MAX {
+            0
+        } else {
+            0x8003_0002 // STG_E_FILENOTFOUND
+        })
+    }
+    fn stg_open_storage(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // StgOpenStorage: sem suporte a structured storage (OLE/CFB).
+        let out = ctx.arg32(4)?;
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(0x8003_0002)
+    }
+    fn create_item_moniker(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(2)?;
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(0x8000_4001) // E_NOTIMPL
+    }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
         dll: "ole32.dll",
         name,
@@ -334,6 +421,12 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             f("CoTaskMemRealloc", 2, co_task_mem_realloc),
             f("CoGetMalloc", 2, co_get_malloc),
             f("StringFromGUID2", 3, string_from_guid2),
+            f("StringFromCLSID", 2, string_from_clsid),
+            f("CoCreateGuid", 1, co_create_guid),
+            f("GetRunningObjectTable", 2, get_running_object_table),
+            f("StgIsStorageFile", 1, stg_is_storage_file),
+            f("StgOpenStorage", 5, stg_open_storage),
+            f("CreateItemMoniker", 3, create_item_moniker),
         ],
     }
 }
@@ -977,6 +1070,31 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         }
         Ok(0) // S_OK
     }
+    fn sh_browse_for_folder_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // SHBrowseForFolderA: sem UI de seleção de pasta headless —
+        // NULL (usuário cancelou).
+        let _ = ctx.arg32(0)?;
+        Ok(0)
+    }
+    fn sh_get_malloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // SHGetMalloc(*ppMalloc): o alocador de tarefa COM existente.
+        let out = ctx.arg32(0)?;
+        if out == 0 {
+            return Ok(0x8000_4003);
+        }
+        let obj = crate::imalloc::create_task_allocator(ctx);
+        ctx.memory_write_u32(out, obj)?;
+        Ok(0)
+    }
+    fn sh_get_path_from_id_list_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // SHGetPathFromIDListA(pidl, pszPath): raiz do drive.
+        let out = ctx.arg32(1)?;
+        if out != 0 {
+            ctx.memory_write_buf(out, b"C:\\")?;
+            ctx.memory_write_buf(out + 3, &[0])?;
+        }
+        Ok(1)
+    }
     fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
         HleFunction {
             dll: "shell32.dll",
@@ -988,7 +1106,56 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
     }
     HleModule {
         dll: "shell32.dll",
-        functions: vec![f("SHGetFolderPathA", 5, sh_get_folder_path_a)],
+        functions: vec![
+            f("SHGetFolderPathA", 5, sh_get_folder_path_a),
+            f("SHBrowseForFolderA", 1, sh_browse_for_folder_a),
+            f("SHGetMalloc", 1, sh_get_malloc),
+            f("SHGetPathFromIDListA", 2, sh_get_path_from_id_list_a),
+        ],
+    }
+}
+
+/// Módulo HLE mínimo de `version.dll`: sem recursos de versão do
+/// guest expostos — tamanho 0 / FALSE (o chamador trata como
+/// "sem informação de versão", como um arquivo sem VS_VERSIONINFO).
+pub fn version_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn get_file_version_info_size_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(1)?;
+        if out != 0 {
+            ctx.memory_write_u32(out, 0)?;
+        }
+        Ok(0)
+    }
+    fn get_file_version_info_a(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn ver_query_value_a(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn f(
+        name: &'static str,
+        stack_args: u32,
+        handler: emu_api::hle::HleHandler,
+    ) -> HleFunction {
+        HleFunction {
+            dll: "version.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "version.dll",
+        functions: vec![
+            f("GetFileVersionInfoSizeA", 2, get_file_version_info_size_a),
+            f("GetFileVersionInfoSizeW", 2, get_file_version_info_size_a),
+            f("GetFileVersionInfoA", 3, get_file_version_info_a),
+            f("GetFileVersionInfoW", 3, get_file_version_info_a),
+            f("VerQueryValueA", 4, ver_query_value_a),
+            f("VerQueryValueW", 4, ver_query_value_a),
+        ],
     }
 }
 
@@ -1738,6 +1905,110 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(pbstr, newb)?;
         Ok(0) // S_OK
     }
+    fn sys_realloc_string_len(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        // SysReAllocStringLen(&bstr, psz, len): como o SysReAllocString,
+        // mas copia só `len` unidades de psz.
+        let pbstr = ctx.arg32(0)?;
+        let psz = ctx.arg32(1)?;
+        let len = ctx.arg32(2)? as usize;
+        if pbstr == 0 {
+            return Ok(E_POINTER);
+        }
+        let old = rd_u32(ctx, pbstr)?;
+        let newb = if psz == 0 {
+            alloc_bstr(ctx, &vec![0u16; len])
+        } else {
+            let mut buf = vec![0u8; len * 2];
+            if len > 0 {
+                ctx.memory_read_buf(psz, &mut buf)?;
+            }
+            let units: Vec<u16> = buf
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            alloc_bstr(ctx, &units)
+        };
+        if newb == 0 {
+            return Ok(E_OUTOFMEMORY);
+        }
+        free_bstr(ctx, old);
+        ctx.memory_write_u32(pbstr, newb)?;
+        Ok(0) // S_OK
+    }
+    fn variant_change_type(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // VariantChangeType(pvargDest, pvarSrc, wFlags, vt):
+        // conversão mínima VT_I2/I4/R4/R8/BOOL<->, ->BSTR e BSTR->numérica.
+        let dest = ctx.arg32(0)?;
+        let src = ctx.arg32(1)?;
+        let vt = ctx.arg32(3)?;
+        if dest == 0 || src == 0 {
+            return Ok(E_POINTER);
+        }
+        let src_vt = rd_u16(ctx, src)?;
+        let val = rd_u32(ctx, src + 8)?;
+        let val_hi = rd_u32(ctx, src + 12)?;
+        let as_f64 = |vt: u16, lo: u32, hi: u32| -> f64 {
+            match vt {
+                2 => (lo as i16) as f64,
+                3 => (lo as i32) as f64,
+                4 => f32::from_bits(lo) as f64,
+                5 => f64::from_bits(((hi as u64) << 32) | lo as u64),
+                11 => if lo != 0 { 1.0 } else { 0.0 },
+                _ => 0.0,
+            }
+        };
+        // Zera o destino (liberando BSTR antigo, como o VariantClear).
+        let _ = variant_clear_at(ctx, dest);
+        ctx.memory_write_u32(dest, vt)?;
+        match (src_vt, vt & 0xFF) {
+            (_, 8) => {
+                // -> BSTR
+                let text = if src_vt == 8 {
+                    let units = read_bstr_units(ctx, val);
+                    String::from_utf16_lossy(&units)
+                } else if src_vt == 5 || src_vt == 4 {
+                    format!("{}", as_f64(src_vt, val, val_hi))
+                } else {
+                    format!("{}", as_f64(src_vt, val, val_hi) as i64)
+                };
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let b = alloc_bstr(ctx, &units);
+                ctx.memory_write_u32(dest + 8, b)?;
+            }
+            (8, dst_vt) => {
+                let units = read_bstr_units(ctx, val);
+                let text = String::from_utf16_lossy(&units);
+                let n: f64 = text.trim().parse().unwrap_or(0.0);
+                write_variant_number(ctx, dest, dst_vt, n)?;
+            }
+            (_, dst_vt) => {
+                let n = as_f64(src_vt, val, val_hi);
+                write_variant_number(ctx, dest, dst_vt, n)?;
+            }
+        }
+        Ok(0) // S_OK
+    }
+    fn write_variant_number(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        dest: u32,
+        vt: u32,
+        n: f64,
+    ) -> emu_api::EmuResult<()> {
+        match vt {
+            2 => ctx.memory_write_u32(dest + 8, (n as i16) as u32),
+            3 => ctx.memory_write_u32(dest + 8, (n as i32) as u32),
+            4 => ctx.memory_write_u32(dest + 8, (n as f32).to_bits()),
+            5 => {
+                let bits = n.to_bits();
+                ctx.memory_write_u32(dest + 8, bits as u32)?;
+                ctx.memory_write_u32(dest + 12, (bits >> 32) as u32)
+            }
+            11 => ctx.memory_write_u32(dest + 8, if n != 0.0 { 0xFFFF } else { 0 }),
+            _ => ctx.memory_write_u32(dest + 8, n as u32),
+        }
+    }
     // ---- VARIANT ----
     fn variant_clear_at(ctx: &mut dyn emu_api::hle::HleContext, pv: u32) -> emu_api::EmuResult<()> {
         let vt = rd_u16(ctx, pv)?;
@@ -1970,6 +2241,18 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
             f("SysReAllocString", 2, sys_realloc_string),
             f("SysAllocStringLen", 2, sys_alloc_string_len),
             f("SysAllocStringByteLen", 2, sys_alloc_string_byte_len),
+            f("SysReAllocStringLen", 3, sys_realloc_string_len),
+            f("VariantChangeType", 4, variant_change_type),
+            f("VariantChangeTypeEx", 5, variant_change_type),
+            // Ordinais clássicos do OLEAUT32 (BSTR): o setup do Shrek 2
+            // importa-os por ordinal (ord#4 = SysAllocStringLen).
+            f("ord#2", 1, sys_alloc_string),
+            f("ord#3", 2, sys_realloc_string),
+            f("ord#4", 2, sys_alloc_string_len),
+            f("ord#5", 1, sys_free_string),
+            f("ord#6", 1, sys_string_len),
+            f("ord#7", 1, sys_string_byte_len),
+            f("ord#8", 2, sys_alloc_string_byte_len),
             f("VariantInit", 1, variant_init),
             f("VariantClear", 1, variant_clear),
             f("VariantCopy", 2, variant_copy),
@@ -1981,6 +2264,79 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
             f("SafeArrayAccessData", 2, sa_access_data),
             f("SafeArrayUnaccessData", 1, sa_unaccess_data),
             f("SafeArrayPtrOfIndex", 3, sa_ptr_of_index),
+        ],
+    }
+}
+
+/// Módulo HLE mínimo de `msi.dll` (Windows Installer): NÃO há engine
+/// MSI neste emulador — só respostas de erro plausíveis para o
+/// instalador falhar de forma limpa e diagnosticável, em vez de
+/// abortar no primeiro import. O setup do Shrek 2 (InstallShield 9)
+/// é um wrapper fino: extrai para %TEMP%\_MSI*.\_IS, lê o Setup.ini e
+/// chama MsiOpenDatabaseA/MsiInstallProductA no .msi do jogo — sem
+/// um motor MSI (extrair o .msi/OLE+CAB e aplicar as tabelas), a
+/// instalação via setup.exe não completa. (O app Android já tem um
+/// extrator nativo de MSI/CAB para este caso.)
+pub fn msi_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleModule};
+    // ERROR_INSTALL_FAILURE = 1603; ERROR_UNKNOWN_PRODUCT = 1605;
+    // ERROR_INVALID_HANDLE = 1608.
+    fn msi_get_product_info(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1605) // produto não instalado (nenhum produto jamais está)
+    }
+    fn msi_open_database(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!("[MsiOpenDatabaseA] sem engine MSI — ERROR_INSTALL_FAILURE");
+        }
+        Ok(1603)
+    }
+    fn msi_install_product(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!("[MsiInstallProductA] sem engine MSI — ERROR_INSTALL_FAILURE");
+        }
+        Ok(1603)
+    }
+    fn msi_set_internal_ui(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn msi_close_handle(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn msi_get_summary_info(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1603)
+    }
+    fn msi_summary_get_property(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1603)
+    }
+    fn msi_get_product_info_w(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
+        Ok(1605)
+    }
+    fn f(
+        name: &'static str,
+        stack_args: u32,
+        handler: emu_api::hle::HleHandler,
+    ) -> HleFunction {
+        HleFunction {
+            dll: "msi.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "msi.dll",
+        functions: vec![
+            f("MsiGetProductInfoA", 4, msi_get_product_info),
+            f("MsiGetProductInfoW", 4, msi_get_product_info_w),
+            f("MsiOpenDatabaseA", 3, msi_open_database),
+            f("MsiOpenDatabaseW", 3, msi_open_database),
+            f("MsiInstallProductA", 2, msi_install_product),
+            f("MsiInstallProductW", 2, msi_install_product),
+            f("MsiSetInternalUI", 2, msi_set_internal_ui),
+            f("MsiCloseHandle", 1, msi_close_handle),
+            f("MsiGetSummaryInformationA", 4, msi_get_summary_info),
+            f("MsiSummaryInfoGetPropertyA", 5, msi_summary_get_property),
         ],
     }
 }
@@ -2815,11 +3171,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 r.add_module(crate::d3d8::d3dx8_module());
                 r.add_module(dsound_module());
                 r.add_module(ole32_module());
+                r.add_module(msi_module());
                 r.add_module(winmm_module());
                 r.add_module(dinput_module());
                 r.add_module(dinput8_module());
                 r.add_module(opengl32_module());
                 r.add_module(shell32_module());
+                r.add_module(version_module());
                 r.add_module(wsock32_module());
                 r.add_module(oleaut32_module());
                 r.add_module(comctl32_module());
@@ -3234,6 +3592,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
 
         self.main_base = base;
         self.patch_imports(&pe, base)?;
+        self.setup_static_tls(&pe, base);
 
         // Agora aplica as permissões reais por seção (exec/leitura).
         for (rva, size, perm) in &img.sections {
@@ -3249,6 +3608,58 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             size_of_image: pe.size_of_image,
             original_base: pe.image_base,
         })
+    }
+
+    /// TLS estático do PE principal (como o loader do Windows): copia
+    /// o template para um bloco novo, grava o índice do slot no
+    /// `AddressOfIndex` e registra o bloco no espaço TLS do HLE
+    /// (slot 0; `TlsAlloc` dinâmicos vêm depois). O espelho para
+    /// `[TEB+0x2C]` acontece no `start`/`alloc_thread_teb`. Sem isto,
+    /// código que lê TLS direto de `fs:[2Ch]` (o runtime Delphi do
+    /// instalador Inno do ATV) lia `[0+idx*4]` e faultava em 0x0.
+    ///
+    /// Callbacks TLS NÃO são chamados (gap conhecido): rodam antes do
+    /// entry point com TEB/pilha ainda não montados aqui; o setup do
+    /// ATV tem o array zerado. Se um PE tiver callbacks, logamos.
+    fn setup_static_tls(&mut self, pe: &emu_pe::PeFile, base: Address) {
+        let Some(tls) = pe.tls_dir else { return };
+        let delta = base.wrapping_sub(pe.image_base);
+        let adj = |va: u32| va.wrapping_add(delta);
+        if tls.end_raw < tls.start_raw || tls.start_raw < pe.image_base {
+            return;
+        }
+        let raw_len = tls.end_raw - tls.start_raw;
+        let total = raw_len.saturating_add(tls.zero_fill).max(4);
+        // Template já copiado para a imagem mapeada: lê dali.
+        let src = adj(tls.start_raw);
+        let mut template = vec![0u8; raw_len as usize];
+        if raw_len > 0 && self.mem.read(src, &mut template).is_err() {
+            eprintln!("[tls] template ilegível (VA {src:#010x}); TLS estático ignorado");
+            return;
+        }
+        let block = self.guest_alloc(total, 8);
+        if block == 0 {
+            return;
+        }
+        if raw_len > 0 {
+            let _ = self.mem.write(block, &template);
+        }
+        let idx = self.tls.len() as u32;
+        self.tls.push(block);
+        if tls.address_of_index >= pe.image_base {
+            let _ = self.mem.write_u32(adj(tls.address_of_index), idx);
+        }
+        // Callbacks presentes? (só log — ver nota no doc acima)
+        if tls.address_of_callbacks >= pe.image_base {
+            let cb_addr = adj(tls.address_of_callbacks);
+            if let Ok(first) = self.mem.read_u32(cb_addr) {
+                if first != 0 {
+                    eprintln!(
+                        "[tls] callbacks TLS presentes (primeiro {first:#010x}) — NÃO chamados (gap)"
+                    );
+                }
+            }
+        }
     }
 
     /// Reescreve a IAT: imports de sistema → thunks HLE.
@@ -3363,6 +3774,24 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         stack
     }
 
+    /// Espelha um slot TLS no array do guest (`[TEB+0x2C]`, em
+    /// `TEB+0x1000`): código que lê TLS direto de `fs:[2Ch]` (o
+    /// `TlsGetValue` inline do Delphi) enxerga o mesmo valor que o
+    /// `TlsSetValue` do HLE gravou. Sem isto ele lia `[0+idx*4]` e
+    /// tomava fault de leitura em 0x0. Espelha no TEB principal e no
+    /// `fs_base` corrente (threads do guest têm TEB próprio).
+    fn tls_mirror(&mut self, index: u32, value: u32) {
+        if index >= 1024 {
+            return;
+        }
+        let off = 0x1000 + index * 4;
+        let _ = self.mem.write_u32(self.teb_base + off, value);
+        let fs_base = self.regs.fs_base;
+        if fs_base != 0 && fs_base != self.teb_base {
+            let _ = self.mem.write_u32(fs_base + off, value);
+        }
+    }
+
     /// Reserva um TEB (Thread Environment Block) próprio para uma thread.
     fn alloc_thread_teb(&mut self) -> Address {
         let teb = self.thread_teb_cursor;
@@ -3376,6 +3805,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let _ = self.mem.write_u32(teb, 0xFFFF_FFFF);
         let _ = self.mem.write_u32(teb + 0x18, teb);
         let _ = self.mem.write_u32(teb + 0x24, 0x1238);
+        // Array TLS em TEB+0x1000 (2ª página do mapeamento de 0x2000),
+        // apontado por [TEB+0x2C] — código do guest lê os slots direto
+        // daí (o Delphi faz `mov eax,[fs:2Ch]` + indexação).
+        let _ = self.mem.write_u32(teb + 0x2C, teb + 0x1000);
+        for (i, v) in self.tls.iter().enumerate().take(1024) {
+            let _ = self.mem.write_u32(teb + 0x1000 + (i as u32) * 4, *v);
+        }
         teb
     }
 
@@ -3402,6 +3838,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             .mem
             .write_u32(self.teb_base + 0x08, stack_top.wrapping_sub(0x1000));
         let _ = self.mem.write_u32(self.teb_base + 0x18, self.teb_base);
+        // Array TLS na 2ª página do TEB ([TEB+0x2C]); `tls_set` espelha
+        // os valores ali para leituras diretas `fs:[2Ch]` do guest.
+        let _ = self.mem.write_u32(self.teb_base + 0x2C, self.teb_base + 0x1000);
+        for (i, v) in self.tls.iter().enumerate().take(1024) {
+            let _ = self
+                .mem
+                .write_u32(self.teb_base + 0x1000 + (i as u32) * 4, *v);
+        }
         // Endereço de retorno sentinela: se o guest der `ret` no topo, encerra.
         self.mem
             .map_region(
@@ -6027,6 +6471,9 @@ impl HleContext for Machine {
     fn file_remove(&self, path: &str) -> bool {
         self.files.remove(path)
     }
+    fn file_remove_dir(&self, path: &str) -> bool {
+        self.files.remove_dir(path)
+    }
     fn file_find_first(&mut self, pattern: &str) -> Option<(u32, String, u32, u32)> {
         self.files
             .find_first(pattern)
@@ -6243,12 +6690,14 @@ impl HleContext for Machine {
         if let Some(slot) = self.tls.get_mut(index as usize) {
             *slot = value;
         }
+        self.tls_mirror(index, value);
     }
 
     fn tls_free(&mut self, index: u32) {
         if let Some(slot) = self.tls.get_mut(index as usize) {
             *slot = 0;
         }
+        self.tls_mirror(index, 0);
     }
 
     fn heap_size(&self, addr: Address) -> u32 {

@@ -355,6 +355,11 @@ pub trait HleContext {
     fn file_create_dir(&self, path: &str) -> bool;
     /// Remove um arquivo.
     fn file_remove(&self, path: &str) -> bool;
+    /// Remove um diretório (só se vazio), para `RemoveDirectoryA/W` —
+    /// instaladores limpam as pastas temporárias que criaram.
+    fn file_remove_dir(&self, _path: &str) -> bool {
+        false
+    }
     /// Primeira entrada de uma enumeração: `(handle, nome, atributos, tamanho)`.
     fn file_find_first(&mut self, pattern: &str) -> Option<(u32, String, u32, u32)>;
     /// Próxima entrada: `(nome, atributos, tamanho)`.
