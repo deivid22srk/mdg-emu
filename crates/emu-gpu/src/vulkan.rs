@@ -52,6 +52,11 @@ struct VkTexture {
     /// Dados-fonte retidos por (mip, layer) das texturas P8 — p/
     /// reconversão quando a paleta muda (`set_palette`). Só P8 2D/cubo.
     host_p8: std::collections::HashMap<(u32, u32), (Vec<u8>, u32, Extent2D, (u32, u32))>,
+    /// Níveis pedidos no desc (1 = jogo só sobe o nível 0).
+    desc_levels: u32,
+    /// Cadeia mip gerada na CPU a partir do nível 0 (texturas de nível
+    /// único): `true` depois da primeira geração.
+    mip_generated: bool,
 }
 
 /// Tipo de textura no backend: decide o tipo da imagem Vulkan, o tipo
@@ -1758,7 +1763,10 @@ impl VulkanGpu {
         }
         // Retém os dados-fonte das P8 (2D/cubo) p/ reconversão quando a
         // paleta mudar (`set_palette`).
-        if format == TextureFormat::P8 && kind != TextureKind::Volume {
+        if format == TextureFormat::P8
+            && kind != TextureKind::Volume
+            && self.textures.get(&texture).map(|tx| mip < tx.desc_levels).unwrap_or(false)
+        {
             if let Some(texm) = self.textures.get_mut(&texture) {
                 texm.host_p8.insert(
                     (mip, layer),
@@ -1934,6 +1942,50 @@ impl VulkanGpu {
         res?;
         if let Some(tex) = self.textures.get_mut(&texture) {
             tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        }
+        // Gera a cadeia mip (box-filter na CPU) p/ texturas que o jogo
+        // criou com 1 nível — só no primeiro upload do nível 0, só em
+        // BGRA8 (formato convertido), não-volumes. As gerações sobem
+        // pelos uploads normais dos níveis seguintes.
+        let gen_mips = mip == 0
+            && kind != TextureKind::Volume
+            && vk_format == vk::Format::B8G8R8A8_UNORM
+            && self
+                .textures
+                .get(&texture)
+                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
+                .unwrap_or(false);
+        if gen_mips {
+            if let Some(tex) = self.textures.get_mut(&texture) {
+                tex.mip_generated = true;
+            }
+            let total_levels = tex_levels;
+            let mut cur = bytes;
+            let mut cur_pitch = eff_pitch;
+            let mut cw = extent.width;
+            let mut ch = extent.height;
+            let mut level = 1u32;
+            while level < total_levels && (cw > 1 || ch > 1) {
+                let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+                let next = box_downsample_bgra(&cur, cur_pitch, cw, ch, nw, nh);
+                let pitch = nw * 4;
+                self.update_texture(
+                    texture,
+                    level,
+                    (0, 0),
+                    Extent2D { width: nw, height: nh },
+                    &next,
+                    pitch,
+                    layer,
+                    offset_z,
+                    extent_depth,
+                )?;
+                cur = next;
+                cur_pitch = pitch;
+                cw = nw;
+                ch = nh;
+                level += 1;
+            }
         }
         Ok(())
     }
@@ -3693,6 +3745,40 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
 /// - `A8` → BGRA8 branco com alfa = valor; `L8` → BGRA8 (L,L,L,255);
 ///   `A8L8` → BGRA8 (L,L,L,A);
 /// - demais: os bytes vão como estão.
+/// Downsample 2×2 (box) de BGRA8 com replicação de borda — p/ gerar a
+/// cadeia mip de texturas de nível único no primeiro upload.
+fn box_downsample_bgra(src: &[u8], pitch: u32, w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
+    let (w, h, nw, nh) = (w as usize, h as usize, nw as usize, nh as usize);
+    let sp = pitch as usize;
+    let mut out = vec![0u8; nw * 4 * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for dy in 0..2usize {
+                for dx in 0..2usize {
+                    let sx = (2 * x + dx).min(w - 1);
+                    let sy = (2 * y + dy).min(h - 1);
+                    let i = sy * sp + sx * 4;
+                    if i + 4 <= src.len() {
+                        for c in 0..4 {
+                            acc[c] += src[i + c] as u32;
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            let o = (y * nw + x) * 4;
+            if n > 0 {
+                for c in 0..4 {
+                    out[o + c] = (acc[c] / n) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn convert_texture_bytes(
     format: TextureFormat,
     data: &[u8],
@@ -3991,6 +4077,9 @@ impl GpuBackend for VulkanGpu {
         } else {
             TextureKind::TwoD
         };
+        if std::env::var_os("EMU_TEXLOG").is_some() {
+            eprintln!("[texlog] fmt={:?} {}x{} levels={} faces={} depth={}", desc.format, desc.extent.width, desc.extent.height, desc.levels, desc.faces, desc.depth);
+        }
         let (vk_format, _) = texture_vk_format(desc.format);
         let vk_format = match vk_format {
             Some(f) => f,
@@ -4017,13 +4106,21 @@ impl GpuBackend for VulkanGpu {
             TextureKind::Volume => (vk::ImageViewType::TYPE_3D, 1),
             TextureKind::TwoD => (vk::ImageViewType::TYPE_2D, 1),
         };
-        // Níveis mip: o pedido do desc limitado pelo tamanho (cadeia
-        // completa quando o jogo/D3DX gera todas).
+        // Níveis mip da imagem: o pedido do desc (clampado pelo tamanho);
+        // pedido=1 (só nível 0, o caso dos jogos desta suíte) vira cadeia
+        // completa GERADA na CPU no primeiro upload (ver `update_texture`)
+        // — amostrar nível 0 cru em minificação é o sparkle/aliasing que
+        // o PS2 não tem (lá a cadeia vem do asset). Custo: +33% de memória
+        // de textura e um downsample por textura estática.
         let max_levels = {
             let m = extent.width.max(extent.height).max(1);
             32 - m.leading_zeros()
         };
-        let levels = desc.levels.clamp(1, max_levels.max(1));
+        let levels = if desc.levels <= 1 {
+            max_levels.max(1)
+        } else {
+            desc.levels.clamp(1, max_levels.max(1))
+        };
         let mut ci = vk::ImageCreateInfo::default()
             .image_type(match kind {
                 TextureKind::Volume => vk::ImageType::TYPE_3D,
@@ -4161,6 +4258,8 @@ impl GpuBackend for VulkanGpu {
                 },
                 levels,
                 host_p8: std::collections::HashMap::new(),
+                desc_levels: desc.levels,
+                mip_generated: false,
             },
         );
         Ok(r)
