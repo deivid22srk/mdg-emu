@@ -98,7 +98,7 @@ registered entry points; several are stubs that return a fixed value.
 | Fragment/vertex shaders | ✅ | GPU transform path: vertex shaders with world/view/projection matrix + TCI generation from push constants (`spirv::transform_vs`, RHW scale in `spirv::rhw_vs`) — hardware clipping and perspective-correct interpolation; CPU pre-transform kept as fallback (llvmpipe: **no float arithmetic in either shader stage** there — it produces no fragments — so llvmpipe stays on the CPU path). MODULATE still in two passes with fixed-function blending |
 | Clear / Present / readback | ✅ | Real; readback waits for the device to idle |
 | Depth/stencil | ✅ | D32 depth attachment (cleared per Present with the game's `Clear` depth; LESS_OR_EQUAL); 3D FVFs depth-test, 0x144 RHW uses painter order |
-| Palettes (P8) | 🔲 | `SetPaletteEntries` is a stub; P8 textures get a white placeholder (no test game here uses P8 in the race path) |
+| Palettes (P8) | ✅ | `SetPaletteEntries` feeds the backend palette; P8 texels are converted to BGRA at upload and reconverted when the palette changes (source data retained per level) |
 | DXT1/3/5 upload | ✅ | BC1/BC2/BC3 decoded to BGRA8 on upload (`decode_dxt`); P8 palettes and V8U8 still fall back to a white placeholder |
 | COM refcounting | 🔲 | `Release` is a no-op; objects are never freed |
 | Custom Vulkan driver (Turnip) | ✅ | Opt-in: a Turnip zip selected in Settings → Video is loaded through the Vulkan HAL (`dlopen` → `HMI` → `open("vk0")`); falls back to the system driver |
