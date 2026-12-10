@@ -196,6 +196,8 @@ pub struct VulkanGpu {
     prof_record_ns: u64,
     prof_wait_ns: u64,
     prof_resolve_ns: u64,
+    /// Fusão de draws consecutivos (ver record loop); `EMU_NO_MERGE=1` desliga p/ A/B.
+    merge_draws: bool,
     prof_cmd_ns: u64,
     prof_submit_ns: u64,
     /// Há um submit em voo (fence `self.fence` ainda não esperado): o
@@ -697,6 +699,7 @@ impl VulkanGpu {
             prof_record_ns: 0,
             prof_wait_ns: 0,
             prof_resolve_ns: 0,
+            merge_draws: std::env::var_os("EMU_NO_MERGE").is_none(),
             prof_cmd_ns: 0,
             prof_submit_ns: 0,
             frame_pending: false,
@@ -2782,6 +2785,11 @@ impl VulkanGpu {
             // Passe 2 do MODULATE (`difusa × texel` via blend DST_COLOR):
             // só para draws texturizados com o blend do jogo desligado.
             Option<vk::Pipeline>,
+            // Stride de saída do `prepara_vertices` (28/32) e bytes que a
+            // cópia deste draw ocupa na arena — p/ a fusão de draws
+            // consecutivos no registro (ver o loop de gravação).
+            u32,
+            usize,
         )> = Vec::with_capacity(draws.len());
         for d in draws {
             // A textura pode ter sido destruída depois do Draw: nesse caso
@@ -2948,7 +2956,11 @@ impl VulkanGpu {
                 self.prof_prepara_ns += t.elapsed().as_nanos() as u64;
             }
             match prep_res {
-                Ok((buf, off)) => prepared.push((d, p, buf, off, descriptor_set, modulate)),
+                Ok((buf, off)) => {
+                    let prep_stride = 20 + tex.tex_dim() * 4;
+                    let prep_bytes = src_bytes.len() / d.stride as usize * prep_stride as usize;
+                    prepared.push((d, p, buf, off, descriptor_set, modulate, prep_stride, prep_bytes));
+                }
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
@@ -3074,7 +3086,50 @@ impl VulkanGpu {
             let mut last_set: Option<vk::DescriptorSet> = None;
             let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
             let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
-            for (d, pipeline, vb_buf, vb_off, descriptor_set, modulate) in &prepared {
+            // Fusão de draws consecutivos do mesmo estado (sem MODULATE):
+            // runs com pipeline/textura/IB iguais e vértices contíguos na
+            // arena viram UM cmd_draw — economiza bind+draw por draw dentro
+            // do run (a ordem de pintura se mantém: as cópias estão na arena
+            // na ordem dos draws e o draw fundido as rasteriza em sequência).
+            let mut pi = 0usize;
+            while pi < prepared.len() {
+                let (d, pipeline, vb_buf, vb_off, descriptor_set, modulate, prep_stride, prep_bytes) =
+                    &prepared[pi];
+                let mut run_end = pi + 1;
+                let mut total_count = d.vertex_count;
+                let mut run_bytes = *prep_bytes as u64;
+                // Só não-indexados por ora: a fusão indexada mudava pixels
+                // (15k px no A/B de screenshot 1B — interior de UI sumia),
+                // apesar das condições de contiguidade/verificação de
+                // vertex_offset; não-indexados são pixel-idênticos no A/B.
+                if modulate.is_none() && self.merge_draws && d.ib.is_none() {
+                    while run_end < prepared.len() {
+                        let (dn, pn, bn, on, sn, mn, _stn, bsn) = &prepared[run_end];
+                        if mn.is_some() || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
+                            break;
+                        }
+                        if *on != *vb_off + run_bytes {
+                            break;
+                        }
+                        let ok = if d.ib.is_some() {
+                            dn.ib == d.ib
+                                && dn.index_format == d.index_format
+                                && dn.first_index == d.first_index + total_count
+                                && dn.vertex_offset
+                                    + ((*on - *vb_off) / *prep_stride as u64) as i32
+                                    == d.vertex_offset
+                        } else {
+                            dn.ib.is_none()
+                        };
+                        if !ok {
+                            break;
+                        }
+                        total_count += dn.vertex_count;
+                        run_bytes += *bsn as u64;
+                        run_end += 1;
+                    }
+                }
+                let merged = run_end - pi;
                 if last_pipeline != Some(*pipeline) {
                     device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
                     last_pipeline = Some(*pipeline);
@@ -3110,6 +3165,7 @@ impl VulkanGpu {
                 }
                 if let Some(ib_res) = d.ib {
                     let Some(ib) = self.buffers.get(&ib_res) else {
+                        pi = run_end;
                         continue;
                     };
                     let ty = if d.index_format == 102 {
@@ -3123,15 +3179,16 @@ impl VulkanGpu {
                     }
                     device.cmd_draw_indexed(
                         cmd,
-                        d.vertex_count,
+                        total_count,
                         1,
                         d.first_index,
                         d.vertex_offset,
                         0,
                     );
                 } else {
-                    device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
+                    device.cmd_draw(cmd, total_count, 1, d.first_vertex, 0);
                 }
+                let _ = merged;
                 // Passe 2 do MODULATE: redesenha a mesma geometria com o
                 // pipeline difuso e blend `src=DST_COLOR, dst=ZERO` — o
                 // framebuffer já tem o texel do passe 1, então o resultado
@@ -3157,6 +3214,7 @@ impl VulkanGpu {
                     }
                     if let Some(ib_res) = d.ib {
                         let Some(ib) = self.buffers.get(&ib_res) else {
+                            pi = run_end;
                             continue;
                         };
                         let ty = if d.index_format == 102 {
@@ -3180,8 +3238,8 @@ impl VulkanGpu {
                         device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
                     }
                 }
+                pi = run_end;
             }
-
             // Overlay de FPS por cima de tudo (pipeline sem depth test).
             if let Some((pipe, buf, off, count)) = fps_overlay {
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
