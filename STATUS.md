@@ -134,9 +134,9 @@ carregamento de nível que ainda não é alcançado.
   sync preguiçoso de FPU, `thunks` em `Rc<str>`) e pipelining de frames (o
   submit não espera mais a fence: a espera fica p/ o início do próximo frame,
   sobrepondo a GPU com a execução do guest). Tempo até 1B de instruções:
-  **156,7 s → ~12,2 s (12,8×)**; tela-título estacionária: **33 → ~870 FPS** de
+  **156,7 s → ~12,0 s (13×)**; tela-título estacionária: **33 → ~870 FPS** de
   throughput (apresentações/s sem vsync). Trecho pesado (menu/corrida,
-  ~1,3M insn/frame do guest, ~400 draws/frame): **~47 FPS headless**
+  ~1,3M insn/frame do guest, ~400 draws/frame): **~47-52 FPS headless**
   (~36-46 FPS na janela X11 com `EMU_PRESENT_IMMEDIATE=1`; em FIFO o compositor
   limita a ~13 FPS em background) — perfil (`EMU_PROF=1`, a cada 1,2B insns):
   execução nativa do JIT ~9s, HLE ~6s (Present incluso), restante ~3s; fallback

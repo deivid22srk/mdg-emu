@@ -94,12 +94,12 @@ registered entry points; several are stubs that return a fixed value.
 | Vertex/index buffers + draws | ✅ | Real GPU buffers; indexed, non-indexed and UP draws; FVF `0x144` (XYZRHW+diffuse+tex) and `0x102` (XYZ+tex1) |
 | Textures | ✅ | Real GPU images + staging upload + sampler (linear, wrap, mip 0); upload via `LockRect`/`UnlockRect` |
 | Texture formats | 🟡 | `A8R8G8B8`, `X8R8G8B8`, `R5G6B5`, `X1R5G5B5`, `A1R5G5B5`, `A4R4G4B4`, `A8`/`L8`/`A8L8` (converted to BGRA8 on CPU); `P8`, DXT1/3/5, `V8U8` and depth formats are recognized but have no Vulkan image path — a white placeholder is created instead |
-| Mipmaps | 🟡 | Only mip level 0 is uploaded; levels > 0 are ignored |
-| Fragment/vertex shaders | ✅ | Load/store passthrough vertex shader + texel-only/diffuse fragment shader; MODULATE in two passes with fixed-function blending; CPU screen→NDC pre-transform. Rule learned the hard way on llvmpipe: **no float arithmetic in either shader stage** (float math in the vertex shader produces no fragments; in the fragment shader it returns 0) |
+| Mipmaps | ✅ | Full chain created from the desc (clamped to log2 size), uploaded per level (`LockRect(level)` → mip copy), sampler LINEAR/TRILINEAR-ish (mipmapMode LINEAR, maxLod 15) |
+| Fragment/vertex shaders | ✅ | GPU transform path: vertex shaders with world/view/projection matrix + TCI generation from push constants (`spirv::transform_vs`, RHW scale in `spirv::rhw_vs`) — hardware clipping and perspective-correct interpolation; CPU pre-transform kept as fallback (llvmpipe: **no float arithmetic in either shader stage** there — it produces no fragments — so llvmpipe stays on the CPU path). MODULATE still in two passes with fixed-function blending |
 | Clear / Present / readback | ✅ | Real; readback waits for the device to idle |
-| Depth/stencil | 🔲 | No depth buffer; `Clear` ignores depth/stencil flags |
-| Palettes (P8) | 🔲 | `SetPaletteEntries` is a stub |
-| DXT1/3/5 upload | 🔲 | Formats are recognized; compressed upload is not implemented |
+| Depth/stencil | ✅ | D32 depth attachment (cleared per Present with the game's `Clear` depth; LESS_OR_EQUAL); 3D FVFs depth-test, 0x144 RHW uses painter order |
+| Palettes (P8) | 🔲 | `SetPaletteEntries` is a stub; P8 textures get a white placeholder (no test game here uses P8 in the race path) |
+| DXT1/3/5 upload | ✅ | BC1/BC2/BC3 decoded to BGRA8 on upload (`decode_dxt`); P8 palettes and V8U8 still fall back to a white placeholder |
 | COM refcounting | 🔲 | `Release` is a no-op; objects are never freed |
 | Custom Vulkan driver (Turnip) | ✅ | Opt-in: a Turnip zip selected in Settings → Video is loaded through the Vulkan HAL (`dlopen` → `HMI` → `open("vk0")`); falls back to the system driver |
 
