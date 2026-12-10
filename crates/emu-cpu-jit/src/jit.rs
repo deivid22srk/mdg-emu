@@ -202,16 +202,22 @@ const W_CHAIN_WROTE_MEM: usize = 20;
 /// (ver `block.rs`). Deve bater com `block.rs`.
 #[allow(dead_code)]
 const W_CHAIN_X87: usize = 47;
-/// Slot 21 do array (`W_CF_IN`, ver `block.rs`): carry de entrada de um
+/// Slot 97 do array (`W_CF_IN`, ver `block.rs`): carry de entrada de um
 /// `adc`/`sbb` (kinds `KIND_ADC`/`KIND_SBB`).
-const W_CF_IN: usize = 21;
+const W_CF_IN: usize = 97;
 /// Slot 45 do array (`W_DYN_EXIT`, ver `block.rs`): saída dinâmica — o
 /// resolvedor não remenda o elo (`bl` continua passando por ele).
 const W_DYN_EXIT: usize = 45;
+/// Slot 21 do array (`W_FLAG_SIZE`, ver `block.rs`): tamanho do operando
+/// (1/2/4) do último flag-setter do despacho — escrito junto com o
+/// `W_KIND` por todo emissor de flags. 0 = 4 (defesa: nenhum flag-setter
+/// 8/16 bits escreveu ainda).
+const W_FLAG_SIZE: usize = 21;
 
 /// Tamanho do array de estado que o código gerado recebe (`X0`).
 ///
 /// Slots 0..=21: como antes (GPRs, eip, eflags, área de trabalho de flags,
+/// `W_FLAG_SIZE`),
 /// LR salvo, endereço do resolvedor, flag de escrita da cadeia).
 /// Slots 22..=44: estado da FPU x87 (ver `fpu_to_array`/`array_to_fpu`).
 /// Slots 45..=47: livres.
@@ -221,18 +227,20 @@ const W_DYN_EXIT: usize = 45;
 /// todos os XMM (192..=304) sem precisar de offset por registrador.
 /// Slots 80..=95: registradores MMX (`mm[i]` em 2 slots little-endian:
 /// baixo em `80+2i`, alto em `81+2i`).
-/// Slot 96: `MXCSR`.
+/// Slot 96: `MXCSR`. Slot 97: `W_CF_IN` (carry de entrada adc/sbb;
+/// remapeado de 21 no merge — 21 é `W_FLAG_SIZE`).
 ///
 /// O XMM/MMX/MXCSR é sincronizado **sempre** (`regs_to_array`/
 /// `array_to_regs`), ao contrário da FPU (só via `try_run_fpu`): um bloco
 /// com SSE executa tanto pelo `try_run` quanto pelo `try_run_fpu`, e o
 /// estado parcial num fault também volta certo.
-const REGARRAY_LEN: usize = 97;
+const REGARRAY_LEN: usize = 98;
 /// Slots 48..=79: os 8 registradores XMM, cada um em 4 slots.
 const W_XMM_REGS: usize = 48;
 /// Slots 80..=95: os 8 registradores MMX, cada um em 2 slots.
 const W_MM_REGS: usize = 80;
-/// Slot 96: `MXCSR`.
+/// Slot 96: `MXCSR`. Slot 97: `W_CF_IN` (carry de entrada adc/sbb;
+/// remapeado de 21 no merge — 21 é `W_FLAG_SIZE`).
 const W_MXCSR: usize = 96;
 /// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
 /// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
@@ -2489,12 +2497,18 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
     let aa = a[11];
     let bb = a[12];
     let r = a[15];
+    // Tamanho do operando do último flag-setter (slot 21, escrito junto
+    // com o `W_KIND`); 0 ou outro valor = 4 (o comportamento antigo).
+    let size = match a[W_FLAG_SIZE] {
+        1 | 2 => a[W_FLAG_SIZE] as u8,
+        _ => 4,
+    };
     match kind {
         KIND_ADD => {
-            set_add_sub_flags(&mut f, aa, bb, r, 4, false);
+            set_add_sub_flags(&mut f, aa, bb, r, size, false);
         }
         KIND_SUB => {
-            set_add_sub_flags(&mut f, aa, bb, r, 4, true);
+            set_add_sub_flags(&mut f, aa, bb, r, size, true);
         }
         // ALU de 8 bits: metadados sem deslocar, reconstrução com size=1.
         KIND_ADD8 => {
@@ -2504,7 +2518,7 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             set_add_sub_flags(&mut f, aa, bb, r, 1, true);
         }
         KIND_LOGIC => {
-            set_logic_flags(&mut f, r, 4);
+            set_logic_flags(&mut f, r, size);
         }
         KIND_LOGIC8 => {
             set_logic_flags(&mut f, r, 1);
@@ -2512,7 +2526,7 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
         KIND_INC | KIND_DEC => {
             // inc/dec preservam CF.
             let cf = f & EFlags::CF.bits();
-            set_add_sub_flags(&mut f, aa, bb, r, 4, kind == KIND_DEC);
+            set_add_sub_flags(&mut f, aa, bb, r, size, kind == KIND_DEC);
             f = (f & !EFlags::CF.bits()) | cf;
         }
         KIND_INC8 | KIND_DEC8 => {
@@ -2535,7 +2549,7 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             f = (f & !EFlags::CF.bits()) | cf;
         }
         KIND_ADC | KIND_SBB | KIND_ADC8 | KIND_SBB8 | KIND_ADC16 | KIND_SBB16 => {
-            // `adc`/`sbb`: operandos crus + carry de entrada (slot 21). O
+            // `adc`/`sbb`: operandos crus + carry de entrada (slot `W_CF_IN`). O
             // `set_add_sub_flags` mascara o B antes do CF — com B+carry
             // podendo estourar a largura (0xFF+1), o CF/OF seriam errados;
             // refazemos a conta em u64 com o B efetivo completo.
@@ -2600,7 +2614,7 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
         KIND_SHIFT_SHL | KIND_SHIFT_SHR | KIND_SHIFT_SAR => {
             // shift: `aa` = valor original, `bb` = contagem, `r` = resultado.
             let dir = (kind - KIND_SHIFT_SHL) as u8; // 0=shl, 1=shr, 2=sar
-            set_shift_flags(&mut f, aa, bb, r, 4, dir);
+            set_shift_flags(&mut f, aa, bb, r, size, dir);
         }
         KIND_IMUL => {
             // imul: `aa`/`bb` = operandos; só CF/OF mudam.
