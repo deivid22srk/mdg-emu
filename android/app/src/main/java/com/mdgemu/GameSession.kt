@@ -73,9 +73,7 @@ class GameSession(private val appContext: android.content.Context) {
 
     private var launchGame: GameEntry? = null
     private var launchSettings: EffectiveSettings? = null
-    private var lastFpsAt = 0L
-    private var lastFrames = 0L
-    private var currentFps = 0
+    private val fpsEstimator = FpsEstimator()
     private var lastConfigAt = 0L
     private var gpuStatusLogged = false
     private var presentStatusLogged = false
@@ -169,16 +167,10 @@ class GameSession(private val appContext: android.content.Context) {
         val values = runCatching { NativeBridge.nativeStats() }.getOrDefault(LongArray(0))
         val now = SystemClock.elapsedRealtime()
         val frames = if (values.size > 1) values[1] else 0L
-        if (lastFpsAt == 0L) {
-            lastFpsAt = now
-            lastFrames = frames
-        } else if (now - lastFpsAt >= 500) {
-            currentFps = (((frames - lastFrames) * 1000) / (now - lastFpsAt))
-                .toInt()
-                .coerceAtLeast(0)
-            lastFrames = frames
-            lastFpsAt = now
-        }
+        // Janela deslizante de 2s (ver FpsEstimator): a contagem por
+        // janela fixa de 500ms marcava 0 espúrio a ~5 fps — qualquer
+        // janela sem um Present completo (stall de 600ms–1s) dava 0.
+        val currentFps = fpsEstimator.sample(now, frames)
         if (values.isNotEmpty()) {
             runCatching { NativeBridge.nativeFrameTick() }
         }
@@ -260,9 +252,7 @@ class GameSession(private val appContext: android.content.Context) {
         thread = null
         launchGame = null
         launchSettings = null
-        lastFpsAt = 0
-        lastFrames = 0
-        currentFps = 0
+        fpsEstimator.reset()
         gpuStatusLogged = false
         presentStatusLogged = false
         jitStatusLogged = false
@@ -364,8 +354,7 @@ class GameSession(private val appContext: android.content.Context) {
                 "fps=${nativeConfig.fpsLimit} jitSupported=${nativeConfig.jitSupported}",
         )
         state = GameRuntimeState.Running
-        lastFpsAt = 0
-        lastFrames = 0
+        fpsEstimator.reset()
 
         thread = Thread({
             val ok = try {
