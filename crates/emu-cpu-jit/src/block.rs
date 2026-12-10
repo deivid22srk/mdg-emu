@@ -467,6 +467,19 @@ pub fn translate(
         };
         let insn_eip = start_eip.wrapping_add(pos as u32);
         let next_eip = insn_eip.wrapping_add(n as u32);
+        // DCE de metadados de flags: se a PRÓXIMA instrução é um setter
+        // primário sem memória que sobrescreve KIND/RES (e OPA/OPB quando
+        // seu kind os lê), as stores KIND/OPA/OPB/RES desta instrução
+        // nunca são lidas (só o NZCV é consumido entre elas) — pulá-las
+        // economiza ~4-5 insns de host por setter. Condições estritas em
+        // `insn_overwrites_flag_meta`; `count < 63` garante que a próxima
+        // será de fato emitida neste bloco (limite de 64).
+        let meta_dead = count < 63
+            && insn_is_flag_setter(&insn)
+            && !insn_touches_mem(&insn)
+            && decode(&code[(pos + n as usize)..], regs)
+                .map(|(nx, _)| insn_overwrites_flag_meta(&nx))
+                .unwrap_or(false);
         // Desvios. O bloco **não** desvia nativamente para o alvo: no caminho
         // tomado ele grava o EIP-alvo e retorna; no caminho reto continua
         // traduzindo. Isso estende blocos longos no caso comum (predicado falso
@@ -709,8 +722,10 @@ pub fn translate(
                 }
                 asm.str_w(X10, X0, W_CF_IN * 4);
                 // Metadados com os operandos crus (antes do ajuste).
-                asm.str_w(rd, X0, W_OPA * 4);
-                asm.str_w(rs, X0, W_OPB * 4);
+                if !meta_dead {
+                    asm.str_w(rd, X0, W_OPA * 4);
+                    asm.str_w(rs, X0, W_OPB * 4);
+                }
                 asm.add_reg_w(rs, rs, X10); // b + cf (só p/ o resultado)
                 if byte {
                     asm.lsl_imm_w(rd, rd, shift);
@@ -730,15 +745,19 @@ pub fn translate(
                     (false, _) => KIND_SBB,
                 };
                 if byte {
-                    asm.lsr_imm_w(X10, rd, shift);
-                    asm.str_w(X10, X0, W_RES * 4);
-                    asm.mov_imm_w(X10, kind);
+                    if !meta_dead {
+                        asm.lsr_imm_w(X10, rd, shift);
+                        asm.str_w(X10, X0, W_RES * 4);
+                        asm.mov_imm_w(X10, kind);
+                    }
                     asm.lsr_imm_w(rd, rd, shift);
-                } else {
+                } else if !meta_dead {
                     asm.str_w(rd, X0, W_RES * 4);
                     asm.mov_imm_w(X10, kind);
                 }
-                asm.str_w(X10, X0, W_KIND * 4);
+                if !meta_dead {
+                    asm.str_w(X10, X0, W_KIND * 4);
+                }
                 store_op(&mut asm, dst, rd, regalloc);
                 // Estado do tradutor (este braço pula o pós-processamento):
                 sets_flags = true;
@@ -887,7 +906,7 @@ pub fn translate(
             asm.str_w(X10, X0, W_CHAIN_X87 * 4);
             x87_flag_written = true;
         }
-        emit_insn(&mut asm, &insn, pos as u32, count, regalloc, alloc_dirty);
+        emit_insn(&mut asm, &insn, pos as u32, count, regalloc, alloc_dirty, meta_dead);
         if regalloc {
             alloc_dirty |= insn_alloc_dst(&insn);
         }
@@ -2632,7 +2651,56 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
     }
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32) {
+/// A instrução seguinte sobrescreve TODOS os slots de metadados de flags
+/// (KIND/RES, e OPA/OPB quando o kind dela os lê) sem ler os do setter
+/// anterior, sem tocar memória (fault nela retomaria com as flags do
+/// setter anterior — cujas stores pulamos) e sem poder terminar o bloco
+/// antes de emitir (shifts por CL/0 não contam: por CL o bloco quebra
+/// antes; por 0 não mexem em flags).
+fn insn_overwrites_flag_meta(insn: &Insn) -> bool {
+    let shift_zero = |c: &ShiftCount| matches!(c, ShiftCount::Imm(v) if (*v & 31) == 0);
+    let prim = match insn {
+        Insn::Add { .. }
+        | Insn::Sub { .. }
+        | Insn::And { .. }
+        | Insn::Or { .. }
+        | Insn::Xor { .. }
+        | Insn::Cmp { .. }
+        | Insn::Test { .. }
+        | Insn::Neg(_) => true,
+        Insn::Shl { count, .. } | Insn::Shr { count, .. } | Insn::Sar { count, .. } => {
+            matches!(count, ShiftCount::One | ShiftCount::Imm(_)) && !shift_zero(count)
+        }
+        _ => false,
+    };
+    prim && !insn_touches_mem(insn)
+}
+
+/// A instrução é um setter de flags cujas stores de metadados pulamos
+/// quando a seguinte sobrescreve tudo (ver `insn_overwrites_flag_meta`).
+fn insn_is_flag_setter(insn: &Insn) -> bool {
+    matches!(
+        insn,
+        Insn::Add { .. }
+            | Insn::Sub { .. }
+            | Insn::And { .. }
+            | Insn::Or { .. }
+            | Insn::Xor { .. }
+            | Insn::Cmp { .. }
+            | Insn::Test { .. }
+            | Insn::Adc { .. }
+            | Insn::Sbb { .. }
+            | Insn::Inc(_)
+            | Insn::Dec(_)
+            | Insn::Neg(_)
+            | Insn::Shl { .. }
+            | Insn::Shr { .. }
+            | Insn::Sar { .. }
+            | Insn::Imul { .. }
+    )
+}
+
+fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32, meta_dead: bool) {
     // Guarda de fault: antes de qualquer acesso à memória do guest, grava
     // o offset desta instrução e quantas instruções já foram completadas.
     // Se o acesso faltar, `run_block` retoma exatamente aqui, com o estado
@@ -2661,8 +2729,10 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 asm.ubfm_w(rd, rd, 0, bits);
                 asm.ubfm_w(rs, rs, 0, bits);
             }
-            asm.str_w(rd, X0, W_OPA * 4);
-            asm.str_w(rs, X0, W_OPB * 4);
+            if !meta_dead {
+                asm.str_w(rd, X0, W_OPA * 4);
+                asm.str_w(rs, X0, W_OPB * 4);
+            }
             if byte {
                 asm.lsl_imm_w(rd, rd, shift);
                 asm.lsl_imm_w(rs, rs, shift);
@@ -2675,16 +2745,18 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             if byte {
                 // Resultado sem deslocar nos metadados; o valor guardado
                 // volta ao byte baixo para o `store_op`.
-                asm.lsr_imm_w(X10, rd, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                let kind = match (matches!(insn, Insn::Add { .. }), shift) {
-                    (true, 24) => KIND_ADD8,
-                    (true, _) => KIND_ADD16,
-                    (false, 24) => KIND_SUB8,
-                    (false, _) => KIND_SUB16,
-                };
-                asm.mov_imm_w(X10, kind);
-                asm.str_w(X10, X0, W_KIND * 4);
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, rd, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    let kind = match (matches!(insn, Insn::Add { .. }), shift) {
+                        (true, 24) => KIND_ADD8,
+                        (true, _) => KIND_ADD16,
+                        (false, 24) => KIND_SUB8,
+                        (false, _) => KIND_SUB16,
+                    };
+                    asm.mov_imm_w(X10, kind);
+                    asm.str_w(X10, X0, W_KIND * 4);
+                }
                 asm.lsr_imm_w(rd, rd, shift);
                 store_op(asm, dst, rd, regalloc);
                 return;
@@ -2692,14 +2764,16 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             // Metadados de flags ANTES do store: se o destino for memória e
             // o store faltar, o interpretador já teria as flags novas (ele
             // calcula as flags antes de escrever o destino).
-            asm.str_w(rd, X0, W_RES * 4);
-            let kind = if matches!(insn, Insn::Add { .. }) {
-                KIND_ADD
-            } else {
-                KIND_SUB
-            };
-            asm.mov_imm_w(X10, kind);
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(rd, X0, W_RES * 4);
+                let kind = if matches!(insn, Insn::Add { .. }) {
+                    KIND_ADD
+                } else {
+                    KIND_SUB
+                };
+                asm.mov_imm_w(X10, kind);
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
             store_op(asm, dst, rd, regalloc);
         }
         Insn::And { dst, src } | Insn::Or { dst, src } | Insn::Xor { dst, src } => {
@@ -2727,12 +2801,14 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 asm.ands_reg_w(X10, rd, rd);
             }
             if byte {
-                asm.lsr_imm_w(X10, rd, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
-                asm.str_w(X10, X0, W_KIND * 4);
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, rd, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+                    asm.str_w(X10, X0, W_KIND * 4);
+                }
                 asm.lsr_imm_w(rd, rd, shift);
-            } else {
+            } else if !meta_dead {
                 asm.str_w(rd, X0, W_RES * 4);
                 asm.mov_imm_w(X10, KIND_LOGIC);
                 asm.str_w(X10, X0, W_KIND * 4);
@@ -2748,22 +2824,28 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 asm.ubfm_w(rd, rd, 0, bits);
                 asm.ubfm_w(rs, rs, 0, bits);
             }
-            asm.str_w(rd, X0, W_OPA * 4);
-            asm.str_w(rs, X0, W_OPB * 4);
+            if !meta_dead {
+                asm.str_w(rd, X0, W_OPA * 4);
+                asm.str_w(rs, X0, W_OPB * 4);
+            }
             if byte {
                 asm.lsl_imm_w(rd, rd, shift);
                 asm.lsl_imm_w(rs, rs, shift);
             }
             asm.subs_reg_w(rd, rd, rs);
             if byte {
-                asm.lsr_imm_w(X10, rd, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
-            } else {
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, rd, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
+                }
+            } else if !meta_dead {
                 asm.str_w(X_VAL, X0, W_RES * 4);
                 asm.mov_imm_w(X10, KIND_SUB);
             }
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
         }
         Insn::Test { dst, src } => {
             let (shift, bits) = top_shift(dst);
@@ -2778,14 +2860,18 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             }
             asm.ands_reg_w(rd, rd, rs);
             if byte {
-                asm.lsr_imm_w(X10, rd, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
-            } else {
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, rd, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+                }
+            } else if !meta_dead {
                 asm.str_w(X_VAL, X0, W_RES * 4);
                 asm.mov_imm_w(X10, KIND_LOGIC);
             }
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
         }
         Insn::Inc(op) | Insn::Dec(op) => {
             let (shift, bits) = top_shift(op);
@@ -2795,9 +2881,11 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             if byte {
                 asm.ubfm_w(r, r, 0, bits);
             }
-            asm.str_w(r, X0, W_OPA * 4);
-            asm.mov_imm_w(X10, 1);
-            asm.str_w(X10, X0, W_OPB * 4);
+            if !meta_dead {
+                asm.str_w(r, X0, W_OPA * 4);
+                asm.mov_imm_w(X10, 1);
+                asm.str_w(X10, X0, W_OPB * 4);
+            }
             if byte {
                 // Byte no topo: `ADDS`/`SUBS` de `1<<24` reproduz N/Z/V de
                 // 8 bits (o C do host é ignorado — o `flags_to_x86`
@@ -2809,10 +2897,12 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 } else {
                     asm.subs_reg_w(r, r, X10);
                 }
-                asm.lsr_imm_w(X10, r, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                asm.mov_imm_w(X10, match (inc, shift) { (true, 24) => KIND_INC8, (true, _) => KIND_INC16, (false, 24) => KIND_DEC8, (false, _) => KIND_DEC16 });
-                asm.str_w(X10, X0, W_KIND * 4);
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, r, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, match (inc, shift) { (true, 24) => KIND_INC8, (true, _) => KIND_INC16, (false, 24) => KIND_DEC8, (false, _) => KIND_DEC16 });
+                    asm.str_w(X10, X0, W_KIND * 4);
+                }
                 asm.lsr_imm_w(r, r, shift);
                 store_op(asm, op, r, regalloc);
                 return;
@@ -2822,9 +2912,11 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             } else {
                 asm.subs_imm_w(r, r, 1);
             }
-            asm.str_w(r, X0, W_RES * 4);
-            asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(r, X0, W_RES * 4);
+                asm.mov_imm_w(X10, if inc { KIND_INC } else { KIND_DEC });
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
             store_op(asm, op, r, regalloc);
         }
         Insn::Neg(op) => {
@@ -2836,24 +2928,30 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             if byte {
                 asm.ubfm_w(r, r, 0, bits);
             }
-            asm.mov_imm_w(X10, 0);
-            asm.str_w(X10, X0, W_OPA * 4);
-            asm.str_w(r, X0, W_OPB * 4);
+            if !meta_dead {
+                asm.mov_imm_w(X10, 0);
+                asm.str_w(X10, X0, W_OPA * 4);
+                asm.str_w(r, X0, W_OPB * 4);
+            }
             if byte {
                 asm.lsl_imm_w(r, r, shift);
             }
             asm.mov_imm_w(X_VAL2, 0);
             asm.subs_reg_w(r, X_VAL2, r);
             if byte {
-                asm.lsr_imm_w(X10, r, shift);
-                asm.str_w(X10, X0, W_RES * 4);
-                asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
+                if !meta_dead {
+                    asm.lsr_imm_w(X10, r, shift);
+                    asm.str_w(X10, X0, W_RES * 4);
+                    asm.mov_imm_w(X10, if shift == 24 { KIND_SUB8 } else { KIND_SUB16 });
+                }
                 asm.lsr_imm_w(r, r, shift);
-            } else {
+            } else if !meta_dead {
                 asm.str_w(r, X0, W_RES * 4);
                 asm.mov_imm_w(X10, KIND_SUB);
             }
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
             store_op(asm, op, r, regalloc);
         }
         Insn::Not(op) => {
@@ -2889,9 +2987,11 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             } else {
                 let r = load_op(asm, dst, X_VAL, regalloc);
                 // Valor original e contagem para o cálculo de CF/OF no host.
-                asm.str_w(r, X0, W_OPA * 4);
-                asm.mov_imm_w(X10, n);
-                asm.str_w(X10, X0, W_OPB * 4);
+                if !meta_dead {
+                    asm.str_w(r, X0, W_OPA * 4);
+                    asm.mov_imm_w(X10, n);
+                    asm.str_w(X10, X0, W_OPB * 4);
+                }
                 match dir {
                     0 => {
                         if n == 1 {
@@ -2906,14 +3006,16 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     1 => asm.lsr_imm_w(r, r, n),
                     _ => asm.asr_imm_w(r, r, n),
                 }
-                asm.str_w(r, X0, W_RES * 4);
-                let kind = match dir {
-                    0 => KIND_SHIFT_SHL,
-                    1 => KIND_SHIFT_SHR,
-                    _ => KIND_SHIFT_SAR,
-                };
-                asm.mov_imm_w(X10, kind);
-                asm.str_w(X10, X0, W_KIND * 4);
+                if !meta_dead {
+                    asm.str_w(r, X0, W_RES * 4);
+                    let kind = match dir {
+                        0 => KIND_SHIFT_SHL,
+                        1 => KIND_SHIFT_SHR,
+                        _ => KIND_SHIFT_SAR,
+                    };
+                    asm.mov_imm_w(X10, kind);
+                    asm.str_w(X10, X0, W_KIND * 4);
+                }
                 store_op(asm, dst, r, regalloc);
             }
         }
@@ -2934,12 +3036,16 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 let rs = load_op(asm, src, X_VAL2, regalloc);
                 (rd, rs)
             };
-            asm.str_w(rd, X0, W_OPA * 4);
-            asm.str_w(rs, X0, W_OPB * 4);
+            if !meta_dead {
+                asm.str_w(rd, X0, W_OPA * 4);
+                asm.str_w(rs, X0, W_OPB * 4);
+            }
             asm.mul_w(rd, rd, rs);
-            asm.str_w(rd, X0, W_RES * 4);
-            asm.mov_imm_w(X10, KIND_IMUL);
-            asm.str_w(X10, X0, W_KIND * 4);
+            if !meta_dead {
+                asm.str_w(rd, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_IMUL);
+                asm.str_w(X10, X0, W_KIND * 4);
+            }
             store_op(asm, d, rd, regalloc);
         }
         Insn::Lea { dst, mem } => {
