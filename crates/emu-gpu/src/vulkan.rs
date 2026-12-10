@@ -3589,6 +3589,8 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
         X1R5G5B5 | A1R5G5B5 => (Some(vk::Format::A1R5G5B5_UNORM_PACK16), false),
         A4R4G4B4 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         A8 | L8 | A8L8 => (Some(vk::Format::B8G8R8A8_UNORM), true),
+        // DXT1/3/5: decodifica na CPU p/ BGRA8 (`convert_texture_bytes`).
+        Dxt1 | Dxt3 | Dxt5 => (Some(vk::Format::B8G8R8A8_UNORM), true),
         _ => (None, false),
     }
 }
@@ -3696,8 +3698,149 @@ fn convert_texture_bytes(
             }
             (out, width * 4)
         }
+        Dxt1 | Dxt3 | Dxt5 => decode_dxt(format, data, row_pitch, width, height),
         _ => (data.to_vec(), row_pitch),
     }
+}
+
+/// Decodifica um bloco BC1/BC2/BC3 (DXT1/3/5) 4×4 para RGBA8
+/// (canais expandidos dos endpoints RGB565 nos campos, depois *255/31
+/// etc. — aritmética inteira nos campos, como nos decodificadores de
+/// referência). Devolve `(pixels BGRA8, pitch = width*4)`.
+fn decode_dxt(
+    format: TextureFormat,
+    data: &[u8],
+    row_pitch: u32,
+    width: u32,
+    height: u32,
+) -> (Vec<u8>, u32) {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * 4 * h];
+    if w == 0 || h == 0 {
+        return (out, width * 4);
+    }
+    let block_bytes: usize = match format {
+        TextureFormat::Dxt1 => 8,
+        _ => 16,
+    };
+    let blocks_x = w.div_ceil(4);
+    let exp5 = |v: u32| ((v << 3) | (v >> 2)) as u8;
+    let exp6 = |v: u32| ((v << 2) | (v >> 4)) as u8;
+    let expand = |c: u16| -> [u8; 3] {
+        let c = c as u32;
+        [exp5((c >> 11) & 31), exp6((c >> 5) & 63), exp5(c & 31)]
+    };
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..blocks_x {
+            let base = by * row_pitch as usize + bx * block_bytes;
+            if base + block_bytes > data.len() {
+                continue;
+            }
+            let blk = &data[base..base + block_bytes];
+            // Paleta de cores (RGB) e seus alphas por índice 0..4.
+            let mut alphas = [255u8; 4];
+            let color_off;
+            if format == TextureFormat::Dxt3 {
+                for i in 0..16 {
+                    let byte = blk[i / 2];
+                    let nib = if i % 2 == 0 { byte & 0xF } else { byte >> 4 };
+                    alphas[i % 4] = 0; // preenchido abaixo por índice de texel
+                    let _ = nib;
+                }
+                // DXT3: alpha explícito por texel (tratado na escrita).
+                color_off = 8;
+            } else if format == TextureFormat::Dxt5 {
+                color_off = 8;
+            } else {
+                color_off = 0;
+            }
+            let (c0, c1) = (
+                u16::from_le_bytes([blk[color_off], blk[color_off + 1]]),
+                u16::from_le_bytes([blk[color_off + 2], blk[color_off + 3]]),
+            );
+            let indices = u32::from_le_bytes([
+                blk[color_off + 4],
+                blk[color_off + 5],
+                blk[color_off + 6],
+                blk[color_off + 7],
+            ]);
+            let rgb0 = expand(c0);
+            let rgb1 = expand(c1);
+            let mut palette = [rgb0, rgb1, [0; 3], [0; 3]];
+            if c0 > c1 || format != TextureFormat::Dxt1 {
+                for ch in 0..3 {
+                    palette[2][ch] = ((2 * rgb0[ch] as u32 + rgb1[ch] as u32) / 3) as u8;
+                    palette[3][ch] = ((rgb0[ch] as u32 + 2 * rgb1[ch] as u32) / 3) as u8;
+                }
+            } else {
+                for ch in 0..3 {
+                    palette[2][ch] = ((rgb0[ch] as u32 + rgb1[ch] as u32) / 2) as u8;
+                }
+                alphas[3] = 0;
+            }
+            // Alphas completos do DXT5 (8 entradas).
+            let mut alpha8 = [255u8; 8];
+            if format == TextureFormat::Dxt5 {
+                let a0 = blk[0] as u32;
+                let a1 = blk[1] as u32;
+                alpha8 = if a0 > a1 {
+                    [
+                        a0 as u8,
+                        ((6 * a0 + a1) / 7) as u8,
+                        ((5 * a0 + 2 * a1) / 7) as u8,
+                        ((4 * a0 + 3 * a1) / 7) as u8,
+                        ((3 * a0 + 4 * a1) / 7) as u8,
+                        ((2 * a0 + 5 * a1) / 7) as u8,
+                        ((a0 + 6 * a1) / 7) as u8,
+                        a1 as u8,
+                    ]
+                } else {
+                    [
+                        a0 as u8,
+                        ((4 * a0 + a1) / 5) as u8,
+                        ((3 * a0 + 2 * a1) / 5) as u8,
+                        ((2 * a0 + 3 * a1) / 5) as u8,
+                        ((a0 + 4 * a1) / 5) as u8,
+                        a1 as u8,
+                        0,
+                        255,
+                    ]
+                };
+            }
+            for ty in 0..4usize {
+                for tx in 0..4usize {
+                    let px = bx * 4 + tx;
+                    let py = by * 4 + ty;
+                    if px >= w || py >= h {
+                        continue;
+                    }
+                    let texel = ty * 4 + tx;
+                    let ci = ((indices >> (2 * texel)) & 3) as usize;
+                    let [r, g, b] = palette[ci];
+                    let a = match format {
+                        TextureFormat::Dxt3 => {
+                            let byte = blk[texel / 2];
+                            let nib = if texel % 2 == 0 { byte & 0xF } else { byte >> 4 };
+                            nib * 17
+                        }
+                        TextureFormat::Dxt5 => {
+                            let bits = u64::from_le_bytes([
+                                blk[2], blk[3], blk[4], blk[5], blk[6], blk[7], 0, 0,
+                            ]);
+                            alpha8[((bits >> (3 * texel)) & 7) as usize]
+                        }
+                        _ => alphas[ci],
+                    };
+                    let o = (py * w + px) * 4;
+                    out[o] = b;
+                    out[o + 1] = g;
+                    out[o + 2] = r;
+                    out[o + 3] = a;
+                }
+            }
+        }
+    }
+    (out, width * 4)
 }
 
 /// Cria um módulo de shader a partir de palavras SPIR-V.
@@ -5811,6 +5954,45 @@ mod tests {
             out,
             vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]
         );
+    }
+
+    #[test]
+    fn dxt1_decodifica_endpoint_e_transparente() {
+        use emu_api::gpu::TextureFormat;
+        // Bloco único: c0 = vermelho puro, c1 = preto, índices todos 0.
+        let mut blk = vec![0u8; 8];
+        blk[0..2].copy_from_slice(&0xF800u16.to_le_bytes());
+        let (out, pitch) = convert_texture_bytes(TextureFormat::Dxt1, &blk, 8, 4, 4);
+        assert_eq!(pitch, 16);
+        assert_eq!(&out[0..4], &[0, 0, 255, 255]); // BGRA: vermelho opaco
+        // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
+        let mut blk2 = vec![0u8; 8];
+        blk2[0..2].copy_from_slice(&0x0000u16.to_le_bytes());
+        blk2[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        blk2[4..8].fill(0xFF); // todos os índices = 3
+        let (out2, _) = convert_texture_bytes(TextureFormat::Dxt1, &blk2, 8, 4, 4);
+        assert_eq!(&out2[0..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn dxt3_dxt5_alpha() {
+        use emu_api::gpu::TextureFormat;
+        // DXT3: nibble do texel 0 = 8 → alfa 136; cor c0 vermeho.
+        let mut blk = vec![0u8; 16];
+        blk[0] = 0x08; // texel0 (baixo) = 8, texel1 (alto) = 0
+        blk[8..10].copy_from_slice(&0xF800u16.to_le_bytes());
+        let (out, _) = convert_texture_bytes(TextureFormat::Dxt3, &blk, 16, 4, 4);
+        assert_eq!(out[3], 136);
+        assert_eq!(out[7], 0);
+        // DXT5: a0=255, a1=0 → índice 2 => (5*255+0)/7 = 182.
+        let mut blk5 = vec![0u8; 16];
+        blk5[0] = 255;
+        blk5[1] = 0;
+        blk5[2] = 0b00_010_010; // texel0=2 (bits0-2), texel1=2 (bits3-5)
+        blk5[8..10].copy_from_slice(&0xF800u16.to_le_bytes());
+        let (out5, _) = convert_texture_bytes(TextureFormat::Dxt5, &blk5, 16, 4, 4);
+        assert_eq!(out5[3], 182);
+        assert_eq!(out5[7], 182);
     }
 
     /// Lote 5 (progress map round 3): `Clear(ZBUFFER, z)` usa `z` como
