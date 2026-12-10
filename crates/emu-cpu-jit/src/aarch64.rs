@@ -62,12 +62,23 @@ pub mod cond {
 #[derive(Default)]
 pub struct Asm {
     pub code: Vec<u32>,
+    /// Cache somente-leitura de base/índice de EA (ver `block.rs`):
+    /// guest GPR (0..7) cujo valor está em X15 (base) / X16 (índice)
+    /// neste ponto da emissão. X15/X16 não são usados como rascunho
+    /// em nenhum emissor do bloco, então sobrevivem à execução do
+    /// bloco inteiro; a invalidação é por instrução escrita.
+    pub ea_base: Option<u8>,
+    pub ea_index: Option<u8>,
 }
 
 impl Asm {
     /// Cria um buffer vazio.
     pub fn new() -> Self {
-        Self { code: Vec::new() }
+        Self {
+            code: Vec::new(),
+            ea_base: None,
+            ea_index: None,
+        }
     }
 
     /// Posição atual (em instruções).

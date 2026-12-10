@@ -1215,6 +1215,7 @@ fn emit_string_loop(
 /// bifurca para o laço backward (DF=1) ou forward (DF=0). Os `CBZ` de
 /// saída e o `B` final são remendados para depois dos laços.
 fn emit_string_op(asm: &mut Asm, op: StrOp, size: u32, rep: bool) {
+    asm.ea_invalidate_all();
     asm.ldr_w(X3, X0, 9 * 4);
     asm.ubfm_w(X4, X3, 10, 10); // DF = bit 10 de EFLAGS
     let fwd_branch = asm.len();
@@ -2092,6 +2093,7 @@ fn emit_chain(
 /// reexecuta a instrução (faltando dentro dela, com `esp` já decrementado),
 /// exatamente como sem JIT.
 fn emit_push_xval(asm: &mut Asm, val_reg: u32) {
+    asm.ea_invalidate_all();
     asm.ldr_w(X3, X0, 4 * 4); // esp
     asm.sub_imm_x_sp(X3, X3, 4);
     // ponteiro do host = base do guest + esp
@@ -2107,6 +2109,7 @@ fn emit_push_xval(asm: &mut Asm, val_reg: u32) {
 /// (faltando na leitura, com `esp` inalterado), exatamente como sem JIT.
 /// `extra` é o imediato do `ret imm16` (0 para `pop`/`ret`).
 fn emit_pop_xval(asm: &mut Asm, extra: u32) {
+    asm.ea_invalidate_all();
     asm.ldr_w(X3, X0, 4 * 4); // esp
     asm.add_x_xtw(X_EA, X1, X3);
     asm.ldr_w(X_VAL, X_EA, 0);
@@ -2417,6 +2420,7 @@ fn emit_fpu_exchange(asm: &mut Asm, i: u32) {
 /// (ler a memória antes de empilhar; escrever antes de desempilhar), para
 /// o precise resume ser exato.
 fn emit_x87(asm: &mut Asm, x: &X87) {
+    asm.ea_invalidate_all();
     use X87::*;
     match x {
         Load { mem, kind } => {
@@ -3110,6 +3114,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             store_op(asm, &Operand::Reg32(*i), X_VAL, regalloc);
         }
         Insn::Leave => {
+            asm.ea_invalidate_all();
             // esp = ebp; ebp = [esp]; esp += 4
             asm.ldr_w(X3, X0, 5 * 4); // ebp
             asm.str_w(X3, X0, 4 * 4); // esp = ebp
@@ -3653,6 +3658,7 @@ fn emit_fp2int_apply_mask(asm: &mut Asm, qout: u32, qmask: u32, double: bool) {
 /// primeiro e o destino só é escrito depois — se um load faltar, nada foi
 /// mutado e o interpretador reexecuta a instrução do zero.
 fn emit_sse(asm: &mut Asm, s: &Sse) {
+    asm.ea_invalidate_all();
     use Sse::*;
     match s {
         // -- (a) moves -------------------------------------------------
@@ -4383,6 +4389,25 @@ fn mem_ldur_form(m: &MemOperand) -> Option<(u8, i32)> {
 
 /// Calcula o ponteiro do host para `[reg+disp]` (caminho rápido LDUR) em
 /// `X_EA`: `segbase + reg`. Destrói `W3`.
+impl Asm {
+    /// Invalida a entrada do cache de EA do GPR `reg` do guest.
+    fn ea_invalidate(&mut self, reg: u8) {
+        if self.ea_base == Some(reg) {
+            self.ea_base = None;
+        }
+        if self.ea_index == Some(reg) {
+            self.ea_index = None;
+        }
+    }
+
+    /// Invalida o cache de EA inteiro (helpers que escrevem slots direto:
+    /// push/pop esp, string-ops, leave, x87/SSE).
+    fn ea_invalidate_all(&mut self) {
+        self.ea_base = None;
+        self.ea_index = None;
+    }
+}
+
 fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
     let segbase = if m.seg == 0x64 { X2 } else { X1 };
     if regalloc {
@@ -4392,7 +4417,14 @@ fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
             return;
         }
     }
+    // Base cacheada em X15 (somente-leitura do slot): pula o `ldr`.
+    if asm.ea_base == Some(base) {
+        asm.add_x_xtw(X_EA, segbase, X15);
+        return;
+    }
     asm.ldr_w(X3, X0, base as u32 * 4);
+    asm.mov_reg_w(X15, X3);
+    asm.ea_base = Some(base);
     asm.add_x_xtw(X_EA, segbase, X3);
 }
 
@@ -4481,6 +4513,13 @@ fn load_op_scratch(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32
 /// `mov` — e os braços novos só são alcançáveis pelo `mov`, pois `supported`
 /// só aceita `Reg8`/`Reg16` nele).
 fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
+    // Escrita em registrador do guest invalida o cache de EA dele.
+    match op {
+        Operand::Reg32(i) => asm.ea_invalidate(*i),
+        Operand::Reg16(i) => asm.ea_invalidate(*i),
+        Operand::Reg8(i) => asm.ea_invalidate(if *i < 4 { *i } else { *i - 4 }),
+        _ => {}
+    }
     match op {
         Operand::Reg32(i) => {
             if regalloc {
@@ -4574,36 +4613,43 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
 fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
     match m.base {
         Some(b) => {
-            if regalloc {
-                if let Some(hr) = alloc_reg32(b as u32) {
-                    asm.mov_reg_w(X3, hr);
-                } else {
-                    asm.ldr_w(X3, X0, b as u32 * 4);
-                }
+            let alloc_hr = if regalloc { alloc_reg32(b as u32) } else { None };
+            if let Some(hr) = alloc_hr {
+                asm.mov_reg_w(X3, hr);
+            } else if asm.ea_base == Some(b) {
+                asm.mov_reg_w(X3, X15);
             } else {
                 asm.ldr_w(X3, X0, b as u32 * 4);
+                asm.mov_reg_w(X15, X3);
+                asm.ea_base = Some(b);
             }
         }
         None => asm.mov_imm_w(X3, 0),
     }
     if let Some(idx) = m.index {
-        if regalloc {
-            if let Some(hr) = alloc_reg32(idx as u32) {
+        let alloc_hr = if regalloc { alloc_reg32(idx as u32) } else { None };
+        if alloc_hr.is_none() && asm.ea_index == Some(idx) && m.scale == 1 {
+            // Índice cacheado em X16 com escala 1: soma direto.
+            asm.add_reg_w(X3, X3, X16);
+        } else {
+            if let Some(hr) = alloc_hr {
                 asm.mov_reg_w(X4, hr);
+            } else if asm.ea_index == Some(idx) {
+                asm.mov_reg_w(X4, X16);
             } else {
                 asm.ldr_w(X4, X0, idx as u32 * 4);
+                asm.mov_reg_w(X16, X4);
+                asm.ea_index = Some(idx);
             }
-        } else {
-            asm.ldr_w(X4, X0, idx as u32 * 4);
+            // `m.scale` é o multiplicador real (1, 2, 4, 8) → desloca por log2.
+            match m.scale {
+                2 => asm.lsl_imm_w(X4, X4, 1),
+                4 => asm.lsl_imm_w(X4, X4, 2),
+                8 => asm.lsl_imm_w(X4, X4, 3),
+                _ => {}
+            }
+            asm.add_reg_w(X3, X3, X4);
         }
-        // `m.scale` é o multiplicador real (1, 2, 4, 8) → desloca por log2.
-        match m.scale {
-            2 => asm.lsl_imm_w(X4, X4, 1),
-            4 => asm.lsl_imm_w(X4, X4, 2),
-            8 => asm.lsl_imm_w(X4, X4, 3),
-            _ => {}
-        }
-        asm.add_reg_w(X3, X3, X4);
     }
     if m.disp != 0 {
         asm.mov_imm_w(X4, m.disp as u32);
@@ -4616,6 +4662,18 @@ fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
 ///
 /// Destrói `W3`/`W4`.
 fn emit_ea(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
+    // `[reg]` puro com a base cacheada em X15: soma o segmento direto,
+    // sem passar pelo `emit_ea_raw` (que materializaria X3 à toa).
+    if m.index.is_none() && m.disp == 0 {
+        if let Some(b) = m.base {
+            let is_alloc = regalloc && alloc_reg32(b as u32).is_some();
+            if !is_alloc && asm.ea_base == Some(b) {
+                let segbase = if m.seg == 0x64 { X2 } else { X1 };
+                asm.add_x_xtw(X_EA, segbase, X15);
+                return;
+            }
+        }
+    }
     emit_ea_raw(asm, m, regalloc);
     let segbase = if m.seg == 0x64 { X2 } else { X1 };
     asm.add_x_xtw(X_EA, segbase, X3);
