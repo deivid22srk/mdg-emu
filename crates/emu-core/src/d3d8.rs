@@ -2657,7 +2657,10 @@ fn di_collect_buffered(m: &mut Machine, this: Address) {
             None => return,
         }
     };
-    let state = di_live_state_by_size(live_size);
+    let mut state = di_live_state_by_size(live_size);
+    if live_size == 256 {
+        m.apply_fake_keys(&mut state);
+    }
     di_collect_buffered_from_state(m, this, &state);
 }
 
@@ -3431,6 +3434,9 @@ fn idirect_input_device8(
                     272 => emu_input::joy_state_bytes().to_vec(),
                     _ => vec![0u8; size as usize],
                 };
+                if size == 256 {
+                    m.apply_fake_keys(&mut buf);
+                }
                 // Alimenta o buffer do `GetDeviceData` com o estado cru
                 // (ANTES do pulso do `EMU_AUTOENTER`, que é injeção de
                 // teste e não entra no buffer). O mouse é lido uma só vez:

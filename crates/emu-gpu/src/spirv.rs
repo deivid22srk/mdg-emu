@@ -40,6 +40,12 @@ mod op {
     pub const TYPE_SAMPLED_IMAGE: u16 = 27;
     pub const TYPE_POINTER: u16 = 32;
     pub const TYPE_FUNCTION: u16 = 33;
+    pub const TYPE_MATRIX: u16 = 24;
+    pub const TYPE_STRUCT: u16 = 30;
+    pub const MEMBER_DECORATE: u16 = 72;
+    pub const COMPOSITE_CONSTRUCT: u16 = 80;
+    pub const COMPOSITE_EXTRACT: u16 = 81;
+    pub const MATRIX_TIMES_VECTOR: u16 = 145;
     pub const CONSTANT: u16 = 43;
     pub const CONSTANT_COMPOSITE: u16 = 44;
     pub const VARIABLE: u16 = 59;
@@ -57,6 +63,7 @@ mod storage {
     pub const UNIFORM_CONSTANT: u32 = 0;
     pub const INPUT: u32 = 1;
     pub const OUTPUT: u32 = 3;
+    pub const PUSH_CONSTANT: u32 = 9;
 }
 
 /// Decorations.
@@ -65,6 +72,9 @@ mod decoration {
     pub const BINDING: u32 = 33;
     pub const DESCRIPTOR_SET: u32 = 34;
     pub const BUILT_IN: u32 = 11;
+    pub const BLOCK: u32 = 2;
+    pub const MATRIX_STRIDE: u32 = 7;
+    pub const OFFSET: u32 = 35;
 }
 
 /// Built-ins.
@@ -235,6 +245,134 @@ fn passthrough_vs_impl(uv_dim: u32) -> Vec<u32> {
     // gl_Position = in_pos (já em NDC — pré-transformado na CPU).
     b.instr(op::STORE, &[out_pos, pos]);
     b.instr(op::STORE, &[out_col, col]);
+    b.instr(op::STORE, &[out_uv, uv]);
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+
+    b.finish()
+}
+
+/// Vertex shader com transformação: `gl_Position = M * vec4(pos, 1)`
+/// com M vindo de push constants (mat4 column-major nos bytes; o backend
+/// sobe a matriz D3D row-major ajustada — y negado e z remapeado p/
+/// [0,1] — direto nos bytes, sem aritmética no shader além do
+/// matrix-times-vector). É o caminho de clipping/perspectiva da GPU:
+/// substitui a pré-transformação na CPU nos FVF XYZ (0x102/0x142),
+/// cujos triângulos cruzando o near plane explodiam na CPU (sem clip).
+///
+/// Entradas: `location 0` = posição vec3; `location 1` = difusa vec4
+/// (só no 0x142 — `with_col`); UV vec2 na location seguinte à cor.
+/// Saídas: `gl_Position`, difusa em 0 (constante branca no 0x102), UV em 1.
+///
+/// Aviso llvmpipe: VS com aritmética float não produz fragmentos lá
+/// (ver `passthrough_vs`) — o backend só usa este shader fora do
+/// llvmpipe e mantém a CPU como fallback.
+pub fn transform_vs(with_col: bool) -> Vec<u32> {
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]); // Shader
+    b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
+
+    let void = b.id();
+    let float = b.id();
+    let vec3 = b.id();
+    let vec4 = b.id();
+    let vec2 = b.id();
+    let mat4 = b.id();
+    let push_struct = b.id();
+    let ptr_push = b.id();
+    let ptr_in_vec3 = b.id();
+    let ptr_in_vec2 = b.id();
+    let ptr_in_vec4 = b.id();
+    let ptr_out_vec4 = b.id();
+    let ptr_out_vec2 = b.id();
+    let fn_ty = b.id();
+    let in_pos = b.id();
+    let in_col = if with_col { b.id() } else { 0 };
+    let in_uv = b.id();
+    let out_pos = b.id();
+    let out_col = b.id();
+    let out_uv = b.id();
+    let push_var = b.id();
+    let main = b.id();
+
+    let mut ep = vec![exec_model::VERTEX, main];
+    ep.extend(Builder::string_words("main"));
+    ep.push(in_pos);
+    if with_col {
+        ep.push(in_col);
+    }
+    ep.extend([in_uv, out_pos, out_col, out_uv]);
+    b.instr(op::ENTRY_POINT, &ep);
+
+    b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
+    let uv_loc = if with_col { 2 } else { 1 };
+    if with_col {
+        b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
+    }
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, uv_loc]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
+    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
+    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_MATRIX, &[mat4, vec4, 4]);
+    b.instr(op::TYPE_STRUCT, &[push_struct, mat4]);
+    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec2, storage::OUTPUT, vec2]);
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+
+    let one_id = b.id();
+    b.instr(op::CONSTANT, &[float, one_id, 1.0f32.to_bits()]);
+
+    b.instr(op::VARIABLE, &[ptr_push, push_var, storage::PUSH_CONSTANT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec3, in_pos, storage::INPUT]);
+    if with_col {
+        b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    }
+    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec2, out_uv, storage::OUTPUT]);
+
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+    let pstruct = b.id();
+    b.instr(op::LOAD, &[push_struct, pstruct, push_var]);
+    let mat = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[mat4, mat, pstruct, 0]);
+    let pos3 = b.id();
+    b.instr(op::LOAD, &[vec3, pos3, in_pos]);
+    let pos4 = b.id();
+    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, pos4, pos3, one_id]);
+    let clip = b.id();
+    b.instr(op::MATRIX_TIMES_VECTOR, &[vec4, clip, mat, pos4]);
+    b.instr(op::STORE, &[out_pos, clip]);
+    if with_col {
+        let col = b.id();
+        b.instr(op::LOAD, &[vec4, col, in_col]);
+        b.instr(op::STORE, &[out_col, col]);
+    } else {
+        let col = b.id();
+        b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, col, one_id, one_id, one_id, one_id]);
+        b.instr(op::STORE, &[out_col, col]);
+    }
+    let uv = b.id();
+    b.instr(op::LOAD, &[vec2, uv, in_uv]);
     b.instr(op::STORE, &[out_uv, uv]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
@@ -544,6 +682,16 @@ mod tests {
         // O entry point é de vértice e o VS não tem constantes de escala
         // (a conversão tela→NDC é feita na CPU pelo backend).
         assert!(!words.contains(&(2.0f32 / 1024.0).to_bits()));
+    }
+
+    #[test]
+    fn vs_transform_e_estruturalmente_valido() {
+        for with_col in [true, false] {
+            let words = transform_vs(with_col);
+            validate_module(&words).unwrap();
+            // OpMatrixTimesVector (145) presente.
+            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+        }
     }
 
     #[test]

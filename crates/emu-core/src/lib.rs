@@ -2448,6 +2448,12 @@ pub struct Machine {
     pub dsound_notify_last_poll: u64,
     /// Total de instruções executadas (estatística).
     pub instructions: u64,
+    /// Teclas fake temporizadas via `EMU_FAKE_KEYS`
+    /// (`inicio:fim:dik_hex,...` em instruções): (início, fim_exclusivo, DIK).
+    /// Injetadas no estado de teclado do DirectInput (256 bytes) p/ navegar
+    /// menus em capturas/testes — sem isto não há caminho de teclado no
+    /// desktop (ver README § Input mapping).
+    pub fake_keys: Vec<(u64, u64, u8)>,
     /// Quadros apresentados (estatística).
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
@@ -2743,6 +2749,52 @@ fn is_sse_op2(op2: u8) -> bool {
 
 impl Machine {
     /// Cria uma máquina com memória reservada e HLE mínimo registrado.
+
+/// Parseia `EMU_FAKE_KEYS` ("inicio:fim:dik,...", dik em hex ou decimal;
+/// intervalos em instruções do guest, [inicio, fim)).
+fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
+    let Ok(v) = std::env::var("EMU_FAKE_KEYS") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in v.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut it = part.split(':');
+        let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else {
+            continue;
+        };
+        let c = c.trim();
+        let dik = u8::from_str_radix(c.trim_start_matches("0x"), 16)
+            .or_else(|_| c.parse::<u8>())
+            .ok();
+        if let Some(dik) = dik {
+            if b > a {
+                out.push((a, b, dik));
+            }
+        }
+    }
+    out
+}
+
+    /// Aplica as teclas fake ativas agora (`instructions` dentro da
+    /// janela) ao buffer de estado de teclado de 256 bytes do DirectInput.
+    pub fn apply_fake_keys(&self, buf: &mut [u8]) {
+        if self.fake_keys.is_empty() || buf.len() < 256 {
+            return;
+        }
+        for &(a, b, dik) in &self.fake_keys {
+            if self.instructions >= a && self.instructions < b {
+                buf[dik as usize] = 0x80;
+            }
+        }
+    }
+
     pub fn new() -> EmuResult<Self> {
         Ok(Self {
             mem: GuestArena::reserve()?,
@@ -2870,6 +2922,7 @@ impl Machine {
             next_timer_id: 1,
             dsound_notify_last_poll: 0,
             instructions: 0,
+            fake_keys: Self::parse_fake_keys(),
             frames: 0,
             jit: None,
             gpu: None,
