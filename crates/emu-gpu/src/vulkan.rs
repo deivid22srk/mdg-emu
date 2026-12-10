@@ -254,8 +254,7 @@ pub struct VulkanGpu {
     /// Módulo VS (passthrough, independe do extent — a conversão
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
-    vs_xform_col_module: Option<vk::ShaderModule>,
-    vs_xform_nocol_module: Option<vk::ShaderModule>,
+    vs_xform_modules: std::collections::HashMap<(bool, bool), vk::ShaderModule>,
     /// VS de transformação (matriz via push constants) liberado neste
     /// device — desligado no llvmpipe (VS com float não produz fragmentos
     /// lá; ver `spirv::transform_vs`).
@@ -687,6 +686,9 @@ impl VulkanGpu {
         let render_finished = unsafe { device.create_semaphore(&sem_info, None) }
             .map_err(|e| EmuError::Gpu(format!("create_semaphore: {e}")))?;
 
+        let max_push = unsafe { instance.get_physical_device_properties(physical) }
+            .limits
+            .max_push_constants_size;
         Ok(Self {
             _entry: entry,
             instance,
@@ -730,8 +732,7 @@ impl VulkanGpu {
             fb_extent: None,
             pipeline_layout: None,
             vs_module: None,
-            vs_xform_col_module: None,
-            vs_xform_nocol_module: None,
+            vs_xform_modules: std::collections::HashMap::new(),
             vs_module3: None,
             fs_module: None,
             fs_textured_module: None,
@@ -781,7 +782,9 @@ impl VulkanGpu {
             clear_pending: None,
             depth_clear_pending: None,
             stencil_clear_pending: None,
-            use_vs_transform: !device_name.to_lowercase().contains("llvmpipe") && std::env::var_os("EMU_NO_VS").is_none(),
+            use_vs_transform: !device_name.to_lowercase().contains("llvmpipe")
+                && std::env::var_os("EMU_NO_VS").is_none()
+                && max_push >= 136,
             device_name,
             next_id: 1,
         })
@@ -1576,7 +1579,7 @@ impl VulkanGpu {
         let push_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX)
             .offset(0)
-            .size(64);
+            .size(if self.use_vs_transform { 136 } else { 64 });
         let ci = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(std::slice::from_ref(&set_layout))
             .push_constant_ranges(std::slice::from_ref(&push_range));
@@ -2319,20 +2322,15 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    fn vs_xform_module(&mut self, with_col: bool) -> EmuResult<vk::ShaderModule> {
-        let slot = if with_col {
-            &mut self.vs_xform_col_module
-        } else {
-            &mut self.vs_xform_nocol_module
-        };
-        if let Some(m) = *slot {
-            return Ok(m);
+    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal)) {
+            return Ok(*m);
         }
-        let words = spirv::transform_vs(with_col);
+        let words = spirv::transform_vs(with_col, with_normal);
         spirv::validate_module(&words)
             .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS transform inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
-        *slot = Some(module);
+        self.vs_xform_modules.insert((with_col, with_normal), module);
         Ok(module)
     }
 
@@ -2372,8 +2370,10 @@ impl VulkanGpu {
         if !vs_transform && fvf != FVF_XYZRHW_DIFFUSE_TEX1 {
             return Err(EmuError::Gpu(format!("FVF {fvf:#06x} sem pipeline")));
         }
+        let vs_with_col = matches!(fvf, FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
+        let vs_with_normal = matches!(fvf, FVF_XYZ_NORMAL_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
         let vs = if vs_transform {
-            self.vs_xform_module(matches!(fvf, FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1))?
+            self.vs_xform_module(vs_with_col, vs_with_normal)?
         } else if kind == TextureKind::TwoD {
             self.vs_module()?
         } else {
@@ -2414,40 +2414,64 @@ impl VulkanGpu {
         } else {
             (vk::Format::R32G32B32_SFLOAT, 20)
         };
-        // Atributos por variante: o VS sem difusa (0x102/0x112) espera a
-        // UV na location 1 — declarar difusa ali fazia o shader ler a
-        // normal como UV (texturas embaralhadas nas formigas).
-        let vs_with_col =
-            vs_transform && matches!(fvf, FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
-        let mut attrs = vec![vk::VertexInputAttributeDescription::default()
-            .location(0)
-            .binding(0)
-            .format(if vs_transform {
-                vk::Format::R32G32B32_SFLOAT
-            } else {
-                vk::Format::R32G32B32A32_SFLOAT
-            })
-            .offset(0)];
-        if !vs_transform || vs_with_col {
-            attrs.push(
+        // Atributos por variante (locations casam com o VS):
+        // 0x102: pos0, uv1; 0x142: pos0, difusa1, uv2;
+        // 0x112: pos0, normal1, uv2; 0x152: pos0, normal1, difusa2, uv3.
+        // 0x144 (CPU): pos0 vec4, difusa1@16, uv2@20 (como antes).
+        let attrs: Vec<vk::VertexInputAttributeDescription> = if vs_transform {
+            let mut v = vec![vk::VertexInputAttributeDescription::default()
+                .location(0)
+                .binding(0)
+                .format(vk::Format::R32G32B32_SFLOAT)
+                .offset(0)];
+            let mut loc = 1u32;
+            if vs_with_normal {
+                v.push(
+                    vk::VertexInputAttributeDescription::default()
+                        .location(loc)
+                        .binding(0)
+                        .format(vk::Format::R32G32B32_SFLOAT)
+                        .offset(12),
+                );
+                loc += 1;
+            }
+            if vs_with_col {
+                v.push(
+                    vk::VertexInputAttributeDescription::default()
+                        .location(loc)
+                        .binding(0)
+                        .format(vk::Format::B8G8R8A8_UNORM)
+                        .offset(if vs_with_normal { 24 } else { 12 }),
+                );
+                loc += 1;
+            }
+            v.push(
+                vk::VertexInputAttributeDescription::default()
+                    .location(loc)
+                    .binding(0)
+                    .format(uv_format)
+                    .offset(uv_offset),
+            );
+            v
+        } else {
+            vec![
+                vk::VertexInputAttributeDescription::default()
+                    .location(0)
+                    .binding(0)
+                    .format(vk::Format::R32G32B32A32_SFLOAT)
+                    .offset(0),
                 vk::VertexInputAttributeDescription::default()
                     .location(1)
                     .binding(0)
                     .format(vk::Format::B8G8R8A8_UNORM)
-                    .offset(if vs_transform {
-                        if fvf == FVF_XYZ_NORMAL_DIFFUSE_TEX1 { 24 } else { 12 }
-                    } else {
-                        16
-                    }),
-            );
-        }
-        attrs.push(
-            vk::VertexInputAttributeDescription::default()
-                .location(if vs_transform && !vs_with_col { 1 } else { 2 })
-                .binding(0)
-                .format(uv_format)
-                .offset(uv_offset),
-        );
+                    .offset(16),
+                vk::VertexInputAttributeDescription::default()
+                    .location(2)
+                    .binding(0)
+                    .format(uv_format)
+                    .offset(uv_offset),
+            ]
+        };
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
@@ -2930,6 +2954,8 @@ impl VulkanGpu {
             // VS de transformação (GPU clipa e interpola em perspectiva):
             // só p/ XYZ 0x102/0x142 2D com TCI passthrough-equivalente
             // (tci=2 gera coord da posição transformada — fica na CPU).
+            // TCI inteiro no VS (passthrough/câmera/esfera/reflexão via
+            // selects; wv+modo nos push constants) — qualquer tci vale.
             let use_vs = self.use_vs_transform
                 && d.transform.is_some()
                 && matches!(
@@ -2939,12 +2965,6 @@ impl VulkanGpu {
                         | FVF_XYZ_NORMAL_TEX1
                         | FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 )
-                && (if matches!(d.fvf & 0xFFFF, FVF_XYZ_NORMAL_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1) {
-                    // Com normal, TCI≠0 gera coord na CPU — VS só passthrough.
-                    tex.tci == 0
-                } else {
-                    tex.tci != 2
-                })
                 && tex.tex_dim() == 2;
             let (pipeline_fvf, pipeline_stride) = if use_vs {
                 (d.fvf & 0xFFFF, d.stride)
@@ -3218,7 +3238,7 @@ impl VulkanGpu {
             let mut last_set: Option<vk::DescriptorSet> = None;
             let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
             let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
-            let mut last_push: Option<[f32; 16]> = None;
+            let mut last_push: Option<([f32; 16], [f32; 16], u32, u32)> = None;
             // Fusão de draws consecutivos do mesmo estado (sem MODULATE):
             // runs com pipeline/textura/IB iguais e vértices contíguos na
             // arena viram UM cmd_draw — economiza bind+draw por draw dentro
@@ -3301,10 +3321,23 @@ impl VulkanGpu {
                 if *vs_draw {
                     if let Some(m) = &d.transform {
                         let adj = adjusted_matrix(m);
-                        if last_push != Some(adj) {
+                        let wv = d.world_view.unwrap_or([0.0; 16]);
+                        let tci = (d.texcoord_index >> 16) & 0xFFFF;
+                        let viewer = if d.local_viewer { 1u32 } else { 0u32 };
+                        let key = (adj, wv, tci, viewer);
+                        if last_push != Some(key) {
                             if let Some(layout) = self.pipeline_layout {
+                                let mut words = [0u32; 34];
+                                for (i, f) in adj.iter().enumerate() {
+                                    words[i] = f.to_bits();
+                                }
+                                for (i, f) in wv.iter().enumerate() {
+                                    words[16 + i] = f.to_bits();
+                                }
+                                words[32] = tci;
+                                words[33] = viewer;
                                 let bytes = unsafe {
-                                    std::slice::from_raw_parts(adj.as_ptr() as *const u8, 64)
+                                    std::slice::from_raw_parts(words.as_ptr() as *const u8, 136)
                                 };
                                 device.cmd_push_constants(
                                     cmd,
@@ -3314,7 +3347,7 @@ impl VulkanGpu {
                                     bytes,
                                 );
                             }
-                            last_push = Some(adj);
+                            last_push = Some(key);
                         }
                     }
                 }

@@ -46,6 +46,21 @@ mod op {
     pub const COMPOSITE_CONSTRUCT: u16 = 80;
     pub const COMPOSITE_EXTRACT: u16 = 81;
     pub const MATRIX_TIMES_VECTOR: u16 = 145;
+    pub const TYPE_INT: u16 = 21;
+    pub const TYPE_BOOL: u16 = 20;
+    pub const EXT_INST_IMPORT: u16 = 11;
+    pub const EXT_INST: u16 = 12;
+    pub const VECTOR_SHUFFLE: u16 = 79;
+    pub const F_NEGATE: u16 = 127;
+    pub const F_ADD: u16 = 129;
+    pub const VECTOR_TIMES_SCALAR: u16 = 142;
+    pub const SELECT: u16 = 169;
+    pub const I_EQUAL: u16 = 170;
+    pub const I_NOT_EQUAL: u16 = 171;
+    /// `Normalize`/`Reflect` do GLSL.std.450 (verificado contra o
+    /// disassembly do glslangValidator no desenvolvimento).
+    pub const GLSL_NORMALIZE: u32 = 69;
+    pub const GLSL_REFLECT: u32 = 71;
     pub const CONSTANT: u16 = 43;
     pub const CONSTANT_COMPOSITE: u16 = 44;
     pub const VARIABLE: u16 = 59;
@@ -73,6 +88,7 @@ mod decoration {
     pub const DESCRIPTOR_SET: u32 = 34;
     pub const BUILT_IN: u32 = 11;
     pub const BLOCK: u32 = 2;
+    pub const COL_MAJOR: u32 = 5;
     pub const MATRIX_STRIDE: u32 = 7;
     pub const OFFSET: u32 = 35;
 }
@@ -267,16 +283,24 @@ fn passthrough_vs_impl(uv_dim: u32) -> Vec<u32> {
 /// Aviso llvmpipe: VS com aritmética float não produz fragmentos lá
 /// (ver `passthrough_vs`) — o backend só usa este shader fora do
 /// llvmpipe e mantém a CPU como fallback.
-pub fn transform_vs(with_col: bool) -> Vec<u32> {
+pub fn transform_vs(with_col: bool, with_normal: bool) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
+    let glsl_set = b.id();
+    {
+        let mut ops = vec![glsl_set];
+        ops.extend(Builder::string_words("GLSL.std.450"));
+        b.instr(op::EXT_INST_IMPORT, &ops);
+    }
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
 
     let void = b.id();
     let float = b.id();
+    let int = b.id();
+    let bool_ty = b.id();
+    let vec2 = b.id();
     let vec3 = b.id();
     let vec4 = b.id();
-    let vec2 = b.id();
     let mat4 = b.id();
     let push_struct = b.id();
     let ptr_push = b.id();
@@ -287,6 +311,7 @@ pub fn transform_vs(with_col: bool) -> Vec<u32> {
     let ptr_out_vec2 = b.id();
     let fn_ty = b.id();
     let in_pos = b.id();
+    let in_normal = if with_normal { b.id() } else { 0 };
     let in_col = if with_col { b.id() } else { 0 };
     let in_uv = b.id();
     let out_pos = b.id();
@@ -295,9 +320,21 @@ pub fn transform_vs(with_col: bool) -> Vec<u32> {
     let push_var = b.id();
     let main = b.id();
 
+    // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
+    let col_loc = if with_normal { 2 } else { 1 };
+    let uv_loc = if with_col {
+        if with_normal { 3 } else { 2 }
+    } else if with_normal {
+        2
+    } else {
+        1
+    };
     let mut ep = vec![exec_model::VERTEX, main];
     ep.extend(Builder::string_words("main"));
     ep.push(in_pos);
+    if with_normal {
+        ep.push(in_normal);
+    }
     if with_col {
         ep.push(in_col);
     }
@@ -305,28 +342,34 @@ pub fn transform_vs(with_col: bool) -> Vec<u32> {
     b.instr(op::ENTRY_POINT, &ep);
 
     b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
-    let uv_loc = if with_col { 2 } else { 1 };
+    if with_normal {
+        b.instr(op::DECORATE, &[in_normal, decoration::LOCATION, 1]);
+    }
     if with_col {
-        b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
+        b.instr(op::DECORATE, &[in_col, decoration::LOCATION, col_loc]);
     }
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, uv_loc]);
-    b.instr(
-        op::DECORATE,
-        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
-    );
+    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+    for (member, off) in [(0u32, 0u32), (1, 64), (2, 128), (3, 132)] {
+        b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+    }
+    for member in [0u32, 1] {
+        b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::MATRIX_STRIDE, 16]);
+        b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::COL_MAJOR]);
+    }
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_INT, &[int, 32, 1]);
+    b.instr(op::TYPE_BOOL, &[bool_ty]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_MATRIX, &[mat4, vec4, 4]);
-    b.instr(op::TYPE_STRUCT, &[push_struct, mat4]);
+    b.instr(op::TYPE_STRUCT, &[push_struct, mat4, mat4, int, int]);
     b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
@@ -335,11 +378,32 @@ pub fn transform_vs(with_col: bool) -> Vec<u32> {
     b.instr(op::TYPE_POINTER, &[ptr_out_vec2, storage::OUTPUT, vec2]);
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
 
-    let one_id = b.id();
-    b.instr(op::CONSTANT, &[float, one_id, 1.0f32.to_bits()]);
+    let f0 = b.id();
+    b.instr(op::CONSTANT, &[float, f0, 0.0f32.to_bits()]);
+    let f1 = b.id();
+    b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
+    let f05 = b.id();
+    b.instr(op::CONSTANT, &[float, f05, 0.5f32.to_bits()]);
+    let i0 = b.id();
+    b.instr(op::CONSTANT, &[int, i0, 0]);
+    let i1 = b.id();
+    b.instr(op::CONSTANT, &[int, i1, 1]);
+    let i2 = b.id();
+    b.instr(op::CONSTANT, &[int, i2, 2]);
+    let i3 = b.id();
+    b.instr(op::CONSTANT, &[int, i3, 3]);
+    let i4 = b.id();
+    b.instr(op::CONSTANT, &[int, i4, 4]);
+    let c001 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec3, c001, f0, f0, f1]);
+    let c05 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec2, c05, f05, f05]);
 
     b.instr(op::VARIABLE, &[ptr_push, push_var, storage::PUSH_CONSTANT]);
     b.instr(op::VARIABLE, &[ptr_in_vec3, in_pos, storage::INPUT]);
+    if with_normal {
+        b.instr(op::VARIABLE, &[ptr_in_vec3, in_normal, storage::INPUT]);
+    }
     if with_col {
         b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
     }
@@ -351,29 +415,113 @@ pub fn transform_vs(with_col: bool) -> Vec<u32> {
     b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
     let label = b.id();
     b.instr(op::LABEL, &[label]);
-    let pstruct = b.id();
-    b.instr(op::LOAD, &[push_struct, pstruct, push_var]);
-    let mat = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[mat4, mat, pstruct, 0]);
-    let pos3 = b.id();
-    b.instr(op::LOAD, &[vec3, pos3, in_pos]);
+
+    // pc = Load(push)
+    let pc = b.id();
+    b.instr(op::LOAD, &[push_struct, pc, push_var]);
+    let clip_m = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[mat4, clip_m, pc, 0]);
+    let wv_m = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[mat4, wv_m, pc, 1]);
+    let tci = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[int, tci, pc, 2]);
+    let viewer = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[int, viewer, pc, 3]);
+
+    // pos4 = (pos, 1); gl_Position = clip * pos4
+    let pos = b.id();
+    b.instr(op::LOAD, &[vec3, pos, in_pos]);
+    let px = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, px, pos, 0]);
+    let py = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, py, pos, 1]);
+    let pz = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, pz, pos, 2]);
     let pos4 = b.id();
-    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, pos4, pos3, one_id]);
+    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, pos4, px, py, pz, f1]);
     let clip = b.id();
-    b.instr(op::MATRIX_TIMES_VECTOR, &[vec4, clip, mat, pos4]);
+    b.instr(op::MATRIX_TIMES_VECTOR, &[vec4, clip, clip_m, pos4]);
     b.instr(op::STORE, &[out_pos, clip]);
+
+    // pcam = wv * pos4 (espaço de câmera, sem ajuste de clip)
+    let pcam4 = b.id();
+    b.instr(op::MATRIX_TIMES_VECTOR, &[vec4, pcam4, wv_m, pos4]);
+
+    let mut coord = b.id();
+    b.instr(op::LOAD, &[vec2, coord, in_uv]);
+
+    if with_normal {
+        let nrm = b.id();
+        b.instr(op::LOAD, &[vec3, nrm, in_normal]);
+        let nx = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, nx, nrm, 0]);
+        let ny = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, ny, nrm, 1]);
+        let nz = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, nz, nrm, 2]);
+        let n4 = b.id();
+        b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, n4, nx, ny, nz, f0]);
+        let ncam4 = b.id();
+        b.instr(op::MATRIX_TIMES_VECTOR, &[vec4, ncam4, wv_m, n4]);
+        let ncam3 = b.id();
+        b.instr(op::VECTOR_SHUFFLE, &[vec3, ncam3, ncam4, ncam4, 0, 1, 2]);
+        let ncam = b.id();
+        b.instr(op::EXT_INST, &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3]);
+        let pcam3 = b.id();
+        b.instr(op::VECTOR_SHUFFLE, &[vec3, pcam3, pcam4, pcam4, 0, 1, 2]);
+        let neg_p = b.id();
+        b.instr(op::F_NEGATE, &[vec3, neg_p, pcam3]);
+        let eye_local = b.id();
+        b.instr(op::EXT_INST, &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p]);
+        let viewer_ne = b.id();
+        b.instr(op::I_NOT_EQUAL, &[bool_ty, viewer_ne, viewer, i0]);
+        let eye = b.id();
+        b.instr(op::SELECT, &[vec3, eye, viewer_ne, eye_local, c001]);
+        let neg_eye = b.id();
+        b.instr(op::F_NEGATE, &[vec3, neg_eye, eye]);
+        let refl = b.id();
+        b.instr(op::EXT_INST, &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam]);
+        let refl2 = b.id();
+        b.instr(op::VECTOR_SHUFFLE, &[vec2, refl2, refl, refl, 0, 1]);
+        let ncam2 = b.id();
+        b.instr(op::VECTOR_SHUFFLE, &[vec2, ncam2, ncam, ncam, 0, 1]);
+        let sphere_scaled = b.id();
+        b.instr(op::VECTOR_TIMES_SCALAR, &[vec2, sphere_scaled, ncam2, f05]);
+        let sphere = b.id();
+        b.instr(op::F_ADD, &[vec2, sphere, sphere_scaled, c05]);
+        // coord = tci==4 ? sphere : tci==3 ? refl : tci==1 ? ncam.xy : coord
+        let c4 = b.id();
+        b.instr(op::I_EQUAL, &[bool_ty, c4, tci, i4]);
+        let s1 = b.id();
+        b.instr(op::SELECT, &[vec2, s1, c4, sphere, coord]);
+        let c3 = b.id();
+        b.instr(op::I_EQUAL, &[bool_ty, c3, tci, i3]);
+        let s2 = b.id();
+        b.instr(op::SELECT, &[vec2, s2, c3, refl2, s1]);
+        let c1 = b.id();
+        b.instr(op::I_EQUAL, &[bool_ty, c1, tci, i1]);
+        let s3 = b.id();
+        b.instr(op::SELECT, &[vec2, s3, c1, ncam2, s2]);
+        coord = s3;
+    }
+    // coord = tci==2 ? pcam.xy : coord
+    let pcam2 = b.id();
+    b.instr(op::VECTOR_SHUFFLE, &[vec2, pcam2, pcam4, pcam4, 0, 1]);
+    let c2 = b.id();
+    b.instr(op::I_EQUAL, &[bool_ty, c2, tci, i2]);
+    let scoord = b.id();
+    b.instr(op::SELECT, &[vec2, scoord, c2, pcam2, coord]);
+    b.instr(op::STORE, &[out_uv, scoord]);
+
     if with_col {
         let col = b.id();
         b.instr(op::LOAD, &[vec4, col, in_col]);
         b.instr(op::STORE, &[out_col, col]);
     } else {
         let col = b.id();
-        b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, col, one_id, one_id, one_id, one_id]);
+        b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, col, f1, f1, f1, f1]);
         b.instr(op::STORE, &[out_col, col]);
     }
-    let uv = b.id();
-    b.instr(op::LOAD, &[vec2, uv, in_uv]);
-    b.instr(op::STORE, &[out_uv, uv]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 
@@ -687,10 +835,12 @@ mod tests {
     #[test]
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
-            let words = transform_vs(with_col);
+            for with_normal in [true, false] {
+            let words = transform_vs(with_col, with_normal);
             validate_module(&words).unwrap();
             // OpMatrixTimesVector (145) presente.
             assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+            }
         }
     }
 
