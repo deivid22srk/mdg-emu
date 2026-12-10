@@ -134,21 +134,27 @@ carregamento de nível que ainda não é alcançado.
   sync preguiçoso de FPU, `thunks` em `Rc<str>`) e pipelining de frames (o
   submit não espera mais a fence: a espera fica p/ o início do próximo frame,
   sobrepondo a GPU com a execução do guest). Tempo até 1B de instruções:
-  **156,7 s → 13,6 s (11,5×)**; tela-título estacionária: **33 → ~870 FPS** de
+  **156,7 s → ~12,2 s (12,8×)**; tela-título estacionária: **33 → ~870 FPS** de
   throughput (apresentações/s sem vsync). Trecho pesado (menu/corrida,
-  ~1,3M insn/frame do guest, ~400 draws/frame): **~44 FPS headless**
+  ~1,3M insn/frame do guest, ~400 draws/frame): **~47 FPS headless**
   (~36-46 FPS na janela X11 com `EMU_PRESENT_IMMEDIATE=1`; em FIFO o compositor
   limita a ~13 FPS em background) — perfil (`EMU_PROF=1`, a cada 1,2B insns):
-  execução nativa do JIT ~8s, HLE ~6s (Present incluso), restante ~5s; fallback
+  execução nativa do JIT ~9s, HLE ~6s (Present incluso), restante ~3s; fallback
   residual ~0,5M (x87 transcendental `fsin/fcos`, mul/div, shift por CL).
   Overlay de FPS no canto superior esquerdo (backend Vulkan) em todos os
-  frames com draws. Regalloc de GPRs (EAX–EBX em X19–X22) foi implementado e
-  medido **negativo** neste workload (spill a cada fault-guard/salto de cadeia
-  > economia de acessos ao array) — gate `REGALLOC=false` em `block.rs`, com a
-  maquinaria pronta. Próximo passo p/ 60 FPS sustentados no trecho pesado:
-  aproveitar o regalloc existente só onde compensa (blocos com poucos acessos
-  à memória) ou reduzir o custo do código gerado por instrução (hoje cada
-  operando carrega/grava o array de registradores).
+  frames com draws. Ganhos desde a medição anterior: remendo de arestas
+  x87 (sync de FPU por despacho + slot 47; chamadas ao resolvedor de
+  27M p/ ~15M), cache do resolvedor p/ saídas dinâmicas/recusas
+  (dyn-exit lento 8,9M → 3,3M), hop de cadeia remendado em 4 insns
+  (`emit_chain` com SETUP fora do caminho quente), DCE de metadados de
+  flags via lookahead e `Box<Jit>` no Machine (fim do memcpy por
+  despacho). O regalloc de GPRs (EAX–EBX em X19–X22) está ligado em
+  modo SELETIVO por padrão (`EMU_REGALLOC=0/1/2`, ver `block.rs`;
+  medido neutro neste workload). Próximo passo p/ 60 FPS sustentados
+  no trecho pesado: reduzir o custo do código gerado por acesso à
+  memória (hoje cada operando carrega/grava o array de registradores
+  e cada acesso paga o guarda de fault) e o caminho de gravação de
+  draws no Vulkan.
 
 ## Tamanho do binário
 

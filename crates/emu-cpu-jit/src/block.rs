@@ -1051,7 +1051,7 @@ pub fn translate(
     // Saída direta (`jmp`/`call`/`fall-through`) ou dinâmica marcada:
     // encadeia para o próximo bloco sem voltar ao despachante (o LIMIT de
     // instruções da cadeia devolve ao despachante periodicamente).
-    emit_chain(&mut asm, &mut chain_links, if regalloc { 0b1111 } else { 0 }, regalloc);
+    emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc);
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
@@ -1075,7 +1075,7 @@ pub fn translate(
         asm.str_w(X10, X0, 8 * 4);
         // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
         // é quase sempre um `jcc` tomado).
-        emit_chain(&mut asm, &mut chain_links, if regalloc { 0b1111 } else { 0 }, regalloc);
+        emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc);
         asm.patch_bcond(branch_pos, stub);
     }
 
@@ -2035,6 +2035,13 @@ fn emit_chain(
     asm.cmp_imm_w(X10, CHAIN_LIMIT);
     let bhs_pos = asm.len();
     asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo = RET (remendado abaixo)
+    // Spill ANTES do `b` antecipado: o caminho remendado salta direto p/ o
+    // alvo sem passar pelo SETUP — um alvo não-regalloc lê os slots, então
+    // os sujos precisam estar descarregados aqui (o do SETUP/RET vira
+    // redundante neste caminho, mas é idempotente). Sem isto, cadeias
+    // mistas regalloc->não-regalloc liam slots stale (corrupção no modo
+    // seletivo, 2026-12-10).
+    emit_spill_alloc(asm, spill_mask, regalloc);
     let early_pos = asm.len();
     asm.b(0); // placeholder -> SETUP (remendado abaixo); o resolvedor o
               // remapeia para o alvo na primeira resolução da aresta
