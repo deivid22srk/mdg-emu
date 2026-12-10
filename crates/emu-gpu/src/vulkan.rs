@@ -47,6 +47,8 @@ struct VkTexture {
     kind: TextureKind,
     /// Profundidade da imagem 3D (nº de fatias; 1 para 2D/cubo).
     depth: u32,
+    /// Nº de níveis mip da imagem (1 = só nível 0).
+    levels: u32,
 }
 
 /// Tipo de textura no backend: decide o tipo da imagem Vulkan, o tipo
@@ -1632,14 +1634,14 @@ impl VulkanGpu {
         let ci = vk::SamplerCreateInfo::default()
             .mag_filter(vk::Filter::LINEAR)
             .min_filter(vk::Filter::LINEAR)
-            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
             .address_mode_u(vk::SamplerAddressMode::REPEAT)
             .address_mode_v(vk::SamplerAddressMode::REPEAT)
             .address_mode_w(vk::SamplerAddressMode::REPEAT)
             .mip_lod_bias(0.0)
             .anisotropy_enable(false)
             .min_lod(0.0)
-            .max_lod(0.0);
+            .max_lod(15.0);
         // SAFETY: create_info válido.
         let sampler = unsafe { self.device.create_sampler(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_sampler: {e}")))?;
@@ -1722,20 +1724,24 @@ impl VulkanGpu {
         offset_z: u32,
         extent_depth: u32,
     ) -> EmuResult<()> {
-        if mip != 0 || data.is_empty() {
+        if data.is_empty() {
             return Ok(());
         }
         let Some(tex) = self.textures.get(&texture) else {
             return Ok(());
         };
-        let (format, vk_format, image, layout, kind, tex_depth) = (
+        let (format, vk_format, image, layout, kind, tex_depth, tex_levels) = (
             tex.format,
             tex.vk_format,
             tex.image,
             tex.layout,
             tex.kind,
             tex.depth,
+            tex.levels,
         );
+        if mip >= tex_levels {
+            return Ok(());
+        }
         // Face do cubo fora do alcance (o HLE valida 0..=5) ou fatias
         // fora da profundidade: ignora (nunca deve acontecer).
         if kind == TextureKind::Cube && layer > 5 {
@@ -1802,7 +1808,7 @@ impl VulkanGpu {
         // região de cópia, não no range.
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .base_mip_level(0)
+            .base_mip_level(mip)
             .level_count(1)
             .base_array_layer(match kind {
                 TextureKind::Cube => layer,
@@ -1846,7 +1852,7 @@ impl VulkanGpu {
                     .buffer_image_height(0)
                     .image_subresource(vk::ImageSubresourceLayers {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: 0,
+                        mip_level: mip,
                         base_array_layer: copy_layer,
                         layer_count: 1,
                     })
@@ -3716,6 +3722,13 @@ impl GpuBackend for VulkanGpu {
             TextureKind::Volume => (vk::ImageViewType::TYPE_3D, 1),
             TextureKind::TwoD => (vk::ImageViewType::TYPE_2D, 1),
         };
+        // Níveis mip: o pedido do desc limitado pelo tamanho (cadeia
+        // completa quando o jogo/D3DX gera todas).
+        let max_levels = {
+            let m = extent.width.max(extent.height).max(1);
+            32 - m.leading_zeros()
+        };
+        let levels = desc.levels.clamp(1, max_levels.max(1));
         let mut ci = vk::ImageCreateInfo::default()
             .image_type(match kind {
                 TextureKind::Volume => vk::ImageType::TYPE_3D,
@@ -3723,7 +3736,7 @@ impl GpuBackend for VulkanGpu {
             })
             .format(vk_format)
             .extent(extent)
-            .mip_levels(1)
+            .mip_levels(levels)
             .array_layers(layer_count)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
@@ -3769,6 +3782,7 @@ impl GpuBackend for VulkanGpu {
             vk::ImageAspectFlags::COLOR,
             view_type,
             layer_count,
+            levels,
         )?;
         let descriptor_set = self.texture_descriptor_set(view)?;
         // Limpa a imagem para branco opaco e deixa em
@@ -3777,7 +3791,7 @@ impl GpuBackend for VulkanGpu {
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .base_mip_level(0)
-            .level_count(1)
+            .level_count(levels)
             .base_array_layer(0)
             .layer_count(layer_count);
         self.record_one_time(|device, cmd| {
@@ -3850,6 +3864,7 @@ impl GpuBackend for VulkanGpu {
                     TextureKind::Volume => desc.depth.max(1),
                     _ => 1,
                 },
+                levels,
             },
         );
         Ok(r)
@@ -4707,7 +4722,7 @@ fn create_image_view(
     format: vk::Format,
     aspect: vk::ImageAspectFlags,
 ) -> EmuResult<vk::ImageView> {
-    create_image_view_typed(device, image, format, aspect, vk::ImageViewType::TYPE_2D, 1)
+    create_image_view_typed(device, image, format, aspect, vk::ImageViewType::TYPE_2D, 1, 1)
 }
 
 /// View de imagem com tipo e nº de layers explícitos: cubos usam
@@ -4720,6 +4735,7 @@ fn create_image_view_typed(
     aspect: vk::ImageAspectFlags,
     view_type: vk::ImageViewType,
     layer_count: u32,
+    level_count: u32,
 ) -> EmuResult<vk::ImageView> {
     let ci = vk::ImageViewCreateInfo::default()
         .image(image)
@@ -4728,7 +4744,7 @@ fn create_image_view_typed(
         .subresource_range(vk::ImageSubresourceRange {
             aspect_mask: aspect,
             base_mip_level: 0,
-            level_count: 1,
+            level_count,
             base_array_layer: 0,
             layer_count,
         });
