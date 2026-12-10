@@ -150,6 +150,12 @@ pub struct Jit {
     // medição (2x mais lento) — alocado uma vez, ponteiro se move.
     resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 256]>>,
     resolve_gen: core::cell::Cell<u64>,
+    /// Registro de sítios de fault: (endereço do marcador `movz w17`,
+    /// valor empacotado) de todos os blocos compilados, p/ o lookup por
+    /// PC no caminho de fault do `run_block`. Ordenado sob demanda
+    /// (faults são raros); limpo no `invalidate`.
+    fault_sites: Vec<(usize, u32)>,
+    fault_sites_sorted: bool,
     resolve_dynexit: core::cell::Cell<u64>,
     resolve_no_cache: core::cell::Cell<u64>,
     resolve_ok_unpatched_other: core::cell::Cell<u64>,
@@ -294,6 +300,9 @@ const CACHE_EMPTY: u32 = u32::MAX;
 /// 512 bytes: folga para o `jmp_buf` do bionic (o da glibc tem 192).
 #[cfg(target_arch = "aarch64")]
 static mut JMP_BUF: [u8; 512] = [0; 512];
+/// PC da instrução host que faltou (gravado pelo handler via ucontext;
+/// lido pelo `run_block` p/ achar o sítio de fault — ver `fault_sites`).
+static mut FAULT_PC: u64 = 0;
 /// Profundidade de execução JIT (o handler só age se > 0).
 #[cfg(target_arch = "aarch64")]
 static mut JIT_ACTIVE: u32 = 0;
@@ -630,12 +639,17 @@ unsafe fn jmp_back(jb: *mut libc::c_void, val: libc::c_int) -> ! {
 
 /// Handler de SIGSEGV/SIGBUS durante a execução JIT.
 #[cfg(target_arch = "aarch64")]
-extern "C" fn jit_sigsegv(_sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+extern "C" fn jit_sigsegv(_sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     // SAFETY: `JMP_BUF`/`JIT_ACTIVE` são estáticos do processo; a leitura é
     // atômica o suficiente para um sinal síncrono na mesma thread.
     unsafe {
         if JIT_ACTIVE > 0 {
             JIT_ACTIVE = 0;
+            if !ctx.is_null() {
+                // PC da insn faulting: chave p/ o registro de sítios.
+                let uctx = &*(ctx as *const libc::ucontext_t);
+                FAULT_PC = uctx.uc_mcontext.pc;
+            }
             jmp_back(std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void, 1);
         }
     }
@@ -1398,6 +1412,8 @@ impl Jit {
             x87_patch_poisoned: core::cell::Cell::new(false),
             resolve_cache: Box::new(core::cell::UnsafeCell::new([ResolveEntry::EMPTY; 256])),
             resolve_gen: core::cell::Cell::new(1),
+            fault_sites: Vec::new(),
+            fault_sites_sorted: true,
             resolve_dynexit: core::cell::Cell::new(0),
             resolve_no_cache: core::cell::Cell::new(0),
             resolve_ok_unpatched_other: core::cell::Cell::new(0),
@@ -1544,6 +1560,8 @@ impl Jit {
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
+        self.fault_sites.clear();
+        self.fault_sites_sorted = true;
         self.resolve_gen.set(self.resolve_gen.get().wrapping_add(1));
         self.x87_patches.borrow_mut().clear();
         self.x87_patch_poisoned.set(false);
@@ -1935,7 +1953,20 @@ impl Jit {
             // `try_run` devolve `bailout` e o verificador não compara.
             self.chain_wrote_mem
                 .set(writes_mem || regarray[W_CHAIN_WROTE_MEM] != 0);
-            let packed = regarray[13]; // W_FAULT_INFO
+            // (delta,count) pelo PC do fault no registro de sítios (o
+            // slot 13 não é mais escrito — fallback defensivo p/ 0).
+            let packed = {
+                if !self.fault_sites_sorted {
+                    self.fault_sites.sort_unstable();
+                    self.fault_sites_sorted = true;
+                }
+                let pc = unsafe { FAULT_PC } as usize;
+                match self.fault_sites.binary_search_by(|(addr, _)| addr.cmp(&pc)) {
+                    Ok(i) => self.fault_sites[i].1,
+                    Err(0) => regarray[13],
+                    Err(i) => self.fault_sites[i - 1].1,
+                }
+            };
             let delta = packed >> 6;
             let count = packed & 63;
             regs.eip = regs.eip.wrapping_add(delta);
@@ -2222,6 +2253,14 @@ impl Jit {
         // alcance (não acontece — mesmo chunk), o `bl` vira um `b` para o
         // `ret` da sequência e a aresta volta ao despachante (correto, só
         // sem encadear).
+        // Registra os sítios de fault (marcadores `movz w17, #packed`)
+        // pelo endereço absoluto — o lookup por PC no fault os usa.
+        for (i, w) in code.iter().enumerate() {
+            if (w & 0xFFE0_001F) == 0x5280_0000 | 17 {
+                self.fault_sites.push((ptr as usize + i * 4, (w >> 5) & 0xFFFF));
+            }
+        }
+        self.fault_sites_sorted = false;
         let trampoline = self.trampoline_for(ptr) as usize;
         for &(early_pos, _setup_pos, bl_pos, ret_pos) in chain_links {
             // O offset do `bl` é relativo ao endereço de EXECUÇÃO do `bl`

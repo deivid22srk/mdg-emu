@@ -504,18 +504,24 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 3);
-    // STR W10, [X0, #52] (slot 13 = W_FAULT_INFO, valor empacotado):
-    // 2 ocorrências, uma por acesso.
+    // Marcador de fault: 1 insn por acesso (`movz w17, #packed`), SEM
+    // store no slot 13 (o run_block recupera pelo PC — ver `fault_sites`).
     let str_slot13 = 0xB900_0000 | (13 << 10) | 10;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot13).count(),
-        2,
-        "um guarda por acesso à memória"
+        0,
+        "o guarda não grava mais o slot 13"
     );
-    // MOVZ W10 com o valor empacotado (delta << 6) | count de cada acesso:
+    let is_marker = |w: &u32| (w & 0xFFE0_001F) == 0x5280_0000 | 17;
+    assert_eq!(
+        blk.code.iter().filter(|&w| is_marker(w)).count(),
+        2,
+        "um marcador por acesso à memória"
+    );
+    // Valor empacotado (delta << 6) | count de cada acesso:
     // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2 → 450.
-    assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 10)));
-    assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 10)));
+    assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 17)));
+    assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 17)));
     // STR W10, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
     // escreve mais a contagem aqui — ela vai empacotada no slot 13).
     let str_slot14 = 0xB900_0000 | (14 << 10) | 10;

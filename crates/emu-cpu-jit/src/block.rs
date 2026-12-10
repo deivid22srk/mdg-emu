@@ -1964,8 +1964,13 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32, dirty: u32, re
         "count do guarda de fault fora do alcance: {count_before}"
     );
     let packed = (delta << 6) | count_before;
-    asm.mov_imm_w(X10, packed);
-    asm.str_w(X10, X0, W_FAULT_INFO * 4);
+    // Marcador de 1 insn (`movz w17, #packed`): o valor empacotado NÃO vai
+    // mais ao slot 13 (eram 2 insns por acesso); o `run_block` recupera
+    // (delta,count) do registro de sítios pelo PC do fault (o handler
+    // captura o PC do ucontext). W17 não é usado como rascunho em nenhum
+    // outro ponto do emissor, então o padrão é inequívoco no scan de
+    // compilação (`jit.rs::compile`). O spill de regalloc acima continua.
+    asm.mov_imm_w(X17, packed);
 }
 
 /// Emite a sequência de encadeamento no fim de um bloco (ou stub de `jcc`).
