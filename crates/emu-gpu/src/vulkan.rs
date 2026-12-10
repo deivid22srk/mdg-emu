@@ -195,6 +195,9 @@ pub struct VulkanGpu {
     prof_prepara_ns: u64,
     prof_record_ns: u64,
     prof_wait_ns: u64,
+    prof_resolve_ns: u64,
+    prof_cmd_ns: u64,
+    prof_submit_ns: u64,
     /// Há um submit em voo (fence `self.fence` ainda não esperado): o
     /// próximo reuso do cmd/scratch espera primeiro (`wait_pending`), o que
     /// sobrepõe a execução GPU do frame anterior com o trabalho da CPU.
@@ -693,6 +696,9 @@ impl VulkanGpu {
             prof_prepara_ns: 0,
             prof_record_ns: 0,
             prof_wait_ns: 0,
+            prof_resolve_ns: 0,
+            prof_cmd_ns: 0,
+            prof_submit_ns: 0,
             frame_pending: false,
             textures: HashMap::new(),
             descriptor_set_layout: None,
@@ -2780,6 +2786,11 @@ impl VulkanGpu {
         for d in draws {
             // A textura pode ter sido destruída depois do Draw: nesse caso
             // o draw cai para o pipeline difuso (a textura some, o draw não).
+            let prof_res_t0 = if self.prof {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             let descriptor_set = d
                 .texture
                 .and_then(|t| self.textures.get(&t).map(|tex| tex.descriptor_set));
@@ -2924,6 +2935,9 @@ impl VulkanGpu {
                     None => continue, // buffer destruído depois do Draw; ignora
                 }
             };
+            if let Some(t) = prof_res_t0 {
+                self.prof_resolve_ns += t.elapsed().as_nanos() as u64;
+            }
             let prof_t0 = if self.prof {
                 Some(std::time::Instant::now())
             } else {
@@ -2946,6 +2960,11 @@ impl VulkanGpu {
         let framebuffer = self.framebuffer()?;
         let extent = self.rt_extent;
         let old_layout = self.rt_layout;
+        let prof_cmd_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let vp = self.viewport.unwrap_or(Viewport {
             x: 0.0,
             y: 0.0,
@@ -3203,8 +3222,19 @@ impl VulkanGpu {
             }
         }
         self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        if let Some(t) = prof_cmd_t0 {
+            self.prof_cmd_ns += t.elapsed().as_nanos() as u64;
+        }
         if wait {
+            let prof_sub_t0 = if self.prof {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             self.submit_frame()?;
+            if let Some(t) = prof_sub_t0 {
+                self.prof_submit_ns += t.elapsed().as_nanos() as u64;
+            }
         }
         if let Some(t) = prof_t0 {
             self.prof_record_ns += t.elapsed().as_nanos() as u64;
@@ -4107,11 +4137,14 @@ impl GpuBackend for VulkanGpu {
         }
         let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
         format!(
-            "snapshot={} prepara={} record={} wait={}",
+            "snapshot={} prepara={} record={} wait={} resolve={} cmd={} submit={}",
             s(self.prof_snapshot_ns),
             s(self.prof_prepara_ns),
             s(self.prof_record_ns),
-            s(self.prof_wait_ns)
+            s(self.prof_wait_ns),
+            s(self.prof_resolve_ns),
+            s(self.prof_cmd_ns),
+            s(self.prof_submit_ns)
         )
     }
 }

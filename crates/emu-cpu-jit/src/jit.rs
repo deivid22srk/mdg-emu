@@ -307,6 +307,9 @@ static mut JMP_BUF: [u8; 512] = [0; 512];
 /// PC da instrução host que faltou (gravado pelo handler via ucontext;
 /// lido pelo `run_block` p/ achar o sítio de fault — ver `fault_sites`).
 static mut FAULT_PC: u64 = 0;
+/// X23 (contador da cadeia) no momento do fault, capturado pelo handler
+/// do ucontext — o `covered` do fault é este valor + o prefixo do bloco.
+static mut FAULT_COUNT: u64 = 0;
 /// Profundidade de execução JIT (o handler só age se > 0).
 #[cfg(target_arch = "aarch64")]
 static mut JIT_ACTIVE: u32 = 0;
@@ -653,6 +656,7 @@ extern "C" fn jit_sigsegv(_sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *
                 // PC da insn faulting: chave p/ o registro de sítios.
                 let uctx = &*(ctx as *const libc::ucontext_t);
                 FAULT_PC = uctx.uc_mcontext.pc;
+                FAULT_COUNT = uctx.uc_mcontext.regs[23];
             }
             jmp_back(std::ptr::addr_of_mut!(JMP_BUF) as *mut libc::c_void, 1);
         }
@@ -1943,8 +1947,8 @@ impl Jit {
             // acumulada dos blocos anteriores, e o prefixo deste bloco vem
             // do valor empacotado. `covered` = soma dos dois. Sem cadeia o
             // slot 14 é 0 no fault, então o resultado é o mesmo de antes.
-            array_to_regs(&regarray, regs);
-            if entry_has_x87 || regarray[W_CHAIN_X87] != 0 || self.chain_has_x87.get() {
+            array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
+            if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
                 if let Some(f) = fpu.as_deref_mut() {
                     array_to_fpu(&regarray, f);
                 }
@@ -1996,15 +2000,15 @@ impl Jit {
                 Some(be) => be.wrapping_add(delta),
                 None => regs.eip.wrapping_add(delta),
             };
-            *covered = regarray[14] + count;
+            *covered = (unsafe { FAULT_COUNT } as u32).wrapping_add(count);
             *bailout = true;
             if let Some(t) = prof_t0 {
                 self.prof_runblock_ns += t.elapsed().as_nanos() as u64;
             }
             return Ok(false);
         }
-        array_to_regs(&regarray, regs);
-        if entry_has_x87 || regarray[W_CHAIN_X87] != 0 || self.chain_has_x87.get() {
+        array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
+        if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
             if let Some(f) = fpu.as_deref_mut() {
                 array_to_fpu(&regarray, f);
             }
@@ -2392,7 +2396,7 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
 }
 
 /// Devolve o array para os registradores x86.
-fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers) {
+fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) {
     regs.eax = a[0];
     regs.ecx = a[1];
     regs.edx = a[2];
@@ -2403,6 +2407,12 @@ fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers) {
     regs.edi = a[7];
     regs.eip = a[8];
     regs.eflags = a[9];
+    // XMM/MMX/MXCSR: só copia de volta se algum bloco da cadeia executou
+    // SSE (bit 1 do slot 47) — sem SSE os slots são idênticos aos de
+    // entrada e pular a cópia é inócuo. A cópia de IDA continua sempre.
+    if !copy_xmm {
+        return;
+    }
     for i in 0..8usize {
         for j in 0..4usize {
             regs.xmm[i][j] = a[W_XMM_REGS + 4 * i + j];

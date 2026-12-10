@@ -391,6 +391,7 @@ pub fn translate(
     // bloco sem FPU).
     let mut has_x87 = false;
     let mut x87_flag_written = false;
+    let mut sse_flag_written = false;
     // Tipo da última operação do bloco que deixou `NZCV` consistente com as
     // flags x86 (necessário para decidir um `jcc` nativamente).
     let mut last_flag: Option<FlagOp> = None;
@@ -913,9 +914,13 @@ pub fn translate(
             // Marca a cadeia como tocante de FPU já no primeiro insn x87
             // (um fault posterior neste bloco precisa copiar os slots de
             // volta — ver W_CHAIN_X87).
-            asm.mov_imm_w(X10, 1);
-            asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+            emit_chain_flag_or(&mut asm, 1);
             x87_flag_written = true;
+        }
+        if matches!(insn, Insn::Sse(_)) && !sse_flag_written {
+            // Idem p/ SSE: marca o bit 1 (cópia de volta dos XMM/MMX).
+            emit_chain_flag_or(&mut asm, 2);
+            sse_flag_written = true;
         }
         emit_insn(&mut asm, &insn, pos as u32, count, regalloc, alloc_dirty, meta_dead);
         if regalloc {
@@ -1039,7 +1044,6 @@ pub fn translate(
     // Contagem no registrador X23 (zerado por despacho), descarregada no
     // slot 14 a cada bloco p/ o caminho de fault (`covered`).
     asm.add_imm_w(X_COUNT, X_COUNT, count);
-    asm.str_w(X_COUNT, X0, W_COUNT * 4);
     // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
     // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
     if writes_mem {
@@ -1047,8 +1051,7 @@ pub fn translate(
         asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
     }
     if has_x87 {
-        asm.mov_imm_w(X10, 1);
-        asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+        emit_chain_flag_or(&mut asm, 1);
     }
     if dynamic_eip {
         // Saída dinâmica (`ret`/`jmp [mem]`/`call [mem]`): encadeia pela
@@ -1069,15 +1072,13 @@ pub fn translate(
         // Só as instruções até este `jcc` executaram (soma ao contador
         // X23 da cadeia, como no epílogo, e descarrega no slot 14).
         asm.add_imm_w(X_COUNT, X_COUNT, executed);
-        asm.str_w(X_COUNT, X0, W_COUNT * 4);
         // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
         if writes_mem {
             asm.mov_imm_w(X10, 1);
             asm.str_w(X10, X0, W_CHAIN_WROTE_MEM * 4);
         }
         if has_x87 {
-            asm.mov_imm_w(X10, 1);
-            asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+            emit_chain_flag_or(&mut asm, 1);
         }
         asm.mov_imm_w(X10, target);
         asm.str_w(X10, X0, 8 * 4);
@@ -2031,6 +2032,15 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32, dirty: u32, re
 /// tradutor só decide um `jcc` nativamente com flags do próprio bloco
 /// (`last_flag`), e o bloco-alvo nunca começa com um `jcc` nativo sem
 /// antes mexer em flags.
+/// OR no slot 47 (`W_CHAIN_X87`): bit 0 = x87 tocado, bit 1 = SSE tocado
+/// (o `run_block` usa o bit 1 p/ pular a cópia de volta dos XMM/MMX).
+fn emit_chain_flag_or(asm: &mut Asm, bit: u32) {
+    asm.ldr_w(X10, X0, W_CHAIN_X87 * 4);
+    asm.mov_imm_w(X11, bit);
+    asm.orr_reg_w(X10, X10, X11);
+    asm.str_w(X10, X0, W_CHAIN_X87 * 4);
+}
+
 fn emit_chain(
     asm: &mut Asm,
     links: &mut Vec<(usize, usize, usize, usize)>,
@@ -2062,8 +2072,13 @@ fn emit_chain(
               // remapeia para o alvo na primeira resolução da aresta
     let ret_pos = asm.len();
     emit_spill_alloc(asm, spill_mask, regalloc);
-    // Saída ao despachante: grava o EIP estático no slot 8 (só aqui ele é
-    // lido — `array_to_regs`). Dinâmicos/stubs já gravaram (None).
+    // Saída ao despachante: descarrega o contador X23 no slot 14 (o
+    // `run_block` lê o total da cadeia daqui) e o EIP estático no slot 8
+    // (só aqui ele é lido — `array_to_regs`). Dinâmicos/stubs já gravaram
+    // o EIP (None). No caminho de fault o total vem do X23 capturado pelo
+    // handler do ucontext (ver `jit.rs`), então o epílogo não precisa
+    // mais descarregar a cada bloco.
+    asm.str_w(X_COUNT, X0, W_COUNT * 4);
     if let Some(eip) = ret_eip {
         asm.mov_imm_w(X10, eip);
         asm.str_w(X10, X0, 8 * 4);
