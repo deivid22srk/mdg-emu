@@ -1457,7 +1457,7 @@ pub struct Machine {
     /// Quadros apresentados (estatística).
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
-    pub jit: Option<emu_cpu_jit::Jit>,
+    pub jit: Option<Box<emu_cpu_jit::Jit>>,
     /// Backend gráfico (Vulkan ou nulo). A camada D3D8 fala só com este trait.
     pub gpu: Option<Box<dyn emu_api::gpu::GpuBackend>>,
     /// Alvo de renderização atual (superfície/backbuffer).
@@ -2636,7 +2636,7 @@ impl Machine {
                         jit.set_chaining(false);
                     }
                 }
-                self.jit = Some(jit);
+                self.jit = Some(Box::new(jit));
             } else {
                 self.jit = None;
             }
