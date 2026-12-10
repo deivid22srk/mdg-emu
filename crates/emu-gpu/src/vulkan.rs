@@ -265,7 +265,7 @@ pub struct VulkanGpu {
     /// Módulo VS (passthrough, independe do extent — a conversão
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
-    vs_xform_modules: std::collections::HashMap<(bool, bool), vk::ShaderModule>,
+    vs_xform_modules: std::collections::HashMap<(bool, bool, u32), vk::ShaderModule>,
     rhw_vs_modules: std::collections::HashMap<u32, vk::ShaderModule>,
     /// VS de transformação (matriz via push constants) liberado neste
     /// device — desligado no llvmpipe (VS com float não produz fragmentos
@@ -2403,15 +2403,15 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool) -> EmuResult<vk::ShaderModule> {
-        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal)) {
+    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool, uv_dim: u32) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal, uv_dim)) {
             return Ok(*m);
         }
-        let words = spirv::transform_vs(with_col, with_normal);
+        let words = spirv::transform_vs(with_col, with_normal, uv_dim);
         spirv::validate_module(&words)
             .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS transform inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
-        self.vs_xform_modules.insert((with_col, with_normal), module);
+        self.vs_xform_modules.insert((with_col, with_normal, uv_dim), module);
         Ok(module)
     }
 
@@ -2470,7 +2470,11 @@ impl VulkanGpu {
             // RHW na GPU (escala via push constants; ver `spirv::rhw_vs`).
             self.rhw_vs_module(if kind == TextureKind::TwoD { 2 } else { 3 })?
         } else if vs_transform {
-            self.vs_xform_module(vs_with_col, vs_with_normal)?
+            self.vs_xform_module(
+                vs_with_col,
+                vs_with_normal,
+                if kind == TextureKind::TwoD { 2 } else { 3 },
+            )?
         } else if kind == TextureKind::TwoD {
             self.vs_module()?
         } else {
@@ -2494,11 +2498,19 @@ impl VulkanGpu {
             .binding(0)
             .stride(stride)
             .input_rate(vk::VertexInputRate::VERTEX);
-        let (uv_format, uv_offset) = if vs_transform {
+        let (uv_format, uv_offset) = if variant == 2 {
+            // RHW: o guest só tem UV vec2 (a 3ª componente é sintetizada
+            // no shader p/ cubos) — atributo sempre vec2.
+            (vk::Format::R32G32_SFLOAT, 20)
+        } else if vs_transform {
             // UV por FVF: 0x102 pos@0/uv@12; 0x142 pos/difusa@12/uv@16;
             // 0x112 pos/normal@12/uv@24; 0x152 pos/normal@12/difusa@24/uv@28.
             (
-                vk::Format::R32G32_SFLOAT,
+                if kind == TextureKind::TwoD {
+                    vk::Format::R32G32_SFLOAT
+                } else {
+                    vk::Format::R32G32B32_SFLOAT
+                },
                 match fvf {
                     FVF_XYZ_DIFFUSE_TEX1 => 16,
                     FVF_XYZ_NORMAL_TEX1 => 24,
@@ -3063,14 +3075,14 @@ impl VulkanGpu {
                         | FVF_XYZ_NORMAL_TEX1
                         | FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 )
-                && tex.tex_dim() == 2;
+                && tex.tex_dim() >= 2;
             // RHW (0x144) na GPU: upload é memcpy puro, escala/screen→NDC
             // no VS via push constants. Só 2D (cubo/volume ficam na CPU,
             // que sintetiza a 3ª componente de UV).
             let use_rhw = self.use_vs_transform
                 && d.transform.is_none()
                 && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
-                && tex.tex_dim() == 2
+                && tex.tex_dim() >= 2
                 && !use_vs;
             let variant: u8 = if use_vs {
                 1
