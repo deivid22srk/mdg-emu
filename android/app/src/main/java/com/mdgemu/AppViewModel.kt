@@ -10,14 +10,18 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdgemu.data.AppSettings
+import com.mdgemu.data.ControlMode
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.GameOverrides
 import com.mdgemu.data.GameLibraryRepository
+import com.mdgemu.data.GamepadLayout
+import com.mdgemu.data.KeyboardLayout
 import com.mdgemu.data.LibraryState
 import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
+import com.mdgemu.data.StickKeyMap
 import com.mdgemu.data.ThemeMode
 import com.mdgemu.install.ConvertState
 import com.mdgemu.install.GameInstaller
@@ -558,6 +562,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setAnalogSticksEnabled(enabled) }
     }
 
+    /** Modo do overlay de controles (gamepad ou teclado virtual), global. */
+    fun setControlMode(mode: ControlMode) {
+        viewModelScope.launch { settingsRepo.setControlMode(mode) }
+    }
+
+    /** Mapeamento do analógico esquerdo para teclas, global. */
+    fun setLeftStickKeys(map: StickKeyMap) {
+        viewModelScope.launch { settingsRepo.setLeftStickKeys(map) }
+    }
+
+    /** Layout do teclado virtual, global (`null` = padrão). */
+    fun setKeyboardLayout(layout: KeyboardLayout?) {
+        viewModelScope.launch { settingsRepo.setKeyboardLayout(layout) }
+    }
+
+    /** Layout do gamepad, global (`null` = overlay como hoje). */
+    fun setGamepadLayout(layout: GamepadLayout?) {
+        viewModelScope.launch { settingsRepo.setGamepadLayout(layout) }
+    }
+
+    /** Override por jogo do modo de controles (`null` = usar o global). */
+    fun setGameControlMode(game: GameEntry, mode: ControlMode?) {
+        updateGameOverride(game) { it.copy(controlMode = mode) }
+    }
+
+    /** Override por jogo do mapeamento do analógico (`null` = usar o global). */
+    fun setGameLeftStickKeys(game: GameEntry, map: StickKeyMap?) {
+        updateGameOverride(game) { it.copy(leftStickKeys = map) }
+    }
+
+    /** Override por jogo do layout do teclado (`null` = usar o global). */
+    fun setGameKeyboardLayout(game: GameEntry, layout: KeyboardLayout?) {
+        updateGameOverride(game) { it.copy(keyboardLayout = layout) }
+    }
+
+    /** Override por jogo do layout do gamepad (`null` = usar o global). */
+    fun setGameGamepadLayout(game: GameEntry, layout: GamepadLayout?) {
+        updateGameOverride(game) { it.copy(gamepadLayout = layout) }
+    }
+
+    /**
+     * Atualiza um campo do override por jogo, removendo a entrada quando
+     * todos os campos voltam a `null` (o mesmo padrão das outras telas de
+     * override: o override vazio some do DataStore).
+     */
+    private fun updateGameOverride(game: GameEntry, transform: (GameOverrides) -> GameOverrides) {
+        viewModelScope.launch {
+            val current = settings.value.gameOverrides[game.key] ?: GameOverrides()
+            val updated = transform(current)
+            settingsRepo.setGameOverride(game.key, updated)
+            LogStore.log("settings", "override ${game.key}: $updated")
+        }
+    }
+
     fun toggleFavorite(game: GameEntry) {
         viewModelScope.launch {
             settingsRepo.toggleFavorite(game.key)
@@ -610,6 +668,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun sendTouchAxis(stick: Int, x: Float, y: Float) {
         if (!settings.value.touchControlsEnabled) return
         runCatching { NativeBridge.nativeAxis(stick, x, y) }
+    }
+
+    /**
+     * Tecla do teclado virtual (scan-code DirectInput, ex. `0x11` = DIK_W):
+     * vai para o estado de 256 bytes do `emu-input`, que o guest lê via
+     * `GetDeviceState` do teclado. Mesmo portão dos controles de toque.
+     */
+    fun sendKey(dik: Int, pressed: Boolean) {
+        if (!settings.value.touchControlsEnabled) return
+        if (dik !in 0..255) return
+        runCatching { NativeBridge.nativeKey(dik, pressed) }
     }
 
     fun sendGamepadInput(control: Int, pressed: Boolean) {

@@ -663,6 +663,23 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAxis(
     emu_input::set_axis(stick as u32, x, y);
 }
 
+/// `nativeKey(dik, pressed)`: tecla do teclado virtual (`dik` é o
+/// scan-code DirectInput, ex. `0x11` = DIK_W). Vai para o estado
+/// compartilhado de `emu-input` (`set_key`) — o mesmo estado de 256 bytes
+/// que o `GetDeviceState` do teclado devolve ao guest; é o caminho de
+/// injeção de teclas que já existia no lado Rust (usado no desktop via
+/// `EMU_KEYS`), faltando só esta ponte JNI. Não é um segundo caminho: os
+/// botões do gamepad continuam em `nativeInput`/`set_button`.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
+    _env: JNIEnv,
+    _this: JClass,
+    dik: jint,
+    pressed: jboolean,
+) {
+    emu_input::set_key(dik as u8, pressed == JNI_TRUE);
+}
+
 /// `nativeLastError() -> String`: motivo da última falha de início ("" se
 /// nenhuma). O diálogo de erro mostra esse texto como detalhe.
 #[no_mangle]

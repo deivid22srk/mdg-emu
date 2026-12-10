@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -44,12 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.LogStore
 import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
 import kotlinx.coroutines.launch
@@ -109,8 +110,8 @@ fun AboutScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(inner)
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(MaterialTheme.spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -118,7 +119,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
-                Column(Modifier.padding(22.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineMedium,
@@ -127,7 +128,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         text = stringResource(R.string.app_tagline),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
                     Text(
                         text = stringResource(R.string.about_version, versionName),
                         style = MaterialTheme.typography.labelLarge,
@@ -161,12 +162,12 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             SectionCard(title = stringResource(R.string.about_core_caps)) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.about_core_caps_body),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
                     Text(
                         text = stringResource(R.string.about_limitations_body),
                         style = MaterialTheme.typography.bodySmall,
@@ -176,7 +177,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             SectionCard(title = stringResource(R.string.about_licenses)) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.about_licenses_body),
                         style = MaterialTheme.typography.bodySmall,
@@ -187,8 +188,8 @@ fun AboutScreen(onBack: () -> Unit) {
 
             SectionCard(title = stringResource(R.string.about_logs)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.xl),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
                 ) {
                     Button(
                         onClick = {
@@ -199,7 +200,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.about_export_logs))
                     }
                     FilledTonalButton(
@@ -217,7 +218,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Share, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.about_copy_logs))
                     }
                 }
@@ -225,7 +226,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 if (lines.isEmpty()) {
                     Text(
                         text = stringResource(R.string.about_logs_empty),
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier.padding(MaterialTheme.spacing.xl),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -235,7 +236,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             text = lines.takeLast(24).joinToString("\n"),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(MaterialTheme.spacing.lg),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )
@@ -244,12 +245,12 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             SectionCard(title = stringResource(R.string.about_source)) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.about_source_body),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
                     FilledTonalButton(
                         onClick = {
                             runCatching {
@@ -263,7 +264,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         },
                     ) {
                         Icon(Icons.Filled.Description, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.about_open_source))
                     }
                 }
@@ -274,9 +275,9 @@ fun AboutScreen(onBack: () -> Unit) {
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
-                Row(Modifier.padding(16.dp)) {
+                Row(Modifier.padding(MaterialTheme.spacing.lg)) {
                     Icon(Icons.Filled.Info, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = 8.dp))
+                    Spacer(Modifier.width(MaterialTheme.spacing.lg))
                     Column {
                         Text(
                             text = stringResource(R.string.about_privacy_title),
@@ -290,7 +291,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(80.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }

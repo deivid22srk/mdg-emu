@@ -30,6 +30,7 @@ import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ValueRow
 import com.mdgemu.ui.theme.MdgTheme
+import com.mdgemu.ui.theme.spacing
 
 private val sampleGame = GameEntry(
     name = "Madagascar",
@@ -42,8 +43,9 @@ private val sampleGame = GameEntry(
 private fun ComponentsPreviewLight() {
     MdgTheme(AppSettings(themeMode = ThemeMode.LIGHT, dynamicColor = false)) {
         Surface(color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl), verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
                 AppLogo()
+                // Largura da capa no preview (dimensao de componente, nao espacamento).
                 GameCover(sampleGame, Modifier.width(180.dp))
                 InfoPill("JIT · 720p")
                 RestartBadge()
@@ -60,7 +62,7 @@ private fun SettingsPreviewDark() {
         AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false),
     ) {
         Surface(color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl), verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
                 SectionCard(title = "Aparência") {
                     SwitchRow(
                         title = "Cor dinâmica",
@@ -104,7 +106,8 @@ private fun GamepadPreview() {
                     showFps = true,
                 ),
                 onInput = { _, _ -> },
-                modifier = Modifier.width(640.dp).padding(8.dp),
+                // Largura do preview do gamepad (dimensao de componente, nao espacamento).
+                modifier = Modifier.width(640.dp).padding(MaterialTheme.spacing.sm),
             )
         }
     }

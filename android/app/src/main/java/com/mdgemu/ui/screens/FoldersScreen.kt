@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,13 +35,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
 import com.mdgemu.data.LibraryState
 import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
 import com.mdgemu.ui.rememberFolderPicker
@@ -78,8 +79,8 @@ fun FoldersScreen(
                 .fillMaxSize()
                 .padding(inner)
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(MaterialTheme.spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -87,30 +88,30 @@ fun FoldersScreen(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
-                Column(Modifier.padding(22.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.folders_current),
                         style = MaterialTheme.typography.labelLarge,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sm))
                     Text(
                         text = currentName
                             ?: stringResource(R.string.folders_none),
                         style = MaterialTheme.typography.headlineSmall,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sm))
                     Text(
                         text = stringResource(R.string.folders_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(MaterialTheme.spacing.lg))
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                         Button(
                             onClick = { pickFolder(current?.let(Uri::parse)) },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Filled.CreateNewFolder, contentDescription = null)
-                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Spacer(Modifier.width(MaterialTheme.spacing.sm))
                             Text(stringResource(R.string.action_change_folder))
                         }
                         FilledTonalButton(
@@ -147,27 +148,27 @@ fun FoldersScreen(
             }
 
             SectionCard(title = stringResource(R.string.folders_howto)) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                     Text(
                         text = stringResource(R.string.folders_howto_body),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
                     Text(
                         text = stringResource(R.string.folders_permission_note),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.sm))
                     TextButton(onClick = { viewModel.refreshLibrary() }) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.action_rescan))
                     }
                 }
             }
-            Spacer(Modifier.height(80.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }

@@ -71,6 +71,7 @@ import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
+import com.mdgemu.ui.theme.spacing
 
 @Composable
 fun DetailsScreen(
@@ -135,15 +136,16 @@ fun DetailsScreen(
         val body: @Composable () -> Unit = {
             if (wide) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(inner).padding(24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    modifier = Modifier.fillMaxSize().padding(inner).padding(MaterialTheme.spacing.xxl),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xxxl),
                 ) {
                     Column(
+                        // Largura fixa da coluna lateral no layout largo (dimensão de layout, não espaçamento).
                         modifier = Modifier.width(320.dp).verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         HeroSection(game, effective, favorite)
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(MaterialTheme.spacing.xl))
                         PlayActions(
                             game = game,
                             nativeAvailable = NativeBridge.isAvailable,
@@ -176,11 +178,11 @@ fun DetailsScreen(
                         .fillMaxSize()
                         .padding(inner)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.lg),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     HeroSection(game, effective, favorite)
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.xl))
                     PlayActions(
                         game = game,
                         nativeAvailable = NativeBridge.isAvailable,
@@ -193,7 +195,7 @@ fun DetailsScreen(
                         onOpenFolders = onOpenFolders,
                         onToggleFavorite = { viewModel.toggleFavorite(game) },
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(MaterialTheme.spacing.xxl))
                     DetailsBody(
                         game = game,
                         settings = settings,
@@ -202,7 +204,7 @@ fun DetailsScreen(
                         onOpenSaves = onOpenSaves,
                         onOpenFolders = onOpenFolders,
                     )
-                    Spacer(Modifier.height(80.dp))
+                    // Sem Spacer aqui: o DetailsBody já termina com a folga inferior.
                 }
             }
         }
@@ -222,21 +224,23 @@ private fun HeroSection(
         val decoration = MaterialShapes.Clover4Leaf.toShape()
         Box(
             modifier = Modifier
+                // Decoração atrás da capa (dimensão de componente, não espaçamento).
                 .size(300.dp)
                 .clip(decoration)
                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
         )
         GameCover(
             game = game,
+            // Largura da capa do herói (dimensão de componente, não espaçamento).
             modifier = Modifier.width(220.dp),
             aspectRatio = 3f / 4f,
             cornerRadius = 30,
         )
     }
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(MaterialTheme.spacing.lg))
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
     ) {
         InfoPill(
             text = if (effective.cpuMode == CpuMode.JIT) {
@@ -286,11 +290,11 @@ private fun PlayActions(
             ) {
                 Text(
                     text = stringResource(R.string.game_native_missing_body),
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MaterialTheme.spacing.lg),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
         }
         SplitButtonLayout(
             modifier = Modifier.fillMaxWidth(),
@@ -301,7 +305,7 @@ private fun PlayActions(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(MaterialTheme.spacing.sm))
                     Text(stringResource(R.string.game_play))
                 }
             },
@@ -361,15 +365,13 @@ private fun PlayActions(
                 }
             },
         )
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RestartBadge()
-        }
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
+        RestartBadge()
         Text(
             text = stringResource(R.string.details_apply_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
+            modifier = Modifier.padding(top = MaterialTheme.spacing.sm),
         )
     }
 }
@@ -423,7 +425,7 @@ private fun DetailsBody(
         )
     }
 
-    Spacer(Modifier.height(20.dp))
+    Spacer(Modifier.height(MaterialTheme.spacing.xl))
     SectionCard(
         title = stringResource(R.string.details_about_game),
         modifier = Modifier.fillMaxWidth(),
@@ -451,7 +453,7 @@ private fun DetailsBody(
             onClick = onOpenSaves,
         )
     }
-    Spacer(Modifier.height(80.dp))
+    Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
 }
 
 @Composable

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,8 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -374,7 +373,14 @@ fun ErrorState(
     }
 }
 
-/** Linha rolável de opções com FilterChip (M3 oficial). */
+/**
+ * Fileira de opções com FilterChip (M3 oficial) que QUEBRA em linhas
+ * (FlowRow). Antes era um Row com rolagem horizontal: num drawer estreito
+ * as últimas pílulas ficavam cortadas na borda sem o usuário saber que
+ * dava para rolar (ex.: o "45 fps" cortado em Desempenho). Quebrando em
+ * linhas, todas as opções ficam visíveis de uma vez. `icons` é opcional,
+ * um por opção (null = sem ícone).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OptionPillRow(
@@ -382,13 +388,14 @@ fun OptionPillRow(
     selectedIndex: Int,
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    icons: List<ImageVector?>? = null,
 ) {
-    Row(
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = MaterialTheme.spacing.xs),
         horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
     ) {
         options.forEachIndexed { index, label ->
             key(index, label) {
@@ -396,6 +403,9 @@ fun OptionPillRow(
                     selected = index == selectedIndex,
                     onClick = { onSelected(index) },
                     label = { Text(label) },
+                    leadingIcon = icons?.getOrNull(index)?.let { icon ->
+                        { Icon(icon, contentDescription = null) }
+                    },
                     modifier = Modifier.height(48.dp),
                     shape = MaterialTheme.shapes.small,
                 )

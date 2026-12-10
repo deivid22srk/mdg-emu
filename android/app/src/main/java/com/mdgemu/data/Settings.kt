@@ -35,6 +35,15 @@ data class AppSettings(
     val favorites: Set<String> = emptySet(),
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),
+    /** Modo do overlay de controles (gamepad ou teclado virtual). */
+    val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /** Como o analógico esquerdo do gamepad dispara teclas (off = eixo normal). */
+    val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
+    /** Layout editado do teclado virtual; `null` = padrão ([defaultKeyboardLayout]). */
+    val keyboardLayout: KeyboardLayout? = null,
+    /** Layout editado do gamepad; `null` = overlay como hoje ([GamepadLayout.isDefault]). */
+    val gamepadLayout: GamepadLayout? = null,
+    /** Overrides por jogo (cpu/fps/resolução/tamanho do touch/args/modo/layouts). */
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
     /**
      * Executável escolhido por jogo: chave = pasta do jogo ([GameEntry.groupKey]),
@@ -67,6 +76,12 @@ data class AppSettings(
             // (launch.exe), que não roda no emulador.
             cmdlineArgs = gameOverride?.cmdlineArgs?.takeIf { it.isNotBlank() }
                 ?: defaultCmdlineArgs(gameKey),
+            controlMode = gameOverride?.controlMode ?: controlMode,
+            leftStickKeys = gameOverride?.leftStickKeys ?: leftStickKeys,
+            keyboardLayout = gameOverride?.keyboardLayout ?: keyboardLayout
+                ?: KeyboardLayout(),
+            gamepadLayout = gameOverride?.gamepadLayout ?: gamepadLayout
+                ?: GamepadLayout(),
         )
     }
 
@@ -165,10 +180,20 @@ data class GameOverrides(
     val touchScale: Float? = null,
     /** Argumentos de linha de comando só deste jogo (ex.: `"-C2"`); `null` = nenhum. */
     val cmdlineArgs: String? = null,
+    /** Modo de controles só deste jogo (`null` = usar o global). */
+    val controlMode: ControlMode? = null,
+    /** Mapeamento do analógico esquerdo para teclas (`null` = usar o global). */
+    val leftStickKeys: StickKeyMap? = null,
+    /** Layout do teclado virtual deste jogo (`null` = usar o global). */
+    val keyboardLayout: KeyboardLayout? = null,
+    /** Layout do gamepad deste jogo (`null` = usar o global). */
+    val gamepadLayout: GamepadLayout? = null,
 ) {
     val isEmpty: Boolean
         get() = cpuMode == null && fpsLimit == null && resolution == null &&
-            touchScale == null && cmdlineArgs.isNullOrBlank()
+            touchScale == null && cmdlineArgs.isNullOrBlank() &&
+            controlMode == null && leftStickKeys == null &&
+            keyboardLayout == null && gamepadLayout == null
 }
 
 /** Configuração já resolvida, usada pelo GameSession e pela UI. */
@@ -188,6 +213,14 @@ data class EffectiveSettings(
     val customDriverPath: String? = null,
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `""` = nenhum. */
     val cmdlineArgs: String = "",
+    /** Modo de controles efetivo (gamepad ou teclado virtual). */
+    val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /** Mapeamento do analógico esquerdo para teclas (off = eixo normal). */
+    val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
+    /** Layout efetivo do teclado virtual (o padrão se ninguém editou). */
+    val keyboardLayout: KeyboardLayout = KeyboardLayout(),
+    /** Layout efetivo do gamepad (vazio = overlay como hoje). */
+    val gamepadLayout: GamepadLayout = GamepadLayout(),
 )
 
 /** Opções de resolução para exibição, com labels resolvidos na UI. */

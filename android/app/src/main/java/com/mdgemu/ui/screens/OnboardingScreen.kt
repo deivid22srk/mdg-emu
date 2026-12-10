@@ -23,7 +23,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,15 +33,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
 import com.mdgemu.ui.components.AppLogo
+import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.components.ThemeModeButtonGroup
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.rememberFolderPicker
 import kotlinx.coroutines.launch
@@ -68,10 +67,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = MaterialTheme.spacing.xxl),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = MaterialTheme.spacing.sm),
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButton(onClick = onFinished) {
@@ -95,14 +94,15 @@ fun OnboardingScreen(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = MaterialTheme.spacing.lg),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 repeat(3) { index ->
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 4.dp)
+                            .padding(horizontal = MaterialTheme.spacing.xs)
+                            // Pontos do indicador de pagina (dimensao de componente, nao espacamento; sem token no tema).
                             .size(if (index == pagerState.currentPage) 10.dp else 7.dp)
                             .background(
                                 color = if (index == pagerState.currentPage) {
@@ -117,8 +117,8 @@ fun OnboardingScreen(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = MaterialTheme.spacing.xxl),
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
             ) {
                 if (pagerState.currentPage > 0) {
                     FilledTonalButton(
@@ -127,7 +127,7 @@ fun OnboardingScreen(
                                 pagerState.animateScrollToPage(pagerState.currentPage - 1)
                             }
                         },
-                        modifier = Modifier.weight(1f).height(56.dp),
+                        modifier = Modifier.weight(1f).height(56.dp), // Altura do botao (56dp: dimensao de componente, nao espacamento).
                     ) {
                         Text(stringResource(R.string.action_back))
                     }
@@ -148,7 +148,7 @@ fun OnboardingScreen(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f).height(56.dp),
+                    modifier = Modifier.weight(1f).height(56.dp), // Altura do botao (56dp: dimensao de componente, nao espacamento).
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                     ),
@@ -176,22 +176,22 @@ private fun WelcomePage() {
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         AppLogo(contentDescription = stringResource(R.string.app_name))
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         Text(
             text = stringResource(R.string.onboarding_welcome_title),
             style = MaterialTheme.typography.displaySmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.lg))
         Text(
             text = stringResource(R.string.onboarding_welcome_body),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         OnboardingFeature(
             title = stringResource(R.string.onboarding_feature_library),
             body = stringResource(R.string.onboarding_feature_library_body),
@@ -210,13 +210,13 @@ private fun WelcomePage() {
 @Composable
 private fun OnboardingFeature(title: String, body: String) {
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = MaterialTheme.spacing.sm),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.xs))
             Text(
                 text = body,
                 style = MaterialTheme.typography.bodyMedium,
@@ -233,46 +233,46 @@ private fun FolderPage(folderUri: String?) {
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         Text(
             text = stringResource(R.string.onboarding_folder_title),
             style = MaterialTheme.typography.displaySmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
         Text(
             text = stringResource(R.string.onboarding_folder_body),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            Column(Modifier.padding(22.dp)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
                 Text(
                     text = stringResource(R.string.onboarding_folder_selected_label),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = label ?: stringResource(R.string.onboarding_no_folder),
                     style = MaterialTheme.typography.titleLarge,
                 )
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xl))
         Text(
             text = stringResource(R.string.onboarding_folder_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
         Text(
             text = stringResource(R.string.onboarding_permission_all_files),
             style = MaterialTheme.typography.bodySmall,
@@ -291,14 +291,14 @@ private fun ThemePage(
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
     ) {
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxxl))
         Text(
             text = stringResource(R.string.onboarding_theme_title),
             style = MaterialTheme.typography.displaySmall,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.md))
         Text(
             text = stringResource(R.string.onboarding_theme_body),
             style = MaterialTheme.typography.bodyLarge,
@@ -306,13 +306,13 @@ private fun ThemePage(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xxl))
         ThemeModeButtonGroup(
             selected = settings.themeMode,
             onSelect = onTheme,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.xl))
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -327,7 +327,7 @@ private fun ThemePage(
                 )
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MaterialTheme.spacing.lg))
         Text(
             text = stringResource(R.string.onboarding_theme_footer),
             style = MaterialTheme.typography.bodySmall,
@@ -336,53 +336,12 @@ private fun ThemePage(
     }
 }
 
-/**
- * Duas linhas de ButtonGroup (2+2). Uma única linha de 4 não cabe em 360dp
- * sem cortar "AMOLED" no padding padrão do toggle.
- */
-@Composable
-fun ThemeModeButtonGroup(
-    selected: ThemeMode,
-    onSelect: (ThemeMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    // themeLabel é @Composable: o mapa tem que rodar no escopo de
-    // composição, não dentro do cálculo do remember (não é escopo
-    // @Composable). São 4 rótulos, refeitos só quando o grupo recompõe.
-    val labels = ThemeMode.entries.map { themeLabel(it) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ThemeMode.entries.chunked(2).forEach { row ->
-            ButtonGroup(
-                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                row.forEach { mode ->
-                    toggleableItem(
-                        checked = selected == mode,
-                        label = labels[ThemeMode.entries.indexOf(mode)],
-                        onCheckedChange = { checked -> if (checked) onSelect(mode) },
-                        weight = 1f,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun themeLabel(mode: ThemeMode): String = when (mode) {
-    ThemeMode.SYSTEM -> stringResource(R.string.settings_theme_system)
-    ThemeMode.LIGHT -> stringResource(R.string.settings_theme_light)
-    ThemeMode.DARK -> stringResource(R.string.settings_theme_dark)
-    ThemeMode.AMOLED -> stringResource(R.string.settings_theme_amoled)
-}
-
 @Preview(name = "Onboarding — boas-vindas", widthDp = 390, heightDp = 844)
 @Composable
 private fun WelcomePagePreview() {
     MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {
         Surface {
-            androidx.compose.foundation.layout.Column(Modifier.padding(24.dp)) {
+            androidx.compose.foundation.layout.Column(Modifier.padding(MaterialTheme.spacing.xxl)) {
                 WelcomePage()
             }
         }
