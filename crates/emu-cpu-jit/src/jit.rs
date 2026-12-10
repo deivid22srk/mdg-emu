@@ -134,6 +134,18 @@ pub struct Jit {
     x87_patches: core::cell::RefCell<Vec<(usize, u32)>>,
     /// Algum despacho já veio sem FPU: não remendar novas arestas x87.
     x87_patch_poisoned: core::cell::Cell<bool>,
+    /// Cache direto-mapeado (256 entradas, SEM alocação) das resoluções
+    /// repetidas do resolvedor: saídas dinâmicas (`ret`/`jmp [mem]`, ~8,9M
+    /// chamadas no Antz) e recusas permanentes (`entry_eflags`/flagkind).
+    /// Chave: hash(bl_addr, target_eip); validação: geração do Jit (muda
+    /// no `invalidate`) + época da página do alvo. Sucessos estáticos NÃO
+    /// usam o caminho rápido (precisam cair no caminho lento p/ remendar
+    /// o BL->B na primeira vez; depois disso nem chegam aqui).
+    // Boxado: o `Machine` move o `Jit` inteiro a cada despacho
+    // (`Option::take`), e 10KB inline viraram ~100GB de memcpy numa
+    // medição (2x mais lento) — alocado uma vez, ponteiro se move.
+    resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 256]>>,
+    resolve_gen: core::cell::Cell<u64>,
     resolve_dynexit: core::cell::Cell<u64>,
     resolve_no_cache: core::cell::Cell<u64>,
     resolve_ok_unpatched_other: core::cell::Cell<u64>,
@@ -296,6 +308,33 @@ static mut CHAIN_JIT: *const Jit = core::ptr::null();
 #[cfg(target_arch = "aarch64")]
 static mut CHAIN_FPU: *mut emu_cpu::x87::Fpu = core::ptr::null_mut();
 
+/// Entrada do cache direto-mapeado do resolvedor (ver `Jit::resolve_cache`).
+#[derive(Clone, Copy)]
+struct ResolveEntry {
+    bl: u64,
+    eip: u32,
+    epoch: u32,
+    gen: u64,
+    target: *mut u8,
+    writes: bool,
+    has_x87: bool,
+    is_dyn: bool,
+    valid: bool,
+}
+impl ResolveEntry {
+    const EMPTY: Self = ResolveEntry {
+        bl: 0,
+        eip: 0,
+        epoch: 0,
+        gen: 0,
+        target: core::ptr::null_mut(),
+        writes: false,
+        has_x87: false,
+        is_dyn: false,
+        valid: false,
+    };
+}
+
 /// Resolve um elo de encadeamento: o código gerado chama com o EIP-alvo já
 /// no slot 8 do array (`array[8]`) e o endereço do `bl` em `bl_addr`
 /// (passado em `X3` pelo `adr` da sequência de encadeamento).
@@ -329,6 +368,46 @@ unsafe extern "C" fn chain_resolve(
             return core::ptr::null_mut();
         }
         let target_eip = *array.add(8);
+        // Época atual da página do alvo (0 sem tabela, nos testes) — usada
+        // pelo cache abaixo e pela checagem de época do caminho lento.
+        let cur_epoch = if !jit.epoch_table.is_null() {
+            let page = target_eip as usize / 4096;
+            if page < jit.epoch_len {
+                *jit.epoch_table.add(page)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let cache_idx = (((bl_addr >> 2) as u32) ^ target_eip.rotate_left(17)) as usize & 255;
+        {
+            let cache = &mut *jit.resolve_cache.get();
+            let ent = cache[cache_idx];
+            if ent.valid
+                && ent.gen == jit.resolve_gen.get()
+                && ent.bl == bl_addr
+                && ent.eip == target_eip
+                && ent.epoch == cur_epoch
+                && (ent.is_dyn || ent.target.is_null())
+            {
+                // Caminho rápido: saída dinâmica repetida ou recusa
+                // permanente — replica os efeitos laterais do caminho lento.
+                if *array.add(W_DYN_EXIT) != 0 {
+                    *array.add(W_DYN_EXIT) = 0;
+                }
+                if ent.has_x87 {
+                    if CHAIN_FPU.is_null() {
+                        return core::ptr::null_mut();
+                    }
+                    jit.chain_has_x87.set(true);
+                }
+                if ent.writes {
+                    jit.chain_wrote_mem.set(jit.chain_wrote_mem.get() | ent.writes);
+                }
+                return ent.target;
+            }
+        }
         let s = slot(target_eip);
         let cached = jit.table[s];
         if cached == CACHE_EMPTY {
@@ -353,6 +432,18 @@ unsafe extern "C" fn chain_resolve(
             || c.first_flag_kind == KIND_INC
             || c.first_flag_kind == KIND_DEC
         {
+            let cache = &mut *jit.resolve_cache.get();
+            cache[cache_idx] = ResolveEntry {
+                bl: bl_addr,
+                eip: target_eip,
+                epoch: cur_epoch,
+                gen: jit.resolve_gen.get(),
+                target: core::ptr::null_mut(),
+                writes: false,
+                has_x87: false,
+                is_dyn: false,
+                valid: true,
+            };
             return core::ptr::null_mut();
         }
         // Idem para `jcc` decidido pelo slot de EFLAGS de entrada: numa
@@ -362,21 +453,25 @@ unsafe extern "C" fn chain_resolve(
         if c.entry_eflags {
             jit.resolve_refuse_entry_eflags
                 .set(jit.resolve_refuse_entry_eflags.get() + 1);
+            let cache = &mut *jit.resolve_cache.get();
+            cache[cache_idx] = ResolveEntry {
+                bl: bl_addr,
+                eip: target_eip,
+                epoch: cur_epoch,
+                gen: jit.resolve_gen.get(),
+                target: core::ptr::null_mut(),
+                writes: false,
+                has_x87: false,
+                is_dyn: false,
+                valid: true,
+            };
             return core::ptr::null_mut();
         }
         // Época da página do alvo: se o jogo reescreveu o código desde a
         // compilação, o bloco está obsoleto (auto-patch). Sem tabela
         // (testes), pula a checagem — a arena é estática no teste.
-        if !jit.epoch_table.is_null() {
-            let page = target_eip as usize / 4096;
-            let cur = if page < jit.epoch_len {
-                *jit.epoch_table.add(page)
-            } else {
-                0
-            };
-            if cur != c.page_epoch {
-                return core::ptr::null_mut();
-            }
+        if !jit.epoch_table.is_null() && cur_epoch != c.page_epoch {
+            return core::ptr::null_mut();
         }
         // Alvo x87: os slots da FPU são sincronizados pelo `run_block` no
         // início de TODO despacho com FPU (custo aceito em troca de poder
@@ -415,6 +510,18 @@ unsafe extern "C" fn chain_resolve(
         if unsafe { *array.add(W_DYN_EXIT) != 0 } {
             unsafe { *array.add(W_DYN_EXIT) = 0 };
             jit.resolve_dynexit.set(jit.resolve_dynexit.get() + 1);
+            let cache = &mut *jit.resolve_cache.get();
+            cache[cache_idx] = ResolveEntry {
+                bl: bl_addr,
+                eip: target_eip,
+                epoch: cur_epoch,
+                gen: jit.resolve_gen.get(),
+                target,
+                writes: c.writes_mem,
+                has_x87: c.has_x87,
+                is_dyn: true,
+                valid: true,
+            };
             return target;
         }
         // Remenda o `bl` para um `b` direto ao alvo (mesmo campo de offset
@@ -1279,6 +1386,8 @@ impl Jit {
             resolve_x87_unpatched: core::cell::Cell::new(0),
             x87_patches: core::cell::RefCell::new(Vec::with_capacity(1 << 16)),
             x87_patch_poisoned: core::cell::Cell::new(false),
+            resolve_cache: Box::new(core::cell::UnsafeCell::new([ResolveEntry::EMPTY; 256])),
+            resolve_gen: core::cell::Cell::new(1),
             resolve_dynexit: core::cell::Cell::new(0),
             resolve_no_cache: core::cell::Cell::new(0),
             resolve_ok_unpatched_other: core::cell::Cell::new(0),
@@ -1425,6 +1534,7 @@ impl Jit {
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
     pub fn invalidate(&mut self) {
+        self.resolve_gen.set(self.resolve_gen.get().wrapping_add(1));
         self.x87_patches.borrow_mut().clear();
         self.x87_patch_poisoned.set(false);
         for v in self.table.iter_mut() {
