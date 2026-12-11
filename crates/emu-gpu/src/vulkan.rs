@@ -19,6 +19,127 @@ use emu_api::{EmuError, EmuResult};
 
 use crate::spirv;
 
+/// Alocador free-list simples (estilo VMA, só CPU — sem Vulkan) sobre um
+/// intervalo `[0, capacity)`: blocos ordenados por offset, first-fit com
+/// alinhamento, split do resto e coalescência de vizinhos livres no
+/// `free`. Usado hoje pelo anel de staging (buffers HOST_VISIBLE
+/// temporários); buffers de recurso (VB/IB de jogo, texturas) seguem com
+/// alocação dedicada — ver o relatório do agente de texturas/memória.
+struct FreeBlock {
+    offset: u64,
+    size: u64,
+    free: bool,
+}
+
+struct FreeListAllocator {
+    blocks: Vec<FreeBlock>,
+    capacity: u64,
+}
+
+impl FreeListAllocator {
+    fn new(capacity: u64) -> Self {
+        Self {
+            blocks: if capacity > 0 {
+                vec![FreeBlock { offset: 0, size: capacity, free: true }]
+            } else {
+                Vec::new()
+            },
+            capacity,
+        }
+    }
+
+    fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    #[allow(dead_code)] // usado pelos testes do alocador
+    fn free_bytes(&self) -> u64 {
+        self.blocks.iter().filter(|b| b.free).map(|b| b.size).sum()
+    }
+
+    /// Aloca `size` bytes com alinhamento `align` (potência de 2);
+    /// devolve o offset ou `None` se nenhum bloco livre serve.
+    fn alloc(&mut self, size: u64, align: u64) -> Option<u64> {
+        if size == 0 || !align.is_power_of_two() {
+            return None;
+        }
+        for i in 0..self.blocks.len() {
+            if !self.blocks[i].free {
+                continue;
+            }
+            let start = self.blocks[i].offset.next_multiple_of(align);
+            let end = start.checked_add(size)?;
+            let block_end = self.blocks[i].offset + self.blocks[i].size;
+            if end > block_end {
+                continue;
+            }
+            let old_off = self.blocks[i].offset;
+            let mut parts: Vec<FreeBlock> = Vec::new();
+            if start > old_off {
+                parts.push(FreeBlock { offset: old_off, size: start - old_off, free: true });
+            }
+            parts.push(FreeBlock { offset: start, size, free: false });
+            if end < block_end {
+                parts.push(FreeBlock { offset: end, size: block_end - end, free: true });
+            }
+            let n_old = 1;
+            let new_parts: Vec<FreeBlock> = parts;
+            self.blocks.splice(i..i + n_old, new_parts);
+            return Some(start);
+        }
+        None
+    }
+
+    /// Libera o bloco que começa em `offset` (false se inválido/já livre),
+    /// coalescendo com os vizinhos livres.
+    fn free(&mut self, offset: u64) -> bool {
+        let Some(i) = self.blocks.iter().position(|b| b.offset == offset) else {
+            return false;
+        };
+        if self.blocks[i].free {
+            return false;
+        }
+        self.blocks[i].free = true;
+        // Coalesce com o seguinte.
+        if i + 1 < self.blocks.len() && self.blocks[i + 1].free {
+            let sz = self.blocks[i + 1].size;
+            self.blocks[i].size += sz;
+            self.blocks.remove(i + 1);
+        }
+        // Coalesce com o anterior.
+        if i > 0 && self.blocks[i - 1].free {
+            let sz = self.blocks[i].size;
+            self.blocks[i - 1].size += sz;
+            self.blocks.remove(i);
+        }
+        true
+    }
+}
+
+/// Anel de staging persistente: UM buffer host-visible mapeado uma vez,
+/// fatiado pelo `FreeListAllocator`. Slots só voltam ao free-list quando
+/// o fence do submit que os leu sinaliza (`wait_pending` recolhe
+/// `pending_frees`) — reaproveita a aposentadoria existente, adaptada:
+/// aqui a espera só acontece quando não há slot livre (wrap/anel cheio),
+/// nunca a cada upload.
+struct StagingRing {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    size: u64,
+    /// Ponteiro do mapeamento persistente (como `scratch_mapped`: usize).
+    mapped: usize,
+    alloc: FreeListAllocator,
+    /// Slots já submetidos aguardando o fence para voltar ao free-list.
+    pending_frees: Vec<u64>,
+}
+
+/// Empréstimo de staging de um upload: slot do anel ou buffer dedicado
+/// (fallback quando o anel não pôde ser criado/crescer — caminho antigo).
+enum StagingLease {
+    Ring { offset: u64, size: u64 },
+    Owned { buffer: vk::Buffer, memory: vk::DeviceMemory, ptr: usize },
+}
+
 /// Um buffer real no device (host-visible, para `UpdateBuffer` copiar).
 struct VkBuffer {
     buffer: vk::Buffer,
@@ -35,6 +156,9 @@ struct VkTexture {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     descriptor_set: vk::DescriptorSet,
+    /// Pool dono do `descriptor_set` (liberado no destroy via
+    /// `free_descriptor_sets`; pools têm `FREE_DESCRIPTOR_SET`).
+    descriptor_pool: vk::DescriptorPool,
     /// Formato D3D original (para a conversão na CPU em `update_texture`).
     format: TextureFormat,
     /// Formato Vulkan da imagem (o da conversão, se houver).
@@ -356,7 +480,7 @@ pub struct VulkanGpu {
     /// Layout de descriptor set das texturas (binding 0, sampler combinado).
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
     /// Pool dos descriptor sets das texturas (1024 sets).
-    descriptor_pool: Option<vk::DescriptorPool>,
+    descriptor_pools: Vec<vk::DescriptorPool>,
     /// Sampler compartilhado (LINEAR, WRAP, só mip 0 — as texturas têm 1 mip).
     sampler: Option<vk::Sampler>,
     /// Estado de blend corrente (`SetBlend`; fotografado por draw).
@@ -438,6 +562,15 @@ pub struct VulkanGpu {
     /// após o submit é use-after-free na fila e corrompe uploads
     /// consecutivos de forma não-determinística, medido no teste de cubo).
     retired_staging: Vec<(vk::Buffer, vk::DeviceMemory)>,
+    /// Anel de staging reutilizável (criado sob demanda no 1º upload).
+    staging_ring: Option<StagingRing>,
+    /// Nº de `vkAllocateMemory` do anel (crescimento) — telemetria/teste
+    /// de reuso: N uploads normais não devem incrementar.
+    staging_ring_allocs: u64,
+    staging_uploads_via_ring: u64,
+    staging_uploads_owned: u64,
+    /// Nº de submits de upload de textura (cadeia mip = 1).
+    staging_submits: u64,
     /// Mapeamento persistente da arena de scratch corrente (memória → ptr):
     /// o `prepara_vertices` mapeava e desmapeava a arena a cada draw.
     /// Mapear uma vez por arena troca isso por uma comparação de handle.
@@ -1042,7 +1175,7 @@ impl VulkanGpu {
             frame_pending: false,
             textures: HashMap::new(),
             descriptor_set_layout: None,
-            descriptor_pool: None,
+            descriptor_pools: Vec::new(),
             sampler: None,
             blend: (false, Blend::One, Blend::Zero),
             unsupported_tex_logged: HashSet::new(),
@@ -1076,6 +1209,11 @@ impl VulkanGpu {
             scratch_offset: 0,
             retired_scratch: Vec::new(),
             retired_staging: Vec::new(),
+            staging_ring: None,
+            staging_ring_allocs: 0,
+            staging_uploads_via_ring: 0,
+            staging_uploads_owned: 0,
+            staging_submits: 0,
             scratch_mapped: None,
             ib_ranges: HashMap::new(),
             pipelines: HashMap::new(),
@@ -1796,6 +1934,14 @@ impl VulkanGpu {
                 self.device.free_memory(mem, None);
             }
         }
+        // Slots do anel cuja leitura já terminou voltam ao free-list
+        // (com coalescência) — é a aposentadoria por slot do anel.
+        if let Some(ring) = &mut self.staging_ring {
+            let pending: Vec<u64> = ring.pending_frees.drain(..).collect();
+            for off in pending {
+                ring.alloc.free(off);
+            }
+        }
         Ok(())
     }
 
@@ -2046,22 +2192,30 @@ impl VulkanGpu {
         Ok(layout)
     }
 
-    /// Pool dos descriptor sets das texturas (1024 sets).
-    fn descriptor_pool(&mut self) -> EmuResult<vk::DescriptorPool> {
-        if let Some(p) = self.descriptor_pool {
-            return Ok(p);
-        }
+    /// Cria UM pool de 1024 sets com `FREE_DESCRIPTOR_SET` e o registra
+    /// (o último da lista é o corrente). Pools extras são criados sob
+    /// demanda quando o corrente lota — estourar o pool nunca derruba a
+    /// criação de textura (antes propagava Err e vazava a imagem).
+    fn descriptor_pool_new(&mut self) -> EmuResult<vk::DescriptorPool> {
         let size = vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1024);
         let ci = vk::DescriptorPoolCreateInfo::default()
+            .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
             .pool_sizes(std::slice::from_ref(&size))
             .max_sets(1024);
         // SAFETY: create_info válido.
         let pool = unsafe { self.device.create_descriptor_pool(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_descriptor_pool: {e}")))?;
-        self.descriptor_pool = Some(pool);
+        self.descriptor_pools.push(pool);
         Ok(pool)
+    }
+
+    fn descriptor_pool_current(&mut self) -> EmuResult<vk::DescriptorPool> {
+        if let Some(p) = self.descriptor_pools.last() {
+            return Ok(*p);
+        }
+        self.descriptor_pool_new()
     }
 
     /// Sampler compartilhado das texturas: LINEAR, WRAP, só o mip 0 (as
@@ -2089,31 +2243,209 @@ impl VulkanGpu {
     }
 
     /// Aloca um descriptor set para uma textura e o aponta para
-    /// (`view`, sampler compartilhado).
-    fn texture_descriptor_set(&mut self, view: vk::ImageView) -> EmuResult<vk::DescriptorSet> {
+    /// (`view`, sampler compartilhado). Devolve `(set, pool_dono)` — o
+    /// pool vai para a textura para o destroy liberar o set. Se o pool
+    /// corrente lotar (`ERROR_OUT_OF_POOL_MEMORY`), cria um pool extra
+    /// de 1024 e tenta de novo (não propaga o estouro).
+    fn texture_descriptor_set(
+        &mut self,
+        view: vk::ImageView,
+    ) -> EmuResult<(vk::DescriptorSet, vk::DescriptorPool)> {
         let layout = self.descriptor_set_layout()?;
-        let pool = self.descriptor_pool()?;
         let sampler = self.sampler()?;
-        let ai = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
-            .set_layouts(std::slice::from_ref(&layout));
-        // SAFETY: pool/layout válidos.
-        let sets = unsafe { self.device.allocate_descriptor_sets(&ai) }
-            .map_err(|e| EmuError::Gpu(format!("allocate_descriptor_sets: {e}")))?;
-        let set = sets[0];
-        let image_info = vk::DescriptorImageInfo::default()
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .image_view(view)
-            .sampler(sampler);
-        let write = vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .dst_binding(0)
-            .dst_array_element(0)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(std::slice::from_ref(&image_info));
-        // SAFETY: set/view/sampler válidos.
-        unsafe { self.device.update_descriptor_sets(&[write], &[]) };
-        Ok(set)
+        for attempt in 0..2 {
+            let pool = self.descriptor_pool_current()?;
+            let ai = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(std::slice::from_ref(&layout));
+            // SAFETY: pool/layout válidos.
+            let sets = match unsafe { self.device.allocate_descriptor_sets(&ai) } {
+                Ok(s) => s,
+                Err(e) if e == vk::Result::ERROR_OUT_OF_POOL_MEMORY && attempt == 0 => {
+                    self.descriptor_pool_new()?;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(EmuError::Gpu(format!(
+                        "allocate_descriptor_sets: {e}"
+                    )))
+                }
+            };
+            let set = sets[0];
+            let image_info = vk::DescriptorImageInfo::default()
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image_view(view)
+                .sampler(sampler);
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .dst_array_element(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(std::slice::from_ref(&image_info));
+            // SAFETY: set/view/sampler válidos.
+            unsafe { self.device.update_descriptor_sets(&[write], &[]) };
+            return Ok((set, pool));
+        }
+        Err(EmuError::Gpu("allocate_descriptor_sets: pool cheio".into()))
+    }
+
+    /// Cria o anel de staging com `size` bytes (um `vkAllocateMemory`) e
+    /// o mapeia uma vez (persistente, como a arena de scratch).
+    fn staging_ring_create(&mut self, size: u64) -> EmuResult<()> {
+        let size = size.max(1);
+        let (buffer, memory) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            size,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+        )?;
+        // SAFETY: memória host-visible + coerente, recém-criada.
+        let ptr = unsafe {
+            self.device
+                .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory (anel staging): {e}")))?
+        };
+        self.staging_ring_allocs += 1;
+        self.staging_ring = Some(StagingRing {
+            buffer,
+            memory,
+            size,
+            mapped: ptr as usize,
+            alloc: FreeListAllocator::new(size),
+            pending_frees: Vec::new(),
+        });
+        Ok(())
+    }
+
+    /// Destrói o anel. Pré-condição: nada em voo lendo o buffer (quem
+    /// chama esperou o fence ou está no Drop com o device idle).
+    fn staging_ring_destroy(&mut self) {
+        if let Some(ring) = self.staging_ring.take() {
+            // SAFETY: mapeamento nosso, ainda não desmapeado.
+            unsafe {
+                self.device.unmap_memory(ring.memory);
+                self.device.destroy_buffer(ring.buffer, None);
+                self.device.free_memory(ring.memory, None);
+            }
+        }
+    }
+
+    /// Adquire um slot de staging de `size` bytes para escrita imediata
+    /// da CPU. Caminho feliz: slot do anel persistente (sem
+    /// alloc/map por upload). Se o anel estiver cheio de slots em voo,
+    /// espera SÓ o fence em voo (`wait_pending` recolhe os slots) e
+    /// tenta de novo; se o upload excede o anel, cresce o anel (esperando
+    /// antes de destruir o antigo). Qualquer falha de criação do anel cai
+    /// para o buffer dedicado do caminho antigo (`Owned`, aposentado em
+    /// `retired_staging`) — nunca derruba o upload por isso.
+    fn staging_acquire(&mut self, size: usize) -> EmuResult<StagingLease> {
+        const RING_BASE: u64 = 4 * 1024 * 1024;
+        const ALIGN: u64 = 256;
+        let size = size.max(1) as u64;
+        let owned_fallback = |gpu: &mut Self| -> EmuResult<StagingLease> {
+            let (buffer, memory) = create_host_buffer(
+                &gpu.instance,
+                &gpu.device,
+                gpu.physical,
+                size,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+            )?;
+            // SAFETY: memória host-visible + coerente, recém-criada.
+            let ptr = unsafe {
+                gpu.device
+                    .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+                    .map_err(|e| EmuError::Gpu(format!("map_memory (staging): {e}")))?
+            };
+            gpu.staging_uploads_owned += 1;
+            Ok(StagingLease::Owned { buffer, memory, ptr: ptr as usize })
+        };
+        if self.staging_ring.is_none() {
+            let want = RING_BASE.max(size.next_power_of_two());
+            if self.staging_ring_create(want).is_err() {
+                let _ = self.staging_ring.take();
+                return owned_fallback(self);
+            }
+        }
+        // Upload maior que o anel inteiro: cresce (espera 1ª p/ não
+        // destruir buffer que a GPU ainda lê).
+        if size.next_multiple_of(ALIGN) > self.staging_ring.as_ref().unwrap().alloc.capacity() {
+            if size <= 256 * 1024 * 1024 {
+                self.wait_pending()?;
+                self.staging_ring_destroy();
+                let want = RING_BASE.max(size.next_power_of_two());
+                if self.staging_ring_create(want).is_err() {
+                    let _ = self.staging_ring.take();
+                    return owned_fallback(self);
+                }
+            } else {
+                return owned_fallback(self);
+            }
+        }
+        if let Some(off) = self
+            .staging_ring
+            .as_mut()
+            .and_then(|r| r.alloc.alloc(size, ALIGN))
+        {
+            self.staging_uploads_via_ring += 1;
+            return Ok(StagingLease::Ring { offset: off, size });
+        }
+        // Anel cheio/fragmentado com slots em voo: espera o submit em voo
+        // (único fence) e recolhe os slots aposentados; tenta de novo.
+        self.wait_pending()?;
+        if let Some(ring) = &mut self.staging_ring {
+            if let Some(off) = ring.alloc.alloc(size, ALIGN) {
+                self.staging_uploads_via_ring += 1;
+                return Ok(StagingLease::Ring { offset: off, size });
+            }
+        }
+        // Fragmentação residual (buracos < size): dedicado p/ este upload.
+        owned_fallback(self)
+    }
+
+    fn staging_buffer(&self, lease: &StagingLease) -> vk::Buffer {
+        match lease {
+            StagingLease::Ring { .. } => self.staging_ring.as_ref().unwrap().buffer,
+            StagingLease::Owned { buffer, .. } => *buffer,
+        }
+    }
+
+    /// Offset base do slot no buffer (0 no dedicado; o offset do anel no
+    /// reutilizável) — somado aos offsets relativos dos níveis.
+    fn staging_base(&self, lease: &StagingLease) -> u64 {
+        match lease {
+            StagingLease::Ring { offset, .. } => *offset,
+            StagingLease::Owned { .. } => 0,
+        }
+    }
+
+    /// Ponteiro host do início do slot (escrita imediata no acquire).
+    fn staging_ptr(&self, lease: &StagingLease) -> *mut u8 {
+        match lease {
+            StagingLease::Ring { offset, .. } => {
+                (self.staging_ring.as_ref().unwrap().mapped + *offset as usize) as *mut u8
+            }
+            StagingLease::Owned { ptr, .. } => *ptr as *mut u8,
+        }
+    }
+
+    /// Aposenta o slot após o submit: slot do anel volta ao free-list no
+    /// próximo `wait_pending` (fence do submit); o dedicado vai para
+    /// `retired_staging` como antes.
+    fn staging_retire(&mut self, lease: StagingLease) {
+        match lease {
+            StagingLease::Ring { offset, .. } => {
+                if let Some(ring) = &mut self.staging_ring {
+                    ring.pending_frees.push(offset);
+                }
+            }
+            StagingLease::Owned { buffer, memory, ptr } => {
+                // SAFETY: mapeamento nosso deste buffer dedicado.
+                unsafe { self.device.unmap_memory(memory) };
+                let _ = ptr;
+                self.retired_staging.push((buffer, memory));
+            }
+        }
     }
 
     /// Grava um comando único no `self.cmd` e espera a fence. Usado pelos
@@ -2302,51 +2634,175 @@ impl VulkanGpu {
         if bpp == 0 || eff_pitch == 0 {
             return Ok(());
         }
-        // Formato comprimido: linhas apertadas por bloco (rowLength 0).
-        let buffer_row_length = if is_astc { 0 } else { eff_pitch / bpp };
-        // Staging buffer host-visible (destruído após o submit — o comando
-        // já foi esperado, então nada mais o referencia).
-        let (staging, staging_mem) = create_host_buffer(
-            &self.instance,
-            &self.device,
-            self.physical,
-            bytes.len() as u64,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-        )?;
-        // SAFETY: memória host-visible + coerente; intervalo verificado.
-        unsafe {
-            let ptr = self
-                .device
-                .map_memory(staging_mem, 0, bytes.len() as u64, vk::MemoryMapFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-            self.device.unmap_memory(staging_mem);
+        // Cadeia mip num submit só (textura nova `desc_levels<=1`): em vez
+        // de um `update_texture` recursivo por nível (1 staging + 1 submit
+        // + 2 barreiras por nível — ~10 submits numa 512²), todos os
+        // níveis vão concatenados num staging único e sobem em UM
+        // `record_one_time` (1 slot do anel, 1 submit, 1 par de barreiras
+        // cobrindo a faixa contígua de níveis). Escolha vs `cmd_blit_image`
+        // na GPU: o blit LINEAR mudaria o filtro (box atual → bilinear do
+        // driver, qualidade diferente da cadeia histórica/testada), exige
+        // `TRANSFER_SRC` + features `BLIT_SRC/LINEAR filter support` OPTIMAL
+        // que teriam de ser sondadas por formato, e NÃO vale para ASTC
+        // (formato comprimido não faz blit — os níveis ASTC continuam
+        // transcodificados na CPU de qualquer jeito). Concatenar mantém o
+        // box-filter bit a bit (BGRA e ASTC), elimina os submits e as
+        // alocações por nível, e o custo restante (downsample+transcode
+        // na CPU) é o mesmo de antes.
+        struct LevelCopy {
+            level: u32,
+            w: u32,
+            h: u32,
+            vk_bytes: Vec<u8>,
+            row_length: u32,
+            dst_offset: (u32, u32),
+            dst_z: u32,
+            depth: u32,
         }
-        // A barreira cobre só a camada enviada (a face do cubo) — as
-        // outras faces continuam legíveis em `SHADER_READ_ONLY_OPTIMAL`.
-        // Volumes 3D têm 1 layer; a faixa de fatias vive no `z` da
-        // região de cópia, não no range.
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .base_mip_level(mip)
-            .level_count(1)
-            .base_array_layer(match kind {
-                TextureKind::Cube => layer,
-                _ => 0,
-            })
-            .layer_count(1);
-        let old_layout = layout;
-        let copy_layer = match kind {
-            TextureKind::Cube => layer,
-            _ => 0,
-        };
         let copy_z = match kind {
             TextureKind::Volume => offset_z,
             _ => 0,
         };
-        let copy_depth = slices;
+        let want_mips = mip == 0
+            && !src_bgra_mip
+            && kind != TextureKind::Volume
+            && tex_levels > 1
+            && self
+                .textures
+                .get(&texture)
+                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
+                .unwrap_or(false)
+            && (vk_format == vk::Format::B8G8R8A8_UNORM
+                || (is_astc && bgra_mip_src.is_some()));
+        let row_length0 = if is_astc { 0 } else { eff_pitch / bpp };
+        let mut levels: Vec<LevelCopy> = Vec::new();
+        if want_mips {
+            // Fonte BGRA do box-downsample: nível 0 decodificado (ASTC) ou
+            // os próprios bytes convertidos (BGRA). Idêntico ao caminho
+            // recursivo antigo.
+            let (mut cur, mut cur_pitch) = if is_astc {
+                let (b, p) = bgra_mip_src.clone().unwrap();
+                (b, p)
+            } else {
+                (bytes.clone(), eff_pitch)
+            };
+            levels.push(LevelCopy {
+                level: 0,
+                w: extent.width,
+                h: extent.height,
+                vk_bytes: bytes,
+                row_length: row_length0,
+                dst_offset: offset,
+                dst_z: copy_z,
+                depth: slices,
+            });
+            let (mut cw, mut ch) = (extent.width, extent.height);
+            let mut level = 1u32;
+            while level < tex_levels && (cw > 1 || ch > 1) {
+                let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+                let next = box_downsample_bgra(&cur, cur_pitch, cw, ch, nw, nh);
+                let pitch = nw * 4;
+                let (vk_bytes, row_length) = if is_astc {
+                    let b = crate::astc::transcode_bgra_image(&next, pitch, nw, nh);
+                    (b, 0)
+                } else {
+                    (next.clone(), nw)
+                };
+                levels.push(LevelCopy {
+                    level,
+                    w: nw,
+                    h: nh,
+                    vk_bytes,
+                    row_length,
+                    dst_offset: (0, 0),
+                    dst_z: 0,
+                    depth: 1,
+                });
+                cur = next;
+                cur_pitch = pitch;
+                cw = nw;
+                ch = nh;
+                level += 1;
+            }
+        } else {
+            levels.push(LevelCopy {
+                level: mip,
+                w: extent.width,
+                h: extent.height,
+                vk_bytes: bytes,
+                row_length: row_length0,
+                dst_offset: offset,
+                dst_z: copy_z,
+                depth: slices,
+            });
+        }
+        // Offsets relativos de cada nível no staging (alinhamento 256,
+        // mesmo do slot do anel) e total p/ adquirir o slot.
+        let mut rel_offsets: Vec<u64> = Vec::with_capacity(levels.len());
+        let mut total: u64 = 0;
+        for l in &levels {
+            total = total.next_multiple_of(256);
+            rel_offsets.push(total);
+            total += l.vk_bytes.len() as u64;
+        }
+        // Staging pelo anel reutilizável (fallback dedicado em
+        // `staging_acquire` se o anel falhar). Escrita host antes do
+        // submit: o slot veio do free-list (nunca de um slot em voo — os
+        // pendentes só voltam no `wait_pending`), então não há corrida
+        // com a leitura da GPU do submit anterior.
+        let lease = self.staging_acquire(total as usize)?;
+        let staging_buf = self.staging_buffer(&lease);
+        let base = self.staging_base(&lease);
+        let ptr = self.staging_ptr(&lease);
+        // SAFETY: slot de `total` bytes mapeado/escritável; intervalos
+        // calculados acima a partir dos tamanhos reais dos níveis.
+        unsafe {
+            for (l, rel) in levels.iter().zip(&rel_offsets) {
+                std::ptr::copy_nonoverlapping(
+                    l.vk_bytes.as_ptr(),
+                    ptr.add(*rel as usize),
+                    l.vk_bytes.len(),
+                );
+            }
+        }
+        let copy_layer = match kind {
+            TextureKind::Cube => layer,
+            _ => 0,
+        };
+        // Faixa contígua de níveis (cadeia gerada começa no 0; upload
+        // avulso é 1 nível) — uma única barreira de ida e uma de volta.
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(mip)
+            .level_count(levels.len() as u32)
+            .base_array_layer(copy_layer)
+            .layer_count(1);
+        let old_layout = layout;
+        let regions: Vec<vk::BufferImageCopy> = levels
+            .iter()
+            .zip(&rel_offsets)
+            .map(|(l, rel)| {
+                vk::BufferImageCopy::default()
+                    .buffer_offset(base + *rel)
+                    .buffer_row_length(l.row_length)
+                    .buffer_image_height(0)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: l.level,
+                        base_array_layer: copy_layer,
+                        layer_count: 1,
+                    })
+                    .image_offset(vk::Offset3D {
+                        x: l.dst_offset.0 as i32,
+                        y: l.dst_offset.1 as i32,
+                        z: l.dst_z as i32,
+                    })
+                    .image_extent(vk::Extent3D { width: l.w, height: l.h, depth: l.depth })
+            })
+            .collect();
         let res = self.record_one_time(|device, cmd| {
-            // SAFETY: objetos válidos; o comando é one-time e esperado.
+            // SAFETY: objetos válidos; o comando é one-time e submetido
+            // logo após (o slot só é recolhido após o fence).
             unsafe {
                 let to_dst = vk::ImageMemoryBarrier::default()
                     .old_layout(old_layout)
@@ -2366,32 +2822,12 @@ impl VulkanGpu {
                     &[],
                     &[to_dst],
                 );
-                let region = vk::BufferImageCopy::default()
-                    .buffer_offset(0)
-                    .buffer_row_length(buffer_row_length)
-                    .buffer_image_height(0)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: mip,
-                        base_array_layer: copy_layer,
-                        layer_count: 1,
-                    })
-                    .image_offset(vk::Offset3D {
-                        x: offset.0 as i32,
-                        y: offset.1 as i32,
-                        z: copy_z as i32,
-                    })
-                    .image_extent(vk::Extent3D {
-                        width: extent.width,
-                        height: extent.height,
-                        depth: copy_depth,
-                    });
                 device.cmd_copy_buffer_to_image(
                     cmd,
-                    staging,
+                    staging_buf,
                     image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[region],
+                    &regions,
                 );
                 let to_read = vk::ImageMemoryBarrier::default()
                     .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
@@ -2414,102 +2850,18 @@ impl VulkanGpu {
             }
             Ok(())
         });
-        // O comando foi só submetido (fence pode estar pendente): aposenta
-        // o staging p/ destruição após o próximo `wait_pending` — destruir
-        // já era use-after-free na fila (uploads seguidos se corrompiam).
-        self.retired_staging.push((staging, staging_mem));
+        if res.is_ok() {
+            self.staging_submits += 1;
+        }
+        // Aposenta o slot (anel: volta no próximo `wait_pending`; dedicado:
+        // `retired_staging` como antes) antes de propagar erro — se o
+        // submit aconteceu, a GPU ainda pode estar lendo-o.
+        self.staging_retire(lease);
         res?;
         if let Some(tex) = self.textures.get_mut(&texture) {
             tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        }
-        // Gera a cadeia mip (box-filter na CPU) p/ texturas que o jogo
-        // criou com 1 nível — só no primeiro upload do nível 0, só em
-        // BGRA8 (formato convertido), não-volumes. As gerações sobem
-        // pelos uploads normais dos níveis seguintes.
-        let gen_mips = mip == 0
-            && kind != TextureKind::Volume
-            && vk_format == vk::Format::B8G8R8A8_UNORM
-            && self
-                .textures
-                .get(&texture)
-                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
-                .unwrap_or(false);
-        if gen_mips {
-            if let Some(tex) = self.textures.get_mut(&texture) {
+            if want_mips {
                 tex.mip_generated = true;
-            }
-            let total_levels = tex_levels;
-            let mut cur = bytes;
-            let mut cur_pitch = eff_pitch;
-            let mut cw = extent.width;
-            let mut ch = extent.height;
-            let mut level = 1u32;
-            while level < total_levels && (cw > 1 || ch > 1) {
-                let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
-                let next = box_downsample_bgra(&cur, cur_pitch, cw, ch, nw, nh);
-                let pitch = nw * 4;
-                self.update_texture(
-                    texture,
-                    level,
-                    (0, 0),
-                    Extent2D { width: nw, height: nh },
-                    &next,
-                    pitch,
-                    layer,
-                    offset_z,
-                    extent_depth,
-                )?;
-                cur = next;
-                cur_pitch = pitch;
-                cw = nw;
-                ch = nh;
-                level += 1;
-            }
-        }
-        // Cadeia mip ASTC: nível 0 foi decodificado p/ BGRA acima; gera os
-        // níveis com o mesmo box-downsample e transcodifica cada um via
-        // `src_bgra_mip`. Texturas DXT com cadeia própria no asset
-        // (`desc_levels > 1`) não entram aqui — cada nível BC sobe direto
-        // pelo ramo `is_astc && !src_bgra_mip`.
-        let gen_astc_mips = is_astc
-            && !src_bgra_mip
-            && mip == 0
-            && kind != TextureKind::Volume
-            && bgra_mip_src.is_some()
-            && self
-                .textures
-                .get(&texture)
-                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
-                .unwrap_or(false);
-        if gen_astc_mips {
-            if let Some(tex) = self.textures.get_mut(&texture) {
-                tex.mip_generated = true;
-            }
-            let (mut cur, mut cur_pitch) = bgra_mip_src.unwrap();
-            let mut cw = extent.width;
-            let mut ch = extent.height;
-            let mut level = 1u32;
-            while level < tex_levels && (cw > 1 || ch > 1) {
-                let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
-                let next = box_downsample_bgra(&cur, cur_pitch, cw, ch, nw, nh);
-                let pitch = nw * 4;
-                self.update_texture_src(
-                    texture,
-                    level,
-                    (0, 0),
-                    Extent2D { width: nw, height: nh },
-                    &next,
-                    pitch,
-                    layer,
-                    offset_z,
-                    extent_depth,
-                    true,
-                )?;
-                cur = next;
-                cur_pitch = pitch;
-                cw = nw;
-                ch = nh;
-                level += 1;
             }
         }
         Ok(())
@@ -4858,7 +5210,7 @@ impl GpuBackend for VulkanGpu {
         // SAFETY: image e memory válidos.
         unsafe { self.device.bind_image_memory(image, memory, 0) }
             .map_err(|e| EmuError::Gpu(format!("bind_image_memory (textura): {e}")))?;
-        let view = create_image_view_typed(
+        let view = match create_image_view_typed(
             &self.device,
             image,
             vk_format,
@@ -4866,8 +5218,30 @@ impl GpuBackend for VulkanGpu {
             view_type,
             layer_count,
             levels,
-        )?;
-        let descriptor_set = self.texture_descriptor_set(view)?;
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                // Sem leak: imagem/memória já alocadas morrem aqui.
+                unsafe {
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
+                }
+                return Err(e);
+            }
+        };
+        let (descriptor_set, descriptor_pool) = match self.texture_descriptor_set(view) {
+            Ok(x) => x,
+            Err(e) => {
+                // Sem leak (o vazamento original: pool cheio propagava Err
+                // com imagem+memória+view vivas para sempre).
+                unsafe {
+                    self.device.destroy_image_view(view, None);
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
+                }
+                return Err(e);
+            }
+        };
         // Limpa a imagem para branco opaco e deixa em
         // `SHADER_READ_ONLY_OPTIMAL`: draws antes de qualquer upload
         // amostram branco (o visual difuso de antes é preservado).
@@ -4877,7 +5251,7 @@ impl GpuBackend for VulkanGpu {
             .level_count(levels)
             .base_array_layer(0)
             .layer_count(layer_count);
-        self.record_one_time(|device, cmd| {
+        let clear_res = self.record_one_time(|device, cmd| {
             // SAFETY: objetos válidos; o comando é one-time e esperado.
             unsafe {
                 let to_dst = vk::ImageMemoryBarrier::default()
@@ -4936,7 +5310,17 @@ impl GpuBackend for VulkanGpu {
                 );
             }
             Ok(())
-        })?;
+        });
+        if let Err(e) = clear_res {
+            // Sem leak também aqui: libera o set e destrói imagem/view/mem.
+            unsafe {
+                let _ = self.device.free_descriptor_sets(descriptor_pool, &[descriptor_set]);
+                self.device.destroy_image_view(view, None);
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+            }
+            return Err(e);
+        }
         let r = GpuResource(self.next_id);
         self.next_id += 1;
         self.textures.insert(
@@ -4946,6 +5330,7 @@ impl GpuBackend for VulkanGpu {
                 memory,
                 view,
                 descriptor_set,
+                descriptor_pool,
                 format: desc.format,
                 vk_format,
                 extent: desc.extent,
@@ -5237,6 +5622,8 @@ impl GpuBackend for VulkanGpu {
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
         self.frame_pending = false;
+        // Device idle: recolhe staging aposentado e slots do anel já.
+        self.wait_pending()?;
         Ok(())
     }
 
@@ -5439,10 +5826,18 @@ impl GpuBackend for VulkanGpu {
             }
         }
         if let Some(tex) = self.textures.remove(&res) {
-            // SAFETY: imagem/view/memória válidos. O descriptor set fica
-            // no pool (liberado no `Drop`); draws pendentes com a textura
-            // caem para o pipeline difuso (ver `record_and_submit_frame`).
+            // Espera o frame em voo (se houver): um submit já gravado pode
+            // ainda referenciar o set/imagem — liberar antes seria
+            // use-after-free na GPU. (Não havia wait_pending aqui antes;
+            // o destroy de imagem também se beneficia da espera.)
+            let _ = self.wait_pending();
+            // Draws pendentes (ainda não submetidos) com esta textura caem
+            // para o pipeline difuso (ver `record_and_submit_frame`).
+            // SAFETY: após o wait acima, nenhum trabalho em voo usa o set.
             unsafe {
+                let _ = self
+                    .device
+                    .free_descriptor_sets(tex.descriptor_pool, &[tex.descriptor_set]);
                 self.device.destroy_image_view(tex.view, None);
                 self.device.destroy_image(tex.image, None);
                 self.device.free_memory(tex.memory, None);
@@ -5486,7 +5881,7 @@ impl GpuBackend for VulkanGpu {
             return String::new();
         }
         let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
-        format!(
+        let base = format!(
             "snapshot={} prepara={} record={} wait={} resolve={} cmd={} submit={} range={} pipeline={}",
             s(self.prof_snapshot_ns),
             s(self.prof_prepara_ns),
@@ -5497,6 +5892,14 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_submit_ns),
             s(self.prof_range_ns),
             s(self.prof_pipeline_ns)
+        );
+        format!(
+            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={}",
+            self.staging_ring_allocs,
+            self.staging_uploads_via_ring,
+            self.staging_uploads_owned,
+            self.staging_submits,
+            self.descriptor_pools.len(),
         )
     }
 }
@@ -5545,8 +5948,14 @@ impl Drop for VulkanGpu {
             if let Some(l) = self.pipeline_layout.take() {
                 self.device.destroy_pipeline_layout(l, None);
             }
-            if let Some(pool) = self.descriptor_pool.take() {
+            for pool in self.descriptor_pools.drain(..) {
                 self.device.destroy_descriptor_pool(pool, None);
+            }
+            // Anel de staging (device já idle pelo `device_wait_idle` acima).
+            if let Some(ring) = self.staging_ring.take() {
+                self.device.unmap_memory(ring.memory);
+                self.device.destroy_buffer(ring.buffer, None);
+                self.device.free_memory(ring.memory, None);
             }
             if let Some(l) = self.descriptor_set_layout.take() {
                 self.device.destroy_descriptor_set_layout(l, None);
@@ -8376,5 +8785,178 @@ mod tests {
 
         // A arena corrente continua utilizável depois do dreno.
         let (_b3, _m3, _o3) = gpu.scratch_alloc(1024).unwrap();
+    }
+
+    #[test]
+    fn free_list_split_align_coalesce() {
+        let mut a = FreeListAllocator::new(1024);
+        assert_eq!(a.capacity(), 1024);
+        assert_eq!(a.free_bytes(), 1024);
+        let x = a.alloc(100, 16).unwrap();
+        assert_eq!(x % 16, 0);
+        let y = a.alloc(50, 256).unwrap();
+        assert_eq!(y % 256, 0);
+        assert!(y >= x + 100);
+        // Split: o resto continua alocável (first-fit cai no buraco de
+        // alinhamento entre x e y, que o split preservou como bloco livre).
+        let z = a.alloc(10, 1).unwrap();
+        assert!(z >= x + 100 && z < y, "z no buraco de alinhamento: z={z} x={x} y={y}");
+        assert!(a.free(z));
+        // Coalesce: liberar x+y vizinhos funde num bloco só.
+        assert!(a.free(x));
+        assert!(a.free(y));
+        let big = a.alloc(200, 16).unwrap();
+        assert_eq!(big, x, "coalescência deveria fundir x+y (e a cabeça)");
+        // Free inválido/duplo não corrompe.
+        assert!(!a.free(9999));
+        assert!(a.free(big));
+        assert!(!a.free(big));
+        // Falha quando não cabe; alinhamento não-potência-de-2 recusado.
+        assert!(a.alloc(2048, 16).is_none());
+        assert!(a.alloc(16, 3).is_none());
+        assert!(a.alloc(0, 16).is_none());
+        assert_eq!(a.free_bytes(), 1024);
+    }
+
+    fn headless_gpu() -> Option<VulkanGpu> {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return None;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        Some(gpu)
+    }
+
+    /// Anel de staging: N uploads reusam UM buffer (1 `vkAllocateMemory`),
+    /// a cadeia mip de uma textura nova sobe em 1 submit, e amostrar com
+    /// minificação (nível > 0) devolve a cor gerada — não o branco do clear.
+    #[test]
+    fn anel_reusa_sem_realocar_e_mip_gerado_amostra_cor() {
+        let Some(mut gpu) = headless_gpu() else { return };
+        let solid = |w: u32, h: u32, bgra: [u8; 4]| -> Vec<u8> {
+            let mut v = Vec::with_capacity((w * h * 4) as usize);
+            for _ in 0..(w * h) {
+                v.extend_from_slice(&bgra);
+            }
+            v
+        };
+        let submits0 = gpu.staging_submits;
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 64, height: 64 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 64, height: 64 },
+            data: solid(64, 64, [0, 0, 255, 255]), // vermelho BGRA
+            row_pitch: 256,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+        assert_eq!(gpu.staging_ring_allocs, 1, "anel criado uma vez");
+        assert_eq!(
+            gpu.staging_submits - submits0,
+            1,
+            "cadeia mip inteira (64²→1) num submit só"
+        );
+        assert_eq!(gpu.textures[&tex].levels, 7);
+        // Mais uploads: sem realocar o anel.
+        for _ in 0..16 {
+            let t = gpu
+                .create_texture(TextureDesc {
+                    format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                    extent: Extent2D { width: 32, height: 32 },
+                    levels: 1,
+                    usage: emu_api::gpu::TextureUsage::Sampled,
+                    faces: 1,
+                    depth: 1,
+                })
+                .unwrap();
+            gpu.submit(GpuCommand::UpdateTexture {
+                texture: t,
+                mip: 0,
+                offset: (0, 0),
+                extent: Extent2D { width: 32, height: 32 },
+                data: solid(32, 32, [0, 255, 0, 255]),
+                row_pitch: 128,
+                layer: 0,
+                offset_z: 0,
+                extent_depth: 1,
+            })
+            .unwrap();
+            gpu.destroy(t).unwrap();
+        }
+        assert_eq!(gpu.staging_ring_allocs, 1, "N uploads sem realocar o anel");
+        assert!(gpu.staging_uploads_via_ring >= 17);
+        assert_eq!(gpu.descriptor_pools.len(), 1, "sets liberados no destroy reusam o pool");
+
+        // Triângulo minúsculo UV 0..1 sobre a textura 64² vermelha:
+        // minificação ~3x => LOD>0 amostrando a cadeia gerada.
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (150.0f32, 95.0f32, 0.0f32, 0.0f32),
+            (170.0, 95.0, 1.0, 0.0),
+            (160.0, 105.0, 0.5, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes());
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
+            .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let i = (98 * 320 + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            r > 200 && g < 80 && b < 80,
+            "minificado (mip>0) deveria ser o vermelho da cadeia gerada, saiu BGR=({b},{g},{r})"
+        );
     }
 }
