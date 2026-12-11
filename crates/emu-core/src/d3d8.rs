@@ -5677,8 +5677,8 @@ fn idirect3d8(
             let dev_id = NEXT_DEV_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             m.com_set_data(device, 13, dev_id);
             eprintln!(
-                "[d3d8] CreateDevice insn={} device={device:#010x} implicit swapchain={chain:#010x}",
-                m.instructions
+                "[d3d8] CreateDevice insn={} device={device:#010x} implicit swapchain={chain:#010x} out={out:#010x} adapter={} type={} hwnd={:#x} flags={:#x}",
+                m.instructions, args[0], args[1], args[2], args[3]
             );
             if out != 0 {
                 m.memory_write_u32(out, device)?;
