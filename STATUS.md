@@ -273,3 +273,13 @@ Sequência do Batman pós-z-fix: idioma → "PLEASE ENTER NAME"
 diagnóstico: formato de ações DI5 do `input_vf.dll` ou leitura
 via buffered-event da thread de input). Novos poll buffered e
 WM_CHAR dos fake keys commitados nesta sessão.
+
+Diagnóstico da tela de nome do Batman (trace HLE completo):
+zero chamadas a GetDeviceState/GetDeviceData/Acquire/
+SetEventNotification em 3 bi de instruções — a thread de input
+(input_vf.dll) só cria/enumera devices e bombeia PeekMessageA.
+Enter avança os menus (WM_KEYDOWN/estado), mas as letras não
+preenchem os slots do nome; nome vazio cicla de volta à seleção
+de idioma. Próximo passo: formato de ações DI5/gamepad para a
+tela de slots (navegação estilo console) ou leitura do nome via
+buffered-data que a thread nunca drena por falta de Acquire.
