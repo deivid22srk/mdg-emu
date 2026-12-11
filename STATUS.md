@@ -267,3 +267,9 @@ renderiza (seleção de idioma, "PLEASE ENTER NAME" com navegação por
 Enter até a tela de nome; letras do teclado ainda não registram —
 provável polling via gamepad DI5/buffered a investigar). Testes
 emu-gpu 33/33 (device incluso) e corrida do Antz sem regressão.
+
+Sequência do Batman pós-z-fix: idioma → "PLEASE ENTER NAME"
+(Enter avança; letras ainda não preenchem os slots — próximo
+diagnóstico: formato de ações DI5 do `input_vf.dll` ou leitura
+via buffered-event da thread de input). Novos poll buffered e
+WM_CHAR dos fake keys commitados nesta sessão.
