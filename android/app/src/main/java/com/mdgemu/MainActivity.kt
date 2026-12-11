@@ -1,40 +1,132 @@
 package com.mdgemu
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mdgemu.ui.MdgApp
-import com.mdgemu.ui.theme.MdgTheme
+import com.facebook.react.ReactActivity
+import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.mdgemu.data.LogStore
+import com.mdgemu.rnbridge.MdgEventSink
+import com.mdgemu.rnbridge.MdgStateHub
+import com.mdgemu.rnbridge.MdgStateHolder
+import com.mdgemu.ui.screens.GameScreen
 
 /**
- * Activity única do app.
+ * Activity única do app — agora hospeda o shell React Native.
  *
- * - Telas do app: retrato em telefones. Em telas grandes (>= 600dp) o Android
- *   16 ignora a orientação; a UI Compose é adaptativa e não quebra.
- * - Jogo: entra em paisagem `sensorLandscape`, esconde as barras do sistema,
- *   usa shortEdges no recorte e mantém a tela ligada. Ao sair, restaura tudo.
- * - `configChanges` no manifesto evita recriar a Activity na rotação; a sessão
- *   nativa vive no `GameSession` (ViewModel), fora da composição.
+ * - Shell (biblioteca, configurações, etc.): React Native 0.89 (bridgeless),
+ *   renderizado pelo ReactRootView do [ReactActivity].
+ * - Jogo: tela nativa (Compose) em um container sobre o RN — a
+ *   [GameScreen] atual é hospedada como está (SurfaceView, overlays de
+ *   controles e drawer em tempo real), controlada pela ponte
+ *   (`MdgBridge.startGame`/`exitGame`).
+ *
+ * Ciclo de vida preservado: `configChanges` evita recriar a Activity na
+ * rotação; a sessão nativa vive no `GameSession` (ViewModel), fora da
+ * composição; pausa automática em `onPause`; gamepad físico roteado ao
+ * `AppViewModel` quando habilitado.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : ReactActivity() {
 
     private val viewModel: AppViewModel by viewModels()
+
+    /** Hub que empurra snapshots de estado para o RN. */
+    val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope)
+
+    /** Container nativo do jogo (acima do ReactRootView), GONE por padrão. */
+    private var gameContainer: ViewGroup? = null
+
+    // --- Seletores (SAF/galeria) registrados no ciclo da Activity ------------
+
+    private var folderCallback: ((Uri?) -> Unit)? = null
+    private var coverCallback: ((Uri?) -> Unit)? = null
+    private var driverCallback: ((Uri?) -> Unit)? = null
+
+    private val folderPicker: ActivityResultLauncher<Uri?> =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val callback = folderCallback
+            folderCallback = null
+            if (uri != null) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                try {
+                    contentResolver.takePersistableUriPermission(uri, flags)
+                } catch (_: SecurityException) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (error: SecurityException) {
+                        LogStore.log("saf", "permissão persistente negada: ${error.message}")
+                    }
+                }
+                LogStore.log("saf", "pasta selecionada: ${uri.lastPathSegment}")
+                // Mesma sequência do app atual: a escolha entra no ViewModel.
+                viewModel.onFolderChosen(uri)
+            }
+            callback?.invoke(uri)
+        }
+
+    private val coverPicker: ActivityResultLauncher<String> =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            val callback = coverCallback
+            coverCallback = null
+            callback?.invoke(uri)
+        }
+
+    private val driverPicker: ActivityResultLauncher<Array<String>> =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val callback = driverCallback
+            driverCallback = null
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                } catch (_: SecurityException) {
+                    // Leitura transitória basta para instalar o driver.
+                }
+            }
+            callback?.invoke(uri)
+        }
+
+    fun launchFolderPicker(initial: Uri?, onResult: (Uri?) -> Unit) {
+        folderCallback = onResult
+        folderPicker.launch(initial)
+    }
+
+    fun launchCoverPicker(onResult: (Uri?) -> Unit) {
+        coverCallback = onResult
+        coverPicker.launch("image/*")
+    }
+
+    fun launchDriverPicker(onResult: (Uri?) -> Unit) {
+        driverCallback = onResult
+        driverPicker.launch(arrayOf("application/zip", "application/octet-stream"))
+    }
+
+    // --- Ciclo de vida -------------------------------------------------------
 
     @SuppressLint("SourceLockedOrientationActivity")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,22 +134,89 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 
-        setContent {
-            val settings = viewModel.settings.collectAsStateWithLifecycle().value
-            MdgTheme(settings) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    MdgApp(
-                        viewModel = viewModel,
-                        onGameMode = ::setGameMode,
-                    )
-                }
-            }
+        // Container do jogo: acima do ReactRootView (content view do RN).
+        val content = findViewById<ViewGroup>(android.R.id.content)
+        val container = androidx.compose.ui.platform.ComposeView(this).apply {
+            visibility = android.view.View.GONE
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            isClickable = true
+            isFocusable = true
         }
+        content.addView(container)
+        gameContainer = container
+
+        // Observa os estados e empurra snapshots para o RN.
+        stateHub.attach { this }
+        stateHub.onSnapshot = { json ->
+            MdgEventSink.emit("mdgState", json.toString())
+        }
+        stateHub.emitNow()
     }
 
-    override fun onResume() {
-        super.onResume()
-        // O jogo só retoma quando o usuário toca em "Retomar" (evita susto).
+    override fun onDestroy() {
+        stateHub.detach()
+        if (isFinishing) {
+            viewModel.exitGame()
+        }
+        super.onDestroy()
+    }
+
+    /** Acesso da ponte ao ViewModel (o módulo nativo usa). */
+    fun viewModelOrNull(): AppViewModel? = if (isFinishing) null else viewModel
+
+    // --- Jogo (hospedado nativamente) ----------------------------------------
+
+    /**
+     * Chamado pela ponte (`MdgBridge.startGame`): prepara a sessão e mostra
+     * a tela nativa do jogo sobre o shell RN. O modo paisagem/imersivo é
+     * ativado pela própria [GameScreen] (onGameMode).
+     */
+    fun startGameFromRn(game: GameEntry) {
+        viewModel.selectGame(game)
+        viewModel.prepareGame(game)
+        showGameHost()
+    }
+
+    /** Chamado pela ponte (`MdgBridge.exitGame`): encerra e volta ao shell. */
+    fun exitGameFromRn() {
+        viewModel.exitGame()
+        hideGameHost(notifyJs = false)
+    }
+
+    private fun showGameHost() {
+        val container = gameContainer ?: return
+        if (container.visibility == android.view.View.VISIBLE) return
+        container.setContent {
+            GameScreen(
+                viewModel = viewModel,
+                onGameMode = ::setGameMode,
+                onExit = ::handleGameExit,
+            )
+        }
+        container.visibility = android.view.View.VISIBLE
+        container.requestFocus()
+        MdgStateHolder.gameHostVisible = true
+        stateHub.emitNow()
+    }
+
+    private fun hideGameHost(notifyJs: Boolean) {
+        val container = gameContainer ?: return
+        if (container.visibility == android.view.View.GONE && !notifyJs) return
+        (container as ComposeView).disposeComposition()
+        container.visibility = android.view.View.GONE
+        MdgStateHolder.gameHostVisible = false
+        if (notifyJs) {
+            MdgEventSink.emitEvent("gameExited")
+        }
+        stateHub.emitNow()
+    }
+
+    /** onExit da [GameScreen] (erro, fim ou Sair no drawer). */
+    private fun handleGameExit() {
+        hideGameHost(notifyJs = true)
     }
 
     override fun onPause() {
@@ -65,13 +224,6 @@ class MainActivity : ComponentActivity() {
             viewModel.pauseGame()
         }
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        if (isFinishing) {
-            viewModel.exitGame()
-        }
-        super.onDestroy()
     }
 
     // --- Gamepad físico ------------------------------------------------------
@@ -166,4 +318,11 @@ class MainActivity : ComponentActivity() {
             window.attributes = attributes
         }
     }
+
+    // --- Delegate RN ---------------------------------------------------------
+
+    override fun getMainComponentName(): String = "mdgemu"
+
+    override fun createReactActivityDelegate(): ReactActivityDelegate =
+        DefaultReactActivityDelegate(this, mainComponentName)
 }
