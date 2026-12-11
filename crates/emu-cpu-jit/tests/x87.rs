@@ -178,6 +178,24 @@ fn compare(code: &[u8], n: usize, data_init: &[u8]) -> (Registers, Vec<u8>) {
 }
 
 #[test]
+fn x87_entrada_via_cadeia_apos_bloco_sem_x87() {
+    // Lazy sync: a entrada do despacho e so o jmp (sem x87); o bloco x87
+    // e alcancado pela cadeia e o resolvedor sincroniza a FPU nele.
+    let mut data = [0u8; DATA_LEN];
+    put_f64(&mut data, 0, 1.5);
+    put_f64(&mut data, 8, 2.25);
+    // jmp +6 ; nops ate 0x1008 ; fld qword [0x1800] ; fadd qword [0x1808] ; fstp qword [0x1810]
+    let code = [
+        0xEB, 0x06, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00,
+        0xDC, 0x05, 0x08, 0x18, 0x00, 0x00,
+        0xDD, 0x1D, 0x10, 0x18, 0x00, 0x00,
+    ];
+    let (_, out) = compare(&code, 4, &data);
+    assert_eq!(get_f64(&out, 16), 3.75);
+}
+
+#[test]
 fn x87_fld_fstp_f64() {
     let mut data = [0u8; DATA_LEN];
     put_f64(&mut data, 0, 1.5);

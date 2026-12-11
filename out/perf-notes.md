@@ -362,3 +362,24 @@
   sempre medeia entradas x87); sync na entrada so com
   entry_has_x87; sync no resolvedor (fast+slow) ao entrar
   em alvo x87, uma vez por despacho (flag Cell).
+- EXPERIMENTO lazy sync (implementado, medido, REVERTIDO):
+  syncs 15,287,286 -> 8,828,001 (-6,459,285) e timer de
+  entrada 1.12s -> 0.41s, MAS x87unp explodiu
+  742,090 -> 45,154,024 e resolves 57.8M -> 100.9M: sem
+  remendo p/ alvos x87, cada entrada x87 via cadeia voltou
+  a pagar o resolvedor (o custo que o sync incondicional
+  comprava de volta). Nativo inflado pelo resolver dentro
+  da janela native; wall termico nao comparavel (49.57 vs
+  47.54s, sessao mais quente). Saldo: negativo/neutro ->
+  revertido integral (fica a instrumentacao da medicao e
+  o teste x87_entrada_via_cadeia_apos_bloco_sem_x87).
+  Conclusao: o sync incondicional e o preco certo pelo
+  remendo de arestas x87; lazy sync sem remendo perde.
+  Alternativa futura (nao iniciada): sync no prologo do
+  bloco-alvo x87 (cobre remendados sem resolvedor).
+- PROXIMO GARGALO APOS O SYNC (medido, nao iniciado):
+  loop_other ≈ 5.0-5.9s + entrada jit-runblock ≈ 2.3s
+  (loop principal do emu-core: thunk/watch/timers/modulos
+  por iteracao) e runblock-native ≈ 2.7s (regs_to_array
+  com XMM sempre + syncs). Depois: submissao GPU/HLE
+  (record ~2s, snapshot ~1.2s, Device71 371k chamadas).
