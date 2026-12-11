@@ -141,7 +141,53 @@ registered entry points; several are stubs that return a fixed value.
   state (`emu-input`) but not the guest (M14, pending).
 - **Touch:** the game screen is a touch surface for the virtual gamepad only.
 
-## Build
+## Android app — React Native UI (shell)
+
+The app shell (library, onboarding, details, install/convert, settings,
+controls editor, folders, saves, about) is **React Native 0.89 + TypeScript
+(strict)** — New Architecture (bridgeless), Hermes, no third-party native
+dependencies beyond `react-native-svg` (Feather icon set). The **game screen
+stays native** (Jetpack Compose): the `SurfaceView`, real-time control
+overlays and the in-game drawer are latency-critical and are hosted by
+`MainActivity` as a native layer on top of the RN shell, driven through a
+typed native bridge (`MdgBridge` module + `mdgState`/`mdgEvent` events).
+All Kotlin/Rust logic is unchanged — the RN side is a view layer over the
+same `AppViewModel`. Parity inventory: [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md).
+
+```
+src/
+  app/        # entry, providers (theme/navigation)
+  screens/    # one file per shell screen
+  components/ # Button, Card, ListItem, Switch/Slider, Icon (Feather)…
+  theme/      # palette (light/dark/AMOLED), typography, spacing, radii
+  native/     # typed wrappers over the native modules
+  hooks/      # useTheme, useStrings
+  store/      # zustand store fed by native snapshots
+  utils/      # pure helpers (tested)
+  types/      # domain types mirroring the Kotlin serialization
+android/app/src/main/java/com/mdgemu/rnbridge/   # native side of the bridge
+```
+
+Prerequisites for Android builds: Node ≥ 22.11, JDK 17, Android SDK + NDK
+27.0.12077973 + CMake 3.22.1.
+
+```sh
+# Install JS dependencies (repo root, next to Cargo.toml)
+npm ci
+
+# Type-check / lint / unit tests
+npx tsc --noEmit
+npm run lint
+npm test
+
+# Debug APK (bundles JS with Hermes — standalone, no Metro needed)
+cd android && ./gradlew assembleDebug
+
+# Dev with reloadable Metro (needs `npm start` running):
+cd android && ./gradlew assembleDebug -Pmdg.devMetro=true
+```
+
+## Build (Rust core)
 
 Prerequisites: Rust 1.100.1 via rustup. There is no JDK, Kotlin compiler,
 Gradle or Android SDK in this environment — Android builds run in CI.
@@ -173,8 +219,10 @@ CI (GitHub Actions, `work/first-render`):
 - `jit-arm.yml` — JIT unit/differential tests on ARM, on push to
   `work/first-render` for `emu-cpu` / `emu-cpu-jit` / `emu-cli` paths.
 - `android.yml` — Android APK build (NDK 27, `arm64-v8a`); push on
-  `master` / `main` / `redesign/material3-expressive`, or manual dispatch
-  (`skip_rust` builds a UI-only APK). Publishes `mdg-emu-apk-debug`.
+  `master` / `main` / `redesign/material3-expressive` /
+  `feat/react-native-typescript-ui`, or manual dispatch (`skip_rust` builds a
+  UI-only APK). Runs Node quality gates (`tsc`, ESLint, Jest) before Gradle
+  and publishes the APKs to the `apk-latest` release.
 
 ## Disclaimer
 
