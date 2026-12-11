@@ -20,13 +20,21 @@ name: Android APK
 
 on:
   push:
-    branches: [master, main, redesign/material3-expressive]
+    branches: [master, main, redesign/material3-expressive, feat/react-native-typescript-ui]
     paths:
       - "android/**"
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/android.yml"
+      - "package.json"
+      - "package-lock.json"
+      - "index.js"
+      - "app.json"
+      - "babel.config.js"
+      - "metro.config.js"
+      - "tsconfig.json"
+      - "src/**"
   pull_request:
     branches: [master, main]
     paths:
@@ -35,6 +43,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/android.yml"
+      - "package.json"
+      - "package-lock.json"
+      - "src/**"
   workflow_dispatch:
     inputs:
       skip_rust:
@@ -104,14 +115,16 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Instalar NDK, platform e build-tools
+      - name: Instalar NDK, platform, build-tools e CMake
         run: |
           # O setup-android traz cmdline-tools; instala/aceita licenças.
+          # O CMake 3.22.1 é o glue nativo do React Native (New Architecture).
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager \
             "ndk;${NDK_VERSION}" \
             "platforms;android-${COMPILE_SDK}" \
-            "build-tools;${BUILD_TOOLS}" > /dev/null
+            "build-tools;${BUILD_TOOLS}" \
+            "cmake;3.22.1" > /dev/null
 
       - name: Definir ANDROID_NDK_HOME
         run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
@@ -175,7 +188,29 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'package-lock.json') }}
+
+      # Node 22: exigência do RN 0.89 (bundle Hermes + autolinking). O npm ci
+      # precisa rodar ANTES do Gradle — as tasks de bundle do plugin RN
+      # executam o CLI do RN e o hermesc via node.
+      - name: Preparar Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências JS (npm ci)
+        run: npm ci --no-audit --no-fund
+
+      # Qualidade JS: tipos, lint e testes do shell RN.
+      - name: Verificar TypeScript (tsc --noEmit)
+        run: npx tsc --noEmit
+
+      - name: Lint JS (ESLint)
+        run: npm run lint
+
+      - name: Testes JS (Jest)
+        run: npm test -- --ci
 
       - name: Dar permissão ao gradlew
         run: chmod +x android/gradlew
