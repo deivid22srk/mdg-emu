@@ -334,3 +334,13 @@ aisdk_vf) sem apresentar — espera uma flag de estado
 (esi+0x54) que o fluxo de save não seta. Streams de arquivo
 param de ler após a verificação do .ark (4 leituras de 62268 B).
 Próximo: mapear quem escreve esi+0x54 no fluxo idioma→menu.
+
+FSM pós-save do Batman mapeada: o tick de menus
+(aisdk_gamedll+0xb5bf0) despacha por [obj+0x78]; no ramo 2 ele
+espera `CAIMenu::IsActive` + `GetTimeElapsedInGame() -
+[obj+0x5c] > 1500` antes de parar o menu (Stop). O relógio lido
+é o campo +0x80 do singleton do GameManager (aisdk_vf) — nenhum
+store nesse campo existe no aisdk_vf: é atualizado por outro
+módulo (provável callback do timer de 10 ms). Com presents
+parados em 68113 o relógio congela junto (deadlock circular
+exposto pela nossa temporização)
