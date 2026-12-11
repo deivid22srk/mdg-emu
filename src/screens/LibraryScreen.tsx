@@ -23,6 +23,7 @@ import {useTheme} from '../hooks/useTheme';
 import {t} from '../hooks/useStrings';
 import {useNavigation} from '../navigation/navigation';
 import {MdgBridge} from '../native/MdgBridge';
+import {pickLibraryFolder} from '../services/library';
 import {useSnapshotOrDefault} from '../store/useMdgStore';
 import type {GameEntry} from '../types/mdg';
 import {compareGroupNames, filterGames, formatBytes} from '../utils/format';
@@ -103,7 +104,7 @@ export function LibraryScreen(): React.JSX.Element {
           <Button
             title={t('action_choose_folder')}
             icon="folder-plus"
-            onPress={() => void pickFolderFlow()}
+            onPress={() => void pickLibraryFolder(null)}
           />
         )}
       </View>
@@ -119,7 +120,7 @@ export function LibraryScreen(): React.JSX.Element {
             <Button
               title={t('action_choose_folder')}
               icon="folder-plus"
-              onPress={() => void pickFolderFlow()}
+              onPress={() => void pickLibraryFolder(null)}
             />
           }
         />
@@ -234,7 +235,7 @@ export function LibraryScreen(): React.JSX.Element {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('action_choose_folder')}
-            onPress={() => void pickFolderFlow()}
+            onPress={() => void pickLibraryFolder(null)}
             hitSlop={{top: 12, bottom: 12, left: 8, right: 8}}
             style={({pressed}) => ({opacity: pressed ? 0.6 : 1})}>
             <Icon name="folder-plus" size={20} color={palette.textSecondary} label={null} />
@@ -244,12 +245,6 @@ export function LibraryScreen(): React.JSX.Element {
       {content}
     </Screen>
   );
-}
-
-async function pickFolderFlow(): Promise<void> {
-  // O fluxo real usa SAF no nativo; o resultado chega via evento folderPicked
-  // (tratado no AppViewModel nativo) e o snapshot atualiza a biblioteca.
-  await MdgBridge.pickFolder(null);
 }
 
 function GameCard({

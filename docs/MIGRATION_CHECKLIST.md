@@ -179,6 +179,14 @@ android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
   expostos à RN por comandos/eventos.
 - [~] **DataStore** → continua nativo; a RN recebe snapshots serializados
   (nada migra de lugar, zero risco aos dados). Decisão D4.
+- [~] **Reanimated** → não foi adicionado (evita dependência nativa extra);
+  microanimações discretas com os mecanismos nativos do RN (`Pressable`
+  com feedback de opacidade, `Modal` fade, `fadeDuration` de imagem) +
+  feedback tátil. Decisão D5.
+- [~] **React Navigation** → não foi adicionado (puxaria
+  react-native-screens/safe-area-context, dependências nativas); navegação
+  tipada leve em JS puro com o mesmo comportamento (stack + abas + rail
+  ≥ 600dp + `navigateTop` com saveState). Decisão D6.
 
 ## 6. Iterações de build e o que cada uma corrigiu
 
