@@ -940,6 +940,23 @@ impl VulkanGpu {
     /// os semáforos e apresenta. Ao fim, a swap image está em
     /// `PRESENT_SRC_KHR`. Só chamar quando `swap_blit` é true (a swap
     /// image foi criada com `TRANSFER_DST`).
+    /// Maior retângulo com o aspecto de `src` que cabe em `dst`,
+    /// centrado: `(x, y, w, h)`. Dimensões zero → destino inteiro.
+    fn letterbox_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u32, u32, u32, u32) {
+        if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+            return (0, 0, dst_w, dst_h);
+        }
+        // dst_w/dst_h vs src_w/src_h sem float: compara dst_w*src_h com dst_h*src_w.
+        if (dst_w as u64) * (src_h as u64) > (dst_h as u64) * (src_w as u64) {
+            // Destino mais largo que a fonte: altura manda.
+            let w = (((dst_h as u64) * (src_w as u64)) / (src_h as u64)).max(1) as u32;
+            ((dst_w - w) / 2, 0, w, dst_h)
+        } else {
+            let h = (((dst_w as u64) * (src_h as u64)) / (src_w as u64)).max(1) as u32;
+            (0, (dst_h - h) / 2, dst_w, h)
+        }
+    }
+
     fn blit_to_swapchain(&mut self, swap_image: vk::Image, fresh: bool) -> EmuResult<()> {
         let device = &self.device;
         let cmd = self.cmd;
@@ -985,6 +1002,24 @@ impl VulkanGpu {
                 &[],
                 &[to_dst],
             );
+            // Letterbox: o back buffer do jogo (ex.: 1024x768, 4:3) tem
+            // aspecto diferente da superfície (ex.: 2400x1080 de celular
+            // 20:9); esticar à tela inteira deformava a imagem (rodas
+            // do kart largas no vídeo do usuário). Limpa a swap image
+            // de preto e blita só no retângulo proporcional centrado.
+            let (lb_x, lb_y, lb_w, lb_h) = Self::letterbox_rect(
+                src_extent.width,
+                src_extent.height,
+                dst_extent.width,
+                dst_extent.height,
+            );
+            device.cmd_clear_color_image(
+                cmd,
+                swap_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] },
+                &[range],
+            );
             let blit = vk::ImageBlit::default()
                 .src_subresource(vk::ImageSubresourceLayers {
                     aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -1007,10 +1042,14 @@ impl VulkanGpu {
                     layer_count: 1,
                 })
                 .dst_offsets([
-                    vk::Offset3D { x: 0, y: 0, z: 0 },
                     vk::Offset3D {
-                        x: dst_extent.width as i32,
-                        y: dst_extent.height as i32,
+                        x: lb_x as i32,
+                        y: lb_y as i32,
+                        z: 0,
+                    },
+                    vk::Offset3D {
+                        x: (lb_x + lb_w) as i32,
+                        y: (lb_y + lb_h) as i32,
                         z: 1,
                     },
                 ]);
@@ -6703,6 +6742,24 @@ mod tests {
     /// SPHEREMAP devolvia 2 e o pipeline `vec3` lia 4 bytes além do
     /// buffer de 28 bytes no último vértice (o `z` era o `x` do
     /// vértice seguinte).
+    #[test]
+    fn letterbox_mantem_aspecto() {
+        // 4:3 em superfície 20:9 (celular): altura manda, sobram laterais.
+        assert_eq!(
+            VulkanGpu::letterbox_rect(1024, 768, 2400, 1080),
+            (480, 0, 1440, 1080)
+        );
+        // 4:3 em superfície mais alta (retrato): largura manda.
+        assert_eq!(
+            VulkanGpu::letterbox_rect(1024, 768, 800, 1200),
+            (0, 300, 800, 600)
+        );
+        // Mesmo aspecto: tela inteira.
+        assert_eq!(VulkanGpu::letterbox_rect(640, 480, 1280, 960), (0, 0, 1280, 960));
+        // Fonte degenerada: destino inteiro (blit antigo).
+        assert_eq!(VulkanGpu::letterbox_rect(0, 0, 800, 600), (0, 0, 800, 600));
+    }
+
     #[test]
     fn tex_dim_cubo_volume_tres_mesmo_com_spheremap() {
         let base = TexGen {
