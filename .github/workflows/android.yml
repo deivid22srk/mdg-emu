@@ -184,6 +184,30 @@ jobs:
             exit 1
           fi
 
+      # Fixa a libc++_shared.so do NDK pinado como vencedora do merge.
+      #
+      # `react-android` e `hermes-android` empacotam cada uma a própria
+      # libc++_shared.so; o AGP resolve duplicatas entre dependências por
+      # ORDEM de merge, que não é determinística entre variantes (debug e
+      # release) nem entre runs — e a libc++ de NDK antigo não exporta
+      # __cxa_init_primary_exception, exigida por libfbjni.so do RN 0.89
+      # (crash de abertura; visto no run 48808672287 no app-debug.apk).
+      # jniLibs do sourceSet do projeto tem precedência garantida sobre
+      # dependências no merge do AGP: copiar o libc++ do NDK ${NDK_VERSION}
+      # para cá torna o empacotado SEMPRE o do NDK pinado, em qualquer
+      # variante. Guarda "Verificar libc++_shared nos APKs" continua como
+      # rede de segurança. Roda DEPOIS da normalização (que renomeia .so
+      # estranhas para libemu.so) para não ser renomeada.
+      - name: Fixar libc++_shared do NDK pinado em jniLibs
+        run: |
+          set -euo pipefail
+          src="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          [ -f "$src" ] || { echo "ERRO: libc++ do NDK não encontrada em $src"; exit 1; }
+          dest="android/app/src/main/jniLibs/${RUST_ABI}/libc++_shared.so"
+          mkdir -p "android/app/src/main/jniLibs/${RUST_ABI}"
+          cp "$src" "$dest"
+          echo "fixada: NDK ${NDK_VERSION} -> $dest"
+
 
       # --- Gradle + qualidade + APK -------------------------------------------
       - name: Cache do Gradle

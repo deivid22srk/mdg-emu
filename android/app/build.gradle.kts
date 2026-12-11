@@ -115,9 +115,17 @@ android {
 
     // Mantém a .so legível por dlopen: sem extração e sem compressão
     // (android:extractNativeLibs="false", alinhada a páginas).
+    //
+    // pickFirsts para libc++_shared.so: react-android e hermes-android
+    // empacotam cada uma a própria libc++; o AGP resolve duplicatas entre
+    // dependências por ordem de merge (não determinística entre variantes).
+    // Com a libc++ do NDK pinado em src/main/jniLibs (copiada pelo CI, que
+    // tem precedência sobre dependências), o empacotado é sempre o do NDK
+    // 28.2 — que exporta __cxa_init_primary_exception exigida por libfbjni.
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            pickFirsts += "lib/arm64-v8a/libc++_shared.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
