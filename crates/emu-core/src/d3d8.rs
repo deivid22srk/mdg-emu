@@ -2664,6 +2664,26 @@ fn di_collect_buffered(m: &mut Machine, this: Address) {
     di_collect_buffered_from_state(m, this, &state);
 }
 
+/// Poll periódico (loop principal do Machine): coleta eventos dos
+/// devices buffered com notificação por evento e os sinaliza. Sem
+/// isto, uma thread de input que dorme em `WaitForSingleObject`
+/// nunca acorda — o evento só era sinalizado dentro de
+/// `GetDeviceData`, que a thread adormecida nunca chama (Batman:
+/// digitação do nome não registrava). Barato: só devices com fila
+/// (buffered) e evento armado (`data[4] != 0`).
+pub fn di_poll_buffered_devices(m: &mut Machine) {
+    let devs: Vec<Address> = DI_BUFFERS
+        .lock()
+        .unwrap()
+        .keys()
+        .copied()
+        .filter(|this| m.com_data(*this, 4) != 0)
+        .collect();
+    for this in devs {
+        di_collect_buffered(m, this);
+    }
+}
+
 /// Valida e guarda o formato de dados (`DIDATAFORMAT`, 24 bytes, `dinput.h`):
 /// `dwSize` >= 24, `dwObjSize` == 16 (`DIOBJECTDATAFORMAT`), `dwNumObjs`
 /// <= 1024, `rgodf` legível. Devolve `(dwDataSize, objetos)` ou `None` se

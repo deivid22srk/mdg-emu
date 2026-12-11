@@ -3171,6 +3171,36 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     out
 }
 
+    /// DIK (scancode set 1) → (VK, caractere WM_CHAR) p/ teclas comuns
+    /// de digitação/navegação. `ch=0` = sem WM_CHAR (só KEYDOWN/UP).
+    pub fn dik_to_vk_char(dik: u8) -> Option<(u8, u8)> {
+        Some(match dik {
+            0x1C => (0x0D, b'\r'),
+            0x01 => (0x1B, 0),
+            0x39 => (0x20, b' '),
+            0x0E => (0x08, 0x08),
+            0x10 => (b'Q', b'q'), 0x11 => (b'W', b'w'), 0x12 => (b'E', b'e'),
+            0x13 => (b'R', b'r'), 0x14 => (b'T', b't'), 0x15 => (b'Y', b'y'),
+            0x16 => (b'U', b'u'), 0x17 => (b'I', b'i'), 0x18 => (b'O', b'o'),
+            0x19 => (b'P', b'p'),
+            0x1E => (b'A', b'a'), 0x1F => (b'S', b's'), 0x20 => (b'D', b'd'),
+            0x21 => (b'F', b'f'), 0x22 => (b'G', b'g'), 0x23 => (b'H', b'h'),
+            0x24 => (b'J', b'j'), 0x25 => (b'K', b'k'), 0x26 => (b'L', b'l'),
+            0x2C => (b'Z', b'z'), 0x2D => (b'X', b'x'), 0x2E => (b'C', b'c'),
+            0x2F => (b'V', b'v'), 0x30 => (b'B', b'b'), 0x31 => (b'N', b'n'),
+            0x32 => (b'M', b'm'),
+            0x02 => (b'1', b'1'), 0x03 => (b'2', b'2'), 0x04 => (b'3', b'3'),
+            0x05 => (b'4', b'4'), 0x06 => (b'5', b'5'), 0x07 => (b'6', b'6'),
+            0x08 => (b'7', b'7'), 0x09 => (b'8', b'8'), 0x0A => (b'9', b'9'),
+            0x0B => (b'0', b'0'),
+            0x48 => (0x26, 0), // ↑ VK_UP
+            0x50 => (0x28, 0), // ↓ VK_DOWN
+            0x4B => (0x25, 0), // ← VK_LEFT
+            0x4D => (0x27, 0), // → VK_RIGHT
+            _ => return None,
+        })
+    }
+
     /// Aplica as teclas fake ativas agora (`instructions` dentro da
     /// janela) ao buffer de estado de teclado de 256 bytes do DirectInput.
     pub fn apply_fake_keys(&self, buf: &mut [u8]) {
@@ -4197,6 +4227,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let mut executed = 0u64;
         let mut slice = 0u64;
         let mut last_status = 0u64;
+        let mut last_di_poll = 0u64;
+        let mut fake_prev: Vec<u8> = Vec::new();
         while executed < budget {
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
@@ -4284,6 +4316,52 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 // a cada 1024 instruções basta (o `now_micros` tem divisão).
                 if self.instructions & 0x3FF == 0 {
                     crate::d3d8::dsound_poll_notifications(self);
+                }
+                // Poll do DirectInput buffered: coleta eventos e sinaliza
+                // o `SetEventNotification` das threads de input adormecidas
+                // (o Batman digita o nome do perfil por essa via). Throttle
+                // bem mais folgado que o do DSound: montar o estado vivo é
+                // mais caro, e pulsos de tecla (fake/app) duram muito mais.
+                // Aproveita o throttle p/ postar WM_KEYDOWN/WM_CHAR/WM_KEYUP
+                // dos fake keys: telas de digitação de nome (Batman) leem
+                // WM_CHAR da fila, não o estado DI.
+                if executed.wrapping_sub(last_di_poll) >= 65536 {
+                    last_di_poll = executed;
+                    crate::d3d8::di_poll_buffered_devices(self);
+                    if !self.fake_keys.is_empty() {
+                        let now = self.instructions;
+                        let active: Vec<u8> = self
+                            .fake_keys
+                            .iter()
+                            .filter(|&&(a, b, _)| now >= a && now < b)
+                            .map(|&(_, _, d)| d)
+                            .collect();
+                        if active != fake_prev {
+                            let hwnd = self.main_hwnd();
+                            if hwnd != 0 {
+                                for &dik in &active {
+                                    if !fake_prev.contains(&dik) {
+                                        if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
+                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, 1));
+                                            if ch != 0 {
+                                                self.msg_queue
+                                                    .push_back((hwnd, 0x0102, ch as u32, 1));
+                                            }
+                                        }
+                                    }
+                                }
+                                for &dik in &fake_prev {
+                                    if !active.contains(&dik) {
+                                        if let Some((vk, _)) = Self::dik_to_vk_char(dik) {
+                                            self.msg_queue
+                                                .push_back((hwnd, 0x0101, vk as u32, 0xC000_0001));
+                                        }
+                                    }
+                                }
+                            }
+                            fake_prev = active;
+                        }
+                    }
                 }
             }
             // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
