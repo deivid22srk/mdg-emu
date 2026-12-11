@@ -49,8 +49,18 @@ class MainActivity : ReactActivity() {
 
     private val viewModel: AppViewModel by viewModels()
 
-    /** Hub que empurra snapshots de estado para o RN. */
-    val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope, viewModel = viewModel)
+    /** Hub que empurra snapshots de estado para o RN.
+     *
+     * `by lazy` é obrigatório: o inicializador de campo roda durante o
+     * `<init>` da Activity, antes de ela estar anexada à Application — e
+     * tocar `viewModel` (`by viewModels()`) nesse ponto lança
+     * `IllegalStateException: You can't request ViewModel before onCreate
+     * call` (crash de boot visto no dispositivo). O primeiro acesso acontece
+     * em `onCreate` (`stateHub.attach`), já com a Activity anexada.
+     */
+    val stateHub: MdgStateHub by lazy {
+        MdgStateHub(scope = lifecycleScope, viewModel = viewModel)
+    }
 
     /** Container nativo do jogo (acima do ReactRootView), GONE por padrão. */
     private var gameContainer: ComposeView? = null
