@@ -86,6 +86,9 @@ pub struct Block {
     /// `true` se alguma instrução traduzida é x87. O `Jit` só executa um
     /// bloco assim com o estado da FPU (via `try_run_fpu`).
     pub has_x87: bool,
+    /// `true` se alguma instrução traduzida é SSE/MMX (o prólogo faz o
+    /// sync lazy de XMM/MM uma vez por despacho).
+    pub has_sse: bool,
     /// `true` se algum `jcc` do bloco foi decidido pelos bits do slot de
     /// EFLAGS de ENTRADA (slot 9 do array). Esse slot só é válido na entrada
     /// pelo despachante: numa cadeia, o bloco anterior mexeu em NZCV sem
@@ -241,6 +244,12 @@ const FPU_C3: u32 = 1 << 14;
 const W_XMM_REGS: usize = 48;
 const W_MM_REGS: usize = 80;
 const W_MXCSR: usize = 96;
+/// Slots 98..=102: sync lazy de XMM/MM (ver `jit.rs`).
+const W_XMM_SYNCED: usize = 98;
+const W_XMM_PTR_LO: usize = 99;
+const W_XMM_PTR_HI: usize = 100;
+const W_MM_PTR_LO: usize = 101;
+const W_MM_PTR_HI: usize = 102;
 
 /// Registradores NEON de rascunho (Q0..=Q7, caller-saved). São mortos
 /// entre instruções — o estado vivo mora no array —, a mesma regra dos
@@ -338,13 +347,14 @@ const X_VAL2: u32 = X7;
 /// o bloco antes de qualquer x87, como antes.
 /// `true` se o bloco (até o primeiro terminador) contém SSE ou x87 —
 /// nesses casos o regalloc de GPRs fica desligado (ver `REGALLOC`).
-fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
+fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
     // Métricas do bloco (até o primeiro terminador, máx. 64 insns):
     // total, acessos à memória do guest e presença de SSE/x87/string-ops.
     let mut pos = 0usize;
     let mut total: u32 = 0;
     let mut mem_ops: u32 = 0;
     let mut has_sse_x87 = false;
+    let mut has_sse = false;
     let mut has_string = false;
     while pos < code.len() && total < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -352,7 +362,11 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
             Err(_) => break,
         };
         match &insn {
-            Insn::Sse(_) | Insn::X87(_) => has_sse_x87 = true,
+            Insn::Sse(_) => {
+                has_sse = true;
+                has_sse_x87 = true;
+            }
+            Insn::X87(_) => has_sse_x87 = true,
             Insn::Movs(..)
             | Insn::Stos(..)
             | Insn::Lods(..)
@@ -380,12 +394,12 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
         }
     }
     if has_sse_x87 {
-        return false;
+        return (false, has_sse);
     }
     // A/B via env (só na compilação do bloco, custo desprezível):
     // EMU_REGALLOC=0 desliga; =1 liga em todo bloco sem SSE/x87;
     // =2 (default) é o modo seletivo abaixo.
-    match std::env::var("EMU_REGALLOC").ok().as_deref() {
+    let ok = match std::env::var("EMU_REGALLOC").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
         _ => {
@@ -396,7 +410,8 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
             // à memória. Medido no Antz 2026-12-10 (ver REGALLOC abaixo).
             !has_string && total >= 8 && mem_ops * 3 <= total
         }
-    }
+    };
+    (ok, has_sse)
 }
 
 pub fn translate(
@@ -458,7 +473,8 @@ pub fn translate(
     // slots do array direto). Pré-varredura barata até o primeiro
     // terminador; na dúvida (termina cedo) é conservador: pode desligar à
     // toa, nunca ligar errado.
-    let regalloc = REGALLOC && pre_scan_regalloc(code, regs);
+    let (regalloc_ok, has_sse) = pre_scan_regalloc(code, regs);
+    let regalloc = REGALLOC && regalloc_ok;
     let mut alloc_dirty: u32 = 0;
     // Prólogo (só na entrada pelo despachante; a cadeia entra em
     // `chain_offset`, depois disto): salva X19–X22 do chamador UMA vez por
@@ -499,6 +515,37 @@ pub fn translate(
         asm.patch_branch(body_branch, body_pos);
     }
     let chain_offset = (asm.len() * 4) as u32;
+
+    // Sync lazy de XMM/MM no prólogo do bloco SSE (depois do
+    // chain_offset: roda na entrada pelo despachante E pela cadeia,
+    // inclusive arestas remendadas que contornam o resolvedor — por
+    // isso NÃO depende de mediação do resolvedor como o FPU lazy).
+    // Uma vez por despacho (flag no slot); os ponteiros de staging
+    // (Registers.xmm/mm) são gravados pelo run_block.
+    if has_sse {
+        asm.ldr_w(X10, X0, (W_XMM_SYNCED * 4) as u32);
+        let done = asm.len();
+        asm.cbnz_w(X10, 0);
+        asm.ldr_w(X11, X0, (W_XMM_PTR_LO * 4) as u32);
+        asm.ldr_w(X12, X0, (W_XMM_PTR_HI * 4) as u32);
+        asm.lsl_imm_x(X12, X12, 32);
+        asm.orr_reg_x(X11, X11, X12);
+        for i in 0..16u32 {
+            asm.ldr_x(X10, X11, i * 8);
+            asm.str_x(X10, X0, (W_XMM_REGS * 4) as u32 + i * 8);
+        }
+        asm.ldr_w(X11, X0, (W_MM_PTR_LO * 4) as u32);
+        asm.ldr_w(X12, X0, (W_MM_PTR_HI * 4) as u32);
+        asm.lsl_imm_x(X12, X12, 32);
+        asm.orr_reg_x(X11, X11, X12);
+        for i in 0..8u32 {
+            asm.ldr_x(X10, X11, i * 8);
+            asm.str_x(X10, X0, (W_MM_REGS * 4) as u32 + i * 8);
+        }
+        asm.mov_imm_w(X10, 1);
+        asm.str_w(X10, X0, (W_XMM_SYNCED * 4) as u32);
+        asm.patch_bcond(done, asm.len());
+    }
 
     while pos < code.len() && count < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -1242,6 +1289,7 @@ pub fn translate(
         last_flag_kind: last_flag_kind.unwrap_or(0),
         first_flag_kind: first_flag_kind.unwrap_or(0),
         has_x87,
+        has_sse,
         entry_eflags,
         chain_offset,
         regalloc,

@@ -254,7 +254,7 @@ const W_FLAG_SIZE: usize = 21;
 /// `array_to_regs`), ao contrário da FPU (só via `try_run_fpu`): um bloco
 /// com SSE executa tanto pelo `try_run` quanto pelo `try_run_fpu`, e o
 /// estado parcial num fault também volta certo.
-const REGARRAY_LEN: usize = 98;
+const REGARRAY_LEN: usize = 103;
 /// Slots 48..=79: os 8 registradores XMM, cada um em 4 slots.
 const W_XMM_REGS: usize = 48;
 /// Slots 80..=95: os 8 registradores MMX, cada um em 2 slots.
@@ -262,6 +262,14 @@ const W_MM_REGS: usize = 80;
 /// Slot 96: `MXCSR`. Slot 97: `W_CF_IN` (carry de entrada adc/sbb;
 /// remapeado de 21 no merge — 21 é `W_FLAG_SIZE`).
 const W_MXCSR: usize = 96;
+/// Slots 98..=102 (extensão p/ o sync lazy de XMM/MM no prólogo do
+/// bloco SSE): flag "já sincronizado neste despacho" + ponteiros de
+/// staging (XMM e MM) gravados pelo `run_block`.
+const W_XMM_SYNCED: usize = 98;
+const W_XMM_PTR_LO: usize = 99;
+const W_XMM_PTR_HI: usize = 100;
+const W_MM_PTR_LO: usize = 101;
+const W_MM_PTR_HI: usize = 102;
 /// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
 /// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
 const W_FPU_REGS: usize = 22;
@@ -1902,6 +1910,14 @@ impl Jit {
         if let Some(t) = regs_t0 {
             self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
         }
+        // Staging do sync lazy de XMM/MM (o prólogo do bloco SSE lê daqui;
+        // o slot W_XMM_SYNCED fica 0 pelo zero-init do array).
+        let xmm_ptr = regs.xmm.as_ptr() as usize;
+        regarray[W_XMM_PTR_LO] = xmm_ptr as u32;
+        regarray[W_XMM_PTR_HI] = (xmm_ptr >> 32) as u32;
+        let mm_ptr = regs.mm.as_ptr() as usize;
+        regarray[W_MM_PTR_LO] = mm_ptr as u32;
+        regarray[W_MM_PTR_HI] = (mm_ptr >> 32) as u32;
         // Estado da FPU: sincroniza SÓ se o bloco de entrada tem x87 (o
         // código gerado lê/escreve os slots 22..=44). Se um elo posterior
         // da cadeia tiver x87, o `chain_resolve` sincroniza ao entrar nele
@@ -2472,15 +2488,8 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     a[7] = regs.edi;
     a[8] = regs.eip;
     a[9] = regs.eflags;
-    // XMM/MMX/MXCSR: sincronizados sempre (ver `REGARRAY_LEN`).
-    for i in 0..8usize {
-        for j in 0..4usize {
-            a[W_XMM_REGS + 4 * i + j] = regs.xmm[i][j];
-        }
-        let mm = regs.mm[i];
-        a[W_MM_REGS + 2 * i] = mm as u32;
-        a[W_MM_REGS + 2 * i + 1] = (mm >> 32) as u32;
-    }
+    // XMM/MMX: NÃO copiados aqui (sync lazy no prólogo do bloco SSE via
+    // ponteiros de staging gravados pelo run_block). MXCSR segue sempre.
     a[W_MXCSR] = regs.mxcsr;
     a
 }

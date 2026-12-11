@@ -458,3 +458,32 @@
   de copiar XMM/MM (GPR+MXCSR seguem sempre); ponteiros de
   staging gravados pelo run_block. Saida (array_to_regs)
   ja e condicional ao bit SSE — sem mudanca.
+- Passo (b) implementado: prologo de sync no bloco SSE
+  (apos o chain_offset: entrada pelo despachante, pela
+  cadeia e por arestas remendadas executam o mesmo prologo,
+  uma vez por despacho via flag; copia XMM 16x16B + MM 8x8B
+  dos ponteiros de staging). regs_to_array nao copia mais
+  XMM/MM (GPR+MXCSR sempre); REGARRAY_LEN 98->103 (slots
+  98..102). Sem poison de remendo: arestas p/ SSE seguem
+  remendaveis (o prologo cobre).
+- A/B vs race-ovh5 (mesma trajetoria): regsync amostrado
+  3.56s -> 3.19s (sessao mais quente; razao sobre o gap
+  runblock-native: 59% -> 53%); sset/dispatches/histograma
+  identicos (194,244 / 15,287,280); screenshot RMSE 0.024
+  vs ovh5 (nivel de timing, frame visualmente integro),
+  97,279 cores. Ganho estrutural medido no regsync;
+  wall termico nao comparavel.
+- Validacao: build limpo; emu-cpu-jit normal ok;
+  differential exec sequencial 100 passed (so alu8_mem
+  pre-existente); x87 exec 24/24; suite sse exec segfaulta
+  igual na base limpa (stash verificado — pre-existente,
+  nao regressao); emu-core flake paralelo
+  directinput_state (isolado 3/3 + binario 15/15; runs
+  completas anteriores 297/0); emu-gpu 52/52; Batman
+  idioma integra (2039 cores); synth4 exato.
+- PROXIMO GARGALO (sem iniciar): residuo pos-despacho/
+  glue do loop principal em producao (sem prof/opstats:
+  loop_pre real ~1.4-1.7s + pos/glue reais pequenos) e a
+  submissao GPU/HLE (record ~2s, Device71 371k chamadas,
+  present ~2s). O native em si (19-27s termico-dependente)
+  segue sendo o maior bloco.
