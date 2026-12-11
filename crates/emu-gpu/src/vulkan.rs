@@ -503,6 +503,7 @@ pub struct VulkanGpu {
     /// depende do teste Z; sem ele a grama cobre a pista).
     render_pass_clear: Option<vk::RenderPass>,
     render_pass_load: Option<vk::RenderPass>,
+    render_pass_load_ccd: Option<vk::RenderPass>,
     /// Imagem de profundidade (D32_SFLOAT) + view, no extent do alvo.
     /// Recriada quando o extent muda; o framebuffer é invalidado junto.
     depth_image: Option<vk::Image>,
@@ -1184,6 +1185,7 @@ impl VulkanGpu {
             rt_layout: vk::ImageLayout::UNDEFINED,
             render_pass_clear: None,
             render_pass_load: None,
+            render_pass_load_ccd: None,
             depth_image: None,
             depth_memory: None,
             depth_view: None,
@@ -2029,11 +2031,16 @@ impl VulkanGpu {
     /// `load=false` limpa o anexo (`Present`); `load=true` preserva o
     /// conteúdo (`readback` de um frame em voo). Só o `loadOp` difere —
     /// pipelines criados contra um valem para o outro.
-    fn render_pass(&mut self, load: bool) -> EmuResult<vk::RenderPass> {
-        let slot = if load {
-            &mut self.render_pass_load
-        } else {
-            &mut self.render_pass_clear
+    /// Modo de passe: 0=Present (cor CLEAR, depth CLEAR), 1=LOAD total
+    /// (legado, sem uso atual), 2=flush de readback (cor LOAD, depth
+    /// CLEAR — o depth do passe 0 é DONT_CARE, lê-lo no LOAD seria
+    /// indefinido em GPUs tile-based; limpar aqui o torna definido).
+    fn render_pass(&mut self, mode: u8) -> EmuResult<vk::RenderPass> {
+        let load = mode != 0;
+        let slot = match mode {
+            1 => &mut self.render_pass_load,
+            2 => &mut self.render_pass_load_ccd,
+            _ => &mut self.render_pass_clear,
         };
         if let Some(rp) = *slot {
             return Ok(rp);
@@ -2065,12 +2072,12 @@ impl VulkanGpu {
         let depth_attachment = vk::AttachmentDescription::default()
             .format(vk::Format::D32_SFLOAT)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(if load {
+            .load_op(if mode == 1 {
                 vk::AttachmentLoadOp::LOAD
             } else {
                 vk::AttachmentLoadOp::CLEAR
             })
-            .store_op(if load {
+            .store_op(if mode == 1 {
                 vk::AttachmentStoreOp::STORE
             } else {
                 vk::AttachmentStoreOp::DONT_CARE
@@ -2128,7 +2135,7 @@ impl VulkanGpu {
             unsafe { self.device.destroy_framebuffer(fb, None) };
             self.framebuffer = None;
         }
-        let render_pass = self.render_pass(false)?;
+        let render_pass = self.render_pass(0)?;
         let depth_view = self.depth_view.ok_or_else(|| {
             EmuError::Gpu("framebuffer sem depth_view".to_string())
         })?;
@@ -2301,10 +2308,19 @@ impl VulkanGpu {
             vk::BufferUsageFlags::TRANSFER_SRC,
         )?;
         // SAFETY: memória host-visible + coerente, recém-criada.
-        let ptr = unsafe {
+        let ptr = match unsafe {
             self.device
                 .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("map_memory (anel staging): {e}")))?
+        } {
+            Ok(p) => p,
+            Err(e) => {
+                // Sem vazar buffer/memória recém-criados no erro de map.
+                unsafe {
+                    self.device.destroy_buffer(buffer, None);
+                    self.device.free_memory(memory, None);
+                }
+                return Err(EmuError::Gpu(format!("map_memory (anel staging): {e}")));
+            }
         };
         self.staging_ring_allocs += 1;
         self.staging_ring = Some(StagingRing {
@@ -3428,7 +3444,7 @@ impl VulkanGpu {
             self.fs_module()?
         };
         let layout = self.pipeline_layout()?;
-        let render_pass = self.render_pass(false)?;
+        let render_pass = self.render_pass(0)?;
         // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
         // (B8G8R8A8 — o formato já entrega RGBA na ordem certa) + TEX1
         // (vec2 float em 2D, vec3 float em cubo/volume).
@@ -3613,6 +3629,10 @@ impl VulkanGpu {
             Err((_, e)) if cache != vk::PipelineCache::null() => {
                 eprintln!("[emu-gpu] create_graphics_pipelines com cache falhou ({e}); retry sem cache");
                 self.pipeline_cache = None;
+                // Não vazar o handle do cache rejeitado (o Drop só destrói
+                // o que restar no campo).
+                // SAFETY: cache criado por nós e sem mais uso.
+                unsafe { self.device.destroy_pipeline_cache(cache, None) };
                 // SAFETY: idem acima.
                 unsafe {
                     self.device.create_graphics_pipelines(
@@ -4252,7 +4272,7 @@ impl VulkanGpu {
             }
         }        // Overlay de FPS sobre o frame (canto superior esquerdo).
         let fps_overlay = self.prepare_fps_overlay();
-        let render_pass = self.render_pass(load)?;
+        let render_pass = self.render_pass(if load { 2 } else { 0 })?;
         let framebuffer = self.framebuffer()?;
         let extent = self.rt_extent;
         let old_layout = self.rt_layout;
@@ -5818,8 +5838,12 @@ impl GpuBackend for VulkanGpu {
         self.vb_snapshots_evict(res);
         self.vb_versions.remove(&res);
         if let Some(vb) = self.buffers.remove(&res) {
-            // SAFETY: buffer e memória válidos. Draws pendentes que o
-            // referenciam são ignorados na gravação do frame.
+            // Espera o frame em voo (se houver): um submit já gravado pode
+            // ainda ler este buffer (VB/IB) — destruir antes seria
+            // use-after-free na GPU, igual ao caso da textura abaixo.
+            // Draws pendentes que o referenciam são ignorados na gravação.
+            let _ = self.wait_pending();
+            // SAFETY: buffer e memória válidos, nada em voo os lendo.
             unsafe {
                 self.device.destroy_buffer(vb.buffer, None);
                 self.device.free_memory(vb.memory, None);
@@ -5917,7 +5941,10 @@ impl Drop for VulkanGpu {
                 if let (Some(cache), Some(path)) = (self.pipeline_cache, &self.pipeline_cache_path) {
                     match self.device.get_pipeline_cache_data(cache) {
                         Ok(data) if !data.is_empty() => {
-                            let tmp = format!("{path}.tmp");
+                            // Nome único por processo: duas instâncias com o
+                            // mesmo caminho não disputam o mesmo `.tmp`
+                            // (escritas entrelaçadas gerariam cache rasgado).
+                            let tmp = format!("{path}.tmp{}", std::process::id());
                             if std::fs::write(&tmp, &data).is_ok() {
                                 let _ = std::fs::rename(&tmp, path);
                             }
@@ -5979,6 +6006,9 @@ impl Drop for VulkanGpu {
                 self.device.destroy_render_pass(rp, None);
             }
             if let Some(rp) = self.render_pass_load.take() {
+                self.device.destroy_render_pass(rp, None);
+            }
+            if let Some(rp) = self.render_pass_load_ccd.take() {
                 self.device.destroy_render_pass(rp, None);
             }
             if let Some((mem, _)) = self.scratch_mapped.take() {

@@ -372,3 +372,24 @@ que nunca executa nos menus (zero GetDeviceState/Poll no trace),
 logo a ativação do menu nunca dispara após o save. Próximo:
 mapear quem escreve essa máscara (provável update do catálogo
 no loop principal, gated por estado que não alcançamos).
+
+## Otimização Vulkan 1.1 (auditoria + 4 agentes, revisado)
+
+Medição final (Antz, EMU_PROF 1,2bi, mediana de 3 runs com
+resfriamento): record 1,63→0,78s (−52%), cmd 0,75→0,26s (−65%),
+snapshot 0,61→0,35s (−43%), Present 1,64→0,80s (−51%).
+- Texturas: staging em anel reutilizável (1 alloc, 266 uploads
+  via anel, 0 owned), cadeia mip em 1 submit, pool de
+  descritores com FREE + pools extras sob demanda.
+- Pipeline: MODULATE em 1 passe fora do llvmpipe, pipeline cache
+  persistente opcional (ainda desligado nos callers), caps 1.1
+  via features2, depth DONT_CARE no passe de Present com passe
+  dedicado LOAD-cor/CLEAR-depth para o flush de readback.
+- ASTC: transcodificador BC1/BC3→ASTC 4x4 LDR (CPU) ativo só
+  sem BCn (Mali/PowerVR), validado em hardware via força;
+  sem validation layers neste Termux (VUIDs não verificados).
+- Correções da revisão: wait_pending no destroy de buffer,
+  cleanup de erro no create do anel, destroy do cache rejeitado
+  no retry, sufixo PID no tmp do cache.
+Riscos residuais: Mali/Adreno do sistema não exercitados (só
+Turnip 660); uploads ASTC parciais não alinhados sem guarda.
