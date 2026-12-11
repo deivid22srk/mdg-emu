@@ -1549,6 +1549,41 @@ fn diferencial_cmps_scas_string() {
 }
 
 #[test]
+fn diferencial_shift8() {
+    // shr al,1: AL=0x81 -> 0xC0, CF=1, OF=1 (MSB), SF=1
+    let code = [
+        0xB8u8, 0x81, 0x56, 0x34, 0x12, // mov eax,0x12345681
+        0xD0, 0xE8, // shr al,1
+    ];
+    compare_one_block(&code, Registers::default());
+    // shl al,1: AL=0x80 -> 0, CF=1, OF=1, ZF=1
+    let code = [
+        0xB8u8, 0x80, 0x56, 0x34, 0x12, // mov eax,0x12345680
+        0xD0, 0xE0, // shl al,1
+    ];
+    compare_one_block(&code, Registers::default());
+    // sar al,4: AL=0xF0 (-16) -> 0xFF (-1), CF=0, SF=1, OF=0
+    let code = [
+        0xB8u8, 0xF0, 0x56, 0x34, 0x12, // mov eax,0x123456F0
+        0xC0, 0xF8, 0x04, // sar al,4
+    ];
+    compare_one_block(&code, Registers::default());
+    // shr al,cl: ecx=1, AL=0x81 -> 0xC0, CF=1
+    let code = [
+        0xB8u8, 0x81, 0x56, 0x34, 0x12, // mov eax,0x12345681
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0xD2, 0xE8, // shr al,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // shr byte [mem],1
+    let code = [
+        0xD0u8, 0x25, 0x00, 0x11, 0x00, 0x00, // shr byte [0x1100],1
+        0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x81)], Registers::default());
+}
+
+#[test]
 fn diferencial_movzx16() {
     // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
     let code = [

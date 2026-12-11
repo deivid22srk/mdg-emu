@@ -5398,6 +5398,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     Some(format!("66:{:02x}", rest[0]))
                 }
             }
+            0xC0 | 0xD0 | 0xD2 => {
+                // Shifts de 8 bits: detalha pelo reg do ModRM
+                // (0=ROL,1=ROR,2=RCL,3=RCR,4=SHL,5=SHR,7=SAR).
+                let mut b = [0u8; 1];
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut b).ok()?;
+                Some(format!("{op:02x}:{}", (b[0] >> 3) & 7))
+            }
             0xF2 | 0xF3 => {
                 // So chega aqui quando o detalhe SSE devolveu None (ops
                 // scalar/string nao detalhadas): rankeia o fallback.

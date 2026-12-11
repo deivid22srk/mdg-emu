@@ -1973,9 +1973,13 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
             (is_reg32(dst) || mem32(dst)) && (is_reg32(src) || mem32(src))
         }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
-            // 16 bits (66 D1/C1: 201k execuções interpretadas na corrida):
-            // emitidas com o valor no topo (`<<16`), como o ALU16.
-            (is_reg32(dst) || mem32(dst) || op16_op(dst))
+            // 16 bits (66 D1/C1) e 8 bits (D0/C0/D2): emitidas com o
+            // valor no topo (`<<16`/`<<24`), como o ALU16/8.
+            (is_reg32(dst)
+                || mem32(dst)
+                || op16_op(dst)
+                || matches!(dst, Operand::Reg8(_))
+                || matches!(dst, Operand::Mem(m) if m.size == 1))
                 && matches!(
                     count,
                     ShiftCount::One | ShiftCount::Imm(_) | ShiftCount::Cl
@@ -3577,11 +3581,11 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 }
             } else {
                 let r = load_op(asm, dst, X_VAL, regalloc);
-                // 16 bits: valor no topo (`<<16`), como no ALU16 — SF/ZF/
-                // CF/OF do host viram os de 16 bits (o SAR estende do
-                // bit 15, que vira o bit 31). Metadados sem deslocar.
-                let top16 = matches!(dst, Operand::Reg16(_))
-                    || matches!(dst, Operand::Mem(m) if m.size == 2);
+                // 8/16 bits: valor no topo (`<<24`/`<<16`), como no
+                // ALU8/16 — SF/ZF/CF/OF do host viram os de 8/16 bits
+                // (o SAR estende do bit de sinal, que vira o bit 31).
+                // Metadados sem deslocar.
+                let top_shift_amt = top_shift(dst).0;
                 if by_cl {
                     // ECX (slot 1) & 31 -> X12 (copia: ECX pode ser o
                     // destino do shift e nao muda ate o shift).
@@ -3610,8 +3614,8 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                         asm.patch_bcond(p, asm.len());
                     }
                 }
-                if top16 {
-                    asm.lsl_imm_w(r, r, 16);
+                if top_shift_amt != 0 {
+                    asm.lsl_imm_w(r, r, top_shift_amt);
                 }
                 match dir {
                     0 if by_cl => asm.lsl_reg_w(r, r, X12),
@@ -3637,8 +3641,8 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                         skip_meta2 = Some(asm.len());
                         asm.cbz_w(X12, 0);
                     }
-                    if top16 {
-                        asm.lsr_imm_w(X10, r, 16);
+                    if top_shift_amt != 0 {
+                        asm.lsr_imm_w(X10, r, top_shift_amt);
                         asm.str_w(X10, X0, W_RES * 4);
                     } else {
                         asm.str_w(r, X0, W_RES * 4);
@@ -3655,8 +3659,8 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                         asm.patch_bcond(p, asm.len());
                     }
                 }
-                if top16 {
-                    asm.lsr_imm_w(r, r, 16);
+                if top_shift_amt != 0 {
+                    asm.lsr_imm_w(r, r, top_shift_amt);
                 }
                 store_op(asm, dst, r, regalloc);
             }

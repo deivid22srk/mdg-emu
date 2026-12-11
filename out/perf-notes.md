@@ -308,3 +308,36 @@
   directinput_state (isolado 3/3 + binario 15/15; runs
   completas anteriores 297/0); emu-gpu 52/52; Batman
   idioma integra (2055 cores), synth4 exato.
+
+## Round 5: shift8-by-1 (op_d0) + re-medicao do restante (2026-12-11)
+- Implementado: shifts de 8 bits (SHL/SHR/SAR One/Imm/CL,
+  reg/mem) generalizando o truque do topo via top_shift
+  (<<24 p/ 8 bits, <<16 p/ 16, 0 p/ 32) — mesmo caminho dos
+  tamanhos maiores, meta KIND_SHIFT com W_FLAG_SIZE=1.
+  Medicao previa (detalhe C0/D0/D2 no OPSTATS): d0:5
+  (SHR8,1)=4,045 = 100% do bucket; c0:5 (SHR8,imm)=81;
+  nenhum ROL/ROR/RCL/RCR/SHL/SAR de 8 bits na trajetoria.
+- A/B vs race-d0base: buckets eliminados (4,126 execs),
+  todos os demais identicos; dispatches -82, nocache
+  -4,124, resolves -203,087; screenshot RMSE 0
+  (pixel-identico), 97,602 cores.
+- Validacao: build limpo; differential exec 100 passed
+  (+diferencial_shift8, 5 casos), so alu8_mem
+  pre-existente; emu-core 297/0; emu-gpu 52/52; Batman
+  2055 cores; synth4 exato.
+- RE-MEDICAO do restante (race-d0, wall=40.37s): native=
+  19.22s (48%), runblock-native=2.69s, jit-runblock=2.31s,
+  loop_other=5.02s, hle=10.97s (GPU ~5.58s dentro dele:
+  record/snapshot/cmd/submit/range/present). Overhead fora
+  do native ≈ 10.0s (25%): loop principal (loop_other +
+  entrada no JIT) ≈ 7.3s e syncs/resolver no run_block
+  ≈ 2.7s. O sync de FPU por despacho (fpu_to_array
+  incondicional com FPU, 15.29M despachos) e o item unico
+  mais claro dentro do gap do run_block; o resolver ja foi
+  atacado (cache 4096, rfast 58%). Interpretador residual
+  e so x87 transcendente (501,747 execs, interp=0.16s —
+  bit-exactness bloqueia, ja descartado). PROXIMO GARGALO
+  ESTRUTURAL: overhead de despacho/sync (lazy FPU sync +
+  micro-otimizacoes do loop principal), depois o caminho
+  de submissao GPU/HLE (Device71 371k chamadas + present).
+  Nenhuma implementacao grande iniciada (diretriz).
