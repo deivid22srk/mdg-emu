@@ -521,6 +521,39 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         }
         let raw = ctx.memory_read_cstr(name_ptr, 260)?;
         let path = String::from_utf8_lossy(&raw).into_owned();
+        let h = ctx.file_open(&path, false, false);
+        if h != 0 || !path.to_ascii_lowercase().ends_with(".wav") {
+            return Ok(h);
+        }
+        // WAV ausente na cópia do jogo (ex.: CDAUDIO\PRES*.WAV do Antz,
+        // que vinha no CD): sem fallback, o loader de som aborta a
+        // criação do buffer (helper 0xe100) e um wrapper posterior
+        // chama método em ponteiro nulo (fault de leitura em 0x0 no
+        // restart da corrida). Cria um WAV PCM silencioso válido no
+        // overlay de escrita sob o MESMO caminho e abre: descend/fmt/
+        // data funcionam e o jogo toca silêncio no lugar do efeito.
+        let mut wav = Vec::with_capacity(44 + 22050 * 2);
+        let data_bytes: u32 = 22050 * 2; // 1 s de silêncio (22050 Hz, mono, 16 bits)
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // canais
+        wav.extend_from_slice(&22050u32.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44 + data_bytes as usize, 0);
+        let tmp = ctx.file_open(&path, true, true);
+        if tmp == 0 {
+            return Ok(0);
+        }
+        ctx.file_write(tmp, &wav);
+        ctx.file_close(tmp);
         Ok(ctx.file_open(&path, false, false))
     }
     fn mmio_descend(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
