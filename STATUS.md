@@ -283,3 +283,16 @@ preenchem os slots do nome; nome vazio cicla de volta à seleção
 de idioma. Próximo passo: formato de ações DI5/gamepad para a
 tela de slots (navegação estilo console) ou leitura do nome via
 buffered-data que a thread nunca drena por falta de Acquire.
+
+Diagnóstico Batman (input): trace de 3 bi de instruções sem
+nenhuma chamada GetDeviceState/GetDeviceData/Acquire/
+SetEventNotification/GetKeyboardState/GetAsyncKeyState — a
+thread com timer multimídia é a de ÁUDIO (snddsounddll), não de
+input. `input_vf.dll` cria devices DI, monta o catálogo via
+EnumObjects e nunca polla nos menus; a navegação funciona por
+mensagens de janela (Enter via WM_KEYDOWN confirmado). As letras
+não preenchem os slots do nome nem via WM_CHAR (com scan code no
+lParam, corrigido nesta sessão) — provável entrada estilo console
+via gamepad (buffered/action format) que nunca é adquirida.
+Próximo passo: mapear o Poll das classes CInputDI8* no
+input_vf.dll e o gate que o impede de chamar a COM.

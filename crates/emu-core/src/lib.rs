@@ -4147,6 +4147,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         for t in due {
             match t.kind {
                 TimerKind::Function => {
+                    if std::env::var_os("EMU_DRAWLOG").is_some() {
+                        eprintln!(
+                            "[dbg-timer] fire id={} cb={:#x} user={:#x} delay={}ms insn={}",
+                            t.id, t.callback, t.user, t.delay_ms, self.instructions
+                        );
+                    }
                     // TimeProc(uTimerID, uMsg=0, dwUser, dw1=0, dw2=0).
                     let _ = self.call_guest(t.callback, &[t.id, 0, t.user, 0, 0]);
                 }
@@ -4342,10 +4348,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 for &dik in &active {
                                     if !fake_prev.contains(&dik) {
                                         if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
-                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, 1));
+                                            // lParam: repeat=1, scan code (DIK) nos bits 16-23.
+                                            let lp = 1 | ((dik as u32) << 16);
+                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, lp));
                                             if ch != 0 {
                                                 self.msg_queue
-                                                    .push_back((hwnd, 0x0102, ch as u32, 1));
+                                                    .push_back((hwnd, 0x0102, ch as u32, lp));
                                             }
                                         }
                                     }
@@ -4353,8 +4361,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 for &dik in &fake_prev {
                                     if !active.contains(&dik) {
                                         if let Some((vk, _)) = Self::dik_to_vk_char(dik) {
+                                            let lp = 1 | ((dik as u32) << 16) | 0xC000_0000;
                                             self.msg_queue
-                                                .push_back((hwnd, 0x0101, vk as u32, 0xC000_0001));
+                                                .push_back((hwnd, 0x0101, vk as u32, lp));
                                         }
                                     }
                                 }
@@ -6868,6 +6877,12 @@ impl HleContext for Machine {
     }
 
     fn timer_set_event(&mut self, delay_ms: u32, callback: u32, user: u32, flags: u32) -> u32 {
+        if std::env::var_os("EMU_DRAWLOG").is_some() {
+            eprintln!(
+                "[dbg-timer] set delay={}ms cb={callback:#x} user={user:#x} flags={flags:#x}",
+                delay_ms
+            );
+        }
         let delay_ms = delay_ms.max(1);
         let kind = match flags & 0x30 {
             0x10 => TimerKind::EventSet,
