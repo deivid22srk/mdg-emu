@@ -12,6 +12,14 @@
 // O `rootproject` alinha a New Architecture nos subprojetos e a ordem de
 // avaliação (:app antes das bibliotecas).
 buildscript {
+    // Props globais lidas pelas bibliotecas autolinkadas (react-native-svg usa
+    // rootProject.ext.compileSdkVersion com fallback < 30, que falha no AGP).
+    val buildToolsVersion by extra("37.0.0")
+    val minSdkVersion by extra(24)
+    val compileSdkVersion by extra(37)
+    val targetSdkVersion by extra(36)
+    val ndkVersion by extra("27.0.12077973")
+    val kotlinVersion by extra("2.2.21")
     dependencies {
         classpath("com.facebook.react:react-native-gradle-plugin")
     }
