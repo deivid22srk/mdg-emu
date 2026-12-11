@@ -23,6 +23,9 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- React Native: desenvolvimento com Metro (debug) e reload do bundle.
+         O APK de release com bundle embutido não depende de rede. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Recursos de hardware: GPU com Vulkan; gamepad e touch são opcionais. -->
     <uses-feature

@@ -14,6 +14,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.facebook.react")
 }
 
 /**
@@ -53,12 +54,9 @@ android {
     namespace = "com.mdgemu"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
-
-    // O NDK só é exigido quando há uma .so para empacotar. Sem ele, o AGP nem
-    // procura o NDK (evita falha em máquinas sem o pacote instalado).
-    if (nativeAbis.isNotEmpty()) {
-        ndkVersion = "27.0.12077973"
-    }
+    // O NDK é usado pelo glue CMake do RN (New Architecture) e, quando
+    // presente, pela empacotação da .so do Rust. Fixado para casar com o CI.
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.mdgemu"
@@ -148,10 +146,33 @@ android {
     }
 }
 
+// --- React Native --------------------------------------------------------------
+// O pacote npm está na raiz do repositório (package.json ao lado de Cargo.toml).
+// O shell RN é empacotado (Hermes) em TODAS as variantes por padrão: os APKs do
+// CI ficam standalone (sem Metro). Para desenvolver com Metro recarregável:
+//   ./gradlew assembleDebug -Pmdg.devMetro=true  (e `npm start`)
+react {
+    root = file("../../")
+    reactNativeDir = file("../../node_modules/react-native")
+    codegenDir = file("../../node_modules/@react-native/codegen")
+    cliFile = file("../../node_modules/react-native/cli.js")
+    if (project.hasProperty("mdg.devMetro")) {
+        debuggableVariants = listOf("debug")
+    } else {
+        debuggableVariants = listOf()
+    }
+    autolinkLibrariesWithApp()
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
+
+    // React Native 0.89 (New Architecture, bridgeless, Hermes). As versões
+    // vêm do plugin `com.facebook.react` (lidas do package.json).
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
 
     // Compose + Material 3 Expressive (1.5.0 é a versão estável com os
     // componentes Expressive; o BOM 2026.09.00 fixa Compose UI 1.12.1).
