@@ -5266,6 +5266,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if let Some(grp) = self.grp_mnemonic_detail(op) {
             return Some(grp);
         }
+        if let Some(d) = self.detail_66_d9(op) {
+            return Some(d);
+        }
         Some(
             match op {
                 0x50..=0x5F => {
@@ -5369,6 +5372,34 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let mut modrm = [0u8; 1];
         self.mem.read(self.regs.eip.wrapping_add(1), &mut modrm).ok()?;
         Some(format!("{tag}:{}", (modrm[0] >> 3) & 7))
+    }
+
+    /// Detalhe `d9:<modrm>` (forma registrador) / `d9m:<reg>` (memória) e
+    /// `66:<op2>` / `66:0f<op2>`: rankeia quais formas x87/prefixo-66 caem
+    /// no interpretador (diagnóstico EMU_OPSTATS, idem SSE/grupos).
+    fn detail_66_d9(&self, op: u8) -> Option<String> {
+        match op {
+            0xD9 => {
+                let mut b = [0u8; 1];
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut b).ok()?;
+                let modrm = b[0];
+                if modrm >> 6 == 3 {
+                    Some(format!("d9:{modrm:02x}"))
+                } else {
+                    Some(format!("d9m:{}", (modrm >> 3) & 7))
+                }
+            }
+            0x66 => {
+                let mut rest = [0u8; 2];
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
+                if rest[0] == 0x0F {
+                    Some(format!("66:0f{:02x}", rest[1]))
+                } else {
+                    Some(format!("66:{:02x}", rest[0]))
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
@@ -7019,9 +7050,9 @@ mod opstats_tests {
         // jcc rel32 (0F 80) agora tem detalhe por op2.
         let m = machine_with_code(&[0x0F, 0x80, 0x00, 0x00, 0x00, 0x00]);
         assert_eq!(m.current_mnemonic().as_deref(), Some("two_byte:80"));
-        // mov 16 bits (66 89) continua op_66.
+        // mov 16 bits (66 89) tem detalhe por opcode seguinte.
         let m = machine_with_code(&[0x66, 0x89, 0xC3]);
-        assert_eq!(m.current_mnemonic().as_deref(), Some("op_66"));
+        assert_eq!(m.current_mnemonic().as_deref(), Some("66:89"));
     }
 
     #[test]

@@ -807,12 +807,15 @@ impl Asm {
 
     /// `FCSEL Sd, Sn, Sm, cond` (single).
     pub fn fcsel_s(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
-        self.emit(0x1E22_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+        // Base sem o campo Rm ([20:16]) — 0x1E22 tinha o bit 17 setado e
+        // o rm saía como `rm|2` (confirmado com capstone: fcsel com rm=0
+        // decodificava como rm=2).
+        self.emit(0x1E20_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
     }
 
     /// `FCSEL Dd, Dn, Dm, cond` (double).
     pub fn fcsel_d(&mut self, rd: u32, rn: u32, rm: u32, cond: u32) {
-        self.emit(0x1E62_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
+        self.emit(0x1E60_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd);
     }
 
     /// `AND Vd.16B, Vn.16B, Vm.16B`.

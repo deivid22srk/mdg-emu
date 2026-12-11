@@ -90,3 +90,72 @@
   oboe|pcm em emu-platform-android/emu-android-jni/emu-api/
   emu-audio = 0 hits; grep CDAUDIO em android/ +
   emu-android-jni = 0 hits. Sem backend de audio no Android.
+
+## Round FPS corrida: OPSTATS detalhado, fix fcsel, sin/cos descartado, formas 66 (2026-12-11)
+- Baseline fresca (race-base2, mesma trajetoria 2.6bi): wall=34.76s
+  native=16.09s (46%) runblock=18.49s jit(emu-core)=20.58s
+  interp=0.27s hle=8.55s loop_other=5.37s; dispatches=15,950,498
+  resolves=58,183,644 dynexit=11,645,841 nocache=3,626,311
+  x87unp=741,283 refuse_ee=1,026,241. Overhead dispatch/resolve+HLE
+  supera o native.
+- OPSTATS detalhado (d9:<modrm>, 66:<op2>): FSIN=290,782 +
+  FCOS=198,240 (97.5% do D9), FPATAN=9,268; 66: MOVZX16=86,070,
+  shift16-by-1=86,016, shift16-imm=29,591.
+- FSIN/FCOS nativo (Cody-Waite+Taylor): isolado ok (<1e-9 vs libm
+  ate 1e6) MAS trajetoria divergiu (RMSE 0.164 vs base2, FPREM1
+  novo=128,784, contadores mudaram) -> REVERTIDO pelo criterio de
+  trajetoria identica. Ficou o fix achado no caminho: base de
+  fcsel_d/s tinha bit 17 setado (rm|2; capstone confirmou), bases
+  corrigidas. Segfault da suite sse exec e pre-existente (stash
+  em HEAD limpo reproduz).
+- Formas 66 MANTIDAS (bit-exatas): SHL/SHR/SAR r/m16 One/Imm
+  (valor no topo <<16, meta size=2) + MOVZX/MOVSX destino 16 bits.
+  A/B mesma trajetoria: buckets 66 zerados (201,677 execs interp
+  a menos), todos os demais contadores identicos; dispatches
+  -200,234 (-1.26%), nocache -201,665 (-5.56%), dynexit -152,765,
+  resolves -201,623. Tempos contaminados por termica (wall 38.39
+  vs 34.76) — contadores deterministicos sao o sinal. Screenshot
+  RMSE 0.0101 vs base2, 97,602 cores.
+- Validacao: build fastdev limpo; emu-cpu-jit normal ok;
+  differential exec 93 passed (+3 novos shift16/movzx16), so
+  alu8_mem pre-existente falha; emu-core 297/0 (32 suites via
+  log); emu-gpu 52/52. Batman idioma integra @1.8bi (2,058 cores
+  = baseline db; @1.2bi era fase pre-menu), synth4 exato.
+
+## Round FPS corrida 2 (2026-12-11): OPSTATS detalhado, fix fcsel,
+## sin/cos revertido, formas 66 mantidas
+- Baseline fresca race-base2 (2.6bi): wall=34.76s native=16.09s
+  (46%) runblock=18.49s jit(emu-core)=20.58s interp=0.27s
+  hle=8.55s loop_other=5.37s; dispatches=15950498
+  resolves=58183644 refuse_ee=1026241 x87unp=741283
+  dynexit=11645841 nocache=3626311 avg_insn=9.66. Overhead de
+  dispatch/resolve + loop_other + HLE domina o resto do wall.
+- OPSTATS detalhado (d9:<modrm>, 66:<op2>): FSIN d9:fe=290782,
+  FCOS d9:ff=198240 (97.5% do D9), FPATAN=9268, FYL2X=1415,
+  F2XM1/FSCALE=1021. 66: MOVZX16=86070, shift16-by-1=86016,
+  shift16-imm=29591.
+- FSIN/FCOS nativo (Cody-Waite 3 termos + Taylor): correto
+  isolado (<1e-9 vs libm, incl. 1e6 em teste) MAS a trajetoria
+  divergiu (RMSE 0.1637, novo bucket FPREM1=128784,
+  dispatches=15714471 nocache=3276332) -> REVERTIDO pelo
+  criterio de trajetoria identica. Fica o bug achado no
+  caminho: base de fcsel_d/fcsel_s tinha o bit 17 setado
+  (rm -> rm|2; capstone confirmou rm=0 decodificando como 2);
+  corrigido 0x1E62->0x1E60 e 0x1E22->0x1E20. Segfault da
+  suite sse exec e pre-existente (provado em HEAD limpo).
+- Formas 66 mantidas (bit-exatas): SHL/SHR/SAR r/m16 One/Imm
+  (valor no topo <<16, meta size=2) + MOVZX/MOVSX dst16.
+  A/B race-66 vs base2: buckets 66 zerados (201677 execucoes
+  interpretadas a menos), TODOS os demais contadores
+  deterministicos identicos; dispatches -1.26% (15750264),
+  nocache -5.56% (3424646), dynexit -152765,
+  resolves -201623. Wall nao comparavel (termica):
+  38.39s vs 34.76s — ganho estrutural pelos contadores.
+- Validacao: build fastdev limpo; emu-cpu-jit normal ok;
+  differential exec 93 passed (3 novos shift16/movzx16) +
+  1 falha pre-existente alu8_mem; emu-core 297/0 (32 suites,
+  via log); emu-gpu 52/52. Screenshots: Antz RMSE 0.0101
+  (nivel de timing), 97602 cores; Batman idioma integra
+  @1.8bi (2058 cores = baseline; @1.2bi era fase pre-menu);
+  synth4 exato (128,64,128).
+- Audio: NAO iniciado (diretriz: depois do round de FPS).

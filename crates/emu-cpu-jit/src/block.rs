@@ -1793,7 +1793,9 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
             (is_reg32(dst) || mem32(dst)) && (is_reg32(src) || mem32(src))
         }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
-            (is_reg32(dst) || mem32(dst))
+            // 16 bits (66 D1/C1: 201k execuções interpretadas na corrida):
+            // emitidas com o valor no topo (`<<16`), como o ALU16.
+            (is_reg32(dst) || mem32(dst) || op16_op(dst))
                 && matches!(count, ShiftCount::One | ShiftCount::Imm(_))
         }
         Insn::Imul { dst, src, imm } => match (dst, imm) {
@@ -1801,7 +1803,9 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
             _ => false,
         },
         Insn::Movzx { dst, src } | Insn::Movsx { dst, src } => {
-            is_reg32(dst)
+            // Destino de 16 bits (66 0F B6: 86k execuções interpretadas):
+            // `store_op` de Reg16 mescla os 16 bits baixos preservando o topo.
+            (is_reg32(dst) || matches!(dst, Operand::Reg16(_)))
                 && (matches!(src, Operand::Reg8(_) | Operand::Reg16(_))
                     || matches!(src, Operand::Mem(m) if m.size == 1 || m.size == 2))
         }
@@ -3210,11 +3214,19 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 }
             } else {
                 let r = load_op(asm, dst, X_VAL, regalloc);
+                // 16 bits: valor no topo (`<<16`), como no ALU16 — SF/ZF/
+                // CF/OF do host viram os de 16 bits (o SAR estende do
+                // bit 15, que vira o bit 31). Metadados sem deslocar.
+                let top16 = matches!(dst, Operand::Reg16(_))
+                    || matches!(dst, Operand::Mem(m) if m.size == 2);
                 // Valor original e contagem para o cálculo de CF/OF no host.
                 if !meta_dead {
                     asm.str_w(r, X0, W_OPA * 4);
                     asm.mov_imm_w(X10, n);
                     asm.str_w(X10, X0, W_OPB * 4);
+                }
+                if top16 {
+                    asm.lsl_imm_w(r, r, 16);
                 }
                 match dir {
                     0 => {
@@ -3231,7 +3243,12 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     _ => asm.asr_imm_w(r, r, n),
                 }
                 if !meta_dead {
-                    asm.str_w(r, X0, W_RES * 4);
+                    if top16 {
+                        asm.lsr_imm_w(X10, r, 16);
+                        asm.str_w(X10, X0, W_RES * 4);
+                    } else {
+                        asm.str_w(r, X0, W_RES * 4);
+                    }
                     let kind = match dir {
                         0 => KIND_SHIFT_SHL,
                         1 => KIND_SHIFT_SHR,
@@ -3240,6 +3257,9 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     asm.mov_imm_w(X10, kind);
                     asm.str_w(X10, X0, W_KIND * 4);
                     store_flag_size(asm, op_size(dst).unwrap_or(4));
+                }
+                if top16 {
+                    asm.lsr_imm_w(r, r, 16);
                 }
                 store_op(asm, dst, r, regalloc);
             }

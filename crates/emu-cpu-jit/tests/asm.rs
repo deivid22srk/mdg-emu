@@ -1053,7 +1053,7 @@ fn tradutor_x87_sem_fpu_termina_antes() {
 #[test]
 fn tradutor_x87_nao_suportado_termina_antes() {
     use emu_cpu_jit::block::translate;
-    // fsin (D9 FE) ; nop — fsin não é traduzido em v1.
+    // fsin (D9 FE) ; nop — nao traduzido (cai no interpretador).
     let code = [0xD9u8, 0xFE, 0x90];
     let regs = Registers::default();
     assert!(translate(&code, 0x1000, &regs, true).is_err());

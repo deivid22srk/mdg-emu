@@ -1233,6 +1233,48 @@ fn diferencial_shift_shl_imm_overflow() {
 }
 
 #[test]
+fn diferencial_shift16_flags() {
+    // shl ax,1: mov eax,0x12348001 ; shl ax,1 -> eax=0x12340002, CF=1, OF=1
+    let code = [0xB8u8, 0x01, 0x00, 0x34, 0x12, 0x66, 0xD1, 0xE0];
+    compare_one_block(&code, Registers::default());
+    // shr ax,4: mov eax,0xFFFF8003 ; shr ax,4 -> ax=0x0800, CF=0, OF=1
+    let code = [0xB8u8, 0x03, 0x80, 0xFF, 0xFF, 0x66, 0xC1, 0xE8, 0x04];
+    compare_one_block(&code, Registers::default());
+    // sar ax,4: mov eax,0x12348000 ; sar ax,4 -> ax=0xF800, SF=1, CF=0
+    let code = [0xB8u8, 0x00, 0x80, 0x34, 0x12, 0x66, 0xC1, 0xF8, 0x04];
+    compare_one_block(&code, Registers::default());
+    // shl ax,2 (overflow p/ zero): ax=0x4000 -> 0, CF=1, OF=1, ZF=1
+    let code = [0xB8u8, 0x00, 0x40, 0x00, 0x00, 0x66, 0xC1, 0xE0, 0x02];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_shift16_mem() {
+    // shl word [0x1100],1 ; mov eax,[0x1100]  ([0x1100] word=0x4000 -> 0x8000)
+    let code = [
+        0x66u8, 0xD1, 0x25, 0x00, 0x11, 0x00, 0x00, // shl word [0x1100],1
+        0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x0000_4000)], Registers::default());
+}
+
+#[test]
+fn diferencial_movzx16() {
+    // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
+    let code = [
+        0xB8u8, 0x80, 0x56, 0x34, 0x12, // mov eax,0x12345680
+        0x66, 0x0F, 0xB6, 0xC0, // movzx ax,al
+    ];
+    compare_one_block(&code, Registers::default());
+    // movzx ax,ah: eax=0x12348000 -> eax=0x12340080
+    let code = [
+        0xB8u8, 0x00, 0x80, 0x34, 0x12, // mov eax,0x12348000
+        0x66, 0x0F, 0xB6, 0xC4, // movzx ax,ah
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
 fn diferencial_shift_mem_destino() {
     // shl dword [0x1100],1 ; mov eax,[0x1100]  ([0x1100]=0x40000000 -> 0x80000000)
     let code = [
