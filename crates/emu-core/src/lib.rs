@@ -4337,7 +4337,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             // ainda sem estado — NULL+3 em 0x100aff6d). Depois do 1º frame
             // o SND já inicializou e o callback é seguro.
             if self.frames > 0 {
-                self.fire_due_timers();
+                if !self.timers.is_empty() {
+                    self.fire_due_timers();
+                }
                 // Notificações do DirectSound (`IDirectSoundNotify8`):
                 // dispara os eventos cujos offsets o cursor virtual de
                 // reprodução cruzou. Mesmo gate dos timers (só depois do
@@ -4504,11 +4506,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     return Err(EmuError::Internal("trace limit atingido".into()));
                 }
             }
-            let watch_before: Vec<(u32, u32)> = self
-                .watch_addrs
-                .iter()
-                .filter_map(|a| self.mem.read_u32(*a).ok().map(|v| (*a, v)))
-                .collect();
+            let watch_before: Vec<(u32, u32)> = if self.watch_addrs.is_empty() {
+                Vec::new()
+            } else {
+                self.watch_addrs
+                    .iter()
+                    .filter_map(|a| self.mem.read_u32(*a).ok().map(|v| (*a, v)))
+                    .collect()
+            };
             if let Some(t0) = seg_t0 {
                 self.prof_loop_pre_ns += t0.elapsed().as_nanos() as u64 * 1024;
             }

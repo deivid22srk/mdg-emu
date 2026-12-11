@@ -415,3 +415,19 @@
   lazy (arestas remendadas contornam o resolvedor) — nao
   atacado sem desenho de prologo; modulo recent medido
   desprezivel.
+- Passo (b) implementado: skip do collect quando watch vazio
+  (branch is_empty) + guarda no call site de fire_due_timers
+  (so chama com timers armados). A/B vs race-ovh3: loop_pre
+  amostrado 2.40s -> 2.31s (-0.09s, dentro do vies/ruido da
+  amostragem), loop_other 5.92s (termico), contadores
+  identicos (iters/thunk/watch/recent/timers), screenshot
+  RMSE 0 (pixel-identico), 97,602 cores. Ganho nao
+  mensuravel alem do ruido — mantido por ser estruturalmente
+  gratis (branch previsivel, semantica identica).
+- Validacao: build limpo; emu-core 297/0; emu-gpu 52/52;
+  Batman 2055 cores; synth4 exato. PROXIMO GARGALO (sem
+  iniciar): residuo do loop principal pos-despacho/glue do
+  interp (~3.5s nao-segmentado) e regsync com XMM sempre
+  (2.56s amostrado) — XMM lazy exige desenho de prologo
+  (sincronizar no bloco-alvo SSE) p/ nao perder o remendo;
+  depois submissao GPU/HLE (record/Device71/present).
