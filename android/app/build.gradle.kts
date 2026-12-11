@@ -55,8 +55,9 @@ android {
     compileSdk = 37
     buildToolsVersion = "37.0.0"
     // O NDK é usado pelo glue CMake do RN (New Architecture) e, quando
-    // presente, pela empacotação da .so do Rust. Fixado para casar com o CI.
-    ndkVersion = "27.0.12077973"
+    // presente, pela empacotação da .so do Rust. Fixado para casar com o CI
+    // e com o pin do RN 0.89 (28.2.13676358): ver comentário no build raiz.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.mdgemu"

@@ -18,7 +18,14 @@ buildscript {
     val minSdkVersion by extra(24)
     val compileSdkVersion by extra(37)
     val targetSdkVersion by extra(36)
-    val ndkVersion by extra("27.0.12077973")
+    // NDK alinhado ao pin oficial do React Native 0.89
+    // (node_modules/react-native/gradle/libs.versions.toml -> ndkVersion).
+    // NÃO baixar para 27.x: bibliotecas autolinkadas que compilam C++ próprio
+    // (react-native-svg) produzem a libc++_shared.so do NDK informado aqui, e
+    // ela vence o merge do AGP. A libc++ do r27 não exporta
+    // __cxa_init_primary_exception, exigida pelas pré-compiladas do RN
+    // (libfbjni.so) — o app crasha na abertura.
+    val ndkVersion by extra("28.2.13676358")
     val kotlinVersion by extra("2.2.21")
     dependencies {
         classpath("com.facebook.react:react-native-gradle-plugin")

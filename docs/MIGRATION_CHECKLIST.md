@@ -197,6 +197,7 @@ android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
 | 3 | `compileSdkVersion 28` no `:react-native-svg` | bibliotecas autolinkadas leem `rootProject.ext.compileSdkVersion` com fallback < 30 | props `ext` globais na raiz (compileSdk 37 etc.) |
 | 4 | 40+ erros de compilação Kotlin | API real do RN 0.89 (Kotlin): `getCurrentActivity()` deprecated → `reactApplicationContext.currentActivity`; `ButtonKind`/`GamepadLayout`/`ControlButton` com formas reais (extras/hiddenClusters/offsets/id); `ViewCompat.getRootWindowInsets`; `MdgStateHub` sem `viewModel`; `ComposeView` tipado como `ViewGroup` | correções ponto a ponto + tipos TS alinhados |
 | 5 | 2 erros residuais Kotlin | um call site sem `asReady()` e `currentContext` inexistente | `asReady()` + contexto direto |
+| 6 | `UnsatisfiedLinkError` na abertura: `dlopen failed: cannot locate symbol "__cxa_init_primary_exception" (libfbjni.so)` | a `libc++_shared.so` empacotada era a do **NDK r27** — produzida pelo externalNativeBuild do `react-native-svg` (que herda `rootProject.ext.ndkVersion`) — e venceu o merge do AGP contra a do AAR `react-android` (pré-compilados do RN 0.89, NDK 28.2, que exigem o símbolo) | `ndkVersion` 27.0.12077973 → **28.2.13676358** (raiz, app e CI) + guarda no CI que falha o run se a libc++ empacotada não exportar o símbolo |
 
 Verificação final (run 48787777006): sucesso em 13m42s; APKs no release
 `apk-latest` verificados por download (`libemu.so`, `libhermesvm.so`,

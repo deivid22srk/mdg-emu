@@ -32,11 +32,13 @@ na interface sem esperar a Fase 2.
 
 ## 2. Pré-requisitos (PC/CI)
 
-- **JDK 17** (AGP 8.7 exige Java 17 para rodar).
+- **JDK 17** (AGP 9.x exige Java 17 para rodar).
 - **Android SDK** com:
   - `platforms;android-34`
   - `build-tools;34.0.0`
-  - `ndk;27.0.12077973` (mesma versão de `ndkVersion` no `app/build.gradle.kts`)
+  - `ndk;28.2.13676358` (mesma versão de `ndkVersion` no `app/build.gradle.kts`
+    e do pin do RN 0.89; NÃO usar 27.x — a libc++_shared do r27 não exporta
+    `__cxa_init_primary_exception` e o app crasha na abertura)
 - **Rust** estável + alvo `aarch64-linux-android`.
 - **cargo-ndk** (`cargo install cargo-ndk --locked`).
 
@@ -50,14 +52,14 @@ sdk.dir=/caminho/para/Android/Sdk
 
 | Componente | Versão | Observação |
 |---|---|---|
-| Gradle | 8.9 | `gradle/wrapper/gradle-wrapper.properties` |
-| Android Gradle Plugin | 8.7.3 | mínimo Gradle 8.9; suporta API 35 |
-| Kotlin | 2.0.21 | compatível com AGP 8.7.x |
-| compileSdk / targetSdk | 34 | exigência do projeto |
+| Gradle | 9.8.2 | `gradle/wrapper/gradle-wrapper.properties` |
+| Android Gradle Plugin | 9.5.3 | `android/build.gradle.kts` |
+| Kotlin | 2.2.21 | plugin Compose embutido no AGP 9 |
+| compileSdk / targetSdk | 37 / 36 | exigência do Compose 1.12.1 / material3 1.5.0 |
 | minSdk | 24 | Android 7.0+ |
-| NDK | 27.0.12077973 | padrão do AGP 8.7 |
-| Build Tools | 34.0.0 | padrão do AGP 8.7 |
-| JDK | 17 | exigido pelo AGP 8.x |
+| NDK | 28.2.13676358 | pin do RN 0.89 (`gradle/libs.versions.toml`); não usar 27.x |
+| Build Tools | 37.0.0 | casado com compileSdk 37 |
+| JDK | 17 | exigido pelo AGP 9.x |
 
 ---
 
@@ -350,7 +352,7 @@ apkanalyzer apk summary app/build/outputs/apk/release/app-release.apk
 | Sintoma | Causa / solução |
 |---|---|
 | `SDK location not found` | Crie `android/local.properties` com `sdk.dir=...`. |
-| `NDK not configured` | Instale `ndk;27.0.12077973` (mesmo NDK do Gradle). Sem `.so`, o build nem exige NDK. |
+| `NDK not configured` | Instale `ndk;28.2.13676358` (mesmo NDK do Gradle). Sem `.so`, o build nem exige NDK. |
 | App diz "biblioteca nativa ausente" | `libemu.so` não foi copiada para `jniLibs/`. Rode o `cargo ndk` (4.1). |
 | `UnsatisfiedLinkError: dlopen failed ... libemu.so` | ABI errada ou `.so` corrompida; confira `unzip -l` do APK em `lib/<abi>/libemu.so`. |
 | Crash ao girar a tela | `nativeSurfaceDestroyed` deve soltar a swapchain antes do `Surface` sumir. |
