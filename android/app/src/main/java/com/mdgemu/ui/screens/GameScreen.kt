@@ -66,6 +66,8 @@ import com.mdgemu.data.CpuMode
 import com.mdgemu.data.StickKeyMap
 import com.mdgemu.ui.components.AnalogKeyMapper
 import com.mdgemu.ui.components.GamepadOverlay
+import com.mdgemu.ui.components.KeyboardAsGamepadMapper
+import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
@@ -237,6 +239,25 @@ fun GameScreen(
                         layout = effective.keyboardLayout,
                         settings = effective,
                         onKey = viewModel::sendKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                } else if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
+                    // Teclas viram botões/eixos do gamepad (mesmo caminho do
+                    // GamepadOverlay); ao sair do perfil, o mapper solta tudo.
+                    val padMapper = remember(viewModel) {
+                        KeyboardAsGamepadMapper(
+                            onInput = viewModel::sendTouchInput,
+                            onAxis = viewModel::sendTouchAxis,
+                        )
+                    }
+                    DisposableEffect(padMapper) {
+                        onDispose { padMapper.releaseAll() }
+                    }
+                    KeyboardAsGamepadOverlay(
+                        settings = effective,
+                        onKey = padMapper::onKey,
                         modifier = Modifier
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.displayCutout),

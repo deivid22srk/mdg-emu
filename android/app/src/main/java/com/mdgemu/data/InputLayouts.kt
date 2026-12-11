@@ -4,13 +4,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Modo do overlay de controles na tela do jogo: o gamepad virtual atual ou
- * o teclado virtual (teclas DirectInput). Global, com override por jogo —
+ * Modo do overlay de controles na tela do jogo: o gamepad virtual atual, o
+ * teclado virtual (teclas DirectInput) ou o teclado virtual como gamepad
+ * ([KEYBOARD_AS_GAMEPAD]: as teclas disparam botões/eixos do gamepad pelo
+ * mesmo caminho dos botões do overlay de gamepad — ver o keymap em
+ * `com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS`). Global, com override por jogo —
  * o mesmo padrão dos outros settings ([AppSettings.effectiveFor]).
  */
 enum class ControlMode(val id: String) {
     GAMEPAD("gamepad"),
-    KEYBOARD("keyboard");
+    KEYBOARD("keyboard"),
+    KEYBOARD_AS_GAMEPAD("keyboard_as_gamepad");
 
     companion object {
         fun fromId(id: String?): ControlMode =
@@ -75,6 +79,13 @@ object Dik {
     const val A = 0x1E
     const val S = 0x1F
     const val D = 0x20
+    // Letras do perfil teclado-como-gamepad (ver KEYBOARD_AS_GAMEPAD_KEYS).
+    const val Q = 0x10
+    const val E = 0x12
+    const val I = 0x17
+    const val J = 0x24
+    const val K = 0x25
+    const val L = 0x26
 }
 
 /** Uma tecla do catálogo do editor (rótulo curto + DIK). */

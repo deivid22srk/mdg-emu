@@ -614,9 +614,10 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     let ptr_in_uv = b.id();
-    // Entrada é sempre vec2 (layout do guest 0x144); a saída vec3 dos
-    // cubos sintetiza w=0 no shader (como a CPU fazia).
-    b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec2]);
+    // Entrada: vec2 no 2D (layout do guest 0x144); vec3 no cubo/volume
+    // quando o FVF declara TEXCOORDSIZE3 — antes o w era sintetizado
+    // como 0 e a direção do cubo amostrada era (u, v, 0), errada.
+    b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     let ptr_out_uv = b.id();
     b.instr(op::TYPE_POINTER, &[ptr_out_uv, storage::OUTPUT, vec_uv]);
@@ -682,18 +683,15 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::LOAD, &[vec4, col, in_col]);
     b.instr(op::STORE, &[out_col, col]);
     let uv = b.id();
-    b.instr(op::LOAD, &[vec2, uv, in_uv]);
     if uv_dim == 3 {
-        let ux = b.id();
-        b.instr(op::COMPOSITE_EXTRACT, &[float, ux, uv, 0]);
-        let uy = b.id();
-        b.instr(op::COMPOSITE_EXTRACT, &[float, uy, uv, 1]);
-        let uv3 = b.id();
-        b.instr(op::COMPOSITE_CONSTRUCT, &[vec_uv, uv3, ux, uy, f0]);
-        b.instr(op::STORE, &[out_uv, uv3]);
+        // Direção do cubo/volume direto do vértice (3 componentes).
+        b.instr(op::LOAD, &[vec_uv, uv, in_uv]);
+        b.instr(op::STORE, &[out_uv, uv]);
     } else {
+        b.instr(op::LOAD, &[vec2, uv, in_uv]);
         b.instr(op::STORE, &[out_uv, uv]);
     }
+    let _ = f0;
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.KeyboardLayout
 import kotlin.math.roundToInt
@@ -89,6 +91,53 @@ fun VirtualKeyboardOverlay(
 }
 
 /**
+ * Teclado-como-gamepad: o mesmo desenho do teclado virtual (teclas de
+ * tamanho fixo nas posições do perfil), mas cada tecla mostra a tecla
+ * (label principal) e a função do gamepad (subtítulo, ex.: "W" / "LS↑") e
+ * entrega o DIK ao chamador — que resolve para `nativeInput`/`nativeAxis`
+ * via [KeyboardAsGamepadMapper], o mesmo caminho dos botões do gamepad.
+ */
+@Composable
+fun KeyboardAsGamepadOverlay(
+    settings: EffectiveSettings,
+    onKey: (Int, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val alpha = settings.touchOpacity
+    val pad = Color.Black.copy(alpha = 0.30f)
+    val stroke = Color.White.copy(alpha = 0.65f)
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val key = ControlKeyMetrics.keyboardKeySize *
+            ControlKeyMetrics.clampTouchScale(settings.touchScale)
+        for (entry in KEYBOARD_AS_GAMEPAD_KEYS) {
+            val w = key * entry.size
+            val h = key
+            val xPx = with(density) { (entry.x * maxWidth.toPx()).roundToInt() }
+            val yPx = with(density) { (entry.y * maxHeight.toPx()).roundToInt() }
+            val wPx = with(density) { w.toPx().roundToInt() }
+            val hPx = with(density) { h.toPx().roundToInt() }
+            KeyButton(
+                label = entry.keyLabel,
+                description = entry.description,
+                width = w,
+                height = h,
+                alpha = alpha,
+                pad = pad,
+                stroke = stroke,
+                haptics = settings.haptics,
+                onChange = { pressed -> onKey(entry.dik, pressed) },
+                modifier = Modifier.offset {
+                    IntOffset(xPx - wPx / 2, yPx - hPx / 2)
+                },
+                subtitle = entry.padLabel,
+            )
+        }
+    }
+}
+
+/**
  * Uma tecla/botão retangular posicionável (teclado virtual e botões extras
  * do gamepad). `onChange` recebe o estado pressionado; o chamador decide
  * se é tecla (DIK) ou ação do gamepad ([EmuInput]).
@@ -105,6 +154,8 @@ fun KeyButton(
     haptics: Boolean,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Rótulo secundário (função do gamepad no perfil teclado-como-gamepad). */
+    subtitle: String? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(8.dp)
@@ -140,12 +191,22 @@ fun KeyButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            style = if (label.length > 2) MaterialTheme.typography.labelSmall
-            else MaterialTheme.typography.titleMedium,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                style = if (label.length > 2) MaterialTheme.typography.labelSmall
+                else MaterialTheme.typography.titleMedium,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
     }
 }

@@ -139,6 +139,8 @@
     <string name="drawer_control_mode">Modo de controle</string>
     <string name="drawer_control_gamepad">Gamepad</string>
     <string name="drawer_control_keyboard">Teclado</string>
+    <string name="drawer_control_keyboard_as_gamepad">Teclado→Pad</string>
+    <string name="drawer_keyboard_as_gamepad_note">As teclas do teclado funcionam como botões do gamepad (para jogos que só leem gamepad): WASD = analógico esquerdo, setas = D-pad, I/J/K/L = Y/X/A/B, Q/E = LB/RB, ENTER = Start, ESC = Select. O analógico é digital (tecla apertada = tudo ou nada).</string>
     <string name="drawer_control_mode_summary">Vale ao vivo: o overlay troca sem reiniciar o jogo.</string>
     <string name="drawer_edit_gamepad">Editar gamepad</string>
     <string name="drawer_edit_keyboard">Editar teclado</string>

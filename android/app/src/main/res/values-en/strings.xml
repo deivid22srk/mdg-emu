@@ -131,6 +131,8 @@
     <string name="drawer_control_mode">Control mode</string>
     <string name="drawer_control_gamepad">Gamepad</string>
     <string name="drawer_control_keyboard">Keyboard</string>
+    <string name="drawer_control_keyboard_as_gamepad">Keyboard→Pad</string>
+    <string name="drawer_keyboard_as_gamepad_note">Keyboard keys work as gamepad buttons (for games that only read a gamepad): WASD = left stick, arrows = D-pad, I/J/K/L = Y/X/A/B, Q/E = LB/RB, ENTER = Start, ESC = Select. The stick is digital (key pressed = full tilt).</string>
     <string name="drawer_control_mode_summary">Applies live: the overlay switches without restarting the game.</string>
     <string name="drawer_edit_gamepad">Edit gamepad</string>
     <string name="drawer_edit_keyboard">Edit keyboard</string>

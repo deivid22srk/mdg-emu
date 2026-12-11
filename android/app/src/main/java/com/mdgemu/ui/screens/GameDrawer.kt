@@ -441,12 +441,15 @@ private fun ControlsDrawerPage(
                 val globalLabel = stringResource(R.string.game_settings_global)
                 val gamepadLabel = stringResource(R.string.drawer_control_gamepad)
                 val keyboardLabel = stringResource(R.string.drawer_control_keyboard)
+                val keyboardPadLabel = stringResource(R.string.drawer_control_keyboard_as_gamepad)
                 // Pílulas que quebram em linhas: o ButtonGroup com peso
                 // igual espremia "Gamepad"/"Teclado" com ícone em 1/3 da
                 // largura do drawer; aqui nada trunca nem some.
-                val modeOptions = listOf(globalLabel, gamepadLabel, keyboardLabel)
-                val modeValues =
-                    listOf<ControlMode?>(null, ControlMode.GAMEPAD, ControlMode.KEYBOARD)
+                val modeOptions = listOf(globalLabel, gamepadLabel, keyboardLabel, keyboardPadLabel)
+                val modeValues = listOf<ControlMode?>(
+                    null, ControlMode.GAMEPAD, ControlMode.KEYBOARD,
+                    ControlMode.KEYBOARD_AS_GAMEPAD,
+                )
                 OptionPillRow(
                     options = modeOptions,
                     selectedIndex = modeValues.indexOf(currentOverride.controlMode)
@@ -456,7 +459,10 @@ private fun ControlsDrawerPage(
                             viewModel.setGameControlMode(game, modeValues[index])
                         }
                     },
-                    icons = listOf(null, Icons.Filled.Gamepad, Icons.Filled.Keyboard),
+                    icons = listOf(
+                        null, Icons.Filled.Gamepad, Icons.Filled.Keyboard,
+                        Icons.Filled.Keyboard,
+                    ),
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
@@ -474,6 +480,13 @@ private fun ControlsDrawerPage(
                 currentOverride = currentOverride,
                 viewModel = viewModel,
                 onPageChange = onPageChange,
+            )
+        } else if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
+            KeyboardAsGamepadControlsSections(
+                settings = settings,
+                game = game,
+                currentOverride = currentOverride,
+                viewModel = viewModel,
             )
         } else {
             KeyboardControlsSections(
@@ -713,6 +726,42 @@ private fun KeyboardControlsSections(
                 trailingIcon = Icons.Filled.ChevronRight,
                 onClick = { onPageChange(GameDrawerPage.EditKeyboard) },
             )
+        }
+    }
+}
+
+/**
+ * Seções do perfil teclado-como-gamepad: liga/opacidade + tamanho do touch
+ * (iguais aos dos outros modos) e o keymap fixo — este perfil não tem
+ * editor de layout (ainda); o mapa é [KEYBOARD_AS_GAMEPAD_KEYS].
+ */
+@Composable
+private fun KeyboardAsGamepadControlsSections(
+    settings: AppSettings,
+    game: GameEntry?,
+    currentOverride: GameOverrides,
+    viewModel: AppViewModel,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
+        SectionCard(title = stringResource(R.string.settings_controls)) {
+            TouchEnabledAndOpacity(settings, viewModel)
+        }
+
+        GameTouchOverrideSection(
+            settings = settings,
+            currentOverride = currentOverride,
+            game = game,
+            viewModel = viewModel,
+        )
+
+        SectionCard(title = stringResource(R.string.drawer_control_keyboard_as_gamepad)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
+                Text(
+                    text = stringResource(R.string.drawer_keyboard_as_gamepad_note),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

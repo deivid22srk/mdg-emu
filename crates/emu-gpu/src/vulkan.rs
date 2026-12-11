@@ -2260,14 +2260,19 @@ impl VulkanGpu {
                 // 0x144 com cubo/volume e TCI passthrough: expande cada
                 // vértice para 32 bytes — (x, y) de tela para NDC,
                 // `rhw` para 1.0, `z` para profundidade NDC, e a UV
-                // vira `(u, v, 0)`. O TCI não gera coords aqui (o
+                // vira `(u, v, w)`. O TCI não gera coords aqui (o
                 // vértice 0x144 não tem normal e a posição é de tela).
                 // A UV só existe no buffer quando `stride_in >= 28`
                 // (o layout 0x144 tem 28 bytes); com stride menor
                 // (ex.: 20, sem TEX1) ela é sintetizada como (0, 0)
-                // em vez de ler o vértice seguinte.
+                // em vez de ler o vértice seguinte. A 3ª componente
+                // (`w`) só é lida quando o FVF declara TEXCOORDSIZE3
+                // e o stride comporta o float extra (antes era
+                // sempre sintetizada como 0 — direção (u, v, 0)).
                 let count = src_bytes.len() / stride_in;
                 let has_uv = stride_in >= 28;
+                let (_, _, uv_off, uv_count) = fvf_texcoord_layout(fvf);
+                let has_w = uv_count >= 3 && stride_in >= (uv_off + 3) * 4;
                 for i in 0..count {
                     let v = src_ptr.add(i * stride_in) as *const f32;
                     let x = v.read();
@@ -2275,10 +2280,14 @@ impl VulkanGpu {
                     let z = v.add(2).read();
                     let rhw = v.add(3).read();
                     let diffuse = (v as *const u32).add(4).read();
-                    let (u, vv) = if has_uv {
-                        (v.add(5).read(), v.add(6).read())
+                    let (u, vv, ww) = if has_uv {
+                        (
+                            v.add(5).read(),
+                            v.add(6).read(),
+                            if has_w { v.add(uv_off + 2).read() } else { 0.0 },
+                        )
                     } else {
-                        (0.0, 0.0)
+                        (0.0, 0.0, 0.0)
                     };
                     let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
@@ -2288,7 +2297,7 @@ impl VulkanGpu {
                     (o as *mut u32).add(4).write(diffuse);
                     o.add(5).write(u);
                     o.add(6).write(vv);
-                    o.add(7).write(0.0);
+                    o.add(7).write(ww);
                 }
             } else if stride_in == 28 {
                 std::ptr::copy_nonoverlapping(
@@ -2512,9 +2521,18 @@ impl VulkanGpu {
             .stride(stride)
             .input_rate(vk::VertexInputRate::VERTEX);
         let (uv_format, uv_offset) = if variant == 2 {
-            // RHW: o guest só tem UV vec2 (a 3ª componente é sintetizada
-            // no shader p/ cubos) — atributo sempre vec2.
-            (vk::Format::R32G32_SFLOAT, 20)
+            // RHW na GPU: atributo vec2 no 2D; vec3 no cubo/volume
+            // (o gate `use_rhw` só deixa passar cubo quando o FVF do
+            // guest declara TEXCOORDSIZE3 e o stride comporta a 3ª
+            // componente — senão o cubo fica no caminho CPU).
+            (
+                if kind == TextureKind::TwoD {
+                    vk::Format::R32G32_SFLOAT
+                } else {
+                    vk::Format::R32G32B32_SFLOAT
+                },
+                20,
+            )
         } else if vs_transform {
             // UV por FVF: 0x102 pos@0/uv@12; 0x142 pos/difusa@12/uv@16;
             // 0x112 pos/normal@12/uv@24; 0x152 pos/normal@12/difusa@24/uv@28.
@@ -3090,12 +3108,19 @@ impl VulkanGpu {
                 )
                 && tex.tex_dim() >= 2;
             // RHW (0x144) na GPU: upload é memcpy puro, escala/screen→NDC
-            // no VS via push constants. Só 2D (cubo/volume ficam na CPU,
-            // que sintetiza a 3ª componente de UV).
+            // no VS via push constants. 2D sempre; cubo/volume só quando
+            // o FVF declara a UV com 3 componentes (TEXCOORDSIZE3) e o
+            // stride comporta o flutuante extra — com stride 28 o
+            // atributo vec3 leria o `x` do vértice seguinte como `w`,
+            // então esses draws seguem no caminho CPU (que sintetiza
+            // w=0, como antes).
+            let rhw_uv3_ok = tex.tex_dim() == 2
+                || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3);
             let use_rhw = self.use_vs_transform
                 && d.transform.is_none()
                 && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
                 && tex.tex_dim() >= 2
+                && rhw_uv3_ok
                 && !use_vs;
             let variant: u8 = if use_vs {
                 1

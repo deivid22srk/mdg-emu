@@ -35,7 +35,7 @@ data class AppSettings(
     val favorites: Set<String> = emptySet(),
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),
-    /** Modo do overlay de controles (gamepad ou teclado virtual). */
+    /** Modo do overlay de controles (gamepad, teclado virtual ou teclado como gamepad). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
     /** Como o analógico esquerdo do gamepad dispara teclas (off = eixo normal). */
     val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
@@ -213,7 +213,7 @@ data class EffectiveSettings(
     val customDriverPath: String? = null,
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `""` = nenhum. */
     val cmdlineArgs: String = "",
-    /** Modo de controles efetivo (gamepad ou teclado virtual). */
+    /** Modo de controles efetivo (gamepad, teclado virtual ou teclado como gamepad). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
     /** Mapeamento do analógico esquerdo para teclas (off = eixo normal). */
     val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
