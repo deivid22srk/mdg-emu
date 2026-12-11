@@ -362,3 +362,13 @@ FSM pós-save NÃO é o tempo (limiar de 1500 já excedido de sobra):
 0x100b5750 do gamedll, que nunca ativa. Próximo: quem chama
 CAIMenu::Start/Activate no fluxo idioma→título e por que não
 dispara após o save.
+
+Gate final do Batman localizado: o callback de behaviour
+(gamedll+0x77bb0, registrado via SetCurrentBehaviour) só chama
+CAIMenuActivation::Activate se a palavra de input em
+[global+8]+0x84 tiver algum dos bits 0x7ff setado; senão chama
+Deactivate. Essa máscara é alimentada pelo poll do input_vf —
+que nunca executa nos menus (zero GetDeviceState/Poll no trace),
+logo a ativação do menu nunca dispara após o save. Próximo:
+mapear quem escreve essa máscara (provável update do catálogo
+no loop principal, gated por estado que não alcançamos).
