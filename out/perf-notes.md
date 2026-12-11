@@ -541,3 +541,27 @@
   ~1.0s de gravacao por draw + submit ~0.46s) e o
   Lock/Unlock de VB (57,322 chamadas, 1.18s); depois o
   residuo do loop principal medido no Round 8.
+
+## PARADA / SYNC FINAL (2026-12-11)
+- Round 10 PARADO na medicao: a decomposicao ate o Round 9(b)
+  esta registrada acima (commit a35772e). A instrumentacao
+  adicional do Round 10 (splits cmd setup/loop, sehsetup,
+  contador mmio_created, binds/drawcalls) estava
+  nao-commitada e nao compilava (erro de escopo
+  MMIO_CREATED no emu-core) — REVERTIDA sem commit.
+  Nenhuma otimizacao do Round 10 foi implementada/validada.
+- Investigacao do crash (paralela): NAO reproduzido
+  headless ate a parada; causa nao isolada (leituras em
+  0x937 no inicio da corrida seguem sem abdicao confirmada).
+- Tela preta ~500M: CONFIRMADA headless — frames=0 ate
+  ~275M insns, 15 frames em 300M congelados ate ~475M,
+  33 em 500M, 743 em 525M. Com Enter segurado desde o
+  inicio a curva e IDENTICA (saida por timeout ~500-525M,
+  nao por tecla segurada).
+- Investigacao de renderizacao: nao iniciada nesta sessao
+  (nenhum achado alem dos rounds de FPS ja commitados).
+- Audio (sink PCM): nao iniciado (fila apos FPS).
+- Sync: push ao GitHub somente dos commits existentes ate
+  este registro, sem force. Daqui em diante NENHUMA
+  atividade (sem jobs, sem push, sem APK) ate nova ordem
+  do usuario.
