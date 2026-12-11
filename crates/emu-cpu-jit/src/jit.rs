@@ -126,6 +126,9 @@ pub struct Jit {
     /// Chamadas ao resolvedor de encadeamento (diagnóstico EMU_OPSTATS-ish:
     /// mede o custo Rust por salto de cadeia não-remendado).
     resolve_calls: core::cell::Cell<u64>,
+    /// Acertos do caminho rápido do cache do resolvedor (diagnóstico:
+    /// fração fast/slow mede o teto de ganho de um cache maior).
+    resolve_fast: core::cell::Cell<u64>,
     /// Recusas do resolvedor por `entry_eflags` do alvo.
     resolve_refuse_entry_eflags: core::cell::Cell<u64>,
     /// Remendos BL->B gravados pelo resolvedor.
@@ -138,7 +141,7 @@ pub struct Jit {
     x87_patches: core::cell::RefCell<Vec<(usize, u32)>>,
     /// Algum despacho já veio sem FPU: não remendar novas arestas x87.
     x87_patch_poisoned: core::cell::Cell<bool>,
-    /// Cache direto-mapeado (256 entradas, SEM alocação) das resoluções
+    /// Cache direto-mapeado (4096 entradas, SEM alocação) das resoluções
     /// repetidas do resolvedor: saídas dinâmicas (`ret`/`jmp [mem]`, ~8,9M
     /// chamadas no Antz) e recusas permanentes (`entry_eflags`/flagkind).
     /// Chave: hash(bl_addr, target_eip); validação: geração do Jit (muda
@@ -148,7 +151,11 @@ pub struct Jit {
     // Boxado: o `Machine` move o `Jit` inteiro a cada despacho
     // (`Option::take`), e 10KB inline viraram ~100GB de memcpy numa
     // medição (2x mais lento) — alocado uma vez, ponteiro se move.
-    resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 256]>>,
+    // 4096 entradas (era 256): na corrida do Antz só 49% dos 58M resolves
+    // batiam no caminho rápido — colisões direto-mapeadas empurravam o
+    // resto pro caminho lento a cada salto. Validações de chave/geração/
+    // época são as mesmas; só muda a taxa de colisão.
+    resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 4096]>>,
     resolve_gen: core::cell::Cell<u64>,
     /// Registro de sítios de fault: (endereço do marcador `movz w17`,
     /// valor empacotado) de todos os blocos compilados, p/ o lookup por
@@ -412,7 +419,7 @@ unsafe extern "C" fn chain_resolve(
         } else {
             0
         };
-        let cache_idx = (((bl_addr >> 2) as u32) ^ target_eip.rotate_left(17)) as usize & 255;
+        let cache_idx = (((bl_addr >> 2) as u32) ^ target_eip.rotate_left(17)) as usize & 4095;
         {
             let cache = &mut *jit.resolve_cache.get();
             let ent = cache[cache_idx];
@@ -437,6 +444,7 @@ unsafe extern "C" fn chain_resolve(
                 if ent.writes {
                     jit.chain_wrote_mem.set(jit.chain_wrote_mem.get() | ent.writes);
                 }
+                jit.resolve_fast.set(jit.resolve_fast.get() + 1);
                 return ent.target;
             }
         }
@@ -1421,12 +1429,13 @@ impl Jit {
             chaining: true,
             dispatches: 0,
             resolve_calls: core::cell::Cell::new(0),
+            resolve_fast: core::cell::Cell::new(0),
             resolve_refuse_entry_eflags: core::cell::Cell::new(0),
             resolve_patches: core::cell::Cell::new(0),
             resolve_x87_unpatched: core::cell::Cell::new(0),
             x87_patches: core::cell::RefCell::new(Vec::with_capacity(1 << 16)),
             x87_patch_poisoned: core::cell::Cell::new(false),
-            resolve_cache: Box::new(core::cell::UnsafeCell::new([ResolveEntry::EMPTY; 256])),
+            resolve_cache: Box::new(core::cell::UnsafeCell::new([ResolveEntry::EMPTY; 4096])),
             resolve_gen: core::cell::Cell::new(1),
             fault_sites: Vec::new(),
             fault_blocks: Vec::new(),
@@ -1494,8 +1503,9 @@ impl Jit {
         self.dispatches
     }
 
-    /// (chamadas ao resolvedor, recusas entry_eflags, remendos) — diagnóstico.
-    pub fn resolve_stats(&self) -> (u64, u64, u64, u64, u64, u64) {
+    /// (chamadas, recusas entry_eflags, remendos, x87 sem remendo, saídas
+    /// dinâmicas, sem cache, acertos rápidos) — diagnóstico.
+    pub fn resolve_stats(&self) -> (u64, u64, u64, u64, u64, u64, u64) {
         (
             self.resolve_calls.get(),
             self.resolve_refuse_entry_eflags.get(),
@@ -1503,6 +1513,7 @@ impl Jit {
             self.resolve_x87_unpatched.get(),
             self.resolve_dynexit.get(),
             self.resolve_no_cache.get(),
+            self.resolve_fast.get(),
         )
     }
 

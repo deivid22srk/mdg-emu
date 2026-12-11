@@ -159,3 +159,41 @@
   @1.8bi (2058 cores = baseline; @1.2bi era fase pre-menu);
   synth4 exato (128,64,128).
 - Audio: NAO iniciado (diretriz: depois do round de FPS).
+
+## Round overhead (2026-12-11): decomposicao + resolve_cache 4096
+- Baseline ovh0 (contadores rfast novos): wall=40.56s
+  native=19.17s runblock=21.94s jit=24.31s interp=0.28s
+  hle=10.23s loop_other=5.74s (sessao termica mais quente que
+  base2; contadores deterministicos = race-66).
+- Decomposicao loop_other (residuo wall-jit-interp-hle, por
+  leitura do loop): thunk lookup 1-entrada, trap_points vazio,
+  watch_before collect vazio, page_epoch + is_cached
+  (direto-mapeado), mem.read 64B nos 3.42M nocache,
+  recent_eips write + modulo, branches status/slice/fake-keys,
+  fire_due_timers (gate + now_micros c/ timers) e os
+  Instant::now do EMU_PROF (infla so a medicao). Sem componente
+  unico dominante sem instrumentacao mais fina.
+- Resolves: 57,982,021 chamadas, rfast=28,468,602 (49.1%) —
+  metade lenta por colisoes do cache direto-mapeado de 256.
+  dynexit=11,493,076 refuse_ee=1,008,897 patches=13,304.
+  O resolvedor roda dentro da janela native.
+- HLE (ovh0): Device8:71 371,011x=2.26s; Device8:15 2,580x=
+  1.98s (present); RaiseException 84,500x=1.11s; VB Lock
+  57,322x=1.04s; mmioOpenA 321x=0.80s; GPU ~metade do hle.
+- Candidato: resolve_cache 256 -> 4096 entradas (mesmas
+  validacoes de chave/geracao/epoca). A/B mesma trajetoria:
+  rfast 28,468,602 -> 33,853,860 (49.1% -> 58.4%), slow
+  -5,385,242; refuse_ee ->175,186, dynexit ->7,533,885
+  (contadores internos de re-resolve); dispatches
+  15,750,264 -> 15,749,214; screenshot RMSE 0 (pixel-identico
+  vs ovh0), 97,602 cores; histograma identico. Wall/native
+  dentro do ruido termico (40.60 vs 40.56s): ganho estrutural
+  medido nos contadores, tempo nao mensuravel — mantido por
+  ser estrutural e sem custo (box de 164KB).
+- Contador rfast permanente no [status] jit (diagnostico).
+- Validacao: build limpo; emu-cpu-jit normal ok;
+  differential exec 93 passed (+ so alu8_mem pre-existente);
+  emu-core: flake paralelo em win32_ui (2 testes; isolados
+  3/3 cada + binario 11/11; run completa anterior 297/0);
+  emu-gpu 52/52. Batman idioma integra (2058 cores),
+  synth4 exato.
