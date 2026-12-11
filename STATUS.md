@@ -327,3 +327,10 @@ somente-leitura de todos os .so do pacote, validação dos campos
 ADPKG, fallback com motivo propagado e `driver_status` no log
 do app (`driver=personalizado <path> device=...` ou
 `FALLBACK sistema (<motivo>)` para provar a troca em device).
+
+Batman pós-save: a main thread gira no tick da FSM de menus
+(aisdk_gamedll+0xb5c00, chamando CAIMenu::IsActive/IsEnable via
+aisdk_vf) sem apresentar — espera uma flag de estado
+(esi+0x54) que o fluxo de save não seta. Streams de arquivo
+param de ler após a verificação do .ark (4 leituras de 62268 B).
+Próximo: mapear quem escreve esi+0x54 no fluxo idioma→menu.
