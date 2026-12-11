@@ -702,14 +702,14 @@ fn tradutor_imul_3_operandos_entra_no_bloco() {
 }
 
 #[test]
-fn tradutor_imul_1_operando_cai_no_interpretador() {
+fn tradutor_imul_1_operando_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
-    // mov eax,1 ; imul ebx ; nop — 1 operando (EDX:EAX) não é traduzido.
+    // mov eax,1 ; imul ebx ; nop — 1 operando (EDX:EAX) traduzido (SMULL).
     let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xF7, 0xEB, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 5);
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 8);
 }
 
 #[test]

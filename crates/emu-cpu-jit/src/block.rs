@@ -320,6 +320,9 @@ pub const KIND_INC16: u32 = 23;
 pub const KIND_DEC16: u32 = 24;
 pub const KIND_ADC16: u32 = 25;
 pub const KIND_SBB16: u32 = 26;
+/// `mul` de 1 operando: `W_OPA`/`W_OPB` = operandos (sem sinal); só
+/// CF/OF mudam (produto não cabe na largura, via `W_FLAG_SIZE`).
+pub const KIND_MUL: u32 = 27;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -926,6 +929,56 @@ pub fn translate(
                 }
                 let br = emit_idiv(&mut asm, src, regalloc);
                 jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count));
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            Insn::Mul(src) => {
+                if is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                }
+                emit_mul(&mut asm, src, regalloc, meta_dead);
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            Insn::Imul {
+                dst: None,
+                src,
+                imm: None,
+            } => {
+                if is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                }
+                emit_imul1(&mut asm, src, regalloc, meta_dead);
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
+            Insn::Div(src) => {
+                if is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                }
+                let (b0, b1) = emit_div(&mut asm, src, regalloc);
+                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count));
+                if let Some(b1) = b1 {
+                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count));
+                }
+                // O CMP do overflow size1 destroi o NZCV (nos outros
+                // tamanhos nao ha CMP, mas zerar e conservador).
+                last_flag = None;
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -2984,6 +3037,136 @@ fn emit_idiv(asm: &mut Asm, src: &Operand, regalloc: bool) -> usize {
     store_op(asm, &Operand::Reg32(0), X10, regalloc);
     store_op(asm, &Operand::Reg32(2), X13, regalloc);
     br
+}
+
+/// Meta de mul/imul de 1 operando: so CF/OF mudam (reconstrucao no host).
+fn emit_mul_meta(asm: &mut Asm, aa: u32, bb: u32, kind: u32, size: u32) {
+    asm.str_w(aa, X0, W_OPA * 4);
+    asm.str_w(bb, X0, W_OPB * 4);
+    asm.mov_imm_w(X10, kind);
+    asm.str_w(X10, X0, W_KIND * 4);
+    store_flag_size(asm, size);
+}
+
+/// `mul r/m` espelhando o interpretador. Produto fora de X10 nos
+/// stores Reg8/Reg16 (o store_op usa X10 como mascara).
+fn emit_mul(asm: &mut Asm, src: &Operand, regalloc: bool, meta_dead: bool) {
+    let size = op_size(src).unwrap_or(4);
+    match size {
+        1 => {
+            let aa = load_op_scratch(asm, &Operand::Reg8(0), X_VAL, regalloc);
+            let bb = load_op_scratch(asm, src, X_VAL2, regalloc);
+            asm.mul_w(X11, aa, bb);
+            if !meta_dead {
+                emit_mul_meta(asm, aa, bb, KIND_MUL, 1);
+            }
+            store_op(asm, &Operand::Reg16(0), X11, regalloc);
+        }
+        2 => {
+            let aa = load_op_scratch(asm, &Operand::Reg16(0), X_VAL, regalloc);
+            let bb = load_op_scratch(asm, src, X_VAL2, regalloc);
+            asm.mul_w(X11, aa, bb);
+            if !meta_dead {
+                emit_mul_meta(asm, aa, bb, KIND_MUL, 2);
+            }
+            asm.lsr_imm_w(X13, X11, 16);
+            store_op(asm, &Operand::Reg16(0), X11, regalloc);
+            store_op(asm, &Operand::Reg16(2), X13, regalloc);
+        }
+        _ => {
+            let aa = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            let bb = load_op_scratch(asm, src, X_VAL2, regalloc);
+            // Meta ANTES do produto: emit_mul_meta usa X10 de scratch.
+            if !meta_dead {
+                emit_mul_meta(asm, aa, bb, KIND_MUL, 4);
+            }
+            asm.umull_x(X10, aa, bb);
+            asm.lsr_imm_x(X11, X10, 32);
+            store_op(asm, &Operand::Reg32(0), X10, regalloc);
+            store_op(asm, &Operand::Reg32(2), X11, regalloc);
+        }
+    }
+}
+
+/// `imul r/m` (1 operando) espelhando o interpretador.
+fn emit_imul1(asm: &mut Asm, src: &Operand, regalloc: bool, meta_dead: bool) {
+    let size = op_size(src).unwrap_or(4);
+    match size {
+        1 => {
+            let aa = load_op_scratch(asm, &Operand::Reg8(0), X_VAL, regalloc);
+            asm.sbfm_w(aa, aa, 0, 7);
+            let bb = load_op_scratch(asm, src, X_VAL2, regalloc);
+            asm.sbfm_w(bb, bb, 0, 7);
+            asm.mul_w(X11, aa, bb);
+            if !meta_dead {
+                emit_mul_meta(asm, aa, bb, KIND_IMUL, 1);
+            }
+            store_op(asm, &Operand::Reg16(0), X11, regalloc);
+        }
+        2 => {
+            let aa = load_op_scratch(asm, &Operand::Reg16(0), X_VAL, regalloc);
+            asm.sbfm_w(aa, aa, 0, 15);
+            let bb = load_op_scratch(asm, src, X_VAL2, regalloc);
+            asm.sbfm_w(bb, bb, 0, 15);
+            asm.mul_w(X11, aa, bb);
+            if !meta_dead {
+                emit_mul_meta(asm, aa, bb, KIND_IMUL, 2);
+            }
+            asm.asr_imm_w(X13, X11, 16);
+            store_op(asm, &Operand::Reg16(0), X11, regalloc);
+            store_op(asm, &Operand::Reg16(2), X13, regalloc);
+        }
+        _ => {
+            let eax_c = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            let bb_c = load_op_scratch(asm, src, X_VAL2, regalloc);
+            if !meta_dead {
+                emit_mul_meta(asm, eax_c, bb_c, KIND_IMUL, 4);
+            }
+            asm.sbfm_x(X12, eax_c, 0, 31);
+            asm.sbfm_x(X11, bb_c, 0, 31);
+            asm.smull_x(X10, X12, X11);
+            asm.sbfm_x(X13, X10, 32, 63);
+            store_op(asm, &Operand::Reg32(0), X10, regalloc);
+            store_op(asm, &Operand::Reg32(2), X13, regalloc);
+        }
+    }
+}
+
+/// `div r/m` espelhando o interpretador. Devolve (pos do CBZ divisor
+/// zero, pos opcional do B.CS de overflow size1) p/ stubs de saida.
+fn emit_div(asm: &mut Asm, src: &Operand, regalloc: bool) -> (usize, Option<usize>) {
+    let size = op_size(src).unwrap_or(4);
+    if size == 1 {
+        let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
+        asm.mov_reg_w(X12, dv);
+        let br0 = asm.len();
+        asm.cbz_w(X12, 0);
+        // Dividendo = EAX inteiro (quirk do interpretador, nao AX).
+        let dvd = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+        asm.udiv_w(X11, dvd, X12);
+        asm.cmp_imm_w(X11, 0x100);
+        let br1 = asm.len();
+        asm.b_cond(crate::aarch64::cond::CS, 0);
+        asm.mul_w(X13, X11, X12);
+        asm.sub_reg_w(X13, dvd, X13);
+        store_op(asm, &Operand::Reg8(0), X11, regalloc);
+        store_op(asm, &Operand::Reg8(2), X13, regalloc);
+        return (br0, Some(br1));
+    }
+    let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
+    asm.mov_reg_w(X11, dv); // zero-estendido (size2 u16 / size4 u32)
+    let br0 = asm.len();
+    asm.cbz_w(X11, 0);
+    let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+    let hi = load_op_scratch(asm, &Operand::Reg32(2), X12, regalloc);
+    asm.lsl_imm_x(X12, hi, 32);
+    asm.orr_reg_x(X12, X12, lo);
+    asm.udiv_x(X10, X12, X11);
+    asm.mul_x(X13, X10, X11);
+    asm.sub_reg_x(X13, X12, X13);
+    store_op(asm, &Operand::Reg32(0), X10, regalloc);
+    store_op(asm, &Operand::Reg32(2), X13, regalloc);
+    (br0, None)
 }
 
 fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32, meta_dead: bool) {
@@ -5142,6 +5325,9 @@ fn insn_alloc_dst(insn: &Insn) -> u32 {
         Insn::Cmov { dst, .. } => alloc_bit(dst),
         Insn::Cdq => 1 << 2,
         Insn::Idiv(_) => alloc_bit(&Operand::Reg32(0)) | alloc_bit(&Operand::Reg32(2)),
+        Insn::Mul(_) | Insn::Div(_) | Insn::Imul { dst: None, .. } => {
+            alloc_bit(&Operand::Reg32(0)) | alloc_bit(&Operand::Reg32(2))
+        }
         Insn::Cwde => 1 << 0,
         Insn::Lahf => 1 << 0,
         _ => 0,

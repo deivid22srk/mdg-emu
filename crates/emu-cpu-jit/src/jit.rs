@@ -10,7 +10,8 @@ use crate::block::translate;
 use crate::block::{
     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
     KIND_DEC16, KIND_DEC8, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC, KIND_LOGIC16,
-    KIND_LOGIC8, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR,
+    KIND_LOGIC8, KIND_MUL, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
+    KIND_SHIFT_SHR,
     KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
@@ -2628,8 +2629,44 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             set_shift_flags(&mut f, aa, bb, r, size, dir);
         }
         KIND_IMUL => {
-            // imul: `aa`/`bb` = operandos; só CF/OF mudam.
-            set_imul_flags(&mut f, aa, bb);
+            // imul: `aa`/`bb` = operandos; só CF/OF mudam. 2/3 operandos
+            // sao sempre size4; o de 1 operando usa W_FLAG_SIZE (1/2):
+            // overflow = produto nao cabe em i8/i16/i32 com sinal.
+            let ovf = match size {
+                1 => {
+                    let p = (aa as u8 as i8 as i64) * (bb as u8 as i8 as i64);
+                    p != p as i8 as i64
+                }
+                2 => {
+                    let p = (aa as u16 as i16 as i64) * (bb as u16 as i16 as i64);
+                    p != p as i16 as i64
+                }
+                _ => {
+                    set_imul_flags(&mut f, aa, bb);
+                    false
+                }
+            };
+            if size != 4 {
+                if ovf {
+                    f |= EFlags::CF.bits() | EFlags::OF.bits();
+                } else {
+                    f &= !(EFlags::CF.bits() | EFlags::OF.bits());
+                }
+            }
+        }
+        KIND_MUL => {
+            // mul 1-operando: CF=OF=(produto nao cabe na largura).
+            let mask: u64 = match size {
+                1 => 0xFF,
+                2 => 0xFFFF,
+                _ => 0xFFFF_FFFF,
+            };
+            let ovf = (aa as u64 & mask) * (bb as u64 & mask) > mask;
+            if ovf {
+                f |= EFlags::CF.bits() | EFlags::OF.bits();
+            } else {
+                f &= !(EFlags::CF.bits() | EFlags::OF.bits());
+            }
         }
         KIND_COMIS => {
             // comis: `W_RES` guarda os bits CF=1, PF=4, ZF=64 já

@@ -188,6 +188,30 @@ impl Asm {
         self.emit(0x9AC0_0C00 | (rm << 16) | (rn << 5) | rd);
     }
 
+    /// `UDIV Wd, Wn, Wm` (divisao sem sinal; divisor zero -> 0 no ARM,
+    /// quem traduz `div` checa zero antes).
+    pub fn udiv_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_0800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `UDIV Xd, Xn, Xm` (idem, 64 bits).
+    pub fn udiv_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x9AC0_0800 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `UMULL Xd, Wn, Wm` (produto 64 bits sem sinal; metade alta via
+    /// `lsr_imm_x` pelo chamador). Nota: UMULH medido retornando 0 em
+    /// dispositivo (encoding conferida via capstone) — usar UMULL.
+    pub fn umull_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x9BA0_7C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `SMULL Xd, Wn, Wm` (produto 64 bits com sinal; metade alta via
+    /// `sbfm_x` ASR pelo chamador. Idem UMULH acima.)
+    pub fn smull_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x9B20_7C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
     /// `MUL Wd, Wn, Wm` (alias de `MADD Wd, Wn, Wm, WZR`): 32 bits baixos do
     /// produto. Para `imul` x86 os 32 bits baixos são os mesmos com ou sem
     /// sinal; o overflow (CF/OF) é recalculado no host a partir dos

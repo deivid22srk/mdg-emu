@@ -246,3 +246,28 @@
   directinput_state (isolado 3/3 + binario 15/15; runs
   completas anteriores 297/0); emu-gpu 52/52; Batman idioma
   integra (1955 cores @1.8bi, fase de fade), synth4 exato.
+
+## Round 4 passo 1: MUL/IMUL/DIV 1-operando (f7:4/5/6) (2026-12-11)
+- Implementado espelhando o interpretador (quirks inclusos):
+  MUL size1 AX=AL*b (CF/OF=prod>0xFF), size2 DX:AX,
+  size4 EDX:EAX via UMULL+shift (UMULH/SMULH medidos
+  retornando 0 no dispositivo apesar de encoding conferida
+  via capstone — removidos); IMUL1 size1/2/4 via SMULL+ASR
+  (size4); DIV size1 dividendo=EAX inteiro com raise de
+  overflow via stub, size2/4 truncado como o interpretador.
+  Meta KIND_MUL novo; KIND_IMUL size-aware (1/2 via
+  W_FLAG_SIZE). Bugs pegos pelo diferencial: quociente/
+  produto em X10 clobberado pela meta (movido) e mascara
+  do store_op Reg8/16 (produto fora de X10 nos tamanhos 1/2).
+- A/B mesma trajetoria vs race-idiv: buckets f7:4/5/6
+  ELIMINADOS (93,500 execucoes a menos); todos os demais
+  buckets identicos; dispatches -87,843, nocache -93,502,
+  resolves -95,153. Screenshot RMSE 0 (pixel-identico vs
+  race-idiv), 97,602 cores. Wall termico (45.42s plateau).
+- Validacao: build limpo; emu-cpu-jit normal ok (teste
+  tradutor_imul_1_operando atualizado); differential exec
+  sequencial 98 passed (+diferencial_mul_div_imul1 com
+  13 casos), so alu8_mem pre-existente falha; emu-core
+  flake paralelo win32_ui (isolado 3/3 + binario 11/11;
+  run completa anterior 297/0); emu-gpu 52/52; Batman
+  idioma integra (2038 cores), synth4 exato.

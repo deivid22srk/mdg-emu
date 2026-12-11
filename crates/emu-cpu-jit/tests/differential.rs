@@ -1368,6 +1368,109 @@ fn diferencial_idiv2() {
 }
 
 #[test]
+fn diferencial_mul_div_imul1() {
+    // mul size4 overflow: 0xFFFFFFFF*2 -> edx=1, CF=OF=1
+    let code = [
+        0xB8u8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax,0xFFFFFFFF
+        0xBB, 0x02, 0x00, 0x00, 0x00, // mov ebx,2
+        0xF7, 0xE3, // mul ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // mul size4 sem overflow: 6*7=42, edx=0 (sobrescreve), CF=OF=0
+    let code = [
+        0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
+        0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax,6
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx,7
+        0xF7, 0xE3, // mul ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // mul size2: AX=1000 * 1000 = 1000000 (AX=0x4240, DX=9), CF=1
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x22, 0x22, // mov edx,0x22220000
+        0xB8, 0xE8, 0x03, 0x11, 0x11, // mov eax,0x111103E8
+        0x66, 0xBB, 0xE8, 0x03, // mov bx,1000
+        0x66, 0xF7, 0xE3, // mul bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // mul size1: AL=200 * 200 = 40000 -> AX=0x9C40, CF=1, EDX intocado
+    let code = [
+        0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
+        0xB8, 0xC8, 0x56, 0x34, 0x12, // mov eax,0x123456C8
+        0xB3, 0xC8, // mov bl,200
+        0xF6, 0xE3, // mul bl
+    ];
+    compare_one_block(&code, Registers::default());
+    // imul size4: -3*7 = -21, CF=OF=0
+    let code = [
+        0xB8u8, 0xFD, 0xFF, 0xFF, 0xFF, // mov eax,-3
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx,7
+        0xF7, 0xEB, // imul ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // imul size4 overflow: 0x10000^2 -> eax=0, edx=1, CF=OF=1
+    let code = [
+        0xB8u8, 0x00, 0x00, 0x01, 0x00, // mov eax,0x10000
+        0xBB, 0x00, 0x00, 0x01, 0x00, // mov ebx,0x10000
+        0xF7, 0xEB, // imul ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // imul size1: AL=-5 * -3 = 15 (CF=0); overflow: -128 * -128 = 16384 (CF=1)
+    let code = [
+        0xB8u8, 0xFB, 0x56, 0x34, 0x12, // mov eax,0x123456FB
+        0xB3, 0xFD, // mov bl,-3
+        0xF6, 0xEB, // imul bl
+    ];
+    compare_one_block(&code, Registers::default());
+    let code = [
+        0xB8u8, 0x80, 0x56, 0x34, 0x12, // mov eax,0x12345680
+        0xB3, 0x80, // mov bl,-128
+        0xF6, 0xEB, // imul bl
+    ];
+    compare_one_block(&code, Registers::default());
+    // imul size2: AX=-7 * -3 = 21 (DX=0, CF=0)
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x22, 0x22, // mov edx,0x22220000
+        0xB8, 0xF9, 0xFF, 0x11, 0x11, // mov eax,0x1111FFF9
+        0x66, 0xBB, 0xFD, 0xFF, // mov bx,-3
+        0x66, 0xF7, 0xEB, // imul bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // div size4: 100/7 -> 14 r2
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
+        0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx,7
+        0xF7, 0xF3, // div ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // div size4 quociente truncado (semantica do interpretador):
+    // EDX:EAX=0x2_00000000 /1 -> eax=0, edx=0
+    let code = [
+        0xBAu8, 0x02, 0x00, 0x00, 0x00, // mov edx,2
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax,0
+        0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx,1
+        0xF7, 0xF3, // div ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // div size2: 1000/7 -> 142 r6 (stores cheios, semantica do interpretador)
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
+        0xB8, 0xE8, 0x03, 0x00, 0x00, // mov eax,1000
+        0x66, 0xBB, 0x07, 0x00, // mov bx,7
+        0x66, 0xF7, 0xF3, // div bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // div size1: dividendo = EAX inteiro (quirk): 100/7 -> AL=14, DL=2
+    let code = [
+        0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
+        0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0xB3, 0x07, // mov bl,7
+        0xF6, 0xF3, // div bl
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
 fn diferencial_movzx16() {
     // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
     let code = [
