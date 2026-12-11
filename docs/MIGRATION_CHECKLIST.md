@@ -199,6 +199,8 @@ android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
 | 5 | 2 erros residuais Kotlin | um call site sem `asReady()` e `currentContext` inexistente | `asReady()` + contexto direto |
 | 6 | `UnsatisfiedLinkError` na abertura: `dlopen failed: cannot locate symbol "__cxa_init_primary_exception" (libfbjni.so)` | a `libc++_shared.so` empacotada era a do **NDK r27** — produzida pelo externalNativeBuild do `react-native-svg` (que herda `rootProject.ext.ndkVersion`) — e venceu o merge do AGP contra a do AAR `react-android` (pré-compilados do RN 0.89, NDK 28.2, que exigem o símbolo) | `ndkVersion` 27.0.12077973 → **28.2.13676358** (raiz, app e CI) + guarda no CI que falha o run se a libc++ empacotada não exportar o símbolo |
 | 7 | Crash de boot em dispositivo real: `Unable to instantiate activity ... IllegalStateException: Your activity is not yet attached to the Application instance. You can't request ViewModel before onCreate call` em `MainActivity.<init>` | o campo `val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope, viewModel = viewModel)` era inicializador de campo **eager** — rodava no `<init>` da Activity, antes do attach — e tocar `viewModel` (`by viewModels()`) nesse ponto lança a exceção (logcat do usuário, Motorola edge 30 fusion, Android 14) | `stateHub` → `by lazy`: o `MdgStateHub` (e o primeiro acesso ao ViewModel) agora é criado em `onCreate` (`stateHub.attach { this }`), já com a Activity anexada |
+| 8 | Crash de boot em dispositivo real (segunda camada): `IllegalStateException: You need to use a Theme.AppCompat theme (or descendant) with this activity` em `MainActivity.onCreate` | `ReactActivity` é `AppCompatActivity`, que exige tema descendente de `Theme.AppCompat`; o tema era filho de tema de **plataforma** (`android:Theme.Material.Light.NoActionBar`), herança do app Compose puro. O crash anterior (it. 7) mascarava este: a Activity nunca chegava ao `onCreate` | pai trocado para `Theme.AppCompat.Light.NoActionBar` (values) e `Theme.AppCompat.NoActionBar` (values-night); atributos de janela preservados |
+| 9 | CI falhou na guarda de libc++ (`app-debug.apk não exporta __cxa_init_primary_exception`) **sem mudança de código nativo** entre runs | `react-android` e `hermes-android` empacotam cada uma a própria `libc++_shared.so`; o AGP resolve duplicatas entre dependências por **ordem de merge, não determinística** entre variantes e runs — desta vez o debug recebeu a libc++ antiga (sem o símbolo; o release recebeu a boa, ambos com inputs idênticos) | CI copia a `libc++_shared.so` do **NDK pinado (28.2.13676358)** para `src/main/jniLibs/arm64-v8a/` — sourceSet tem precedência garantida sobre dependências, tornando o empacotado determinístico — e `packaging.jniLibs.pickFirsts` declara o path; guarda mantida como rede de segurança (run 48811237898: OK nas duas variantes) |
 
 Verificação final (run 48797772888, após a correção do NDK): sucesso; APKs no
 release `apk-latest` baixados e verificados — `libemu.so`, `libappmodules.so`,
@@ -213,6 +215,15 @@ verificado — zip íntegro, assinatura v2/v3, `classes.dex`, `libemu.so`,
 `libappmodules.so`, `libreactnative.so`, `libc++_shared.so` presentes; o
 `mapping.txt` do run confirma os símbolos do stack do crash
 (`com.mdgemu.MainActivity`, `com.mdgemu.rnbridge.MdgStateHub`).
+
+Verificação pós-correções de tema + libc++ (run 48811237898, commit
+`a489f41`): sucesso nas duas variantes — guarda de libc++ OK em
+`app-debug.apk` e `app-release.apk` (libc++ fixada do NDK 28.2); APK de
+release baixado e verificado (assinatura v2/v3, zip íntegro, 14 libs
+nativas, símbolo `__cxa_init_primary_exception` presente na libc++
+empacotada). Pilha de boot no dispositivo: instanciação da Activity OK,
+Hermes carregado, BridgelessReact criado, bundle JS rodando
+(`ReactNativeJS: Running "mdgemu"`).
 
 ## 7. Pontos que precisam de teste manual em dispositivo
 
