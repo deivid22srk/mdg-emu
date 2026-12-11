@@ -341,3 +341,24 @@
   micro-otimizacoes do loop principal), depois o caminho
   de submissao GPU/HLE (Device71 371k chamadas + present).
   Nenhuma implementacao grande iniciada (diretriz).
+
+## Round 6 passo (a): medicao do sync de FPU por despacho (2026-12-11)
+- Instrumentacao permanente (contadores + timer sob EMU_PROF,
+  sem mudar comportamento): race-fpu0 (sessao quente,
+  wall=47.54s) — fpusync=15,287,286 (= 100% dos despachos,
+  sync incondicional como esperado), fpuentry=5,636,622
+  (36.9% com x87 na entrada), fpuchain=3,155,047 (20.6%
+  so entraram em x87 pela cadeia), limpos (nunca tocaram
+  FPU) = 6,495,617 (42.5%). Tempo do fpu_to_array:
+  1.12s medido (~73ns/chamada incluindo o par de
+  Instant::now do timer; custo real ~30-45ns) = ~21% do
+  gap runblock-native (5.28s nesta sessao quente).
+- Economia esperada do lazy sync: eliminar os 6.50M syncs
+  dos despachos limpos ≈ 0.47s na taxa medida (~0.25-0.35s
+  reais) ≈ 0.7-0.9% do wall. Despachos entry/chain-x87
+  seguem sincronizando uma vez (entrada ou resolvedor).
+- Desenho do passo (b): x87_patch_poisoned permanente
+  (nenhuma aresta p/ bloco x87 e remendada -> o resolvedor
+  sempre medeia entradas x87); sync na entrada so com
+  entry_has_x87; sync no resolvedor (fast+slow) ao entrar
+  em alvo x87, uma vez por despacho (flag Cell).

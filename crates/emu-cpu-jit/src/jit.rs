@@ -130,6 +130,12 @@ pub struct Jit {
     /// Acertos do caminho rápido do cache do resolvedor (diagnóstico:
     /// fração fast/slow mede o teto de ganho de um cache maior).
     resolve_fast: core::cell::Cell<u64>,
+    /// Sincronizações `fpu_to_array` de entrada (diagnóstico p/ lazy sync).
+    fpu_sync_calls: core::cell::Cell<u64>,
+    /// Despachos cujo bloco de entrada tem x87 (precisam do sync).
+    fpu_entry_x87: core::cell::Cell<u64>,
+    /// Despachos que entraram em x87 só pela cadeia (resolver/patched).
+    fpu_chain_x87: core::cell::Cell<u64>,
     /// Recusas do resolvedor por `entry_eflags` do alvo.
     resolve_refuse_entry_eflags: core::cell::Cell<u64>,
     /// Remendos BL->B gravados pelo resolvedor.
@@ -193,6 +199,8 @@ pub struct Jit {
     prof_translate_ns: u64,
     prof_native_ns: u64,
     prof_runblock_ns: u64,
+    /// Tempo acumulado do `fpu_to_array` de entrada (so com prof ligado).
+    prof_fpu_sync_ns: u64,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -1431,6 +1439,9 @@ impl Jit {
             dispatches: 0,
             resolve_calls: core::cell::Cell::new(0),
             resolve_fast: core::cell::Cell::new(0),
+            fpu_sync_calls: core::cell::Cell::new(0),
+            fpu_entry_x87: core::cell::Cell::new(0),
+            fpu_chain_x87: core::cell::Cell::new(0),
             resolve_refuse_entry_eflags: core::cell::Cell::new(0),
             resolve_patches: core::cell::Cell::new(0),
             resolve_x87_unpatched: core::cell::Cell::new(0),
@@ -1450,6 +1461,7 @@ impl Jit {
             prof_translate_ns: 0,
             prof_native_ns: 0,
             prof_runblock_ns: 0,
+            prof_fpu_sync_ns: 0,
         }
     }
 
@@ -1496,8 +1508,23 @@ impl Jit {
     /// Nº de despachos ao código gerado (ver o campo `dispatches`).
     /// Tempos de perfil acumulados (translate+compile, execução nativa `f()`,
     /// `run_block` inteiro) em nanossegundos — só coletam com `EMU_PROF=1`.
-    pub fn prof_timings(&self) -> (u64, u64, u64) {
-        (self.prof_translate_ns, self.prof_native_ns, self.prof_runblock_ns)
+    pub fn prof_timings(&self) -> (u64, u64, u64, u64) {
+        (
+            self.prof_translate_ns,
+            self.prof_native_ns,
+            self.prof_runblock_ns,
+            self.prof_fpu_sync_ns,
+        )
+    }
+
+    /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
+    /// que entraram em x87 só pela cadeia) — diagnóstico.
+    pub fn fpu_sync_stats(&self) -> (u64, u64, u64) {
+        (
+            self.fpu_sync_calls.get(),
+            self.fpu_entry_x87.get(),
+            self.fpu_chain_x87.get(),
+        )
     }
 
     pub fn dispatch_count(&self) -> u64 {
@@ -1869,8 +1896,20 @@ impl Jit {
             // para blocos x87 no meio da cadeia (os slots já estão atuais
             // ao entrar neles). O custo (8 registradores) é menor que o
             // resolvedor por salto x87 (~12M no Antz).
+            self.fpu_sync_calls.set(self.fpu_sync_calls.get() + 1);
+            if entry_has_x87 {
+                self.fpu_entry_x87.set(self.fpu_entry_x87.get() + 1);
+            }
             if let Some(f) = fpu.as_deref_mut() {
+                let prof_t0 = if self.prof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
                 fpu_to_array(f, &mut regarray);
+                if let Some(t) = prof_t0 {
+                    self.prof_fpu_sync_ns += t.elapsed().as_nanos() as u64;
+                }
             }
         } else {
             // Despacho sem FPU: desfaz remendos x87 (um elo remendado leria
@@ -2029,6 +2068,9 @@ impl Jit {
         }
         array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
         if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
+            if !entry_has_x87 {
+                self.fpu_chain_x87.set(self.fpu_chain_x87.get() + 1);
+            }
             if let Some(f) = fpu.as_deref_mut() {
                 array_to_fpu(&regarray, f);
             }

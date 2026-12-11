@@ -5431,11 +5431,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
         }
         if self.prof_enabled {
-            let (p_tr, p_nat, p_rb) = self
+            let (p_tr, p_nat, p_rb, p_fpu) = self
                 .jit
                 .as_ref()
                 .map(|j| j.prof_timings())
-                .unwrap_or((0, 0, 0));
+                .unwrap_or((0, 0, 0, 0));
             let wall = self.prof_wall0.elapsed().as_nanos() as u64;
             let accounted = self.prof_jit_ns + self.prof_interp_ns + self.prof_hle_ns;
             let gpu = self
@@ -5445,12 +5445,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={}) interp={} hle={} loop_other={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={}) interp={} hle={} loop_other={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
                 s(p_nat),
                 s(p_rb),
+                s(p_fpu),
                 s(self.prof_interp_ns),
                 s(self.prof_hle_ns),
                 s(wall.saturating_sub(accounted)),
@@ -5600,7 +5601,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={}",
                 jit.block_count(),
                 jit.average_insn_per_block(),
                 jit.dispatch_count(),
@@ -5610,7 +5611,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 jit.resolve_stats().3,
                 jit.resolve_stats().4,
                 jit.resolve_stats().5,
-                jit.resolve_stats().6
+                jit.resolve_stats().6,
+                jit.fpu_sync_stats().0,
+                jit.fpu_sync_stats().1,
+                jit.fpu_sync_stats().2
             );
         }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
