@@ -3135,6 +3135,21 @@ fn sleep_ms(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+/// `SleepEx(ms, alertable)`: como o Sleep, mas devolve WAIT_OBJECT_0 (0)
+/// se houver APCs alertáveis pendentes (entregando-os) ou WAIT_TIMEOUT
+/// (258). Nosso modelo completa ReadFileEx/WriteFileEx sincronamente
+/// (rotina invocada na hora), então nunca há APC pendente: devolve
+/// WAIT_TIMEOUT após ceder/avançar o relógio. Sem isto, loaders
+/// assíncronos que dormem alertáveis travavam para sempre.
+fn sleep_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ms = ctx.arg32(0)?;
+    if ms != 0xFFFF_FFFF {
+        ctx.advance_clock(ms as u64 * 1000);
+    }
+    ctx.request_yield();
+    Ok(258) // WAIT_TIMEOUT
+}
+
 // ---- Arquivos (reais, via VFS) ----
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -4171,6 +4186,7 @@ pub fn module() -> HleModule {
             f("SetEvent", 1, set_event),
             f("ResetEvent", 1, reset_event),
             f("Sleep", 1, sleep_ms),
+            f("SleepEx", 2, sleep_ex),
             // threads (cooperativas/síncronas)
             f("CreateThread", 6, create_thread),
             f("ResumeThread", 1, resume_thread),
