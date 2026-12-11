@@ -396,6 +396,12 @@ pub struct VulkanGpu {
     stencil_clear_pending: Option<u32>,
     use_vs_transform: bool,
     device_name: String,
+    /// Qual driver foi efetivamente usado, para provar a troca de driver:
+    /// `personalizado <path>`, `FALLBACK sistema (...<motivo>)` ou `sistema`,
+    /// seguido do device/driverVersion/apiVersion do physical escolhido.
+    /// Exposto via `driver_status()` (o JNI publica em `nativeGpuStatus()`,
+    /// que o app loga — o `eprintln` nem sempre chega ao logcat).
+    driver_status: String,
     next_id: u32,
 }
 
@@ -403,15 +409,21 @@ impl VulkanGpu {
     /// Cria e inicializa o backend.
     pub fn new(config: VulkanConfig) -> EmuResult<Self> {
         // Driver personalizado (Turnip/AdrenoTools, só Android): carrega os
-        // pontos de entrada do `.so` via HAL; qualquer falha cai para o
-        // driver do sistema, com o motivo no log.
-        let entry = match &config.driver_path {
+        // pontos de entrada do `.so` via HAL. Qualquer falha cai para o
+        // driver do sistema, mas o motivo fica em `custom_error` e vai para
+        // o `driver_status` (log do app via JNI) — nada de fallback mudo:
+        // o sintoma "selecionei o Turnip e nada mudou" era exatamente isto
+        // (o motivo só existia num `eprintln` que não chega ao celular).
+        let mut custom_error: Option<String> = None;
+        let mut entry = match &config.driver_path {
             Some(path) => match crate::android_driver::load_custom_entry(path) {
-                Some(entry) => entry,
-                None => {
+                Ok(entry) => entry,
+                Err(motivo) => {
                     eprintln!(
-                        "[emu-gpu] driver personalizado {path} indisponível; usando driver do sistema"
+                        "[emu-gpu] driver personalizado {path} indisponível ({motivo}); \
+                         usando driver do sistema"
                     );
+                    custom_error = Some(motivo);
                     // SAFETY: carregar o loader Vulkan é seguro; só falha se ausente.
                     unsafe { Entry::load() }
                         .map_err(|e| EmuError::Gpu(format!("dlopen libvulkan: {e}")))?
@@ -446,14 +458,30 @@ impl VulkanGpu {
             .application_info(&app_info)
             .enabled_extension_names(&instance_exts);
         // SAFETY: create_info válido.
-        let instance = unsafe { entry.create_instance(&create_info, None) }
-            .map_err(|e| EmuError::Gpu(format!("create_instance: {e}")))?;
+        let instance = match unsafe { entry.create_instance(&create_info, None) } {
+            Ok(instance) => instance,
+            // O HAL carregou mas recusou a instância (ex.: .so de suporte
+            // no lugar do driver): tenta UMA vez pelo loader do sistema e
+            // registra o motivo no status, em vez de perder a GPU inteira.
+            Err(e) if custom_error.is_none() && config.driver_path.is_some() => {
+                let motivo = format!("create_instance pelo driver personalizado: {e}");
+                eprintln!("[emu-gpu] {motivo}; usando driver do sistema");
+                custom_error = Some(motivo);
+                // SAFETY: carregar o loader Vulkan é seguro; só falha se ausente.
+                entry = unsafe { Entry::load() }
+                    .map_err(|e| EmuError::Gpu(format!("dlopen libvulkan: {e}")))?;
+                // SAFETY: create_info válido.
+                unsafe { entry.create_instance(&create_info, None) }
+                    .map_err(|e| EmuError::Gpu(format!("create_instance: {e}")))?
+            }
+            Err(e) => return Err(EmuError::Gpu(format!("create_instance: {e}"))),
+        };
 
         // Escolhe o primeiro dispositivo físico com fila gráfica, preferindo GPU.
         // SAFETY: instância válida.
         let physicals = unsafe { instance.enumerate_physical_devices() }
             .map_err(|e| EmuError::Gpu(format!("enumerate_physical_devices: {e}")))?;
-        let mut chosen: Option<(vk::PhysicalDevice, u32, String)> = None;
+        let mut chosen: Option<(vk::PhysicalDevice, u32, String, u32, u32)> = None;
         for pd in &physicals {
             // SAFETY: pd válido.
             let props = unsafe { instance.get_physical_device_properties(*pd) };
@@ -470,17 +498,36 @@ impl VulkanGpu {
                     .then_some(i as u32)
             });
             if let Some(qfam) = qfam {
+                let cand = (*pd, qfam, name, props.driver_version, props.api_version);
                 if !is_cpu {
-                    chosen = Some((*pd, qfam, name));
+                    chosen = Some(cand);
                     break;
                 }
                 if chosen.is_none() {
-                    chosen = Some((*pd, qfam, name));
+                    chosen = Some(cand);
                 }
             }
         }
-        let (physical, queue_family, device_name) = chosen
+        let (physical, queue_family, device_name, driver_version, phys_api_version) = chosen
             .ok_or_else(|| EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into()))?;
+        // Prova de qual driver está rodando (visível no log do app): o nome
+        // do device sozinho não distingue Turnip de Adreno do sistema (os
+        // dois anunciam "Adreno (TM) ..."), mas driverVersion/apiVersion
+        // e a origem (personalizado vs FALLBACK) distinguem.
+        let driver_kind = match (&config.driver_path, &custom_error) {
+            (Some(path), Some(motivo)) => {
+                format!("FALLBACK sistema (personalizado {path} falhou: {motivo})")
+            }
+            (Some(path), None) => format!("personalizado {path}"),
+            (None, _) => "sistema".to_string(),
+        };
+        let driver_status = format!(
+            "driver={driver_kind} device='{device_name}' \
+             driverVersion={} apiVersion={}",
+            format_vk_version(driver_version),
+            format_vk_version(phys_api_version)
+        );
+        eprintln!("[emu-gpu] {driver_status}");
 
         let priorities = [1.0f32];
         let queue_info = [vk::DeviceQueueCreateInfo::default()
@@ -814,6 +861,7 @@ impl VulkanGpu {
                 && std::env::var_os("EMU_NO_VS").is_none()
                 && max_push >= 136,
             device_name,
+            driver_status,
             next_id: 1,
         })
     }
@@ -831,6 +879,12 @@ impl VulkanGpu {
     /// Nome do dispositivo escolhido.
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    /// Driver efetivamente usado: origem (personalizado/sistema/FALLBACK com
+    /// o motivo), nome do device e versões reportadas pelo physical.
+    pub fn driver_status(&self) -> &str {
+        &self.driver_status
     }
 
     /// Formato do swapchain/alvo.
@@ -3760,6 +3814,11 @@ fn fps_glyph(c: char) -> [u8; 7] {
 /// vsync, triple-buffer), senão FIFO. Com `EMU_PRESENT_IMMEDIATE=1`,
 /// IMMEDIATE tem prioridade (sem limite de refresh — útil para medir o
 /// throughput real do emulador na janela; pode dar tearing).
+/// `VK_MAKE_VERSION`/`VK_MAKE_API_VERSION` (variante 0) → `"major.minor.patch"`.
+fn format_vk_version(v: u32) -> String {
+    format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3ff, v & 0xfff)
+}
+
 fn choose_present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
     if std::env::var("EMU_PRESENT_IMMEDIATE").is_ok()
         && modes.contains(&vk::PresentModeKHR::IMMEDIATE)
@@ -5409,6 +5468,12 @@ mod tests {
 
     /// Stride do FVF 0x144 (XYZRHW 16 + DIFFUSE 4 + TEX1 8).
     const FVF_144_STRIDE: u32 = 28;
+
+    #[test]
+    fn format_vk_version_formata_major_minor_patch() {
+        assert_eq!(format_vk_version(vk::make_api_version(0, 1, 3, 0)), "1.3.0");
+        assert_eq!(format_vk_version(vk::make_version(0, 65, 2)), "0.65.2");
+    }
 
     /// Desenha um triângulo branco (FVF 0x144) e confere que o readback
     /// tem pixels não-pretos. Só roda com `EMU_TEST_VULKAN=1` — sem

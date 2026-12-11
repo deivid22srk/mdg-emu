@@ -2,6 +2,7 @@ package com.mdgemu
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import com.mdgemu.data.LogStore
 import java.io.File
 import java.io.FileOutputStream
@@ -26,6 +27,16 @@ import org.json.JSONObject
  * `libraryName` diz qual `.so` usar (sem ele, o zip precisa ter exatamente
  * um `.so`). O `.so` escolhido precisa ser um ELF aarch64 (rejeita zip de
  * outro ABI/arquitetura). Limites: 64 entradas, 64 MiB por `.so`.
+ *
+ * Campos extras do `meta.json` (formato AdrenoTools/ADPKG) respeitados
+ * quando presentes: `schemaVersion` (só `1` é aceito), `minApi` (Android
+ * API mínima do driver; maior que o do aparelho = instalação rejeitada),
+ * `library_name` (grafia alternativa de `libraryName` em pacotes antigos).
+ * Todos os `.so` do pacote são extraídos (pacotes Qualcomm trazem libs de
+ * suporte ao lado do driver principal) e marcados SOMENTE-LEITURA: desde o
+ * Android 14 o linker rejeita `dlopen` de `.so` gravável em apps com
+ * targetSdk ≥ 34 (este app mira 36) — sem isso o núcleo falhava o `dlopen`
+ * e o jogo seguia no driver do sistema.
  */
 data class InstalledDriver(
     /** Caminho absoluto do `.so` extraído (passado ao núcleo). */
@@ -95,7 +106,24 @@ object TurnipDriver {
                     }
                 }
             }
-            val libraryName = metaJson?.optString("libraryName")?.takeIf { it.isNotBlank() }
+            // Campos extras do ADPKG: schemaVersion/minApi só valem quando
+            // presentes (pacotes antigos omitem ambos).
+            metaJson?.let { meta ->
+                if (meta.has("schemaVersion") && meta.optInt("schemaVersion", 0) != 1) {
+                    error("meta.json com schemaVersion ${meta.optInt("schemaVersion")} não suportado (esperado 1)")
+                }
+                val minApi = listOf("minApi", "min_android", "minAndroid")
+                    .firstNotNullOfOrNull { key ->
+                        meta.optInt(key, 0).takeIf { it > 0 }
+                    } ?: 0
+                if (minApi > Build.VERSION.SDK_INT) {
+                    error("o driver exige Android API $minApi (este aparelho: API ${Build.VERSION.SDK_INT})")
+                }
+            }
+            val libraryName = metaJson?.let { meta ->
+                listOf("libraryName", "library_name", "library")
+                    .firstNotNullOfOrNull { meta.optString(it).takeIf { s -> s.isNotBlank() } }
+            }
             val chosen = when {
                 libraryName != null -> soFiles.firstOrNull {
                     it.name.equals(libraryName, ignoreCase = true)
@@ -110,13 +138,26 @@ object TurnipDriver {
             val dir = driverDir(context)
             dir.deleteRecursively()
             dir.mkdirs()
-            val dest = File(dir, chosen.name)
-            if (!chosen.file.renameTo(dest)) {
-                chosen.file.copyTo(dest, overwrite = true)
-                chosen.file.delete()
+            // Extrai TODOS os `.so` do pacote (o principal e as libs de
+            // suporte de pacotes Qualcomm), todos somente-leitura (ver o
+            // KDoc da classe: dlopen de arquivo gravável é rejeitado).
+            var dest: File? = null
+            for (candidate in soFiles) {
+                val target = File(dir, candidate.name)
+                if (!candidate.file.renameTo(target)) {
+                    candidate.file.copyTo(target, overwrite = true)
+                    candidate.file.delete()
+                }
+                target.setReadOnly()
+                if (candidate === chosen) dest = target
             }
-            LogStore.log("driver", "Turnip instalado: $displayName (${dest.absolutePath})")
-            InstalledDriver(soPath = dest.absolutePath, displayName = displayName)
+            val chosenDest = dest ?: error("falha ao mover o .so do driver")
+            LogStore.log(
+                "driver",
+                "driver instalado: $displayName (${chosenDest.absolutePath}, " +
+                    "${soFiles.size} .so(s) no pacote)",
+            )
+            InstalledDriver(soPath = chosenDest.absolutePath, displayName = displayName)
         } finally {
             // Temporários: os não escolhidos, ou todos se algo falhou antes
             // da escolha. O escolhido já foi movido (o caminho temporário

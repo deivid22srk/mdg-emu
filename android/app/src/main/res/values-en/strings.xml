@@ -209,7 +209,8 @@
     <string name="settings_driver_system">System driver</string>
     <string name="settings_driver_choose">Choose driver (.zip)</string>
     <string name="settings_driver_remove">Remove</string>
-    <string name="settings_driver_note">The driver is extracted to the app storage and takes effect the next time the game starts. If loading fails, the app falls back to the system driver.</string>
+    <string name="settings_driver_note">The driver is extracted to the app storage and takes effect the next time the game starts. If loading fails, the game falls back to the system driver and the reason appears in the Log ("gpu android: ... driver=FALLBACK system (...)") line.</string>
+    <string name="settings_driver_missing">The selected driver file was not found (deleted?). Choose the package again.</string>
     <string name="settings_driver_error">Failed to install the driver: %1$s</string>
     <string name="settings_controls">Controls</string>
     <string name="settings_controls_enabled">On-screen controls</string>

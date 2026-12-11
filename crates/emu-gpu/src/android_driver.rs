@@ -34,8 +34,17 @@
 //! O handle do `dlopen` e o device são vazados de propósito: o driver tem
 //! que ficar carregado enquanto o `Entry` existir (o processo inteiro, na
 //! prática) — o mesmo que o libadrenotools faz com o driver que ele carrega.
-//! Falha em qualquer passo devolve `None` e o chamador cai para o driver do
-//! sistema.
+//! Falha em qualquer passo devolve `Err(motivo)`; o chamador decide cair
+//! para o driver do sistema, mas o motivo é propagado e exposto no status
+//! da GPU (o `eprintln` sozinho não chega ao log do app no celular).
+//!
+//! Antes do `dlopen`, o arquivo é posto como SOMENTE-LEITURA (`0444`): desde
+//! o Android 14 (API 34), apps com targetSdk ≥ 34 têm o carregamento de
+//! `.so` gravável rejeitado pelo linker ("safer dynamic code loading") — o
+//! `.so` extraído pelo Kotlin nasce gravável (dono), e sem isto o `dlopen
+//! (path)` falha e o jogo seguia silenciosamente no driver do sistema. O
+//! `chmod` aqui também corrige drivers já instalados por versões antigas
+//! do app, sem exigir reinstalar o pacote.
 
 #[cfg(target_os = "android")]
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -105,24 +114,26 @@ struct HwVulkanDevice {
 
 /// Carrega um driver Vulkan personalizado a partir do `.so` em `path`
 /// (pacote AdrenoTools/Turnip já extraído para armazenamento interno do app)
-/// e devolve um `ash::Entry` que usa ele. `None` = qualquer falha; o
-/// chamador cai para o driver do sistema.
+/// e devolve um `ash::Entry` que usa ele. `Err(motivo)` = qualquer falha
+/// (dlopen, HMI, HAL open, GetInstanceProcAddr), com o motivo legível para
+/// o chamador mostrar no status da GPU/log do app em vez de cair em
+/// silêncio para o driver do sistema.
 ///
-/// Só existe no Android; nas outras plataformas devolve sempre `None`.
+/// Só existe no Android; nas outras plataformas devolve sempre `Err`.
 #[cfg(target_os = "android")]
-pub fn load_custom_entry(path: &str) -> Option<ash::Entry> {
+pub fn load_custom_entry(path: &str) -> Result<ash::Entry, String> {
     // SAFETY: `dlopen`/`dlsym`/HAL `open` são o protocolo documentado do
     // Vulkan HAL; os ponteiros são validados (não-nulos) antes de cada uso
     // e os layouts dos structs foram verificados contra o binário real do
     // Turnip (ver o cabeçalho deste módulo).
     unsafe {
-        let c_path = match CString::new(path) {
-            Ok(p) => p,
-            Err(_) => {
-                eprintln!("[emu-gpu] driver personalizado: caminho inválido: {path:?}");
-                return None;
-            }
-        };
+        let c_path =
+            CString::new(path).map_err(|_| format!("caminho do driver inválido: {path:?}"))?;
+        // Somente-leitura antes do dlopen (ver o cabeçalho do módulo):
+        // corrige instalações antigas graváveis sem exigir reinstalar.
+        // Falha do chmod não é fatal aqui — o erro do dlopen, se houver,
+        // é o que volta no `Err`.
+        let _ = libc::chmod(c_path.as_ptr(), 0o444);
         let handle = libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
         if handle.is_null() {
             let err = libc::dlerror();
@@ -131,31 +142,37 @@ pub fn load_custom_entry(path: &str) -> Option<ash::Entry> {
             } else {
                 CStr::from_ptr(err).to_string_lossy().into_owned()
             };
-            eprintln!("[emu-gpu] driver personalizado: dlopen({path}) falhou: {msg}");
-            return None;
+            let motivo = format!("dlopen({path}) falhou: {msg}");
+            eprintln!("[emu-gpu] driver personalizado: {motivo}");
+            return Err(motivo);
+        }
+        macro_rules! falha {
+            ($motivo:expr) => {{
+                let motivo: String = $motivo;
+                eprintln!("[emu-gpu] driver personalizado: {motivo}");
+                libc::dlclose(handle);
+                return Err(motivo);
+            }};
         }
         let hmi = libc::dlsym(handle, c"HMI".as_ptr());
         if hmi.is_null() {
-            eprintln!(
-                "[emu-gpu] driver personalizado: {path} não exporta HMI (não é um HAL Vulkan?)"
-            );
-            libc::dlclose(handle);
-            return None;
+            falha!(format!(
+                "{path} não exporta HMI (não é um HAL Vulkan?)"
+            ));
         }
         let module = &*hmi.cast::<HwModule>();
+        // Confere que o HMI é mesmo o módulo Vulkan antes de confiar nos
+        // ponteiros: pega `.so` errado (ex.: lib de suporte do pacote).
+        if module.id.is_null() || CStr::from_ptr(module.id).to_bytes() != b"vulkan" {
+            falha!(format!("{path}: HMI não é o módulo \"vulkan\""));
+        }
         let methods = module.methods;
         if methods.is_null() {
-            eprintln!("[emu-gpu] driver personalizado: HMI sem methods em {path}");
-            libc::dlclose(handle);
-            return None;
+            falha!(format!("HMI sem methods em {path}"));
         }
         let open = match (*methods).open {
             Some(open) => open,
-            None => {
-                eprintln!("[emu-gpu] driver personalizado: HMI sem methods->open em {path}");
-                libc::dlclose(handle);
-                return None;
-            }
+            None => falha!(format!("HMI sem methods->open em {path}")),
         };
         let mut device: *mut HwVulkanDevice = std::ptr::null_mut();
         let rc = open(
@@ -164,18 +181,14 @@ pub fn load_custom_entry(path: &str) -> Option<ash::Entry> {
             &mut device,
         );
         if rc != 0 || device.is_null() {
-            eprintln!("[emu-gpu] driver personalizado: HAL open falhou (rc={rc}) em {path}");
-            libc::dlclose(handle);
-            return None;
+            falha!(format!("HAL open falhou (rc={rc}) em {path}"));
         }
         let get_instance_proc_addr = (*device).get_instance_proc_addr;
         if get_instance_proc_addr.is_null() {
-            eprintln!("[emu-gpu] driver personalizado: HAL sem GetInstanceProcAddr em {path}");
             if let Some(close) = (*device).common.close {
                 close(device.cast::<HwDevice>());
             }
-            libc::dlclose(handle);
-            return None;
+            falha!(format!("HAL sem GetInstanceProcAddr em {path}"));
         }
         // Sucesso: o handle e o device ficam carregados até o fim do
         // processo (não há `dlclose`); o `Entry` guarda só o ponteiro da
@@ -186,13 +199,29 @@ pub fn load_custom_entry(path: &str) -> Option<ash::Entry> {
             get_instance_proc_addr: get_fn,
         });
         eprintln!("[emu-gpu] driver Vulkan personalizado ativo: {path}");
-        Some(entry)
+        Ok(entry)
     }
 }
 
-/// Fora do Android não há HAL para carregar: sempre `None` (o chamador usa
-/// o driver do sistema, como antes).
+/// Fora do Android não há HAL para carregar: sempre `Err` (o chamador usa
+/// o driver do sistema, com o motivo no status).
 #[cfg(not(target_os = "android"))]
-pub fn load_custom_entry(_path: &str) -> Option<ash::Entry> {
-    None
+pub fn load_custom_entry(path: &str) -> Result<ash::Entry, String> {
+    Err(format!(
+        "driver personalizado só é carregado no Android: {path}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fora_do_android_devolve_erro_com_o_caminho() {
+        #[cfg(not(target_os = "android"))]
+        {
+            let erro = super::load_custom_entry("/drivers/turnip.so")
+                .err()
+                .expect("fora do Android deve falhar");
+            assert!(erro.contains("/drivers/turnip.so"), "{erro}");
+        }
+    }
 }

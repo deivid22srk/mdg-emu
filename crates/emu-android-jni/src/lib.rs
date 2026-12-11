@@ -359,30 +359,45 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         #[cfg(target_os = "android")]
         {
             use emu_api::gpu::GpuBackend;
+            let requested_driver = STATE.driver_path.lock().unwrap().clone();
             let cfg = emu_gpu::VulkanConfig {
                 surface: emu_gpu::SurfaceKind::Android { window },
                 width: display_w,
                 height: display_h,
-                driver_path: STATE.driver_path.lock().unwrap().clone(),
+                driver_path: requested_driver.clone(),
             };
             match emu_gpu::VulkanGpu::new(cfg) {
-                Ok(mut gpu) => match gpu.init() {
-                    Ok(name) => {
-                        eprintln!("[mdg-emu] gpu android: {name} ({display_w}x{display_h})");
-                        *STATE.gpu_status.lock().unwrap() =
-                            Some(format!("gpu android: {name} ({display_w}x{display_h})"));
-                        machine.gpu = Some(Box::new(gpu));
+                Ok(mut gpu) => {
+                    // Qual driver de fato entrou (personalizado vs sistema
+                    // vs FALLBACK com o motivo) — é a prova que o usuário
+                    // precisa de que a seleção surtiu efeito.
+                    let driver_status = gpu.driver_status().to_string();
+                    match gpu.init() {
+                        Ok(name) => {
+                            let status = format!(
+                                "gpu android: {name} ({display_w}x{display_h}) — {driver_status}"
+                            );
+                            eprintln!("[mdg-emu] {status}");
+                            *STATE.gpu_status.lock().unwrap() = Some(status);
+                            machine.gpu = Some(Box::new(gpu));
+                        }
+                        Err(e) => {
+                            eprintln!("[mdg-emu] gpu init falhou: {e} ({driver_status})");
+                            *STATE.gpu_status.lock().unwrap() =
+                                Some(format!("gpu init falhou: {e} ({driver_status})"));
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("[mdg-emu] gpu init falhou: {e}");
-                        *STATE.gpu_status.lock().unwrap() =
-                            Some(format!("gpu init falhou: {e}"));
-                    }
-                },
+                }
                 Err(e) => {
                     eprintln!("[mdg-emu] gpu indisponivel: {e}");
-                    *STATE.gpu_status.lock().unwrap() =
-                        Some(format!("gpu indisponivel: {e}"));
+                    let status = match &requested_driver {
+                        Some(path) => format!(
+                            "gpu indisponivel: driver personalizado {path} não carregou ({e}); \
+                             Vulkan não inicializou"
+                        ),
+                        None => format!("gpu indisponivel: {e}"),
+                    };
+                    *STATE.gpu_status.lock().unwrap() = Some(status);
                 }
             }
         }

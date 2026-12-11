@@ -316,3 +316,14 @@ bilhões de instruções após gravar o .ark (61968 bytes idênticos):
 a tela é provavelmente o loading da primeira fase em loop de
 retry (leitura de archive) ou espera de conclusão assíncrona que
 nunca chega. Gameplay ainda não alcançado.
+
+AdrenoTools retrabalhado: o driver selecionado não era usado
+porque o `.so` extraído nascia gravável e o linker do Android
+14+ (targetSdk 36) rejeita dlopen de arquivo gravável — e a
+falha caía em silêncio para o driver do sistema (só um eprintln
+que não chega ao log do app). Agora: chmod 0444 antes do dlopen
+(corrige instalações antigas sem reinstalar), extração
+somente-leitura de todos os .so do pacote, validação dos campos
+ADPKG, fallback com motivo propagado e `driver_status` no log
+do app (`driver=personalizado <path> device=...` ou
+`FALLBACK sistema (<motivo>)` para provar a troca em device).

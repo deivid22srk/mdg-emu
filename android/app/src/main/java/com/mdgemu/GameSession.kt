@@ -344,6 +344,7 @@ class GameSession(private val appContext: android.content.Context) {
             "game",
             "start path=$exePath cpu=${settings.cpuMode.id} " +
                 "fps=${settings.fpsLimit} display=${config.first}x${config.second} " +
+                "driver=${settings.customDriverPath ?: "(sistema)"} " +
                 "args=${settings.cmdlineArgs.ifBlank { "(nenhum)" }}",
         )
         LogStore.log(

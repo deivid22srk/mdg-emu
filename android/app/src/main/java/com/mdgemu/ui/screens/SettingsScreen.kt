@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.NativeBridge
+import java.io.File
 import com.mdgemu.NativeConfig
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
@@ -549,6 +550,17 @@ internal fun DriverSection(
                         Text(stringResource(R.string.settings_driver_remove))
                     }
                 }
+            }
+            // O caminho persistido pode apontar para um arquivo já apagado:
+            // sem o aviso, o jogo cairia no driver do sistema em silêncio.
+            val driverMissing = settings.customDriverPath?.let { !File(it).exists() } ?: false
+            if (driverMissing) {
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
+                Text(
+                    text = stringResource(R.string.settings_driver_missing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             viewModel.driverInstallError?.let { error ->
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))
