@@ -1525,9 +1525,17 @@ fn materialize_jcc(
         (Some(k), Some(s)) => (k, s),
         _ => return None,
     };
+    // INC/DEC (fix 2.3 completo): o adds/subs sobre o operando
+    // (OPA±1) reproduz N/Z/V; o C do host NÃO é o CF do x86 (inc/dec
+    // preserva o CF), então condições com CF são recusadas aqui e o
+    // `jcc` segue para o interpretador via slot de EFLAGS.
+    let incdec = matches!(k, KIND_INC | KIND_INC8 | KIND_INC16 | KIND_DEC | KIND_DEC8 | KIND_DEC16);
+    if incdec && matches!(cond, Cond::B | Cond::Ae | Cond::Be | Cond::A) {
+        return None;
+    }
     let op = match k {
-        KIND_ADD => FlagOp::Add,
-        KIND_SUB => FlagOp::Sub,
+        KIND_ADD | KIND_INC | KIND_INC8 | KIND_INC16 => FlagOp::Add,
+        KIND_SUB | KIND_DEC | KIND_DEC8 | KIND_DEC16 => FlagOp::Sub,
         KIND_LOGIC => FlagOp::Logic,
         _ => return None,
     };
@@ -1535,14 +1543,15 @@ fn materialize_jcc(
     // Deslocamento para o topo: 24 (8 bits), 16 (16 bits), 0 (32 bits).
     let shift = 32u32.saturating_sub(8 * s);
     match k {
-        KIND_ADD | KIND_SUB => {
+        KIND_ADD | KIND_SUB | KIND_INC | KIND_INC8 | KIND_INC16 | KIND_DEC | KIND_DEC8
+        | KIND_DEC16 => {
             asm.ldr_w(X_VAL, X0, W_OPA * 4);
             asm.ldr_w(X_VAL2, X0, W_OPB * 4);
             if shift > 0 {
                 asm.lsl_imm_w(X_VAL, X_VAL, shift);
                 asm.lsl_imm_w(X_VAL2, X_VAL2, shift);
             }
-            if k == KIND_ADD {
+            if matches!(k, KIND_ADD | KIND_INC | KIND_INC8 | KIND_INC16) {
                 asm.adds_reg_w(X10, X_VAL, X_VAL2);
             } else {
                 asm.subs_reg_w(X10, X_VAL, X_VAL2);

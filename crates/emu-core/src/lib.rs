@@ -2656,6 +2656,8 @@ pub struct Machine {
     pub force_active: bool,
     /// `EMU_OPSTATS` lido uma vez (idem, a cada passo do interpretador).
     pub opstats_enabled: bool,
+    /// `EMU_SEH_TRACE` lido uma vez (o dispatch testava a cada frame SEH).
+    pub seh_trace: bool,
     /// Perfil por seção (`EMU_PROF=1`): tempos acumulados do loop principal.
     pub prof_enabled: bool,
     prof_wall0: std::time::Instant,
@@ -3258,6 +3260,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             echo_stdout: true,
             force_active: std::env::var("EMU_FORCE_ACTIVE").is_ok(),
             opstats_enabled: std::env::var("EMU_OPSTATS").is_ok(),
+            seh_trace: std::env::var("EMU_SEH_TRACE").is_ok(),
             prof_enabled: std::env::var("EMU_PROF").is_ok(),
             prof_wall0: std::time::Instant::now(),
             prof_jit_ns: 0,
@@ -5817,9 +5820,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 let _ = self.mem.write_u32(exc + 8, 0);
                 let _ = self.mem.write_u32(exc + 12, self.fault_eip);
                 let _ = self.mem.write_u32(exc + 16, 0);
-                for i in 0..(0x2cc / 4) {
-                    let _ = self.mem.write_u32(ctx + i as u32 * 4, 0);
-                }
+                // Zera o CONTEXT inteiro num unico write (179 writes de
+                // 4 bytes pagavam verificacao de pagina por palavra).
+                static ZEROS: [u8; 0x2cc] = [0u8; 0x2cc];
+                let _ = self.mem.write(ctx, &ZEROS);
                 // CONTEXT x86 (offsets após ContextFlags):
                 // Edi=0x9C Esi=0xA0 Ebx=0xA4 Edx=0xA8 Ecx=0xAC Eax=0xB0
                 // Ebp=0xB4 Eip=0xB8 SegCs=0xBC EFlags=0xC0 Esp=0xC4 SegSs=0xC8
@@ -5849,7 +5853,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 let _ = self.mem.write_u32(ctx + 0xC4, esp);
                 let disp = ctx + 0x2cc;
                 let _ = self.mem.write_u32(disp, 0);
-                if std::env::var("EMU_SEH_TRACE").is_ok() {
+                if self.seh_trace {
                     eprintln!("[seh] code={code:#x} handler={handler:#x} frame={seh:#x}");
                 }
                 // Chama o handler via `call_guest` (pode chamar de volta o HLE).
@@ -5873,7 +5877,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     }
                     Ok(1) => {
                         let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
-                        if std::env::var("EMU_SEH_TRACE").is_ok() {
+                        if self.seh_trace {
                             eprintln!("[seh] code={code:#x} ret=1 new_eip={new_eip:#x}");
                         }
                         if new_eip != 0 && new_eip != eip_before {
@@ -5887,7 +5891,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         }
                     }
                     Ok(ret) => {
-                        if std::env::var("EMU_SEH_TRACE").is_ok() {
+                        if self.seh_trace {
                             eprintln!("[seh] code={code:#x} ret={ret:#x} (ignorado)");
                         }
                     }
@@ -6471,6 +6475,55 @@ impl HleContext for Machine {
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
                 self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                 let cur_eip = self.regs.eip;
+                // JIT: o código do chamado (handler SEH/_except_handler3)
+                // roda pelo mesmo caminho do loop principal. Antes eram
+                // passos de interpretador um a um — o RaiseException do
+                // Antz chama isto ~84,5k vezes por corrida (4,1s medidos).
+                // Em modo verify fica no interpretador (comparação par a par
+                // só existe no loop principal). Bailout cai pro
+                // interpretador na instrução do fault, como lá.
+                if self.jit.is_some() && !self.verify_jit {
+                    let page_epoch = self.mem.page_write_epoch(self.regs.eip);
+                    let cached = self
+                        .jit
+                        .as_ref()
+                        .map(|j| j.is_cached(self.regs.eip, page_epoch))
+                        .unwrap_or(false);
+                    let mut code = [0u8; 64];
+                    let bytes_ok = cached || self.mem.read(self.regs.eip, &mut code).is_ok();
+                    if bytes_ok {
+                        let base = self.mem.base() as *mut u8;
+                        let mut covered = 0u32;
+                        let mut bailout = false;
+                        let mut jit = self.jit.take().unwrap();
+                        let prof_t0 = if self.prof_enabled {
+                            Some(std::time::Instant::now())
+                        } else {
+                            None
+                        };
+                        // SAFETY: idem loop principal (JIT só arma após
+                        // probe de memória executável).
+                        let ran = unsafe {
+                            jit.try_run_fpu(
+                                &mut self.regs,
+                                base,
+                                &code,
+                                &mut covered,
+                                &mut bailout,
+                                page_epoch,
+                                &mut self.interp.fpu,
+                            )
+                        }
+                        .unwrap_or(false);
+                        if let Some(t) = prof_t0 {
+                            self.prof_jit_ns += t.elapsed().as_nanos() as u64;
+                        }
+                        self.jit = Some(jit);
+                        if ran {
+                            continue;
+                        }
+                    }
+                }
                 let prof_t0 = if self.prof_enabled {
                 Some(std::time::Instant::now())
             } else {
