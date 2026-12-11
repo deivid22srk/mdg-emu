@@ -248,8 +248,12 @@ jobs:
           apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
           echo "path=$apk" >> "$GITHUB_OUTPUT"
           ls -lh "$apk"
-          if unzip -l "$apk" | grep -qiE "META-INF/.*\.(RSA|DSA|EC)"; then
-            echo "APK assinado ✓"
+          # AGP assina com APK Signature Scheme v2/v3 (bloco antes do central
+          # directory) e não deixa .RSA/.SF em META-INF quando minSdk >= 24.
+          if grep -aq "APK Sig Block 42" "$apk"; then
+            echo "APK assinado (v2/v3) ✓"
+          elif unzip -l "$apk" | grep -qiE "META-INF/.*\.(RSA|DSA|EC)"; then
+            echo "APK assinado (v1) ✓"
           else
             echo "AVISO: APK sem assinatura"
           fi

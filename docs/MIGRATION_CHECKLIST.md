@@ -4,6 +4,15 @@
 > `[ ]` (pendente), `[x]` (migrado e verificado) ou `[~]` (migrado com
 > alternativa documentada — ver decisão citada).
 
+> **Status da verificação (2026-12-11):** branch
+> `feat/react-native-typescript-ui` com
+> [run verde](https://github.com/deivid22srk/mdg-emu/actions/runs/48787777006)
+> (`android.yml`, 13m42s): `tsc --noEmit` ✓, ESLint ✓, Jest 28/28 ✓,
+> `lintDebug` ✓, `testDebugUnitTest` ✓, `assembleDebug` + `assembleRelease` ✓
+> com bundle Hermes embutido e `libemu.so` no APK. APKs publicados no release
+> `apk-latest` (`app-release.apk` 20 MB assinado v2/v3, `app-debug.apk`
+> 62 MB). **Pendente de teste manual em dispositivo** (ver §6).
+
 ## 1. Como ler este documento
 
 - **UI** = tudo que é desenho/interação do usuário (será reescrito em
@@ -170,3 +179,28 @@ android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
   expostos à RN por comandos/eventos.
 - [~] **DataStore** → continua nativo; a RN recebe snapshots serializados
   (nada migra de lugar, zero risco aos dados). Decisão D4.
+
+## 6. Iterações de build e o que cada uma corrigiu
+
+| # | Erro | Causa raiz | Correção |
+| --- | --- | --- | --- |
+| 1 | Kotlin DSL: `Argument type mismatch` no `configure<ReactSettingsExtension>` | o lambda do `configure` é receiver (`T.() -> Unit`), não parâmetro | `{ autolinkLibrariesFromCommand() }` |
+| 2 | `repository 'maven' was added by plugin 'com.facebook.react'` | o plugin RN adiciona repositórios nos projetos; o modo era `FAIL_ON_PROJECT_REPOS` | `RepositoriesMode.PREFER_PROJECT` |
+| 3 | `compileSdkVersion 28` no `:react-native-svg` | bibliotecas autolinkadas leem `rootProject.ext.compileSdkVersion` com fallback < 30 | props `ext` globais na raiz (compileSdk 37 etc.) |
+| 4 | 40+ erros de compilação Kotlin | API real do RN 0.89 (Kotlin): `getCurrentActivity()` deprecated → `reactApplicationContext.currentActivity`; `ButtonKind`/`GamepadLayout`/`ControlButton` com formas reais (extras/hiddenClusters/offsets/id); `ViewCompat.getRootWindowInsets`; `MdgStateHub` sem `viewModel`; `ComposeView` tipado como `ViewGroup` | correções ponto a ponto + tipos TS alinhados |
+| 5 | 2 erros residuais Kotlin | um call site sem `asReady()` e `currentContext` inexistente | `asReady()` + contexto direto |
+
+Verificação final (run 48787777006): sucesso em 13m42s; APKs no release
+`apk-latest` verificados por download (`libemu.so`, `libhermesvm.so`,
+`libreactnative.so`, `libreact_codegen_rnsvg.so`, `assets/index.android.bundle`).
+
+## 7. Pontos que precisam de teste manual em dispositivo
+
+- Início real de um jogo (SurfaceView + overlays nativos sobre a RN) e a
+  transição retrato → paisagem → retrato ao sair.
+- Botão voltar/gesto preditivo com o drawer do jogo aberto (a ordem dos
+  callbacks do `OnBackPressedDispatcher` entre RN, Compose e a ponte).
+- Cor dinâmica Material You (API 31+) em fabricantes diferentes.
+- Desempenho do push de snapshots em bibliotecas com centenas de jogos.
+- Editor de controles RN (arraste de teclas) vs. o antigo editor Compose —
+  o editor por clusters do gamepad continua no nativo (in-game drawer).
