@@ -279,7 +279,20 @@ const W_FLAG_SIZE: usize = 21;
 /// `array_to_regs`), ao contrário da FPU (só via `try_run_fpu`): um bloco
 /// com SSE executa tanto pelo `try_run` quanto pelo `try_run_fpu`, e o
 /// estado parcial num fault também volta certo.
-const REGARRAY_LEN: usize = 103;
+const REGARRAY_LEN: usize = 116;
+/// Slots 104..=115: endereços das funções libm usadas pelas transcendentais
+/// x87 (`emit_libm_call` em `block.rs`): sin, cos, tan, atan2, log2, exp2 —
+/// cada uma um `u64` em 2 slots little-endian (baixo em `104+2i`, alto em
+/// `105+2i`). A base é PAR: `ldr_x`/`str_x` exigem offset múltiplo de 8.
+/// São os MESMOS `f64::sin`/`cos`/… que o interpretador chama:
+/// a chamada é bit-idêntica por construção (mesma função, mesmo argumento,
+/// mesma libm da plataforma — glibc aqui, bionic no Android).
+const W_LIBM_SIN: usize = 104;
+const W_LIBM_COS: usize = 106;
+const W_LIBM_TAN: usize = 108;
+const W_LIBM_ATAN2: usize = 110;
+const W_LIBM_LOG2: usize = 112;
+const W_LIBM_EXP2: usize = 114;
 /// Slots 48..=79: os 8 registradores XMM, cada um em 4 slots.
 const W_XMM_REGS: usize = 48;
 /// Slots 80..=95: os 8 registradores MMX, cada um em 2 slots.
@@ -2685,7 +2698,30 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     // XMM/MMX: NÃO copiados aqui (sync lazy no prólogo do bloco SSE via
     // ponteiros de staging gravados pelo run_block). MXCSR segue sempre.
     a[W_MXCSR] = regs.mxcsr;
+    // Endereços libm das transcendentais x87 (constantes do processo;
+    // 12 stores por despacho são desprezíveis). Ver `W_LIBM_*`.
+    let libm = libm_addrs();
+    for (i, addr) in libm.iter().enumerate() {
+        let base = W_LIBM_SIN + 2 * i;
+        a[base] = *addr as u32;
+        a[base + 1] = (*addr >> 32) as u32;
+    }
     a
+}
+
+/// Endereços das funções libm que o interpretador usa nas transcendentais
+/// x87, na ordem dos slots `W_LIBM_*`: sin, cos, tan, atan2, log2, exp2.
+/// `f64::sin` etc. como ponteiro de função é o wrapper do `core` sobre o
+/// intrínseco — o mesmo caminho que o interpretador (`st(0).sin()`).
+fn libm_addrs() -> [u64; 6] {
+    [
+        f64::sin as fn(f64) -> f64 as u64,
+        f64::cos as fn(f64) -> f64 as u64,
+        f64::tan as fn(f64) -> f64 as u64,
+        f64::atan2 as fn(f64, f64) -> f64 as u64,
+        f64::log2 as fn(f64) -> f64 as u64,
+        f64::exp2 as fn(f64) -> f64 as u64,
+    ]
 }
 
 /// Devolve o array para os registradores x86.

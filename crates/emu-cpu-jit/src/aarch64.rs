@@ -347,6 +347,20 @@ impl Asm {
         self.emit(0xD61F_0000 | (rn << 5));
     }
 
+    /// `BLR Xn` (chamada indireta: `X30 = PC+4`, salta para `Xn`).
+    /// Codificação conferida contra `aarch64-linux-gnu-as`
+    /// (`blr x9` = `0xD63F0120`).
+    pub fn blr_x(&mut self, rn: u32) {
+        self.emit(0xD63F_0000 | (rn << 5));
+    }
+
+    /// `FRINTZ Dd, Dn` (arredonda para inteiro em direção a zero).
+    /// Codificação conferida contra `aarch64-linux-gnu-as`
+    /// (`frintz d0, d1` = `0x1E65C020`).
+    pub fn frintz_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E65_C000 | (rn << 5) | rd);
+    }
+
     /// `ADR Xd, #imm` (endereço de `PC + imm`, `imm` com sinal de 21 bits).
     pub fn adr_x(&mut self, rd: u32, imm: i32) {
         debug_assert!((-1 << 20..1 << 20).contains(&imm));

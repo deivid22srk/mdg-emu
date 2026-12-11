@@ -1064,10 +1064,13 @@ fn tradutor_x87_sem_fpu_termina_antes() {
 #[test]
 fn tradutor_x87_nao_suportado_termina_antes() {
     use emu_cpu_jit::block::translate;
-    // fsin (D9 FE) ; nop — nao traduzido (cai no interpretador).
+    // fsin (D9 FE) ; nop — agora traduzido via chamada à libm
+    // (`emit_libm_call`); o bloco cobre a instrução.
     let code = [0xD9u8, 0xFE, 0x90];
     let regs = Registers::default();
-    assert!(translate(&code, 0x1000, &regs, true).is_err());
+    let blk = translate(&code, 0x1000, &regs, true).expect("fsin deve traduzir");
+    assert_eq!(blk.insn_count, 2); // fsin + nop
+    assert_eq!(blk.x86_len, 3);
     // fcomip (DF F0) ; nop — fcomi/fucomi não são traduzidos em v1.
     // (DB F0 decodifica para `Nop` no decodificador — reg 6 não mapeado
     // no braço 0xDB — então o teste usa DF F0, que decodifica para

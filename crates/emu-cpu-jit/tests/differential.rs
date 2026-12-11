@@ -748,8 +748,283 @@ fn jit_traduz_alu16() {
     let blk = translate(&code, 0x1000, &regs, false).expect("16 bits deve traduzir");
     assert_eq!(blk.insn_count, 1);
     assert_eq!(blk.x86_len, 4);
+    // `xchg ax, bx` (66 87 D8) agora é traduzido: não mexe em flags e a
+    // troca é load/load/store/store (ver `emit_insn`).
     let code = [0x66u8, 0x87, 0xD8]; // xchg ax, bx
-    assert!(translate(&code, 0x1000, &regs, false).is_err());
+    let blk = translate(&code, 0x1000, &regs, false).expect("xchg 16 bits deve traduzir");
+    assert_eq!(blk.insn_count, 1);
+    assert_eq!(blk.x86_len, 3);
+    let mut regs = Registers::default();
+    regs.eax = 0x1111_2222;
+    regs.ebx = 0x3333_4444;
+    compare(&code, 1, regs);
+}
+
+/// Compara JIT × interpretador incluindo o arquivo MMX e palavras de
+/// memória (o `compare`/`compare_with_mem` só olham GPRs/flags).
+/// `setup` escreve u32s em 0x1100+; `check_mem` lista os endereços cujos
+/// u32s devem coincidir no fim.
+fn compare_mm_mem(
+    code: &[u8],
+    n: usize,
+    setup: &[(u32, u32)],
+    check_mem: &[u32],
+    regs: Registers,
+) {
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    let mk_arena = || {
+        let mut a = emu_mem::GuestArena::reserve().unwrap();
+        a.map_region(0x1000, 0x2000, 7).unwrap();
+        a.write(0x1000, code).unwrap();
+        for &(addr, v) in setup {
+            a.write_u32(addr, v).unwrap();
+        }
+        a
+    };
+    let mut ia = mk_arena();
+    let mut ir = regs;
+    ir.eip = 0x1000;
+    let mut interp = emu_cpu::Interpreter::new();
+    for _ in 0..n {
+        if !matches!(interp.step(&mut ir, &mut ia).unwrap(), StepResult::Continue) {
+            break;
+        }
+    }
+    let mut ja = mk_arena();
+    let mut jr = regs;
+    jr.eip = 0x1000;
+    emu_cpu_jit::Jit::install_fault_handler();
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let mut buf = [0u8; 64];
+    let _ = ja.read(jr.eip, &mut buf);
+    let mut covered = 0u32;
+    let base = ja.base() as *mut u8;
+    let mut bo = false;
+    let slice = &buf[..code.len()];
+    let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut covered, &mut bo, 0) }.unwrap();
+    assert!(ran, "JIT recusou o bloco movq/xchg");
+    assert_eq!(jr.eip, ir.eip, "eip divergiu");
+    assert_eq!(jr.eax, ir.eax, "eax divergiu");
+    assert_eq!(jr.ecx, ir.ecx, "ecx divergiu");
+    assert_eq!(jr.edx, ir.edx, "edx divergiu");
+    assert_eq!(jr.ebx, ir.ebx, "ebx divergiu");
+    assert_eq!(jr.mm, ir.mm, "mm divergiu (jit={:?} interp={:?})", jr.mm, ir.mm);
+    for &addr in check_mem {
+        let mut bj = [0u8; 4];
+        let mut bi = [0u8; 4];
+        ja.read(addr, &mut bj).unwrap();
+        ia.read(addr, &mut bi).unwrap();
+        assert_eq!(bj, bi, "memória em {addr:#x} divergiu");
+    }
+}
+
+#[test]
+fn diferencial_movq_mmx() {
+    // `movq mm0,[0x1100]` ; `movq [0x1108],mm0`: load/store MMX de 64
+    // bits no arquivo `regs.mm` (sem tocar o XMM). O `memset` MMX do
+    // SND do Batman executa ~51k `movq` em 500M.
+    let code = [
+        0x0Fu8, 0x6F, 0x05, 0x00, 0x11, 0x00, 0x00, // movq mm0,[0x1100]
+        0x0F, 0x7F, 0x05, 0x08, 0x11, 0x00, 0x00, // movq [0x1108],mm0
+    ];
+    let regs = Registers::default();
+    compare_mm_mem(
+        &code,
+        2,
+        &[(0x1100, 0xDEAD_BEEF), (0x1104, 0xCAFE_BABE)],
+        &[0x1108, 0x110C],
+        regs,
+    );
+    // reg-reg: `movq mm0,mm1`.
+    let code = [0x0Fu8, 0x6F, 0xC1];
+    let mut regs = Registers::default();
+    regs.mm[1] = 0xDEAD_BEEF_CAFE_BABE;
+    compare_mm_mem(&code, 1, &[], &[], regs);
+}
+
+#[test]
+fn diferencial_xchg_mem() {
+    // `xchg [0x1100],eax`: o valor da memória vai para eax e o de eax
+    // para a memória (ordem load/load/store/store do interpretador).
+    let code = [0x87u8, 0x05, 0x00, 0x11, 0x00, 0x00];
+    let mut regs = Registers::default();
+    regs.eax = 0x1122_3344;
+    compare_mm_mem(&code, 1, &[(0x1100, 0xDEAD_BEEF)], &[0x1100], regs);
+}
+
+/// Como `run_mixed`, mas com `try_run_fpu`: o JIT traduz o x87 (o estado
+/// da FPU é sincronizado com `interp.fpu` a cada despacho) e só os blocos
+/// recusados caem no interpretador. É o caminho que exercita as
+/// transcendentais traduzidas (`fsin`/`fcos`/… via libm).
+fn run_mixed_fpu(
+    code: &[u8],
+    setup: &[(u32, f32)],
+) -> (Registers, emu_cpu::Interpreter, emu_mem::GuestArena) {
+    let mut arena = emu_mem::GuestArena::reserve().unwrap();
+    arena.map_region(0x1000, 0x2000, 7).unwrap();
+    arena.write(0x1000, code).unwrap();
+    for &(addr, v) in setup {
+        arena.write(addr, &v.to_le_bytes()).unwrap();
+    }
+    let mut regs = Registers::default();
+    regs.eip = 0x1000;
+    let mut interp = emu_cpu::Interpreter::new();
+    let mut jit = emu_cpu_jit::Jit::new();
+    jit.set_enabled_raw(true);
+    let end = 0x1000 + code.len() as u32;
+    let mut steps = 0;
+    while regs.eip != end && steps < 200 {
+        let mut buf = [0u8; 64];
+        let _ = arena.read(regs.eip, &mut buf);
+        let base = arena.base() as *mut u8;
+        let mut cov = 0u32;
+        let mut bo = false;
+        let slice = &buf[..(end - regs.eip).min(64) as usize];
+        let ran = unsafe {
+            jit.try_run_fpu(&mut regs, base, slice, &mut cov, &mut bo, 0, &mut interp.fpu)
+        }
+        .unwrap();
+        if !ran || bo {
+            match interp.step(&mut regs, &mut arena).unwrap() {
+                StepResult::Continue => {}
+                _ => break,
+            }
+        }
+        steps += 1;
+    }
+    (regs, interp, arena)
+}
+
+/// Compara o resultado de um programa x87 curto (JIT com FPU ×
+/// interpretador puro): bytes de memória nos endereços de saída, `eip` e
+/// `top` da FPU. A comparação é bit-exata — as transcendentais chamam a
+/// mesma libm nos dois lados.
+fn check_transcendental(code: &[u8], setup: &[(u32, f32)], outs: &[u32]) {
+    // Referência: interpretador puro.
+    let mut ia = emu_mem::GuestArena::reserve().unwrap();
+    ia.map_region(0x1000, 0x2000, 7).unwrap();
+    ia.write(0x1000, code).unwrap();
+    for &(addr, v) in setup {
+        ia.write(addr, &v.to_le_bytes()).unwrap();
+    }
+    let mut ir = Registers::default();
+    ir.eip = 0x1000;
+    let mut interp = emu_cpu::Interpreter::new();
+    let end = 0x1000 + code.len() as u32;
+    while ir.eip != end {
+        if !matches!(interp.step(&mut ir, &mut ia).unwrap(), StepResult::Continue) {
+            break;
+        }
+    }
+    // JIT com FPU.
+    let (mr, mit, mut ma) = run_mixed_fpu(code, setup);
+    assert_eq!(mr.eip, ir.eip, "eip divergiu");
+    assert_eq!(mit.fpu.top, interp.fpu.top, "top da FPU divergiu");
+    for &addr in outs {
+        let mut mj = [0u8; 4];
+        let mut mi = [0u8; 4];
+        ma.read(addr, &mut mj).unwrap();
+        ia.read(addr, &mut mi).unwrap();
+        assert_eq!(
+            mj, mi,
+            "saída em {addr:#x} divergiu (jit={:?} interp={:?})",
+            f32::from_le_bytes(mj),
+            f32::from_le_bytes(mi)
+        );
+    }
+}
+
+#[test]
+fn diferencial_transcendentais() {
+    // `fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/`f2xm1`/`fscale`
+    // via libm, com valores normais, extremos e negativos. O `flds`/`fstps`
+    // é o transporte f32↔f64 (exato nos dois lados).
+    if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
+        return;
+    }
+    if !emu_cpu_jit::jit::probe_exec_support() {
+        return;
+    }
+    // flds [0x2000]; <op>; fstps [0x2004]
+    let one = |op: [u8; 2]| {
+        [
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, op[0], op[1], 0xD9, 0x1D, 0x04, 0x20, 0x00,
+            0x00,
+        ]
+    };
+    let vals: [f32; 9] = [0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265, 100.0, 1e-6, -123.456];
+    for &x in &vals {
+        check_transcendental(&one([0xD9, 0xFE]), &[(0x2000, x)], &[0x2004]); // fsin
+        check_transcendental(&one([0xD9, 0xFF]), &[(0x2000, x)], &[0x2004]); // fcos
+        check_transcendental(&one([0xD9, 0xF0]), &[(0x2000, x)], &[0x2004]); // f2xm1
+    }
+    // fptan: fstps [0x2004] = 1.0, fstps [0x2008] = tan.
+    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265] {
+        let code = [
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, // flds [0x2000]
+            0xD9, 0xF2, // fptan
+            0xD9, 0x1D, 0x04, 0x20, 0x00, 0x00, // fstps [0x2004] (1.0)
+            0xD9, 0x1D, 0x08, 0x20, 0x00, 0x00, // fstps [0x2008] (tan)
+        ];
+        check_transcendental(&code, &[(0x2000, x)], &[0x2004, 0x2008]);
+    }
+    // fsincos: fstps [0x2004] = cos, fstps [0x2008] = sin.
+    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265] {
+        let code = [
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, // flds [0x2000]
+            0xD9, 0xFB, // fsincos
+            0xD9, 0x1D, 0x04, 0x20, 0x00, 0x00, // fstps [0x2004] (cos)
+            0xD9, 0x1D, 0x08, 0x20, 0x00, 0x00, // fstps [0x2008] (sin)
+        ];
+        check_transcendental(&code, &[(0x2000, x)], &[0x2004, 0x2008]);
+    }
+    // fpatan / fyl2x / fscale: dois operandos.
+    // flds [0x2000]; flds [0x2004]; <op>; fstps [0x2008]
+    let two = |op: [u8; 2]| {
+        [
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, op[0],
+            op[1], 0xD9, 0x1D, 0x08, 0x20, 0x00, 0x00,
+        ]
+    };
+    for &(a, b) in &[
+        (829.38f32, 829.38f32),
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (100.0, -3.0),
+        (0.5, 2.0),
+    ] {
+        check_transcendental(
+            &two([0xD9, 0xF3]),
+            &[(0x2000, a), (0x2004, b)],
+            &[0x2008],
+        ); // fpatan
+        check_transcendental(
+            &two([0xD9, 0xF1]),
+            &[(0x2000, a), (0x2004, b)],
+            &[0x2008],
+        ); // fyl2x
+    }
+    for &(x, e) in &[
+        (2.0f32, 3.0f32),
+        (1.5, -2.0),
+        (0.5, 10.0),
+        (3.0, 3.7),
+        (1.0, -10.0),
+        (0.25, 0.0),
+    ] {
+        check_transcendental(
+            &two([0xD9, 0xFD]),
+            &[(0x2000, x), (0x2004, e)],
+            &[0x2008],
+        ); // fscale
+    }
 }
 
 /// Executa um bloco pelo JIT e pelo interpretador sobre **arenas separadas**
@@ -2457,3 +2732,5 @@ fn diferencial_jcc_test_v_residual() {
     ];
     compare_one_block(&code_g, Registers::default());
 }
+
+

@@ -236,6 +236,17 @@ const FPU_C0: u32 = 1 << 8;
 const FPU_C2: u32 = 1 << 10;
 const FPU_C3: u32 = 1 << 14;
 
+/// Slots 104..=115: endereços libm das transcendentais x87 (devem bater
+/// com `jit.rs`): sin=104, cos=106, tan=108, atan2=110, log2=112, exp2=114
+/// (cada um um `u64` em 2 slots little-endian; base par — `ldr_x` exige
+/// offset múltiplo de 8).
+const W_LIBM_SIN: u32 = 104;
+const W_LIBM_COS: u32 = 106;
+const W_LIBM_TAN: u32 = 108;
+const W_LIBM_ATAN2: u32 = 110;
+const W_LIBM_LOG2: u32 = 112;
+const W_LIBM_EXP2: u32 = 114;
+
 /// Slots do SSE no array (devem bater com `jit.rs`):
 /// 48..=79 = os 8 registradores XMM (`xmm[i]` em 4 slots little-endian:
 /// byte `192 + 16*i`); 80..=95 = os 8 registradores MMX (`mm[i]` em 2
@@ -2066,6 +2077,10 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         }
         Insn::X87(x) => has_fpu && x87_supported(x),
         Insn::Sse(s) => sse_supported(s),
+        // `xchg` não mexe em flags; a troca é load/load/store/store na
+        // mesma ordem do interpretador (o segundo store recalcula o EA
+        // com os registradores já atualizados, como o `write_op` dele).
+        Insn::Xchg { a, b } => alu_ok(a, b),
         _ => false,
     }
 }
@@ -2082,27 +2097,18 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
 /// NÃO traduzimos (o bloco termina e o interpretador assume):
 /// * `fcomi`/`fucomi` (`CompareInt`): mexem em EFLAGS e precisariam de um
 ///   kind novo de metadados de flags. Raros (7 ocorrências estáticas).
-/// * Transcendentais (`fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/
-///   `f2xm1`/`fscale`/`fprem`/`fprem1`): não há instrução única no host.
-///   `fprem`/`fprem1` são especialmente sensíveis (Box64 PR #3505:
+/// * `fprem`/`fprem1`: especialmente sensíveis (Box64 PR #3505:
 ///   `fmod` + quociente `trunc(x/y)` / `remquo` — o interpretador já
 ///   implementa exatamente isso; deixar no interpretador é o seguro).
 ///   Raros e fora do laço quente.
+/// * Transcendentais (`fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/
+///   `f2xm1`/`fscale`): traduzidas via chamada à MESMA libm do
+///   interpretador (`emit_libm_call` — ver `emit_x87`).
 fn x87_supported(x: &X87) -> bool {
     use X87::*;
     !matches!(
         x,
-        CompareInt { .. }
-            | Sin
-            | Cos
-            | Tan
-            | Atan2
-            | SinCos
-            | Yl2x
-            | F2xm1
-            | Scale
-            | Prem
-            | Prem1
+        CompareInt { .. } | Prem | Prem1
     )
 }
 
@@ -2146,10 +2152,9 @@ fn sse_mem_ok_opt(m: &Option<MemOperand>) -> bool {
 ///
 /// Traduzimos as formas SSE/SSE2 (128 bits, `regs.xmm`) e as que tocam o
 /// arquivo MMX por acidente de infra compartilhada (`MovQ2`, `CvtPi2P`,
-/// `CvtP2Pi` — documentadas no `emit_sse`). NÃO traduzimos (o bloco
+/// `CvtP2Pi`, `Movq`/`MovqStore` — documentadas no `emit_sse`). NÃO traduzimos (o bloco
 /// termina e o interpretador assume):
-/// * As formas MMX (`mmx=true` e as variantes `Movq`/`MovqStore`/
-///   `MmxMovd*`): fora do escopo desta frente (só `Sse`, e MMX é a frente
+/// * As formas MMX (`mmx=true` e as variantes `MmxMovd*`): fora do escopo desta frente (só `Sse`, e MMX é a frente
 ///   `Mmx` — o decoder as separa pelo prefixo `66`).
 /// * `LoadDqa`/`StoreDqa` (movdqa/movdqu): 0 ocorrências em produção; a
 ///   semântica é idêntica a `Load`/`Store` e pode ser ligada depois.
@@ -2161,7 +2166,8 @@ fn sse_supported(s: &Sse) -> bool {
         Load { mem, .. } | Store { mem, .. } => sse_mem_ok(mem),
         MovReg { .. } => true,
         Movd { mem, .. } => sse_mem_ok_opt(mem),
-        Movq { .. } | MovqStore { .. } => false,
+        Movq { mem, .. } => sse_mem_ok_opt(mem),
+        MovqStore { mem, .. } => sse_mem_ok(mem),
         MovssLoad { mem, .. } => sse_mem_ok_opt(mem),
         MovssStore { mem, .. } => sse_mem_ok(mem),
         Shufps { mem, .. }
@@ -2284,6 +2290,8 @@ fn sse_touches_mem(s: &Sse) -> bool {
         | PshiftReg { mem, .. }
         | Pavg { mem, .. }
         | MovqXmm { mem, .. } => mem.is_some(),
+        Movq { mem, .. } => mem.is_some(),
+        MovqStore { .. } => true,
         Ldmxcsr(_) | Stmxcsr(_) => true,
         _ => false,
     }
@@ -2745,6 +2753,31 @@ fn emit_fpu_pop(asm: &mut Asm) {
     asm.str_w(X11, X0, W_FPU_TOP * 4);
 }
 
+/// Chama uma função libm (`f64 -> f64`, argumento em `D0`, retorno em
+/// `D0`) cujo endereço está no slot `libm_slot` do array.
+///
+/// A libm pode clobberar os registradores caller-saved (`X0`..`X18`,
+/// `D0`..`D7`/`D16`..`D31`): `X0` (array), `X1` (base do guest), `X2`
+/// (base do FS) e `X30` (retorno ao `run_block`) são salvos na pilha
+/// antes e restaurados depois — o mesmo padrão da sequência de
+/// encadeamento. `X19`..`X22` (GPRs alocados) e `D8`..`D15` são
+/// callee-saved e a libm os preserva. O `SP` segue alinhado a 16 bytes
+/// (o ajuste é de 32). Destrói `X9` (endereço da função).
+fn emit_libm_call(asm: &mut Asm, libm_slot: u32) {
+    asm.sub_imm_x_sp(31, 31, 32);
+    asm.str_x(X0, 31, 0);
+    asm.str_x(X1, 31, 8);
+    asm.str_x(X2, 31, 16);
+    asm.str_x(30, 31, 24);
+    asm.ldr_x(X9, X0, libm_slot * 4);
+    asm.blr_x(X9);
+    asm.ldr_x(X0, 31, 0);
+    asm.ldr_x(X1, 31, 8);
+    asm.ldr_x(X2, 31, 16);
+    asm.ldr_x(30, 31, 24);
+    asm.add_imm_x_sp(31, 31, 32);
+}
+
 /// `Rd = Rn op Rm` em double (`SubRev`/`DivRev` invertem os operandos,
 /// como o `apply` do interpretador).
 fn emit_fpu_binop(asm: &mut Asm, op: BinOp, rd: u32, rn: u32, rm: u32) {
@@ -3032,6 +3065,76 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
         Round => {
             emit_fpu_load(asm, 0, D_VAL);
             asm.frinta_d(D_VAL, D_VAL);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        // Transcendentais via libm (mesma função que o interpretador —
+        // ver `emit_libm_call`): o interpretador ignora o C2 de
+        // fora-de-faixa do x87 real e só computa a função, então aqui
+        // também não se toca no status word. `D8` é callee-saved: o
+        // único valor vivo através de uma chamada (`sin` no `fsincos`).
+        Sin => {
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_SIN);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Cos => {
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_COS);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Tan => {
+            // `fptan`: st(0) = tan(st(0)); push 1.0.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_TAN);
+            emit_fpu_store(asm, 0, D_VAL);
+            asm.mov_imm_x64(X10, 1.0f64.to_bits());
+            asm.fmov_d_x(D_VAL, X10);
+            emit_fpu_push(asm, D_VAL);
+        }
+        SinCos => {
+            // `fsincos`: st(0) = sin(st(0)); push cos(st(0)). O `sin`
+            // fica em D8 (callee-saved) enquanto o `cos` é chamado.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_SIN);
+            asm.fmov_d_d(8, D_VAL);
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_COS);
+            emit_fpu_push(asm, D_VAL);
+            emit_fpu_store(asm, 1, 8);
+        }
+        Atan2 => {
+            // `fpatan`: st(1) = atan2(st(1), st(0)); pop.
+            emit_fpu_load(asm, 1, D_VAL);
+            emit_fpu_load(asm, 0, D_VAL2);
+            emit_libm_call(asm, W_LIBM_ATAN2);
+            emit_fpu_store(asm, 1, D_VAL);
+            emit_fpu_pop(asm);
+        }
+        Yl2x => {
+            // `fyl2x`: st(1) = st(1) * log2(st(0)); pop.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_LOG2);
+            emit_fpu_load(asm, 1, D_VAL2);
+            asm.fmul_d(D_VAL, D_VAL2, D_VAL);
+            emit_fpu_store(asm, 1, D_VAL);
+            emit_fpu_pop(asm);
+        }
+        F2xm1 => {
+            // `f2xm1`: st(0) = 2^st(0) - 1.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_libm_call(asm, W_LIBM_EXP2);
+            asm.mov_imm_x64(X10, 1.0f64.to_bits());
+            asm.fmov_d_x(D_VAL2, X10);
+            asm.fsub_d(D_VAL, D_VAL, D_VAL2);
+            emit_fpu_store(asm, 0, D_VAL);
+        }
+        Scale => {
+            // `fscale`: st(0) = st(0) * 2^trunc(st(1)), sem pop.
+            emit_fpu_load(asm, 1, D_VAL);
+            asm.frintz_d(D_VAL, D_VAL);
+            emit_libm_call(asm, W_LIBM_EXP2);
+            emit_fpu_load(asm, 0, D_VAL2);
+            asm.fmul_d(D_VAL, D_VAL2, D_VAL);
             emit_fpu_store(asm, 0, D_VAL);
         }
         Test => {
@@ -3364,6 +3467,20 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
         Insn::Mov { dst, src } => {
             let r = load_op(asm, src, X_VAL, regalloc);
             store_op(asm, dst, r, regalloc);
+        }
+        Insn::Xchg { a, b } => {
+            // `store_op` exige o valor em X_VAL e usa X_VAL2/X10 de
+            // rascunho (ver o contrato no `store_op`): o primeiro valor
+            // fica em X11, fora do caminho dos dois stores. `load_op`
+            // pode devolver o host reg alocado (X19..X22) em vez do
+            // destino pedido, e o primeiro store o sobrescreveria — por
+            // isso os dois valores são forçados para X11/X_VAL.
+            let va = load_op_scratch(asm, a, X11, regalloc);
+            let vb = load_op_scratch(asm, b, X_VAL, regalloc);
+            debug_assert_eq!(va, X11);
+            debug_assert_eq!(vb, X_VAL);
+            store_op(asm, a, vb, regalloc);
+            store_op(asm, b, va, regalloc);
         }
         Insn::Add { dst, src } | Insn::Sub { dst, src } => {
             let (shift, bits) = top_shift(dst);
@@ -4510,6 +4627,26 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             // Sem fonte: o interpretador não faz nada.
         }
+        // `movq mm,mm/m64` e `movq m64,mm` (64 bits, arquivo `regs.mm` —
+        // NÃO toca os 128 bits do XMM, como o interpretador). O
+        // `movq` do `memset` MMX do SND do Batman executa ~51k vezes
+        // em 500M; antes caía no interpretador.
+        Movq { dst, src_xmm, mem } => {
+            if let Some(m) = mem {
+                emit_ea(asm, m, false);
+                asm.ldr_x(X10, X_EA, 0);
+                asm.str_x(X10, X0, mm_off(*dst));
+            } else if let Some(sx) = src_xmm {
+                asm.ldr_x(X10, X0, mm_off(*sx));
+                asm.str_x(X10, X0, mm_off(*dst));
+            }
+            // Sem fonte: o interpretador não faz nada.
+        }
+        MovqStore { src, mem } => {
+            asm.ldr_x(X10, X0, mm_off(*src));
+            emit_ea(asm, mem, false);
+            asm.str_x(X10, X_EA, 0);
+        }
         Ldmxcsr(m) => {
             emit_ea(asm, m, false);
             asm.ldr_w(X10, X_EA, 0);
@@ -5504,6 +5641,7 @@ fn insn_alloc_dst(insn: &Insn) -> u32 {
         }
         Insn::Setcc { dst, .. } => alloc_bit(dst),
         Insn::Cmov { dst, .. } => alloc_bit(dst),
+        Insn::Xchg { a, b } => alloc_bit(a) | alloc_bit(b),
         Insn::Cdq => 1 << 2,
         Insn::Idiv(_) => alloc_bit(&Operand::Reg32(0)) | alloc_bit(&Operand::Reg32(2)),
         Insn::Mul(_) | Insn::Div(_) | Insn::Imul { dst: None, .. } => {
@@ -5559,6 +5697,7 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         | Insn::Xor { dst, src }
         | Insn::Cmp { dst, src }
         | Insn::Test { dst, src } => is_mem(dst) || is_mem(src),
+        Insn::Xchg { a, b } => is_mem(a) || is_mem(b),
         Insn::Inc(op) | Insn::Dec(op) | Insn::Neg(op) | Insn::Not(op) => is_mem(op),
         Insn::Setcc { dst, .. } => is_mem(dst),
         Insn::Cmov { dst, src, .. } => is_mem(dst) || is_mem(src),
@@ -5609,6 +5748,7 @@ fn insn_writes_mem(insn: &Insn) -> bool {
         | Insn::Shr { dst, .. }
         | Insn::Sar { dst, .. } => dst_mem(dst),
         Insn::Push(_) => true,
+        Insn::Xchg { a, b } => dst_mem(a) || dst_mem(b),
         // `call` empilha o endereço de retorno.
         Insn::CallRel(_) | Insn::CallRm(_) => true,
         // Stores x87 (`fst`/`fstp`/`fnstsw`/`fnstcw`).
