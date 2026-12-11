@@ -198,6 +198,7 @@ android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
 | 4 | 40+ erros de compilação Kotlin | API real do RN 0.89 (Kotlin): `getCurrentActivity()` deprecated → `reactApplicationContext.currentActivity`; `ButtonKind`/`GamepadLayout`/`ControlButton` com formas reais (extras/hiddenClusters/offsets/id); `ViewCompat.getRootWindowInsets`; `MdgStateHub` sem `viewModel`; `ComposeView` tipado como `ViewGroup` | correções ponto a ponto + tipos TS alinhados |
 | 5 | 2 erros residuais Kotlin | um call site sem `asReady()` e `currentContext` inexistente | `asReady()` + contexto direto |
 | 6 | `UnsatisfiedLinkError` na abertura: `dlopen failed: cannot locate symbol "__cxa_init_primary_exception" (libfbjni.so)` | a `libc++_shared.so` empacotada era a do **NDK r27** — produzida pelo externalNativeBuild do `react-native-svg` (que herda `rootProject.ext.ndkVersion`) — e venceu o merge do AGP contra a do AAR `react-android` (pré-compilados do RN 0.89, NDK 28.2, que exigem o símbolo) | `ndkVersion` 27.0.12077973 → **28.2.13676358** (raiz, app e CI) + guarda no CI que falha o run se a libc++ empacotada não exportar o símbolo |
+| 7 | Crash de boot em dispositivo real: `Unable to instantiate activity ... IllegalStateException: Your activity is not yet attached to the Application instance. You can't request ViewModel before onCreate call` em `MainActivity.<init>` | o campo `val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope, viewModel = viewModel)` era inicializador de campo **eager** — rodava no `<init>` da Activity, antes do attach — e tocar `viewModel` (`by viewModels()`) nesse ponto lança a exceção (logcat do usuário, Motorola edge 30 fusion, Android 14) | `stateHub` → `by lazy`: o `MdgStateHub` (e o primeiro acesso ao ViewModel) agora é criado em `onCreate` (`stateHub.attach { this }`), já com a Activity anexada |
 
 Verificação final (run 48797772888, após a correção do NDK): sucesso; APKs no
 release `apk-latest` baixados e verificados — `libemu.so`, `libappmodules.so`,
@@ -205,7 +206,13 @@ release `apk-latest` baixados e verificados — `libemu.so`, `libappmodules.so`,
 `libc++_shared.so` empacotada exportando `__cxa_init_primary_exception`, e
 fechamento de símbolos C++ completo: todas as 14 libs do APK resolvem seus
 símbolos C++ dentro do próprio APK.
-`libreactnative.so`, `libreact_codegen_rnsvg.so`, `assets/index.android.bundle`).
+
+Verificação pós-correção do crash de boot (run 48803961353, commit `7ba78d2`):
+sucesso; `app-release.apk` publicado no release `apk-latest`, baixado e
+verificado — zip íntegro, assinatura v2/v3, `classes.dex`, `libemu.so`,
+`libappmodules.so`, `libreactnative.so`, `libc++_shared.so` presentes; o
+`mapping.txt` do run confirma os símbolos do stack do crash
+(`com.mdgemu.MainActivity`, `com.mdgemu.rnbridge.MdgStateHub`).
 
 ## 7. Pontos que precisam de teste manual em dispositivo
 
