@@ -201,6 +201,8 @@ pub struct Jit {
     prof_runblock_ns: u64,
     /// Tempo acumulado do `fpu_to_array` de entrada (so com prof ligado).
     prof_fpu_sync_ns: u64,
+    /// Tempo amostrado (x1024) de regs_to_array + array_to_regs.
+    prof_regs_sync_ns: u64,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -1462,6 +1464,7 @@ impl Jit {
             prof_native_ns: 0,
             prof_runblock_ns: 0,
             prof_fpu_sync_ns: 0,
+            prof_regs_sync_ns: 0,
         }
     }
 
@@ -1508,12 +1511,13 @@ impl Jit {
     /// Nº de despachos ao código gerado (ver o campo `dispatches`).
     /// Tempos de perfil acumulados (translate+compile, execução nativa `f()`,
     /// `run_block` inteiro) em nanossegundos — só coletam com `EMU_PROF=1`.
-    pub fn prof_timings(&self) -> (u64, u64, u64, u64) {
+    pub fn prof_timings(&self) -> (u64, u64, u64, u64, u64) {
         (
             self.prof_translate_ns,
             self.prof_native_ns,
             self.prof_runblock_ns,
             self.prof_fpu_sync_ns,
+            self.prof_regs_sync_ns,
         )
     }
 
@@ -1874,6 +1878,7 @@ impl Jit {
         // cadeia inteira. Contar despachos (não blocos) é o que mede o
         // efeito do encadeamento (ver `dispatches`).
         self.dispatches += 1;
+        let prof_sample = self.prof && (self.dispatches & 1023) == 0;
         let prof_t0 = if self.prof {
             Some(std::time::Instant::now())
         } else {
@@ -1884,7 +1889,15 @@ impl Jit {
         // `chain_resolve`). Sem isso o verificador usaria só o primeiro
         // bloco e daria falso positivo quando a cadeia escreve memória.
         self.chain_wrote_mem.set(writes_mem);
+        let regs_t0 = if prof_sample {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let mut regarray = regs_to_array(regs);
+        if let Some(t) = regs_t0 {
+            self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
+        }
         // Estado da FPU: sincroniza SÓ se o bloco de entrada tem x87 (o
         // código gerado lê/escreve os slots 22..=44). Se um elo posterior
         // da cadeia tiver x87, o `chain_resolve` sincroniza ao entrar nele
@@ -2066,7 +2079,15 @@ impl Jit {
             }
             return Ok(false);
         }
+        let regs_t0 = if prof_sample {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
+        if let Some(t) = regs_t0 {
+            self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
+        }
         if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
             if !entry_has_x87 {
                 self.fpu_chain_x87.set(self.fpu_chain_x87.get() + 1);

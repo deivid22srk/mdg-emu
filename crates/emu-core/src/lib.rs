@@ -2662,6 +2662,16 @@ pub struct Machine {
     pub prof_enabled: bool,
     prof_wall0: std::time::Instant,
     prof_jit_ns: u64,
+    /// Diagnóstico do loop principal (só incrementa com EMU_PROF):
+    /// iterações, hits de thunk, iters com watch armado, writes em
+    /// recent_eips, chamadas a fire_due_timers com timers, e o tempo
+    /// amostrado (x1024) do segmento pré-JIT.
+    dbg_iters: u64,
+    dbg_thunk_hit: u64,
+    dbg_watch_iters: u64,
+    dbg_recent_writes: u64,
+    dbg_timer_calls: u64,
+    prof_loop_pre_ns: u64,
     prof_interp_ns: u64,
     prof_hle_ns: u64,
     /// Por-função (só com `EMU_PROF=1`): "dll!func" → (chamadas, ns).
@@ -3264,6 +3274,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             prof_enabled: std::env::var("EMU_PROF").is_ok(),
             prof_wall0: std::time::Instant::now(),
             prof_jit_ns: 0,
+            dbg_iters: 0,
+            dbg_thunk_hit: 0,
+            dbg_watch_iters: 0,
+            dbg_recent_writes: 0,
+            dbg_timer_calls: 0,
+            prof_loop_pre_ns: 0,
             prof_interp_ns: 0,
             prof_hle_ns: 0,
             prof_hle_by_func: std::collections::HashMap::new(),
@@ -4122,6 +4138,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if self.timers.is_empty() {
             return;
         }
+        if self.prof_enabled {
+            self.dbg_timer_calls += 1;
+        }
         let now = self.now_micros();
         // Coleta os vencidos antes de chamar o guest (o callback pode
         // criar/cancelar timers).
@@ -4236,6 +4255,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let mut last_di_poll = 0u64;
         let mut fake_prev: Vec<u8> = Vec::new();
         while executed < budget {
+            if self.prof_enabled {
+                self.dbg_iters += 1;
+            }
+            let seg_t0 = if self.prof_enabled && (self.dbg_iters & 1023) == 0 {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
             }
@@ -4416,6 +4443,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 v
             };
             if let Some((dll, func)) = thunk_hit {
+                if self.prof_enabled {
+                    self.dbg_thunk_hit += 1;
+                }
+                if let Some(t0) = seg_t0 {
+                    self.prof_loop_pre_ns += t0.elapsed().as_nanos() as u64 * 1024;
+                }
                 if self.trace {
                     eprintln!("    -> HLE {dll}!{func} (esp={:#010x})", self.regs.esp);
                 }
@@ -4476,6 +4509,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .iter()
                 .filter_map(|a| self.mem.read_u32(*a).ok().map(|v| (*a, v)))
                 .collect();
+            if let Some(t0) = seg_t0 {
+                self.prof_loop_pre_ns += t0.elapsed().as_nanos() as u64 * 1024;
+            }
+            if self.prof_enabled && !self.watch_addrs.is_empty() {
+                self.dbg_watch_iters += 1;
+            }
             // JIT: tenta executar o bloco atual nativamente; se não der, segue
             // no interpretador. (Só ativo se `enable_jit(true)` e o dispositivo
             // permitir executar memória gerada.)
@@ -4910,6 +4949,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     }
                     // Registra o EIP no anel (diagnóstico de falhas).
                     self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
+                    if self.prof_enabled {
+                        self.dbg_recent_writes += 1;
+                    }
                     self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                     for (a, before) in watch_before {
                         if let Ok(after) = self.mem.read_u32(a) {
@@ -5431,11 +5473,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
         }
         if self.prof_enabled {
-            let (p_tr, p_nat, p_rb, p_fpu) = self
+            let (p_tr, p_nat, p_rb, p_fpu, p_regs) = self
                 .jit
                 .as_ref()
                 .map(|j| j.prof_timings())
-                .unwrap_or((0, 0, 0, 0));
+                .unwrap_or((0, 0, 0, 0, 0));
             let wall = self.prof_wall0.elapsed().as_nanos() as u64;
             let accounted = self.prof_jit_ns + self.prof_interp_ns + self.prof_hle_ns;
             let gpu = self
@@ -5445,16 +5487,23 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={}) interp={} hle={} loop_other={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
                 s(p_nat),
                 s(p_rb),
                 s(p_fpu),
+                s(p_regs),
                 s(self.prof_interp_ns),
                 s(self.prof_hle_ns),
                 s(wall.saturating_sub(accounted)),
+                s(self.prof_loop_pre_ns),
+                self.dbg_iters,
+                self.dbg_thunk_hit,
+                self.dbg_watch_iters,
+                self.dbg_recent_writes,
+                self.dbg_timer_calls,
                 gpu
             );
             let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
@@ -6527,6 +6576,9 @@ impl HleContext for Machine {
                     continue;
                 }
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
+                if self.prof_enabled {
+                    self.dbg_recent_writes += 1;
+                }
                 self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
                 let cur_eip = self.regs.eip;
                 // JIT: o código do chamado (handler SEH/_except_handler3)

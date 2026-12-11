@@ -383,3 +383,35 @@
   por iteracao) e runblock-native ≈ 2.7s (regs_to_array
   com XMM sempre + syncs). Depois: submissao GPU/HLE
   (record ~2s, snapshot ~1.2s, Device71 371k chamadas).
+
+## Round 7 passo (a): decomposicao loop_other + jit-runblock (2026-12-11)
+- Instrumentacao permanente (contadores so sob EMU_PROF +
+  segmento pre-JIT amostrado 1/1024 x1024 + timer amostrado
+  de regs_to_array/array_to_regs no JIT): race-ovh3
+  (wall=47.25s, loop_other=5.88s, iters=17,555,884):
+  thunk_hit=2,274,392 (13.0% das iteracoes), watch=0
+  (watch nunca armado na corrida), timers=0 (fire_due_timers
+  nunca entrou com timers armados), recent=1,093,808 writes.
+- loop_pre amostrado = 2.40s (inclui vies do par de Instant
+  (~0.7-1.0s na escala x1024); segmento real ≈1.4-1.7s):
+  topo do loop + thunk lookup + collect vazio do watch.
+  Resíduo loop_other-loop_pre ≈ 3.5s: contabilidade
+  pos-despacho + glue do caminho interp/thunk (fora a
+  chamada HLE cronometrada). O modulo % de recent_eips e
+  desprezivel (1.09M writes).
+- jit-runblock (≈2.3s): dominado pelos pares de Instant
+  do proprio EMU_PROF (emu-core 2 + jit 4 por despacho
+  ≈ 92M clock_gettime ≈ 1.4-2.3s) — artefato de medicao,
+  zero em producao. Lookup de bloco e direto-mapeado
+  (barato); translate medido=0.16s.
+- runblock-native: regsync amostrado=2.56s (vies do timer
+  amostrado ~0.6-1.2s; real ≈1.4-2.0s p/ regs_to_array +
+  array_to_regs com XMM sempre copiado) + fpusync=1.11s
+  (Round 6). O gap e sync de registradores, nao lookup.
+- Decisao do passo (b): maior item real atacavel com
+  seguranca = collect vazio do watch_before por iteracao
+  (branch is_empty) + guarda no call site de
+  fire_due_timers. XMM lazy tem a mesma armadilha do FPU
+  lazy (arestas remendadas contornam o resolvedor) — nao
+  atacado sem desenho de prologo; modulo recent medido
+  desprezivel.
