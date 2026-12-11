@@ -661,12 +661,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeGame() = gameSession.resume()
 
     fun sendTouchInput(control: Int, pressed: Boolean) {
-        if (!settings.value.touchControlsEnabled) return
+        // Release sempre atravessa o portão: sem isso, soltar um botão
+        // com os controles desligados era engolido e a tecla ficava presa.
+        if (!settings.value.touchControlsEnabled && pressed) return
         runCatching { NativeBridge.nativeInput(control, pressed) }
     }
 
     fun sendTouchAxis(stick: Int, x: Float, y: Float) {
-        if (!settings.value.touchControlsEnabled) return
+        if (!settings.value.touchControlsEnabled) {
+            runCatching { NativeBridge.nativeAxis(stick, 0f, 0f) }
+            return
+        }
         runCatching { NativeBridge.nativeAxis(stick, x, y) }
     }
 
@@ -676,18 +681,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * `GetDeviceState` do teclado. Mesmo portão dos controles de toque.
      */
     fun sendKey(dik: Int, pressed: Boolean) {
-        if (!settings.value.touchControlsEnabled) return
+        if (!settings.value.touchControlsEnabled && pressed) return
+        if (dik !in 0..255) return
+        runCatching { NativeBridge.nativeKey(dik, pressed) }
+    }
+
+    /**
+     * Tecla sintética da digitação de nome (IME): ignora o portão de
+     * controles de toque de propósito — é ação explícita do usuário no
+     * diálogo, não o overlay. Releases seguem o mesmo caminho.
+     */
+    fun sendInjectedKey(dik: Int, pressed: Boolean) {
         if (dik !in 0..255) return
         runCatching { NativeBridge.nativeKey(dik, pressed) }
     }
 
     fun sendGamepadInput(control: Int, pressed: Boolean) {
-        if (!settings.value.gamepadEnabled) return
+        if (!settings.value.gamepadEnabled && pressed) return
         runCatching { NativeBridge.nativeInput(control, pressed) }
     }
 
     fun sendGamepadAxis(stick: Int, x: Float, y: Float) {
-        if (!settings.value.gamepadEnabled) return
+        if (!settings.value.gamepadEnabled) {
+            runCatching { NativeBridge.nativeAxis(stick, 0f, 0f) }
+            return
+        }
         runCatching { NativeBridge.nativeAxis(stick, x, y) }
     }
 

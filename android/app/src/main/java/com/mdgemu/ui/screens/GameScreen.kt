@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -34,7 +35,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,6 +52,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -62,6 +69,7 @@ import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.StickKeyMap
 import com.mdgemu.ui.components.AnalogKeyMapper
@@ -99,6 +107,9 @@ fun GameScreen(
     var surfaceHeight by remember { mutableIntStateOf(0) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var drawerPage by remember { mutableStateOf(GameDrawerPage.List) }
+    var nameEntryOpen by remember { mutableStateOf(false) }
+    var nameText by remember { mutableStateOf("") }
+    var confirmEnter by remember { mutableStateOf(true) }
     // effectiveFor aloca um EffectiveSettings novo; cacheia por
     // settings/jogo para o overlay não recompor à toa.
     val gameKey = viewModel.selectedGame?.key
@@ -225,10 +236,61 @@ fun GameScreen(
                     color = Color.Black.copy(alpha = 0.45f),
                     contentColor = Color.White,
                 ) {
-                    IconButton(onClick = { openDrawer() }) {
-                        Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.drawer_open_menu))
+                    Row {
+                        IconButton(onClick = { openDrawer() }) {
+                            Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.drawer_open_menu))
+                        }
+                        IconButton(onClick = { nameEntryOpen = true }) {
+                            Icon(
+                                Icons.Filled.Keyboard,
+                                contentDescription = stringResource(R.string.name_entry_open),
+                            )
+                        }
                     }
                 }
+            }
+
+            if (nameEntryOpen) {
+                val focusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) { focusRequester.requestFocus() }
+                AlertDialog(
+                    onDismissRequest = { nameEntryOpen = false },
+                    title = { Text(stringResource(R.string.name_entry_title)) },
+                    text = {
+                        Column {
+                            OutlinedTextField(
+                                value = nameText,
+                                onValueChange = { nameText = it },
+                                label = { Text(stringResource(R.string.name_entry_label)) },
+                                singleLine = true,
+                                modifier = Modifier.focusRequester(focusRequester),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = confirmEnter,
+                                    onCheckedChange = { confirmEnter = it },
+                                )
+                                Text(stringResource(R.string.name_entry_confirm_enter))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                nameEntryOpen = false
+                                if (state is GameRuntimeState.Paused) viewModel.resumeGame()
+                                scope.launch {
+                                    typeNameText(nameText, confirmEnter, viewModel::sendInjectedKey)
+                                }
+                            },
+                        ) { Text(stringResource(R.string.name_entry_send)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { nameEntryOpen = false }) {
+                            Text(stringResource(R.string.name_entry_cancel))
+                        }
+                    },
+                )
             }
 
             if (settings.touchControlsEnabled &&
@@ -529,6 +591,28 @@ private fun GameErrorOverlay(
                 }
             }
         }
+    }
+}
+
+/** Digita [text] caractere a caractere no guest (60 ms segurado, 40 ms entre teclas; Shift p/ maiúsculas). */
+private suspend fun typeNameText(
+    text: String,
+    confirmEnter: Boolean,
+    sendKey: (Int, Boolean) -> Unit,
+) {
+    for (ch in text) {
+        val (dik, shift) = Dik.forChar(ch) ?: continue
+        if (shift) sendKey(Dik.LSHIFT, true)
+        sendKey(dik, true)
+        delay(60)
+        sendKey(dik, false)
+        if (shift) sendKey(Dik.LSHIFT, false)
+        delay(40)
+    }
+    if (confirmEnter) {
+        sendKey(Dik.RETURN, true)
+        delay(60)
+        sendKey(Dik.RETURN, false)
     }
 }
 

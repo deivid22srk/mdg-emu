@@ -106,6 +106,13 @@ static BUTTONS: Mutex<[bool; BUTTON_COUNT]> = Mutex::new([false; BUTTON_COUNT]);
 /// Teclado: um slot por scan-code DIK (0..256). `true` = pressionada.
 static KEYS: Mutex<[bool; KEYBOARD_STATE_SIZE]> = Mutex::new([false; KEYBOARD_STATE_SIZE]);
 
+/// Histerese do analógico esquerdo → setas no teclado (estado entre
+/// leituras de `keyboard_state_bytes`): acende com deflexão >= 0.5,
+/// apaga com <= 0.35. Ordem: [UP, DOWN, LEFT, RIGHT].
+static STICK_ARROWS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
+const STICK_ON: f32 = 0.5;
+const STICK_OFF: f32 = 0.35;
+
 /// Mouse: movimento relativo acumulado desde a última leitura
 /// (`DIMOUSESTATE2` é relativo — o jogo lê e o acumulado zera) + botões.
 static MOUSE_DX: AtomicU32 = AtomicU32::new(0);
@@ -299,6 +306,35 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
             out[dik as usize] = 0x80;
         }
     }
+    // Analógico esquerdo → setas: jogos que só leem o teclado (ex.: o
+    // Antz no menu e na corrida) não veriam o stick, que só existia no
+    // `DIJOYSTATE2`. Histerese recalculada a cada leitura; precedência
+    // de eixo igual à do joy (EMU_PAD lx/ly em /1000 vence o JNI).
+    let left = axis(STICK_LEFT);
+    let ax = pad
+        .lx
+        .map(|v| v as f32 / JOY_AXIS_RANGE)
+        .unwrap_or(left.x);
+    let ay = pad
+        .ly
+        .map(|v| v as f32 / JOY_AXIS_RANGE)
+        .unwrap_or(left.y);
+    {
+        let mut arrows = STICK_ARROWS.lock().unwrap();
+        let deflect = [-ay, ay, -ax, ax]; // UP, DOWN, LEFT, RIGHT
+        for (i, v) in deflect.iter().enumerate() {
+            arrows[i] = if arrows[i] {
+                *v > STICK_OFF
+            } else {
+                *v >= STICK_ON
+            };
+        }
+        for (i, &dik) in [0xC8u8, 0xD0, 0xCB, 0xCD].iter().enumerate() {
+            if arrows[i] {
+                out[dik as usize] = 0x80;
+            }
+        }
+    }
     out
 }
 
@@ -372,9 +408,29 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
     put_i32(16, pad.ry.unwrap_or_else(|| joy_axis(right.y))); // lRy
     put_i32(20, 0); // lRz
     // rglSlider[2] (24, 28) fica zero.
-    // rgdwPOV[4] (32, 36, 40, 44): 0xFFFFFFFF = centrado (sem direção).
+    // rgdwPOV[4] (32, 36, 40, 44): segue o D-pad (ângulos em centésimos
+    // de grau, clockwise a partir de cima); nenhum ou opostos -> centrado.
+    let pov = {
+        let any = |id: u32| buttons[id as usize] || pad.buttons.contains(&id);
+        match (
+            any(DPAD_UP),
+            any(DPAD_RIGHT),
+            any(DPAD_DOWN),
+            any(DPAD_LEFT),
+        ) {
+            (true, false, false, false) => 0u32,
+            (true, true, false, false) => 4500,
+            (false, true, false, false) => 9000,
+            (false, true, true, false) => 13500,
+            (false, false, true, false) => 18000,
+            (false, false, true, true) => 22500,
+            (false, false, false, true) => 27000,
+            (true, false, false, true) => 31500,
+            _ => 0xFFFF_FFFF,
+        }
+    };
     for i in 0..4 {
-        out[32 + i * 4..36 + i * 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        out[32 + i * 4..36 + i * 4].copy_from_slice(&pov.to_le_bytes());
     }
     // rgbButtons[128] (48..176): os 12 botões do gamepad virtual.
     // `EMU_PAD` soma os botões (OR com os do JNI).
@@ -391,6 +447,7 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
 /// Para testes e para a camada JNI (ex.: ao trocar de jogo).
 pub fn reset_all() {
     *KEYS.lock().unwrap() = [false; KEYBOARD_STATE_SIZE];
+    *STICK_ARROWS.lock().unwrap() = [false; 4];
     MOUSE_DX.store(0, Ordering::Relaxed);
     MOUSE_DY.store(0, Ordering::Relaxed);
     MOUSE_DZ.store(0, Ordering::Relaxed);
@@ -565,6 +622,49 @@ mod tests {
         assert_eq!(state[48 + 5], 0);
         // Velocidades/acelerações/forças zeradas (176..272).
         assert!(state[176..272].iter().all(|&b| b == 0));
+        reset_all();
+    }
+
+    #[test]
+    fn left_stick_becomes_arrows_with_hysteresis() {
+        reset_all();
+        // Abaixo do limiar de ligar (0.5): nada acende.
+        set_axis(STICK_LEFT, 0.45, 0.0);
+        assert_eq!(keyboard_state_bytes()[0xCD], 0); // DIK_RIGHT
+        // Cruza 0.5: acende.
+        set_axis(STICK_LEFT, 0.6, 0.0);
+        assert_eq!(keyboard_state_bytes()[0xCD], 0x80);
+        // Entre 0.35 e 0.5: continua acesa (histerese).
+        set_axis(STICK_LEFT, 0.4, 0.0);
+        assert_eq!(keyboard_state_bytes()[0xCD], 0x80);
+        // Abaixo de 0.35: apaga.
+        set_axis(STICK_LEFT, 0.34, 0.0);
+        assert_eq!(keyboard_state_bytes()[0xCD], 0);
+        // Vertical: UP com y < 0.
+        set_axis(STICK_LEFT, 0.0, -0.7);
+        assert_eq!(keyboard_state_bytes()[0xC8], 0x80);
+        // reset_all apaga a histerese junto.
+        reset_all();
+        assert_eq!(keyboard_state_bytes()[0xC8], 0);
+    }
+
+    #[test]
+    fn pov_follows_dpad() {
+        reset_all();
+        let pov0 = |s: &[u8; JOY_STATE_SIZE]| {
+            u32::from_le_bytes(s[32..36].try_into().unwrap())
+        };
+        assert_eq!(pov0(&joy_state_bytes()), 0xFFFF_FFFF);
+        set_button(DPAD_UP, true);
+        set_button(DPAD_RIGHT, true);
+        let s = joy_state_bytes();
+        assert_eq!(pov0(&s), 4500);
+        // Os quatro POVs seguem o mesmo hat.
+        assert_eq!(u32::from_le_bytes(s[44..48].try_into().unwrap()), 4500);
+        set_button(DPAD_RIGHT, false);
+        assert_eq!(pov0(&joy_state_bytes()), 0);
+        set_button(DPAD_DOWN, true); // UP+DOWN opostos: centrado
+        assert_eq!(pov0(&joy_state_bytes()), 0xFFFF_FFFF);
         reset_all();
     }
 

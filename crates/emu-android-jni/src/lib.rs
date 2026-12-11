@@ -511,17 +511,23 @@ fn run_idle_loop() -> bool {
     true
 }
 
-/// `nativeStop()`.
+/// `nativeStop()`: para e limpa todo o estado de entrada (tecla presa
+/// de um fim de sessão não vaza para a próxima).
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _this: JClass) {
     STATE.running.store(false, Ordering::SeqCst);
     *STATE.window.lock().unwrap() = 0;
+    emu_input::reset_all();
 }
 
-/// `nativePause()`.
+/// `nativePause()`: pausa e limpa todo o estado de entrada — tecla
+/// segurada ao pausar não fica presa durante/sem o pause, e um release
+/// que chegue depois (com o portão de controles fechado no Kotlin) não
+/// precisa atravessar um estado já limpo.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(true, Ordering::SeqCst);
+    emu_input::reset_all();
 }
 
 /// `nativeResume()`.

@@ -304,6 +304,12 @@
     <string name="game_preparing">Preparando o jogo</string>
     <string name="game_preparing_body">Entregando a superfície ao núcleo nativo e aplicando a configuração.</string>
     <string name="game_paused">Pausado</string>
+    <string name="name_entry_open">Digitar nome no teclado</string>
+    <string name="name_entry_title">Digitar no jogo</string>
+    <string name="name_entry_label">Nome</string>
+    <string name="name_entry_confirm_enter">Confirmar com ENTER no final</string>
+    <string name="name_entry_send">Digitar</string>
+    <string name="name_entry_cancel">Cancelar</string>
     <string name="game_finished_title">Jogo encerrado</string>
     <string name="game_finished_body">O núcleo retornou. Volte para a biblioteca quando quiser.</string>
     <string name="game_native_missing_title">Núcleo nativo ausente</string>

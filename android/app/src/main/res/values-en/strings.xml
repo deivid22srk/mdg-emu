@@ -290,6 +290,12 @@
     <string name="game_preparing">Preparing the game</string>
     <string name="game_preparing_body">Handing the surface to the native core and applying the configuration.</string>
     <string name="game_paused">Paused</string>
+    <string name="name_entry_open">Type name on keyboard</string>
+    <string name="name_entry_title">Type in game</string>
+    <string name="name_entry_label">Name</string>
+    <string name="name_entry_confirm_enter">Confirm with ENTER at the end</string>
+    <string name="name_entry_send">Type</string>
+    <string name="name_entry_cancel">Cancel</string>
     <string name="game_finished_title">Game ended</string>
     <string name="game_finished_body">The core returned. Go back to the library whenever you want.</string>
     <string name="game_native_missing_title">Native core missing</string>

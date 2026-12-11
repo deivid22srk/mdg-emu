@@ -86,6 +86,44 @@ object Dik {
     const val J = 0x24
     const val K = 0x25
     const val L = 0x26
+
+    private val LETTER_DIK = mapOf(
+        'q' to 0x10, 'w' to 0x11, 'e' to 0x12, 'r' to 0x13, 't' to 0x14,
+        'y' to 0x15, 'u' to 0x16, 'i' to 0x17, 'o' to 0x18, 'p' to 0x19,
+        'a' to 0x1E, 's' to 0x1F, 'd' to 0x20, 'f' to 0x21, 'g' to 0x22,
+        'h' to 0x23, 'j' to 0x24, 'k' to 0x25, 'l' to 0x26,
+        'z' to 0x2C, 'x' to 0x2D, 'c' to 0x2E, 'v' to 0x2F, 'b' to 0x30,
+        'n' to 0x31, 'm' to 0x32,
+    )
+
+    /** (DIK, shift?) p/ um caractere digitado no diálogo de nome (IME). */
+    fun forChar(c: Char): Pair<Int, Boolean>? = when (c) {
+        in 'a'..'z' -> LETTER_DIK.getValue(c) to false
+        in 'A'..'Z' -> LETTER_DIK.getValue(c.lowercaseChar()) to true
+        '1' -> 0x02 to false; '!' -> 0x02 to true
+        '2' -> 0x03 to false; '@' -> 0x03 to true
+        '3' -> 0x04 to false; '#' -> 0x04 to true
+        '4' -> 0x05 to false; '$' -> 0x05 to true
+        '5' -> 0x06 to false; '%' -> 0x06 to true
+        '6' -> 0x07 to false; '^' -> 0x07 to true
+        '7' -> 0x08 to false; '&' -> 0x08 to true
+        '8' -> 0x09 to false; '*' -> 0x09 to true
+        '9' -> 0x0A to false; '(' -> 0x0A to true
+        '0' -> 0x0B to false; ')' -> 0x0B to true
+        '-' -> 0x0C to false; '_' -> 0x0C to true
+        '=' -> 0x0D to false; '+' -> 0x0D to true
+        '[' -> 0x1A to false; '{' -> 0x1A to true
+        ']' -> 0x1B to false; '}' -> 0x1B to true
+        ';' -> 0x27 to false; ':' -> 0x27 to true
+        '\'' -> 0x28 to false; '"' -> 0x28 to true
+        '`' -> 0x29 to false; '~' -> 0x29 to true
+        '\\' -> 0x2B to false; '|' -> 0x2B to true
+        ',' -> 0x33 to false; '<' -> 0x33 to true
+        '.' -> 0x34 to false; '>' -> 0x34 to true
+        '/' -> 0x35 to false; '?' -> 0x35 to true
+        ' ' -> SPACE to false
+        else -> null
+    }
 }
 
 /** Uma tecla do catálogo do editor (rótulo curto + DIK). */
