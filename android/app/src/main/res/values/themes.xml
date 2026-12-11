@@ -4,8 +4,15 @@
       Tema de janela mínimo. A UI real é Compose/MaterialExpressiveTheme.
       O `Theme.MdgEmu.Base` é separado para o Android 12 acrescentar os atributos
       de splash sem perder estes itens.
+
+      O pai É AppCompat (não tema de plataforma): a MainActivity agora hospeda o
+      shell RN via ReactActivity (que é AppCompatActivity) e o AppCompat lança
+      `IllegalStateException: You need to use a Theme.AppCompat theme (or
+      descendant) with this activity` se o tema da Activity não for descendente
+      de Theme.AppCompat — crash de boot visto no dispositivo. Compose e RN não
+      dependem do tema XML; os atributos de janela abaixo são preservados.
     -->
-    <style name="Theme.MdgEmu.Base" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Theme.MdgEmu.Base" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">@color/mdg_window_background</item>
         <item name="android:colorAccent">@color/mdg_accent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
