@@ -2672,6 +2672,10 @@ pub struct Machine {
     dbg_recent_writes: u64,
     dbg_timer_calls: u64,
     prof_loop_pre_ns: u64,
+    /// Tempos do caminho de draw do HLE (só sob EMU_PROF): resolução
+    /// em emit_draw e enqueue (emit_draw_resolved) por draw.
+    prof_emit_resolve_ns: u64,
+    prof_emit_enqueue_ns: u64,
     /// Amostragem do resíduo: contabilidade pós-despacho JIT e glue do
     /// caminho interp (mnemonic + match), somas brutas + amostras.
     prof_post_ns_raw: u64,
@@ -3286,6 +3290,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             dbg_recent_writes: 0,
             dbg_timer_calls: 0,
             prof_loop_pre_ns: 0,
+            prof_emit_resolve_ns: 0,
+            prof_emit_enqueue_ns: 0,
             prof_post_ns_raw: 0,
             prof_post_samples: 0,
             prof_interp_glue_ns_raw: 0,
@@ -5520,7 +5526,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} post={} glue={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} post={} glue={} emitres={} emitenq={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
@@ -5534,6 +5540,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 s(self.prof_loop_pre_ns),
                 s(self.prof_post_ns_raw * 1024),
                 s(self.prof_interp_glue_ns_raw * 1024),
+                s(self.prof_emit_resolve_ns),
+                s(self.prof_emit_enqueue_ns),
                 self.dbg_iters,
                 self.dbg_thunk_hit,
                 self.dbg_watch_iters,

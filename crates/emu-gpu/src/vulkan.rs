@@ -461,6 +461,12 @@ pub struct VulkanGpu {
     /// VB, `prepara_vertices`, `record_and_submit_frame` e espera de fence.
     prof: bool,
     prof_snapshot_ns: u64,
+    /// Diagnóstico de snapshot: chamadas, acertos de cache, bytes copiados.
+    snap_calls: u64,
+    snap_hits: u64,
+    snap_bytes_total: u64,
+    /// Draws efetivamente registrados no record.
+    record_draws: u64,
     prof_prepara_ns: u64,
     prof_record_ns: u64,
     prof_wait_ns: u64,
@@ -1218,6 +1224,10 @@ impl VulkanGpu {
             fps_value: 0,
             prof: std::env::var("EMU_PROF").is_ok(),
             prof_snapshot_ns: 0,
+            snap_calls: 0,
+            snap_hits: 0,
+            snap_bytes_total: 0,
+            record_draws: 0,
             prof_prepara_ns: 0,
             prof_record_ns: 0,
             prof_wait_ns: 0,
@@ -3964,9 +3974,11 @@ impl VulkanGpu {
         start: usize,
         end: usize,
     ) -> Option<std::rc::Rc<Vec<u8>>> {
+        self.snap_calls += 1;
         let version = *self.vb_versions.get(&buffer).unwrap_or(&0);
         let key = (buffer, version, start, end);
         if let Some(rc) = self.vb_snapshots.get(&key) {
+            self.snap_hits += 1;
             return Some(rc.clone());
         }
         let vb = self.buffers.get(&buffer)?;
@@ -3990,6 +4002,7 @@ impl VulkanGpu {
             self.vb_snapshot_bytes = 0;
         }
         self.vb_snapshot_bytes += bytes.len();
+        self.snap_bytes_total += bytes.len() as u64;
         let rc = std::rc::Rc::new(bytes);
         self.vb_snapshots.insert(key, rc.clone());
         Some(rc)
@@ -4318,6 +4331,7 @@ impl VulkanGpu {
             Option<(vk::DescriptorSet, u32)>,
         )> = Vec::with_capacity(draws.len());
         for d in draws {
+            self.record_draws += 1;
             // A textura pode ter sido destruída depois do Draw: nesse caso
             // o draw cai para o pipeline difuso (a textura some, o draw não).
             let prof_res_t0 = if self.prof {
@@ -6265,12 +6279,16 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_pipeline_ns)
         );
         format!(
-            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={}",
+            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={}",
             self.staging_ring_allocs,
             self.staging_uploads_via_ring,
             self.staging_uploads_owned,
             self.staging_submits,
             self.descriptor_pools.len(),
+            self.snap_calls,
+            self.snap_hits,
+            self.snap_bytes_total as f64 / 1048576.0,
+            self.record_draws,
         )
     }
 }

@@ -8390,6 +8390,11 @@ fn emit_draw(
     _num_vertices: u32,
 ) {
     m.counters.draw_emit += 1;
+    let res_t0 = if m.prof_enabled {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
     let Some(primitive) = primitive_from_d3d(prim_type) else {
         m.counters.draw_drop_bad_prim += 1;
         return;
@@ -8470,6 +8475,14 @@ fn emit_draw(
             "[drawpath] first submit: vb={vb:#010x} len={len} fvf={fvf:#06x} stride={stride} nonzero={nonzero} head={head:02x?}",
         );
     }
+    let enq_t0 = if m.prof_enabled {
+        if let Some(t) = res_t0 {
+            m.prof_emit_resolve_ns += t.elapsed().as_nanos() as u64;
+        }
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
     emit_draw_resolved(
         m,
         device,
@@ -8485,6 +8498,9 @@ fn emit_draw(
         fvf,
         stride,
     );
+    if let Some(t) = enq_t0 {
+        m.prof_emit_enqueue_ns += t.elapsed().as_nanos() as u64;
+    }
 }
 
 /// Monta o `GpuCommand::Draw` já resolvido e submete ao backend.

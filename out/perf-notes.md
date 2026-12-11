@@ -485,5 +485,34 @@
   glue do loop principal em producao (sem prof/opstats:
   loop_pre real ~1.4-1.7s + pos/glue reais pequenos) e a
   submissao GPU/HLE (record ~2s, Device71 371k chamadas,
-  present ~2s). O native em si (19-27s termico-dependente)
+  present (~2s). O native em si (19-27s termico-dependente)
   segue sendo o maior bloco.
+
+## Round 9 passo (a): decomposicao da submissao GPU/HLE (2026-12-11)
+- Instrumentacao permanente: emitres/emitenq no [prof]
+  (split do Device71: resolucao em emit_draw vs enqueue em
+  emit_draw_resolved) + contadores snapcalls/snaphits/
+  snapmb/recdraws no gpu[...]. Corrida race-gpu0 (wall=
+  47.56s, hle=11.93s), contadores deterministicos iguais
+  aos rounds anteriores.
+- Device71 (DrawIndexedPrimitive): 371,011 chamadas =
+  2.63s (7.1us/chamada) = emitres 0.22s + emitenq 2.35s +
+  glue do handler ~0.06s. Dentro do enqueue: snapshot
+  1.35s (382,578 chamadas, 298,105 hits = 77.9%, 84,473
+  misses copiando 276.1MB — ~16us/miss de map+copy+unmap
+  p/ ~3.3KB) + range 0.57s + glue 0.43s.
+- Present (:15): 2,580 chamadas = 2.19s (849us/chamada) ≈
+  record_and_submit_frame inteiro (record=2.15s): cmd
+  1.01s, submit 0.46s, prepara 0.22s, resolve+pipeline
+  0.33s, wait 0.08s, glue ~0.05s. recdraws=380,449
+  (~5.7us/draw no record). Timers do GPU sao aninhados
+  (record engloba cmd/submit/prepara) — nao somar.
+- Resto do hle: RaiseException 1.38s (84,500x), VB:12
+  (Lock/Unlock) 57,322x=1.18s, mmioOpenA 321x=1.02s,
+  CreateFileA 0.59s, IB:12 33,877x=0.39s, cauda <1s.
+- Decisao do passo (b): maior item atacavel com seguranca
+  = misses do snapshot (map/unmap por miss). Desenho:
+  mapear cada VB uma vez na criacao (ptr persistente no
+  VkBuffer); miss copia do mapping persistente (mesmos
+  bytes, sem map/unmap); fallback ao caminho atual se o
+  mapping inicial falhar. Sem mudanca de semantica.
