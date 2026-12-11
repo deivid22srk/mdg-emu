@@ -586,3 +586,45 @@ fn x87_cmp_fcom_jcc() {
     let (out_regs, _) = compare_x87(&code, 6, &data, regs);
     assert_eq!(out_regs.ecx, 0x2222_2222, "je deve ser tomado (ZF=1 do cmp)");
 }
+
+#[test]
+fn x87_sahf_jp_apos_fsin() {
+    // Reprodução mínima do padrão do `sin` do CRT (Antz, 0x52ac6d):
+    // `je (flags do chamador); cmpw $0x27f, cw; je; fldcw; fsin; fstsw ax;
+    // sahf; jp redução`.
+    // A palavra de controle é 0x037f (a inicial do emulador, != 0x27f),
+    // então o `je` do `cmpw` NÃO é tomado e o bloco corre direto até o
+    // `jp` — sem o `je` dividir o bloco. O `cmpw` (0x27f - 0x37f = 0xFF00,
+    // byte baixo 0x00) deixa PF=1; o `fsin` (1.0, em faixa) NÃO toca no
+    // status word, então C2=0 e o `sahf` deve deixar PF=0 — o `jp` NÃO
+    // pode ser tomado. O bug: o bloco quebra antes do `jp` (o primeiro
+    // `je` usa o ramo por EFLAGS de entrada, o que bloqueia o
+    // `materialize_jcc`, e o `cmpw` mata o `eflags_live`), e o
+    // `flags_to_x86` do fim do bloco reconstrói as flags dos metadados do
+    // `cmpw` (PF=1), descartando o slot 9 que o `sahf` escreveu (PF=0).
+    // O `jp` despachado fresco lê o PF=1 corrompido e é tomado — no jogo
+    // isso virava 2.048 `fprem1` em 500M (0 no interpretador; Antz 500M:
+    // 265 draws em vez de 266).
+    let mut data = [0u8; DATA_LEN];
+    put_f64(&mut data, 0, 1.0);
+    put_i16(&mut data, 8, 0x037f);
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800] (0x1000)
+        0x74, 0x00, // je +0 -> 0x1008 (flags de entrada, ZF=0, não tomado) (0x1006)
+        0x66, 0x81, 0x3D, 0x08, 0x18, 0x00, 0x00, 0x7F, 0x02, // cmpw $0x27f, [0x1808] (0x1008)
+        0x74, 0x06, // je +6 -> 0x101B (nativo, ZF=0, não tomado) (0x1011)
+        0xD9, 0x2D, 0x08, 0x18, 0x00, 0x00, // fldcw [0x1808] (0x1013)
+        0xD9, 0xFE, // fsin (0x1019)
+        0xDF, 0xE0, // fstsw ax (0x101B)
+        0x9E, // sahf (0x101D)
+        0x7A, 0x07, // jp +7 -> 0x1027 (0x101E)
+        0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111 (0x1020)
+        0xEB, 0x05, // jmp +5 -> 0x102C (0x1025)
+        0xB8, 0x22, 0x22, 0x22, 0x22, // mov eax, 0x22222222 (0x1027)
+    ];
+    let (out_regs, _) = compare_x87(&code, 11, &data, Registers::default());
+    assert_eq!(
+        out_regs.eax, 0x1111_1111,
+        "jp NÃO pode ser tomado: sahf deixa PF=C2=0 após fsin em faixa"
+    );
+}

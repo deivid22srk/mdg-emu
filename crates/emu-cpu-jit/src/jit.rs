@@ -10,9 +10,8 @@ use crate::block::translate;
 use crate::block::{
     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
     KIND_DEC16, KIND_DEC8, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC, KIND_LOGIC16,
-    KIND_LOGIC8, KIND_MUL, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL,
-    KIND_SHIFT_SHR,
-    KIND_SUB, KIND_SUB16, KIND_SUB8,
+    KIND_LOGIC8, KIND_MUL, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR,
+    KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
 /// Erro do JIT.
@@ -2989,6 +2988,16 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
                 | EFlags::SF.bits()
                 | EFlags::OF.bits();
             f = (f & !COMIS_CLEAR) | (r & 0x45);
+        }
+        KIND_SAHF => {
+            // sahf: `W_RES` guarda o byte baixo novo (AH & 0xD5) já
+            // computado pelo código gerado; só os bits 0..7 mudam —
+            // OF (bit 11) e os demais bits altos são preservados (o
+            // interpretador faz `eflags = (eflags & !0xFF) | (ah & 0xD5)`).
+            // Sem este braço, o `flags_to_x86` caía no default (`_ => {}`)
+            // e mantinha as flags do flag-setter anterior (ex.: o `cmpw`
+            // do `sin` do CRT, PF=1) por cima do slot 9 do `sahf`.
+            f = (f & !0xFF) | (r & 0xD5);
         }
         _ => {}
     }

@@ -343,6 +343,14 @@ pub const KIND_SBB16: u32 = 26;
 /// `mul` de 1 operando: `W_OPA`/`W_OPB` = operandos (sem sinal); só
 /// CF/OF mudam (produto não cabe na largura, via `W_FLAG_SIZE`).
 pub const KIND_MUL: u32 = 27;
+/// `sahf`: `W_RES` guarda o byte baixo novo (AH & 0xD5) já computado
+/// pelo código gerado; só os bits 0..7 mudam (o interpretador faz
+/// `eflags = (eflags & !0xFF) | (ah & 0xD5)`). Sem isto, o `flags_to_x86`
+/// do fim do bloco reconstruía as flags dos metadados do flag-setter
+/// anterior (ex.: o `cmpw` do `sin` do CRT) por cima do slot 9 que o
+/// `sahf` escreveu — e um `jp` seguinte lia PF=1 (Antz 500M: 265 draws
+/// em vez de 266, 2.048 `fprem1` em vez de 0).
+pub const KIND_SAHF: u32 = 28;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -1184,11 +1192,17 @@ pub fn translate(
             Insn::Inc(_) | Insn::Dec(_) => last_flag = Some(FlagOp::IncDec),
             // `sahf` reescreve o slot 9 (EFLAGS) no código gerado, mas o
             // NZCV fica obsoleto (o slot continua sendo a fonte válida).
+            // O kind vira `KIND_SAHF` (não `None`): a emissão grava os
+            // metadados e o `flags_to_x86` do fim do bloco precisa deles
+            // — sem isto, um flag-setter anterior (ex.: o `cmpw` do `sin`
+            // do CRT) seria reconstruído por cima do slot 9 e um `jp`
+            // seguinte leria PF=1 (Antz 500M: 265 draws em vez de 266).
+            // `last_flag` continua `None` (sem mapeamento NZCV) e o size
+            // `None` (o `materialize_jcc` exige os dois e nunca vê este
+            // kind — o `entry_eflags` do `sahf` já o bloqueia antes).
             Insn::Sahf => {
                 last_flag = None;
-                // `sahf` invalida os metadados: `last_flag_kind/size`
-                // ficariam obsoletos p/ um materialize posterior.
-                last_flag_kind = None;
+                last_flag_kind = Some(KIND_SAHF);
                 last_flag_size = None;
             }
             // `shl $1` usa `ADDS x,x`: as flags são exatamente as de uma soma,
@@ -2386,6 +2400,9 @@ fn flag_kind(insn: &Insn) -> u32 {
         Insn::Sar { .. } => KIND_SHIFT_SAR,
         Insn::Imul { .. } => KIND_IMUL,
         Insn::Sse(Sse::Comis { .. }) => KIND_COMIS,
+        // `sahf`: o byte baixo novo (AH & 0xD5) vai para `W_RES` (ver a
+        // emissão); o `flags_to_x86` aplica só os bits 0..7.
+        Insn::Sahf => KIND_SAHF,
         _ => 0,
     }
 }
@@ -4001,6 +4018,16 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             asm.bic_reg_w(X_VAL2, X_VAL2, X10);
             asm.orr_reg_w(X_VAL2, X_VAL2, X_VAL);
             asm.str_w(X_VAL2, X0, 9 * 4);
+            // Metadados p/ o `flags_to_x86` do fim do bloco/cadeia: o
+            // `sahf` é o último flag-setter (X_VAL ainda guarda AH & 0xD5).
+            // Sem isto, um `cmpw` anterior seria reconstruído por cima do
+            // slot 9 — o `jp` do `sin` do CRT lia PF=1 (Antz 500M: 265
+            // draws em vez de 266). O size 4 mantém o invariante (todo
+            // `W_KIND` vem com `W_FLAG_SIZE`).
+            asm.str_w(X_VAL, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_SAHF);
+            asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, 4);
         }
         Insn::Lahf => {
             // AH := (EFLAGS & 0xD5) | 0x02 (o bit 1 é sempre 1 no x86).
