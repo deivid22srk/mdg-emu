@@ -344,3 +344,13 @@ store nesse campo existe no aisdk_vf: é atualizado por outro
 módulo (provável callback do timer de 10 ms). Com presents
 parados em 68113 o relógio congela junto (deadlock circular
 exposto pela nossa temporização)
+
+JIT (medições A/B determinísticas, 1,2 bi de instruções):
+regalloc 0/1/2 = 8,47–8,58 s (neutro, como antes); guarda de
+fault removido experimentalmente = 8,51 s (neutro — já é 1
+`movz`); CHAIN_LIMIT=1024 não limita (~194 insns/dispatch).
+Skip da cópia de XMM no `regs_to_array` foi analisado e
+declinado: economizaria ≤1,5% (dentro do ruído térmico) e
+exigiria sync de XMM no resolver para cadeias com SSE no meio.
+O custo nativo é difuso (tráfego load/store p/ o array por
+operando), sem hotspot único barato.
