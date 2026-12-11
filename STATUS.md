@@ -393,3 +393,15 @@ snapshot 0,61→0,35s (−43%), Present 1,64→0,80s (−51%).
   no retry, sufixo PID no tmp do cache.
 Riscos residuais: Mali/Adreno do sistema não exercitados (só
 Turnip 660); uploads ASTC parciais não alinhados sem guarda.
+
+Comparação Antz celular vs PS2 (5 itens): rodas e fumaça
+reproduzem no CLI/Turnip idênticas ao celular — sem bug de
+emulação. Rodas: textura PC é whitewall preto/branco (dump
+tex131: pneu preto c/ anel branco, diffuse ff675131 assado pelo
+jogo); pneu rosa é asset PS2, plataforma distinta. Fumaça:
+tex65 (sprite macio, alfa gradiente) com blend aditivo
+(SRCALPHA,ONE) e alpha-test GREATER 0 conforme o estado do
+guest; densidade maior = emissão por frame (headless sem cap
+de FPS). Céu/nitidez/cor do vídeo do celular eram o bug de
+perspectiva do caminho CPU (já corrigido em cb5b444: clip
+não-dividido + w) — esse APK novo é o que estava no ar.
