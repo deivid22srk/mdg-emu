@@ -232,3 +232,23 @@ aspecto correto, profile Teclado→Pad; meta 120 FPS e Batman 60 FPS.
   indexada RHW idêntica (vermelho puro) e pelos frames intermediários.
 - `CDAUDIO/CHASE4.WAV` sintético foi criado na pasta do Antz pelo
   fallback de mmio (esperado pelo jogo; inofensivo).
+
+### Batman: draws chegam ao record mas não rasterizam (em aberto)
+
+Debug extenso nesta sessão: os draws do Batman (quads RHW indexados,
+geometria/UV/índices/texturas verificados por dump) chegam ao loop de
+record do backend e são emitidos, mas o frame final tem zero pixels
+do jogo (só o overlay FPS). Synth hospedeira morfada até ficar
+idêntica em forma (textura 2D 256x128, FVF 0x144 stride 28, IB/VB
+indexados, VB reescrito por frame, estágios MODULATE2X + alpha-test,
+SetRenderTarget alternando) rasteriza perfeitamente — a diferença
+restante não foi isolada (candidatos: sequência de estados via
+state-blocks/render-targets do engine, contagem de texturas/descritores
+em escala, ou interação com o cache de binds do record em frames com
+~47 draws). llvmpipe reproduz o preto (não é driver).
+
+Perfil fino pós-merge (1,2 bi insn, 20,5 s): nativo JIT 8,37 s,
+HLE 5,94 s (Present 1,64 s ≈ record 1,63 s), loop_other 3,72 s,
+snapshot 0,61 s, cmd 0,75 s, range 0,21 s, pipeline 0,06 s.
+Descartados como gargalo: scan de faixa do IB e lookup de pipeline
+(shadow de IB media neutra, revertida).
