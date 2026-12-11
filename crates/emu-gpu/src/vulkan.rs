@@ -2337,7 +2337,7 @@ impl VulkanGpu {
                     let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
-                    o.add(2).write(2.0 * (z * rhw).clamp(0.0, 1.0) - 1.0); // idem: profundidade fb = z*rhw
+                    o.add(2).write((z * rhw).clamp(0.0, 1.0)); // idem: profundidade fb = z*rhw
                     o.add(3).write(1.0);
                     (o as *mut u32).add(4).write(diffuse);
                     o.add(5).write(u);
@@ -2363,7 +2363,7 @@ impl VulkanGpu {
                     let rhw = v.add(3).read();
                     v.write(x * (2.0 / w) - 1.0);
                     v.add(1).write(y * (2.0 / h) - 1.0);
-                    v.add(2).write(2.0 * (z * rhw).clamp(0.0, 1.0) - 1.0); // idem
+                    v.add(2).write((z * rhw).clamp(0.0, 1.0)); // idem
                     v.add(3).write(1.0);
                 }
             } else {
@@ -2391,7 +2391,7 @@ impl VulkanGpu {
                     let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
-                    o.add(2).write(2.0 * (z * rhw).clamp(0.0, 1.0) - 1.0); // idem: profundidade fb = z*rhw
+                    o.add(2).write((z * rhw).clamp(0.0, 1.0)); // idem: profundidade fb = z*rhw
                     o.add(3).write(1.0);
                     (o as *mut u32).add(4).write(diffuse);
                     o.add(5).write(u);

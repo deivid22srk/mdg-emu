@@ -629,6 +629,8 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
     let f2 = b.id();
     b.instr(op::CONSTANT, &[float, f2, 2.0f32.to_bits()]);
+    let f099999 = b.id();
+    b.instr(op::CONSTANT, &[float, f099999, 0.99999f32.to_bits()]);
     let cvec2_1 = b.id();
     b.instr(op::CONSTANT_COMPOSITE, &[vec2, cvec2_1, f1, f1]);
 
@@ -672,12 +674,16 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::F_SUB, &[float, cy, cy_pre, f1]);
     let z_pre = b.id();
     b.instr(op::F_MUL, &[float, z_pre, pz, prhw]);
-    let z2 = b.id();
-    b.instr(op::F_MUL, &[float, z2, z_pre, f2]);
-    let cz = b.id();
-    b.instr(op::F_SUB, &[float, cz, z2, f1]);
+    // RHW: emitir z já em [0,1] (z*rhw), NÃO remapeado para [-1,1].
+    // Medido: com cz<0 (z<0.5, ex.: overlays 2D com z=0 do Batman) o
+    // Turnip/llvmpipe clipam o primitivo inteiro nestes pipelines com
+    // depth-test desligado (synth z=0.49 preta, z=0.51 correta).
+    // Como o depth-test é desligado para 0x144, o valor de depth é
+    // irrelevante aqui — [0,1] está sempre dentro do volume de clip.
+    let czr = b.id();
+    b.instr(op::F_MUL, &[float, czr, z_pre, f099999]);
     let clip = b.id();
-    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, clip, cx, cy, cz, f1]);
+    b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, clip, cx, cy, czr, f1]);
     b.instr(op::STORE, &[out_pos, clip]);
     let col = b.id();
     b.instr(op::LOAD, &[vec4, col, in_col]);

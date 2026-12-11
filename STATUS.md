@@ -252,3 +252,18 @@ HLE 5,94 s (Present 1,64 s ≈ record 1,63 s), loop_other 3,72 s,
 snapshot 0,61 s, cmd 0,75 s, range 0,21 s, pipeline 0,06 s.
 Descartados como gargalo: scan de faixa do IB e lookup de pipeline
 (shadow de IB media neutra, revertida).
+
+### Batman destravado: z RHW negativo era clipado pelos drivers (resolvido)
+
+O isolamento continuou com synth morfada (synth4) até reproduzir o
+preto: **z de vértice RHW < 0.5 (cz<0) → primitivo inteiro clipado**
+no Turnip e no llvmpipe nestes pipelines com depth-test desligado
+(z=0.49 preto, z=0.51 correto, bisect exato em cz=0). O Batman usa
+z=0 em todos os quads RHW. Correção: `rhw_vs` emite z_rhw já em
+[0,1] (era 2z-1) e os caminhos CPU do `prepara_vertices` idem —
+depth é ignorado nos pipelines 0x144, sem efeito visual. Verificado:
+synth4 z=0 volta a mostrar o gradiente exato (128,64,128); Batman
+renderiza (seleção de idioma, "PLEASE ENTER NAME" com navegação por
+Enter até a tela de nome; letras do teclado ainda não registram —
+provável polling via gamepad DI5/buffered a investigar). Testes
+emu-gpu 33/33 (device incluso) e corrida do Antz sem regressão.
