@@ -354,3 +354,11 @@ declinado: economizaria ≤1,5% (dentro do ruído térmico) e
 exigiria sync de XMM no resolver para cadeias com SSE no meio.
 O custo nativo é difuso (tráfego load/store p/ o array por
 operando), sem hotspot único barato.
+
+Watch do relógio do Batman: GameManager+0x80 avança
+monotonicamente (0 → 5,7M em 5,5 bi de instruções) — o gate da
+FSM pós-save NÃO é o tempo (limiar de 1500 já excedido de sobra):
+é o estado de ativação do CAIMenu (IsActive/IsEnable) na função
+0x100b5750 do gamedll, que nunca ativa. Próximo: quem chama
+CAIMenu::Start/Activate no fluxo idioma→título e por que não
+dispara após o save.
