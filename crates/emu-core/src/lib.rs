@@ -2672,6 +2672,12 @@ pub struct Machine {
     dbg_recent_writes: u64,
     dbg_timer_calls: u64,
     prof_loop_pre_ns: u64,
+    /// Amostragem do resíduo: contabilidade pós-despacho JIT e glue do
+    /// caminho interp (mnemonic + match), somas brutas + amostras.
+    prof_post_ns_raw: u64,
+    prof_post_samples: u64,
+    prof_interp_glue_ns_raw: u64,
+    prof_interp_glue_samples: u64,
     prof_interp_ns: u64,
     prof_hle_ns: u64,
     /// Por-função (só com `EMU_PROF=1`): "dll!func" → (chamadas, ns).
@@ -3280,6 +3286,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             dbg_recent_writes: 0,
             dbg_timer_calls: 0,
             prof_loop_pre_ns: 0,
+            prof_post_ns_raw: 0,
+            prof_post_samples: 0,
+            prof_interp_glue_ns_raw: 0,
+            prof_interp_glue_samples: 0,
             prof_interp_ns: 0,
             prof_hle_ns: 0,
             prof_hle_by_func: std::collections::HashMap::new(),
@@ -4649,8 +4659,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         }
                         self.jit = Some(jit);
                         if ran {
+                            let post_t0 = if seg_t0.is_some() {
+                                Some(std::time::Instant::now())
+                            } else {
+                                None
+                            };
                             executed += covered as u64;
                             self.instructions += covered as u64;
+                            if let Some(t0) = post_t0 {
+                                self.prof_post_ns_raw += t0.elapsed().as_nanos() as u64;
+                                self.prof_post_samples += 1;
+                            }
                             continue;
                         }
                     }
@@ -4678,6 +4697,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             // antigo; os baselines do agente de performance foram medidos
             // com ele, então os totais agregados continuam comparáveis mas
             // os buckets individuais mudam levemente).
+            let glue_t0 = if seg_t0.is_some() {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             let op_mnemonic = if self.opstats_enabled {
                 self.current_mnemonic()
             } else {
@@ -4995,6 +5019,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     .or_insert(0) += 1;
                             }
                         }
+                    }
+                    if let Some(t0) = glue_t0 {
+                        self.prof_interp_glue_ns_raw += t0.elapsed().as_nanos() as u64;
+                        self.prof_interp_glue_samples += 1;
                     }
                 }
                 Ok(StepResult::HleCall) => {
@@ -5492,7 +5520,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} post={} glue={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
@@ -5504,6 +5532,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 s(self.prof_hle_ns),
                 s(wall.saturating_sub(accounted)),
                 s(self.prof_loop_pre_ns),
+                s(self.prof_post_ns_raw * 1024),
+                s(self.prof_interp_glue_ns_raw * 1024),
                 self.dbg_iters,
                 self.dbg_thunk_hit,
                 self.dbg_watch_iters,
@@ -5655,7 +5685,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={} sset={}",
                 jit.block_count(),
                 jit.average_insn_per_block(),
                 jit.dispatch_count(),
@@ -5668,7 +5698,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 jit.resolve_stats().6,
                 jit.fpu_sync_stats().0,
                 jit.fpu_sync_stats().1,
-                jit.fpu_sync_stats().2
+                jit.fpu_sync_stats().2,
+                jit.fpu_sync_stats().3
             );
         }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).

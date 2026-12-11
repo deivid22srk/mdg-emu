@@ -431,3 +431,30 @@
   (2.56s amostrado) — XMM lazy exige desenho de prologo
   (sincronizar no bloco-alvo SSE) p/ nao perder o remendo;
   depois submissao GPU/HLE (record/Device71/present).
+
+## Round 8 passo (a): decomposicao do residuo + regsync (2026-12-11)
+- Instrumentacao permanente: segmentos amostrados (1/1024,
+  escalados x1024) pos-despacho JIT (post) e glue do interp
+  (glue: captura de mnemonic + match) no emu-core; contador
+  sset (despachos cuja cadeia tocou SSE, bit 1 do slot 47)
+  no JIT. Corrida race-ovh5 (sessao quente, wall=56.69s):
+  loop_other=6.98s, loop_pre=3.40s (amostrado, com vies),
+  post=1.47s, glue=0.64s, iters=17,555,884 (identicos aos
+  rounds anteriores nos contadores deterministicos).
+- post/glue sao dominados pelo vies dos pares de Instant
+  da propria amostragem (~60-100ns/amostra escalados) e,
+  no glue, pela captura de mnemonic do EMU_OPSTATS (so
+  existe com a flag ligada; em producao e ~zero). Nao sao
+  alvos reais de producao.
+- sset=194,244 (1.27% dos despachos tocam SSE) — a copia de
+  entrada de XMM/MM (49 slots) e paga em 100% dos despachos
+  a toa. regsync amostrado=3.56s nesta sessao (2.45-2.94s
+  nas anteriores; vies do timer ~0.6-1.2s; real ≈1.4-2.0s
+  p/ regs_to_array + array_to_regs).
+- Decisao do passo (b): sync de XMM/MM no PROLOGO do
+  bloco-alvo SSE (apos o chain_offset: roda na entrada pelo
+  despachante e pela cadeia, inclusive arestas remendadas),
+  uma vez por despacho via flag em slot; regs_to_array deixa
+  de copiar XMM/MM (GPR+MXCSR seguem sempre); ponteiros de
+  staging gravados pelo run_block. Saida (array_to_regs)
+  ja e condicional ao bit SSE — sem mudanca.

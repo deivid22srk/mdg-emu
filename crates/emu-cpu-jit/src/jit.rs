@@ -136,6 +136,8 @@ pub struct Jit {
     fpu_entry_x87: core::cell::Cell<u64>,
     /// Despachos que entraram em x87 só pela cadeia (resolver/patched).
     fpu_chain_x87: core::cell::Cell<u64>,
+    /// Despachos cuja cadeia tocou SSE (bit 1 do slot 47 na saída).
+    sse_touch_calls: core::cell::Cell<u64>,
     /// Recusas do resolvedor por `entry_eflags` do alvo.
     resolve_refuse_entry_eflags: core::cell::Cell<u64>,
     /// Remendos BL->B gravados pelo resolvedor.
@@ -1444,6 +1446,7 @@ impl Jit {
             fpu_sync_calls: core::cell::Cell::new(0),
             fpu_entry_x87: core::cell::Cell::new(0),
             fpu_chain_x87: core::cell::Cell::new(0),
+            sse_touch_calls: core::cell::Cell::new(0),
             resolve_refuse_entry_eflags: core::cell::Cell::new(0),
             resolve_patches: core::cell::Cell::new(0),
             resolve_x87_unpatched: core::cell::Cell::new(0),
@@ -1523,11 +1526,12 @@ impl Jit {
 
     /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
     /// que entraram em x87 só pela cadeia) — diagnóstico.
-    pub fn fpu_sync_stats(&self) -> (u64, u64, u64) {
+    pub fn fpu_sync_stats(&self) -> (u64, u64, u64, u64) {
         (
             self.fpu_sync_calls.get(),
             self.fpu_entry_x87.get(),
             self.fpu_chain_x87.get(),
+            self.sse_touch_calls.get(),
         )
     }
 
@@ -2087,6 +2091,9 @@ impl Jit {
         array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
         if let Some(t) = regs_t0 {
             self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
+        }
+        if regarray[W_CHAIN_X87] & 2 != 0 {
+            self.sse_touch_calls.set(self.sse_touch_calls.get() + 1);
         }
         if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
             if !entry_has_x87 {
