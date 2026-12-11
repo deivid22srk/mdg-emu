@@ -6,13 +6,20 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.mdgemu.MainActivity
+import com.mdgemu.data.ButtonKind
+import com.mdgemu.data.ControlButton
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.CpuMode
-import com.mdgemu.data.InputLayouts
+import com.mdgemu.data.GamepadCluster
+import com.mdgemu.data.LibraryState
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.StickKeyMap
 import com.mdgemu.data.ThemeMode
 import org.json.JSONObject
+
+/** Cast seguro para o estado Ready da biblioteca (só Ready tem games/installables). */
+private fun com.mdgemu.data.LibraryState.asReady(): com.mdgemu.data.LibraryState.Ready? =
+    this as? com.mdgemu.data.LibraryState.Ready
 
 /**
  * Módulo nativo do shell React Native: expõe os comandos do [com.mdgemu.AppViewModel]
@@ -44,7 +51,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     // --- Helpers -------------------------------------------------------------
 
     private fun activity(): MainActivity? =
-        currentActivity as? MainActivity
+        reactApplicationContext.currentActivity as? MainActivity
 
     private fun viewModel(): com.mdgemu.AppViewModel? = activity()?.viewModelOrNull()
 
@@ -153,7 +160,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     fun selectGame(gameKey: String, promise: Promise) {
         runOnUiThread {
             val model = viewModel()
-            val game = model?.library?.value?.games?.find { it.key == gameKey }
+            val game = model?.library?.value?.asReady()?.games?.find { it.key == gameKey }
                 ?: model?.selectedGame
             if (model != null && game != null) {
                 model.selectGame(game)
@@ -475,7 +482,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     ) {
         runOnUiThread {
             val model = viewModel()
-            val game = model?.library?.value?.games?.find { it.key == gameKey }
+            val game = model?.library?.value?.asReady()?.games?.find { it.key == gameKey }
                 ?: model?.selectedGame
             if (model != null && game != null) {
                 block(model, game)
@@ -491,7 +498,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     fun requestInstall(itemKey: String, promise: Promise) {
         runOnUiThread {
             val model = viewModel()
-            val item = model?.library?.value?.installables?.find { it.key == itemKey }
+            val item = model?.library?.value?.asReady()?.installables?.find { it.key == itemKey }
             if (model != null && item != null) {
                 model.requestInstall(item)
                 promise.resolve(null)
@@ -539,7 +546,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     fun requestConvert(itemKey: String, promise: Promise) {
         runOnUiThread {
             val model = viewModel()
-            val item = model?.library?.value?.installables?.find { it.key == itemKey }
+            val item = model?.library?.value?.asReady()?.installables?.find { it.key == itemKey }
             if (model != null && item != null) {
                 model.requestConvert(item)
                 promise.resolve(null)
@@ -624,7 +631,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
         runOnUiThread {
             val activity = activity()
             val model = viewModel()
-            val game = model?.library?.value?.games?.find { it.key == gameKey }
+            val game = model?.library?.value?.asReady()?.games?.find { it.key == gameKey }
                 ?: model?.selectedGame
             if (activity != null && model != null && game != null) {
                 activity.startGameFromRn(game)
@@ -664,17 +671,44 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     private fun parseKeyboardLayout(json: String): com.mdgemu.data.KeyboardLayout? {
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
         val buttons = root.optJSONArray("buttons") ?: return null
-        val parsed = buildList {
-            for (index in 0 until buttons.length()) {
-                val item = buttons.optJSONObject(index) ?: continue
-                val kind = if (item.optString("kind") == "gamepad") {
-                    InputLayouts.ButtonKind.GAMEPAD
-                } else {
-                    InputLayouts.ButtonKind.KEY
-                }
-                add(
-                    InputLayouts.ControlButton(
-                        kind = kind,
+        val parsed = ArrayList<ControlButton>()
+        for (index in 0 until buttons.length()) {
+            val item = buttons.optJSONObject(index) ?: continue
+            val kind = if (item.optString("kind") == "gamepad") {
+                ButtonKind.GAMEPAD
+            } else {
+                ButtonKind.KEY
+            }
+            parsed.add(
+                ControlButton(
+                    id = item.optString("id"),
+                    kind = kind,
+                    code = item.optInt("code"),
+                    label = item.optString("label"),
+                    x = item.optDouble("x").toFloat(),
+                    y = item.optDouble("y").toFloat(),
+                    size = item.optDouble("size").toFloat(),
+                ),
+            )
+        }
+        return com.mdgemu.data.KeyboardLayout(parsed)
+    }
+
+    /**
+     * Layout do gamepad (forma real de GamepadLayout): botões extras
+     * posicionáveis, clusters escondidos e deslocamentos de cluster.
+     */
+    private fun parseGamepadLayout(json: String): com.mdgemu.data.GamepadLayout? {
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        val extrasJson = root.optJSONArray("extras")
+        val extras = ArrayList<ControlButton>()
+        if (extrasJson != null) {
+            for (index in 0 until extrasJson.length()) {
+                val item = extrasJson.optJSONObject(index) ?: continue
+                extras.add(
+                    ControlButton(
+                        id = item.optString("id"),
+                        kind = if (item.optString("kind") == "gamepad") ButtonKind.GAMEPAD else ButtonKind.KEY,
                         code = item.optInt("code"),
                         label = item.optString("label"),
                         x = item.optDouble("x").toFloat(),
@@ -684,43 +718,32 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
                 )
             }
         }
-        return com.mdgemu.data.KeyboardLayout(parsed)
-    }
-
-    private fun parseGamepadLayout(json: String): com.mdgemu.data.GamepadLayout? {
-        val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
-        val clusterIds = root.optJSONArray("clusters") ?: return null
-        val clusters = buildList {
-            for (index in 0 until clusterIds.length()) {
-                val id = clusterIds.optString(index) ?: continue
-                com.mdgemu.data.GamepadCluster.entries.firstOrNull { it.id == id }
-                    ?.let(::add)
+        val hiddenJson = root.optJSONArray("hiddenClusters")
+        val hidden = HashSet<GamepadCluster>()
+        if (hiddenJson != null) {
+            for (index in 0 until hiddenJson.length()) {
+                val id = hiddenJson.optString(index)
+                GamepadCluster.fromId(id)?.let(hidden::add)
             }
         }
         val offsetsJson = root.optJSONObject("offsets")
-        val offsets = buildMap {
-            if (offsetsJson != null) {
-                for (key in offsetsJson.keys()) {
-                    val pair = offsetsJson.optJSONObject(key) ?: continue
-                    val cluster = com.mdgemu.data.GamepadCluster.entries.firstOrNull { it.id == key }
-                    if (cluster != null) {
-                        put(
-                            cluster,
-                            com.mdgemu.data.ClusterOffset(
-                                pair.optDouble("x").toFloat(),
-                                pair.optDouble("y").toFloat(),
-                            ),
-                        )
-                    }
+        val offsets = HashMap<GamepadCluster, com.mdgemu.data.ClusterOffset>()
+        if (offsetsJson != null) {
+            for (key in offsetsJson.keys()) {
+                val pair = offsetsJson.optJSONObject(key) ?: continue
+                val cluster = GamepadCluster.fromId(key)
+                if (cluster != null) {
+                    offsets[cluster] = com.mdgemu.data.ClusterOffset(
+                        pair.optDouble("x").toFloat(),
+                        pair.optDouble("y").toFloat(),
+                    )
                 }
             }
         }
         return com.mdgemu.data.GamepadLayout(
-            clusters = clusters,
-            clusterOffsets = offsets,
-            dpadEnabled = root.optBoolean("dpadEnabled", true),
-            leftStickEnabled = root.optBoolean("leftStickEnabled", true),
-            rightStickEnabled = root.optBoolean("rightStickEnabled", true),
+            extras = extras,
+            hiddenClusters = hidden,
+            offsets = offsets,
         )
     }
 }

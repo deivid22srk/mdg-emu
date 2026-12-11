@@ -34,6 +34,7 @@ import type {ControlButton, ControlMode} from '../types/mdg';
 type EditorMode = 'gamepad' | 'keyboard';
 
 interface EditableButton {
+  id: string;
   kind: 'gamepad' | 'key';
   code: number;
   label: string;
@@ -73,14 +74,22 @@ export function ControlsScreen(): React.JSX.Element {
 
   // Carrega o rascunho do layout vigente (override -> global -> padrão).
   useEffect(() => {
-    const source =
+    const source: readonly ControlButton[] | null =
       mode === 'keyboard'
-        ? settings.keyboardLayout?.buttons
-        : keyboardLikeGamepadButtons();
+        ? settings.keyboardLayout?.buttons ?? null
+        : null;
     setDraft(
       source == null
         ? []
-        : source.map(button => ({...button, x: button.x, y: button.y, size: button.size})),
+        : source.map(button => ({
+            id: button.id,
+            kind: button.kind,
+            code: button.code,
+            label: button.label,
+            x: button.x,
+            y: button.y,
+            size: button.size,
+          })),
     );
     setSelected(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,7 +132,8 @@ export function ControlsScreen(): React.JSX.Element {
   const saveLayout = (): void => {
     if (mode === 'keyboard') {
       const layout = {
-        buttons: draft.map(button => ({
+        buttons: draft.map((button, index) => ({
+          id: button.id.length > 0 ? button.id : `btn-${index}`,
           kind: button.kind,
           code: button.code,
           label: button.label,
@@ -352,13 +362,6 @@ function DraggableKey({
   );
 }
 
-/**
- * Botões do gamepad para a pré-visualização (o editor completo por clusters
- * vive no nativo; aqui mostramos os rótulos padrão do EmuInput).
- */
-function keyboardLikeGamepadButtons(): readonly ControlButton[] | null {
-  return null;
-}
 
 const subtitle = {fontSize: 13, lineHeight: 18, paddingHorizontal: 16};
 

@@ -26,14 +26,18 @@ export interface StickKeyMap {
   readonly right: number;
 }
 
-/** Um botão do overlay (gamepad virtual ou teclado virtual). */
+/** Um botão posicionável do overlay (teclado virtual ou extra do gamepad). */
 export interface ControlButton {
+  /** Identificador estável do botão (do layout Kotlin). */
+  readonly id: string;
   readonly kind: 'gamepad' | 'key';
   /** Control do EmuInput (gamepad) ou scan-code DirectInput (tecla). */
   readonly code: number;
   readonly label: string;
+  /** Centro em fração da tela (0..1). */
   readonly x: number;
   readonly y: number;
+  /** Multiplicador de largura (teclas largas usam 2–3). */
   readonly size: number;
 }
 
@@ -41,12 +45,11 @@ export interface KeyboardLayout {
   readonly buttons: readonly ControlButton[];
 }
 
+/** Forma real de GamepadLayout (Kotlin): extras + clusters escondidos + offsets. */
 export interface GamepadLayout {
-  readonly clusters: readonly string[];
+  readonly extras: readonly ControlButton[];
+  readonly hiddenClusters: readonly string[];
   readonly offsets: Readonly<Record<string, {x: number; y: number}>>;
-  readonly dpadEnabled: boolean;
-  readonly leftStickEnabled: boolean;
-  readonly rightStickEnabled: boolean;
 }
 
 /** Override por jogo; campos null herdam o global. */

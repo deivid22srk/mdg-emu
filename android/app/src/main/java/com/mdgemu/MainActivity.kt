@@ -50,10 +50,10 @@ class MainActivity : ReactActivity() {
     private val viewModel: AppViewModel by viewModels()
 
     /** Hub que empurra snapshots de estado para o RN. */
-    val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope)
+    val stateHub: MdgStateHub = MdgStateHub(scope = lifecycleScope, viewModel = viewModel)
 
     /** Container nativo do jogo (acima do ReactRootView), GONE por padrão. */
-    private var gameContainer: ViewGroup? = null
+    private var gameContainer: ComposeView? = null
 
     // --- Seletores (SAF/galeria) registrados no ciclo da Activity ------------
 
@@ -136,7 +136,7 @@ class MainActivity : ReactActivity() {
 
         // Container do jogo: acima do ReactRootView (content view do RN).
         val content = findViewById<ViewGroup>(android.R.id.content)
-        val container = androidx.compose.ui.platform.ComposeView(this).apply {
+        val container = ComposeView(this).apply {
             visibility = android.view.View.GONE
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -205,7 +205,7 @@ class MainActivity : ReactActivity() {
     private fun hideGameHost(notifyJs: Boolean) {
         val container = gameContainer ?: return
         if (container.visibility == android.view.View.GONE && !notifyJs) return
-        (container as ComposeView).disposeComposition()
+        container.disposeComposition()
         container.visibility = android.view.View.GONE
         MdgStateHolder.gameHostVisible = false
         if (notifyJs) {

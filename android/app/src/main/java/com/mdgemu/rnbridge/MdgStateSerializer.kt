@@ -125,40 +125,48 @@ object MdgStateSerializer {
         return json
     }
 
+    private fun buttonJson(button: com.mdgemu.data.ControlButton): JSONObject {
+        val item = JSONObject()
+        item.put("id", button.id)
+        item.put(
+            "kind",
+            if (button.kind == com.mdgemu.data.ButtonKind.GAMEPAD) "gamepad" else "key",
+        )
+        item.put("code", button.code)
+        item.put("label", button.label)
+        item.put("x", button.x.toDouble())
+        item.put("y", button.y.toDouble())
+        item.put("size", button.size.toDouble())
+        return item
+    }
+
     private fun keyboardLayoutJson(layout: com.mdgemu.data.KeyboardLayout): JSONObject {
         val json = JSONObject()
         val buttons = JSONArray()
         for (button in layout.buttons) {
-            val item = JSONObject()
-            item.put(
-                "kind",
-                if (button.kind == com.mdgemu.data.InputLayouts.ButtonKind.GAMEPAD) "gamepad" else "key",
-            )
-            item.put("code", button.code)
-            item.put("label", button.label)
-            item.put("x", button.x.toDouble())
-            item.put("y", button.y.toDouble())
-            item.put("size", button.size.toDouble())
-            buttons.put(item)
+            buttons.put(buttonJson(button))
         }
         json.put("buttons", buttons)
         return json
     }
 
+    /** Forma real de GamepadLayout: extras, hiddenClusters e offsets. */
     private fun gamepadLayoutJson(layout: com.mdgemu.data.GamepadLayout): JSONObject {
         val json = JSONObject()
-        json.put("clusters", JSONArray(layout.clusters.map { it.id }))
+        val extras = JSONArray()
+        for (button in layout.extras) {
+            extras.put(buttonJson(button))
+        }
+        json.put("extras", extras)
+        json.put("hiddenClusters", JSONArray(layout.hiddenClusters.map { it.id }))
         val offsets = JSONObject()
-        for ((cluster, offset) in layout.clusterOffsets) {
+        for ((cluster, offset) in layout.offsets) {
             val pair = JSONObject()
             pair.put("x", offset.x.toDouble())
             pair.put("y", offset.y.toDouble())
             offsets.put(cluster.id, pair)
         }
         json.put("offsets", offsets)
-        json.put("dpadEnabled", layout.dpadEnabled)
-        json.put("leftStickEnabled", layout.leftStickEnabled)
-        json.put("rightStickEnabled", layout.rightStickEnabled)
         return json
     }
 
@@ -337,7 +345,7 @@ object MdgStateSerializer {
         val insets = JSONObject()
         val metrics = activity.resources.displayMetrics
         val root = activity.window?.decorView
-        val windowInsets = root?.let { ViewCompat.getRootInsets(it) }
+        val windowInsets = root?.let { ViewCompat.getRootWindowInsets(it) }
         if (windowInsets != null) {
             fun dp(px: Int): Int =
                 Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_PX, px.toFloat(), metrics) / metrics.density)

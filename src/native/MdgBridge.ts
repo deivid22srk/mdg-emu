@@ -8,7 +8,6 @@
  */
 import {NativeEventEmitter, NativeModules, Platform} from 'react-native';
 import type {
-  ControlButton,
   ControlMode,
   CpuMode,
   GameEntry,
@@ -242,7 +241,7 @@ export type GameOverridePatch = {
   cmdlineArgs?: string | null;
   controlMode?: ControlMode | null;
   leftStickKeys?: StickKeyMapId | null;
-  keyboardLayout?: ControlButton[] | null;
+  keyboardLayout?: KeyboardLayout | null;
   gamepadLayout?: GamepadLayout | null;
 };
 

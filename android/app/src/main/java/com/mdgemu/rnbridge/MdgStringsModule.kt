@@ -15,7 +15,7 @@ import java.lang.reflect.Field
  * (pt-BR padrão / values-en) e a localidade atual. O idioma continua
  * seguindo o sistema + app language do app (AppCompatDelegate).
  */
-class MdgStringsModule(reactContext: ReactApplicationContext) :
+class MdgStringsModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     override fun getName(): String = "MdgStrings"
