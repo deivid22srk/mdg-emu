@@ -175,7 +175,7 @@ class MdgBridgeModule(private val reactContext: ReactApplicationContext) :
     fun setGameExecutable(gameKey: String, relativeExe: String, promise: Promise) {
         runOnUiThread {
             val model = viewModel()
-            val game = model?.library?.value?.games?.find { it.key == gameKey }
+            val game = model?.library?.value?.asReady()?.games?.find { it.key == gameKey }
             if (model != null && game != null) {
                 model.setGameExecutable(game, relativeExe)
                 promise.resolve(null)

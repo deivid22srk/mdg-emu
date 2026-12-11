@@ -38,8 +38,7 @@ class MdgStringsModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getStrings(promise: Promise) {
-        val context = reactContext.currentContext ?: reactContext
-        promise.resolve(stringsMap(context))
+        promise.resolve(stringsMap(reactContext))
     }
 
     @ReactMethod
