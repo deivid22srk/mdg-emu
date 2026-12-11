@@ -628,3 +628,35 @@ fn x87_sahf_jp_apos_fsin() {
         "jp NÃO pode ser tomado: sahf deixa PF=C2=0 após fsin em faixa"
     );
 }
+
+#[test]
+fn x87_xmm_vivo_apos_jcc() {
+    // O pre-scan do tradutor parava no primeiro `jcc` e não via o SSE
+    // depois dele: `has_sse=false` -> o prólogo NÃO carregava os XMM dos
+    // slots e o bloco lia/escrevia zeros — na volta, o copy-back
+    // sobrescrevia os XMM vivos com 0 (divergência do verify em 0x4c20cb
+    // no Antz 1B: xmm4/5/6 zerados no JIT, 1.0 no interpretador).
+    // Aqui o `je` NÃO é tomado (eax=1, ebx=2) e o fall-through tem SSE;
+    // o xmm4 (1.0/2.0/3.0/4.0) tem que sobreviver intacto — o teste o
+    // observa via `movaps xmm1, xmm4` + `movss [0x1820], xmm1`.
+    let mut data = [0u8; DATA_LEN];
+    put_f32(&mut data, 0, 9.0);
+    let mut regs = Registers::default();
+    regs.eax = 1;
+    regs.ebx = 2;
+    regs.xmm[4] = [0x3F80_0000, 0x4000_0000, 0x4040_0000, 0x4080_0000];
+    let code = [
+        0x39, 0xD8, // cmp eax, ebx (0x1000)
+        0x74, 0x02, // je +2 -> 0x1006 (não tomado: ZF=0) (0x1002)
+        0xF3, 0x0F, 0x10, 0x05, 0x00, 0x18, 0x00, 0x00, // movss xmm0, [0x1800] (0x1004)
+        0x0F, 0x28, 0xCC, // movaps xmm1, xmm4 (0x100C)
+        0xF3, 0x0F, 0x11, 0x0D, 0x20, 0x18, 0x00, 0x00, // movss [0x1820], xmm1 (0x100F)
+    ];
+    let (out_regs, out) = compare_x87(&code, 5, &data, regs);
+    assert_eq!(out_regs.eip, 0x1017, "não chegou no fim do bloco");
+    assert_eq!(
+        f32::from_le_bytes(out[32..36].try_into().unwrap()),
+        1.0,
+        "xmm4 foi zerado: o prólogo não carregou os XMM (SSE após jcc)"
+    );
+}
