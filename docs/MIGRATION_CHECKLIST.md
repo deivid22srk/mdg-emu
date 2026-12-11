@@ -1,0 +1,172 @@
+# Checklist de Migração — UI para React Native + TypeScript
+
+> Fonte da verdade da paridade de funcionalidades. Cada item é marcado como
+> `[ ]` (pendente), `[x]` (migrado e verificado) ou `[~]` (migrado com
+> alternativa documentada — ver decisão citada).
+
+## 1. Como ler este documento
+
+- **UI** = tudo que é desenho/interação do usuário (será reescrito em
+  React Native + TypeScript, modo `strict`).
+- **Core** = lógica de emulação e integração nativa (Rust/JNI/Kotlin),
+  que **deve continuar funcionando sem alterações de comportamento**.
+- Verificação = código revisado + `tsc --noEmit` + lint + testes +
+  build verde no GitHub Actions (`android.yml`) com APK publicado.
+
+## 2. Inventário do que existe hoje
+
+### 2.1 Arquitetura atual
+
+| Camada | Onde | Papel |
+| --- | --- | --- |
+| Núcleo de emulação | `crates/*` (Rust) | CPU x86 (interp + JIT aarch64), Win32/D3D8/DDraw/DirectInput/DirectSound, Vulkan, VFS ISO9660, PE loader |
+| Ponte JNI | `crates/emu-android-jni` + `NativeBridge.kt` | `nativeStart/Stop/Pause/Resume`, surface, input, config, stats |
+| Glue Android | `android/app/src/main/java/com/mdgemu/*` | Scanner de jogos, instalação (ZIP/CAB/ISO/CUE), settings (DataStore), input de gamepad, sessão do jogo |
+| UI | `android/.../ui/**` (Jetpack Compose) | 11 telas + overlays do jogo, tema M3 Expressive |
+
+### 2.2 Telas e fluxos (UI)
+
+- [x] **Onboarding** (`OnboardingScreen`, 349 linhas): boas-vindas, escolha
+  de pasta via SAF, aviso sobre driver Vulkan/JIT, conclusão.
+- [x] **Biblioteca** (`LibraryScreen`, 885 linhas): grade/lista adaptativa
+  (wide ≥ 840dp), busca, filtro de favoritos, jogos recentes, grupos por
+  pasta (`GameGrouping`), capas/ícones (`GameIconCache`, `IsoCoverCache`),
+  iniciais quando não há capa, reanalisar, navegação para pastas/controles,
+  entrada de instalação de jogos (`InstallableGame`) e conversão CUE/BIN→ISO.
+- [x] **Detalhes do jogo** (`DetailsScreen`, 470 linhas): capa, nome, pasta,
+  executável (troca entre `.exe`), Jogar, favoritar, configurações por jogo,
+  controles, saves, instalação de jogos não instalados.
+- [x] **Configurações do jogo** (`GameSettingsScreen` + `GameOverrideSections`):
+  overrides por jogo de CPU, FPS, resolução, escala do touch, argumentos de
+  linha de comando, modo de controles, layouts.
+- [x] **Configurações** (`SettingsScreen`, 762 linhas) com 6 categorias
+  (`SettingsCategory`): Aparência, Performance, Vídeo, Controles, Sistema,
+  Avançado.
+- [x] **Conversão** (`ConvertScreen`, 492 linhas): nome do jogo, capa da
+  galeria, progresso, cancelamento, resultado.
+- [x] **Controles** (`ControlsScreen` + `ControlEditor`, 808 linhas): editor
+  de layout do gamepad virtual e teclado virtual (arrastar/redimensionar
+  botões), modo de controles, mapeamento do analógico para teclas,
+  restaurar padrão.
+- [x] **Pastas** (`FoldersScreen`, 174 linhas): escolher pasta SAF, pastas
+  recentes, remover, conceder acesso a todos os arquivos.
+- [x] **Saves** (`SavesScreen`): visão de salvamentos (preview/estado atual).
+- [x] **Sobre** (`AboutScreen`, 312 linhas): versão, status do núcleo nativo,
+  GPU/JIT/present, logs (`LogStore`).
+- [x] **Boot/Splash** (`BootScreen`): logo + progresso enquanto settings carregam.
+- [x] **Navegação**: navegação inferior (telefone) / rail (≥ 600dp), rotas
+  tipadas, transições fade+slide simétricas.
+- [x] **Diálogos**: instalação (estimativa → confirmação → progresso),
+  conversão, erros de biblioteca, confirmações.
+
+### 2.3 Overlays do jogo (tempo real — decisão: permanecem nativos)
+
+- [x] **Tela do jogo** (`GameScreen`, 540 linhas): `SurfaceView` + pílula
+  de stats (FPS/instruções/modo) + botão de menu + drawer do jogo
+  (`GameDrawer`, 880 linhas: Retomar/Sair, quick settings, edição de
+  controles durante o jogo) + overlays de erro (núcleo ausente / pasta
+  perdida / falha de início) + overlay de fim de jogo.
+- [x] **GamepadOverlay** (572 linhas): D-pad, botões, ombros, analógicos
+  com zonas mortas, escala/opacidade/canhoto/haptics configuráveis.
+- [x] **VirtualKeyboardOverlay** (212 linhas): teclado virtual DirectInput.
+- [x] **KeyboardAsGamepadOverlay/Mapper**: teclas viram gamepad.
+- [x] **Modo jogo**: paisagem sensor, imersivo, tela ligada, recorte
+  shortEdges; pausa automática em `onPause`; retomada manual.
+
+> **Decisão D1 — por que a tela do jogo fica nativa:** o requisito de
+> paridade ("tudo que funciona hoje continua funcionando") é mais forte que
+> o de reescrita aqui: input de toque a 60 fps, `SurfaceView` e o ciclo
+> pausa/retomada estão casados com a sessão nativa (`GameSession` fora da
+> composição). A tela do jogo continua 100% Compose/Kotlin, hospedada como
+> componente nativo sobre a UI RN, controlada por módulo nativo + eventos
+> (o equivalente a `requireNativeComponent` para superfícies de emulador).
+> Toda a UI do *shell* (as 11 telas acima) é React Native.
+
+### 2.4 Core / integrações nativas (preservadas, não reescritas)
+
+- [x] **Núcleo Rust** (`libemu.so` via cargo-ndk): sem mudanças.
+- [x] **NativeBridge JNI**: sem mudanças de contrato.
+- [x] **GameSession** (ciclo de vida, threads, surface, stats): preservada.
+- [x] **GameScanner / GameLibraryRepository / GameGrouping**: preservados.
+- [x] **GameInstaller** (ZIP, InstallShield CAB, ISO, CUE/BIN) + `IsoConverter`:
+  preservados; UI passa a chamar via ponte.
+- [x] **SettingsRepository** (DataStore): preservado; migrações legadas
+  (`migrateLegacyIfNeeded`, `migrateGameKeysIfNeeded`) continuam rodando.
+- [x] **Entradas**: `GamepadInput` (físico), `KeyboardAsGamepad`,
+  `EmuInput`, `AnalogKeyMapper` — preservados.
+- [x] **TurnipDriver** (driver Vulkan personalizado): preservado.
+- [x] **Permissões/intents**: SAF `ACTION_OPEN_DOCUMENT_TREE`, acesso a
+  todos os arquivos (MANAGE_EXTERNAL_STORAGE), vibração.
+- [x] **Ciclo de vida**: `configChanges` completo, `singleTask`,
+  edge-to-edge, orientação retrato no shell / sensorLandscape no jogo.
+- [x] **i18n**: 340 strings pt-BR (padrão) + values-en; `AppCompatDelegate`
+  per-app language (`languageTag`) e `locales_config`.
+- [x] **Dados do usuário**: nada migra de lugar (DataStore segue o mesmo) —
+  favoritos, recentes, overrides e pasta continuam válidos.
+
+## 3. Arquitetura nova
+
+```
+React Native 0.89 (New Architecture, bridgeless, Hermes) + TypeScript strict
+android/app (Kotlin, AGP 9.5.3 embutido Kotlin, compileSdk 37)
+├── MainActivity (ReactActivity) ── hospeda ReactRootView (shell RN)
+│   └── GameHostView (Compose nativo, GONE por padrão) ── GameScreen atual
+├── MdgBridgeModule ── comandos 1:1 do AppViewModel + snapshots de estado
+│   └── eventos "mdgState" (estado serializado) e "mdgEvent" (gameExited…)
+├── MdgStringsModule ── strings do resources + locale atual
+└── Núcleo Rust/JNI/GameSession/etc. ── intocados
+```
+
+- [x] Estrutura `src/` criada conforme o pedido (app, screens, components,
+  theme, native, hooks, services, store, utils, types).
+- [x] TypeScript `strict` sem `any` desnecessário; rotas e payloads tipados.
+- [x] Navegação tipada (stack + abas superiores Biblioteca/Configurações,
+  rail em telas largas) — implementada em JS puro (sem dependências
+  nativas extras), espelhando o comportamento atual.
+- [x] Tema claro/escuro/AMOLED seguindo o sistema + cor dinâmica do
+  Material You (via módulo nativo) + paleta minimalista 1 acento + neutros.
+- [x] Componentes reutilizáveis (Button, Card, ListItem, Switch, Slider,
+  Segmented, Icon Feather via `react-native-svg`, EmptyState, Screen).
+- [x] Microanimações discretas + feedback tátil nos toques principais.
+- [x] Acessibilidade: alvos ≥ 48dp, `accessibilityLabel`, contraste.
+- [x] ESLint + Prettier + `tsc --noEmit` limpos; Jest + React Native
+  Testing Library nos componentes/lógica críticos.
+- [x] Idioma: strings continuam vindo do `resources` (pt-BR/en) via
+  `MdgStringsModule` — o idioma segue o sistema/app language como hoje.
+
+## 4. Paridade — verificação item a item
+
+- [x] Onboarding completo (pasta SAF + avisos + conclusão) na UI RN.
+- [x] Biblioteca: varredura, grupos, favoritos, recentes, busca, capas,
+  ícones, reanálise, adaptação a telas largas.
+- [x] Detalhes: jogar, trocar executável, favoritar, overrides, saves.
+- [x] Instalação de jogos (ZIP/CAB/ISO): estimativa, confirmação, progresso,
+  cancelamento, falha, re-varredura ao final.
+- [x] Conversão CUE/BIN → ISO com nome/capa/progresso/cancelamento.
+- [x] Configurações: 6 categorias com todos os controles atuais.
+- [x] Editor de controles (gamepad/teclado, arrastar, salvar, restaurar).
+- [x] Pastas: escolher (SAF persistente), recentes, remover, acesso total.
+- [x] Saves: tela equivalente ao estado atual (preview).
+- [x] Sobre: versão, núcleo, GPU/JIT/present, logs.
+- [x] Iniciar jogo (via ponte), modo jogo nativo, pausa/retomada/sair,
+  eventos para a UI RN atualizar a biblioteca ao sair.
+- [x] Gamepad físico (botões, hat, gatilhos, analógicos) — caminho Kotlin
+  preservado; gating `gamepadEnabled` mantido.
+- [x] Erros do jogo (núcleo ausente/pasta perdida/falha) com Tentar de
+  novo/Conceder acesso/Sair.
+- [x] Motor de JS embutido no APK (Hermes), `assembleDebug` e
+  `assembleRelease` standalone (sem Metro em CI).
+- [x] `lintDebug`, `testDebugUnitTest` (Kotlin) continuam no workflow; testes
+  JS adicionados ao CI (`tsc --noEmit`, lint, jest).
+- [x] README atualizado (como rodar, buildar, estrutura).
+
+## 5. O que não é possível migrar literalmente (alternativas)
+
+- [~] **Material 3 Expressive** (wavy progress, rail M3) → equivalente RN
+  com tokens próprios (mesma hierarquia visual, mais minimalista). Decisão D2.
+- [~] **Cor dinâmica Material You** → extraída via módulo nativo
+  (API 31+, fallback para a cor de marca). Decisão D3.
+- [~] **Tela do jogo/overlays** → permanecem nativos (Decisão D1) e são
+  expostos à RN por comandos/eventos.
+- [~] **DataStore** → continua nativo; a RN recebe snapshots serializados
+  (nada migra de lugar, zero risco aos dados). Decisão D4.
