@@ -213,6 +213,10 @@ pub struct VulkanGpu {
     merge_draws: bool,
     prof_cmd_ns: u64,
     prof_submit_ns: u64,
+    /// Sub-tempos finos: scan de faixa do VB (`draw_vb_range` no submit)
+    /// e lookup/criação de pipeline no record.
+    prof_range_ns: u64,
+    prof_pipeline_ns: u64,
     /// Há um submit em voo (fence `self.fence` ainda não esperado): o
     /// próximo reuso do cmd/scratch espera primeiro (`wait_pending`), o que
     /// sobrepõe a execução GPU do frame anterior com o trabalho da CPU.
@@ -732,6 +736,8 @@ impl VulkanGpu {
             merge_draws: std::env::var_os("EMU_NO_MERGE").is_none(),
             prof_cmd_ns: 0,
             prof_submit_ns: 0,
+            prof_range_ns: 0,
+            prof_pipeline_ns: 0,
             frame_pending: false,
             textures: HashMap::new(),
             descriptor_set_layout: None,
@@ -3225,7 +3231,12 @@ impl VulkanGpu {
             } else {
                 None
             };
-            let p = match self.pipeline_for(
+            let prof_pipe_t0 = if self.prof {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let pipe_res = self.pipeline_for(
                 pipeline_fvf,
                 d.primitive,
                 pipeline_stride,
@@ -3234,7 +3245,11 @@ impl VulkanGpu {
                 depth_test,
                 kind,
                 variant,
-            ) {
+            );
+            if let Some(t) = prof_pipe_t0 {
+                self.prof_pipeline_ns += t.elapsed().as_nanos() as u64;
+            }
+            let p = match pipe_res {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -4510,6 +4525,11 @@ impl GpuBackend for VulkanGpu {
                     .get(&vertex_buffer)
                     .map(|vb| vb.size as usize)
                     .unwrap_or(0);
+                let prof_range_t0 = if self.prof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
                 let (range0, first_vertex, vertex_offset) = self.draw_vb_range(
                     vb_size,
                     index_buffer,
@@ -4520,6 +4540,9 @@ impl GpuBackend for VulkanGpu {
                     index_format,
                     stride,
                 );
+                if let Some(t) = prof_range_t0 {
+                    self.prof_range_ns += t.elapsed().as_nanos() as u64;
+                }
                 let prof_t0 = if self.prof {
                     Some(std::time::Instant::now())
                 } else {
@@ -4868,14 +4891,16 @@ impl GpuBackend for VulkanGpu {
         }
         let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
         format!(
-            "snapshot={} prepara={} record={} wait={} resolve={} cmd={} submit={}",
+            "snapshot={} prepara={} record={} wait={} resolve={} cmd={} submit={} range={} pipeline={}",
             s(self.prof_snapshot_ns),
             s(self.prof_prepara_ns),
             s(self.prof_record_ns),
             s(self.prof_wait_ns),
             s(self.prof_resolve_ns),
             s(self.prof_cmd_ns),
-            s(self.prof_submit_ns)
+            s(self.prof_submit_ns),
+            s(self.prof_range_ns),
+            s(self.prof_pipeline_ns)
         )
     }
 }
