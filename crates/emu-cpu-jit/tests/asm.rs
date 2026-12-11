@@ -669,6 +669,17 @@ fn tradutor_shift_por_cl_entra_no_bloco() {
 }
 
 #[test]
+fn tradutor_idiv_entra_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // mov eax,1 ; idiv ebx ; nop — idiv traduzido (div0 sai p/ o stub).
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xF7, 0xFB, 0x90];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, false).unwrap();
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 8);
+}
+
+#[test]
 fn tradutor_imul_2_operandos_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
     // imul eax,ebx ; nop

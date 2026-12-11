@@ -1306,6 +1306,68 @@ fn diferencial_shift_por_cl() {
 }
 
 #[test]
+fn diferencial_idiv32() {
+    // 100 / 7 (size4): eax=14, edx=2
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
+        0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx,7
+        0xF7, 0xFB, // idiv ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // -100 / 7: q=-14, r=-2 (trunca p/ zero)
+    let code = [
+        0xBAu8, 0xFF, 0xFF, 0xFF, 0xFF, // mov edx,-1
+        0xB8, 0x9C, 0xFF, 0xFF, 0xFF, // mov eax,-100
+        0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx,7
+        0xF7, 0xFB, // idiv ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // 100 / -7: q=-14, r=2
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
+        0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0xBB, 0xF9, 0xFF, 0xFF, 0xFF, // mov ebx,-7
+        0xF7, 0xFB, // idiv ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // Quociente fora de i32 (semantica do interpretador: trunca via `as u32`):
+    // EDX:EAX = 0x2_00000000, /1 -> eax=0, edx=0
+    let code = [
+        0xBAu8, 0x02, 0x00, 0x00, 0x00, // mov edx,2
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax,0
+        0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx,1
+        0xF7, 0xFB, // idiv ebx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_idiv1() {
+    // size1: AX=100 / BL=7 -> AL=14, DL=2 (altos de EAX/EDX preservados)
+    let code = [
+        0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
+        0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0xB3, 0x07, // mov bl,7
+        0xF6, 0xFB, // idiv bl
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_idiv2() {
+    // size2 (semantica do interpretador: dividendo EDX:EAX, divisor u16):
+    // 1000 / 7 -> eax=142, edx=6
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
+        0xB8, 0xE8, 0x03, 0x00, 0x00, // mov eax,1000
+        0x66, 0xBB, 0x07, 0x00, // mov bx,7
+        0x66, 0xF7, 0xFB, // idiv bx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
 fn diferencial_movzx16() {
     // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
     let code = [

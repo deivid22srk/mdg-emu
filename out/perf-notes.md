@@ -219,3 +219,30 @@
   falha (segfault paralelo intermitente do probe = flake,
   sequencial e re-exec paralela completam); emu-core 297/0;
   emu-gpu 52/52; Batman 2058 cores; synth4 exato.
+
+## Round 3 passo 2: IDIV (f7:7) nativo no JIT (2026-12-11)
+- Implementado: IDIV r/m com SDIV espelhando o interpretador
+  (incl. quirks: size1 = AX i16 / divisor byte zero-estendido
+  com merges AL/DL; size2 = EDX:EAX i64 / u16 zero-estendido;
+  size4 = EDX:EAX i64 / i32 sinal-estendido, quociente
+  truncado via `as u32`, sem #DE por overflow - so divisor
+  zero). Divisor zero: CBZ p/ stub de saida (EIP=idiv,
+  covered=prefixo) -> interpretador levanta o #DE como hoje.
+  Emissores novos sdiv_w/x, sub_reg_w, sbfm_x, lsl_imm_x
+  (encodings conferidas com capstone). Bug pego pelo
+  diferencial: quociente size1 em X10 era clobberado pela
+  mascara 0xFF do store_op Reg8 -> movido p/ X11.
+- A/B mesma trajetoria vs race-cl: bucket f7:7 ELIMINADO
+  (133,189 execucoes interpretadas a menos); todos os demais
+  buckets identicos; dispatches -123,703 (-0.79%),
+  nocache -78,549, resolves +1,924,933, dynexit +226,103
+  (cadeias reestruturadas). Screenshot RMSE 0.0160 vs
+  race-cl (nivel de timing), 97,602 cores. Wall termico
+  (46.50s, sessao quente) — contadores sao o sinal.
+- Validacao: build limpo; emu-cpu-jit normal ok (incl.
+  tradutor_idiv_entra_no_bloco); differential exec
+  sequencial 97 passed (+3 novos: idiv32/idiv1/idiv2),
+  so alu8_mem pre-existente falha; emu-core: flake paralelo
+  directinput_state (isolado 3/3 + binario 15/15; runs
+  completas anteriores 297/0); emu-gpu 52/52; Batman idioma
+  integra (1955 cores @1.8bi, fase de fade), synth4 exato.

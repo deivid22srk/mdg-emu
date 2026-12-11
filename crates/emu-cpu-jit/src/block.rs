@@ -915,6 +915,24 @@ pub fn translate(
                 last_flag = None;
                 continue;
             }
+            // `idiv r/m` (F7 /7): EDX:EAX / divisor -> EAX quociente,
+            // EDX resto, sem tocar em flags. Divisor zero desvia p/ o
+            // stub de saida (EIP = inicio do idiv, contagem = insns
+            // anteriores) e o interpretador levanta o #DE la.
+            Insn::Idiv(src) => {
+                if is_mem(src) {
+                    emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
+                    touches_mem = true;
+                }
+                let br = emit_idiv(&mut asm, src, regalloc);
+                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count));
+                pos += n as usize;
+                count += 1;
+                if regalloc {
+                    alloc_dirty |= insn_alloc_dst(&insn);
+                }
+                continue;
+            }
             _ => {}
         }
         if !supported(&insn, has_fpu) {
@@ -2921,6 +2939,51 @@ fn insn_is_flag_setter(insn: &Insn) -> bool {
             | Insn::Sar { .. }
             | Insn::Imul { .. }
     )
+}
+
+/// Emite `idiv r/m` espelhando o interpretador (quirks de tamanho
+/// inclusos: size1 = AX i16 / byte zero-estendido; size2 = EDX:EAX i64 /
+/// u16 zero-estendido; size4 = EDX:EAX i64 / i32 sinal-estendido, com
+/// quociente truncado via `as u32`). Devolve a posicao do `CBZ` do
+/// divisor zero — o stub de saida registrado pelo chamador faz o
+/// interpretador levantar o #DE exatamente como sem JIT. Nao toca em
+/// flags (CBZ/SDIV nao setam NZCV).
+fn emit_idiv(asm: &mut Asm, src: &Operand, regalloc: bool) -> usize {
+    let size = op_size(src).unwrap_or(4);
+    if size == 1 {
+        let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
+        asm.mov_reg_w(X12, dv);
+        let br = asm.len();
+        asm.cbz_w(X12, 0);
+        let ax = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+        // Dividendo em X10 (morto apos o SUB), quociente em X11: o
+        // store_op de Reg8 usa X10 como mascara — quociente em X10
+        // seria clobberado p/ 0xFF antes do AND.
+        asm.sbfm_w(X10, ax, 0, 15); // AX sinal-estendido
+        asm.sdiv_w(X11, X10, X12);
+        asm.mul_w(X13, X11, X12);
+        asm.sub_reg_w(X13, X10, X13);
+        store_op(asm, &Operand::Reg8(0), X11, regalloc);
+        store_op(asm, &Operand::Reg8(2), X13, regalloc);
+        return br;
+    }
+    let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
+    asm.mov_reg_w(X11, dv);
+    if size == 4 {
+        asm.sbfm_x(X11, X11, 0, 31); // divisor i32 -> i64 com sinal
+    }
+    let br = asm.len();
+    asm.cbz_w(X11, 0);
+    let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+    let hi = load_op_scratch(asm, &Operand::Reg32(2), X12, regalloc);
+    asm.lsl_imm_x(X12, hi, 32);
+    asm.orr_reg_x(X12, X12, lo);
+    asm.sdiv_x(X10, X12, X11);
+    asm.mul_x(X13, X10, X11);
+    asm.sub_reg_x(X13, X12, X13);
+    store_op(asm, &Operand::Reg32(0), X10, regalloc);
+    store_op(asm, &Operand::Reg32(2), X13, regalloc);
+    br
 }
 
 fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32, meta_dead: bool) {
@@ -5078,6 +5141,7 @@ fn insn_alloc_dst(insn: &Insn) -> u32 {
         Insn::Setcc { dst, .. } => alloc_bit(dst),
         Insn::Cmov { dst, .. } => alloc_bit(dst),
         Insn::Cdq => 1 << 2,
+        Insn::Idiv(_) => alloc_bit(&Operand::Reg32(0)) | alloc_bit(&Operand::Reg32(2)),
         Insn::Cwde => 1 << 0,
         Insn::Lahf => 1 << 0,
         _ => 0,

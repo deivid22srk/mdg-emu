@@ -172,6 +172,22 @@ impl Asm {
         self.emit(0xCB00_0000 | (rm << 16) | (rn << 5) | rd);
     }
 
+    /// `SUB Wd, Wn, Wm` (32 bits, sem flags).
+    pub fn sub_reg_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x4B00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `SDIV Wd, Wn, Wm` (divisao com sinal, trunca p/ zero; overflow
+    /// de -2^31/-1 e divisor zero nao geram excecao no ARM).
+    pub fn sdiv_w(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_0C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `SDIV Xd, Xn, Xm` (idem, 64 bits).
+    pub fn sdiv_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x9AC0_0C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
     /// `MUL Wd, Wn, Wm` (alias de `MADD Wd, Wn, Wm, WZR`): 32 bits baixos do
     /// produto. Para `imul` x86 os 32 bits baixos são os mesmos com ou sem
     /// sinal; o overflow (CF/OF) é recalculado no host a partir dos
@@ -1211,6 +1227,17 @@ impl Asm {
     /// `LSR Xd, Xn, #shift`.
     pub fn lsr_imm_x(&mut self, rd: u32, rn: u32, shift: u32) {
         self.ubfm_x(rd, rn, shift, 63);
+    }
+
+    /// `LSL Xd, Xn, #shift` (alias UBFM).
+    pub fn lsl_imm_x(&mut self, rd: u32, rn: u32, shift: u32) {
+        self.ubfm_x(rd, rn, 64 - shift, 63 - shift);
+    }
+
+    /// `SBFM Xd, Xn, #immr, #imms` (`sbfm_x(d, s, 0, 31)` = SXTL: sinal-
+    /// estende 32 -> 64 bits).
+    pub fn sbfm_x(&mut self, rd: u32, rn: u32, immr: u32, imms: u32) {
+        self.emit(0x9340_0000 | ((immr & 0x3F) << 16) | ((imms & 0x3F) << 10) | (rn << 5) | rd);
     }
 
     /// `CMP Xn, #imm` (64 bits).
