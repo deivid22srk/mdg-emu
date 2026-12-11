@@ -549,8 +549,8 @@ pub struct VulkanGpu {
     /// copia cada draw para cá já em NDC e amarra este buffer, sem mutar
     /// o buffer do jogo. O offset volta a 0 a cada frame (o frame anterior
     /// já foi submetido + esperado, então o reuso é seguro).
-    scratch: Option<VkBuffer>,
-    scratch_offset: vk::DeviceSize,
+    scratch: [Option<VkBuffer>; 2],
+    scratch_offset: [vk::DeviceSize; 2],
     /// Buffers de scratch aposentados por crescimento no meio do frame:
     /// draws já gravados ainda os referenciam, então só são destruídos
     /// no início do frame seguinte (`record_and_submit_frame`, após o
@@ -575,7 +575,7 @@ pub struct VulkanGpu {
     /// Mapeamento persistente da arena de scratch corrente (memória → ptr):
     /// o `prepara_vertices` mapeava e desmapeava a arena a cada draw.
     /// Mapear uma vez por arena troca isso por uma comparação de handle.
-    scratch_mapped: Option<(vk::DeviceMemory, usize)>,
+    scratch_mapped: [Option<(vk::DeviceMemory, usize)>; 2],
     /// Cache do scan de IB do `draw_vb_range`: (ib, first_index, count,
     /// formato, versão) → (min_idx, max_idx) crus. Sem isto, todo draw
     /// indexado mapeava o IB e varria os índices outra vez.
@@ -655,6 +655,17 @@ pub struct VulkanGpu {
     fence: vk::Fence,
     image_available: vk::Semaphore,
     render_finished: vk::Semaphore,
+    /// Frames em voo (2 slots): cmd/fences/semáforos por slot. O record
+    /// do frame N+1 espera só a fence do slot reutilizado (2 frames
+    /// atrás), sobrepondo CPU (guest/record) com a GPU do frame N-1 —
+    /// antes, `wait_pending` serializava tudo a cada frame. O caminho
+    /// de upload (`record_one_time`) segue no `cmd`/`fence` dedicados.
+    frame_cmds: [vk::CommandBuffer; 2],
+    frame_fences: [vk::Fence; 2],
+    frame_image_available: [vk::Semaphore; 2],
+    frame_render_finished: [vk::Semaphore; 2],
+    frame_slot: usize,
+    frame_pending_slot: [bool; 2],
 
     has_surface: bool,
     clear_pending: Option<ClearColor>,
@@ -1142,6 +1153,28 @@ impl VulkanGpu {
         // SAFETY: sem_info válido.
         let render_finished = unsafe { device.create_semaphore(&sem_info, None) }
             .map_err(|e| EmuError::Gpu(format!("create_semaphore: {e}")))?;
+        let frame_cmds_vec = unsafe {
+            device.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(cmd_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(2),
+            )
+        }
+        .map_err(|e| EmuError::Gpu(format!("allocate_command_buffers(2): {e}")))?;
+        let frame_cmds = [frame_cmds_vec[0], frame_cmds_vec[1]];
+        let mut frame_fences = [vk::Fence::null(), vk::Fence::null()];
+        let mut frame_image_available = [vk::Semaphore::null(), vk::Semaphore::null()];
+        let mut frame_render_finished = [vk::Semaphore::null(), vk::Semaphore::null()];
+        for i in 0..2 {
+            // SAFETY: infos válidas; objetos guardados para o processo todo.
+            frame_fences[i] = unsafe { device.create_fence(&fi, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_fence(frame): {e}")))?;
+            frame_image_available[i] = unsafe { device.create_semaphore(&sem_info, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_semaphore(frame): {e}")))?;
+            frame_render_finished[i] = unsafe { device.create_semaphore(&sem_info, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_semaphore(frame): {e}")))?;
+        }
 
         let max_push = unsafe { instance.get_physical_device_properties(physical) }
             .limits
@@ -1207,8 +1240,8 @@ impl VulkanGpu {
             pipeline_cache,
             pipeline_cache_path,
             pipeline_cache_used: false,
-            scratch: None,
-            scratch_offset: 0,
+            scratch: [None, None],
+            scratch_offset: [0, 0],
             retired_scratch: Vec::new(),
             retired_staging: Vec::new(),
             staging_ring: None,
@@ -1216,7 +1249,7 @@ impl VulkanGpu {
             staging_uploads_via_ring: 0,
             staging_uploads_owned: 0,
             staging_submits: 0,
-            scratch_mapped: None,
+            scratch_mapped: [None, None],
             ib_ranges: HashMap::new(),
             pipelines: HashMap::new(),
             draws_skipped_fvf: 0,
@@ -1253,6 +1286,12 @@ impl VulkanGpu {
             fence,
             image_available,
             render_finished,
+            frame_cmds,
+            frame_fences,
+            frame_image_available,
+            frame_render_finished,
+            frame_slot: 0,
+            frame_pending_slot: [false, false],
             has_surface,
             clear_pending: None,
             depth_clear_pending: None,
@@ -1452,8 +1491,12 @@ impl VulkanGpu {
     }
 
     fn blit_to_swapchain(&mut self, swap_image: vk::Image, fresh: bool) -> EmuResult<()> {
+        if fresh {
+            // Reset do cmd do slot: espera a fence dele antes de regravar.
+            self.wait_frame_slot(self.frame_slot)?;
+        }
         let device = &self.device;
-        let cmd = self.cmd;
+        let cmd = self.frame_cmds[self.frame_slot];
         let src_extent = self.rt_extent;
         let dst_extent = self.swap_extent;
         // SAFETY: command buffer com RESET_COMMAND_BUFFER; imagens válidas.
@@ -1644,7 +1687,10 @@ impl VulkanGpu {
                 .and_then(|()| {
                     if merged {
                         // SAFETY: cmd válido e gravando.
-                        unsafe { self.device.end_command_buffer(self.cmd) }
+                        unsafe {
+                            self.device
+                                .end_command_buffer(self.frame_cmds[self.frame_slot])
+                        }
                             .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
                     } else {
                         Ok(())
@@ -1670,11 +1716,12 @@ impl VulkanGpu {
                     e
                 })?;
         }
-        let cmd = self.cmd;
-        let fence = self.fence;
+        let slot = self.frame_slot;
+        let cmd = self.frame_cmds[slot];
+        let fence = self.frame_fences[slot];
         let queue = self.queue;
-        let image_available = self.image_available;
-        let render_finished = self.render_finished;
+        let image_available = self.frame_image_available[slot];
+        let render_finished = self.frame_render_finished[slot];
         // SAFETY: objetos válidos.
         let submit_res = unsafe {
             self.device.reset_fences(&[fence]).ok();
@@ -1693,9 +1740,10 @@ impl VulkanGpu {
             return Err(EmuError::Gpu(format!("queue_submit: {e}")));
         }
         // Sem espera de fence aqui: o `queue_present` sincroniza pelo
-        // semáforo de renderização; a fence fica pendente para o quadrado
-        // `wait_pending` do próximo frame (pipelining de frames).
-        self.frame_pending = true;
+        // semáforo de renderização; a fence do slot fica pendente para
+        // o reuso do slot daqui a 2 frames (pipelining de frames).
+        self.frame_pending_slot[slot] = true;
+        self.frame_slot ^= 1;
         let present = vk::PresentInfoKHR::default()
             .wait_semaphores(std::slice::from_ref(&render_finished))
             .swapchains(std::slice::from_ref(&self.swapchain))
@@ -1745,7 +1793,7 @@ impl VulkanGpu {
                 swl.acquire_next_image(
                     self.swapchain,
                     u64::MAX,
-                    self.image_available,
+                    self.frame_image_available[self.frame_slot],
                     vk::Fence::null(),
                 )
             };
@@ -1928,6 +1976,22 @@ impl VulkanGpu {
                 .map_err(|e| EmuError::Gpu(format!("wait_for_fences: {e}")))?;
             self.frame_pending = false;
         }
+        for slot in 0..2 {
+            if self.frame_pending_slot[slot] {
+                let f = self.frame_fences[slot];
+                unsafe { self.device.wait_for_fences(&[f], true, u64::MAX) }
+                    .map_err(|e| EmuError::Gpu(format!("wait_for_fences(frame): {e}")))?;
+                self.frame_pending_slot[slot] = false;
+            }
+        }
+        // Arenas de scratch aposentadas por crescimento: com os dois
+        // fences esperados acima, nenhum cmd em voo as referencia.
+        for s in self.retired_scratch.drain(..) {
+            unsafe {
+                self.device.destroy_buffer(s.buffer, None);
+                self.device.free_memory(s.memory, None);
+            }
+        }
         // Fence sinalizada (ou nada em voo): staging aposentado pode morrer.
         for (buf, mem) in self.retired_staging.drain(..) {
             // SAFETY: já esperado acima (ou nunca submetido após aposentadoria).
@@ -1947,6 +2011,50 @@ impl VulkanGpu {
         Ok(())
     }
 
+
+    /// Espera só a fence do slot de frame (reuso do cmd/scratch dele).
+    fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
+        if self.frame_pending_slot[slot] {
+            let f = self.frame_fences[slot];
+            unsafe { self.device.wait_for_fences(&[f], true, u64::MAX) }
+                .map_err(|e| EmuError::Gpu(format!("wait_for_fences(frame slot): {e}")))?;
+            self.frame_pending_slot[slot] = false;
+        }
+        // Com os dois slots ociosos (e nada no cmd de upload), arenas
+        // aposentadas por crescimento podem morrer já aqui — mantém o
+        // pico retido limitado a um frame entre drenos.
+        if !self.frame_pending_slot[0]
+            && !self.frame_pending_slot[1]
+            && !self.frame_pending
+            && !self.retired_scratch.is_empty()
+        {
+            for s in self.retired_scratch.drain(..) {
+                unsafe {
+                    self.device.destroy_buffer(s.buffer, None);
+                    self.device.free_memory(s.memory, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Submete o cmd do slot de frame (já gravado/encerrado) com a fence
+    /// dele, sem esperar — a espera fica no reuso do slot (2 frames depois).
+    fn submit_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
+        let cmd = self.frame_cmds[slot];
+        let fence = self.frame_fences[slot];
+        unsafe {
+            self.device
+                .reset_fences(&[fence])
+                .map_err(|e| EmuError::Gpu(format!("reset_fences(frame): {e}")))?;
+            let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
+            self.device
+                .queue_submit(self.queue, &[submit], fence)
+                .map_err(|e| EmuError::Gpu(format!("queue_submit(frame): {e}")))?;
+        }
+        self.frame_pending_slot[slot] = true;
+        Ok(())
+    }
 
     /// Garante a imagem de profundidade (D32_SFLOAT) no extent do alvo.
     /// Recria quando o extent muda (e invalida o framebuffer). O jogo
@@ -2907,15 +3015,19 @@ impl VulkanGpu {
         &mut self,
         size: vk::DeviceSize,
     ) -> EmuResult<(vk::Buffer, vk::DeviceMemory, vk::DeviceSize)> {
-        let mut offset = self.scratch_offset.next_multiple_of(16);
-        let have = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let slot = self.frame_slot;
+        let mut offset = self.scratch_offset[slot].next_multiple_of(16);
+        let have = self.scratch[slot].as_ref().map(|s| s.size).unwrap_or(0);
         if offset + size > have {
-            if let Some(old) = self.scratch.take() {
-                if let Some((mem, _)) = self.scratch_mapped {
+            // Crescimento é raro: espera tudo antes de aposentar/destruir
+            // a arena antiga do slot (o outro slot pode estar em voo).
+            self.wait_pending()?;
+            if let Some(old) = self.scratch[slot].take() {
+                if let Some((mem, _)) = self.scratch_mapped[slot] {
                     if mem == old.memory {
                         // SAFETY: mapeamento nosso, ainda não desmapeado.
                         unsafe { self.device.unmap_memory(mem) };
-                        self.scratch_mapped = None;
+                        self.scratch_mapped[slot] = None;
                     }
                 }
                 self.retired_scratch.push(old);
@@ -2928,15 +3040,15 @@ impl VulkanGpu {
                 new_size,
                 vk::BufferUsageFlags::VERTEX_BUFFER,
             )?;
-            self.scratch = Some(VkBuffer {
+            self.scratch[slot] = Some(VkBuffer {
                 buffer,
                 memory,
                 size: new_size,
             });
             offset = 0;
         }
-        let s = self.scratch.as_ref().unwrap();
-        self.scratch_offset = offset + size;
+        let s = self.scratch[slot].as_ref().unwrap();
+        self.scratch_offset[slot] = offset + size;
         Ok((s.buffer, s.memory, offset))
     }
 
@@ -2951,14 +3063,15 @@ impl VulkanGpu {
         memory: vk::DeviceMemory,
         size: vk::DeviceSize,
     ) -> Option<*mut u8> {
-        if let Some((mem, ptr)) = self.scratch_mapped {
+        let slot = self.frame_slot;
+        if let Some((mem, ptr)) = self.scratch_mapped[slot] {
             if mem == memory {
                 return Some(ptr as *mut u8);
             }
             // SAFETY: mapeamento nosso anterior (arena aposentada fora do
             // caminho de `scratch_alloc`, por garantia).
             unsafe { self.device.unmap_memory(mem) };
-            self.scratch_mapped = None;
+            self.scratch_mapped[slot] = None;
         }
         // SAFETY: memória host-visible da arena de scratch.
         let ptr = unsafe {
@@ -2966,7 +3079,7 @@ impl VulkanGpu {
                 .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
                 .ok()?
         };
-        self.scratch_mapped = Some((memory, ptr as usize));
+        self.scratch_mapped[slot] = Some((memory, ptr as usize));
         Some(ptr as *mut u8)
     }
 
@@ -3025,7 +3138,7 @@ impl VulkanGpu {
     /// transformação é da GPU, nada a converter na CPU).
     fn upload_range_copy(&mut self, src_bytes: &[u8]) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let (buffer, memory, offset) = self.scratch_alloc(src_bytes.len() as vk::DeviceSize)?;
-        let arena_size = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3065,7 +3178,7 @@ impl VulkanGpu {
         let h = self.rt_extent.height as f32;
         // Mapeamento persistente da arena (uma vez por memória, não por
         // draw): o ponteiro base + offset do `scratch_alloc`.
-        let arena_size = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3906,7 +4019,7 @@ impl VulkanGpu {
         }
         let count = (bytes.len() / 28) as u32;
         let (buffer, memory, offset) = self.scratch_alloc(bytes.len() as vk::DeviceSize).ok()?;
-        let arena_size = self.scratch.as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let base = self.scratch_write_ptr(memory, arena_size)?;
         // SAFETY: arena host-visible + coerente; intervalo recém-alocado.
         unsafe {
@@ -3979,13 +4092,15 @@ impl VulkanGpu {
         } else {
             None
         };
-        // Pipelining: o frame anterior pode estar em voo na GPU — espera
-        // ele terminar ANTES de zerar a arena e regravar o mesmo cmd
-        // (sobrepõe a execução GPU dele com a execução do guest até aqui).
-        self.wait_pending()?;
-        // A arena de scratch é por frame: o frame anterior já foi
-        // submetido + esperado, então o reuso é seguro.
-        self.scratch_offset = 0;
+        // Pipelining (2 frames em voo): espera só a fence DESTE slot
+        // (o submit de 2 frames atrás) — o frame anterior (outro slot)
+        // segue na GPU enquanto gravamos este, sobrepondo CPU e GPU.
+        let slot = self.frame_slot;
+        self.wait_frame_slot(slot)?;
+        // Arena de scratch DO SLOT: o frame anterior usou a do outro
+        // slot, então zerar a deste só é seguro após a fence dele
+        // (esperada acima).
+        self.scratch_offset[slot] = 0;
         // Drena os buffers de scratch aposentados no frame anterior:
         // o command buffer do frame anterior foi submetido + esperado
         // (fence) no fim de `record_and_submit_frame`, então nenhum
@@ -3997,15 +4112,6 @@ impl VulkanGpu {
         // aposentava um buffer de 64 MB para sempre (OOM em ~130 s).
         // O dreno é por frame: o pico retido é no máximo os
         // aposentados de UM frame, não o acumulado do processo.
-        if !self.retired_scratch.is_empty() {
-            for s in self.retired_scratch.drain(..) {
-                // SAFETY: buffer e memória válidos; sem draws em voo.
-                unsafe {
-                    self.device.destroy_buffer(s.buffer, None);
-                    self.device.free_memory(s.memory, None);
-                }
-            }
-        }
         let draws = std::mem::take(&mut self.pending_draws);
         // Resolve pipelines e vertex buffers antes de gravar (empréstimo
         // mutável); o registro depois só lê os valores resolvidos.
@@ -4298,7 +4404,7 @@ impl VulkanGpu {
             max_depth: 1.0,
         });
         let device = &self.device;
-        let cmd = self.cmd;
+        let cmd = self.frame_cmds[slot];
         // SAFETY: command buffer com RESET_COMMAND_BUFFER; objetos válidos.
         unsafe {
             device
@@ -4660,7 +4766,8 @@ impl VulkanGpu {
             } else {
                 None
             };
-            self.submit_frame()?;
+            self.submit_frame_slot(slot)?;
+            self.frame_slot ^= 1;
             if let Some(t) = prof_sub_t0 {
                 self.prof_submit_ns += t.elapsed().as_nanos() as u64;
             }
@@ -5650,6 +5757,7 @@ impl GpuBackend for VulkanGpu {
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
         self.frame_pending = false;
+        self.frame_pending_slot = [false, false];
         // Device idle: recolhe staging aposentado e slots do anel já.
         self.wait_pending()?;
         Ok(())
@@ -6019,12 +6127,19 @@ impl Drop for VulkanGpu {
             if let Some(rp) = self.render_pass_load_ccd.take() {
                 self.device.destroy_render_pass(rp, None);
             }
-            if let Some((mem, _)) = self.scratch_mapped.take() {
-                self.device.unmap_memory(mem);
+            for slot in 0..2 {
+                self.device.destroy_fence(self.frame_fences[slot], None);
+                self.device.destroy_semaphore(self.frame_image_available[slot], None);
+                self.device.destroy_semaphore(self.frame_render_finished[slot], None);
             }
-            if let Some(s) = self.scratch.take() {
-                self.device.destroy_buffer(s.buffer, None);
-                self.device.free_memory(s.memory, None);
+            for slot in 0..2 {
+                if let Some((mem, _)) = self.scratch_mapped[slot].take() {
+                    self.device.unmap_memory(mem);
+                }
+                if let Some(s) = self.scratch[slot].take() {
+                    self.device.destroy_buffer(s.buffer, None);
+                    self.device.free_memory(s.memory, None);
+                }
             }
             for s in self.retired_scratch.drain(..) {
                 self.device.destroy_buffer(s.buffer, None);
