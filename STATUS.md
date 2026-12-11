@@ -215,3 +215,20 @@ transição + o stretch (corrigido). Testes: emu-gpu 33/33 + device
 
 Pendências: revalidar no app após rebuild (CI) — corrida sem crash,
 aspecto correto, profile Teclado→Pad; meta 120 FPS e Batman 60 FPS.
+
+## Sondagem BATMAN.iso (2026-12-10 noite)
+
+- ISO monta (Joliet, volume "BATMAN"), exe `Data/Batman.exe` carrega e
+  roda: cria device D3D8, 420 texturas A8R8G8B8 com uploads reais
+  (archives `gamedata/binary/big/*.fat/.000`), DirectInput detectado.
+- Desenha ~7 quads RHW indexados/frame no logo (geometria/UV/texturas
+  sãos; readback intermediário: 3811 px não-negros) e evolui p/ ~47
+  draws/frame (698k draws, 14886 presents em 2,5 bi de instruções).
+- Screenshots de saída ficam pretos (3 cores): fade p/ tela de espera
+  ou loading de fase travado — motor cicla estados (Init/DeInit no
+  log do jogo) sem avançar mesmo com fake keys. Hipóteses seguintes:
+  janela de input (Enter) fora do polling, ou leitura de archive
+  esperando algo do HLE. Renderizador em si confirmado OK por synth
+  indexada RHW idêntica (vermelho puro) e pelos frames intermediários.
+- `CDAUDIO/CHASE4.WAV` sintético foi criado na pasta do Antz pelo
+  fallback de mmio (esperado pelo jogo; inofensivo).
