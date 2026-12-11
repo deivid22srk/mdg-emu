@@ -147,6 +147,16 @@ struct VkBuffer {
     size: vk::DeviceSize,
 }
 
+/// Alocação do UBO dinâmico da world_view (set 1): par (buffer mapeado
+/// persistentemente, descriptor set só deste buffer — range 64).
+struct UboAlloc {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    set: vk::DescriptorSet,
+    size: u64,
+    mapped: usize,
+}
+
 /// Uma textura real no device: imagem + memória + view + descriptor set
 /// (sampler combinado, atualizado na criação e válido enquanto a imagem
 /// existir — o layout é sempre `SHADER_READ_ONLY_OPTIMAL` fora das
@@ -479,6 +489,15 @@ pub struct VulkanGpu {
     textures: HashMap<GpuResource, VkTexture>,
     /// Layout de descriptor set das texturas (binding 0, sampler combinado).
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
+    /// Layout do set 1 (UBO da world_view p/ o VS de transformação).
+    ubo_set_layout: Option<vk::DescriptorSetLayout>,
+    /// UBOs dinâmicos por slot de frame (world_view por draw).
+    ubo_slots: [Vec<UboAlloc>; 2],
+    ubo_offsets: [u64; 2],
+    /// Alinhamento de offset dinâmico consultado no device
+    /// (`minUniformBufferOffsetAlignment`), nunca hardcoded.
+    ubo_align: u64,
+    retired_ubos: Vec<(vk::Buffer, vk::DeviceMemory)>,
     /// Pool dos descriptor sets das texturas (1024 sets).
     descriptor_pools: Vec<vk::DescriptorPool>,
     /// Sampler compartilhado (LINEAR, WRAP, só mip 0 — as texturas têm 1 mip).
@@ -1179,6 +1198,10 @@ impl VulkanGpu {
         let max_push = unsafe { instance.get_physical_device_properties(physical) }
             .limits
             .max_push_constants_size;
+        let ubo_align = unsafe { instance.get_physical_device_properties(physical) }
+            .limits
+            .min_uniform_buffer_offset_alignment
+            .max(16);
         Ok(Self {
             _entry: entry,
             instance,
@@ -1209,6 +1232,11 @@ impl VulkanGpu {
             frame_pending: false,
             textures: HashMap::new(),
             descriptor_set_layout: None,
+            ubo_set_layout: None,
+            ubo_slots: [Vec::new(), Vec::new()],
+            ubo_offsets: [0, 0],
+            ubo_align,
+            retired_ubos: Vec::new(),
             descriptor_pools: Vec::new(),
             sampler: None,
             blend: (false, Blend::One, Blend::Zero),
@@ -1296,9 +1324,12 @@ impl VulkanGpu {
             clear_pending: None,
             depth_clear_pending: None,
             stencil_clear_pending: None,
+            // Push constants do VS agora são 72 bytes (mat4+tci+viewer);
+            // a world_view foi para o UBO dinâmico. 72 <= 128 (mínimo
+            // garantido Vulkan 1.1), então o gate de 136 saiu — stock
+            // Adreno (128) volta a usar o VS de transformação.
             use_vs_transform: !device_name.to_lowercase().contains("llvmpipe")
-                && std::env::var_os("EMU_NO_VS").is_none()
-                && max_push >= 136,
+                && std::env::var_os("EMU_NO_VS").is_none(),
             no_modulate: std::env::var_os("EMU_NO_MODULATE").is_some(),
             // Fora do llvmpipe o `OpFMul` do FS funciona (mesmo gate do VS);
             // lá o MODULATE segue em 2 passes (ver `record_and_submit_frame`).
@@ -2000,6 +2031,14 @@ impl VulkanGpu {
                 self.device.free_memory(mem, None);
             }
         }
+        // UBOs aposentados por crescimento: com os dois fences esperados
+        // acima, nenhum cmd em voo os referencia.
+        for (buf, mem) in self.retired_ubos.drain(..) {
+            unsafe {
+                self.device.destroy_buffer(buf, None);
+                self.device.free_memory(mem, None);
+            }
+        }
         // Slots do anel cuja leitura já terminou voltam ao free-list
         // (com coalescência) — é a aposentadoria por slot do anel.
         if let Some(ring) = &mut self.staging_ring {
@@ -2023,6 +2062,14 @@ impl VulkanGpu {
         // Com os dois slots ociosos (e nada no cmd de upload), arenas
         // aposentadas por crescimento podem morrer já aqui — mantém o
         // pico retido limitado a um frame entre drenos.
+        if !self.frame_pending_slot[0] && !self.frame_pending_slot[1] && !self.frame_pending {
+            for (buf, mem) in self.retired_ubos.drain(..) {
+                unsafe {
+                    self.device.destroy_buffer(buf, None);
+                    self.device.free_memory(mem, None);
+                }
+            }
+        }
         if !self.frame_pending_slot[0]
             && !self.frame_pending_slot[1]
             && !self.frame_pending
@@ -2270,15 +2317,19 @@ impl VulkanGpu {
             return Ok(l);
         }
         let set_layout = self.descriptor_set_layout()?;
-        // Push constants do VS de transformação (mat4 ajustada, 64 bytes)
-        // — layout compartilhado com todos os pipelines; quem não usa
+        let ubo_layout = self.ubo_set_layout()?;
+        // Push constants do VS de transformação: 72 bytes (mat4 ajustada
+        // + tci + viewer) — cabe no mínimo garantido de 128 em qualquer
+        // device 1.1. A world_view (64B) vai no UBO dinâmico (set 1).
+        // Layout compartilhado com todos os pipelines; quem não usa
         // simplesmente não empurra nada.
         let push_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX)
             .offset(0)
-            .size(if self.use_vs_transform { 136 } else { 64 });
+            .size(if self.use_vs_transform { 72 } else { 64 });
+        let layouts = [set_layout, ubo_layout];
         let ci = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(std::slice::from_ref(&set_layout))
+            .set_layouts(&layouts)
             .push_constant_ranges(std::slice::from_ref(&push_range));
         // SAFETY: create_info válido (um set layout).
         let layout = unsafe { self.device.create_pipeline_layout(&ci, None) }
@@ -2307,6 +2358,130 @@ impl VulkanGpu {
         Ok(layout)
     }
 
+
+    /// Layout do set 1: binding 0 = UBO da world_view (vertex).
+    fn ubo_set_layout(&mut self) -> EmuResult<vk::DescriptorSetLayout> {
+        if let Some(l) = self.ubo_set_layout {
+            return Ok(l);
+        }
+        let binding = vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX);
+        let ci = vk::DescriptorSetLayoutCreateInfo::default()
+            .bindings(std::slice::from_ref(&binding));
+        // SAFETY: create_info válido.
+        let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
+            .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout(ubo): {e}")))?;
+        self.ubo_set_layout = Some(layout);
+        Ok(layout)
+    }
+
+    /// Cria uma alocação UBO nova para o slot (buffer mapeado persistente +
+    /// descriptor set apontando os primeiros 64 bytes; offsets dinâmicos
+    /// selecionam a cópia de cada draw).
+    fn ubo_new_alloc(&mut self, slot: usize, size: u64) -> EmuResult<()> {
+        let (buffer, memory) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            size,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+        )?;
+        // Mapeamento persistente (como a arena de scratch).
+        let mapped = unsafe {
+            self.device
+                .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("map_memory(ubo): {e}")))?
+        } as usize;
+        let layout = self.ubo_set_layout()?;
+        let pool = self.descriptor_pool_current()?;
+        let ai = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool)
+            .set_layouts(std::slice::from_ref(&layout));
+        // SAFETY: pool/layout válidos.
+        let sets = unsafe { self.device.allocate_descriptor_sets(&ai) }
+            .map_err(|e| EmuError::Gpu(format!("allocate_descriptor_sets(ubo): {e}")))?;
+        let set = sets[0];
+        let info = vk::DescriptorBufferInfo::default()
+            .buffer(buffer)
+            .offset(0)
+            .range(64);
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+            .buffer_info(std::slice::from_ref(&info));
+        // SAFETY: set/info válidos.
+        unsafe { self.device.update_descriptor_sets(&[write], &[]) };
+        self.ubo_slots[slot].push(UboAlloc {
+            buffer,
+            memory,
+            set,
+            size,
+            mapped,
+        });
+        self.ubo_offsets[slot] = 0;
+        Ok(())
+    }
+
+    /// Escreve a world_view do draw no UBO do slot (offset dinâmico
+    /// alinhado a `minUniformBufferOffsetAlignment` consultado no init)
+    /// e devolve (set, offset) p/ amarrar no draw. Overflow no meio do
+    /// frame aloca um UBO/set NOVOS (os binds já gravados seguem
+    /// referenciando o antigo, aposentado após os fences).
+    fn ubo_write_wv(
+        &mut self,
+        slot: usize,
+        wv: &[f32; 16],
+    ) -> EmuResult<(vk::DescriptorSet, u32)> {
+        let align = self.ubo_align.max(16);
+        if self.ubo_slots[slot].is_empty() {
+            self.ubo_new_alloc(slot, 1 << 20)?;
+        }
+        let mut off = self.ubo_offsets[slot].next_multiple_of(align);
+        let cur_size = self.ubo_slots[slot].last().unwrap().size;
+        if off + 64 > cur_size {
+            let new_size = (cur_size * 4).min(64 << 20);
+            if new_size <= cur_size {
+                // Teto absoluto: espera tudo e reusa do zero (o cmd em
+                // gravação ainda não foi submetido; binds anteriores ao
+                // mesmo set com offsets antigos ficam inválidos — só
+                // acontece com >1M draws de transform/frame, irreal).
+                self.wait_pending()?;
+                let first = self.ubo_slots[slot].remove(0);
+                unsafe {
+                    self.device.unmap_memory(first.memory);
+                    self.device.destroy_buffer(first.buffer, None);
+                    self.device.free_memory(first.memory, None);
+                }
+                self.ubo_offsets[slot] = 0;
+                off = 0;
+            } else {
+                let old = self.ubo_slots[slot].pop().unwrap();
+                unsafe { self.device.unmap_memory(old.memory) };
+                self.retired_ubos.push((old.buffer, old.memory));
+                self.ubo_new_alloc(slot, new_size)?;
+                off = 0;
+            }
+        }
+        let alloc = self.ubo_slots[slot].last().unwrap();
+        let set = alloc.set;
+        let mapped = alloc.mapped;
+        // SAFETY: slot dentro do buffer mapeado (verificado acima);
+        // `wv` são 16 floats válidos do chamador.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                wv.as_ptr() as *const u8,
+                (mapped + off as usize) as *mut u8,
+                64,
+            );
+        }
+        self.ubo_offsets[slot] = off + 64;
+        Ok((set, off as u32))
+    }
+
     /// Cria UM pool de 1024 sets com `FREE_DESCRIPTOR_SET` e o registra
     /// (o último da lista é o corrente). Pools extras são criados sob
     /// demanda quando o corrente lota — estourar o pool nunca derruba a
@@ -2315,9 +2490,13 @@ impl VulkanGpu {
         let size = vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1024);
+        let ubo_size = vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+            .descriptor_count(64);
+        let pool_sizes = [size, ubo_size];
         let ci = vk::DescriptorPoolCreateInfo::default()
             .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
-            .pool_sizes(std::slice::from_ref(&size))
+            .pool_sizes(&pool_sizes)
             .max_sets(1024);
         // SAFETY: create_info válido.
         let pool = unsafe { self.device.create_descriptor_pool(&ci, None) }
@@ -4101,6 +4280,7 @@ impl VulkanGpu {
         // slot, então zerar a deste só é seguro após a fence dele
         // (esperada acima).
         self.scratch_offset[slot] = 0;
+        self.ubo_offsets[slot] = 0;
         // Drena os buffers de scratch aposentados no frame anterior:
         // o command buffer do frame anterior foi submetido + esperado
         // (fence) no fim de `record_and_submit_frame`, então nenhum
@@ -4134,6 +4314,8 @@ impl VulkanGpu {
             // Variante do draw: 0 = CPU (`prepara_vertices`), 1 = VS de
             // transformação, 2 = VS RHW (escala via push constants).
             u8,
+            // UBO dinâmico da world_view (só variant 1): (set, offset).
+            Option<(vk::DescriptorSet, u32)>,
         )> = Vec::with_capacity(draws.len());
         for d in draws {
             // A textura pode ter sido destruída depois do Draw: nesse caso
@@ -4378,7 +4560,33 @@ impl VulkanGpu {
                         let s = 20 + tex.tex_dim() * 4;
                         (s, src_bytes.len() / d.stride as usize * s as usize)
                     };
-                    prepared.push((d, p, buf, off, descriptor_set, modulate, prep_stride, prep_bytes, variant));
+                    // UBO da world_view (só variant 1): escrita já na
+                    // fase de resolve (o loop de gravação tem borrow
+                    // imutável do device). Falha aqui = draw ignorado.
+                    let ubo_info = if variant == 1 && d.transform.is_some() {
+                        let wv = d.world_view.unwrap_or([0.0; 16]);
+                        match self.ubo_write_wv(slot, &wv) {
+                            Ok(v) => Some(v),
+                            Err(e) => {
+                                eprintln!("[vulkan] draw ignorado (ubo): {e}");
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    prepared.push((
+                        d,
+                        p,
+                        buf,
+                        off,
+                        descriptor_set,
+                        modulate,
+                        prep_stride,
+                        prep_bytes,
+                        variant,
+                        ubo_info,
+                    ));
                 }
                 Err(e) => {
                     eprintln!("[vulkan] draw ignorado: {e}");
@@ -4512,7 +4720,18 @@ impl VulkanGpu {
             // na ordem dos draws e o draw fundido as rasteriza em sequência).
             let mut pi = 0usize;
             while pi < prepared.len() {
-                let (d, pipeline, vb_buf, vb_off, descriptor_set, modulate, prep_stride, prep_bytes, draw_kind) =
+                let (
+                    d,
+                    pipeline,
+                    vb_buf,
+                    vb_off,
+                    descriptor_set,
+                    modulate,
+                    prep_stride,
+                    prep_bytes,
+                    draw_kind,
+                    ubo_info,
+                ) =
                     &prepared[pi];
                 let mut run_end = pi + 1;
                 let mut total_count = d.vertex_count;
@@ -4523,7 +4742,8 @@ impl VulkanGpu {
                 // vertex_offset; não-indexados são pixel-idênticos no A/B.
                 if modulate.is_none() && self.merge_draws && d.ib.is_none() && *draw_kind != 1 {
                     while run_end < prepared.len() {
-                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn) = &prepared[run_end];
+                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn, _ubon) =
+                            &prepared[run_end];
                         if mn.is_some() || *kindn == 1 || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
                             break;
                         }
@@ -4587,23 +4807,34 @@ impl VulkanGpu {
                 if *draw_kind == 1 {
                     if let Some(m) = &d.transform {
                         let adj = adjusted_matrix(m);
-                        let wv = d.world_view.unwrap_or([0.0; 16]);
                         let tci = (d.texcoord_index >> 16) & 0xFFFF;
                         let viewer = if d.local_viewer { 1u32 } else { 0u32 };
-                        let key = PushKey::Xform(adj, wv, tci, viewer);
+                        // world_view já escrita no UBO dinâmico na fase
+                        // de resolve (ver `prepared`); aqui só amarra o
+                        // set 1 com o offset dinâmico do draw.
+                        if let Some((ubo_set, dyn_off)) = ubo_info {
+                            if let Some(layout) = self.pipeline_layout {
+                                device.cmd_bind_descriptor_sets(
+                                    cmd,
+                                    vk::PipelineBindPoint::GRAPHICS,
+                                    layout,
+                                    1,
+                                    std::slice::from_ref(ubo_set),
+                                    &[*dyn_off],
+                                );
+                            }
+                        }
+                        let key = PushKey::Xform(adj, tci, viewer);
                         if last_push != Some(key) {
                             if let Some(layout) = self.pipeline_layout {
-                                let mut words = [0u32; 34];
+                                let mut words = [0u32; 18];
                                 for (i, f) in adj.iter().enumerate() {
                                     words[i] = f.to_bits();
                                 }
-                                for (i, f) in wv.iter().enumerate() {
-                                    words[16 + i] = f.to_bits();
-                                }
-                                words[32] = tci;
-                                words[33] = viewer;
+                                words[16] = tci;
+                                words[17] = viewer;
                                 let bytes = unsafe {
-                                    std::slice::from_raw_parts(words.as_ptr() as *const u8, 136)
+                                    std::slice::from_raw_parts(words.as_ptr() as *const u8, 72)
                                 };
                                 device.cmd_push_constants(
                                     cmd,
@@ -6128,6 +6359,19 @@ impl Drop for VulkanGpu {
                 self.device.destroy_render_pass(rp, None);
             }
             for slot in 0..2 {
+                for a in self.ubo_slots[slot].drain(..) {
+                    self.device.destroy_buffer(a.buffer, None);
+                    self.device.free_memory(a.memory, None);
+                }
+            }
+            for (buf, mem) in self.retired_ubos.drain(..) {
+                self.device.destroy_buffer(buf, None);
+                self.device.free_memory(mem, None);
+            }
+            if let Some(l) = self.ubo_set_layout.take() {
+                self.device.destroy_descriptor_set_layout(l, None);
+            }
+            for slot in 0..2 {
                 self.device.destroy_fence(self.frame_fences[slot], None);
                 self.device.destroy_semaphore(self.frame_image_available[slot], None);
                 self.device.destroy_semaphore(self.frame_render_finished[slot], None);
@@ -6428,7 +6672,7 @@ fn gen_texcoord(
 /// Chave do último push de constantes (transformação ou escala RHW).
 #[derive(Clone, Copy, PartialEq)]
 enum PushKey {
-    Xform([f32; 16], [f32; 16], u32, u32),
+    Xform([f32; 16], u32, u32),
     Rhw(f32, f32),
 }
 
