@@ -17,6 +17,7 @@ fn main() {
         width: 320,
         height: 200,
         driver_path: None,
+        pipeline_cache_path: None,
     };
     let mut gpu = match emu_gpu::VulkanGpu::new(cfg) {
         Ok(g) => g,

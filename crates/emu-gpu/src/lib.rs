@@ -9,9 +9,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod android_driver;
+pub mod astc;
 pub mod null;
 pub mod spirv;
 pub mod vulkan;
 
 pub use null::NullGpu;
-pub use vulkan::{SurfaceKind, VulkanConfig, VulkanGpu};
+pub use vulkan::{DeviceCapabilities, SurfaceKind, VulkanConfig, VulkanGpu};

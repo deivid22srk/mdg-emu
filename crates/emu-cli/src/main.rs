@@ -60,6 +60,7 @@ fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
         width: w,
         height: h,
         driver_path: None,
+        pipeline_cache_path: None,
     })?;
     println!("dispositivo: {}", gpu.init()?);
     println!("extensão: {:?}", gpu.extent());
@@ -101,6 +102,7 @@ fn cmd_headless_frame(args: &[String]) -> Result<(), emu_api::EmuError> {
         width: 320,
         height: 200,
         driver_path: None,
+        pipeline_cache_path: None,
     })?;
     println!("dispositivo: {}", gpu.init()?);
     gpu.clear_and_present(ClearColor {
@@ -478,6 +480,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     width: w,
                     height: h,
                     driver_path: None,
+                    pipeline_cache_path: None,
                 }) {
                     Ok(mut gpu) => {
                         match gpu.init() {
@@ -504,6 +507,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             width: w,
             height: h,
             driver_path: None,
+            pipeline_cache_path: None,
         }) {
             Ok(mut gpu) => match gpu.init() {
                 Ok(name) => {

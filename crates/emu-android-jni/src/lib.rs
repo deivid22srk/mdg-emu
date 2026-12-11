@@ -365,6 +365,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 width: display_w,
                 height: display_h,
                 driver_path: requested_driver.clone(),
+                pipeline_cache_path: None,
             };
             match emu_gpu::VulkanGpu::new(cfg) {
                 Ok(mut gpu) => {

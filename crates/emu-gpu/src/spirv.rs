@@ -791,12 +791,41 @@ pub fn volume_fs() -> Vec<u32> {
     sampled_fs(2)
 }
 
+/// FS texturizado com MODULATE de verdade: `out = difusa * textura(uv)`
+/// (o `OpFMul` executa no shader). É o caminho de UM passe do stage 0
+/// do D3D8, usado em devices onde a aritmética float do FS funciona
+/// (fora do llvmpipe — ver `textured_fs`); no llvmpipe o backend mantém
+/// o fallback em dois passes com blend `DST_COLOR`. Pixel-idêntico ao
+/// caminho antigo: o passe 2 antigo fazia `difusa * DST_COLOR(texel)`
+/// com `dst=ZERO`, incluindo o canal alfa — exatamente este `FMul`.
+pub fn modulated_fs() -> Vec<u32> {
+    sampled_fs_modulated(1)
+}
+
+/// Como `modulated_fs`, para cubemaps (`vec3`).
+pub fn modulated_cube_fs() -> Vec<u32> {
+    sampled_fs_modulated(3)
+}
+
+/// Como `modulated_fs`, para volumes 3D (`vec3`).
+pub fn modulated_volume_fs() -> Vec<u32> {
+    sampled_fs_modulated(2)
+}
+
 /// FS texturizado genérico: `dim` é a dimensão SPIR-V da imagem
 /// (1 = 2D, 2 = 3D, 3 = Cube); a coordenada é `vec2` para 2D e
 /// `vec3` para 3D/Cube. A view da textura ligada tem que ter o mesmo
 /// tipo (`TYPE_2D`/`TYPE_3D`/`TYPE_CUBE`) — o Vulkan valida na
 /// criação do pipeline.
 fn sampled_fs(dim: u32) -> Vec<u32> {
+    sampled_fs_impl(dim, false)
+}
+
+fn sampled_fs_modulated(dim: u32) -> Vec<u32> {
+    sampled_fs_impl(dim, true)
+}
+
+fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
     debug_assert!((1..=3).contains(&dim));
     let coord_dim = if dim == 1 { 2 } else { 3 };
     let mut b = Builder::new();
@@ -881,7 +910,16 @@ fn sampled_fs(dim: u32) -> Vec<u32> {
     b.instr(op::LOAD, &[sampled_image, sampled, tex]);
     let texel = b.id();
     b.instr(op::IMAGE_SAMPLE_IMPLICIT_LOD, &[vec4, texel, sampled, uv]);
-    b.instr(op::STORE, &[out_col, texel]);
+    let out = if modulate {
+        // MODULATE em 1 passe: `difusa * texel` (ver `modulated_fs`).
+        // `_col` (load acima) é a difusa interpolada.
+        let prod = b.id();
+        b.instr(op::F_MUL, &[vec4, prod, _col, texel]);
+        prod
+    } else {
+        texel
+    };
+    b.instr(op::STORE, &[out_col, out]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 
@@ -1076,6 +1114,19 @@ mod tests {
         }
         // O 2D continua Dim=1 (regressão do refactor).
         assert_eq!(dim_of(&textured_fs()), Some(1));
+    }
+
+    #[test]
+    fn fs_modulado_multiplica_difusa_por_texel() {
+        // O caminho de 1 passe (fora do llvmpipe) tem de amostrar E
+        // multiplicar: sem o `OpFMul` ele voltaria a ser o FS do passe 1
+        // do caminho antigo (só texel) e a difusa sumiria.
+        let has = |words: &[u32], op: u16| words.iter().any(|w| (*w & 0xffff) as u16 == op);
+        for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
+            validate_module(&words).unwrap();
+            assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
+            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
+        }
     }
 
     #[test]
