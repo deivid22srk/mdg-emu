@@ -145,6 +145,9 @@ struct VkBuffer {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     size: vk::DeviceSize,
+    /// Mapping persistente (endereço base, 0 = não mapeado): snapshots
+    /// e scans de IB leem daqui sem map/unmap por chamada.
+    mapped_base: usize,
 }
 
 /// Alocação do UBO dinâmico da world_view (set 1): par (buffer mapeado
@@ -3233,6 +3236,7 @@ impl VulkanGpu {
                 buffer,
                 memory,
                 size: new_size,
+                mapped_base: 0,
             });
             offset = 0;
         }
@@ -3987,14 +3991,23 @@ impl VulkanGpu {
         }
         let (mem, len) = (vb.memory, (end - start) as u64);
         // SAFETY: memória host-visible + coerente; intervalo verificado.
+        // Com mapping persistente, copia direto dele (sem map/unmap).
         let bytes = unsafe {
-            let ptr = self
-                .device
-                .map_memory(mem, start as u64, len, vk::MemoryMapFlags::empty())
-                .ok()?;
             let mut bytes = vec![0u8; len as usize];
-            std::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), len as usize);
-            self.device.unmap_memory(mem);
+            if vb.mapped_base != 0 {
+                std::ptr::copy_nonoverlapping(
+                    (vb.mapped_base + start) as *const u8,
+                    bytes.as_mut_ptr(),
+                    len as usize,
+                );
+            } else {
+                let ptr = self
+                    .device
+                    .map_memory(mem, start as u64, len, vk::MemoryMapFlags::empty())
+                    .ok()?;
+                std::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), len as usize);
+                self.device.unmap_memory(mem);
+            }
             bytes
         };
         if self.vb_snapshot_bytes > 128 * 1024 * 1024 {
@@ -4071,6 +4084,7 @@ impl VulkanGpu {
                 return whole(vb_size);
             };
             let (ib_mem, ib_size) = (ibbuf.memory, ibbuf.size);
+            let ib_mapped = ibbuf.mapped_base;
             let is32 = index_format == 102;
             let isz: u64 = if is32 { 4 } else { 2 };
             let startb = first_index as u64 * isz;
@@ -4081,30 +4095,51 @@ impl VulkanGpu {
             // SAFETY: memória host-visible + coerente; intervalo verificado.
             let (mut lo, mut hi): (i64, i64) = (i64::MAX, i64::MIN);
             let read_ok = unsafe {
-                match self
-                    .device
-                    .map_memory(ib_mem, startb, endb - startb, vk::MemoryMapFlags::empty())
-                {
-                    Ok(p) => {
-                        let base = p as *const u8;
-                        let n = ((endb - startb) / isz) as usize;
-                        for i in 0..n {
-                            let idx = if is32 {
-                                (base.add(i * 4) as *const u32).read() as i64
-                            } else {
-                                (base.add(i * 2) as *const u16).read() as i64
-                            };
-                            if idx < lo {
-                                lo = idx;
-                            }
-                            if idx > hi {
-                                hi = idx;
-                            }
+                if ib_mapped != 0 {
+                    let base = (ib_mapped + startb as usize) as *const u8;
+                    let n = ((endb - startb) / isz) as usize;
+                    for i in 0..n {
+                        let idx = if is32 {
+                            (base.add(i * 4) as *const u32).read() as i64
+                        } else {
+                            (base.add(i * 2) as *const u16).read() as i64
+                        };
+                        if idx < lo {
+                            lo = idx;
                         }
-                        self.device.unmap_memory(ib_mem);
-                        n > 0
+                        if idx > hi {
+                            hi = idx;
+                        }
                     }
-                    Err(_) => false,
+                    n > 0
+                } else {
+                    match self.device.map_memory(
+                        ib_mem,
+                        startb,
+                        endb - startb,
+                        vk::MemoryMapFlags::empty(),
+                    ) {
+                        Ok(p) => {
+                            let base = p as *const u8;
+                            let n = ((endb - startb) / isz) as usize;
+                            for i in 0..n {
+                                let idx = if is32 {
+                                    (base.add(i * 4) as *const u32).read() as i64
+                                } else {
+                                    (base.add(i * 2) as *const u16).read() as i64
+                                };
+                                if idx < lo {
+                                    lo = idx;
+                                }
+                                if idx > hi {
+                                    hi = idx;
+                                }
+                            }
+                            self.device.unmap_memory(ib_mem);
+                            n > 0
+                        }
+                        Err(_) => false,
+                    }
                 }
             };
             if !read_ok || lo == i64::MAX {
@@ -4234,6 +4269,7 @@ impl VulkanGpu {
             return Ok(()); // recurso destruído ou de outro backend; ignora
         };
         let memory = vb.memory;
+        let mapped_base = vb.mapped_base;
         let end = offset.saturating_add(data.len() as u64);
         if end > vb.size {
             eprintln!(
@@ -4244,13 +4280,23 @@ impl VulkanGpu {
             return Ok(());
         }
         // SAFETY: memória host-visible + coerente; intervalo verificado.
+        // Com mapping persistente, escreve direto nele (sem segundo map
+        // no mesmo buffer — Turnip segfaulta com map duplo).
         unsafe {
-            let ptr = self
-                .device
-                .map_memory(memory, offset, data.len() as u64, vk::MemoryMapFlags::empty())
-                .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-            self.device.unmap_memory(memory);
+            if mapped_base != 0 {
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    (mapped_base + offset as usize) as *mut u8,
+                    data.len(),
+                );
+            } else {
+                let ptr = self
+                    .device
+                    .map_memory(memory, offset, data.len() as u64, vk::MemoryMapFlags::empty())
+                    .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+                self.device.unmap_memory(memory);
+            }
         }
         // O conteúdo mudou: a próxima passada tira um snapshot novo.
         *self.vb_versions.entry(buffer).or_insert(0) += 1;
@@ -4516,29 +4562,42 @@ impl VulkanGpu {
                     Some(vb) => {
                         let mem = vb.memory;
                         let size = vb.size;
+                        let vb_mapped = vb.mapped_base;
                         if size == 0 || size > 64 * 1024 * 1024 {
                             continue;
                         }
-                        // SAFETY: memória host-visible + coerente.
+                        // SAFETY: memória host-visible + coerente. Com
+                        // mapping persistente, copia direto dele.
                         let bytes = unsafe {
-                            let ptr = match self.device.map_memory(
-                                mem,
-                                0,
-                                size,
-                                vk::MemoryMapFlags::empty(),
-                            ) {
-                                Ok(p) => p,
-                                Err(_) => continue,
-                            };
                             let mut b = vec![0u8; size as usize];
-                            std::ptr::copy_nonoverlapping(
-                                ptr as *const u8,
-                                b.as_mut_ptr(),
-                                size as usize,
-                            );
-                            self.device.unmap_memory(mem);
-                            b
+                            if vb_mapped != 0 {
+                                std::ptr::copy_nonoverlapping(
+                                    vb_mapped as *const u8,
+                                    b.as_mut_ptr(),
+                                    size as usize,
+                                );
+                                Some(b)
+                            } else {
+                                match self.device.map_memory(
+                                    mem,
+                                    0,
+                                    size,
+                                    vk::MemoryMapFlags::empty(),
+                                ) {
+                                    Ok(p) => {
+                                        std::ptr::copy_nonoverlapping(
+                                            p as *const u8,
+                                            b.as_mut_ptr(),
+                                            size as usize,
+                                        );
+                                        self.device.unmap_memory(mem);
+                                        Some(b)
+                                    }
+                                    Err(_) => None,
+                                }
+                            }
                         };
+                        let Some(bytes) = bytes else { continue };
                         vb_bytes = bytes;
                         let s = d.vb_range.0.min(vb_bytes.len());
                         let e = d.vb_range.1.min(vb_bytes.len());
@@ -5747,10 +5806,21 @@ impl GpuBackend for VulkanGpu {
         )?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
+        // Mapping persistente p/ Vertex/Index (snapshot/scan leem sem
+        // map/unmap por chamada; Constant segue no caminho atual).
+        let mapped_base = if matches!(desc.usage, BufferUsage::Vertex | BufferUsage::Index) {
+            // SAFETY: memória host-visible recém-alocada, ainda sem uso.
+            unsafe { self.device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) }
+                .map(|p| p as usize)
+                .unwrap_or(0)
+        } else {
+            0
+        };
         self.buffers.insert(r, VkBuffer {
             buffer,
             memory,
             size,
+            mapped_base,
         });
         Ok(r)
     }
@@ -6206,6 +6276,9 @@ impl GpuBackend for VulkanGpu {
             let _ = self.wait_pending();
             // SAFETY: buffer e memória válidos, nada em voo os lendo.
             unsafe {
+                if vb.mapped_base != 0 {
+                    self.device.unmap_memory(vb.memory);
+                }
                 self.device.destroy_buffer(vb.buffer, None);
                 self.device.free_memory(vb.memory, None);
             }
@@ -6323,6 +6396,9 @@ impl Drop for VulkanGpu {
                 self.device.free_memory(mem, None);
             }
             for (_, vb) in self.buffers.drain() {
+                if vb.mapped_base != 0 {
+                    self.device.unmap_memory(vb.memory);
+                }
                 self.device.destroy_buffer(vb.buffer, None);
                 self.device.free_memory(vb.memory, None);
             }

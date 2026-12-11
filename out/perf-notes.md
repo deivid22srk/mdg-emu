@@ -516,3 +516,28 @@
   VkBuffer); miss copia do mapping persistente (mesmos
   bytes, sem map/unmap); fallback ao caminho atual se o
   mapping inicial falhar. Sem mudanca de semantica.
+- Passo (b) implementado: mapping persistente por VB/IB na
+  criacao (Vertex/Index; Constant segue no caminho atual),
+  ponteiro no VkBuffer (0 = fallback), unmap no destroy e
+  no Drop. Snapshot miss, scan de IB e UpdateBuffer
+  leem/escrevem pelo mapping. Bug da 1a versao: upload/
+  readback faziam um SEGUNDO map_memory no mesmo buffer
+  (segfault no Turnip, localizado via gdb: PC no driver,
+  x2=84) — os tres call sites agora roteiam pelo ptr
+  persistente; checkpoints de debug removidos.
+- A/B vs race-gpu0 (mesma trajetoria): snapshot 1.35s ->
+  0.47s (-65%; misses identicos: 84,473 / 276.1MB, ~16us ->
+  ~5.6us por miss), range 0.57s -> 0.31s, emitenq 2.35s ->
+  1.19s (a queda fecha com snapshot+range), snapcalls/
+  snaphits/snapmb/recdraws identicos; dispatches -7;
+  screenshot RMSE 0.0111 (timing), 97,279 cores. Wall
+  termico nao comparavel (47.56 -> 41.75s).
+- Validacao: build limpo; emu-gpu plain 52/52; exec
+  EMU_TEST_VULKAN=1: 50 passed + 2 falhas cubemap
+  pre-existentes (identicas na base limpa via stash);
+  emu-core 297/0; Batman idioma integra (2058 cores);
+  synth4 exato.
+- PROXIMO GARGALO (sem iniciar): Present/record (cmd
+  ~1.0s de gravacao por draw + submit ~0.46s) e o
+  Lock/Unlock de VB (57,322 chamadas, 1.18s); depois o
+  residuo do loop principal medido no Round 8.
