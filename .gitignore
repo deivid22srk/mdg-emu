@@ -9,3 +9,13 @@ _emu/
 !android/app/src/main/res/mipmap-*/ic_launcher_round.png
 !android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
 /out
+
+# --- React Native / Node -------------------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-error.log
+.metro-health-check*
+*.tsbuildinfo
+# Artifacts de bundling gerados pelo plugin RN no build Android.
+android/app/build/generated/assets/react/
+android/app/build/generated/sourcemaps/react/

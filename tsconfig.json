@@ -1,0 +1,19 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["src/**/*", "index.js", "App.tsx", "__tests__/**/*"],
+  "exclude": [
+    "node_modules",
+    "android",
+    "crates",
+    "site",
+    "docs",
+    "scripts",
+    "tools",
+    "xtask"
+  ]
+}
