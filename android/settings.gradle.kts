@@ -31,7 +31,10 @@ plugins {
 }
 
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    // PREFER_PROJECT: o plugin `com.facebook.react` adiciona repositórios
+    // Maven nos projetos (mirror reactnative.dev + Central/Google) — o modo
+    // estrito FAIL_ON_PROJECT_REPOS rejeitaria o build do RN.
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
         google()
         mavenCentral()
