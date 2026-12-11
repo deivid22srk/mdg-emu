@@ -4147,12 +4147,6 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         for t in due {
             match t.kind {
                 TimerKind::Function => {
-                    if std::env::var_os("EMU_DRAWLOG").is_some() {
-                        eprintln!(
-                            "[dbg-timer] fire id={} cb={:#x} user={:#x} delay={}ms insn={}",
-                            t.id, t.callback, t.user, t.delay_ms, self.instructions
-                        );
-                    }
                     // TimeProc(uTimerID, uMsg=0, dwUser, dw1=0, dw2=0).
                     let _ = self.call_guest(t.callback, &[t.id, 0, t.user, 0, 0]);
                 }
@@ -6877,12 +6871,6 @@ impl HleContext for Machine {
     }
 
     fn timer_set_event(&mut self, delay_ms: u32, callback: u32, user: u32, flags: u32) -> u32 {
-        if std::env::var_os("EMU_DRAWLOG").is_some() {
-            eprintln!(
-                "[dbg-timer] set delay={}ms cb={callback:#x} user={user:#x} flags={flags:#x}",
-                delay_ms
-            );
-        }
         let delay_ms = delay_ms.max(1);
         let kind = match flags & 0x30 {
             0x10 => TimerKind::EventSet,
