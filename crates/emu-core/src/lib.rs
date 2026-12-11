@@ -2773,7 +2773,10 @@ pub struct Machine {
     /// Tabela de arquivos (VFS).
     pub files: FileTable,
     /// *File mappings* (`CreateFileMappingA`): mapping handle -> bytes do arquivo.
-    pub file_mappings: std::collections::HashMap<u32, Vec<u8>>,
+    /// Mapping id → handle de arquivo do VFS (o conteúdo é relido no
+    /// `MapViewOfFile`, nunca snapshot no create: um mapping criado
+    /// antes das escritas e visto depois precisa ver os dados novos).
+    pub file_mappings: std::collections::HashMap<u32, u32>,
     /// Views mapeadas: endereço no guest -> (mapping, tamanho).
     pub file_views: Vec<(u32, u32, u32)>,
     /// Próximo handle de mapping.
@@ -6560,16 +6563,19 @@ impl HleContext for Machine {
         self.files.read_all(handle)
     }
     fn file_mapping_create(&mut self, handle: u32) -> u32 {
-        let Some(data) = self.files.read_all(handle) else {
+        if self.files.read_all(handle).is_none() {
             return 0;
-        };
+        }
         let h = self.next_mapping;
         self.next_mapping += 1;
-        self.file_mappings.insert(h, data);
+        self.file_mappings.insert(h, handle);
         h
     }
     fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
-        let Some(data) = self.file_mappings.get(&mapping) else {
+        let Some(handle) = self.file_mappings.get(&mapping).copied() else {
+            return 0;
+        };
+        let Some(data) = self.files.read_all(handle) else {
             return 0;
         };
         let off = offset as usize;

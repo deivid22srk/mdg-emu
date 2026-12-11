@@ -307,3 +307,12 @@ menu: a leitura/validação do perfil no boot seguinte mostra
 memory-mapped file com snapshot obsoleto (nosso mapping tira
 cópia no CreateFileMapping e a view é cópia desconectada).
 Próximo: mapping/view vivos respaldados pelo arquivo do VFS.
+
+Mapping de arquivo: `CreateFileMapping` não tira mais snapshot —
+`MapViewOfFile` relê o arquivo do VFS na hora da vista (um mapping
+criado antes das escritas e visto depois via dados obsoletos).
+Mesmo com isso, o Batman permanece em "SAVING DATA." por vários
+bilhões de instruções após gravar o .ark (61968 bytes idênticos):
+a tela é provavelmente o loading da primeira fase em loop de
+retry (leitura de archive) ou espera de conclusão assíncrona que
+nunca chega. Gameplay ainda não alcançado.
