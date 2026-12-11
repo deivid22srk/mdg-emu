@@ -296,3 +296,14 @@ lParam, corrigido nesta sessão) — provável entrada estilo console
 via gamepad (buffered/action format) que nunca é adquirida.
 Próximo passo: mapear o Poll das classes CInputDI8* no
 input_vf.dll e o gate que o impede de chamar a COM.
+
+Batman: escrita overlapped corrigida (seek no offset do
+OVERLAPPED + Internal/InternalHigh + evento sinalizado em
+WriteFile/WriteFileEx). O save agora conclui ("SAVING DATA."
+sai da tela, `SaveGame/00000000.ark` de 61 KB válido gravado),
+mas o fluxo cicla idioma→nome→arquivo→nome→save sem chegar ao
+menu: a leitura/validação do perfil no boot seguinte mostra
+"1 EMPTY" (save não reconhecido) — provável leitura via
+memory-mapped file com snapshot obsoleto (nosso mapping tira
+cópia no CreateFileMapping e a view é cópia desconectada).
+Próximo: mapping/view vivos respaldados pelo arquivo do VFS.

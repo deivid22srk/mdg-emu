@@ -3208,11 +3208,36 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
 }
 
+/// OVERLAPPED de escrita: posiciona no offset do struct (0x10/0x14) e
+/// devolve o handle do evento (offset 0) p/ sinalizar na conclusão.
+/// Espelha o ReadFile overlapped (o save do Batman espera o evento).
+fn overlapped_write_begin(ctx: &mut dyn HleContext, handle: u32, ov: u32) -> u32 {
+    if ov == 0 {
+        return 0;
+    }
+    let lo = ctx.memory_read_u32(ov + 0x10).unwrap_or(0) as u64;
+    let hi = ctx.memory_read_u32(ov + 0x14).unwrap_or(0) as u64;
+    let _ = ctx.file_seek(handle, ((hi << 32) | lo) as i64, 0);
+    ctx.memory_read_u32(ov).unwrap_or(0)
+}
+
+fn overlapped_write_done(ctx: &mut dyn HleContext, ov: u32, ev: u32, n: u32) {
+    if ov == 0 {
+        return;
+    }
+    let _ = ctx.memory_write_u32(ov + 4, 0); // Internal = STATUS_SUCCESS
+    let _ = ctx.memory_write_u32(ov + 8, n); // InternalHigh = bytes
+    if ev != 0 {
+        ctx.release_sync(ev, 1);
+    }
+}
+
 fn write_file_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     let buf = ctx.arg32(1)?;
     let count = ctx.arg32(2)? as usize;
     let written_ptr = ctx.arg32(3)?;
+    let overlapped = ctx.arg32(4)?;
     let mut data = vec![0u8; count];
     ctx.memory_read_buf(buf, &mut data)?;
     // Console (stdout/stderr) escreve no terminal; resto é arquivo real.
@@ -3220,6 +3245,11 @@ fn write_file_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.handle_tag(handle),
         Some(emu_api::hle::HandleTag::StdOut) | Some(emu_api::hle::HandleTag::StdErr)
     );
+    let ev = if is_console {
+        0
+    } else {
+        overlapped_write_begin(ctx, handle, overlapped)
+    };
     let n = if is_console {
         ctx.write_stdout(&data);
         data.len()
@@ -3229,6 +3259,7 @@ fn write_file_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if written_ptr != 0 {
         ctx.memory_write_u32(written_ptr, n as u32)?;
     }
+    overlapped_write_done(ctx, overlapped, ev, n as u32);
     Ok(1)
 }
 
@@ -3365,11 +3396,9 @@ fn write_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let routine = ctx.arg32(4)?;
     let mut data = vec![0u8; count];
     ctx.memory_read_buf(buf, &mut data)?;
+    let ev = overlapped_write_begin(ctx, handle, ov);
     let n = ctx.file_write(handle, &data) as u32;
-    if ov != 0 {
-        ctx.memory_write_u32(ov + 4, 0)?;
-        ctx.memory_write_u32(ov + 8, n)?;
-    }
+    overlapped_write_done(ctx, ov, ev, n);
     if routine != 0 {
         let _ = ctx.call_guest(routine, &[0, n, ov]);
     }
