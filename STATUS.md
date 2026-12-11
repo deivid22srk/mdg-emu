@@ -169,3 +169,49 @@ Ver `docs/evidence/M0/`.
 - RAM do aparelho apertada (~1 GB livres): `CARGO_BUILD_JOBS=2`.
 - `/tmp` é somente leitura; o socket X do Termux:X11 fica em `$TMPDIR`
   (ver `docs/ENVIRONMENT.md`).
+
+## Sessão 2026-12-10 (noite): cube RHW, crash do Antz, letterbox
+
+Três correções verificadas de ponta a ponta, commitadas no Gitea local
+(`f85ce99`, `e38ea52`, `4a72f23`; GitHub só quando o mantenedor pedir):
+
+1. **Cubo via RHW amostrava direção errada.** O `rhw_vs` declarava a UV
+   de entrada sempre como `vec2` e sintetizava `w=0`; o caminho CPU
+   fazia o mesmo. Agora: `rhw_vs` com entrada `vec3` para cubo/volume,
+   atributo `vec3` na variante RHW, gate `use_rhw` exigindo
+   `TEXCOORDSIZE3` + stride ≥ 32 para cubo (senão fica no CPU), e o
+   `prepara_vertices` lê a 3ª componente quando o FVF a declara.
+   Verificação com guest sintética Win32 (mingw i686, só
+   d3d8/user32/kernel32): direção `(1,0,0)` → vermelho puro
+   `(255,0,0)`; `(0,0,1)` → magenta `(255,0,255)`; quad P8 → verde
+   exato. (As misturas `(0,128,128)` anteriores eram bug da própria
+   synth: `memcpy` de 16 bytes a partir de texel de 4 bytes.)
+2. **Crash no restart da corrida do Antz** (`falha de memória em
+   0x00000000 (Read)`, eip `0x4bcaf4`, ~2,2 bi de instruções —
+   reproduzido igual no pré-merge `d466169`, não é regressão do
+   merge). Causa: o jogo abre `CDAUDIO\*.WAV` via `mmioOpenA` no
+   restart; esta cópia não traz a pasta `CDAUDIO`, o loader de som
+   abortava sem criar o buffer e um wrapper chamava método em
+   ponteiro nulo. `mmio_open_a` agora cria um WAV PCM silencioso
+   válido no overlay sob o mesmo caminho quando o `.wav` não existe.
+   Corrida determinística de 2,6 bi de instruções termina por
+   orçamento, sem fault (antes crashava).
+3. **Letterbox no present com superfície.** O blit ocupava a tela
+   inteira (4:3 esticado para 20:9 — rodas deformadas no vídeo do
+   celular). Agora limpa de preto e blita no retângulo proporcional
+   centrado (`letterbox_rect`, com teste unitário). Bônus: profile
+   **Teclado→Pad** no app (teclado virtual como gamepad, WASD =
+   stick esquerdo etc.), pelo mesmo caminho `nativeInput`.
+
+Diffs regionais vs PS2 (`ref-240`, corrida noturna/túnel, moment
+diferente do frame diurno PC): full RMSE 0.278, céu 0.405, centro
+0.229, kart 0.211 — dominados por momento de pista/iluminação e
+assets PC↔PS2 diferentes (rodas whitewall do PC, HUD sem moldura),
+não por erro do renderizador. O céu preto também existe no PS2
+nesse trecho. Renderização do núcleo (Turnip, CLI) segue clara e
+correta; a escuridão do vídeo do app é compatível com fades de
+transição + o stretch (corrigido). Testes: emu-gpu 33/33 + device
+32/32 no Turnip, emu-core/jit/vfs verdes.
+
+Pendências: revalidar no app após rebuild (CI) — corrida sem crash,
+aspecto correto, profile Teclado→Pad; meta 120 FPS e Batman 60 FPS.
