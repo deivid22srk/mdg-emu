@@ -654,12 +654,16 @@ impl Asm {
     }
 
     /// `LDR Ht, [Xn, #imm]` (half, offset imediato, múltiplo de 2, 0..=510).
+    /// ATENÇÃO: `Ht` é o registrador FP/SIMD de meia precisão, NÃO o GPR
+    /// `Wt` — para meia palavra de GPR use `ldrh_w` (0x79400000).
     pub fn ldr_h(&mut self, rt: u32, rn: u32, imm: u32) {
         debug_assert!(imm % 2 == 0 && imm <= 510);
         self.emit(0x7D40_0000 | ((imm / 2) << 10) | (rn << 5) | rt);
     }
 
     /// `STR Ht, [Xn, #imm]` (half, offset imediato, múltiplo de 2, 0..=510).
+    /// ATENÇÃO: `Ht` é o registrador FP/SIMD de meia precisão, NÃO o GPR
+    /// `Wt` — para meia palavra de GPR use `strh_w` (0x79000000).
     pub fn str_h(&mut self, rt: u32, rn: u32, imm: u32) {
         debug_assert!(imm % 2 == 0 && imm <= 510);
         self.emit(0x7D00_0000 | ((imm / 2) << 10) | (rn << 5) | rt);

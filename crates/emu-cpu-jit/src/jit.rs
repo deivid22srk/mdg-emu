@@ -10,7 +10,7 @@ use crate::block::translate;
 use crate::block::{
     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
     KIND_DEC16, KIND_DEC8, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC, KIND_LOGIC16,
-    KIND_LOGIC8, KIND_MUL, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR,
+    KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR,
     KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
@@ -2998,6 +2998,17 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             // e mantinha as flags do flag-setter anterior (ex.: o `cmpw`
             // do `sin` do CRT, PF=1) por cima do slot 9 do `sahf`.
             f = (f & !0xFF) | (r & 0xD5);
+        }
+        KIND_POPF => {
+            // popf: `W_RES` guarda o EFLAGS desempilhado. 32 bits:
+            // o valor inteiro substitui as flags (o interpretador faz
+            // `eflags = pop32()`). 16 bits (`W_FLAG_SIZE` == 2): só os
+            // 16 bits baixos mudam (`eflags = (eflags & 0xFFFF0000) | v`).
+            if size == 2 {
+                f = (f & 0xFFFF_0000) | (r & 0xFFFF);
+            } else {
+                f = r;
+            }
         }
         _ => {}
     }

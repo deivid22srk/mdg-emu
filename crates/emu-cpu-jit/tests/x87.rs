@@ -660,3 +660,228 @@ fn x87_xmm_vivo_apos_jcc() {
         "xmm4 foi zerado: o prólogo não carregou os XMM (SSE após jcc)"
     );
 }
+
+#[test]
+fn p2_emms_esvazia_fpu() {
+    // `emms` esvazia os 8 regs x87: um `fld st(0)` depois dele empilha
+    // 0.0 (reg vazio), não o valor antigo.
+    let mut data = [0u8; DATA_LEN];
+    put_f64(&mut data, 0, 1.0);
+    put_f64(&mut data, 8, 2.0);
+    let code = [
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800] (1.0)
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808] (2.0)
+        0x0F, 0x77, // emms
+        0xD9, 0xC0, // fld st(0) -> 0.0 (vazio)
+        0xDD, 0x1D, 0x20, 0x18, 0x00, 0x00, // fstp qword [0x1820]
+    ];
+    let (out_regs, out) = compare_x87(&code, 5, &data, Registers::default());
+    assert_eq!(out_regs.eip, 0x1016, "não chegou no fim do bloco");
+    assert_eq!(
+        get_f64(&out, 32),
+        0.0,
+        "emms não esvaziou a FPU: st(0) ainda vale o valor antigo"
+    );
+}
+
+#[test]
+fn p2_cpuid_vendor_e_familia() {
+    // `cpuid` eax=0 -> vendor "GenuineIntel"; eax=1 -> 0x6F2, EDX com
+    // TSC+CMOV+MMX+SSE+SSE2; resto -> 0.
+    let data = [0u8; DATA_LEN];
+    let code = [
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+        0x0F, 0xA2, // cpuid
+        0xA3, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], eax
+        0x89, 0x1D, 0x24, 0x18, 0x00, 0x00, // mov [0x1824], ebx
+        0x89, 0x0D, 0x28, 0x18, 0x00, 0x00, // mov [0x1828], ecx
+        0x89, 0x15, 0x2C, 0x18, 0x00, 0x00, // mov [0x182C], edx
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0x0F, 0xA2, // cpuid
+        0xA3, 0x30, 0x18, 0x00, 0x00, // mov [0x1830], eax
+        0x89, 0x1D, 0x34, 0x18, 0x00, 0x00, // mov [0x1834], ebx
+        0x89, 0x0D, 0x38, 0x18, 0x00, 0x00, // mov [0x1838], ecx
+        0x89, 0x15, 0x3C, 0x18, 0x00, 0x00, // mov [0x183C], edx
+    ];
+    let (out_regs, out) = compare_x87(&code, 12, &data, Registers::default());
+    assert_eq!(out_regs.eip, 0x103C, "não chegou no fim do bloco");
+    assert_eq!(get_u32(&out, 32), 1, "cpuid(0): eax deve ser 1");
+    assert_eq!(get_u32(&out, 36), 0x756e_6547, "cpuid(0): ebx deve ser 'Genu'");
+    assert_eq!(get_u32(&out, 40), 0x4965_6e69, "cpuid(0): ecx deve ser 'ineI'");
+    assert_eq!(get_u32(&out, 44), 0x6c65_746e, "cpuid(0): edx deve ser 'ntel'");
+    assert_eq!(get_u32(&out, 48), 0x6F2, "cpuid(1): eax deve ser 0x6F2");
+    assert_eq!(get_u32(&out, 52), 0, "cpuid(1): ebx deve ser 0");
+    assert_eq!(get_u32(&out, 56), 0, "cpuid(1): ecx deve ser 0");
+    assert_eq!(get_u32(&out, 60), 0x0680_8010, "cpuid(1): edx deve ter TSC+CMOV+MMX+SSE+SSE2");
+}
+
+#[test]
+fn p2_cpuid_preserva_flags() {
+    // O `cpuid` não pode destruir o NZCV: um `je` depois dele tem que
+    // ver as flags do `cmp` anterior (a decisão é por `cbz`/`sub`).
+    let data = [0u8; DATA_LEN];
+    let mut regs = Registers::default();
+    regs.esp = 0x1840;
+    let code = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xBB, 0x02, 0x00, 0x00, 0x00, // mov ebx, 2
+        0x39, 0xD8, // cmp eax, ebx (ZF=0)
+        0x0F, 0xA2, // cpuid
+        0x74, 0x07, // je +7 -> 0x1017 (NÃO tomado se ZF=0)
+        0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111
+        0xEB, 0x05, // jmp +5 -> 0x101C
+        0xB8, 0x22, 0x22, 0x22, 0x22, // mov eax, 0x22222222
+        0xA3, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], eax
+    ];
+    let (out_regs, out) = compare_x87(&code, 8, &data, regs);
+    assert_eq!(out_regs.eip, 0x1021, "não chegou no fim do bloco");
+    assert_eq!(
+        get_u32(&out, 32),
+        0x1111_1111,
+        "cpuid destruiu as flags: o je depois dele foi tomado"
+    );
+}
+
+#[test]
+fn p2_pushf_popf32() {
+    // `pushf` salva as flags do `cmp` (ZF=1); depois de outro `cmp`
+    // (ZF=0), o `popf` restaura ZF=1 e o `je` é tomado.
+    let data = [0u8; DATA_LEN];
+    let mut regs = Registers::default();
+    regs.esp = 0x1840;
+    let code = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+        0x39, 0xD8, // cmp eax, ebx (ZF=1)
+        0x9C, // pushf
+        0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
+        0xBB, 0x03, 0x00, 0x00, 0x00, // mov ebx, 3
+        0x39, 0xD8, // cmp eax, ebx (ZF=0)
+        0x9D, // popf (restaura ZF=1)
+        0x74, 0x07, // je +7 -> 0x1023 (tomado se ZF=1)
+        0xB8, 0x22, 0x22, 0x22, 0x22, // mov eax, 0x22222222
+        0xEB, 0x05, // jmp +5 -> 0x1028
+        0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111
+        0xA3, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], eax
+    ];
+    let (out_regs, out) = compare_x87(&code, 11, &data, regs);
+    assert_eq!(out_regs.eip, 0x102D, "não chegou no fim do bloco");
+    assert_eq!(
+        get_u32(&out, 32),
+        0x1111_1111,
+        "pushf/popf não restaurou ZF=1: o je depois do popf não foi tomado"
+    );
+}
+
+#[test]
+fn p2_pushf_popf16() {
+    // Variante 16 bits (66 9C / 66 9D): só os 16 bits baixos do EFLAGS
+    // são salvos/restaurados; o ZF (bit 6) tem que voltar igual.
+    let data = [0u8; DATA_LEN];
+    let mut regs = Registers::default();
+    regs.esp = 0x1840;
+    let code = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+        0x39, 0xD8, // cmp eax, ebx (ZF=1)
+        0x66, 0x9C, // pushf (16 bits)
+        0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
+        0xBB, 0x03, 0x00, 0x00, 0x00, // mov ebx, 3
+        0x39, 0xD8, // cmp eax, ebx (ZF=0)
+        0x66, 0x9D, // popf (16 bits, restaura ZF=1)
+        0x74, 0x07, // je +7 -> 0x1025 (tomado se ZF=1)
+        0xB8, 0x22, 0x22, 0x22, 0x22, // mov eax, 0x22222222
+        0xEB, 0x05, // jmp +5 -> 0x102A
+        0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111
+        0xA3, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], eax
+    ];
+    let (out_regs, out) = compare_x87(&code, 11, &data, regs);
+    assert_eq!(out_regs.eip, 0x102F, "não chegou no fim do bloco");
+    assert_eq!(
+        get_u32(&out, 32),
+        0x1111_1111,
+        "pushf/popf16 não restaurou ZF=1"
+    );
+}
+
+#[test]
+fn p2_pusha_popa() {
+    // `pusha` empilha os 8 GPRs (o esp ORIGINAL é o 5º valor); o `popa`
+    // restaura tudo e o esp volta a 0x1840. O teste também confere o
+    // layout da pilha (esp empilhado em [0x182C], eax em [0x183C]).
+    let data = [0u8; DATA_LEN];
+    let mut regs = Registers::default();
+    regs.esp = 0x1840;
+    let code = [
+        0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111
+        0xB9, 0x22, 0x22, 0x22, 0x22, // mov ecx, 0x22222222
+        0xBA, 0x33, 0x33, 0x33, 0x33, // mov edx, 0x33333333
+        0xBB, 0x44, 0x44, 0x44, 0x44, // mov ebx, 0x44444444
+        0xBD, 0x55, 0x55, 0x55, 0x55, // mov ebp, 0x55555555
+        0xBE, 0x66, 0x66, 0x66, 0x66, // mov esi, 0x66666666
+        0xBF, 0x77, 0x77, 0x77, 0x77, // mov edi, 0x77777777
+        0x60, // pusha
+        0x8B, 0x05, 0x2C, 0x18, 0x00, 0x00, // mov eax, [0x182C] (esp empilhado)
+        0xA3, 0x00, 0x18, 0x00, 0x00, // mov [0x1800], eax
+        0x8B, 0x05, 0x3C, 0x18, 0x00, 0x00, // mov eax, [0x183C] (eax empilhado)
+        0xA3, 0x04, 0x18, 0x00, 0x00, // mov [0x1804], eax
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+        0xB9, 0x00, 0x00, 0x00, 0x00, // mov ecx, 0
+        0xBA, 0x00, 0x00, 0x00, 0x00, // mov edx, 0
+        0xBB, 0x00, 0x00, 0x00, 0x00, // mov ebx, 0
+        0xBD, 0x00, 0x00, 0x00, 0x00, // mov ebp, 0
+        0xBE, 0x00, 0x00, 0x00, 0x00, // mov esi, 0
+        0xBF, 0x00, 0x00, 0x00, 0x00, // mov edi, 0
+        0x61, // popa
+        0xA3, 0x08, 0x18, 0x00, 0x00, // mov [0x1808], eax
+        0x89, 0x0D, 0x0C, 0x18, 0x00, 0x00, // mov [0x180C], ecx
+        0x89, 0x15, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], edx
+        0x89, 0x1D, 0x14, 0x18, 0x00, 0x00, // mov [0x1814], ebx
+        0x89, 0x2D, 0x18, 0x18, 0x00, 0x00, // mov [0x1818], ebp
+        0x89, 0x35, 0x1C, 0x18, 0x00, 0x00, // mov [0x181C], esi
+        0x89, 0x3D, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], edi
+        0x89, 0x25, 0x24, 0x18, 0x00, 0x00, // mov [0x1824], esp
+    ];
+    let (out_regs, out) = compare_x87(&code, 28, &data, regs);
+    assert_eq!(out_regs.eip, 0x108D, "não chegou no fim do bloco");
+    assert_eq!(get_u32(&out, 0), 0x1840, "pusha: o esp empilhado não é o original");
+    assert_eq!(get_u32(&out, 4), 0x1111_1111, "pusha: o eax empilhado está errado");
+    assert_eq!(get_u32(&out, 8), 0x1111_1111, "popa não restaurou eax");
+    assert_eq!(get_u32(&out, 12), 0x2222_2222, "popa não restaurou ecx");
+    assert_eq!(get_u32(&out, 16), 0x3333_3333, "popa não restaurou edx");
+    assert_eq!(get_u32(&out, 20), 0x4444_4444, "popa não restaurou ebx");
+    assert_eq!(get_u32(&out, 24), 0x5555_5555, "popa não restaurou ebp");
+    assert_eq!(get_u32(&out, 28), 0x6666_6666, "popa não restaurou esi");
+    assert_eq!(get_u32(&out, 32), 0x7777_7777, "popa não restaurou edi");
+    assert_eq!(get_u32(&out, 36), 0x1840, "popa não restaurou esp");
+}
+
+#[test]
+fn p2_popf16_debug_eflags() {
+    // Isola o `popf16`: depois dele, `pushf`/`pop eax` devolve o EFLAGS
+    // restaurado (0x246: ZF=1, PF=1, IF=1, bit1).
+    let data = [0u8; DATA_LEN];
+    let mut regs = Registers::default();
+    regs.esp = 0x1840;
+    let code = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+        0x39, 0xD8, // cmp eax, ebx (ZF=1)
+        0x66, 0x9C, // pushf (16 bits)
+        0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
+        0xBB, 0x03, 0x00, 0x00, 0x00, // mov ebx, 3
+        0x39, 0xD8, // cmp eax, ebx (ZF=0)
+        0x66, 0x9D, // popf (16 bits, restaura ZF=1)
+        0x9C, // pushf (32 bits, devolve o EFLAGS restaurado)
+        0x58, // pop eax
+        0xA3, 0x20, 0x18, 0x00, 0x00, // mov [0x1820], eax
+    ];
+    let (out_regs, out) = compare_x87(&code, 11, &data, regs);
+    assert_eq!(out_regs.eip, 0x1023, "não chegou no fim do bloco");
+    assert_eq!(
+        get_u32(&out, 32),
+        out_regs.eflags,
+        "o EFLAGS lido de volta não é o EFLAGS restaurado"
+    );
+    assert_eq!(out_regs.eflags & 0x40, 0x40, "ZF não foi restaurado pelo popf16");
+}

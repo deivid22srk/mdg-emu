@@ -351,6 +351,14 @@ pub const KIND_MUL: u32 = 27;
 /// `sahf` escreveu — e um `jp` seguinte lia PF=1 (Antz 500M: 265 draws
 /// em vez de 266, 2.048 `fprem1` em vez de 0).
 pub const KIND_SAHF: u32 = 28;
+/// `popf`: `W_RES` guarda o EFLAGS desempilhado já computado pelo código
+/// gerado; o `flags_to_x86` aplica o valor inteiro (32 bits) ou só os
+/// 16 bits baixos (popf16: `eflags = (eflags & 0xFFFF0000) | v`), como
+/// o interpretador. Sem isto, o `flags_to_x86` caía no default e mantinha
+/// as flags do flag-setter anterior — e um `jcc` seguinte lia flags
+/// velhas. Mesmo padrão do `KIND_SAHF` (o `popf` também não é
+/// commitável: as flags não vêm do NZCV).
+pub const KIND_POPF: u32 = 29;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -1133,7 +1141,19 @@ pub fn translate(
                 _ => break,
             }
         }
-        if matches!(insn, Insn::X87(_)) && !x87_flag_written {
+        // `pushf` lê o EFLAGS do slot 9: se um flag-setter já rodou neste
+        // bloco, o valor vivo está no NZCV (não no slot) — commita antes;
+        // se o NZCV morreu, termina o bloco e o interpretador executa o
+        // `pushf` (mesmo padrão do `needs_commit` acima).
+        if matches!(insn, Insn::Pushf(_)) && sets_flags {
+            match last_flag_kind {
+                Some(k) if committable_kind(k) && last_flag.is_some() => {
+                    emit_flag_commit(&mut asm, k);
+                }
+                _ => break,
+            }
+        }
+        if matches!(insn, Insn::X87(_) | Insn::Emms) && !x87_flag_written {
             // Marca a cadeia como tocante de FPU já no primeiro insn x87
             // (um fault posterior neste bloco precisa copiar os slots de
             // volta — ver W_CHAIN_X87).
@@ -1149,13 +1169,15 @@ pub fn translate(
         if regalloc {
             alloc_dirty |= insn_alloc_dst(&insn);
         }
-        if matches!(insn, Insn::X87(_)) {
+        if matches!(insn, Insn::X87(_) | Insn::Emms) {
             has_x87 = true;
         }
-        // `sahf`/`lahf` leem/gravam o slot 9: em cadeia ele guarda as flags
-        // de entrada da cadeia (obsoleto) — o bloco não pode ser alvo de
-        // encadeamento (mesma recusa dos `jcc` por EFLAGS de entrada).
-        if matches!(insn, Insn::Sahf | Insn::Lahf) {
+        // `sahf`/`lahf`/`pushf` leem/gravam o slot 9: em cadeia ele guarda
+        // as flags de entrada da cadeia (obsoleto) — o bloco não pode ser
+        // alvo de encadeamento (mesma recusa dos `jcc` por EFLAGS de
+        // entrada). O `popf` ESCREVE o slot 9 a partir da pilha (valor
+        // computado em runtime), então não precisa disto.
+        if matches!(insn, Insn::Sahf | Insn::Lahf | Insn::Pushf(_)) {
             entry_eflags = true;
         }
         if sets_flags_insn(&insn) {
@@ -1203,6 +1225,16 @@ pub fn translate(
             Insn::Sahf => {
                 last_flag = None;
                 last_flag_kind = Some(KIND_SAHF);
+                last_flag_size = None;
+            }
+            // `popf` reescreve o slot 9 (EFLAGS) a partir da pilha; o
+            // NZCV fica obsoleto (o slot continua sendo a fonte válida).
+            // Mesmo padrão do `sahf`: kind `KIND_POPF`, `last_flag` None,
+            // size None (o `materialize_jcc` exige os dois e nunca vê este
+            // kind — o `jcc` seguinte usa o caminho do slot 9).
+            Insn::Popf(_) => {
+                last_flag = None;
+                last_flag_kind = Some(KIND_POPF);
                 last_flag_size = None;
             }
             // `shl $1` usa `ADDS x,x`: as flags são exatamente as de uma soma,
@@ -2069,6 +2101,15 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         // são shifts de sinal de registrador, `sahf`/`lahf` leem/gravam o
         // slot 9 / o AH (ver `emit_insn`).
         Insn::Fwait | Insn::Cdq | Insn::Cwde | Insn::Sahf | Insn::Lahf => true,
+        // `cpuid`: só registradores, sem flags nem memória — a decisão é
+        // por `cbz`/`sub`, que NÃO tocam no NZCV (ver `emit_insn`).
+        Insn::Cpuid => true,
+        // `emms`: esvazia os 8 regs x87 (tags + valores, ver `emit_insn`).
+        // Precisa da FPU como os x87 (o `try_run_fpu` sempre a fornece).
+        Insn::Emms => has_fpu,
+        // Pilha: `pushf`/`popf`/`pusha`/`popa` (ver `emit_insn`; o `popf`
+        // é flag-setter — ver `sets_flags_insn`/`flag_kind`/`KIND_POPF`).
+        Insn::Pushf(_) | Insn::Popf(_) | Insn::Pusha | Insn::Popa => true,
         // Tratados no pré-tratamento do `translate` (laço nativo / DF).
         Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) | Insn::Cld | Insn::Std => true,
         // Forma válida; a decisão por flags é do pré-tratamento em
@@ -2369,6 +2410,9 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Sar { .. }
             | Insn::Imul { .. }
             | Insn::Sse(Sse::Comis { .. })
+            // `popf` carrega o EFLAGS da pilha (é flag-setter; o `pushf`
+            // só lê, não é). O kind é `KIND_POPF` (ver `flag_kind`).
+            | Insn::Popf(_)
     )
 }
 
@@ -2403,6 +2447,10 @@ fn flag_kind(insn: &Insn) -> u32 {
         // `sahf`: o byte baixo novo (AH & 0xD5) vai para `W_RES` (ver a
         // emissão); o `flags_to_x86` aplica só os bits 0..7.
         Insn::Sahf => KIND_SAHF,
+        // `popf`: o EFLAGS desempilhado vai para `W_RES` (ver a emissão);
+        // o `flags_to_x86` aplica o valor inteiro (ou só os 16 bits
+        // baixos no popf16, conforme `W_FLAG_SIZE`).
+        Insn::Popf(_) => KIND_POPF,
         _ => 0,
     }
 }
@@ -3489,6 +3537,15 @@ fn emit_div(asm: &mut Asm, src: &Operand, regalloc: bool) -> (usize, Option<usiz
     (br0, None)
 }
 
+/// Escreve 4 constantes nos GPRs na ordem dos índices (eax, ecx, edx,
+/// ebx) via `store_op`, que respeita o regalloc. Usado pelo `cpuid`.
+fn store_gpr_consts(asm: &mut Asm, vals: [u32; 4], regalloc: bool) {
+    for (i, v) in vals.iter().enumerate() {
+        asm.mov_imm_w(X_VAL, *v);
+        store_op(asm, &Operand::Reg32(i as u8), X_VAL, regalloc);
+    }
+}
+
 fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32, meta_dead: bool) {
     // Guarda de fault: antes de qualquer acesso à memória do guest, grava
     // o offset desta instrução e quantas instruções já foram completadas.
@@ -4037,6 +4094,159 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             asm.mov_imm_w(X10, 0x02);
             asm.orr_reg_w(X_VAL, X_VAL, X10);
             store_op(asm, &Operand::Reg8(4), X_VAL, regalloc);
+        }
+        Insn::Emms => {
+            // Esvazia os 8 regs x87: valores = 0.0 (8 stores de 64 bits
+            // nos slots 22..=37) E tags = vazias (slot 39 = 0xFF). O
+            // `free` do interpretador zera os dois — o invariante "reg
+            // vazio vale 0.0" tem que valer dentro da cadeia também,
+            // senão um `fld` posterior leria o valor velho do slot.
+            // (O `array_to_fpu` do fim do despacho, marcado pelo bit 0
+            // do slot 47 no loop, faz o `free` no `Fpu`.)
+            asm.mov_imm_w(X_VAL, 0);
+            for i in 0..8u32 {
+                asm.str_x(X_VAL, X0, (W_FPU_REGS + 2 * i) * 4);
+            }
+            asm.mov_imm_w(X_VAL, 0xFF);
+            asm.str_w(X_VAL, X0, W_FPU_TAGS * 4);
+        }
+        Insn::Cpuid => {
+            // Decisão por `cbz`/`sub` — NÃO toca no NZCV (não há `cmp`):
+            // as flags do bloco sobrevivem e o `last_flag` continua válido.
+            // Valores do interpretador (`exec_cpuid`): eax=0 -> vendor
+            // "GenuineIntel"; eax=1 -> 0x6F2, EDX=0x6808010 (TSC+CMOV+
+            // MMX+SSE+SSE2); resto -> 0.
+            let eax = load_op(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            let cbz0 = asm.len();
+            asm.cbz_w(eax, 0);
+            asm.sub_imm_w(X_VAL2, eax, 1);
+            let cbz1 = asm.len();
+            asm.cbz_w(X_VAL2, 0);
+            // else: tudo 0.
+            store_gpr_consts(asm, [0, 0, 0, 0], regalloc);
+            let b_else = asm.len();
+            asm.b(0);
+            // case0: eax=1, ebx='Genu', ecx='ineI', edx='ntel' (ordem dos
+            // índices: eax, ecx, edx, ebx).
+            asm.patch_bcond(cbz0, asm.len());
+            store_gpr_consts(asm, [1, 0x4965_6e69, 0x6c65_746e, 0x756e_6547], regalloc);
+            let b_0 = asm.len();
+            asm.b(0);
+            // case1: eax=0x6F2, ebx=0, ecx=0, edx=0x6808010.
+            asm.patch_bcond(cbz1, asm.len());
+            store_gpr_consts(asm, [0x6F2, 0, 0x0680_8010, 0], regalloc);
+            // done.
+            asm.patch_branch(b_else, asm.len());
+            asm.patch_branch(b_0, asm.len());
+        }
+        Insn::Pushf(size) => {
+            // O EFLAGS vivo está no slot 9 (commitado pelo pré-tratamento
+            // se um flag-setter rodou antes neste bloco; o bloco não pode
+            // ser alvo de cadeia — ver `entry_eflags`).
+            asm.ldr_w(X_VAL, X0, 9 * 4);
+            if *size == 2 {
+                // push16: esp -= 2; [esp] = eflags & 0xFFFF (o esp do
+                // array só é atualizado DEPOIS do store, como no `push`).
+                asm.ea_invalidate_all();
+                asm.ldr_w(X3, X0, 4 * 4);
+                asm.sub_imm_x_sp(X3, X3, 2);
+                asm.add_x_xtw(X_EA, X1, X3);
+                asm.mov_imm_w(X10, 0xFFFF);
+                asm.and_reg_w(X_VAL, X_VAL, X10);
+                asm.strh_w(X_VAL, X_EA, 0);
+                asm.str_w(X3, X0, 4 * 4);
+            } else {
+                emit_push_xval(asm, X_VAL);
+            }
+        }
+        Insn::Popf(size) => {
+            // Metadados KIND_POPF (ver `flag_kind`/`flags_to_x86`): o
+            // `jcc` seguinte usa o caminho do slot 9.
+            if *size == 2 {
+                // pop16: v = [esp] (u16); esp += 2; eflags = (eflags &
+                // 0xFFFF0000) | v.
+                asm.ea_invalidate_all();
+                asm.ldr_w(X3, X0, 4 * 4);
+                asm.add_x_xtw(X_EA, X1, X3);
+                asm.ldrh_w(X_VAL, X_EA, 0);
+                asm.add_imm_x_sp(X3, X3, 2);
+                asm.str_w(X3, X0, 4 * 4);
+                asm.ldr_w(X_VAL2, X0, 9 * 4);
+                asm.mov_imm_w(X10, 0xFFFF_0000);
+                asm.and_reg_w(X_VAL2, X_VAL2, X10);
+                asm.orr_reg_w(X_VAL2, X_VAL2, X_VAL);
+                asm.str_w(X_VAL2, X0, 9 * 4);
+                asm.str_w(X_VAL, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_POPF);
+                asm.str_w(X10, X0, W_KIND * 4);
+                store_flag_size(asm, 2);
+            } else {
+                emit_pop_xval(asm, 0);
+                // X_VAL = valor; slot 9 = valor.
+                asm.str_w(X_VAL, X0, 9 * 4);
+                asm.str_w(X_VAL, X0, W_RES * 4);
+                asm.mov_imm_w(X10, KIND_POPF);
+                asm.str_w(X10, X0, W_KIND * 4);
+                store_flag_size(asm, 4);
+            }
+        }
+        Insn::Pusha => {
+            // 8 pushes de 32 bits (eax,ecx,edx,ebx,esp ORIGINAL,ebp,esi,
+            // edi). O esp do array só é atualizado NO FIM (depois dos 8
+            // stores): se algum store faltar, o estado sincronizado é o
+            // pré-`pusha` e o interpretador reexecuta a instrução inteira
+            // — os stores já feitos são idempotentes (mesmos valores,
+            // mesmos endereços).
+            asm.ea_invalidate_all();
+            asm.ldr_w(X3, X0, 4 * 4); // esp
+            asm.sub_imm_w(X3, X3, 32); // esp final
+            asm.add_x_xtw(X_EA, X1, X3); // base = mem_base + esp_final
+            // eax@+28, ecx@+24, edx@+20, ebx@+16, esp@+12, ebp@+8,
+            // esi@+4, edi@+0 (o esp lido aqui é o ORIGINAL: o slot 4
+            // ainda não foi atualizado).
+            for (reg, off) in [
+                (0u8, 28u32),
+                (1, 24),
+                (2, 20),
+                (3, 16),
+                (4, 12),
+                (5, 8),
+                (6, 4),
+                (7, 0),
+            ] {
+                let r = load_op(asm, &Operand::Reg32(reg), X_VAL, regalloc);
+                asm.str_w(r, X_EA, off);
+            }
+            asm.str_w(X3, X0, 4 * 4); // esp = esp_final
+        }
+        Insn::Popa => {
+            // 8 pops de 32 bits (edi,esi,ebp,[esp descartado],ebx,edx,
+            // ecx,eax). O esp do array só é atualizado NO FIM: se algum
+            // load faltar, o estado sincronizado é o pré-`popa` e o
+            // interpretador reexecuta — os GPRs já escritos são
+            // idempotentes (mesmos valores).
+            asm.ea_invalidate_all();
+            asm.ldr_w(X3, X0, 4 * 4); // esp
+            asm.add_x_xtw(X_EA, X1, X3); // base = mem_base + esp
+            // edi@+0, esi@+4, ebp@+8, (esp)@+12, ebx@+16, edx@+20,
+            // ecx@+24, eax@+28
+            for (reg, off) in [
+                (7u8, 0u32),
+                (6, 4),
+                (5, 8),
+                (3, 16),
+                (2, 20),
+                (1, 24),
+                (0, 28),
+            ] {
+                asm.ldr_w(X_VAL, X_EA, off);
+                store_op(asm, &Operand::Reg32(reg), X_VAL, regalloc);
+            }
+            // Lê e descarta o valor do esp (o interpretador também o lê —
+            // o fault tem que acontecer no mesmo lugar).
+            asm.ldr_w(X_VAL, X_EA, 12);
+            asm.add_imm_w(X3, X3, 32);
+            asm.str_w(X3, X0, 4 * 4); // esp += 32
         }
         Insn::X87(x) => {
             // Blocos com x87/SSE não usam regalloc (decidido no translate),
@@ -5695,6 +5905,9 @@ fn insn_alloc_dst(insn: &Insn) -> u32 {
         }
         Insn::Cwde => 1 << 0,
         Insn::Lahf => 1 << 0,
+        // `cpuid` escreve eax/ecx/edx/ebx; `popa` escreve eax/ecx/edx/
+        // ebx (edi/esi/ebp não são alocados). `pusha` não escreve GPR.
+        Insn::Cpuid | Insn::Popa => 0b1111,
         _ => 0,
     }
 }
@@ -5753,6 +5966,9 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         Insn::Movzx { src, .. } | Insn::Movsx { src, .. } => is_mem(src),
         Insn::Push(_) => true,
         Insn::Pop(_) | Insn::Leave => true,
+        // Pilha: `pushf`/`popf`/`pusha`/`popa` (o `pusha`/`popa` usa o
+        // padrão "esp só no fim", então o fault é reexecutável).
+        Insn::Pushf(_) | Insn::Popf(_) | Insn::Pusha | Insn::Popa => true,
         Insn::CallRel(_) | Insn::CallRm(_) | Insn::JmpRm(_) | Insn::Ret | Insn::RetImm(_) => {
             true
         }
