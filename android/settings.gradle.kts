@@ -40,8 +40,8 @@ dependencyResolutionManagement {
 
 // Autolinking: bibliotecas nativas JS com código Android (react-native-svg)
 // entram como projetos Gradle via `react-native config`.
-extensions.configure<com.facebook.react.ReactSettingsExtension> { ex ->
-    ex.autolinkLibrariesFromCommand()
+extensions.configure<com.facebook.react.ReactSettingsExtension> {
+    autolinkLibrariesFromCommand()
 }
 
 rootProject.name = "mdg-emu"
