@@ -1259,6 +1259,53 @@ fn diferencial_shift16_mem() {
 }
 
 #[test]
+fn diferencial_shift_por_cl() {
+    // shl eax,cl: eax=0x80000001, ecx=1 -> eax=2, CF=1, OF=1
+    let code = [
+        0xB8u8, 0x01, 0x00, 0x00, 0x80, // mov eax,0x80000001
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0xD3, 0xE0, // shl eax,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // shr eax,cl: eax=0x80000003, ecx=1 -> 0x40000001, CF=1, OF=1
+    let code = [
+        0xB8u8, 0x03, 0x00, 0x00, 0x80, // mov eax,0x80000003
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0xD3, 0xE8, // shr eax,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // sar eax,cl com contagem 36 (mascarada p/ 4): -> 0xF8000000, CF=0, SF=1
+    let code = [
+        0xB8u8, 0x00, 0x00, 0x00, 0x80, // mov eax,0x80000000
+        0xB9, 0x24, 0x00, 0x00, 0x00, // mov ecx,36
+        0xD3, 0xF8, // sar eax,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // shl ebx,cl com cl=0: valor e flags intocados (xor eax,eax -> ZF=1)
+    let code = [
+        0xBBu8, 0x78, 0x56, 0x34, 0x12, // mov ebx,0x12345678
+        0x31, 0xC0, // xor eax,eax
+        0xB9, 0x00, 0x00, 0x00, 0x00, // mov ecx,0
+        0xD3, 0xE3, // shl ebx,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // shr ax,cl (66 D3): eax=0xFFFF8003, ecx=4 -> ax=0x0800, CF=0, OF=1
+    let code = [
+        0xB8u8, 0x03, 0x80, 0xFF, 0xFF, // mov eax,0xFFFF8003
+        0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx,4
+        0x66, 0xD3, 0xE8, // shr ax,cl
+    ];
+    compare_one_block(&code, Registers::default());
+    // shl word [mem],cl: ecx=2, word 0x1000 -> 0x4000
+    let code = [
+        0xB9u8, 0x02, 0x00, 0x00, 0x00, // mov ecx,2
+        0x66, 0xD3, 0x25, 0x00, 0x11, 0x00, 0x00, // shl word [0x1100],cl
+        0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
+    ];
+    compare_with_mem(&code, 0x1000, 3, &[(0x1100, 0x0000_1000)], Registers::default());
+}
+
+#[test]
 fn diferencial_movzx16() {
     // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
     let code = [

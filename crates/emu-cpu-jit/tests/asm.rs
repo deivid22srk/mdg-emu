@@ -658,14 +658,14 @@ fn tradutor_shift_por_imm_entra_no_bloco() {
 }
 
 #[test]
-fn tradutor_shift_por_cl_cai_no_interpretador() {
+fn tradutor_shift_por_cl_entra_no_bloco() {
     use emu_cpu_jit::block::translate;
-    // mov eax,1 ; shl eax,cl ; nop — shift por %cl não é traduzido.
+    // mov eax,1 ; shl eax,cl ; nop — shift por %cl traduzido (LSLV).
     let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xD3, 0xE0, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.x86_len, 5);
+    assert_eq!(blk.insn_count, 3);
+    assert_eq!(blk.x86_len, 8);
 }
 
 #[test]

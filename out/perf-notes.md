@@ -197,3 +197,25 @@
   3/3 cada + binario 11/11; run completa anterior 297/0);
   emu-gpu 52/52. Batman idioma integra (2058 cores),
   synth4 exato.
+
+## Round 3 passo 1: shift por CL no JIT (2026-12-11)
+- Implementado: SHL/SHR/SAR por CL (reg/mem 32 bits e 16 bits
+  via topo <<16) com LSLV/LSRV/ASRV; contagem ECX&31 em X12;
+  meta CONDICIONAL a contagem!=0 (CBZ) — com count runtime 0
+  as flags/meta do setter anterior sao preservadas (bug
+  capturado pelo diferencial: flags zeravam). Tracking de
+  NZCV: CL zera o rastreio (LSLV nao seta flags).
+- A/B mesma trajetoria: bucket `shift` ELIMINADO (119,814
+  execucoes interpretadas a menos); todos os demais buckets
+  identicos; dispatches 15,749,214 -> 15,633,861 (-0.73%);
+  nocache 3,424,646 -> 3,305,178 (-119,468); resolves
+  57,981,496 -> 55,883,370 (-2,098,126); dynexit -92,899.
+  Screenshot RMSE 0.0118 vs race-66 (nivel de timing),
+  97,602 cores. Tempos termicos (wall 40.17 plateau).
+- Validacao: build limpo; emu-cpu-jit normal ok (teste
+  tradutor_shift_por_cl atualizado: agora entra no bloco);
+  differential exec 94 passed (novo diferencial_shift_por_cl
+  com 6 casos incl. cl=0 e mem16), so alu8_mem pre-existente
+  falha (segfault paralelo intermitente do probe = flake,
+  sequencial e re-exec paralela completam); emu-core 297/0;
+  emu-gpu 52/52; Batman 2058 cores; synth4 exato.

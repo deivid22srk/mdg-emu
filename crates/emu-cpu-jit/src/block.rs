@@ -1017,7 +1017,7 @@ pub fn translate(
                 let n = match count {
                     ShiftCount::One => 1,
                     ShiftCount::Imm(v) => (*v as u32) & 31,
-                    ShiftCount::Cl => 0,
+                    ShiftCount::Cl => 32, // runtime: zera o rastreio (LSLV nao seta NZCV)
                 };
                 if n == 1 {
                     last_flag = Some(FlagOp::Add);
@@ -1029,7 +1029,7 @@ pub fn translate(
                 let n = match count {
                     ShiftCount::One => 1,
                     ShiftCount::Imm(v) => (*v as u32) & 31,
-                    ShiftCount::Cl => 0,
+                    ShiftCount::Cl => 32, // runtime: zera o rastreio (LSLV nao seta NZCV)
                 };
                 if n != 0 {
                     last_flag = None;
@@ -1796,7 +1796,10 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
             // 16 bits (66 D1/C1: 201k execuções interpretadas na corrida):
             // emitidas com o valor no topo (`<<16`), como o ALU16.
             (is_reg32(dst) || mem32(dst) || op16_op(dst))
-                && matches!(count, ShiftCount::One | ShiftCount::Imm(_))
+                && matches!(
+                    count,
+                    ShiftCount::One | ShiftCount::Imm(_) | ShiftCount::Cl
+                )
         }
         Insn::Imul { dst, src, imm } => match (dst, imm) {
             (Some(d), _) => is_reg32(d) && (reg_or_imm(src) || mem32(src)),
@@ -3191,11 +3194,16 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             store_op(asm, op, r, regalloc);
         }
         Insn::Shl { dst, count } | Insn::Shr { dst, count } | Insn::Sar { dst, count } => {
-            // Contagem efetiva (o interpretador mascara com & 31).
+            // Contagem efetiva (o interpretador mascara com & 31). Por CL
+            // (bucket `shift` = 119,814 exec na corrida): contagem de
+            // ECX&31 em X12 em runtime; LSLV/LSRV/ASRV nao setam flags —
+            // CF/OF/SF/ZF/PF/AF vem da meta (set_shift_flags com n=0
+            // preserva as flags, como o interpretador).
+            let by_cl = matches!(count, ShiftCount::Cl);
             let n = match count {
                 ShiftCount::One => 1,
                 ShiftCount::Imm(v) => (*v as u32) & 31,
-                ShiftCount::Cl => unreachable!("shift por %cl não é traduzido"),
+                ShiftCount::Cl => 0,
             };
             let dir = if matches!(insn, Insn::Shl { .. }) {
                 0
@@ -3204,7 +3212,7 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             } else {
                 2
             };
-            if n == 0 {
+            if n == 0 && !by_cl {
                 // Sem efeito em valor nem flags. Para destino em memória o
                 // load/store ainda é necessário (o endereço pode faltar);
                 // para registrador é um no-op total.
@@ -3219,16 +3227,39 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 // bit 15, que vira o bit 31). Metadados sem deslocar.
                 let top16 = matches!(dst, Operand::Reg16(_))
                     || matches!(dst, Operand::Mem(m) if m.size == 2);
+                if by_cl {
+                    // ECX (slot 1) & 31 -> X12 (copia: ECX pode ser o
+                    // destino do shift e nao muda ate o shift).
+                    let rcx = load_op(asm, &Operand::Reg32(1), X_VAL2, regalloc);
+                    asm.mov_reg_w(X12, rcx);
+                    asm.ubfm_w(X12, X12, 0, 4);
+                }
                 // Valor original e contagem para o cálculo de CF/OF no host.
+                // Por CL com contagem runtime 0, as flags ficam as do setter
+                // anterior: os stores de meta sao pulados (CBZ) e a meta
+                // anterior (kind/operandos) e preservada.
                 if !meta_dead {
+                    let mut skip_meta1 = None;
+                    if by_cl {
+                        skip_meta1 = Some(asm.len());
+                        asm.cbz_w(X12, 0);
+                    }
                     asm.str_w(r, X0, W_OPA * 4);
-                    asm.mov_imm_w(X10, n);
-                    asm.str_w(X10, X0, W_OPB * 4);
+                    if by_cl {
+                        asm.str_w(X12, X0, W_OPB * 4);
+                    } else {
+                        asm.mov_imm_w(X10, n);
+                        asm.str_w(X10, X0, W_OPB * 4);
+                    }
+                    if let Some(p) = skip_meta1 {
+                        asm.patch_bcond(p, asm.len());
+                    }
                 }
                 if top16 {
                     asm.lsl_imm_w(r, r, 16);
                 }
                 match dir {
+                    0 if by_cl => asm.lsl_reg_w(r, r, X12),
                     0 => {
                         if n == 1 {
                             // `ADDS x,x`: as flags do shl-by-1 são exatamente
@@ -3239,10 +3270,18 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                             asm.lsl_imm_w(r, r, n);
                         }
                     }
+                    1 if by_cl => asm.lsr_reg_w(r, r, X12),
                     1 => asm.lsr_imm_w(r, r, n),
+                    _ if by_cl => asm.asr_reg_w(r, r, X12),
                     _ => asm.asr_imm_w(r, r, n),
                 }
                 if !meta_dead {
+                    // Idem segmento 1: contagem CL runtime 0 nao toca a meta.
+                    let mut skip_meta2 = None;
+                    if by_cl {
+                        skip_meta2 = Some(asm.len());
+                        asm.cbz_w(X12, 0);
+                    }
                     if top16 {
                         asm.lsr_imm_w(X10, r, 16);
                         asm.str_w(X10, X0, W_RES * 4);
@@ -3257,6 +3296,9 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     asm.mov_imm_w(X10, kind);
                     asm.str_w(X10, X0, W_KIND * 4);
                     store_flag_size(asm, op_size(dst).unwrap_or(4));
+                    if let Some(p) = skip_meta2 {
+                        asm.patch_bcond(p, asm.len());
+                    }
                 }
                 if top16 {
                     asm.lsr_imm_w(r, r, 16);
