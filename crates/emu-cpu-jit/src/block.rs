@@ -1114,7 +1114,12 @@ pub fn translate(
                 || (matches!(insn, Insn::Imul { .. }) && last_flag_kind != Some(KIND_IMUL)));
         if needs_commit {
             match last_flag_kind {
-                Some(k) if committable_kind(k) => {
+                // O commit lê o NZCV vivo (`mrs`): se ele morreu desde o
+                // setter (transcendental via libm, `fcom`, `imul`, shift),
+                // commitar leria as flags da libm/do `FCMP` — termina o
+                // bloco e o interpretador executa o `imul`/`inc` com as
+                // flags certas (o epílogo commita pelos metadados).
+                Some(k) if committable_kind(k) && last_flag.is_some() => {
                     emit_flag_commit(&mut asm, k);
                 }
                 _ => break,
@@ -1218,6 +1223,13 @@ pub fn translate(
             // `FCMP` e destrói o NZCV — um `jcc` seguinte não pode usar as
             // flags do bloco. As outras x87 não tocam em NZCV.
             Insn::X87(x) if x87_uses_fcmp(x) => last_flag = None,
+            // Transcendentais via libm (`emit_libm_call`): a chamada
+            // destrói o NZCV (a libm usa `ADDS`/`SUBS`/`CMP` livremente)
+            // — um `jcc` seguinte tem que usar os metadados (2.2) ou o
+            // slot 9, nunca o NZCV. Sem isto, `add; fsin; jcc` decidia
+            // com as flags da libm e a trajetória divergia (Antz 500M:
+            // draws 266→265, `fprem1` 0→2048).
+            Insn::X87(x) if x87_calls_libm(x) => last_flag = None,
             // SSE escalar que usa `FCMP` destrói o NZCV do mesmo jeito.
             // As formas packed e as demais não tocam em NZCV (o ramo de
             // arredondamento do MXCSR usa `CBZ`, que não mexe em flags).
@@ -2124,6 +2136,13 @@ fn x87_uses_fcmp(x: &X87) -> bool {
             | Test
             | Examine
     )
+}
+
+/// `true` se a variante x87 chama a libm (`emit_libm_call` — destrói o
+/// NZCV do host, como o `FCMP` acima).
+fn x87_calls_libm(x: &X87) -> bool {
+    use X87::*;
+    matches!(x, Sin | Cos | Tan | Atan2 | SinCos | Yl2x | F2xm1 | Scale)
 }
 
 /// Operando de memória SSE válido: o `emit_ea` só soma a base FS
