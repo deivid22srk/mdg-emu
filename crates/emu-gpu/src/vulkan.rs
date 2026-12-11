@@ -3120,10 +3120,18 @@ impl VulkanGpu {
                         o.add(2).write(1.0);
                         o.add(3).write(1.0);
                     } else {
-                        o.write(cx / cw);
-                        o.add(1).write(-cy / cw);
-                        o.add(2).write(2.0 * (cz / cw).clamp(0.0, 1.0) - 1.0); // NDC z: fb depth = cz/cw (igual ao caminho VS)
-                        o.add(3).write(1.0);
+                        // Clip NÃO dividido + w=cw: o hardware divide e
+                        // interpola as varyings (UV) com correção de
+                        // perspectiva. Escrever NDC já dividido com w=1
+                        // (como era) quebrava a interpolação das UVs em
+                        // polígonos inclinados (texturas esticadas —
+                        // visível no stock Adreno/llvmpipe, onde o VS
+                        // transform está desligado e este caminho roda).
+                        // z: 2*cz-cw → NDC 2*cz/cw-1 (igual ao VS).
+                        o.write(cx);
+                        o.add(1).write(-cy);
+                        o.add(2).write(2.0 * cz - cw);
+                        o.add(3).write(cw);
                     }
                     // Difusa (real no 0x142, branca opaca no 0x102) +
                     // coordenada de textura (`tex_dim` componentes).
