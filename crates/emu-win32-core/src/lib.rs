@@ -3202,6 +3202,17 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             if read_ptr != 0 {
                 ctx.memory_write_u32(read_ptr, data.len() as u32)?;
             }
+            // Conclusão overlapped: Internal=STATUS_SUCCESS,
+            // InternalHigh=bytes, sinaliza o evento (loaders assíncronos
+            // do Batman esperam esse evento depois do save/loading).
+            if overlapped != 0 {
+                let _ = ctx.memory_write_u32(overlapped + 4, 0);
+                let _ = ctx.memory_write_u32(overlapped + 8, data.len() as u32);
+                let ev = ctx.memory_read_u32(overlapped).unwrap_or(0);
+                if ev != 0 {
+                    ctx.release_sync(ev, 1);
+                }
+            }
             Ok(1)
         }
         None => Ok(0),
