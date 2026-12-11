@@ -1471,6 +1471,84 @@ fn diferencial_mul_div_imul1() {
 }
 
 #[test]
+fn diferencial_cmps_scas_string() {
+    fn store8(code: &mut Vec<u8>, addr: u32, val: u8) {
+        code.extend_from_slice(&[0xC6, 0x05]);
+        code.extend_from_slice(&addr.to_le_bytes());
+        code.push(val);
+    }
+    fn store32(code: &mut Vec<u8>, addr: u32, val: u32) {
+        code.extend_from_slice(&[0xC7, 0x05]);
+        code.extend_from_slice(&addr.to_le_bytes());
+        code.extend_from_slice(&val.to_le_bytes());
+    }
+    fn imm32(code: &mut Vec<u8>, op: u8, v: u32) {
+        code.push(op);
+        code.extend_from_slice(&v.to_le_bytes());
+    }
+    // REPNE SCASB achando 'l' na posicao 2 de "hello" (edi+3, ecx=2, ZF=1)
+    let mut code = Vec::new();
+    store32(&mut code, 0x1100, u32::from_le_bytes(*b"hell"));
+    store8(&mut code, 0x1104, b'o');
+    imm32(&mut code, 0xBF, 0x1100); // mov edi,0x1100
+    code.extend_from_slice(&[0xB0, b'l']); // mov al,'l'
+    imm32(&mut code, 0xB9, 5); // mov ecx,5
+    code.extend_from_slice(&[0xFC, 0xF2, 0xAE]); // cld; repne scasb
+    compare_one_block(&code, Registers::default());
+    // REPNE SCASB nao achando 'z' em "abc" (ecx=0, ZF=0)
+    let mut code = Vec::new();
+    store32(&mut code, 0x1100, u32::from_le_bytes(*b"abc\0"));
+    imm32(&mut code, 0xBF, 0x1100);
+    code.extend_from_slice(&[0xB0, b'z']);
+    imm32(&mut code, 0xB9, 3);
+    code.extend_from_slice(&[0xFC, 0xF2, 0xAE]);
+    compare_one_block(&code, Registers::default());
+    // REPE CMPSB divergindo no 4o byte ("abcX" vs "abcY"): ecx=0, ZF=0
+    let mut code = Vec::new();
+    store32(&mut code, 0x1100, u32::from_le_bytes(*b"abcX"));
+    store32(&mut code, 0x1200, u32::from_le_bytes(*b"abcY"));
+    imm32(&mut code, 0xBE, 0x1100); // mov esi,0x1100
+    imm32(&mut code, 0xBF, 0x1200); // mov edi,0x1200
+    imm32(&mut code, 0xB9, 4);
+    code.extend_from_slice(&[0xFC, 0xF3, 0xA6]); // cld; repe cmpsb
+    compare_one_block(&code, Registers::default());
+    // REPE CMPSB tudo igual ("abc"=="abc"): ecx=0, ZF=1
+    let mut code = Vec::new();
+    store32(&mut code, 0x1100, u32::from_le_bytes(*b"abc\0"));
+    store32(&mut code, 0x1200, u32::from_le_bytes(*b"abc\0"));
+    imm32(&mut code, 0xBE, 0x1100);
+    imm32(&mut code, 0xBF, 0x1200);
+    imm32(&mut code, 0xB9, 3);
+    code.extend_from_slice(&[0xFC, 0xF3, 0xA6]);
+    compare_one_block(&code, Registers::default());
+    // REPNE SCASB com ECX=0: nada muda (flags do xor anterior preservadas)
+    let mut code = Vec::new();
+    store8(&mut code, 0x1100, b'x');
+    code.extend_from_slice(&[0x31, 0xDB]); // xor ebx,ebx (ZF=1)
+    imm32(&mut code, 0xBF, 0x1100);
+    code.extend_from_slice(&[0xB0, b'x']);
+    imm32(&mut code, 0xB9, 0);
+    code.extend_from_slice(&[0xFC, 0xF2, 0xAE]);
+    compare_one_block(&code, Registers::default());
+    // Backward (std): edi em 'c', busca 'b' em "abc" descendo
+    let mut code = Vec::new();
+    store32(&mut code, 0x1100, u32::from_le_bytes(*b"abc\0"));
+    imm32(&mut code, 0xBF, 0x1102);
+    code.extend_from_slice(&[0xB0, b'b']);
+    imm32(&mut code, 0xB9, 5);
+    code.extend_from_slice(&[0xFD, 0xF2, 0xAE]); // std; repne scasb
+    compare_one_block(&code, Registers::default());
+    // CMPSB single (sem REP): compara uma vez e avanca os dois
+    let mut code = Vec::new();
+    store8(&mut code, 0x1100, b'a');
+    store8(&mut code, 0x1200, b'b');
+    imm32(&mut code, 0xBE, 0x1100);
+    imm32(&mut code, 0xBF, 0x1200);
+    code.extend_from_slice(&[0xFC, 0xA6]); // cld; cmpsb
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
 fn diferencial_movzx16() {
     // movzx ax,al: eax=0x12345680 -> eax=0x12340080 (topo preservado)
     let code = [

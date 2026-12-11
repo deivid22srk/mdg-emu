@@ -271,3 +271,40 @@
   flake paralelo win32_ui (isolado 3/3 + binario 11/11;
   run completa anterior 297/0); emu-gpu 52/52; Batman
   idioma integra (2038 cores), synth4 exato.
+
+## Round 4 passo 2: breakdown F2/F3 medido (2026-12-11)
+- Medicao ja rodada (race-sse0, detalhe F2/F3 no OPSTATS,
+  log preservado): os buckets op_f2/op_f3 NAO sao SSE scalar
+  — sao string ops: f2:ae = REPNE SCASB (67,579 execucoes
+  interpretadas) e f3:a6 = REPE CMPSB (67,576). Restante do
+  interpretador: d9:fe/d9:ff transcendentais (489,022;
+  descartados no round anterior), d9:f3 FPATAN 9,268,
+  op_d0 (shift8-by-1) 4,045, d9:f1/f0/fd ~3,457, resto <100.
+  Total interp ~657k execs. Baseline sse0: dispatches=
+  15,422,315 nocache=3,133,127 resolves=57,713,150
+  interp=0.24s (sessao quente). Implementacao: estender a
+  infra de string ops (StrOp::Scas/Cmps) com meta KIND_SUB
+  por iteracao e saida condicional por ZF no laco.
+- Implementado: StrOp::Scas/Cmps na infra existente
+  (emit_string_body/loop/op): comparacao por iteracao com
+  meta KIND_SUB/SUB8/SUB16 (OPA/OPB/RES + tamanho), CMP por
+  ultimo p/ o ZF do laco REP (F3 continua com ZF=1, F2 com
+  ZF=0), ECX decrementado/sincronizado por iteracao, single
+  (sem REP) executa uma vez. Tracking: sets_flags +
+  last_flag=None + eflags_live=false no braco do tradutor.
+  Bugs pegos: diff em X11 colidia com o contador ECX do
+  laco e X_VAL2==X7 (endereco de EDI) — alocacao final
+  a=X12, b=X6, diff=X13; a 1a versao segfaultou na corrida
+  real (o diferencial passava via bailout do fault guard).
+- A/B mesma trajetoria vs race-sse0: buckets f2:ae/f3:a6
+  ELIMINADOS (135,155 execucoes a menos); todos os demais
+  buckets identicos; dispatches -134,948, nocache -135,153,
+  resolves -2,185,962; interp 0.24s -> 0.17s. Screenshot
+  RMSE 0.0150 vs sse0 (nivel de timing), 97,602 cores.
+- Validacao: build limpo; emu-cpu-jit normal ok;
+  differential exec sequencial 99 passed
+  (+diferencial_cmps_scas_string com 7 casos), so alu8_mem
+  pre-existente falha; emu-core flake paralelo
+  directinput_state (isolado 3/3 + binario 15/15; runs
+  completas anteriores 297/0); emu-gpu 52/52; Batman
+  idioma integra (2055 cores), synth4 exato.

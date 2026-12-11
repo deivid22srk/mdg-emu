@@ -5398,6 +5398,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     Some(format!("66:{:02x}", rest[0]))
                 }
             }
+            0xF2 | 0xF3 => {
+                // So chega aqui quando o detalhe SSE devolveu None (ops
+                // scalar/string nao detalhadas): rankeia o fallback.
+                let mut rest = [0u8; 2];
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
+                if rest[0] == 0x0F {
+                    Some(format!("{op:02x}:0f{:02x}", rest[1]))
+                } else {
+                    Some(format!("{op:02x}:{:02x}", rest[0]))
+                }
+            }
             _ => None,
         }
     }

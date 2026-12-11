@@ -353,7 +353,11 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> bool {
         };
         match &insn {
             Insn::Sse(_) | Insn::X87(_) => has_sse_x87 = true,
-            Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) => has_string = true,
+            Insn::Movs(..)
+            | Insn::Stos(..)
+            | Insn::Lods(..)
+            | Insn::Scas(..)
+            | Insn::Cmps(..) => has_string = true,
             _ => {}
         }
         if insn_touches_mem(&insn) {
@@ -676,20 +680,44 @@ pub fn translate(
             // retoma no interpretador do elemento que faltou). Não mexe
             // nas flags do guest; o DF vem do slot 9 (`cld`/`std` gravam
             // nele e ele é seguro entre elos da cadeia).
-            Insn::Movs(size, rep) | Insn::Stos(size, rep) | Insn::Lods(size, rep) => {
+            Insn::Movs(size, rep)
+            | Insn::Stos(size, rep)
+            | Insn::Lods(size, rep)
+            | Insn::Scas(size, rep)
+            | Insn::Cmps(size, rep) => {
                 let op = if matches!(insn, Insn::Movs(..)) {
                     StrOp::Movs
                 } else if matches!(insn, Insn::Stos(..)) {
                     StrOp::Stos
+                } else if matches!(insn, Insn::Scas(..)) {
+                    StrOp::Scas
+                } else if matches!(insn, Insn::Cmps(..)) {
+                    StrOp::Cmps
                 } else {
                     StrOp::Lods
                 };
                 emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                 touches_mem = true;
-                if op != StrOp::Lods {
+                if matches!(op, StrOp::Movs | StrOp::Stos) {
                     writes_mem = true;
                 }
-                emit_string_op(&mut asm, op, *size as u32, *rep != 0);
+                emit_string_op(&mut asm, op, *size as u32, *rep);
+                if matches!(op, StrOp::Scas | StrOp::Cmps) {
+                    // SCAS/CMPS gravam flags via meta (KIND_SUB por
+                    // tamanho) a cada iteracao; o NZCV vivo do bloco
+                    // nao vale mais depois delas.
+                    sets_flags = true;
+                    last_flag_kind = Some(match *size {
+                        1 => KIND_SUB8,
+                        2 => KIND_SUB16,
+                        _ => KIND_SUB,
+                    });
+                    if first_flag_kind.is_none() {
+                        first_flag_kind = last_flag_kind;
+                    }
+                    eflags_live = false;
+                    last_flag = None;
+                }
                 if regalloc {
                     // O laço mexeu nos slots de ECX/ESI/EDI direto: recarrega.
                     emit_reload_alloc(&mut asm, regalloc);
@@ -1227,6 +1255,29 @@ enum StrOp {
     Movs,
     Stos,
     Lods,
+    Scas,
+    Cmps,
+}
+
+/// Comparação de SCAS/CMPS: diff em X13 (sem flags; X11 é o contador
+/// ECX do laço e X7 o endereço de EDI — nenhum dos dois pode ser
+/// reutilizado aqui), meta KIND_SUB por tamanho e `CMP a,b` por
+/// último — o ZF do CMP decide o laço REP (REPE/REPNE); as flags
+/// finais saem da meta na saída do bloco. `a`/`b` já carregados.
+fn emit_string_cmp_meta(asm: &mut Asm, a: u32, b: u32, size: u32) {
+    asm.sub_reg_w(X13, a, b);
+    asm.str_w(a, X0, W_OPA * 4);
+    asm.str_w(b, X0, W_OPB * 4);
+    asm.str_w(X13, X0, W_RES * 4);
+    let kind = match size {
+        1 => KIND_SUB8,
+        2 => KIND_SUB16,
+        _ => KIND_SUB,
+    };
+    asm.mov_imm_w(X10, kind);
+    asm.str_w(X10, X0, W_KIND * 4);
+    store_flag_size(asm, size);
+    asm.cmp_reg_w(a, b);
 }
 
 /// Corpo de UMA iteração da string op (sem o controle de contagem):
@@ -1262,6 +1313,38 @@ fn emit_string_body(asm: &mut Asm, op: StrOp, size: u32, backward: bool) {
                 2 => asm.strh_w(X_VAL, X7, 0),
                 _ => asm.str_w(X_VAL, X7, 0),
             }
+        }
+        StrOp::Scas => {
+            // a = EAX mascarado (X12; X7 e o endereco de EDI aqui);
+            // b = [EDI] (X_VAL).
+            asm.ldr_w(X12, X0, 0);
+            if size == 1 {
+                asm.mov_imm_w(X10, 0xFF);
+                asm.and_reg_w(X12, X12, X10);
+            } else if size == 2 {
+                asm.mov_imm_w(X10, 0xFFFF);
+                asm.and_reg_w(X12, X12, X10);
+            }
+            match size {
+                1 => asm.ldrb_w(X_VAL, X7, 0),
+                2 => asm.ldrh_w(X_VAL, X7, 0),
+                _ => asm.ldr_w(X_VAL, X7, 0),
+            }
+            emit_string_cmp_meta(asm, X12, X_VAL, size);
+        }
+        StrOp::Cmps => {
+            // a = [ESI] (X12); b = [EDI] (X_VAL).
+            match size {
+                1 => asm.ldrb_w(X12, X5, 0),
+                2 => asm.ldrh_w(X12, X5, 0),
+                _ => asm.ldr_w(X12, X5, 0),
+            }
+            match size {
+                1 => asm.ldrb_w(X_VAL, X7, 0),
+                2 => asm.ldrh_w(X_VAL, X7, 0),
+                _ => asm.ldr_w(X_VAL, X7, 0),
+            }
+            emit_string_cmp_meta(asm, X12, X_VAL, size);
         }
         StrOp::Lods => {
             match size {
@@ -1307,6 +1390,16 @@ fn emit_string_body(asm: &mut Asm, op: StrOp, size: u32, backward: bool) {
             step(asm, X3, backward);
             asm.str_w(X3, X0, 6 * 4);
         }
+        StrOp::Scas => {
+            step(asm, X4, backward);
+            asm.str_w(X4, X0, 7 * 4);
+        }
+        StrOp::Cmps => {
+            step(asm, X3, backward);
+            step(asm, X4, backward);
+            asm.str_w(X3, X0, 6 * 4);
+            asm.str_w(X4, X0, 7 * 4);
+        }
     }
 }
 
@@ -1316,30 +1409,46 @@ fn emit_string_loop(
     asm: &mut Asm,
     op: StrOp,
     size: u32,
-    rep: bool,
+    rep: u8,
     backward: bool,
     exits: &mut Vec<usize>,
 ) {
     let loop_top = asm.len();
-    if rep {
+    if rep != 0 {
         asm.ldr_w(X11, X0, 1 * 4); // ecx
         let exit = asm.len();
         asm.cbz_w(X11, 0);
         exits.push(exit);
     }
     emit_string_body(asm, op, size, backward);
-    if rep {
+    if rep != 0 {
         asm.sub_imm_w(X11, X11, 1);
         asm.str_w(X11, X0, 1 * 4);
-        let off = loop_top as i32 - asm.len() as i32;
-        asm.b(off);
+        if matches!(op, StrOp::Scas | StrOp::Cmps) {
+            // ECX==0 sai (CBZ nao mexe no NZCV do CMP); senao o ZF do
+            // CMP do corpo decide: REPE (F3) continua com ZF=1,
+            // REPNE (F2) com ZF=0 — como no interpretador.
+            let exit0 = asm.len();
+            asm.cbz_w(X11, 0);
+            exits.push(exit0);
+            let cond = if rep == 0xF3 {
+                crate::aarch64::cond::EQ
+            } else {
+                crate::aarch64::cond::NE
+            };
+            let off = loop_top as i32 - asm.len() as i32;
+            asm.b_cond(cond, off);
+        } else {
+            let off = loop_top as i32 - asm.len() as i32;
+            asm.b(off);
+        }
     }
 }
 
 /// String op completa com o DF lido do slot 9 em tempo de execução:
 /// bifurca para o laço backward (DF=1) ou forward (DF=0). Os `CBZ` de
 /// saída e o `B` final são remendados para depois dos laços.
-fn emit_string_op(asm: &mut Asm, op: StrOp, size: u32, rep: bool) {
+fn emit_string_op(asm: &mut Asm, op: StrOp, size: u32, rep: u8) {
     asm.ea_invalidate_all();
     asm.ldr_w(X3, X0, 9 * 4);
     asm.ubfm_w(X4, X3, 10, 10); // DF = bit 10 de EFLAGS
