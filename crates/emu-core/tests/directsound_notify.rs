@@ -4,9 +4,8 @@
 //! loop principal (`dsound_poll_notifications`) sinaliza o evento quando o
 //! cursor VIRTUAL de reprodução cruza o offset. O cursor virtual avança
 //! com o relógio virtual (`now_micros()`); o cursor visível do
-//! `GetCurrentPosition` continua congelado por design (ver
+//! `GetCurrentPosition` acompanha o virtual (ver
 //! `directsound_playback.rs`).
-//!
 //! O buffer de teste tem 44100 bytes, PCM 44100 Hz estéreo 16-bit
 //! (176400 B/s): 1 volta = 250 ms; offset 22050 = 125 ms.
 
@@ -183,8 +182,8 @@ fn dsnotify_dispara_ao_cruzar_offset() {
     // +30 ms = 130 ms = 22932 bytes: cruzou.
     advance_and_poll(&mut m, 30_000);
     assert!(is_signaled(&m, ev), "offset 22050 cruzado em 130 ms");
-    // O cursor VISÍVEL continua congelado (o que avança é o virtual).
-    assert_eq!(get_position(&mut m, buf), (0, 0));
+    // O cursor VISÍVEL acompanha o virtual: 130 ms a 176400 B/s.
+    assert_eq!(get_position(&mut m, buf), (22932, 22932));
 }
 
 #[test]
@@ -485,4 +484,113 @@ fn dsnotify_qi_reutiliza_objeto() {
     advance_and_poll(&mut m, 200_000);
     assert!(!is_signaled(&m, ev1), "array antigo substituído");
     assert!(is_signaled(&m, ev2), "só o array novo dispara");
+}
+
+#[test]
+fn dsound_posicao_avanca_sem_notify_e_congela_no_stop() {
+    // O cursor avança mesmo sem nenhum Notify registrado: o vpos vive no
+    // buffer, não no Notify. Sem sink instalado o áudio continua mudo.
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    assert_eq!(get_position(&mut m, buf), (0, 0));
+    play(&mut m, buf, false);
+    // 100 ms = 17640 bytes a 176400 B/s.
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (17640, 17640));
+    // +30 ms = 130 ms = 22932 bytes.
+    advance_and_poll(&mut m, 30_000);
+    assert_eq!(get_position(&mut m, buf), (22932, 22932));
+    // Stop congela onde parou; o relógio andando não move mais nada.
+    stop(&mut m, buf);
+    assert_eq!(get_position(&mut m, buf), (22932, 22932));
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (22932, 22932));
+    // SetCurrentPosition(0) + Play recomeça do zero.
+    assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(get_position(&mut m, buf), (0, 0));
+    play(&mut m, buf, false);
+    advance_and_poll(&mut m, 10_000);
+    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+}
+
+#[test]
+fn dsound_posicao_em_loop_volta_no_fim() {
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    play(&mut m, buf, true);
+    // 1 volta = 250 ms = 44100 bytes; 300 ms = 52920 bytes -> volta em 8820.
+    advance_and_poll(&mut m, 300_000);
+    assert_eq!(get_position(&mut m, buf), (8820, 8820));
+    assert_eq!(get_status(&mut m, buf), 0x3, "loop continua tocando");
+}
+
+#[test]
+fn dsound_posicao_para_no_fim_sem_loop() {
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    play(&mut m, buf, false);
+    // 300 ms passa do fim (250 ms): o cursor trava em dwBufferBytes e
+    // o buffer para sozinho.
+    advance_and_poll(&mut m, 300_000);
+    assert_eq!(get_position(&mut m, buf), (44100, 44100));
+    assert_eq!(get_status(&mut m, buf), 0, "sem loop o buffer para no fim");
+    // Parado, o relógio andando não move mais nada.
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (44100, 44100));
+}
+
+#[test]
+fn dsound_posicao_preserva_resto_sub_byte() {
+    // Formato mono 8-bit 1000 Hz (1000 B/s): 1500 us = 1,5 bytes. O poll
+    // avança 1 byte e guarda o resto na âncora; no próximo poll de
+    // 1500 us o avanço é 2 bytes — total 3 em 3000 us, não 2 (o resto
+    // não pode ser descartado a cada poll).
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let mut fmt = [0u8; 18];
+    fmt[0..2].copy_from_slice(&1u16.to_le_bytes());
+    fmt[2..4].copy_from_slice(&1u16.to_le_bytes());
+    fmt[4..8].copy_from_slice(&1000u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&1000u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&1u16.to_le_bytes());
+    fmt[14..16].copy_from_slice(&8u16.to_le_bytes());
+    m.memory_write_buf(FMT_ADDR, &fmt).unwrap();
+    m.memory_write_u32(DESC_ADDR, 20).unwrap();
+    m.memory_write_u32(DESC_ADDR + 4, 0xE0).unwrap();
+    m.memory_write_u32(DESC_ADDR + 8, 44100).unwrap();
+    m.memory_write_u32(DESC_ADDR + 12, 0).unwrap();
+    m.memory_write_u32(DESC_ADDR + 16, FMT_ADDR).unwrap();
+    m.memory_write_u32(OUT_ADDR, 0).unwrap();
+    let (ret, _) = ds8(&mut m, 3, ds, [DESC_ADDR, OUT_ADDR, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(ret, 0);
+    let buf = m.mem.read_u32(OUT_ADDR).unwrap();
+
+    play(&mut m, buf, false);
+    advance_and_poll(&mut m, 1500);
+    assert_eq!(get_position(&mut m, buf), (1, 1));
+    advance_and_poll(&mut m, 1500);
+    assert_eq!(get_position(&mut m, buf), (3, 3));
+}
+
+#[test]
+fn dsound_posicao_sub_frame_exata_no_seek() {
+    // SetCurrentPosition com byte que não é múltiplo do block_align
+    // (3, num formato estéreo 16-bit de align 4): a posição não pode
+    // ser arredondada para frame — o cursor é byte-exato.
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    assert_eq!(dsbuf(&mut m, 13, buf, [3, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(get_position(&mut m, buf), (3, 3));
+    play(&mut m, buf, false);
+    // 1 ms = 176,4 bytes -> 176; posição exata 3 + 176 = 179.
+    advance_and_poll(&mut m, 1000);
+    assert_eq!(get_position(&mut m, buf), (179, 179));
 }

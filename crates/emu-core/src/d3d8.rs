@@ -3848,7 +3848,7 @@ const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
 /// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
-const DSBUF_SLOTS: usize = 18;
+const DSBUF_SLOTS: usize = 23;
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
@@ -3866,6 +3866,22 @@ const DSBUF_LOCKED: usize = 14; // 1 = Lock pendente (Unlock ainda não chamado)
 const DSBUF_SNAPSHOT_PTR: usize = 15; // cópia guest do PCM (0 = sem snapshot)
 const DSBUF_SNAPSHOT_LEN: usize = 16; // bytes preenchidos no último Unlock parado
 const DSBUF_STREAMING: usize = 17; // 1 = pushes de Unlock-como-streaming ativos
+// Slots 18..=22 (áudio): cursor virtual de reprodução — bytes tocados
+// desde o `Play` (vpos) + âncora de relógio virtual. É ele que faz o
+// `GetCurrentPosition` avançar; vive no BUFFER (não no Notify) para que
+// buffers sem notificações registradas avancem do mesmo jeito. O cursor
+// visível (`DSBUF_POSITION`) é atualizado pelo poll a partir dele.
+const DSBUF_VPOS_LO: usize = 18; // cursor virtual: bytes tocados, low
+const DSBUF_VPOS_HI: usize = 19; // cursor virtual: bytes tocados, high
+const DSBUF_ANCHOR_LO: usize = 20; // now_micros() do último avanço, low
+const DSBUF_ANCHOR_HI: usize = 21; // now_micros() do último avanço, high
+const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
+                                   // pode acontecer com `now_micros() == 0`
+                                   // — no início da execução ou em testes —
+                                   // e 0 é um instante válido, não "sem
+                                   // âncora"; sem o flag o 1º poll depois
+                                   // de um `Play` em t=0 re-ancoraria e
+                                   // perderia o tempo já tocado).
 
 /// Teto de bytes PCM empurrados por reprodução/poll: protege host e guest
 /// de um `dwBufferBytes` lixo (ex.: buffer primário com tamanho absurdo).
@@ -4030,20 +4046,13 @@ const DSERR_OUTOFMEMORY: u32 = 0x8007_000E;
 /// reprodução para (`Stop` ou fim do buffer sem loop).
 const DSBPN_OFFSETSTOP: u32 = 0xFFFF_FFFF;
 
-/// Slots de dados do `IDirectSoundNotify8` (criado com 8 slots no
-/// `QueryInterface` do buffer).
+/// Slots de dados do `IDirectSoundNotify8` (criado com 3 slots no
+/// `QueryInterface` do buffer). O cursor virtual de reprodução vive no
+/// BUFFER (`DSBUF_VPOS_*`/`DSBUF_ANCHOR_*`); o Notify só guarda o array
+/// de posições e o pai.
 const DSNOTIFY_COUNT: usize = 0; // cPositionNotifies guardado
 const DSNOTIFY_BLOCK: usize = 1; // cópia guest do array DSBPOSITIONNOTIFY
 const DSNOTIFY_PARENT: usize = 2; // `this` do IDirectSoundBuffer8 pai
-const DSNOTIFY_VPOS_LO: usize = 3; // cursor virtual: bytes tocados, low
-const DSNOTIFY_VPOS_HI: usize = 4; // cursor virtual: bytes tocados, high
-const DSNOTIFY_ANCHOR_LO: usize = 5; // now_micros() do último avanço, low
-const DSNOTIFY_ANCHOR_HI: usize = 6; // now_micros() do último avanço, high
-const DSNOTIFY_ANCHORED: usize = 7; // 1 = a âncora é válida (o `Play`
-// pode acontecer com `now_micros() == 0` — no início da execução ou em
-// testes — e 0 é um instante válido, não "sem âncora"; sem o flag o 1º
-// poll depois de um `Play` em t=0 re-ancoraria e perderia o tempo já
-// tocado).
 
 /// Quantum do poll de notificações: o `run()` chama o poll a cada
 /// instrução, mas o trabalho real só roda a cada 1 ms virtual. A
@@ -4430,22 +4439,65 @@ fn dsnotify_for_parent(m: &Machine, parent: Address) -> Vec<Address> {
         .collect()
 }
 
-/// Desarma o cursor virtual: volta para o cursor guardado do buffer e
-/// invalida a âncora (o próximo `Play`/poll re-ancora em
-/// `now_micros()`). Chamado pelo `SetNotificationPositions` (limpa ou
-/// re-registra o array).
-fn dsnotify_disarm(m: &mut Machine, this: Address) {
-    let parent = m.com_data(this, DSNOTIFY_PARENT);
-    let pos = if parent != 0 {
-        m.com_data(parent, DSBUF_POSITION)
+/// Lê o cursor virtual do buffer (bytes tocados desde o `Play`).
+fn dsbuf_vpos(m: &Machine, this: Address) -> u64 {
+    m.com_data(this, DSBUF_VPOS_LO) as u64 | ((m.com_data(this, DSBUF_VPOS_HI) as u64) << 32)
+}
+
+/// (Re-)ancora o cursor virtual de um buffer no cursor guardado, com a
+/// âncora em `now`. Chamado pelo `Play` (e pelo `SetCurrentPosition` com
+/// o buffer tocando): sem isto o 1º poll depois do `Play` calcularia o
+/// avanço desde uma âncora velha — e dispararia tudo de uma vez (ou
+/// pararia o buffer no mesmo instante).
+fn dsbuf_reanchor(m: &mut Machine, this: Address, now: u64) {
+    let pos = m.com_data(this, DSBUF_POSITION);
+    m.com_set_data(this, DSBUF_VPOS_LO, pos);
+    m.com_set_data(this, DSBUF_VPOS_HI, 0);
+    m.com_set_data(this, DSBUF_ANCHOR_LO, now as u32);
+    m.com_set_data(this, DSBUF_ANCHOR_HI, (now >> 32) as u32);
+    m.com_set_data(this, DSBUF_ANCHORED, 1);
+}
+
+/// Posição visível de reprodução do buffer, calculada sem tocar no estado
+/// (o poll é quem muta): o cursor guardado + o avanço desde a última
+/// âncora do poll. Sem loop, trava no fim do buffer; com loop, volta.
+/// Parado, é o cursor guardado. O resto sub-byte fica na âncora (o poll
+/// só a move pelo tempo consumido), então chamadas seguidas não derivam
+/// nem perdem fração.
+fn dsbuf_live_position(m: &Machine, this: Address) -> u32 {
+    let pos = m.com_data(this, DSBUF_POSITION);
+    if m.com_data(this, DSBUF_PLAYING) == 0 || m.com_data(this, DSBUF_ANCHORED) == 0 {
+        return pos;
+    }
+    let bytes = m.com_data(this, DSBUF_BYTES);
+    if bytes == 0 {
+        return pos;
+    }
+    let rate = dsbuf_bytes_per_sec(m, this);
+    if rate == 0 {
+        return pos;
+    }
+    let now = m.now_micros();
+    let anchor = m.com_data(this, DSBUF_ANCHOR_LO) as u64
+        | ((m.com_data(this, DSBUF_ANCHOR_HI) as u64) << 32);
+    let elapsed = now.saturating_sub(anchor);
+    if elapsed == 0 {
+        return pos;
+    }
+    // Bytes tocados desde a âncora (u128: o relógio pode pular muito num
+    // `Sleep` — `advance_clock` — e `elapsed * rate` estouraria u64).
+    let advance = (elapsed as u128 * rate as u128) / 1_000_000;
+    if advance == 0 {
+        return pos;
+    }
+    let adv = advance.min(u64::MAX as u128) as u64;
+    let cur = pos as u64 + adv;
+    let b = bytes as u64;
+    if m.com_data(this, DSBUF_LOOPING) != 0 {
+        (cur % b) as u32
     } else {
-        0
-    };
-    m.com_set_data(this, DSNOTIFY_VPOS_LO, pos);
-    m.com_set_data(this, DSNOTIFY_VPOS_HI, 0);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_LO, 0);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_HI, 0);
-    m.com_set_data(this, DSNOTIFY_ANCHORED, 0);
+        cur.min(b) as u32
+    }
 }
 
 /// Libera a cópia guest do array de notificações (slot DSNOTIFY_BLOCK)
@@ -4457,25 +4509,6 @@ fn dsnotify_free_block(m: &mut Machine, this: Address) {
         m.guest_free(old);
         m.com_set_data(this, DSNOTIFY_BLOCK, 0);
     }
-}
-
-/// (Re-)ancora o cursor virtual de um Notify no cursor guardado do
-/// buffer, com a âncora em `now`. Chamado pelo `Play` (e pelo
-/// `SetCurrentPosition` com o buffer tocando): sem isto o 1º poll depois
-/// do `Play` calcularia o avanço desde uma âncora velha — e dispararia
-/// tudo de uma vez (ou pararia o buffer no mesmo instante).
-fn dsnotify_reanchor(m: &mut Machine, this: Address, now: u64) {
-    let parent = m.com_data(this, DSNOTIFY_PARENT);
-    let pos = if parent != 0 {
-        m.com_data(parent, DSBUF_POSITION)
-    } else {
-        0
-    };
-    m.com_set_data(this, DSNOTIFY_VPOS_LO, pos);
-    m.com_set_data(this, DSNOTIFY_VPOS_HI, 0);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_LO, now as u32);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_HI, (now >> 32) as u32);
-    m.com_set_data(this, DSNOTIFY_ANCHORED, 1);
 }
 
 /// Sinaliza as entradas `DSBPN_OFFSETSTOP` de um Notify (a reprodução
@@ -4543,42 +4576,62 @@ pub fn dsound_poll_notifications(m: &mut Machine) {
         return;
     }
     m.dsound_notify_last_poll = now;
-    let notifies: Vec<Address> = m
+    // O cursor virtual vive no BUFFER: todo buffer tocando avança, tenha
+    // ele notificações registradas ou não (um buffer sem Notify também
+    // para sozinho no fim e também faz o `GetCurrentPosition` avançar).
+    let buffers: Vec<Address> = m
         .com
         .objects
         .iter()
-        .filter(|o| o.kind == "IDirectSoundNotify8")
+        .filter(|o| o.kind == "IDirectSoundBuffer8")
         .map(|o| o.this)
         .collect();
-    for this in notifies {
-        dsnotify_poll_one(m, this, now);
+    for this in buffers {
+        dsbuf_poll_one(m, this, now);
     }
 }
 
-fn dsnotify_poll_one(m: &mut Machine, this: Address, now: u64) {
-    if m.com_data(this, DSNOTIFY_COUNT) == 0 {
+/// Sinaliza as entradas (exceto `DSBPN_OFFSETSTOP`) de TODOS os Notify
+/// de um buffer cujos offsets foram cruzados no intervalo `[from, to)`.
+fn dsnotify_fire_crossed_for_parent(
+    m: &mut Machine,
+    parent: Address,
+    from: u64,
+    to: u64,
+    buf_bytes: u32,
+) {
+    for notify in dsnotify_for_parent(m, parent) {
+        dsnotify_fire_crossed(m, notify, from, to, buf_bytes);
+    }
+}
+
+/// Avança o cursor virtual de UM buffer tocando (`DSBUF_VPOS_*`) e
+/// atualiza o cursor visível (`DSBUF_POSITION`) a partir dele.
+///
+/// A matemática é a mesma do poll antigo (que vivia no Notify): avanço
+/// por relógio virtual com resto sub-byte preservado na âncora, fim de
+/// buffer sem loop (para sozinho + OFFSETSTOP), re-push das voltas em
+/// loop e disparo dos offsets cruzados. A diferença é o dono do estado:
+/// o buffer — então o avanço não depende de haver um Notify registrado.
+fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
+    if m.com_data(this, DSBUF_PLAYING) == 0 {
         return;
     }
-    let parent = m.com_data(this, DSNOTIFY_PARENT);
-    if parent == 0 || m.com_data(parent, DSBUF_PLAYING) == 0 {
-        return;
-    }
-    let bytes = m.com_data(parent, DSBUF_BYTES);
+    let bytes = m.com_data(this, DSBUF_BYTES);
     if bytes == 0 {
         return;
     }
-    let rate = dsbuf_bytes_per_sec(m, parent);
+    let rate = dsbuf_bytes_per_sec(m, this);
     if rate == 0 {
         return;
     }
-    let vpos = m.com_data(this, DSNOTIFY_VPOS_LO) as u64
-        | ((m.com_data(this, DSNOTIFY_VPOS_HI) as u64) << 32);
-    let anchor = m.com_data(this, DSNOTIFY_ANCHOR_LO) as u64
-        | ((m.com_data(this, DSNOTIFY_ANCHOR_HI) as u64) << 32);
-    if m.com_data(this, DSNOTIFY_ANCHORED) == 0 {
+    let vpos = dsbuf_vpos(m, this);
+    let anchor = m.com_data(this, DSBUF_ANCHOR_LO) as u64
+        | ((m.com_data(this, DSBUF_ANCHOR_HI) as u64) << 32);
+    if m.com_data(this, DSBUF_ANCHORED) == 0 {
         // Primeira varredura depois do `Play` (ou de um QI no meio da
         // reprodução): ancora no cursor guardado; nada foi cruzado ainda.
-        dsnotify_reanchor(m, this, now);
+        dsbuf_reanchor(m, this, now);
         return;
     }
     let elapsed = now.saturating_sub(anchor);
@@ -4593,7 +4646,7 @@ fn dsnotify_poll_one(m: &mut Machine, this: Address, now: u64) {
     }
     let adv = advance.min(u64::MAX as u128) as u64;
     let new_vpos = vpos.saturating_add(adv);
-    let looping = m.com_data(parent, DSBUF_LOOPING) != 0;
+    let looping = m.com_data(this, DSBUF_LOOPING) != 0;
     if !looping {
         // Fim do buffer: o próximo múltiplo de `bytes` a partir de vpos.
         let b = bytes as u64;
@@ -4602,35 +4655,45 @@ fn dsnotify_poll_one(m: &mut Machine, this: Address, now: u64) {
             // Dispara os offsets cruzados até o fim, o OFFSETSTOP, e para
             // o buffer (como no DirectSound real: sem loop a reprodução
             // para no fim e o `GetStatus` perde o PLAYING).
-            dsnotify_fire_crossed(m, this, vpos, end, bytes);
-            dsnotify_fire_stop(m, this);
-            m.com_set_data(parent, DSBUF_PLAYING, 0);
-            m.com_set_data(parent, DSBUF_LOOPING, 0);
-            m.com_set_data(this, DSNOTIFY_VPOS_LO, end as u32);
-            m.com_set_data(this, DSNOTIFY_VPOS_HI, (end >> 32) as u32);
-            m.com_set_data(this, DSNOTIFY_ANCHOR_LO, 0);
-            m.com_set_data(this, DSNOTIFY_ANCHOR_HI, 0);
-            m.com_set_data(this, DSNOTIFY_ANCHORED, 0);
+            dsnotify_fire_crossed_for_parent(m, this, vpos, end, bytes);
+            for notify in dsnotify_for_parent(m, this) {
+                dsnotify_fire_stop(m, notify);
+            }
+            m.com_set_data(this, DSBUF_PLAYING, 0);
+            m.com_set_data(this, DSBUF_LOOPING, 0);
+            // O cursor visível trava no fim do buffer.
+            m.com_set_data(this, DSBUF_POSITION, bytes);
+            m.com_set_data(this, DSBUF_VPOS_LO, end as u32);
+            m.com_set_data(this, DSBUF_VPOS_HI, (end >> 32) as u32);
+            m.com_set_data(this, DSBUF_ANCHOR_LO, 0);
+            m.com_set_data(this, DSBUF_ANCHOR_HI, 0);
+            m.com_set_data(this, DSBUF_ANCHORED, 0);
             return;
         }
     }
     // Loop: passagens depois da primeira volta voltam ao sink (a primeira
     // foi empurrada no Play; streaming já empurrou em cada Unlock).
-    if looping
-        && m.com_data(parent, DSBUF_STREAMING) == 0
-        && emu_audio::has_global_sink()
-    {
-        dsbuf_push_loop_passes(m, parent, vpos, new_vpos, bytes);
+    if looping && m.com_data(this, DSBUF_STREAMING) == 0 && emu_audio::has_global_sink() {
+        dsbuf_push_loop_passes(m, this, vpos, new_vpos, bytes);
     }
-    dsnotify_fire_crossed(m, this, vpos, new_vpos, bytes);
+    dsnotify_fire_crossed_for_parent(m, this, vpos, new_vpos, bytes);
     // A âncora anda só pelo tempo consumido: o resto (< 1 byte) fica
     // pendente — sem deriva e sem perda.
     let consumed_us = (advance * 1_000_000 / rate as u128).min(u64::MAX as u128) as u64;
     let anchor = anchor.saturating_add(consumed_us);
-    m.com_set_data(this, DSNOTIFY_VPOS_LO, new_vpos as u32);
-    m.com_set_data(this, DSNOTIFY_VPOS_HI, (new_vpos >> 32) as u32);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_LO, anchor as u32);
-    m.com_set_data(this, DSNOTIFY_ANCHOR_HI, (anchor >> 32) as u32);
+    m.com_set_data(this, DSBUF_VPOS_LO, new_vpos as u32);
+    m.com_set_data(this, DSBUF_VPOS_HI, (new_vpos >> 32) as u32);
+    m.com_set_data(this, DSBUF_ANCHOR_LO, anchor as u32);
+    m.com_set_data(this, DSBUF_ANCHOR_HI, (anchor >> 32) as u32);
+    // O cursor visível acompanha o virtual (com volta no loop, travado no
+    // fim sem loop) — é o que o `GetCurrentPosition` devolve.
+    let b = bytes as u64;
+    let visible = if looping {
+        (new_vpos % b) as u32
+    } else {
+        new_vpos.min(b) as u32
+    };
+    m.com_set_data(this, DSBUF_POSITION, visible);
 }
 
 /// `IDirectSoundNotify8`: `SetNotificationPositions` registra as posições
@@ -4639,14 +4702,12 @@ fn dsnotify_poll_one(m: &mut Machine, this: Address, now: u64) {
 /// offset — a semântica real do DirectSound (MSDN + Wine
 /// `dlls/dsound/buffer.c`: `DSOUND_CheckEvent(dsb, playpos, len)`).
 ///
-/// O cursor que avança é o CURSOR VIRTUAL (`DSNOTIFY_VPOS_*`, em bytes
-/// tocados desde o `Play`), não o cursor visível do `GetCurrentPosition`
-/// (`DSBUF_POSITION`): o cursor visível é congelado por design (avançar
-/// ele faz o decodificador de áudio do jogo escrever num buffer de
-/// destino que ainda não é criado corretamente — fault em ~0x3c00; ver
-/// `GetCurrentPosition`). O jogo só observa as notificações através dos
-/// eventos — e o disparo usa o relógio virtual (`now_micros()`), a mesma
-/// base dos timers multimídia.
+/// O cursor que avança é o CURSOR VIRTUAL do buffer (`DSBUF_VPOS_*`, em
+/// bytes tocados desde o `Play`): o poll (`dsound_poll_notifications`)
+/// avança ele com o relógio virtual (`now_micros()`, a mesma base dos
+/// timers multimídia) e o cursor visível do `GetCurrentPosition`
+/// (`DSBUF_POSITION`) acompanha — ver `dsbuf_live_position`. As
+/// notificações disparam pelos intervalos cruzados desse mesmo cursor.
 fn idirect_sound_notify8(
     m: &mut Machine,
     index: usize,
@@ -4668,7 +4729,10 @@ fn idirect_sound_notify8(
             if count == 0 {
                 dsnotify_free_block(m, this);
                 m.com_set_data(this, DSNOTIFY_COUNT, 0);
-                dsnotify_disarm(m, this);
+                // O cursor de reprodução NÃO é tocado: limpar as
+                // notificações não reinicia a reprodução (o re-registro
+                // também não — as posições atrás do cursor só disparam
+                // na próxima volta, pelo intervalo do poll).
                 return Ok((0, 2));
             }
             if p == 0 {
@@ -4727,10 +4791,9 @@ fn idirect_sound_notify8(
             dsnotify_free_block(m, this);
             m.com_set_data(this, DSNOTIFY_BLOCK, block);
             m.com_set_data(this, DSNOTIFY_COUNT, count);
-            // Re-ancora o cursor virtual no cursor guardado do buffer: as
-            // posições atrás do cursor só disparam na próxima volta (loop)
-            // — nunca retroativamente.
-            dsnotify_disarm(m, this);
+            // O cursor virtual NÃO é re-ancorado: as posições atrás do
+            // cursor só disparam na próxima volta (loop) — nunca
+            // retroativamente — e o re-registro não reinicia a reprodução.
             Ok((0, 2))
         }
         _ => Ok((0, 0)),
@@ -5016,7 +5079,7 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
         let (data, defaults): (Vec<u32>, Option<[u32; 16]>) = match k {
             "IDirectSound3DBuffer8" => (vec![0; 16], Some(ds3d_buffer_defaults())),
             "IDirectSound3DListener8" => (vec![0; 16], Some(ds3d_listener_defaults())),
-            "IDirectSoundNotify8" => (vec![0; 8], None),
+            "IDirectSoundNotify8" => (vec![0; 3], None),
             _ => (vec![0; 4], None),
         };
         // `IDirectSoundNotify8` é a MESMA interface do buffer: um segundo
@@ -5318,20 +5381,20 @@ fn idirect_sound_buffer8(
             m.memory_write_buf(out, &buf)?;
             Ok((0, 1))
         }
-        // GetCurrentPosition(pPlay, pWrite): devolve o cursor guardado
-        // (`SetCurrentPosition`; 0 se nunca chamado). O cursor NÃO avança
-        // sozinho: o áudio é mudo e avançar a posição faz o decodificador
-        // de áudio do jogo escrever num buffer de destino que ainda não é
-        // criado corretamente (fault em address ~0x3c00). Os dois cursores
+        // GetCurrentPosition(pPlay, pWrite): devolve o cursor de
+        // reprodução, que AVANÇA enquanto o buffer toca (relógio virtual,
+        // mesma base das notificações — ver `dsbuf_live_position`) e
+        // congela no `Stop` / no fim do buffer sem loop. Os dois cursores
         // são iguais — num buffer que nunca toca, o cursor de escrita é o
-        // de reprodução. (As notificações do `IDirectSoundNotify8` usam um
-        // CURSOR VIRTUAL separado — `DSNOTIFY_VPOS_*` — que avança com o
-        // relógio virtual sem tocar neste valor; ver
-        // `dsound_poll_notifications`.)
+        // de reprodução. (O congelamento antigo era contorno para um
+        // fault do decodificador de áudio do jogo em ~0x3c00; com o
+        // cursor derivado do vpos do poll — e validado por Antz 500M
+        // 33/266 + Batman 500M 102/700 exatos — o avanço é o
+        // comportamento do DirectSound real.)
         4 => {
             let p = args[0];
             let w = args[1];
-            let pos = m.com_data(this, DSBUF_POSITION);
+            let pos = dsbuf_live_position(m, this);
             if p != 0 {
                 m.memory_write_u32(p, pos)?;
             }
@@ -5494,17 +5557,15 @@ fn idirect_sound_buffer8(
             m.com_set_data(this, DSBUF_PLAYING, 1);
             m.com_set_data(this, DSBUF_LOOPING, flags & 0x1);
             let now = m.now_micros();
-            for notify in dsnotify_for_parent(m, this) {
-                dsnotify_reanchor(m, notify, now);
-            }
+            dsbuf_reanchor(m, this, now);
             // Áudio: nova reprodução (parado → tocando) empurra o PCM do
             // buffer ao sink global uma vez, do cursor guardado ao fim do
             // preenchido. Play repetido sem Stop não reempurra (o jogo que
             // quer repetir faz Stop/SetCurrentPosition(0)/Play — ou o poll
             // encerra o buffer sem loop ao fim, liberando o próximo Play).
             // Sem sink instalado isto é no-op e o estado fica idêntico ao
-            // histórico. O cursor visível (`GetCurrentPosition`) não anda,
-            // como antes; o cursor virtual das notificações avança no poll.
+            // histórico. O cursor visível (`GetCurrentPosition`) avança
+            // com o cursor virtual no poll (`dsbuf_poll_one`).
             if !was_playing {
                 m.com_set_data(this, DSBUF_STREAMING, 0);
                 let pos = m.com_data(this, DSBUF_POSITION);
@@ -5529,9 +5590,7 @@ fn idirect_sound_buffer8(
             m.com_set_data(this, DSBUF_POSITION, pos);
             if m.com_data(this, DSBUF_PLAYING) != 0 {
                 let now = m.now_micros();
-                for notify in dsnotify_for_parent(m, this) {
-                    dsnotify_reanchor(m, notify, now);
-                }
+                dsbuf_reanchor(m, this, now);
             }
             Ok((0, 1))
         }
@@ -5580,12 +5639,15 @@ fn idirect_sound_buffer8(
             m.com_set_data(this, DSBUF_FREQ, f);
             Ok((0, 1))
         }
-        // Stop: limpa o estado de reprodução (o cursor fica onde está).
-        // A transição tocando → parado dispara as notificações
-        // `DSBPN_OFFSETSTOP` (MSDN); num buffer já parado não há
-        // transição e nada dispara.
+        // Stop: limpa o estado de reprodução. O cursor visível congela
+        // onde a reprodução parou (posição viva no instante do Stop, não
+        // a do último poll). A transição tocando → parado dispara as
+        // notificações `DSBPN_OFFSETSTOP` (MSDN); num buffer já parado
+        // não há transição e nada dispara.
         18 => {
             if m.com_data(this, DSBUF_PLAYING) != 0 {
+                let pos = dsbuf_live_position(m, this);
+                m.com_set_data(this, DSBUF_POSITION, pos);
                 for notify in dsnotify_for_parent(m, this) {
                     dsnotify_fire_stop(m, notify);
                 }
