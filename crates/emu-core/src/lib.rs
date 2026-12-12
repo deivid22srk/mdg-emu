@@ -4504,15 +4504,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             // atinge `at`. (Se o orçamento acabar antes — `executed`
             // conta os thunks HLE, `instructions` não — o dump final em
             // `main.rs` cobre o resto.)
-            if !self.mem_dump_at.is_empty() {
-                let (due, later): (Vec<_>, Vec<_>) = self
-                    .mem_dump_at
-                    .drain(..)
-                    .partition(|(at, _, _)| self.instructions >= *at);
-                self.mem_dump_at = later;
-                for (_, addr, len) in due {
-                    self.dump_mem(addr, len);
+            // Rodada 5: disparo por cabeça ordenada (o parse ordena por
+            // `at`): o `drain(..).partition(..)` anterior custava O(n) por
+            // iteração — com 1042 pedidos, o interpretador (1 iteração por
+            // instrução) ficava ~11× mais lento. Agora é O(1) por iteração.
+            while let Some(&(at, _, _)) = self.mem_dump_at.first() {
+                if self.instructions < at {
+                    break;
                 }
+                let (_, addr, len) = self.mem_dump_at.remove(0);
+                self.dump_mem(addr, len);
             }
             // Poke de diagnóstico com atraso (`EMU_POKE_AT=<insn>:<addr>:<valor>`):
             // escreve um u32 no guest quando o contador de instruções atinge
@@ -4677,6 +4678,34 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 for tp in self.trap_points.iter_mut() {
                     if tp.0 == eip {
                         tp.1 += 1;
+                        // Rodada 5: data a PRIMEIRA entrada observada no trap
+                        // (no JIT, block chaining esconde a maioria; a primeira
+                        // vista ainda data o início da fase).
+                        if tp.1 == 1 {
+                            eprintln!(
+                                "[trap-first] {:#010x} insn={}",
+                                tp.0, self.instructions
+                            );
+                        }
+                        // Rodada 5: data TODAS as entradas observadas (a
+                        // distribuição no tempo revela a fase da rajada no JIT).
+                        // Os args estão NA PILHA ([esp+4]=dict, [esp+8]=index):
+                        // ecx/edx no entry são lixo do chamador (o 1º log
+                        // registrou edx=0xCDCDCDCD). Inclui o ret, para
+                        // distinguir QUAL recurso está sendo buscado.
+                        let ret = self.mem.read_u32(self.regs.esp).unwrap_or(0);
+                        let dict = self
+                            .mem
+                            .read_u32(self.regs.esp.wrapping_add(4))
+                            .unwrap_or(0);
+                        let idx = self
+                            .mem
+                            .read_u32(self.regs.esp.wrapping_add(8))
+                            .unwrap_or(0);
+                        eprintln!(
+                            "[trap-hit] {:#010x} insn={} n={} dict={:#010x} idx={} ret={:#010x}",
+                            tp.0, self.instructions, tp.1, dict, idx, ret
+                        );
                     }
                 }
             }

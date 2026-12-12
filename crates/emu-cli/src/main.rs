@@ -417,6 +417,10 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 }
             }
         }
+        // Rodada 5: o loop dispara por cabeça ordenada (ver lib.rs) — o
+        // parse ordena para o disparo O(1) por iteração não depender da
+        // ordem em que os pedidos vieram no env.
+        machine.mem_dump_at.sort_by_key(|(insn, _, _)| *insn);
     }
     // Dump de memória por EIP (`EMU_MEM_DUMP_EIP=<eip>:<addr>:<len>`,
     // rodada 4): despeja `len` bytes a partir de `addr` na primeira vez
