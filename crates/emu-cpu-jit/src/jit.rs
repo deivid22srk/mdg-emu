@@ -223,10 +223,13 @@ pub struct Jit {
     /// resolvedor acessa o `Jit` por referência compartilhada.
     prof_resolve_ns: core::cell::Cell<u64>,
     /// `native` amostrado (x1024) por tipo do bloco de ENTRADA da cadeia:
-    /// [0]=regalloc, [1]=x87, [2]=toca memória, [3]=plano.
-    prof_natbk_ns: [u64; 4],
+    /// [0]=regalloc, [1]=x87, [2]=memória escrita, [3]=memória lida,
+    /// [4]=plano.
+    prof_natbk_ns: [u64; 5],
     /// Despachos amostrados por bucket (contagem crua da amostra).
-    prof_natbk_n: [u64; 4],
+    prof_natbk_n: [u64; 5],
+    /// Instruções cobertas amostradas por bucket (p/ ns/insn).
+    prof_natbk_cov: [u64; 5],
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -1604,8 +1607,9 @@ impl Jit {
             prof_fpu_sync_ns: 0,
             prof_regs_sync_ns: 0,
             prof_resolve_ns: core::cell::Cell::new(0),
-            prof_natbk_ns: [0; 4],
-            prof_natbk_n: [0; 4],
+            prof_natbk_ns: [0; 5],
+            prof_natbk_n: [0; 5],
+            prof_natbk_cov: [0; 5],
         }
     }
 
@@ -1676,9 +1680,13 @@ impl Jit {
     }
 
     /// Buckets de `native` por tipo do bloco de entrada (ns extrapolados
-    /// x1024 + contagens cruas da amostra).
-    pub fn prof_native_buckets(&self) -> ([u64; 4], [u64; 4]) {
-        (self.prof_natbk_ns, self.prof_natbk_n)
+    /// x1024 + contagens cruas da amostra + instruções cobertas).
+    pub fn prof_native_buckets(&self) -> ([u64; 5], [u64; 5], [u64; 5]) {
+        (
+            self.prof_natbk_ns,
+            self.prof_natbk_n,
+            self.prof_natbk_cov,
+        )
     }
 
     /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
@@ -2177,10 +2185,12 @@ impl Jit {
                     0
                 } else if block_has_x87 {
                     1
-                } else if touches_mem {
+                } else if touches_mem && writes_mem {
                     2
-                } else {
+                } else if touches_mem {
                     3
+                } else {
+                    4
                 };
                 self.prof_natbk_ns[b] += ns * 1024;
                 self.prof_natbk_n[b] += 1;
@@ -2307,6 +2317,20 @@ impl Jit {
         // `insn_count` (total traduzido) só serve de fallback defensivo.
         let executed = regarray[14];
         *covered = if executed != 0 { executed } else { insn_count };
+        if prof_sample {
+            let b = if block_regalloc {
+                0
+            } else if block_has_x87 {
+                1
+            } else if touches_mem && writes_mem {
+                2
+            } else if touches_mem {
+                3
+            } else {
+                4
+            };
+            self.prof_natbk_cov[b] += *covered as u64;
+        }
         // `writes_mem` é lido pelo chamador via `block_writes_mem` antes de
         // rodar; aqui só mantemos o parâmetro para simetria do cache.
         let _ = writes_mem;

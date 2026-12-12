@@ -771,3 +771,45 @@
   gerado + guardas/EA); HLE RaiseException 1,19s/84,5k
   chamadas registrado no prof-hle. Crash 0x937,
   atomico-Y do vault e nome do Batman abertos.
+
+## Round 14 (2026-12-12): loop_pre fino + bucket mem; EA disp revertido
+- Instrumentacao permanente: splits `schedcall` (ate o fim
+  do schedule_threads) e `prethunk` (thunk-start ate o fim
+  do segmento) no loop_pre; buckets de native a 5
+  (regalloc/x87/memW/memR/plano) + `natcov` (instrucoes
+  cobertas amostradas por bucket, p/ ns/insn).
+- Medido (decomp4, corrida termicamente inflada):
+  loop_pre = presched 3,08 + prethunk 3,23 + meio/watch
+  ~0; presched = schedcall 1,26 + timers/polls 1,82.
+  Vies de amostragem: cada `Instant::now`/`elapsed`
+  custa ~65ns neste device; com 17,56M iteracoes cada
+  ponto de split infla a estimativa em ~1,1s — os
+  numeros crus sao majorados. Corrigindo pelo vies:
+  schedcall verdadeiro ~0,1s (fast-path ja e enxuto),
+  timers/polls ~0,7s, prethunk a maior fatia restante
+  (~1,4-1,8s em escala termica normal; checagens
+  triviais + misses de cache dos campos do Machine).
+  Meio do segmento (force_active/trap/trace) ~0.
+- Bucket mem por ns/insn: memW 6,4 / memR 12,4 / x87
+  9,5 / plano 7,2 — memR alto e artefato de atribuicao
+  (cadeias curtas: 120 insns/despacho vs 248 do memW;
+  custo fixo por despacho dilui diferente), nao
+  ineficiencia de load/store isolada.
+- Experimento EA disp: trocar `mov_imm+add` por
+  `add_imm/sub_imm` quando |disp|<=4095 no emit_ea_raw.
+  A/B: trajetoria identica (draws 382,578; screenshot
+  RMSE 0 vs decomp4), mas ns/insn dos buckets mem
+  PIORARAM +4-6% com o bucket x87 (controle termico)
+  plano (+0,3%) — liquido-negativo medido, REVERTIDO
+  (emit_ea_raw de volta ao original; block.rs limpo).
+- Validacao: emu-cpu-jit fastdev 237/0; emu-core 298/0;
+  Batman 2058 cores; synth4 exato. (Verify nao
+  reexecutado: a unica mudanca de codigo de geracao
+  foi revertida; resta so instrumentacao sob EMU_PROF.)
+- PROXIMO GARGALO (sem iniciar): prethunk do loop_pre
+  (store-skip do cache de thunk = micro-item seguro
+  restante) e HLE RaiseException (1,39s/84,5k chamadas
+  no decomp4). Crash 0x937, atomico-Y do vault e nome
+  do Batman seguem abertos. Obs.: fetch no GitHub feito
+  a pedido (origin/master=5ed2afe, ancestral do local
+  1885a28 — sem rewind, sem push; so Gitea).
