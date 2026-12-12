@@ -83,12 +83,32 @@ O `EMU_POKE_AT` do Madagascar **não** é usado para este jogo.
 - Aos 50M de instruções: `texc=10` texturas criadas, lock/unlock de
   textura/superfície ocorrendo, `SetTexture`/`SetTextureStageState`
   chamados (128×/104×), `DebugSetMute` (40×).
-- **Ainda não há frame**: `frames=0`, `present=0`, `draws=0` — o jogo
-  gira no loop de mensagens (`PeekMessageA`/`TranslateMessage`/
-  `DispatchMessageA` + `QueryPerformanceCounter` + `InvalidateRect`)
-  depois de montar as fontes, sem entrar no loop de render.
-  Próximo passo: descobrir o que ele espera nesse loop (ativação de
-  janela? vídeo Bink de abertura? arquivo ainda não aberto?).
+- A partir de ~50M entra no loop principal e apresenta sem parar:
+  aos 100M, `frames=clear=present=begin=497547` (1M de frames a cada
+  100M de instruções), mas **`draws=0` em todos os marcos até 400M**.
+  Screenshot real (`EMU_VULKAN=1` + `EMU_SCREENSHOT`, llvmpipe,
+  800×600): **100% preto** — o `BeginScene`/`EndScene`/`Present`
+  não desenha nada.
+- Anatomia do loop vazio (disassembly do `sb4.exe`): a função de
+  frame (`0x422510`) faz `Clear` → `BeginScene` → um de dois caminhos
+  → `EndScene`:
+  - caminho A, se `[0x476d04]` e `[*[0x476d04]+0x28]` forem não-nulos:
+    `0x415dd0` (renderer principal);
+  - caminho B: `0x424a60` se `[0x476fa0]`, `0x40d5b0` se
+    `[0x476d10]` (tela de loading: strings `"loading"`/`"%s 100%"`),
+    e `0x41c4c0` se `[0x476d24]+4` e `+0xeb0` forem não-nulos.
+  Medido com `EMU_WATCH`: `[0x476fa0]` nunca é setado; o campo
+  `+0x28` do objeto de `[0x476d04]` nunca é escrito (caminho A
+  nunca roda); `[0x476d24]+4` zera na inicialização (44M);
+  `[0x476d10]+0x40` nasce `-1` no construtor (`0x40ceac`) e nunca
+  muda — e é exatamente esse `-1` que faz `0x40d5b0` retornar cedo
+  (`cmp word [esi+0x40], -1; je fim`). `[0x476d10]+0x44` ainda é
+  limpo em `0x421516` logo que o loop começa (50,24M). Ou seja: os
+  três caminhos de desenho estão desligados por campos que o
+  carregamento de cena deveria preencher.
+  Próximo passo: o trace de arquivos (`EMU_FILE_TRACE=1`) para ver
+  o que o jogo abre (ou deixa de abrir) antes do loop — suspeita de
+  load de cena/ftp de vídeo que nunca dispara.
 
 ## CI / entrega
 
@@ -103,6 +123,16 @@ O `EMU_POKE_AT` do Madagascar **não** é usado para este jogo.
 - O APK continua sendo o `android.yml` do `master` (dispatch manual
   na branch, sem `skip_rust`): `gh workflow run android.yml
   --ref feature/spongebob-movie-support`.
+  Run da branch em 2026-12-12: **success**
+  (<https://github.com/deivid22srk/mdg-emu/actions/runs/49024067671>),
+  com `libemu.so` compilada e APKs publicados na release `apk-latest`
+  (`app-release.apk` 4,5 MB, `app-debug.apk` 24 MB — o workflow atual
+  publica na release; não há artifact `mdg-emu-apk-debug` neste run).
+- `spongebob-arm.yml` (push da branch): **failure**
+  (<https://github.com/deivid22srk/mdg-emu/actions/runs/49024069383>),
+  parado de propósito no download — `release not found` para a
+  `game-assets`, porque o repo é público e o `SB.zip` não pode ir
+  para uma release dele.
 - Áudio no Android: o caminho DirectSound já tem sink AAudio/Pull
   no núcleo (ver `STATUS.md`); ligar o `jit_only` no app (JNI/UI) é
   trabalho separado — hoje o toggle da UI é JIT-com-fallback.
