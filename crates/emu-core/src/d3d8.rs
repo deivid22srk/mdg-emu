@@ -1315,6 +1315,23 @@ fn submit_texture_upload_region(
             }
         }
     }
+    if std::env::var("EMU_TEX_SAMPLE").is_ok() {
+        let nz = buf.iter().filter(|&&b| b != 0).count();
+        let alpha_nz = if bpp == 4 {
+            buf.chunks_exact(4).filter(|px| px[3] != 0).count()
+        } else {
+            0
+        };
+        eprintln!(
+            "[tex-upload] tex={tex_this:#010x} gpu={gpu_id:#x} level={level} fmt={} extent={}x{}x{} nonzero={nz}/{} alpha_nz={alpha_nz} head={:02x?}",
+            m.com_data(tex_this, 3),
+            rw,
+            rh,
+            rd,
+            buf.len(),
+            &buf[..buf.len().min(32)]
+        );
+    }
     if let Some(gpu) = m.gpu.as_mut() {
         let _ = gpu.submit(GpuCommand::UpdateTexture {
             texture: GpuResource(gpu_id),
@@ -8421,13 +8438,42 @@ fn surface8(
             m.counters.surf_unlockrect += 1;
             if m.counters.surf_unlockrect <= 20 {
                 eprintln!(
-                    "[tex] surfUnlockRect surf={:#010x} w={} h={}",
+                    "[tex] surfUnlockRect surf={:#010x} w={} h={} tex={:#010x} bits={:#010x} fmt={}",
                     this,
                     m.com_data(this, 0),
-                    m.com_data(this, 1)
+                    m.com_data(this, 1),
+                    m.com_data(this, 2),
+                    m.com_data(this, 5),
+                    m.com_data(this, 4)
                 );
             }
             let tex_this = m.com_data(this, 2);
+            // Diagnóstico (`EMU_TEX_SAMPLE=1`): amostra do conteúdo no
+            // unlock (primeiros 20 uploads) — zeros/alpha zerado aqui
+            // explicam tela preta com draws submetidos.
+            if tex_this != 0 && std::env::var("EMU_TEX_SAMPLE").is_ok() {
+                let s_bits = {
+                    let b = m.com_data(this, 5);
+                    if b != 0 { b } else { m.d3d8_lockrect_buffer }
+                };
+                let fmt = m.com_data(tex_this, 3);
+                let bpp = d3d_fmt_bpp(fmt).max(1) as usize;
+                let pitch = m.com_data(this, 7).max(1) as usize;
+                let hgt = m.com_data(this, 1).max(1) as usize;
+                let mut head = vec![0u8; (pitch * hgt).min(4096)];
+                let _ = m.mem.read(s_bits, &mut head);
+                let nz = head.iter().filter(|&&b| b != 0).count();
+                let alpha_nz = if bpp == 4 {
+                    head.chunks_exact(4).filter(|px| px[3] != 0).count()
+                } else {
+                    0
+                };
+                eprintln!(
+                    "[tex-sample] surf={this:#010x} tex={tex_this:#010x} fmt={fmt} pitch={pitch} h={hgt} nonzero={nz}/{} alpha_nz={alpha_nz} head={:02x?}",
+                    head.len(),
+                    &head[..head.len().min(32)]
+                );
+            }
             if tex_this != 0 {
                 let level = m.com_data(this, 3);
                 let mut bits = m.com_data(this, 5);

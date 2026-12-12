@@ -260,6 +260,17 @@ struct PendingDraw {
 /// contador (ver `draws_skipped_fvf`).
 const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144;
 
+/// FVF XYZRHW + TEX1 sem difusa (16 + 8 = 24 bytes; quads de UI do
+/// sb4.exe). Como os demais FVFs sem pipeline próprio, o backend
+/// expande para o layout 0x144 em `prepara_vertices` (difusa branca
+/// sintetizada) e usa o pipeline 0x144.
+const FVF_XYZRHW_TEX1: u32 = 0x104;
+
+/// FVF XYZ + DIFFUSE sem textura (12 + 4 = 16 bytes; geometria 3D
+/// só com cor de vértice). Expandido para o layout 0x144 no caminho
+/// CPU (UV sintetizada pelo TCI), pipeline 0x144.
+const FVF_XYZ_DIFFUSE: u32 = 0x42;
+
 /// FVF dos draws UP do jogo: XYZ + TEX1 (12 + 8 = 20 bytes por
 /// vértice), vértices não-transformados. Não tem pipeline próprio: o
 /// backend expande cada vértice para o layout 0x144 em
@@ -3517,8 +3528,7 @@ impl VulkanGpu {
                 // e o stride comporta o float extra (antes era
                 // sempre sintetizada como 0 — direção (u, v, 0)).
                 let count = src_bytes.len() / stride_in;
-                let has_uv = stride_in >= 28;
-                let (_, _, uv_off, uv_count) = fvf_texcoord_layout(fvf);
+                let (_, d_off, uv_off, uv_count) = fvf_texcoord_layout(fvf);
                 let has_w = uv_count >= 3 && stride_in >= (uv_off + 3) * 4;
                 for i in 0..count {
                     let v = src_ptr.add(i * stride_in) as *const f32;
@@ -3526,16 +3536,17 @@ impl VulkanGpu {
                     let y = v.add(1).read();
                     let z = v.add(2).read();
                     let rhw = v.add(3).read();
-                    let diffuse = (v as *const u32).add(4).read();
-                    let (u, vv, ww) = if has_uv {
-                        (
-                            v.add(5).read(),
-                            v.add(6).read(),
-                            if has_w { v.add(uv_off + 2).read() } else { 0.0 },
-                        )
-                    } else {
-                        (0.0, 0.0, 0.0)
-                    };
+                    // Difusa/UV pelo layout do FVF (0x144: difusa@4,
+                    // uv@5; 0x104: sem difusa — branca — uv@4).
+                    let diffuse = d_off.map_or(0xffff_ffff, |o| {
+                        (v as *const u32).add(o).read()
+                    });
+                    let avail = (stride_in / 4).saturating_sub(uv_off);
+                    let (u, vv, ww) = (
+                        if avail >= 1 { v.add(uv_off).read() } else { 0.0 },
+                        if avail >= 2 { v.add(uv_off + 1).read() } else { 0.0 },
+                        if has_w { v.add(uv_off + 2).read() } else { 0.0 },
+                    );
                     let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
@@ -3546,7 +3557,7 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                     o.add(7).write(ww);
                 }
-            } else if stride_in == 28 {
+            } else if stride_in == 28 && (fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1 {
                 std::ptr::copy_nonoverlapping(
                     src_ptr,
                     dst_ptr,
@@ -3577,19 +3588,25 @@ impl VulkanGpu {
                 // nos offsets errados e a geometria degenerava — o
                 // `d3d8test.exe` saía tela sólida.
                 let count = src_bytes.len() / stride_in;
-                let has_uv = stride_in >= 28;
+                // Difusa/UV pelo layout do FVF: 0x144 com stride curto
+                // (20) tem difusa@4 e UV sintetizada; 0x104 (stride 24)
+                // não tem difusa (branca) e a UV mora em @4/@5.
+                let (_, d_off, uv_off, uv_count) = fvf_texcoord_layout(fvf);
                 for i in 0..count {
                     let v = src_ptr.add(i * stride_in) as *const f32;
                     let x = v.read();
                     let y = v.add(1).read();
                     let z = v.add(2).read();
                     let rhw = v.add(3).read();
-                    let diffuse = (v as *const u32).add(4).read();
-                    let (u, vv) = if has_uv {
-                        (v.add(5).read(), v.add(6).read())
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let diffuse = d_off.map_or(0xffff_ffff, |o| {
+                        (v as *const u32).add(o).read()
+                    });
+                    let avail = (stride_in / 4).saturating_sub(uv_off);
+                    let uv_n = uv_count.min(avail);
+                    let (u, vv) = (
+                        if uv_n >= 1 { v.add(uv_off).read() } else { 0.0 },
+                        if uv_n >= 2 { v.add(uv_off + 1).read() } else { 0.0 },
+                    );
                     let o = (dst_ptr).add(i * out_stride) as *mut f32;
                     o.write(x * (2.0 / w) - 1.0);
                     o.add(1).write(y * (2.0 / h) - 1.0);
@@ -4517,7 +4534,9 @@ impl VulkanGpu {
                 | FVF_XYZ_DIFFUSE_TEX1
                 | FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 | FVF_XYZ_NORMAL_TEX1
-                | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
+                | FVF_XYZRHW_DIFFUSE_TEX1
+                | FVF_XYZRHW_TEX1
+                | FVF_XYZ_DIFFUSE => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
                     _ => (d.fvf, d.stride),
                 }
             };
@@ -4540,7 +4559,9 @@ impl VulkanGpu {
             // `pipeline_fvf` já foi normalizado para 0x144, então usa o
             // `d.fvf` original, no FVF base). Os draws 2D 0x144 seguem a
             // ordem de pintor, como antes.
-            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1;
+            // XYZRHW (bit 0x004: 0x144 e 0x104) é screen-space: ordem de
+            // pintor, sem teste de profundidade — como o 0x144 sempre foi.
+            let depth_test = d.fvf & 0x004 == 0;
             // Medição do prof_pipeline cobre os dois pipelines do draw
             // (o principal E o do passe MODULATE, quando houver).
             let prof_pipe_t0 = if self.prof {
@@ -6052,11 +6073,13 @@ impl GpuBackend for VulkanGpu {
                     && fvf_base != FVF_XYZ_DIFFUSE_TEX1
                     && fvf_base != FVF_XYZ_NORMAL_DIFFUSE_TEX1
                     && fvf_base != FVF_XYZ_NORMAL_TEX1
+                    && fvf_base != FVF_XYZRHW_TEX1
+                    && fvf_base != FVF_XYZ_DIFFUSE
                 {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
                         eprintln!(
-                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152/0x112)"
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x104/0x102/0x142/0x152/0x112/0x42)"
                         );
                     }
                     return Ok(());
@@ -9447,6 +9470,161 @@ mod tests {
         assert!(a.alloc(16, 3).is_none());
         assert!(a.alloc(0, 16).is_none());
         assert_eq!(a.free_bytes(), 1024);
+    }
+
+    /// Regressão (sb4.exe): quad RHW com FVF 0x104 (XYZRHW+TEX1, sem
+    /// difusa, stride 24) texturizado de vermelho tem que rasterizar —
+    /// antes o pipeline rejeitava o FVF ("sem pipeline") e a tela
+    /// saía preta apesar dos draws submetidos.
+    #[test]
+    fn draw_rhw_sem_difusa_0104_amostra_textura() {
+        let Some(mut gpu) = headless_gpu() else { return };
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D {
+                    width: 64,
+                    height: 64,
+                },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        let mut solid = Vec::new();
+        for _ in 0..64 * 64 {
+            solid.extend_from_slice(&[0, 0, 255, 255]); // vermelho BGRA
+        }
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D {
+                width: 64,
+                height: 64,
+            },
+            data: solid,
+            row_pitch: 256,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+        const STRIDE: u32 = 24;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (80.0f32, 40.0f32, 0.0f32, 0.0f32),
+            (240.0, 40.0, 1.0, 0.0),
+            (240.0, 160.0, 1.0, 1.0),
+            (80.0, 160.0, 0.0, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes()); // z
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZRHW_TEX1,
+            stride: STRIDE,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let i = (100 * 320 + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert!(
+            r > 200 && g < 80 && b < 80 && a == 255,
+            "centro do quad 0x104 deveria ser vermelho, saiu BGRA=({b},{g},{r},{a})"
+        );
+    }
+
+    /// Regressão (sb4.exe): geometria XYZ+DIFFUSE (FVF 0x42, sem
+    /// textura) com matriz identidade tem que rasterizar com a cor
+    /// de vértice — antes rejeitada no pipeline ("sem pipeline").
+    #[test]
+    fn draw_xyz_difusa_0042_amostra_cor() {
+        let Some(mut gpu) = headless_gpu() else { return };
+        const STRIDE: u32 = 16;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes()); // z
+            data.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // difusa branca
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: None,
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_DIFFUSE,
+            stride: STRIDE,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let i = (100 * 320 + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert!(
+            r > 200 && g > 200 && b > 200 && a == 255,
+            "centro do quad 0x42 deveria ser branco, saiu BGRA=({b},{g},{r},{a})"
+        );
     }
 
     fn headless_gpu() -> Option<VulkanGpu> {
