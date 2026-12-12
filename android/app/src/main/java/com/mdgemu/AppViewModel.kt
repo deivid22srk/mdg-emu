@@ -696,6 +696,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { NativeBridge.nativeKey(dik, pressed) }
     }
 
+    /**
+     * Mouse (arrastar o dedo move, tocar clica): posição absoluta em
+     * coords do cliente do guest + máscara de botões (bit 0 = esquerdo).
+     * Sem portão de controles de toque: a alternância no HUD já é o
+     * opt-in explícito, como a digitação de nome.
+     */
+    fun sendMouse(x: Int, y: Int, buttons: Int) {
+        runCatching { NativeBridge.nativeMouse(x, y, buttons) }
+    }
+
     fun sendGamepadInput(control: Int, pressed: Boolean) {
         if (!settings.value.gamepadEnabled && pressed) return
         runCatching { NativeBridge.nativeInput(control, pressed) }

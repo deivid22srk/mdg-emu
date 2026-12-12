@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
@@ -76,6 +77,7 @@ import com.mdgemu.ui.components.AnalogKeyMapper
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.KeyboardAsGamepadMapper
 import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
+import com.mdgemu.ui.components.MouseOverlay
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
@@ -108,6 +110,7 @@ fun GameScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var drawerPage by remember { mutableStateOf(GameDrawerPage.List) }
     var nameEntryOpen by remember { mutableStateOf(false) }
+    var mouseMode by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmEnter by remember { mutableStateOf(true) }
     // effectiveFor aloca um EffectiveSettings novo; cacheia por
@@ -246,6 +249,22 @@ fun GameScreen(
                                 contentDescription = stringResource(R.string.name_entry_open),
                             )
                         }
+                        IconButton(
+                            onClick = {
+                                mouseMode = !mouseMode
+                                if (!mouseMode) viewModel.sendMouse(0, 0, 0)
+                            },
+                        ) {
+                            Icon(
+                                Icons.Filled.Mouse,
+                                contentDescription = stringResource(R.string.mouse_mode),
+                                tint = if (mouseMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Unspecified
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -293,7 +312,7 @@ fun GameScreen(
                 )
             }
 
-            if (settings.touchControlsEnabled &&
+            if (settings.touchControlsEnabled && !mouseMode &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
                 if (effective.controlMode == ControlMode.KEYBOARD) {
@@ -346,6 +365,19 @@ fun GameScreen(
                             .windowInsetsPadding(WindowInsets.displayCutout),
                     )
                 }
+            }
+
+            if (mouseMode &&
+                (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
+            ) {
+                MouseOverlay(
+                    guestWidth = surfaceWidth,
+                    guestHeight = surfaceHeight,
+                    onMouse = viewModel::sendMouse,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.displayCutout),
+                )
             }
 
             when (state) {

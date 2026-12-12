@@ -120,6 +120,9 @@ object NativeBridge {
     /** Tecla do teclado virtual (scan-code DirectInput, 0..255); ver o contrato no KDoc da classe. */
     external fun nativeKey(dik: Int, pressed: Boolean)
 
+    /** Mouse: posição absoluta do cursor (coords do cliente) + máscara de botões (bit 0 = esquerdo, bit 1 = direito, bit 2 = meio). */
+    external fun nativeMouse(x: Int, y: Int, buttons: Int)
+
     // --- Áudio ---------------------------------------------------------------
 
     /** Pede áudio para a sessão (o Rust também instala sozinho no `nativeStart`). */
