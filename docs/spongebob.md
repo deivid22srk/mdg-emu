@@ -122,7 +122,38 @@ O `EMU_POKE_AT` do Madagascar **não** é usado para este jogo.
   em `0x421516`). Nenhum comando `location` é processado nos runs.
 - Injetar `WM_ACTIVATE/WM_SETFOCUS/WM_PAINT` mais cedo (teste com
   gatilho `.sbt` temporário, revertido) **não** destrava: draws
-  continua 0.
+  continua 0. O gate real era outro: o update do engine só roda com
+  a flag de "app ativo" ligada, setada pelo `WndProc` no
+  **`WM_ACTIVATEAPP` (0x1C)** — mensagem que o HLE nunca postava
+  (só `WM_ACTIVATE` 0x06, que para este jogo cai no default).
+  Correção: `WM_ACTIVATEAPP` no primeiro `.stream`/`.sbt` aberto
+  (flag separada; `WM_ACTIVATE` segue só no `.stream`).
+- Destravado o update, o loader de cena roda numa **thread guest**
+  que ao terminar era executada na sentinela (`0xDEAD_1000`):
+  `thread_terminated` não forçava yield. Corrigido no escalonador
+  (troca na mesma iteração; não ressuscita terminada), com teste.
+- A intro falha em silêncio (filmes `movies\thq|sb4legal|nick|
+  nickmovies|intro|awe.bik` não existem nesta cópia) e o script
+  segue: `location menus` → `Scenes/Menus.loc` carrega.
+- **Menu principal renderiza** (run com Vulkan/Mesa llvmpipe,
+  260M de instruções, screenshot real): logo Nickelodeon/The
+  SpongeBob SquarePants Movie, placas NEW GAME/LOAD GAME/OPTIONS/
+  QUIT, moldura dourada e cursor — 31,9% de pixels não-pretos.
+  Fundo preto onde o vídeo `MENU01.bik` deveria animar (arquivo
+  abre, mas o frame não chega à tela — elo do player pendente).
+  Para os draws aparecerem foi preciso suportar **FVF 0x104**
+  (XYZRHW+TEX1 sem difusa) e **0x42** (XYZ+DIFFUSE) no backend
+  Vulkan: o gate descartava ambos ("sem pipeline") e a expansão
+  CPU assumia o layout 0x144. Texturas de fonte GDI seguem vazias
+  (`ExtTextOutA` é no-op — o texto do menu é textura baked, mas
+  textos de loading ainda não desenham).
+- **Mouse no app**: modo alternável no HUD (ícone de mouse) —
+  arrastar o dedo move o cursor, toque curto clica. Caminho:
+  `MouseOverlay` (Compose) → `nativeMouse` (JNI) → `emu-input`
+  (posição absoluta) → poll no loop postando
+  `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`; `GetCursorPos` e
+  `GetKeyState(VK_LBUTTON)` leem o estado real. CI do Android
+  verde com o modo (run 49030253243).
 - `EMU_AUTOENTER=1` (pulsos de Enter no `GetKeyState`): o jogo
   **sai** do loop vazio (100 frames em vez de 197k, carrega uma
   leva nova de texturas) mas crasha logo depois lendo
