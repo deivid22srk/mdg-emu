@@ -145,3 +145,36 @@ fn suspended_thread_is_skipped_by_scheduler() {
     assert_eq!(cb, 0, "B suspensa não devia ter rodado: cb={cb}");
     assert_eq!(m.threads[2].suspend_count, 1);
 }
+
+/// Regressão (sb4.exe): thread que retorna na primeira fatia — ao cair
+/// na sentinela o escalonador tem que trocar para a main na mesma
+/// iteração, sem buscar instrução em 0xDEAD_1000. Worker: `inc [CNT_A];
+/// ret` (conta exatamente 1 vez e termina); main: `jmp $`.
+#[test]
+fn terminated_thread_switches_back_without_executing_sentinel() {
+    let mut m = new_machine();
+    m.mem
+        .map_region(
+            0x1000,
+            0x2000,
+            emu_api::memory::perms::READ
+                | emu_api::memory::perms::WRITE
+                | emu_api::memory::perms::EXEC,
+        )
+        .unwrap();
+    m.mem.write(0x1000, &[0xEB, 0xFE]).unwrap(); // main: jmp $
+    // Worker em 0x1100: inc dword [CNT_A] ; ret
+    m.mem
+        .write(0x1100, &[0xFF, 0x05, 0x00, 0x00, 0x31, 0x00, 0xC3])
+        .unwrap();
+    let _h = m.spawn_thread(0x1100, 0);
+    m.regs.esp = STACK;
+    let res = m.run(200_000);
+    let err = res.unwrap_err().to_string();
+    assert!(
+        err.contains("orçamento"),
+        "devia esgotar o orçamento na main, não faltar na sentinela: {err}"
+    );
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 1);
+    assert_eq!(m.threads[1].state, 2, "worker devia constar terminada");
+}

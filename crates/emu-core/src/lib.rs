@@ -3068,6 +3068,12 @@ pub struct Machine {
     pub pending_activate_hwnd: Option<u32>,
     /// A injeção de ativação já foi feita?
     pub pending_activate_done: bool,
+    /// O `WM_ACTIVATEAPP` já foi injetado? (disparado no primeiro arquivo
+    /// de conteúdo — `.stream`/`.sbt` — separado do `WM_ACTIVATE` acima:
+    /// o sb4.exe liga o update do engine no `ACTIVATEAPP`, enquanto o
+    /// Madagascar só pode receber o `WM_ACTIVATE` depois do
+    /// `Title.stream`, quando o mundo já existe).
+    pub pending_activateapp_done: bool,
     /// Contador de faults tolerados (diagnóstico `EMU_TOLERATE_FAULT`).
     pub fault_count: u32,
     /// Largura x altura da tela virtual.
@@ -3666,6 +3672,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             msg_queue: std::collections::VecDeque::new(),
             pending_activate_hwnd: None,
             pending_activate_done: false,
+            pending_activateapp_done: false,
             fault_count: 0,
             display: (1024, 768),
             files: FileTable::new(),
@@ -4363,6 +4370,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // threads) ou ao terminar (retorno ao sentinela). Com uma thread só,
         // copiar o `Registers` inteiro a cada iteração do loop principal era
         // custo puro (o estado vivo já está em `self.regs`).
+        let mut terminated_now = false;
         if self.cur_thread < self.threads.len() {
             // Se a thread atual retornou ao sentinela, marque como terminada.
             let sent = self.threads[self.cur_thread].sentinel;
@@ -4370,11 +4378,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 self.threads[self.cur_thread].regs = self.regs;
                 let h = self.threads[self.cur_thread].handle;
                 self.thread_terminated(h);
+                terminated_now = true;
             } else if self.threads.len() > 1 {
                 self.threads[self.cur_thread].regs = self.regs;
             }
         }
-        if !self.thread_yield {
+        // Thread terminada não pode continuar executando: o próximo passo
+        // buscaria instrução na sentinela (0xDEAD_1000) e faltaria. Força
+        // a troca na mesma iteração (o `thread_terminated` já acordou
+        // quem esperava por ela; a busca abaixo acha a acordada).
+        if !self.thread_yield && !terminated_now {
             return;
         }
         self.thread_yield = false;
@@ -4397,6 +4410,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         // Ninguém pronta no momento. Se a atual ainda pode rodar, continua nela.
         if self.threads[self.cur_thread].state == 0 {
+            return;
+        }
+        // Terminada não ressuscita: acordá-la executaria na sentinela.
+        if self.threads[self.cur_thread].state == 2 {
             return;
         }
         // A atual está bloqueada e ninguém a pode satisfazer agora: acorda-a
@@ -7612,6 +7629,19 @@ impl HleContext for Machine {
         // **nível do menu** (`Title.stream`); antes disso o mundo RenderWare
         // ainda está vazio e o primeiro frame dereferenciaria ponteiros null.
         let lower = path.to_ascii_lowercase();
+        // WM_ACTIVATEAPP na primeira carga de conteúdo (`.stream` do
+        // Madagascar ou `.sbt` de UI do sb4.exe): no Windows a mensagem
+        // chega quando o app vira foreground, logo no início — vários
+        // engines ligam o update principal nela (o do sb4.exe só roda
+        // o despachante de scripts com a flag de "app ativo" ligada).
+        if !self.pending_activateapp_done
+            && (lower.ends_with(".stream") || lower.ends_with(".sbt"))
+        {
+            self.pending_activateapp_done = true;
+            if let Some(hwnd) = self.pending_activate_hwnd {
+                self.msg_queue.push_back((hwnd, 0x001C, 1, 0)); // WM_ACTIVATEAPP
+            }
+        }
         if !self.pending_activate_done && lower.ends_with(".stream") {
             self.pending_activate_done = true;
             if let Some(hwnd) = self.pending_activate_hwnd {
