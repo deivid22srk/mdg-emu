@@ -594,25 +594,54 @@ private fun GameErrorOverlay(
     }
 }
 
-/** Digita [text] caractere a caractere no guest (60 ms segurado, 40 ms entre teclas; Shift p/ maiúsculas). */
-private suspend fun typeNameText(
+/**
+ * Tempo que cada tecla fica segurada ao digitar o nome no guest (ms).
+ * Medido (Batman, tela "PLEASE ENTER NAME", headless): a tecla só é registrada
+ * se ficar pressionada por ~4 frames — hold de 300k instruções (~2 frames)
+ * registrou 0 de 4 letras, 450k (~3 frames) registrou 1 de 4 ("L"), 600k
+ * (~4 frames) registrou 4 de 4 ("HAIL"). Os 60 ms antigos (~2 frames a 35 FPS)
+ * perdiam a maioria das teclas ("hail" → "A"/"AH" no celular). 180 ms ≈ 6 frames
+ * a 30 FPS, com folga acima do limiar e abaixo do auto-repeat do jogo (holds de
+ * ~8 frames não repetiram).
+ */
+internal const val NAME_KEY_HOLD_MS = 180L
+
+/** Intervalo entre teclas ao digitar o nome no guest (ms). */
+internal const val NAME_KEY_GAP_MS = 60L
+
+/** Um passo da digitação do nome: envia [dik] ([pressed] = pressiona/solta) e espera [delayAfterMs] depois. */
+internal data class NameTypeStep(val dik: Int, val pressed: Boolean, val delayAfterMs: Long)
+
+/** Monta a sequência de teclas + esperas para digitar [text] no guest (Shift p/ maiúsculas). */
+internal fun nameTypeSteps(text: String, confirmEnter: Boolean): List<NameTypeStep> {
+    val steps = mutableListOf<NameTypeStep>()
+    for (ch in text) {
+        val (dik, shift) = Dik.forChar(ch) ?: continue
+        if (shift) steps += NameTypeStep(Dik.LSHIFT, true, 0)
+        steps += NameTypeStep(dik, true, NAME_KEY_HOLD_MS)
+        if (shift) {
+            steps += NameTypeStep(dik, false, 0)
+            steps += NameTypeStep(Dik.LSHIFT, false, NAME_KEY_GAP_MS)
+        } else {
+            steps += NameTypeStep(dik, false, NAME_KEY_GAP_MS)
+        }
+    }
+    if (confirmEnter) {
+        steps += NameTypeStep(Dik.RETURN, true, NAME_KEY_HOLD_MS)
+        steps += NameTypeStep(Dik.RETURN, false, 0)
+    }
+    return steps
+}
+
+/** Digita [text] caractere a caractere no guest (ver [nameTypeSteps] p/ o timing). */
+internal suspend fun typeNameText(
     text: String,
     confirmEnter: Boolean,
     sendKey: (Int, Boolean) -> Unit,
 ) {
-    for (ch in text) {
-        val (dik, shift) = Dik.forChar(ch) ?: continue
-        if (shift) sendKey(Dik.LSHIFT, true)
-        sendKey(dik, true)
-        delay(60)
-        sendKey(dik, false)
-        if (shift) sendKey(Dik.LSHIFT, false)
-        delay(40)
-    }
-    if (confirmEnter) {
-        sendKey(Dik.RETURN, true)
-        delay(60)
-        sendKey(Dik.RETURN, false)
+    for (step in nameTypeSteps(text, confirmEnter)) {
+        sendKey(step.dik, step.pressed)
+        if (step.delayAfterMs > 0) delay(step.delayAfterMs)
     }
 }
 
