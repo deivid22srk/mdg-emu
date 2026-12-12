@@ -22,6 +22,37 @@ use crate::{HleContext, Machine};
 static SET_RT_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // ---------------------------------------------------------------------------
+// Contadores de entrega de input (DirectInput) — medição de latência/cadência.
+// Ligados por `EMU_DI_STATS=1` (lido uma vez via `OnceLock`); sem a env o
+// custo é um load atômico por chamada. Contam `GetDeviceState` por tamanho
+// (256 = teclado, 20 = mouse, 272 = gamepad/`DIJOYSTATE2`) e `Poll`.
+// Lidos por `Machine::print_status`, que imprime a linha `[di]` junto com o
+// `[status]` periódico — a cadência (leituras por frame) sai da diferença
+// entre duas linhas. Ver `out/antz-controls/` para as medições do Antz.
+// ---------------------------------------------------------------------------
+static DI_STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static DI_GDS256: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DI_GDS272: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DI_GDS20: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DI_POLL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn di_stats_on() -> bool {
+    *DI_STATS_ON.get_or_init(|| std::env::var("EMU_DI_STATS").is_ok())
+}
+
+/// Contadores de `GetDeviceState`/`Poll` desde o boot: `(gds256, gds272,
+/// gds20, poll)`. Zeros sem `EMU_DI_STATS=1` (a contagem não é feita).
+pub fn di_stats() -> (u64, u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        DI_GDS256.load(Relaxed),
+        DI_GDS272.load(Relaxed),
+        DI_GDS20.load(Relaxed),
+        DI_POLL.load(Relaxed),
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Estado por device que não cabe nos 16 slots de dados do objeto COM.
 //
 // O objeto `IDirect3DDevice8` tem 16 slots de `data`: [0]=IDirect3D8,
@@ -3447,6 +3478,21 @@ fn idirect_input_device8(
         9 => {
             let size = args[0];
             let out = args[1];
+            if di_stats_on() {
+                use std::sync::atomic::Ordering::Relaxed;
+                match size {
+                    256 => {
+                        DI_GDS256.fetch_add(1, Relaxed);
+                    }
+                    272 => {
+                        DI_GDS272.fetch_add(1, Relaxed);
+                    }
+                    20 => {
+                        DI_GDS20.fetch_add(1, Relaxed);
+                    }
+                    _ => {}
+                }
+            }
             if out != 0 && size > 0 && size < 1024 {
                 let mut buf = match size {
                     256 => emu_input::keyboard_state_bytes().to_vec(),
@@ -3707,7 +3753,12 @@ fn idirect_input_device8(
         // Poll() — **sem argumentos**. Tratar como 4 desloca a pilha do guest
         // (`this` empilhado em `0x51b4c6`); no Madagascar isso corrompia o frame
         // e causava o write em `0x129cc` (`0x51b5ad`).
-        25 => Ok((0, 0)),
+        25 => {
+            if di_stats_on() {
+                DI_POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok((0, 0))
+        }
         // SendDeviceData(cbObjectData, rgdod, pdwInOut, fl) — 4 args.
         // Valida: `cbObjectData` tem que ser 16 ou 20
         // (`DIDEVICEOBJECTDATA`); com `*pdwInOut > 0`, `rgdod` não pode ser

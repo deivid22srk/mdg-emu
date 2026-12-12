@@ -6298,6 +6298,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         eprintln!(
             "[status] engine={dd:#010x} arr[0]={a044:#010x} arr[0x0a/scene]={a06c:#010x} arr[0x15/present]={handler:#010x}"
         );
+        // Contadores de input DirectInput (`EMU_DI_STATS=1`): cadência de
+        // `GetDeviceState` por tamanho + `Poll`, acumulados desde o boot.
+        // A diferença entre duas linhas `[di]` dividida pelos frames do
+        // intervalo dá as leituras por frame do jogo.
+        if std::env::var("EMU_DI_STATS").is_ok() {
+            let (g256, g272, g20, poll) = crate::d3d8::di_stats();
+            eprintln!(
+                "[di] insn={executed} frames={} gds256={g256} gds272={g272} gds20={g20} poll={poll}",
+                self.frames
+            );
+        }
         // Dump da tabela de handlers do engine (`engine+0x44`, 8 bytes por
         // entrada: `{função, id}`) para ver quais estão registrados.
         {
