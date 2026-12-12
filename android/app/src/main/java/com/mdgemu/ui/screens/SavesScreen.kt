@@ -1,5 +1,6 @@
 package com.mdgemu.ui.screens
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +88,7 @@ fun SavesScreen(onBack: () -> Unit) {
 }
 
 @Preview(name = "Estados salvos — indisponível", widthDp = 390, heightDp = 844)
+@Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 390, heightDp = 844)
 @Composable
 private fun SavesPreview() {
     MdgTheme(AppSettings(themeMode = ThemeMode.DARK, dynamicColor = false)) {

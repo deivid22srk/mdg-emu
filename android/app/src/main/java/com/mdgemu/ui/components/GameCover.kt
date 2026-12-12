@@ -1,6 +1,7 @@
 package com.mdgemu.ui.components
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * Cache em memória das capas já decodificadas (8 entradas — capas de grade
+ * são pequenas e 8 cobrem a tela cheia + folga). Sem ele, cada card que
+ * saía e voltava à composição reabria o SAF e redecodificava o bitmap na
+ * thread de IO, e a rolagem da biblioteca engasgava em pastas grandes. Só
+ * entram decodificações bem-sucedidas; falha continua tentando de novo.
+ */
+private val coverBitmapCache = LruCache<String, ImageBitmap>(8)
+
+/**
  * Capa do jogo com carregamento assíncrono via SAF. Sem Coil: uma capa é um
  * bitmap local pequeno e o app não precisa de outra dependência.
  *
@@ -57,17 +67,24 @@ fun GameCover(
     val context = LocalContext.current
     val imageUri = game.coverUri ?: game.iconUri
     val isIcon = game.coverUri == null && game.iconUri != null
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imageUri) {
+    val cacheKey = imageUri?.toString()
+    val bitmap by produceState<ImageBitmap?>(
+        // Acerto de cache já vale como valor inicial: o card não pisca.
+        initialValue = cacheKey?.let { coverBitmapCache.get(it) },
+        key1 = imageUri,
+    ) {
         val uri = imageUri
         value = if (uri == null) {
             null
         } else {
-            withContext(Dispatchers.IO) {
+            coverBitmapCache.get(uri.toString()) ?: withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         BitmapFactory.decodeStream(stream)?.asImageBitmap()
                     }
-                }.getOrNull()
+                }.getOrNull()?.also { decoded ->
+                    coverBitmapCache.put(uri.toString(), decoded)
+                }
             }
         }
     }
@@ -105,9 +122,11 @@ fun GameCover(
         if (bitmap != null) {
             if (isIcon) {
                 // Ícone: quadrado com 88% da largura do card, sem cortar.
+                // contentDescription null: o Box já anuncia o nome do jogo
+                // (o nome seria lido duas vezes pelo TalkBack).
                 Image(
                     bitmap = bitmap!!,
-                    contentDescription = game.name,
+                    contentDescription = null,
                     modifier = Modifier.fillMaxWidth(0.88f).aspectRatio(1f),
                     contentScale = ContentScale.Fit,
                 )
@@ -115,7 +134,7 @@ fun GameCover(
                 // Capa: preenche o card (corta o que sobrar).
                 Image(
                     bitmap = bitmap!!,
-                    contentDescription = game.name,
+                    contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
