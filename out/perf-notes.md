@@ -542,6 +542,24 @@
   Lock/Unlock de VB (57,322 chamadas, 1.18s); depois o
   residuo do loop principal medido no Round 8.
 
+## Round 10 (retomado): batching de transcendentais x87 — NEUTRO, revertido
+- Hipotese: executar em lote no interpretador as
+  transcendentais D9 F0+ consecutivas apos um step, sem
+  voltar ao despachante entre elas (bit-exato por
+  construcao: mesmos steps/contabilidade).
+- Medido: NUNCA engata na trajetoria — FSIN/FCOS sao
+  isoladas (separadas por stores/blocos suportados), nao
+  consecutivas. A/B vs race-gpu5: dispatches +16 e
+  iters +16 (ruido), histograma identico, RMSE (timing).
+  Codigo removido (complexidade sem ganho medido).
+- Conclusao registrada: o custo por fallback de
+  transcendente e ~1 ciclo de despachante (~0.5us x
+  501,747 ≈ 0.25s otimista) e so cai com traducao nativa
+  bit-exata — descartada no Round 4 (divergencia).
+  PROXIMO GARGALO (sem iniciar): record loop do Present
+  (piso de API do driver ~0.4us/chamada × ~5/draw) e o
+  residuo do loop principal em producao.
+
 ## Round 10: decomposicao Present/record (2026-12-12)
 - Instrumentacao permanente: splits cmdsetup/recloop no
   record, qsubmit dentro do submit, contadores de binds
