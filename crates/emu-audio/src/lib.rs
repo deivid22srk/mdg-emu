@@ -107,7 +107,51 @@ pub fn convert_channels(samples: &[i16], src_channels: u16, dst_channels: u16) -
     out
 }
 
-/// Resample linear simples por canal. Taxas iguais devolvem cópia.
+/// Pan linear de um canal mono para estéreo: `pan` em centibéis de
+/// equilíbrio (-10000 esquerda … +10000 direita), a mesma lei do
+/// [`apply_pan`] (centro é identidade).
+pub fn place_mono_pan(sample: i16, pan: i32) -> (i16, i16) {
+    let pan = pan.clamp(-10_000, 10_000) as f32 / 10_000.0;
+    let (gl, gr) = if pan < 0.0 {
+        (1.0, 1.0 + pan)
+    } else {
+        (1.0 - pan, 1.0)
+    };
+    let l = (sample as f32 * gl).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let r = (sample as f32 * gr).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    (l, r)
+}
+
+/// Conversão de canais com pan: como [`convert_channels`], mas um push
+/// mono para saída estéreo respeita o pan do buffer (um buffer mono com
+/// pan à esquerda só soa no canal esquerdo — sem isto dois buffers mono
+/// com o mesmo conteúdo e pans opostos virariam dual-mono somado nos dois
+/// canais). Para saída mono o pan é irrelevante (o downmix é a soma).
+pub fn convert_channels_pan(
+    samples: &[i16],
+    src_channels: u16,
+    dst_channels: u16,
+    pan: i32,
+) -> Vec<i16> {
+    if src_channels == 0 || dst_channels == 0 || samples.is_empty() {
+        return Vec::new();
+    }
+    if src_channels == 1 && dst_channels == 2 {
+        let mut out = Vec::with_capacity(samples.len() * 2);
+        for &s in samples {
+            let (l, r) = place_mono_pan(s, pan);
+            out.push(l);
+            out.push(r);
+        }
+        return out;
+    }
+    if src_channels == 2 && dst_channels == 2 {
+        let mut out = samples.to_vec();
+        apply_pan(&mut out, 2, pan);
+        return out;
+    }
+    convert_channels(samples, src_channels, dst_channels)
+}
 /// `out_frames = in_frames * dst_rate / src_rate` (piso); a última posição
 /// segura o último frame (sem extrapolar). Taxas zeradas → cópia/vazio.
 pub fn resample_linear(samples: &[i16], channels: u16, src_rate: u32, dst_rate: u32) -> Vec<i16> {
@@ -154,6 +198,256 @@ pub fn convert_format(
     }
     let ch = convert_channels(samples, src_channels, dst_channels);
     resample_linear(&ch, dst_channels, src_rate, dst_rate)
+}
+
+/// Conversão completa de formato com pan (ver [`convert_channels_pan`]).
+pub fn convert_format_pan(
+    samples: &[i16],
+    src_rate: u32,
+    src_channels: u16,
+    pan: i32,
+    dst_rate: u32,
+    dst_channels: u16,
+) -> Vec<i16> {
+    if src_channels == 0 || dst_channels == 0 || samples.is_empty() {
+        return Vec::new();
+    }
+    let ch = convert_channels_pan(samples, src_channels, dst_channels, pan);
+    resample_linear(&ch, dst_channels, src_rate, dst_rate)
+}
+
+// ---------------------------------------------------------------------------
+// Mixer por tempo virtual
+// ---------------------------------------------------------------------------
+
+/// Teto de silêncio preenchido com zeros entre o fim da linha do tempo e
+/// um push que chega muito depois (em frames de saída): sem ele, uma
+/// fase silenciosa longa do jogo (ex.: 30 s virtuais entre a música e o
+/// próximo SFX) inflaria a linha do tempo com megabytes de zeros — o
+/// silêncio entre pushes é comprimido, como no caminho antigo (que
+/// empurrava os pushes em sequência no sink sem representar o intervalo).
+const MIXER_MAX_GAP_FRAMES: u64 = 5 * 48000;
+
+/// Mixer por tempo virtual: soma (saturante) os pushes de todos os
+/// buffers DirectSound numa única linha do tempo, no formato do primeiro
+/// push — a semântica do DirectSound real, onde os buffers que tocam
+/// juntos são SOMADOS pelo mixer do driver, não serializados.
+///
+/// Cada push chega com o instante virtual em que a sua reprodução começa
+/// (`start_us`, relógio virtual do jogo) e é somado na posição
+/// correspondente da linha do tempo; pushes do mesmo instante (ex.: o
+/// jogo toca o mesmo loop em 2 buffers com 2 frames de diferença) se
+/// somam em vez de saírem um depois do outro — sem isto a música sai em
+/// metade do tempo e cada SFX sai 2×, e o sink recebe 2× o áudio que
+/// deveria (o anel de 2 s do celular descarta ~94% do que recebe).
+///
+/// A linha do tempo é drenada em ordem por [`mixer_drain_until`] (o
+/// poll do DirectSound drena até ~10 ms atrás do relógio virtual, para
+/// que pushes duplicados do mesmo instante — que chegam com microssegundos
+/// de diferença — caiam na mesma mistura antes da emissão). Sem sink
+/// instalado o mixer descarta tudo (áudio mudo, como antes).
+pub struct Mixer {
+    rate: u32,
+    channels: u16,
+    timeline: VecDeque<i16>,
+    /// Índice absoluto (em frames de saída) da amostra 0 da linha do
+    /// tempo: o frame `f` toca no instante virtual `f * 1e6 / rate`. A
+    /// posição absoluta evita deriva (cada push é posicionado pelo seu
+    /// `start_us`, nunca por soma de avanços).
+    start_frame: u64,
+    started: bool,
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        Self {
+            rate: 0,
+            channels: 0,
+            timeline: VecDeque::new(),
+            start_frame: 0,
+            started: false,
+        }
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Frames ainda não drenados na linha do tempo.
+    pub fn pending_frames(&self) -> u64 {
+        (self.timeline.len() / self.channels.max(1) as usize) as u64
+    }
+
+    fn clear(&mut self) {
+        self.timeline.clear();
+        self.start_frame = 0;
+        self.started = false;
+        self.rate = 0;
+        self.channels = 0;
+    }
+
+    /// Soma `samples` (já no formato de saída) na posição `frame`
+    /// (absoluta) da linha do tempo, estendendo com zeros quando preciso.
+    /// Pushes atrás do início (já drenados) perdem o prefixo sobreposto.
+    /// Devolve os frames efetivamente somados.
+    fn mix_at(&mut self, frame: u64, samples: &[i16]) -> u64 {
+        if samples.is_empty() || self.channels == 0 {
+            return 0;
+        }
+        let ch = self.channels as usize;
+        let mut frames = samples.len() / ch;
+        let mut off = 0usize; // amostras puladas no início de `samples`
+        let mut frame = frame;
+        if frame < self.start_frame {
+            let skip = (self.start_frame - frame).min(frames as u64) as usize;
+            off = skip * ch;
+            frame = self.start_frame;
+            frames -= skip;
+            if frames == 0 {
+                return 0;
+            }
+        }
+        let rel = (frame - self.start_frame) as usize;
+        // Estende com zeros até o push (capado: silêncio longo é
+        // comprimido — ver MIXER_MAX_GAP_FRAMES).
+        let have = self.timeline.len() / ch;
+        if rel > have {
+            let gap = (rel - have) as u64;
+            let fill = gap.min(MIXER_MAX_GAP_FRAMES) as usize;
+            self.timeline.resize((have + fill) * ch, 0);
+            if gap > MIXER_MAX_GAP_FRAMES {
+                // O push cai depois do preenchimento: ele é posicionado
+                // no fim do trecho preenchido (o silêncio além do teto
+                // é comprimido, como no caminho antigo).
+                let rel = have + fill;
+                let need = rel + frames;
+                self.timeline.resize(need * ch, 0);
+                mix_into(
+                    &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
+                    &samples[off..off + frames * ch],
+                );
+                return frames as u64;
+            }
+        }
+        let need = rel + frames;
+        if need * ch > self.timeline.len() {
+            self.timeline.resize(need * ch, 0);
+        }
+        mix_into(
+            &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
+            &samples[off..off + frames * ch],
+        );
+        frames as u64
+    }
+
+    /// Drena os frames com instante virtual `< watermark_us` (em ordem) e
+    /// devolve `(start_us, amostras)` — `None` se não há nada a drenar.
+    /// O instante inicial é o da amostra 0 drenada (para o traço de áudio).
+    fn drain_until(&mut self, watermark_us: u64) -> Option<(u64, Vec<i16>)> {
+        if !self.started || self.rate == 0 || self.channels == 0 {
+            return None;
+        }
+        let wm_frame = watermark_us.saturating_mul(self.rate as u64) / 1_000_000;
+        if wm_frame <= self.start_frame {
+            return None;
+        }
+        let avail = self.pending_frames();
+        let take = (wm_frame - self.start_frame).min(avail);
+        if take == 0 {
+            return None;
+        }
+        let start_us = self.start_frame * 1_000_000 / self.rate as u64;
+        let n = (take as usize) * self.channels as usize;
+        let out: Vec<i16> = self.timeline.drain(..n).collect();
+        self.start_frame += take;
+        Some((start_us, out))
+    }
+}
+
+static GLOBAL_MIXER: Mutex<Mixer> = Mutex::new(Mixer {
+    rate: 0,
+    channels: 0,
+    timeline: VecDeque::new(),
+    start_frame: 0,
+    started: false,
+});
+
+/// Empurra amostras no mixer global, somando-as na posição do instante
+/// virtual `start_us`. Sem sink instalado, descarta (mudo). Devolve os
+/// frames aceitos na linha do tempo (0 se inválido/sem sink).
+pub fn mixer_push(
+    samples: &[i16],
+    sample_rate: u32,
+    channels: u16,
+    pan: i32,
+    start_us: u64,
+) -> u64 {
+    if sample_rate == 0 || channels == 0 || samples.is_empty() || !has_global_sink() {
+        return 0;
+    }
+    let mut mixer = GLOBAL_MIXER.lock().unwrap();
+    if !mixer.started {
+        mixer.rate = sample_rate;
+        mixer.channels = channels;
+        mixer.start_frame = start_us.saturating_mul(sample_rate as u64) / 1_000_000;
+        mixer.started = true;
+    }
+    let converted = convert_format_pan(
+        samples,
+        sample_rate,
+        channels,
+        pan,
+        mixer.rate,
+        mixer.channels,
+    );
+    if converted.is_empty() {
+        return 0;
+    }
+    // Linha do tempo vazia: o próximo push ancora o início (o silêncio
+    // antes dele — ex.: o título mudo — não vira zeros no WAV). Nunca
+    // volta no tempo: um push atrasado (atrás do início já drenado) é
+    // descartado pelo `mix_at`, não reancora a linha do tempo.
+    let frame = start_us.saturating_mul(mixer.rate as u64) / 1_000_000;
+    if mixer.timeline.is_empty() && frame >= mixer.start_frame {
+        mixer.start_frame = frame;
+    }
+    mixer.mix_at(frame, &converted)
+}
+
+/// Drena do mixer global o áudio misturado com instante virtual
+/// `< watermark_us` e devolve `(start_us, amostras)` — `None` se não há
+/// nada a drenar. O chamador empurra as amostras ao sink (em chunks) e
+/// atualiza os contadores/traço.
+pub fn mixer_drain_until(watermark_us: u64) -> Option<(u64, Vec<i16>)> {
+    GLOBAL_MIXER.lock().unwrap().drain_until(watermark_us)
+}
+
+/// Drena TUDO o que está no mixer (fim de execução / troca de sink).
+pub fn mixer_drain_all() -> Option<(u64, Vec<i16>)> {
+    GLOBAL_MIXER.lock().unwrap().drain_until(u64::MAX)
+}
+
+/// Formato atual do mixer (`None` antes do primeiro push).
+pub fn mixer_format() -> Option<(u32, u16)> {
+    let mixer = GLOBAL_MIXER.lock().unwrap();
+    if mixer.started {
+        Some((mixer.rate, mixer.channels))
+    } else {
+        None
+    }
+}
+
+/// Frames ainda não drenados no mixer.
+pub fn mixer_pending_frames() -> u64 {
+    GLOBAL_MIXER.lock().unwrap().pending_frames()
 }
 
 // ---------------------------------------------------------------------------
@@ -471,8 +765,10 @@ static GLOBAL_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static GLOBAL_PUSHES: AtomicU64 = AtomicU64::new(0);
 
 /// Instala `sink` como destino global (substituindo o anterior, que é
-/// descartado após `flush`).
+/// descartado após `flush`). A troca de sink zera o mixer (o áudio
+/// misturado pendente pertencia ao sink antigo).
 pub fn set_global_sink(sink: Box<dyn AudioSink>) {
+    GLOBAL_MIXER.lock().unwrap().clear();
     let old = GLOBAL_SINK.lock().unwrap().replace(sink);
     if let Some(mut old) = old {
         old.flush();
@@ -480,7 +776,13 @@ pub fn set_global_sink(sink: Box<dyn AudioSink>) {
 }
 
 /// Remove e devolve o sink global (com `flush` aplicado), se houver.
+/// O mixer é drenado antes (todo o áudio misturado vai ao sink) e zerado.
 pub fn take_global_sink() -> Option<Box<dyn AudioSink>> {
+    let fmt = mixer_format();
+    if let (Some((rate, channels)), Some((_, samples))) = (fmt, mixer_drain_all()) {
+        push_global(&samples, rate, channels);
+    }
+    GLOBAL_MIXER.lock().unwrap().clear();
     let mut sink = GLOBAL_SINK.lock().unwrap().take()?;
     sink.flush();
     Some(sink)
@@ -520,8 +822,13 @@ pub fn push_global(samples: &[i16], sample_rate: u32, channels: u16) -> u64 {
     frames
 }
 
-/// Aplica `flush` ao sink global (ex.: no encerramento limpo).
+/// Aplica `flush` ao sink global (ex.: no encerramento limpo): drena o
+/// mixer antes, para que o áudio misturado pendente chegue ao sink.
 pub fn flush_global_sink() {
+    let fmt = mixer_format();
+    if let (Some((rate, channels)), Some((_, samples))) = (fmt, mixer_drain_all()) {
+        push_global(&samples, rate, channels);
+    }
     if let Some(sink) = GLOBAL_SINK.lock().unwrap().as_mut() {
         sink.flush();
     }
@@ -715,8 +1022,78 @@ mod tests {
         assert_eq!(samples, vec![10, -10, 100, 100, 300, 300]);
     }
 
+    /// Serializa os testes que tocam o sink global / mixer global (estado
+    /// compartilhado do processo): sem isto dois testes em paralelo roubam
+    /// o sink um do outro e o mixer mistura os pushes dos dois.
+    static GLOBAL_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn mixer_soma_pushes_do_mesmo_instante_e_drena_em_ordem() {
+        let _g = GLOBAL_STATE_LOCK.lock().unwrap();
+        let _ = take_global_sink();
+        set_global_sink(Box::new(NullSink::new()));
+        // Dois pushes idênticos no mesmo instante virtual (o caso do
+        // Antz: o mesmo loop em 2 buffers) somam — não saem em sequência.
+        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
+        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
+        // Nada drena antes do watermark.
+        assert!(mixer_drain_until(1_000_000).is_none());
+        // Drena os 4 frames somados (saturante: 2000+2000=4000, sem clip).
+        let (start_us, out) = mixer_drain_until(2_000_000).expect("dreno");
+        assert_eq!(start_us, 1_000_000);
+        assert_eq!(out, vec![2000, -2000, 4000, 0]);
+        // Saturação: 30000+30000 trava em 32767.
+        assert_eq!(mixer_push(&[30000, 30000], 22050, 1, 0, 2_000_000), 2);
+        assert_eq!(mixer_push(&[30000, 30000], 22050, 1, 0, 2_000_000), 2);
+        let (_, out) = mixer_drain_until(3_000_000).expect("dreno 2");
+        assert_eq!(out, vec![32767, 32767]);
+        // Push atrasado (atrás do início já drenado) é descartado.
+        assert_eq!(mixer_push(&[9, 9], 22050, 1, 0, 1_000_000), 0);
+        assert!(mixer_drain_until(4_000_000).is_none());
+        let _ = take_global_sink();
+    }
+
+    #[test]
+    fn mixer_posiciona_push_posterior_com_silencio_entre_eles() {
+        let _g = GLOBAL_STATE_LOCK.lock().unwrap();
+        let _ = take_global_sink();
+        set_global_sink(Box::new(NullSink::new()));
+        // Push em t=0 (2 frames @22050Hz = ~91 us) e outro em t=1 s: o
+        // segundo cai 22050 frames depois, com zeros entre eles.
+        assert_eq!(mixer_push(&[100, 200], 22050, 1, 0, 0), 2);
+        assert_eq!(mixer_push(&[300, 400], 22050, 1, 0, 1_000_000), 2);
+        let (start_us, out) = mixer_drain_until(2_000_000).expect("dreno");
+        assert_eq!(start_us, 0);
+        assert_eq!(out.len(), 22052);
+        assert_eq!(&out[..2], &[100, 200]);
+        assert_eq!(&out[22050..], &[300, 400]);
+        assert!(out[2..22050].iter().all(|&s| s == 0));
+        let _ = take_global_sink();
+    }
+
+    #[test]
+    fn mixer_pan_mono_para_estereo_e_resample() {
+        let _g = GLOBAL_STATE_LOCK.lock().unwrap();
+        let _ = take_global_sink();
+        set_global_sink(Box::new(NullSink::new()));
+        // Primeiro push estéreo fixa o formato; um push mono com pan
+        // total à esquerda só soa no canal esquerdo.
+        assert_eq!(
+            mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0),
+            2
+        );
+        assert_eq!(mixer_push(&[500, 500], 22050, 1, -10000, 0), 2);
+        let (_, out) = mixer_drain_until(1_000_000).expect("dreno");
+        // [1000+500, 1000+0, 1000+500, 1000+0]
+        assert_eq!(out, vec![1500, 1000, 1500, 1000]);
+        // Resample: push a 44100 Hz cai no formato 22050 Hz (metade).
+        assert_eq!(mixer_push(&[10, 20, 30, 40], 44100, 1, 0, 2_000_000), 2);
+        let _ = take_global_sink();
+    }
+
     #[test]
     fn sink_global_set_push_take_e_env() {
+        let _g = GLOBAL_STATE_LOCK.lock().unwrap();
         // Único teste que toca o sink global (os demais usam instâncias).
         let _ = take_global_sink();
         let frames0 = global_frames();

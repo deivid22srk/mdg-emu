@@ -126,8 +126,9 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     assert_eq!(m.audio_pushes, 0);
     assert_eq!(get_position(&mut m, buf), (0, 0));
 
-    // --- Play: os 1024 frames chegam ao sink ---
+    // --- Play: os 1024 frames chegam ao sink (via dreno do mixer) ---
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
+    emu_core::d3d8::dsbuf_flush_mixer(&mut m);
     assert_eq!(m.audio_frames_pushed, 1024);
     assert_eq!(m.audio_pushes, 1);
 
@@ -154,10 +155,16 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     assert_ne!(dup, buf);
     assert_eq!(dsbuf(&mut m, 13, dup, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(dsbuf(&mut m, 12, dup, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
+    emu_core::d3d8::dsbuf_flush_mixer(&mut m);
     assert_eq!(m.audio_frames_pushed, 2048);
     assert_eq!(m.audio_pushes, 2);
 
     // --- Stop congela: mesmo com o relógio andando, a posição não anda ---
+    // O relógio avança 30 ms entre o Play do duplicado e o replay do
+    // original: sem isto os dois Plays cairiam no mesmo instante virtual
+    // e o mixer os somaria (o correto para dois buffers tocando juntos),
+    // e o replay não contaria como 1024 frames separados.
+    advance_and_poll(&mut m, 30_000);
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
     advance_and_poll(&mut m, 10_000);
@@ -196,8 +203,11 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
         dsbuf(&mut m, 12, loop_buf, [0, 0, 1, 0, 0, 0, 0, 0]),
         (0, 3)
     );
+    emu_core::d3d8::dsbuf_flush_mixer(&mut m);
     assert_eq!(m.audio_frames_pushed, 3072 + 11025);
-    assert_eq!(m.audio_pushes, 4);
+    // 5 pushes: os 3 Plays (1 cada) + o Play do loop em 2 chunks (o
+    // dreno fatia em 8192 frames; 11025 frames = 8192 + 2833).
+    assert_eq!(m.audio_pushes, 5);
     // 30 polls de 10 ms = 300 ms: a 1ª volta (250 ms) já foi no Play; os
     // 50 ms da 2ª volta (2205 frames) voltam ao sink em fatias de 441.
     // (Com o re-push antigo — só o estouro em cada limite — viriam só
@@ -206,8 +216,11 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
         advance_and_poll(&mut m, 10_000);
     }
     assert_eq!(get_position(&mut m, loop_buf), (8820, 8820));
+    // O dreno do poll deixa ~10 ms (441 frames, 1 push) por drenar — o
+    // flush completa a 2a volta antes de conferir.
+    emu_core::d3d8::dsbuf_flush_mixer(&mut m);
     assert_eq!(m.audio_frames_pushed, 3072 + 11025 + 2205);
-    assert_eq!(m.audio_pushes, 4 + 5);
+    assert_eq!(m.audio_pushes, 5 + 5);
 
     // O sink recebeu os 3 Plays (1024 frames cada) + o loop.
     let sink = emu_audio::take_global_sink().expect("sink do teste");

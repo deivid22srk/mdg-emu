@@ -3943,6 +3943,20 @@ const DS_AUDIO_MAX_PUSH_BYTES: u32 = 16 * 1024 * 1024;
 /// (1 MiB ≈ 23 s de mono 22050 Hz — cobre qualquer `Sleep` realista).
 const DS_LOOP_PUSH_MAX_BYTES: u32 = 1024 * 1024;
 
+/// Atraso do dreno do mixer em relação ao relógio virtual: o poll drena o
+/// áudio misturado até ~10 ms atrás do `now` — os pushes duplicados do
+/// mesmo instante (que chegam com microssegundos de diferença, ex.: os 2
+/// buffers do loop do Antz) caem na mesma mistura antes da emissão. O
+/// poll roda a cada 1 ms virtual, então 10 ms é folga de sobra; o custo é
+/// só 10 ms virtuais de áudio no fim da execução (nunca drenados).
+const DS_MIXER_DRAIN_LAG_US: u64 = 10_000;
+
+/// Teto de frames por push do dreno ao sink: depois de um salto grande do
+/// relógio virtual o dreno pode ter segundos de áudio misturado — fatiar
+/// evita um push único gigante no anel do celular (que descartaria o rabo
+/// de uma vez) e no WAV.
+const DS_MIXER_DRAIN_CHUNK_FRAMES: u64 = 8192;
+
 /// WAVEFORMATEX default (PCM 22050 Hz estéreo 16-bit) — o formato do buffer
 /// primário quando o jogo não passa formato no DSBUFFERDESC.
 const DSBUF_DEFAULT_FMT: [u8; 18] = [
@@ -4335,10 +4349,18 @@ fn dsbuf_read_guest(m: &mut Machine, ptr: Address, len: u32) -> Vec<u8> {
     buf
 }
 
-/// Decodifica PCM cru (tag 1, 8/16 bits) aplicando volume/pan guardados e
-/// empurra ao sink global. Sem sink, não faz nada (áudio mudo, como antes).
-/// Devolve os frames empurrados e atualiza os contadores da máquina.
-fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8]) -> u64 {
+/// Decodifica PCM cru (tag 1, 8/16 bits) aplicando o volume guardado e
+/// empurra ao mixer global por tempo virtual (`start_us` = instante
+/// virtual em que esta reprodução começa — ver `emu_audio::mixer_push`).
+/// Sem sink, não faz nada (áudio mudo, como antes). Devolve os frames
+/// aceitos na linha do tempo do mixer (ainda não emitidos ao sink: a
+/// emissão é do dreno, em `dsbuf_drain_mixer`).
+fn dsbuf_decode_and_push(
+    m: &mut Machine,
+    this: Address,
+    raw: &[u8],
+    start_us: u64,
+) -> u64 {
     if raw.is_empty() || !emu_audio::has_global_sink() {
         return 0;
     }
@@ -4365,19 +4387,58 @@ fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8]) -> u64 {
     }
     let mut samples = decoded;
     emu_audio::apply_gain_db(&mut samples, m.com_data(this, DSBUF_VOLUME) as i32);
-    emu_audio::apply_pan(&mut samples, channels, m.com_data(this, DSBUF_PAN) as i32);
+    // O pan é aplicado pelo mixer (na conversão para o formato de saída):
+    // um buffer mono com pan à esquerda só soa no canal esquerdo quando a
+    // saída é estéreo; em saída mono o downmix é a soma (o pan não muda
+    // nada). Aplicar aqui, antes do mixer, perderia o pan do mono.
+    let pan = m.com_data(this, DSBUF_PAN) as i32;
     let rate = dsbuf_playback_rate(m, this, fmt_rate);
-    let virtual_us = m.now_micros();
-    let frames = emu_audio::push_global(&samples, rate, channels);
-    if frames > 0 {
-        m.audio_frames_pushed += frames;
-        m.audio_pushes += 1;
-        dsbuf_trace_push(virtual_us, frames, rate, channels);
-    }
-    frames
+    emu_audio::mixer_push(&samples, rate, channels, pan, start_us)
 }
 
-/// Traço do ciclo de vida dos buffers DirectSound (`EMU_DSBUF_TRACE`):
+/// Drena o mixer global até `watermark_us` (virtual) e empurra o áudio
+/// misturado ao sink em chunks: é isto que alimenta o sink de fato — os
+/// pushes dos buffers só entram na linha do tempo do mixer (ver
+/// `dsbuf_decode_and_push`). Cada chunk vira um push ao sink (contador +
+/// traço `EMU_AUDIO_TRACE` com o instante virtual do chunk, para o
+/// simulador do sink do celular).
+fn dsbuf_drain_mixer(m: &mut Machine, watermark_us: u64) {
+    let Some((rate, channels)) = emu_audio::mixer_format() else {
+        return;
+    };
+    let Some((mut start_us, samples)) = emu_audio::mixer_drain_until(watermark_us) else {
+        return;
+    };
+    if samples.is_empty() || channels == 0 || rate == 0 {
+        return;
+    }
+    let ch = channels as usize;
+    let mut off = 0usize;
+    let mut remaining = (samples.len() / ch) as u64;
+    while remaining > 0 {
+        let n = remaining.min(DS_MIXER_DRAIN_CHUNK_FRAMES) as usize;
+        let chunk = &samples[off * ch..(off + n) * ch];
+        let frames = emu_audio::push_global(chunk, rate, channels);
+        if frames > 0 {
+            m.audio_frames_pushed += frames;
+            m.audio_pushes += 1;
+            dsbuf_trace_push(start_us, frames, rate, channels);
+        }
+        // O instante virtual do próximo chunk avança com os frames.
+        start_us += (n as u64).saturating_mul(1_000_000) / rate as u64;
+        off += n;
+        remaining -= n as u64;
+    }
+}
+
+/// Drena TUDO o que está no mixer (fim de execução / teste): o áudio
+/// misturado pendente vai ao sink com os contadores atualizados. O dreno
+/// do poll (`dsound_poll_notifications`) deixa ~10 ms virtuais por
+/// drenar (o lag de `DS_MIXER_DRAIN_LAG_US`); sem isto, o fim de um run
+/// perderia esses ~10 ms no WAV.
+pub fn dsbuf_flush_mixer(m: &mut Machine) {
+    dsbuf_drain_mixer(m, u64::MAX);
+}
 /// uma linha CSV por evento — `virtual_us,evento,this,bytes,rate,
 /// playing,looping,streaming,position,extra` — para descobrir por que um
 /// buffer (ex.: o loop de música do Antz) não volta a empurrar PCM depois
@@ -4464,14 +4525,22 @@ fn dsbuf_snapshot_source(m: &Machine, this: Address) -> (Address, u32) {
 /// Fonte PCM de um buffer: o snapshot feito no Unlock parado (slot 15/16)
 /// ou, se a cópia falhou, o bloco compartilhado do `Lock` (os primeiros
 /// `SNAPSHOT_LEN` bytes). Começos além do preenchido não empurram nada.
-fn dsbuf_push_range(m: &mut Machine, this: Address, start: u32, len: u32) -> u64 {
+/// `start_us` é o instante virtual em que o trecho empurrado começa a
+/// tocar (o `Play` empurra a partir de `now`).
+fn dsbuf_push_range(
+    m: &mut Machine,
+    this: Address,
+    start: u32,
+    len: u32,
+    start_us: u64,
+) -> u64 {
     let (base, avail) = dsbuf_snapshot_source(m, this);
     if base == 0 || start >= avail || len == 0 {
         return 0;
     }
     let len = len.min(avail - start).min(DS_AUDIO_MAX_PUSH_BYTES);
     let raw = dsbuf_read_guest(m, base.wrapping_add(start), len);
-    dsbuf_decode_and_push(m, this, &raw)
+    dsbuf_decode_and_push(m, this, &raw, start_us)
 }
 
 /// Libera o snapshot anterior do buffer (cópia guest do PCM parado).
@@ -4517,11 +4586,11 @@ fn dsbuf_store_snapshot(
     }
 }
 
-/// Re-empurra ao sink o PCM das voltas em loop do intervalo `[from, to)`
+/// Re-empurra ao mixer o PCM das voltas em loop do intervalo `[from, to)`
 /// (cursor virtual em bytes desde o `Play`).
 ///
 /// A primeira volta já foi empurrada no `Play` (`[pos, b)`), então só o
-/// conteúdo de `vpos >= b` volta ao sink — fatiado nos limites do loop:
+/// conteúdo de `vpos >= b` volta ao mixer — fatiado nos limites do loop:
 /// cada fatia sai do snapshot em `start = cur % b`. Sem isso, o `poll`
 /// (a cada ~341 µs virtuais, ~15 bytes por vez) só empurrava os poucos
 /// bytes do estouro em cada limite — o loop tocava uma vez e o sink
@@ -4530,7 +4599,20 @@ fn dsbuf_store_snapshot(
 /// 1 MiB: um salto grande do relógio virtual (ex.: `Sleep`) não empurra
 /// minutos de áudio num anel de 2 s — o cursor já andou, o conteúdo
 /// perdido é o mesmo loop se repetindo.
-fn dsbuf_push_loop_passes(m: &mut Machine, this: Address, from: u64, to: u64, buf_bytes: u32) {
+///
+/// `start_us` é o instante virtual de `from` (a âncora do poll): cada
+/// fatia é posicionada no mixer pelo seu instante virtual
+/// (`start_us + (cur - from) / bytes_per_sec`) — sem isto o mixer somaria
+/// as voltas umas sobre as outras no mesmo instante.
+fn dsbuf_push_loop_passes(
+    m: &mut Machine,
+    this: Address,
+    from: u64,
+    to: u64,
+    buf_bytes: u32,
+    start_us: u64,
+    bytes_per_sec: u64,
+) {
     if buf_bytes == 0 || to <= from {
         return;
     }
@@ -4552,7 +4634,13 @@ fn dsbuf_push_loop_passes(m: &mut Machine, this: Address, from: u64, to: u64, bu
         if pushed + len as u64 > DS_LOOP_PUSH_MAX_BYTES as u64 {
             break;
         }
-        dsbuf_push_range(m, this, start, len);
+        // Instante virtual em que esta fatia começa a tocar.
+        let slice_us = if bytes_per_sec > 0 {
+            start_us.saturating_add((cur - from).saturating_mul(1_000_000) / bytes_per_sec)
+        } else {
+            start_us
+        };
+        dsbuf_push_range(m, this, start, len, slice_us);
         pushed += len as u64;
         cur = seg_end;
     }
@@ -4745,6 +4833,11 @@ pub fn dsound_poll_notifications(m: &mut Machine) {
     for this in buffers {
         dsbuf_poll_one(m, this, now);
     }
+    // Drena o mixer: o áudio misturado até ~10 ms atrás do relógio
+    // virtual vai ao sink (o lag deixa os pushes duplicados do mesmo
+    // instante caírem na mesma mistura antes da emissão — ver
+    // `DS_MIXER_DRAIN_LAG_US`).
+    dsbuf_drain_mixer(m, now.saturating_sub(DS_MIXER_DRAIN_LAG_US));
 }
 
 /// Sinaliza as entradas (exceto `DSBPN_OFFSETSTOP`) de TODOS os Notify
@@ -4827,10 +4920,12 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
             return;
         }
     }
-    // Loop: passagens depois da primeira volta voltam ao sink (a primeira
-    // foi empurrada no Play; streaming já empurrou em cada Unlock).
+    // Loop: passagens depois da primeira volta voltam ao mixer (a primeira
+    // foi empurrada no Play; streaming já empurrou em cada Unlock). A
+    // âncora é o instante virtual de `vpos` — cada fatia é posicionada no
+    // mixer pelo seu instante virtual (ver `dsbuf_push_loop_passes`).
     if looping && m.com_data(this, DSBUF_STREAMING) == 0 && emu_audio::has_global_sink() {
-        dsbuf_push_loop_passes(m, this, vpos, new_vpos, bytes);
+        dsbuf_push_loop_passes(m, this, vpos, new_vpos, bytes, anchor, rate);
     }
     dsnotify_fire_crossed_for_parent(m, this, vpos, new_vpos, bytes);
     // A âncora anda só pelo tempo consumido: o resto (< 1 byte) fica
@@ -5736,7 +5831,8 @@ fn idirect_sound_buffer8(
                 let pos = m.com_data(this, DSBUF_POSITION);
                 let bytes = m.com_data(this, DSBUF_BYTES);
                 if bytes > pos {
-                    dsbuf_push_range(m, this, pos, bytes - pos);
+                    // O trecho toca a partir deste instante virtual.
+                    dsbuf_push_range(m, this, pos, bytes - pos, now);
                 }
             }
             dsbuf_trace_event(m, this, "play", flags);
@@ -5785,6 +5881,9 @@ fn idirect_sound_buffer8(
                 return Ok((DSERR_INVALIDPARAM, 1));
             }
             m.com_set_data(this, DSBUF_VOLUME, args[0]);
+            // Traço: volume/pan por buffer (o Antz toca o mesmo loop em 2
+            // buffers — o traço diz se eles diferem em volume ou pan).
+            dsbuf_trace_event(m, this, "volume", args[0]);
             Ok((0, 1))
         }
         // SetPan(lPan): -10000 (esquerda)..10000 (direita).
@@ -5794,6 +5893,7 @@ fn idirect_sound_buffer8(
                 return Ok((DSERR_INVALIDPARAM, 1));
             }
             m.com_set_data(this, DSBUF_PAN, args[0]);
+            dsbuf_trace_event(m, this, "pan", args[0]);
             Ok((0, 1))
         }
         // SetFrequency(dwFrequency): DSBFREQUENCY_MIN(100)..MAX(100000).
@@ -5847,10 +5947,13 @@ fn idirect_sound_buffer8(
                 dsbuf_clear_snapshot(m, this);
             } else if m.com_data(this, DSBUF_PLAYING) != 0 {
                 m.com_set_data(this, DSBUF_STREAMING, 1);
+                // Cada chunk recém-preenchido toca a partir deste instante
+                // virtual (o `Unlock` é o relógio do streaming).
+                let now = m.now_micros();
                 for (p, b) in [(p1, b1), (p2, b2)] {
                     if p != 0 && b > 0 {
                         let raw = dsbuf_read_guest(m, p, b);
-                        dsbuf_decode_and_push(m, this, &raw);
+                        dsbuf_decode_and_push(m, this, &raw, now);
                     }
                 }
             } else {
@@ -11500,18 +11603,28 @@ mod tests {
             assert_eq!(ret, 0);
 
             // Play (parado -> tocando): empurra os 4 frames, uma vez.
+            // O Play só entra na linha do tempo do mixer; o dreno (até
+            // "sempre", no teste) é o que empurra ao sink.
             let (ret, _) = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
+            dsbuf_drain_mixer(&mut m, u64::MAX);
             assert_eq!(m.audio_frames_pushed, 4);
             assert_eq!(m.audio_pushes, 1);
             // Play repetido sem Stop não reempurra.
             let _ = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            dsbuf_drain_mixer(&mut m, u64::MAX);
             assert_eq!(m.audio_frames_pushed, 4);
             assert_eq!(m.audio_pushes, 1);
             // Stop + seek para o frame 2 (byte 4) + Play: só o resto.
+            // O relógio virtual avança 1 ms entre os Plays: sem isto o
+            // 2º Play cairia no mesmo instante virtual do 1º e o mixer
+            // somaria os dois (o comportamento correto para dois buffers
+            // tocando juntos — ver o teste do duplicado abaixo).
             let _ = idirect_sound_buffer8(&mut m, 18, buf, &[0; 8]).unwrap();
             let _ = idirect_sound_buffer8(&mut m, 13, buf, &[4, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            m.advance_clock(1000);
             let _ = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            dsbuf_drain_mixer(&mut m, u64::MAX);
             assert_eq!(m.audio_frames_pushed, 6);
             assert_eq!(m.audio_pushes, 2);
         });
@@ -11600,12 +11713,27 @@ mod tests {
             let (ret, _) =
                 idirect_sound_buffer8(&mut m, 12, dup, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
-            assert_eq!(m.audio_frames_pushed, 4);
-            assert_eq!(m.audio_pushes, 1);
-            // Play no original empurra de novo (o snapshot dele continua lá).
+            // Play no original no MESMO instante virtual: os dois tocam
+            // juntos — o mixer SOMA (4 frames somados, 1 push), em vez
+            // de serializar 4 + 4 frames (o bug do Antz: o mesmo loop em
+            // 2 buffers saía 2× em sequência).
             let (ret, _) =
                 idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
+            dsbuf_drain_mixer(&mut m, u64::MAX);
+            assert_eq!(m.audio_frames_pushed, 4);
+            assert_eq!(m.audio_pushes, 1);
+            // 1 ms virtual depois, o duplicado sozinho empurra mais 4
+            // (com seek para o início: o cursor vivo andou 44 bytes no
+            // milissegundo — além dos 8 bytes do buffer — e o Play a
+            // partir dali não empurraria nada).
+            m.advance_clock(1000);
+            let _ = idirect_sound_buffer8(&mut m, 18, dup, &[0; 8]).unwrap();
+            let _ = idirect_sound_buffer8(&mut m, 13, dup, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 12, dup, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            dsbuf_drain_mixer(&mut m, u64::MAX);
             assert_eq!(m.audio_frames_pushed, 8);
             assert_eq!(m.audio_pushes, 2);
         });
