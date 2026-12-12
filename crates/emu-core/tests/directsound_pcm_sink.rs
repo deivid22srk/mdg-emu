@@ -167,9 +167,49 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     advance_and_poll(&mut m, 100_000);
     assert_eq!(get_position(&mut m, buf), (1764, 1764));
 
-    // O sink recebeu os 3 Plays (1024 frames cada).
-    assert_eq!(m.audio_frames_pushed, 3072);
-    assert_eq!(m.audio_pushes, 3);
+    // --- Loop: a volta depois da primeira volta volta ao sink ---
+    // (a música do Antz é um loop de 10,77 s: sem o re-push, o sink só
+    // recebia o Play e a música tocava uma vez e calava — o resto da
+    // corrida ficava só com SFX esparsos e o ring do celular esvaziava.)
+    let loop_buf = create_buffer(&mut m, ds);
+    let (ret, n) = dsbuf(
+        &mut m,
+        11,
+        loop_buf,
+        [0, 44100, OUT_ADDR, OUT2_ADDR, OUT_ADDR + 8, OUT2_ADDR + 8, 0, 0],
+    );
+    assert_eq!((ret, n), (0, 7));
+    let p1 = read_u32(&m, OUT_ADDR);
+    assert_eq!(read_u32(&m, OUT2_ADDR), 44100);
+    let mut pcm = Vec::with_capacity(44100);
+    for i in 0..11025i16 {
+        pcm.extend_from_slice(&(2000 + (i % 1000)).to_le_bytes());
+        pcm.extend_from_slice(&(-(2000 + (i % 1000))).to_le_bytes());
+    }
+    m.memory_write_buf(p1, &pcm).unwrap();
+    assert_eq!(
+        dsbuf(&mut m, 19, loop_buf, [p1, 44100, 0, 0, 0, 0, 0, 0]),
+        (0, 4)
+    );
+    // Play com DSBPLAY_LOOPING: o buffer inteiro (11025 frames) vai ao sink.
+    assert_eq!(
+        dsbuf(&mut m, 12, loop_buf, [0, 0, 1, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
+    assert_eq!(m.audio_frames_pushed, 3072 + 11025);
+    assert_eq!(m.audio_pushes, 4);
+    // 30 polls de 10 ms = 300 ms: a 1ª volta (250 ms) já foi no Play; os
+    // 50 ms da 2ª volta (2205 frames) voltam ao sink em fatias de 441.
+    // (Com o re-push antigo — só o estouro em cada limite — viriam só
+    // 441 frames, e o resto da 2ª volta nunca chegaria ao sink.)
+    for _ in 0..30 {
+        advance_and_poll(&mut m, 10_000);
+    }
+    assert_eq!(get_position(&mut m, loop_buf), (8820, 8820));
+    assert_eq!(m.audio_frames_pushed, 3072 + 11025 + 2205);
+    assert_eq!(m.audio_pushes, 4 + 5);
+
+    // O sink recebeu os 3 Plays (1024 frames cada) + o loop.
     let sink = emu_audio::take_global_sink().expect("sink do teste");
-    assert_eq!(sink.frames_pushed(), 3072);
+    assert_eq!(sink.frames_pushed(), 3072 + 11025 + 2205);
 }

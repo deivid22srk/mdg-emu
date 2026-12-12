@@ -3887,6 +3887,11 @@ const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
 /// de um `dwBufferBytes` lixo (ex.: buffer primário com tamanho absurdo).
 const DS_AUDIO_MAX_PUSH_BYTES: u32 = 16 * 1024 * 1024;
 
+/// Teto de bytes PCM re-empurrados por chamada do re-push de loop: um salto
+/// grande do relógio virtual não empurra minutos de áudio num anel de 2 s
+/// (1 MiB ≈ 23 s de mono 22050 Hz — cobre qualquer `Sleep` realista).
+const DS_LOOP_PUSH_MAX_BYTES: u32 = 1024 * 1024;
+
 /// WAVEFORMATEX default (PCM 22050 Hz estéreo 16-bit) — o formato do buffer
 /// primário quando o jogo não passa formato no DSBUFFERDESC.
 const DSBUF_DEFAULT_FMT: [u8; 18] = [
@@ -4311,12 +4316,85 @@ fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8]) -> u64 {
     emu_audio::apply_gain_db(&mut samples, m.com_data(this, DSBUF_VOLUME) as i32);
     emu_audio::apply_pan(&mut samples, channels, m.com_data(this, DSBUF_PAN) as i32);
     let rate = dsbuf_playback_rate(m, this, fmt_rate);
+    let virtual_us = m.now_micros();
     let frames = emu_audio::push_global(&samples, rate, channels);
     if frames > 0 {
         m.audio_frames_pushed += frames;
         m.audio_pushes += 1;
+        dsbuf_trace_push(virtual_us, frames, rate, channels);
     }
     frames
+}
+
+/// Traço do ciclo de vida dos buffers DirectSound (`EMU_DSBUF_TRACE`):
+/// uma linha CSV por evento — `virtual_us,evento,this,bytes,rate,
+/// playing,looping,streaming,position,extra` — para descobrir por que um
+/// buffer (ex.: o loop de música do Antz) não volta a empurrar PCM depois
+/// do primeiro `Play`. Sem a variável, é no-op.
+fn dsbuf_trace_event(m: &Machine, this: Address, event: &str, extra: u32) {
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+    static TRACE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+    let cell = TRACE.get_or_init(|| {
+        let opened = std::env::var("EMU_DSBUF_TRACE").ok().and_then(|p| {
+            let p = p.trim().to_string();
+            if p.is_empty() {
+                return None;
+            }
+            std::fs::File::create(p).ok()
+        });
+        Mutex::new(opened)
+    });
+    let mut guard = match cell.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some(f) = guard.as_mut() {
+        let _ = writeln!(
+            f,
+            "{},{},{:#x},{},{},{},{},{},{},{}",
+            m.now_micros(),
+            event,
+            this,
+            m.com_data(this, DSBUF_BYTES),
+            m.com_data(this, DSBUF_FREQ),
+            m.com_data(this, DSBUF_PLAYING),
+            m.com_data(this, DSBUF_LOOPING),
+            m.com_data(this, DSBUF_STREAMING),
+            m.com_data(this, DSBUF_POSITION),
+            extra
+        );
+    }
+}
+
+/// Traço de áudio (`EMU_AUDIO_TRACE=<arquivo>`): uma linha CSV por push
+/// aceito pelo sink — `wall_ms,virtual_us,frames,rate,channels` — para
+/// reproduzir o comportamento do sink do celular (anel de 2 s drenado a
+/// 48 kHz em tempo real) a partir de um run headless. Sem a variável, é
+/// no-op (sem arquivo, sem custo além de um `OnceLock`).
+fn dsbuf_trace_push(virtual_us: u64, frames: u64, rate: u32, channels: u16) {
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+    static TRACE: OnceLock<Mutex<Option<(std::time::Instant, std::fs::File)>>> =
+        OnceLock::new();
+    let cell = TRACE.get_or_init(|| {
+        let opened = std::env::var("EMU_AUDIO_TRACE").ok().and_then(|p| {
+            let p = p.trim().to_string();
+            if p.is_empty() {
+                return None;
+            }
+            std::fs::File::create(p).ok()
+        });
+        Mutex::new(opened.map(|f| (std::time::Instant::now(), f)))
+    });
+    let mut guard = match cell.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some((start, f)) = guard.as_mut() {
+        let wall_ms = start.elapsed().as_millis();
+        let _ = writeln!(f, "{wall_ms},{virtual_us},{frames},{rate},{channels}");
+    }
 }
 
 /// Fonte PCM do snapshot de um buffer: o ponteiro da cópia guest
@@ -4388,24 +4466,44 @@ fn dsbuf_store_snapshot(
     }
 }
 
-/// No poll de um buffer em loop (não-streaming): o `Play` já empurrou a
-/// primeira passagem inteira; aqui só as passagens que começam depois da
-/// primeira volta do cursor virtual `[from, to)` são empurradas de novo.
+/// Re-empurra ao sink o PCM das voltas em loop do intervalo `[from, to)`
+/// (cursor virtual em bytes desde o `Play`).
+///
+/// A primeira volta já foi empurrada no `Play` (`[pos, b)`), então só o
+/// conteúdo de `vpos >= b` volta ao sink — fatiado nos limites do loop:
+/// cada fatia sai do snapshot em `start = cur % b`. Sem isso, o `poll`
+/// (a cada ~341 µs virtuais, ~15 bytes por vez) só empurrava os poucos
+/// bytes do estouro em cada limite — o loop tocava uma vez e o sink
+/// ficava sem nada depois (música do Antz: 10,77 s e silêncio; o resto
+/// da corrida só tinha SFX esparsos). O total por chamada é capado em
+/// 1 MiB: um salto grande do relógio virtual (ex.: `Sleep`) não empurra
+/// minutos de áudio num anel de 2 s — o cursor já andou, o conteúdo
+/// perdido é o mesmo loop se repetindo.
 fn dsbuf_push_loop_passes(m: &mut Machine, this: Address, from: u64, to: u64, buf_bytes: u32) {
     if buf_bytes == 0 || to <= from {
         return;
     }
     let b = buf_bytes as u64;
-    let mut cur = (from / b + 1) * b;
-    let mut passes = 0u32;
-    while cur < to && passes < 1024 {
-        let len = (to - cur).min(b).min(DS_AUDIO_MAX_PUSH_BYTES as u64) as u32;
+    // Pula a primeira volta (já empurrada no Play).
+    let mut cur = from.max(b);
+    if cur >= to {
+        return;
+    }
+    let mut pushed: u64 = 0;
+    while cur < to {
+        let boundary = (cur / b + 1) * b;
+        let seg_end = to.min(boundary);
+        let start = (cur % b) as u32;
+        let len = (seg_end - cur) as u32;
         if len == 0 {
             break;
         }
-        dsbuf_push_range(m, this, 0, len);
-        cur += b;
-        passes += 1;
+        if pushed + len as u64 > DS_LOOP_PUSH_MAX_BYTES as u64 {
+            break;
+        }
+        dsbuf_push_range(m, this, start, len);
+        pushed += len as u64;
+        cur = seg_end;
     }
 }
 
@@ -5247,6 +5345,7 @@ fn idirect_sound8(
             if out != 0 {
                 m.memory_write_u32(out, buf)?;
             }
+            dsbuf_trace_event(m, buf, "create", flags);
             Ok((0, 3))
         }
         // GetCaps(pCaps): DSCAPS (96 bytes). O chamador deve preencher
@@ -5552,6 +5651,7 @@ fn idirect_sound_buffer8(
             let _ = flags;
             // Marca o lock: o `Unlock` valida os ponteiros e limpa o flag.
             m.com_set_data(this, DSBUF_LOCKED, 1);
+            dsbuf_trace_event(m, this, "lock", want);
             Ok((0, 7))
         }
         // Play(dwReserved1, dwPriority, dwFlags): marca o buffer como
@@ -5588,6 +5688,7 @@ fn idirect_sound_buffer8(
                     dsbuf_push_range(m, this, pos, bytes - pos);
                 }
             }
+            dsbuf_trace_event(m, this, "play", flags);
             Ok((0, 3))
         }
         // SetCurrentPosition(dwNewPosition): guarda o cursor; tem que ser
@@ -5668,6 +5769,7 @@ fn idirect_sound_buffer8(
             }
             m.com_set_data(this, DSBUF_PLAYING, 0);
             m.com_set_data(this, DSBUF_LOOPING, 0);
+            dsbuf_trace_event(m, this, "stop", 0);
             Ok((0, 0))
         }
         // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2):
@@ -5704,6 +5806,7 @@ fn idirect_sound_buffer8(
                 dsbuf_store_snapshot(m, this, p1, b1, p2, b2);
             }
             m.com_set_data(this, DSBUF_LOCKED, 0);
+            dsbuf_trace_event(m, this, "unlock", b1 + b2);
             Ok((0, 4))
         }
         // Restore: o buffer nunca é perdido (nunca `DSBSTATUS_BUFFERLOST`),
