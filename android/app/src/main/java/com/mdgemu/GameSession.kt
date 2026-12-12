@@ -1,5 +1,8 @@
 package com.mdgemu
 
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +16,7 @@ import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.toPixelSize
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Estado visível da sessão de jogo. Vive fora da composição. */
@@ -71,6 +75,15 @@ class GameSession(private val appContext: android.content.Context) {
     private var surfaceHeight = 0
     private var thread: Thread? = null
 
+    // Dreno de áudio (modo Pull): só existe quando o AAudio falha no Rust.
+    // A thread espera `nativeAudioNeedsPull()` a sessão inteira (o AAudio
+    // pode cair para Pull no meio da sessão se a reabertura após desconexão
+    // falhar) e drena para um AudioTrack enquanto a sessão está ativa.
+    private var audioDrainThread: Thread? = null
+    private val audioDrainRunning = AtomicBoolean(false)
+    private val audioPaused = AtomicBoolean(false)
+    private var audioStatusLogged = false
+
     private var launchGame: GameEntry? = null
     private var launchSettings: EffectiveSettings? = null
     private val fpsEstimator = FpsEstimator()
@@ -116,6 +129,7 @@ class GameSession(private val appContext: android.content.Context) {
     fun pause() {
         if (state is GameRuntimeState.Running) {
             runCatching { NativeBridge.nativePause() }
+            audioPaused.set(true) // o dreno Pull para junto
             state = GameRuntimeState.Paused
             LogStore.log("game", "pausado")
         }
@@ -124,6 +138,7 @@ class GameSession(private val appContext: android.content.Context) {
     fun resume() {
         if (state is GameRuntimeState.Paused) {
             runCatching { NativeBridge.nativeResume() }
+            audioPaused.set(false)
             state = GameRuntimeState.Running
             LogStore.log("game", "retomado")
         }
@@ -224,6 +239,16 @@ class GameSession(private val appContext: android.content.Context) {
                 LogStore.log("native", present)
             }
         }
+        // Status do áudio (só uma vez por sessão, quando o backend decide):
+        // "aaudio <taxa>Hz ..." ou "pull <taxa>Hz (AAudio falhou: ...)".
+        // "parado" ainda não é decisão — espera a próxima leitura.
+        if (!audioStatusLogged) {
+            val audio = runCatching { NativeBridge.nativeAudioStatus() }.getOrDefault("")
+            if (audio.startsWith("aaudio") || audio.startsWith("pull")) {
+                audioStatusLogged = true
+                LogStore.log("native", "audio: $audio")
+            }
+        }
         // Status do probe do JIT (só uma vez por sessão, quando houver): qual
         // método de mapeamento funcionou (memfd/ashmem/rwx) ou o errno de cada
         // método que falhou — é o diagnóstico do `effective=interpreter` no
@@ -242,6 +267,12 @@ class GameSession(private val appContext: android.content.Context) {
     private fun stopInternal(notifyNative: Boolean) {
         generation.incrementAndGet()
         mainHandler.removeCallbacks(startRunnable)
+        // Para o dreno de áudio antes do núcleo (o `nativeStop` do Rust
+        // fecha o stream; o dreno não deve mais ler depois disso).
+        audioDrainRunning.set(false)
+        audioDrainThread?.join(1_500)
+        audioDrainThread = null
+        audioPaused.set(false)
         val wasActive = state is GameRuntimeState.Running ||
             state is GameRuntimeState.Paused ||
             state is GameRuntimeState.Preparing
@@ -256,6 +287,7 @@ class GameSession(private val appContext: android.content.Context) {
         gpuStatusLogged = false
         presentStatusLogged = false
         jitStatusLogged = false
+        audioStatusLogged = false
         if (wasActive) {
             // Status final do Present (totais da sessão): fecha o diagnóstico
             // da tela branca mesmo que o primeiro log não tenha aparecido.
@@ -387,9 +419,109 @@ class GameSession(private val appContext: android.content.Context) {
                 }
             }
         }, "mdg-emu-loop").also { it.start() }
+        startAudioDrain()
+    }
+
+    /**
+     * Dreno de áudio do modo Pull: só faz alguma coisa se o Rust decidir que
+     * o AAudio falhou (`nativeAudioNeedsPull()`). A thread vive a sessão
+     * inteira dormindo em `needsPull` — o AAudio pode cair para Pull no meio
+     * da sessão se a reabertura após desconexão falhar — e só cria o
+     * AudioTrack quando o Pull é confirmado. O `write()` bloqueia quando o
+     * buffer do track está cheio, então o loop é naturalmente limitado pela
+     * taxa de reprodução; em pausa, não drena (a posição no Rust congela
+     * junto).
+     */
+    private fun startAudioDrain() {
+        if (audioDrainThread != null) return
+        audioDrainRunning.set(true)
+        audioDrainThread = Thread({
+            var audioTrack: AudioTrack? = null
+            val buf = ShortArray(PULL_CHUNK_SAMPLES)
+            try {
+                while (audioDrainRunning.get()) {
+                    if (!runCatching { NativeBridge.nativeAudioNeedsPull() }.getOrDefault(false)) {
+                        Thread.sleep(200)
+                        continue
+                    }
+                    if (audioTrack == null) {
+                        audioTrack = createPullTrack() ?: run {
+                            // Sem AudioTrack (taxa inválida, sem recurso):
+                            // tenta de novo em 1 s em vez de girar.
+                            Thread.sleep(1_000)
+                            null
+                        }
+                        if (audioTrack == null) continue
+                    }
+                    if (audioPaused.get()) {
+                        Thread.sleep(50)
+                        continue
+                    }
+                    val frames = runCatching {
+                        NativeBridge.nativeAudioRead(buf, 0, buf.size)
+                    }.getOrDefault(0)
+                    if (frames > 0) {
+                        audioTrack.write(buf, 0, frames * 2)
+                    } else {
+                        Thread.sleep(5)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Saída da sessão; o finally libera o track.
+            } finally {
+                runCatching { audioTrack?.stop() }
+                runCatching { audioTrack?.release() }
+            }
+        }, "mdg-emu-audio").also { it.start() }
+    }
+
+    /**
+     * Cria o AudioTrack do modo Pull na taxa do Rust (fixa, 48 kHz — o
+     * `nativeAudioRateReady()` já é verdadeiro quando o Pull é confirmado,
+     * mas a espera é mantida por segurança). `null` se não der para criar
+     * (o dreno tenta de novo).
+     */
+    private fun createPullTrack(): AudioTrack? {
+        val deadline = SystemClock.elapsedRealtime() + 2_000
+        while (audioDrainRunning.get() && SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { NativeBridge.nativeAudioRateReady() }.getOrDefault(false)) break
+            Thread.sleep(50)
+        }
+        val rate = runCatching { NativeBridge.nativeAudioRate() }.getOrDefault(0)
+        if (rate <= 0) return null
+        val minBuf = AudioTrack.getMinBufferSize(
+            rate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) return null
+        // ~250 ms de buffer (estéreo i16), no mínimo o mínimo do sistema.
+        val bufSize = maxOf(minBuf, rate / 4 * 2 * 2)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(rate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build(),
+            )
+            .setBufferSizeInBytes(bufSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        track.play()
+        LogStore.log("audio", "AudioTrack Pull ${rate}Hz (${bufSize}B)")
+        return track
     }
 
     private companion object {
         const val START_DELAY_MS = 350L
+        /** Amostras (i16 estéreo intercalado) por `nativeAudioRead`. */
+        const val PULL_CHUNK_SAMPLES = 2048
     }
 }

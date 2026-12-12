@@ -120,6 +120,37 @@ object NativeBridge {
     /** Tecla do teclado virtual (scan-code DirectInput, 0..255); ver o contrato no KDoc da classe. */
     external fun nativeKey(dik: Int, pressed: Boolean)
 
+    // --- Áudio ---------------------------------------------------------------
+
+    /** Pede áudio para a sessão (o Rust também instala sozinho no `nativeStart`). */
+    external fun nativeAudioStart()
+
+    /** Fecha o stream / desmarca o áudio (o Rust também desliga no `nativeStop`). */
+    external fun nativeAudioStop()
+
+    /** Pausa/retoma o stream (o Rust também pausa no `nativePause`). */
+    external fun nativeAudioPause()
+
+    external fun nativeAudioResume()
+
+    /** Trava a taxa de saída (no-op: a taxa do modo Pull é fixa, 48 kHz). */
+    external fun nativeAudioLockRate()
+
+    /** Taxa do modo Pull em Hz (fixa, 48 kHz). */
+    external fun nativeAudioRate(): Int
+
+    /** A taxa do Pull é fixa — pronta assim que o modo Pull é confirmado. */
+    external fun nativeAudioRateReady(): Boolean
+
+    /** O AAudio falhou e o Kotlin deve drenar via AudioTrack (`nativeAudioRead`). */
+    external fun nativeAudioNeedsPull(): Boolean
+
+    /** Uma linha de diagnóstico do backend de áudio. */
+    external fun nativeAudioStatus(): String
+
+    /** Drena até `len` amostras no `ShortArray`; devolve os FRAMES drenados. */
+    external fun nativeAudioRead(buf: ShortArray, offset: Int, len: Int): Int
+
     // --- Diagnóstico ---------------------------------------------------------
 
     external fun nativeVersion(): String

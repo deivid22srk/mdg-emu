@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JClass, JObject, JShortArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -1072,6 +1072,151 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _
     STATE.paused.store(false, Ordering::SeqCst);
     #[cfg(target_os = "android")]
     aaudio::resume();
+}
+
+// --- Áudio (ver o módulo `aaudio`) -------------------------------------------
+// O Rust instala o sink sozinho no `nativeStart` (AAudio ou Pull); o Kotlin
+// só precisa do dreno Pull: `nativeAudioNeedsPull()` diz se o AAudio falhou,
+// `nativeAudioRate()`/`nativeAudioRateReady()` dão a taxa do modo Pull
+// (fixa, 48 kHz), `nativeAudioLockRate()` é no-op (a taxa já é fixa),
+// `nativeAudioRead(buf, off, len)` drena amostras para o AudioTrack e
+// `nativeAudioStatus()` é uma linha de diagnóstico para o log.
+
+/// `nativeAudioStart()`: garante o sink instalado (no-op se já há um).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    if !emu_audio::has_global_sink() {
+        aaudio::install();
+    }
+}
+
+/// `nativeAudioStop()`: fecha o stream / desmarca o áudio.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    uninstall_audio_sink();
+}
+
+/// `nativeAudioPause()` / `nativeAudioResume()`: pausa/retoma o stream
+/// (a posição congela). No modo Pull o dreno do Kotlin é quem para.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioPause(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    aaudio::pause();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioResume(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    aaudio::resume();
+}
+
+/// `nativeAudioLockRate()`: no-op — a taxa do modo Pull é fixa (48 kHz).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioLockRate(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+}
+
+/// `nativeAudioRate() -> int`: taxa do modo Pull em Hz (fixa, 48 kHz).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRate(
+    _env: JNIEnv,
+    _this: JClass,
+) -> jint {
+    aaudio::pull_rate() as jint
+}
+
+/// `nativeAudioRateReady() -> boolean`: a taxa do Pull é fixa — pronta
+/// assim que o modo Pull é confirmado (`nativeAudioNeedsPull()`).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRateReady(
+    _env: JNIEnv,
+    _this: JClass,
+) -> jboolean {
+    if aaudio::needs_pull() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// `nativeAudioNeedsPull() -> boolean`: o AAudio falhou e o Kotlin deve
+/// drenar via AudioTrack (`nativeAudioRead`).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioNeedsPull(
+    _env: JNIEnv,
+    _this: JClass,
+) -> jboolean {
+    if aaudio::needs_pull() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// `nativeAudioStatus() -> String`: uma linha de diagnóstico do backend.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    match env.new_string(aaudio::status()) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeAudioRead(buf, offset, len) -> int`: drena até `len` amostras
+/// (i16 estéreo intercalado) no `ShortArray` a partir de `offset` e
+/// devolve os FRAMES drenados. Só usado no modo Pull (`read_pull` drena
+/// amostras; frames = amostras / 2).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRead(
+    env: JNIEnv,
+    _this: JClass,
+    arr: JShortArray,
+    offset: jint,
+    len: jint,
+) -> jint {
+    let Ok(arr_len) = env.get_array_length(&arr) else {
+        return 0;
+    };
+    let offset = offset.clamp(0, arr_len);
+    let mut len = len.clamp(0, arr_len - offset);
+    len -= len % 2; // amostras estéreo: sempre em pares
+    if len <= 0 {
+        return 0;
+    }
+    let mut scratch = vec![0i16; len as usize];
+    let samples = aaudio::read_pull(&mut scratch);
+    if env
+        .set_short_array_region(&arr, offset, &scratch)
+        .is_err()
+    {
+        return 0;
+    }
+    (samples / 2) as jint
 }
 
 /// `nativeSurfaceChanged(surface, w, h)`.
