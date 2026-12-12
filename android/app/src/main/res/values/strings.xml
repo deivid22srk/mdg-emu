@@ -151,7 +151,15 @@
     <string name="drawer_stick_arrows">Setas</string>
     <string name="drawer_keyboard_note">As teclas vão para o teclado DirectInput do jogo — funcionam nos jogos que leem o teclado (WASD, setas, atalhos).</string>
     <string name="drawer_video_resolution_note">A resolução fica em Desempenho.</string>
-    <string name="drawer_editor_hint">Arraste os botões para mover; toque para selecionar. A prévia é aproximada — as posições valem em qualquer tela.</string>
+    <string name="drawer_editor_hint">Arraste os botões para mover; toque para selecionar. Para mover sem arrastar, selecione o botão e use os botões de mover. A prévia é aproximada — as posições valem em qualquer tela.</string>
+    <string name="drawer_move_label">Mover</string>
+    <string name="drawer_move_up">Mover para cima</string>
+    <string name="drawer_move_down">Mover para baixo</string>
+    <string name="drawer_move_left">Mover para a esquerda</string>
+    <string name="drawer_move_right">Mover para a direita</string>
+    <string name="drawer_position">Posição: %1$d%% horizontal, %2$d%% vertical</string>
+    <string name="drawer_item_selected">Selecionado</string>
+    <string name="drawer_key_size_value">Tamanho da tecla: %1$d%%</string>
     <string name="drawer_layout_this_game">Só deste jogo</string>
     <string name="drawer_layout_this_game_summary">Desligado, o layout vale para todos os jogos.</string>
     <string name="drawer_key_size">Tamanho da tecla</string>
@@ -372,6 +380,7 @@
     <string name="control_shoulder_r">Gatilho R</string>
     <string name="control_start">Iniciar</string>
     <string name="control_select">Selecionar</string>
+    <string name="control_key_button">Tecla %1$s</string>
     <string name="control_stick_left">Analógico esquerdo</string>
     <string name="control_stick_right">Analógico direito</string>
     <plurals name="library_count">

@@ -35,6 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,7 +69,12 @@ fun ControlsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.controls_title)) },
+                title = {
+                    Text(
+                        stringResource(R.string.controls_title),
+                        modifier = Modifier.semantics { heading() },
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
@@ -111,7 +120,9 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
         Text(
             text = stringResource(R.string.controls_preview),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = MaterialTheme.spacing.sm),
+            modifier = Modifier
+                .padding(bottom = MaterialTheme.spacing.sm)
+                .semantics { heading() },
         )
         Surface(
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
@@ -126,11 +137,23 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
                         .clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow),
                 )
-                GamepadOverlay(
-                    settings = effective,
-                    onInput = { _, _ -> },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                // A prévia não é interativa (onInput vazio): sem isto, o
+                // overlay exporia ~15 botões que não fazem nada. O TalkBack
+                // lê a prévia como um elemento só; os controles de verdade
+                // estão no jogo.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clearAndSetSemantics {
+                            contentDescription = stringResource(R.string.controls_preview)
+                        },
+                ) {
+                    GamepadOverlay(
+                        settings = effective,
+                        onInput = { _, _ -> },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(MaterialTheme.spacing.sm))

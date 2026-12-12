@@ -22,6 +22,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS
+import com.mdgemu.R
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.KeyboardLayout
 import kotlin.math.roundToInt
@@ -74,7 +76,7 @@ fun VirtualKeyboardOverlay(
             val hPx = with(density) { h.toPx().roundToInt() }
             KeyButton(
                 label = button.label,
-                description = "Tecla ${button.label}",
+                description = stringResource(R.string.control_key_button, button.label),
                 width = w,
                 height = h,
                 alpha = alpha,
@@ -159,14 +161,15 @@ fun KeyButton(
 ) {
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(8.dp)
+    // Alvo de toque ≥48dp (M3) sem mudar o visual: a tecla pode medir
+    // 36dp na escala mínima (48dp × 0,75) ou menos com size 0,5 — a caixa
+    // externa tem o piso e centraliza o desenho interno. O foco do
+    // TalkBack e o toque usam a caixa externa; o merge evita ler o rótulo
+    // duas vezes (descrição + texto interno).
     Box(
         modifier = modifier
-            .size(width, height)
-            .alpha(alpha)
-            .clip(shape)
-            .background(pad)
-            .border(1.5.dp, stroke, shape)
-            .semantics {
+            .size(width.coerceAtLeast(48.dp), height.coerceAtLeast(48.dp))
+            .semantics(mergeDescendants = true) {
                 contentDescription = description
                 onClick(label = description) {
                     onChange(true)
@@ -191,21 +194,31 @@ fun KeyButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = label,
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                style = if (label.length > 2) MaterialTheme.typography.labelSmall
-                else MaterialTheme.typography.titleMedium,
-            )
-            if (subtitle != null) {
+        Box(
+            modifier = Modifier
+                .size(width, height)
+                .alpha(alpha)
+                .clip(shape)
+                .background(pad)
+                .border(1.5.dp, stroke, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = subtitle,
-                    color = Color.White.copy(alpha = 0.85f),
+                    text = label,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = if (label.length > 2) MaterialTheme.typography.labelSmall
+                    else MaterialTheme.typography.titleMedium,
                 )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }
