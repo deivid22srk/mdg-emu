@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -386,7 +387,9 @@ fun ControlElementScreen(
                                     listening = true
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().sizeIn(
+                                minHeight = MaterialTheme.spacing.touchTarget,
+                            ),
                         ) {
                             Text(
                                 stringResource(
@@ -424,7 +427,9 @@ fun ControlElementScreen(
 
                 OutlinedButton(
                     onClick = { deleteDialogOpen = true },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().sizeIn(
+                        minHeight = MaterialTheme.spacing.touchTarget,
+                    ),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
