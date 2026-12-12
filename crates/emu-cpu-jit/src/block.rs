@@ -349,14 +349,25 @@ const X_VAL2: u32 = X7;
 /// nesses casos o regalloc de GPRs fica desligado (ver `REGALLOC`).
 fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
     // Métricas do bloco (até o primeiro terminador, máx. 64 insns):
-    // total, acessos à memória do guest e presença de SSE/x87/string-ops.
+    // `total`/`mem_ops`/`has_string` param no primeiro terminador
+    // (inclusive `jcc`) — é a régua com que o regalloc seletivo foi
+    // medido. Já a DETECÇÃO de SSE/x87 continua além do `jcc` (o
+    // tradutor emite o stub do desvio e segue pelo caminho reto):
+    // parar nela escondia o SSE atrás de um `jcc` inicial e o
+    // `has_sse=false` desligava o prólogo de sync-in lazy de XMM/MM —
+    // os slots XMM começavam zerados e o sync-out apagava os XMM
+    // vivos na entrada do bloco (verify em 0x4c20cb no Antz: xmm4..6
+    // zerados pelo JIT, preservados pelo interpretador). A detecção
+    // para nos terminadores incondicionais, onde o tradutor para.
     let mut pos = 0usize;
     let mut total: u32 = 0;
     let mut mem_ops: u32 = 0;
+    let mut scanned: u32 = 0;
+    let mut metrics_done = false;
     let mut has_sse_x87 = false;
     let mut has_sse = false;
     let mut has_string = false;
-    while pos < code.len() && total < 64 {
+    while pos < code.len() && scanned < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
             Ok(v) => v,
             Err(_) => break,
@@ -371,11 +382,12 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
             | Insn::Stos(..)
             | Insn::Lods(..)
             | Insn::Scas(..)
-            | Insn::Cmps(..) => has_string = true,
+            | Insn::Cmps(..) => {
+                if !metrics_done {
+                    has_string = true;
+                }
+            }
             _ => {}
-        }
-        if insn_touches_mem(&insn) {
-            mem_ops += 1;
         }
         let term = matches!(
             insn,
@@ -385,9 +397,17 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
                 | Insn::CallRm(_)
                 | Insn::Ret
                 | Insn::RetImm(_)
-                | Insn::Jcc { .. }
         );
-        total += 1;
+        if !metrics_done {
+            if insn_touches_mem(&insn) {
+                mem_ops += 1;
+            }
+            total += 1;
+            if term || matches!(insn, Insn::Jcc { .. }) {
+                metrics_done = true;
+            }
+        }
+        scanned += 1;
         pos += n as usize;
         if term {
             break;

@@ -676,3 +676,43 @@ fn sse_pinsrw_mmx_cai_no_interpretador() {
         assert!(!ran, "try_run aceitou o bloco com pinsrw MMX");
     }
 }
+
+/// Regressão (Antz 0x4c20cb): o pré-scan parava no primeiro terminador
+/// — inclusive num `jcc` — então um bloco `jcc; SSE...` era traduzido
+/// com `has_sse=false` e SEM o prólogo de sync-in lazy de XMM/MM: os
+/// slots XMM começavam zerados e o sync-out apagava os regs XMM vivos
+/// na entrada (aqui xmm1/xmm5 lidos por `movaps` e xmm7 intocado). O
+/// tradutor continua após o `jcc` pelo caminho reto, então o pré-scan
+/// também deve continuar.
+#[test]
+fn prescan_atravessa_jcc_e_sincroniza_xmm_vivo() {
+    // 0x1000 cmp eax, 0x1100 ; eax=0x2000 -> jle não tomado
+    // 0x1005 jle +11
+    // 0x1007 movaps xmm0, xmm1
+    // 0x100A movaps xmm4, xmm5
+    // 0x100D jmp +0            -> 0x1012
+    let code: &[u8] = &[
+        0x3D, 0x00, 0x11, 0x00, 0x00, 0x7E, 0x0B, 0x0F, 0x28, 0xC1, 0x0F, 0x28, 0xE5, 0xE9, 0x00,
+        0x00, 0x00, 0x00,
+    ];
+    let mut r = Registers::default();
+    r.eax = 0x2000;
+    r.xmm[1] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444];
+    r.xmm[5] = [0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888];
+    r.xmm[7] = [0x7777_0007, 0x7777_1007, 0x7777_2007, 0x7777_3007];
+    // Tradução: o bloco cobre tudo e sabe que tem SSE (sem exec também
+    // vale — é o que liga o prólogo de sync-in).
+    let blk = emu_cpu_jit::block::translate(code, CODE_AT, &r, false).unwrap();
+    assert!(blk.has_sse, "bloco com SSE apos jcc nao marcado has_sse");
+    assert_eq!(blk.x86_len as usize, code.len());
+    let (ir, _) = run_interp(code, &[], 5, r);
+    assert_eq!(ir.eip, 0x1012);
+    assert_eq!(ir.xmm[0], r.xmm[1], "interp: movaps xmm0,xmm1");
+    assert_eq!(ir.xmm[4], r.xmm[5], "interp: movaps xmm4,xmm5");
+    if !exec_enabled() {
+        return;
+    }
+    let (jr, _) = run_jit(code, &[], 0x1012, r);
+    assert_eq!(jr.xmm, ir.xmm, "JIT zerou XMM vivo na entrada (prescan/jcc)");
+    assert_eq!(jr.eax, ir.eax);
+}

@@ -679,3 +679,45 @@
   residuo do loop principal seguem sendo os maiores
   blocos. Crash 0x937, atomico-Y e nome do Batman abertos
   conforme o vault do usuario.
+
+## Round 12 (2026-12-12): prescan parava no jcc e zerava XMM vivo
+- Reproducao (plano do vault p/ atomico-Y): draws JIT vs
+  interp em 1B identicos aqui (133,610) — o skip de -806
+  draws nao reproduziu neste ambiente; mas o verify
+  (EMU_JIT_VERIFY) achou 1 divergencia real antes de 510M,
+  na entrada 0x4c20cb (loop de transformacao de vertices):
+  GPRs/xmm0-3 identicos, xmm4/5/6 do JIT zerados, do interp
+  preservados.
+- Causa: `pre_scan_regalloc` parava no primeiro terminador
+  (inclusive `jcc`); o bloco comeca `mov/cmp/jle` e o SSE vem
+  depois, entao `has_sse=false` desligava o prologo de
+  sync-in lazy de XMM/MM. Os slots comecavam zerados e o
+  sync-out (bit SSE do slot 47) apagava os XMM vivos na
+  entrada. O tradutor continua apos `jcc` pelo caminho reto.
+- Fix cirurgico: metricas do regalloc (total/mem/string)
+  continuam parando no 1o terminador (regua medida); so a
+  deteccao de SSE/x87 continua alem do `jcc`, ate o 1o
+  terminador incondicional ou 64 insns.
+- Teste de regressao `prescan_atravessa_jcc_e_sincroniza_
+  xmm_vivo` (sse.rs): vermelho pre-fix (assert has_sse),
+  verde pos-fix sem exec e com exec real do JIT.
+- Validacao: verify 0 divergencias ate 510M e ate 1,1B
+  (antes: 1); emu-cpu-jit fastdev 237/0 sem exec, exec:
+  alloc 1/1, resume 8/8, x87 24/24, sse (novo) verde,
+  differential 100/101 (alu8_mem pre-existente, confirmado
+  na base), suite sse exec segfault pre-existente
+  (confirmado na base); emu-gpu plain 52/52; emu-core
+  298/0; Batman 2058 cores; synth4 exato.
+- A/B corrida 2,6bi vs race-gpu8: draws identicos (382,578;
+  frames/present/begin iguais), blocks/dispatches ~base
+  (-24, ruido), resolves -0,7%, x87unp 742,090 -> 352,722
+  (blocos com SSE/x87 apos jcc agora nao-regalloc =
+  arestas patcheaveis), sset igual; RMSE identico entre as
+  duas corridas pos-fix (deterministico).
+- Relacao com o atomico-Y do vault: mesma CLASSE de bug
+  (estado SSE corrompido pelo JIT em bloco especifico);
+  nao prova a causa dos -806 draws (nao reproduz aqui).
+  Crash 0x937 e nome do Batman seguem abertos.
+- PROXIMO GARGALO (sem iniciar): native (18,3-18,8s) e
+  residuo do loop principal; record sem item seguro
+  restante anotado no Round 11.
