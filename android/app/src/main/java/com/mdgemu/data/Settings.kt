@@ -43,6 +43,17 @@ data class AppSettings(
     val keyboardLayout: KeyboardLayout? = null,
     /** Layout editado do gamepad; `null` = overlay como hoje ([GamepadLayout.isDefault]). */
     val gamepadLayout: GamepadLayout? = null,
+    /**
+     * Perfis de controles ([ControlProfile]); vazio = ainda não migrado
+     * (ver [SettingsRepository.migrateControlProfilesIfNeeded]). Os
+     * layouts antigos acima continuam guardados até a migração ser
+     * validada — os perfis são a fonte nova, os layouts a origem.
+     */
+    val controlProfiles: List<ControlProfile> = emptyList(),
+    /** Perfil ativo global por modo (modo → id do perfil). */
+    val activeControlProfileByMode: Map<ControlMode, String> = emptyMap(),
+    /** Perfil ativo por jogo (chave do jogo → id do perfil). */
+    val controlProfileByGame: Map<String, String> = emptyMap(),
     /** Overrides por jogo (cpu/fps/resolução/tamanho do touch/args/modo/layouts). */
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
     /**
@@ -82,8 +93,22 @@ data class AppSettings(
                 ?: KeyboardLayout(),
             gamepadLayout = gameOverride?.gamepadLayout ?: gamepadLayout
                 ?: GamepadLayout(),
+            controlProfile = activeControlProfile(
+                gameOverride?.controlMode ?: controlMode,
+                gameKey,
+            ),
         )
     }
+
+    /** Perfil de controles efetivo de um jogo (por jogo → global → padrão). */
+    fun activeControlProfile(mode: ControlMode, gameKey: String?): ControlProfile =
+        resolveActiveProfile(
+            profiles = controlProfiles,
+            activeByMode = activeControlProfileByMode,
+            perGame = controlProfileByGame,
+            mode = mode,
+            gameKey = gameKey,
+        )
 
     companion object {
         const val DEFAULT_FPS = 60
@@ -221,6 +246,8 @@ data class EffectiveSettings(
     val keyboardLayout: KeyboardLayout = KeyboardLayout(),
     /** Layout efetivo do gamepad (vazio = overlay como hoje). */
     val gamepadLayout: GamepadLayout = GamepadLayout(),
+    /** Perfil de controles efetivo (por jogo → global → padrão do modo). */
+    val controlProfile: ControlProfile = defaultProfileFor(ControlMode.GAMEPAD),
 )
 
 /** Opções de resolução para exibição, com labels resolvidos na UI. */

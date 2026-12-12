@@ -174,6 +174,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json real nos testes unitários: o android.jar só tem stubs que
+    // lançam "Stub!" na JVM, e os testes de ControlProfiles exercitam o
+    // encode/decode JSON — sem isso o round-trip não roda nem no CI.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
