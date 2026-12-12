@@ -236,6 +236,16 @@ pub struct Jit {
     /// Total de palavras de código gerado (soma de `code.len()` na
     /// tradução): mede o efeito estático de mudanças de codegen.
     code_words_total: u64,
+    /// Total de instruções x86 traduzidas (soma de `insn_count`): com
+    /// `code_words_total` dá as palavras de host por insn x86 (estático,
+    /// diagnóstico perf3) — a densidade do código gerado.
+    translated_insn_total: u64,
+    /// Contagem dinâmica de acessos à memória (`EMU_MEMCNT`, ver
+    /// `W_MEMCNT` em `block.rs`): ligada por `set_memcnt`. O código
+    /// gerado soma o mix empacotado no slot 118 a cada bloco/stub e o
+    /// `try_run` acumula aqui por despacho. [L4, L12, S4, S12].
+    memcnt: bool,
+    memcnt_counts: [u64; 4],
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -249,6 +259,11 @@ const W_RESOLVER: usize = 18;
 /// que o epílogo/stub de cada bloco da cadeia grava quando o bloco escreve
 /// na memória do guest. `run_block` lê depois da cadeia.
 const W_CHAIN_WROTE_MEM: usize = 20;
+/// Slot 118 do array (`W_MEMCNT`, u64 nos slots 118..=119, ver
+/// `block.rs`): contador dinâmico de acessos à memória (`EMU_MEMCNT`),
+/// empacotado em 4 pistas de 16 bits (L4 | L12<<16 | S4<<32 | S12<<48).
+/// Deve bater com `block.rs`.
+const W_MEMCNT: usize = 118;
 /// Slot 47 (`W_CHAIN_X87`): algum bloco da cadeia executou insn x87
 /// (ver `block.rs`). Deve bater com `block.rs`.
 #[allow(dead_code)]
@@ -285,7 +300,9 @@ const W_FLAG_SIZE: usize = 21;
 /// `array_to_regs`), ao contrário da FPU (só via `try_run_fpu`): um bloco
 /// com SSE executa tanto pelo `try_run` quanto pelo `try_run_fpu`, e o
 /// estado parcial num fault também volta certo.
-const REGARRAY_LEN: usize = 118;
+/// Slots 118..=119: contador dinâmico de acessos à memória (`EMU_MEMCNT`,
+/// perf3) — fora do layout original, p/ não colidir com nada (ver `W_MEMCNT`).
+const REGARRAY_LEN: usize = 120;
 /// Slots 104..=117: endereços das funções libm usadas pelas transcendentais
 /// x87 (`emit_libm_call` em `block.rs`) e pelo `fprem` (`fmod`): sin, cos,
 /// tan, atan2, log2, exp2, fmod — cada uma um `u64` em 2 slots
@@ -1640,6 +1657,9 @@ impl Jit {
             prof_natbk_cov: [0; 5],
             mem_mix_total: [0; 10],
             code_words_total: 0,
+            translated_insn_total: 0,
+            memcnt: false,
+            memcnt_counts: [0; 4],
         }
     }
 
@@ -1657,6 +1677,24 @@ impl Jit {
     #[cfg(target_arch = "aarch64")]
     pub fn set_chaining(&mut self, on: bool) {
         self.chaining = on;
+    }
+
+    /// Liga/desliga a contagem dinâmica de acessos à memória
+    /// (`EMU_MEMCNT`, diagnóstico perf3). Com ela ligada, o tradutor
+    /// emite a soma do mix empacotado no epílogo/stub de cada bloco e o
+    /// `try_run` acumula os totais (ver `memcnt_stats`). Custo zero sem
+    /// ela: nada é emitido e nada é lido. A escolha vale para os blocos
+    /// traduzidos depois da chamada (o cache é por processo).
+    pub fn set_memcnt(&mut self, on: bool) {
+        self.memcnt = on;
+        crate::block::set_memcnt(on);
+    }
+
+    /// Totais dinâmicos de acessos explícitos à memória executados
+    /// (`EMU_MEMCNT`): [L4, L12, S4, S12] — loads/stores de 4 bytes e de
+    /// 1-2 bytes. Escopo = o do `[memmix]` (x87/SSE/string-ops fora).
+    pub fn memcnt_stats(&self) -> [u64; 4] {
+        self.memcnt_counts
     }
 
     /// Liga/desliga o JIT em tempo de execução.
@@ -1729,6 +1767,11 @@ impl Jit {
     /// Total de palavras de código gerado (ver `code_words_total`).
     pub fn code_words_total(&self) -> u64 {
         self.code_words_total
+    }
+
+    /// Total de instruções x86 traduzidas (ver `translated_insn_total`).
+    pub fn translated_insn_total(&self) -> u64 {
+        self.translated_insn_total
     }
 
     /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
@@ -2360,6 +2403,17 @@ impl Jit {
         // `insn_count` (total traduzido) só serve de fallback defensivo.
         let executed = regarray[14];
         *covered = if executed != 0 { executed } else { insn_count };
+        // Contagem dinâmica de acessos (`EMU_MEMCNT`): o código gerado
+        // somou o mix empacotado no slot 118 (u64, slots 118..=119) a
+        // cada bloco/stub da cadeia; o array é zerado a cada despacho
+        // (`regs_to_array`), então o valor é o total deste despacho.
+        if self.memcnt {
+            let packed = regarray[W_MEMCNT] as u64 | ((regarray[W_MEMCNT + 1] as u64) << 32);
+            self.memcnt_counts[0] += packed & 0xFFFF;
+            self.memcnt_counts[1] += (packed >> 16) & 0xFFFF;
+            self.memcnt_counts[2] += (packed >> 32) & 0xFFFF;
+            self.memcnt_counts[3] += (packed >> 48) & 0xFFFF;
+        }
         if prof_sample {
             let b = if block_regalloc {
                 0
@@ -2606,6 +2660,7 @@ impl Jit {
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         self.code_words_total += code.len() as u64;
+        self.translated_insn_total += insn_count as u64;
         for (i, v) in mem_mix.iter().enumerate() {
             self.mem_mix_total[i] += *v;
         }

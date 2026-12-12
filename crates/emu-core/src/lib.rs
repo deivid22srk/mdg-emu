@@ -4473,6 +4473,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     if std::env::var("EMU_NO_CHAIN").is_ok() {
                         jit.set_chaining(false);
                     }
+                    // Contagem dinâmica de acessos à memória (`EMU_MEMCNT`,
+                    // diagnóstico perf3): custo zero sem a env.
+                    if std::env::var("EMU_MEMCNT").is_ok() {
+                        jit.set_memcnt(true);
+                    }
                 }
                 self.jit = Some(Box::new(jit));
             } else {
@@ -6117,19 +6122,62 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             for (name, (calls, ns)) in by.iter().take(15) {
                 eprintln!("  [prof-hle] {name:44} calls={calls} {:.2}s", *ns as f64 / 1e9);
             }
+            // Chamadas que pacem o loop / relógio do guest (diagnóstico
+            // perf3, H5): quantas vezes o jogo dorme/espera/lê o relógio.
+            // Não é top-15 por tempo (quase todas são baratas no host),
+            // mas a CONTAGEM diz se o loop perde parede em waits — `Sleep`
+            // aqui só avança o relógio virtual e cede a vez (sem sleep de
+            // parede), então um nº alto não significa tempo parado.
+            for needle in [
+                "Sleep",
+                "WaitForSingleObject",
+                "WaitForMultipleObjects",
+                "QueryPerformanceCounter",
+                "QueryPerformanceFrequency",
+                "timeGetTime",
+                "GetTickCount",
+                "PeekMessage",
+                "GetMessage",
+                "MsgWaitForMultipleObjects",
+            ] {
+                for (name, (calls, ns)) in self.prof_hle_by_func.iter() {
+                    if name.contains(needle) {
+                        eprintln!(
+                            "  [prof-hle-pacing] {name:44} calls={calls} {:.2}s",
+                            *ns as f64 / 1e9
+                        );
+                    }
+                }
+            }
             // Mix estático de acessos explícitos à memória (todos os blocos
             // traduzidos): L/S + tamanho 4/1-2 + elegível à forma LDUR.
             if let Some(j) = self.jit.as_ref() {
                 let m = j.mem_mix_stats();
                 eprintln!(
-                    "[memmix] L4ok={} L4no={} L12ok={} L12no={} S4ok={} S4no={} S12ok={} S12no={} Lidx={} Sidx={} codewords={}",
+                    "[memmix] L4ok={} L4no={} L12ok={} L12no={} S4ok={} S4no={} S12ok={} S12no={} Lidx={} Sidx={} codewords={} trinsn={}",
                     m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
-                    j.code_words_total()
+                    j.code_words_total(),
+                    j.translated_insn_total()
                 );
             }
             // `mmioOpenA`: achou o arquivo vs sintetizou WAV silencioso.
             let (mhit, msyn) = crate::mmio_open_stats();
             eprintln!("[mmio] open_hit={mhit} open_synth={msyn}");
+            // Contagem dinâmica de acessos (`EMU_MEMCNT`, perf3): só
+            // aparece com a env ligada e algum acesso contado.
+            if let Some(j) = self.jit.as_ref() {
+                let mc = j.memcnt_stats();
+                if mc.iter().any(|&v| v != 0) {
+                    eprintln!(
+                        "[memcnt] L4={} L12={} S4={} S12={} total={}",
+                        mc[0],
+                        mc[1],
+                        mc[2],
+                        mc[3],
+                        mc.iter().sum::<u64>()
+                    );
+                }
+            }
         }
     }
 

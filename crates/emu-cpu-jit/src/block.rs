@@ -19,6 +19,7 @@ use emu_cpu::decode::{decode, Insn, MemOperand, Operand, ShiftCount};
 use emu_cpu::flags::Cond;
 use emu_cpu::sse::Sse;
 use emu_cpu::x87::{BinOp, X87, X87MemKind};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::aarch64::*;
 
@@ -195,6 +196,60 @@ const W_COUNT: u32 = 14;
 /// com X19–X22 (frame de 48B no prólogo/RET). O teste de limite da cadeia
 /// compara direto nele (sem o `ldr` do slot a cada salto).
 const X_COUNT: u32 = 23;
+/// Slots 118..=119 (`W_MEMCNT`, u64, byte offset 472): contador
+/// dinâmico de acessos explícitos à memória do guest, p/ o diagnóstico
+/// `EMU_MEMCNT` (perf3). O epílogo de cada bloco (e cada stub de `jcc`
+/// tomado) SOMA o mix estático do bloco/prefixo empacotado em 4 pistas de
+/// 16 bits (L4/L12/S4/S12 — ver `pack_mem_mix`); o `run_block` (`jit.rs`)
+/// lê e acumula por despacho. Os slots vivem DEPOIS do fim do array
+/// original (`REGARRAY_LEN` 118 -> 120): os slots 42/43 pareciam livres
+/// mas são `W_FPU_DATA_PTR`/`W_FPU_IP` (o `fpu_to_array` os sobrescreve
+/// a cada bloco x87 — e o contador os corromperia de volta). O limite da
+/// cadeia (1024 insn) garante que nenhuma pista estoura 16 bits num
+/// despacho. Custo zero sem a env (`MEMCNT_ENABLED` desligado: nada é
+/// emitido). Escopo = o mesmo do `[memmix]` (operandos `Mem` de
+/// `load_op`/`store_op`); acessos de x87, SSE e string-ops NÃO entram.
+/// Em fault no meio do bloco, os acessos do bloco que faltou não são
+/// contados (o caminho de fault não lê o slot). Liga/desliga em tempo de
+/// tradução; blocos já traduzidos guardam a escolha do momento em que
+/// foram traduzidos (o cache é por processo, então um run com a env
+/// ligada conta tudo e um sem ela não emite nada).
+pub static MEMCNT_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Liga/desliga a contagem dinâmica de acessos à memória (`EMU_MEMCNT`).
+pub fn set_memcnt(on: bool) {
+    MEMCNT_ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Slot 118 (`W_MEMCNT`, u64 nos slots 118..=119 — ver `MEMCNT_ENABLED`).
+const W_MEMCNT: u32 = 118;
+
+/// Empacota o mix estático de acessos de um bloco/prefixo em 4 pistas de
+/// 16 bits: L4 | L12<<16 | S4<<32 | S12<<48 (tamanhos 4 / 1-2 bytes;
+/// L/S = load/store). Saturado em 0xFFFF por pista (um bloco não chega
+/// nem perto: o limite da cadeia é 1024 insn por despacho).
+fn pack_mem_mix(mix: &[u64; 10]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    let l4 = sat(mix[MIX_L4_OK] + mix[MIX_L4_NO]);
+    let l12 = sat(mix[MIX_L12_OK] + mix[MIX_L12_NO]);
+    let s4 = sat(mix[MIX_S4_OK] + mix[MIX_S4_NO]);
+    let s12 = sat(mix[MIX_S12_OK] + mix[MIX_S12_NO]);
+    l4 | (l12 << 16) | (s4 << 32) | (s12 << 48)
+}
+
+/// Soma `packed` ao contador do slot 118 (`W_MEMCNT`). Só emite com
+/// `MEMCNT_ENABLED` e `packed != 0`. X10/X11 são rascunho morto no
+/// epílogo/stub (só X0/X1/X2/X23 vivem no ponto de encadeamento).
+fn emit_memcnt_add(asm: &mut Asm, packed: u64) {
+    if packed == 0 || !MEMCNT_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    asm.ldr_x(X10, X0, W_MEMCNT * 4);
+    asm.mov_imm_x64(X11, packed);
+    asm.add_reg_x64(X10, X10, X11);
+    asm.str_x(X10, X0, W_MEMCNT * 4);
+}
+
 /// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
 /// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
 /// O `run_block` zera o array a cada despacho, então depois da cadeia o
@@ -527,7 +582,7 @@ pub fn translate(
     let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
-    let mut jcc_stubs: Vec<(usize, u32, u32)> = Vec::new();
+    let mut jcc_stubs: Vec<(usize, u32, u32, u64)> = Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
 
@@ -684,7 +739,7 @@ pub fn translate(
                         count += 1;
                         // Instruções executadas se este `jcc` for tomado: todas
                         // até ele, inclusive.
-                        jcc_stubs.push((at, target, count));
+                        jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
                         // `jcc` não altera flags: segue pelo caminho reto.
                         continue;
                     }
@@ -697,7 +752,7 @@ pub fn translate(
                         entry_eflags = true;
                         pos += n as usize;
                         count += 1;
-                        jcc_stubs.push((at, target, count));
+                        jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
                         continue;
                     }
                     None => break,
@@ -1113,7 +1168,7 @@ pub fn translate(
                 asm.b_cond(crate::aarch64::cond::EQ, 0);
                 pos += n as usize;
                 count += 1;
-                jcc_stubs.push((at, target, count));
+                jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
                 last_flag = None;
                 continue;
             }
@@ -1127,7 +1182,7 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let br = emit_idiv(&mut asm, src, regalloc);
-                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count));
+                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -1171,9 +1226,9 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let (b0, b1) = emit_div(&mut asm, src, regalloc);
-                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count));
+                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
                 if let Some(b1) = b1 {
-                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count));
+                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
                 }
                 // O CMP do overflow size1 destroi o NZCV (nos outros
                 // tamanhos nao ha CMP, mas zerar e conservador).
@@ -1430,6 +1485,9 @@ pub fn translate(
     // Contagem no registrador X23 (zerado por despacho), descarregada no
     // slot 14 a cada bloco p/ o caminho de fault (`covered`).
     asm.add_imm_w(X_COUNT, X_COUNT, count);
+    // Contador dinâmico de acessos (`EMU_MEMCNT`, ver `W_MEMCNT`).
+    let memcnt_packed = pack_mem_mix(&asm.mem_mix);
+    emit_memcnt_add(&mut asm, memcnt_packed);
     // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
     // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
     if writes_mem {
@@ -1453,11 +1511,14 @@ pub fn translate(
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
-    for (branch_pos, target, executed) in jcc_stubs {
+    for (branch_pos, target, executed, memcnt_packed) in jcc_stubs {
         let stub = asm.len();
         // Só as instruções até este `jcc` executaram (soma ao contador
         // X23 da cadeia, como no epílogo, e descarrega no slot 14).
         asm.add_imm_w(X_COUNT, X_COUNT, executed);
+        // Idem p/ o contador de acessos (`EMU_MEMCNT`): o snapshot é o do
+        // prefixo até o `jcc`, não o do bloco inteiro.
+        emit_memcnt_add(&mut asm, memcnt_packed);
         // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
         if writes_mem {
             asm.mov_imm_w(X10, 1);

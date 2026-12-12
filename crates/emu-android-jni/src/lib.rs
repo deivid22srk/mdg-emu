@@ -89,6 +89,51 @@ struct EmuState {
     instructions: std::sync::atomic::AtomicU64,
     /// Quadros contados (para o FPS).
     frames: std::sync::atomic::AtomicU64,
+    /// Amostragem de CPU da thread do emulador (diagnóstico perf3, só
+    /// Android): em qual núcleo ela roda e a que frequência — p/ separar
+    /// afinidade/DVFS de custo de emulação. Ver `sample_cpu()`.
+    cpu_stat: Mutex<CpuStat>,
+}
+
+/// Amostragem de núcleo/frequência da thread do emulador (perf3).
+///
+/// O emulador roda numa thread dedicada do Kotlin sem afinidade explícita:
+/// o escalonador decide o núcleo. Num Snapdragon 888+ os núcleos são
+/// 0-3 = Cortex-A55 (little), 4-6 = Cortex-A78 (big), 7 = Cortex-X1
+/// (prime) — a faixa de frequência (`cpuinfo_max_freq`, lida uma vez)
+/// identifica o cluster sem mapa fixo por SoC. Amostrado 1× por fatia
+/// de 5M instruções (`sched_getcpu`, ~100 ns) + 1 leitura sysfs a cada
+/// 20 fatias: custo zero no caminho quente. O resumo vai anexado ao
+/// `present_status` (logado pelo app no stop, sem mudança em Kotlin).
+#[derive(Default)]
+struct CpuStat {
+    /// Fatias amostradas por núcleo (índice = nº do núcleo, até 16).
+    hist: [u64; 16],
+    /// Frequência mínima/máxima observada por núcleo (kHz).
+    freq_min_khz: [u64; 16],
+    freq_max_khz: [u64; 16],
+    /// Amostras de frequência por núcleo.
+    freq_n: [u64; 16],
+    /// Frequência máxima do núcleo (kHz, lida 1× de `cpuinfo_max_freq`;
+    /// 0 = ainda não lida / sem cpufreq).
+    max_freq_khz: [u64; 16],
+    /// Total de fatias amostradas.
+    slices: u64,
+}
+
+impl CpuStat {
+    /// Construtor const (o `Default` derivado não é const e o `STATE`
+    /// estático exige inicializador const — E0015).
+    const fn new() -> Self {
+        Self {
+            hist: [0; 16],
+            freq_min_khz: [0; 16],
+            freq_max_khz: [0; 16],
+            freq_n: [0; 16],
+            max_freq_khz: [0; 16],
+            slices: 0,
+        }
+    }
 }
 
 static STATE: EmuState = EmuState {
@@ -109,7 +154,99 @@ static STATE: EmuState = EmuState {
     iso_work_dir: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
+    cpu_stat: Mutex::new(CpuStat::new()),
 };
+
+/// Amostra o núcleo e (a cada 20 fatias) a frequência da thread do
+/// emulador (só Android; no-op no host). Custo desprezível: 1
+/// `sched_getcpu` por fatia de 5M instruções + 1 leitura sysfs a cada
+/// 20 fatias.
+#[cfg(target_os = "android")]
+fn sample_cpu() {
+    let cpu = unsafe { libc::sched_getcpu() };
+    if !(0..16).contains(&cpu) {
+        return;
+    }
+    let cpu = cpu as usize;
+    let mut st = match STATE.cpu_stat.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    st.slices += 1;
+    st.hist[cpu] += 1;
+    // Frequência máxima do núcleo (1×, p/ identificar o cluster) e a
+    // corrente (1× a cada 20 fatias). Leituras sysfs falham sem cpufreq
+    // (ex.: núcleos sem governor exposto) — ignora silenciosamente.
+    if st.max_freq_khz[cpu] == 0 {
+        if let Ok(v) = std::fs::read_to_string(format!(
+            "/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq"
+        )) {
+            st.max_freq_khz[cpu] = v.trim().parse().unwrap_or(0);
+        }
+    }
+    if st.slices % 20 == 0 {
+        if let Ok(v) = std::fs::read_to_string(format!(
+            "/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq"
+        )) {
+            if let Ok(khz) = v.trim().parse::<u64>() {
+                if khz > 0 {
+                    st.freq_n[cpu] += 1;
+                    if st.freq_min_khz[cpu] == 0 || khz < st.freq_min_khz[cpu] {
+                        st.freq_min_khz[cpu] = khz;
+                    }
+                    if khz > st.freq_max_khz[cpu] {
+                        st.freq_max_khz[cpu] = khz;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn sample_cpu() {}
+
+/// Resumo compacto da amostragem de CPU p/ anexar ao `present_status`:
+/// `cpu=7:58% 4:22% f7=1.2-2.8GHz` (núcleo: % de fatias; faixa de
+/// frequência observada do núcleo dominante). `""` sem amostras.
+fn cpu_summary() -> String {
+    let st = match STATE.cpu_stat.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if st.slices == 0 {
+        return String::new();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut dom_cpu = 0usize;
+    let mut dom_n = 0u64;
+    for (cpu, &n) in st.hist.iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        if n > dom_n {
+            dom_n = n;
+            dom_cpu = cpu;
+        }
+        let pct = n * 100 / st.slices;
+        if pct > 0 {
+            parts.push(format!("{cpu}:{pct}%"));
+        }
+    }
+    let mut s = format!("cpu={}", parts.join(" "));
+    if st.freq_n[dom_cpu] > 0 {
+        s.push_str(&format!(
+            " f{}={:.1}-{:.1}GHz",
+            dom_cpu,
+            st.freq_min_khz[dom_cpu] as f64 / 1e6,
+            st.freq_max_khz[dom_cpu] as f64 / 1e6
+        ));
+    }
+    if st.max_freq_khz[dom_cpu] > 0 {
+        s.push_str(&format!(" max{}={:.1}GHz", dom_cpu, st.max_freq_khz[dom_cpu] as f64 / 1e6));
+    }
+    s
+}
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
 #[cfg(target_os = "android")]
@@ -1017,8 +1154,18 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         }
         // Status do Present (diagnóstico da tela branca): atualizado a cada
         // fatia para o app logar via `nativePresentStatus()`.
+        // Amostragem de CPU (perf3): em qual núcleo a thread do emulador
+        // roda e a que frequência — o resumo vai junto (o app loga o
+        // `present_status` no stop, sem mudança em Kotlin).
+        sample_cpu();
         if let Some(s) = machine.gpu_present_status() {
-            *STATE.present_status.lock().unwrap() = Some(s);
+            let cpu = cpu_summary();
+            let full = if cpu.is_empty() {
+                s
+            } else {
+                format!("{s} {cpu}")
+            };
+            *STATE.present_status.lock().unwrap() = Some(full);
         }
         let fps = STATE.fps_limit.load(Ordering::SeqCst);
         if fps > 0 {
