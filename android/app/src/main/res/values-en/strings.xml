@@ -114,6 +114,7 @@
     <string name="sort_recent">Recent</string>
 
     <string name="details_title">Details</string>
+    <string name="details_no_game_body">No game selected. Go back to the library and tap a game.</string>
     <string name="details_subtitle">Game information and settings</string>
     <string name="details_quick_settings">Effective configuration</string>
     <string name="details_per_game">Per-game settings</string>
