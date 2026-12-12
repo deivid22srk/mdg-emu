@@ -2836,6 +2836,30 @@ pub struct Machine {
     /// Último hash visto por página (índice de 4 KiB) — para logar só
     /// os deltas entre amostras.
     pub state_hash_cache: std::collections::HashMap<u32, u64>,
+    /// Dump de memória pontual (`EMU_MEM_DUMP_AT=<insn>:<addr>:<len>`):
+    /// quando o contador de instruções atinge `insn`, despeja `len`
+    /// bytes a partir de `addr` em hexadecimal e desarma (uso único).
+    /// Serve para comparar byte a byte uma página entre runs do JIT e
+    /// do interpretador depois que o hash de estado isolou a janela.
+    /// Dumps de memória pontuais (`EMU_MEM_DUMP_AT`, rodada 4): lista de
+    /// `(insn, addr, len)`; cada um dispara uma só vez quando o contador
+    /// de instruções atinge `insn`. Aceita vários, separados por `;`.
+    pub mem_dump_at: Vec<(u64, u32, u32)>,
+    /// Dump de memória por EIP (`EMU_MEM_DUMP_EIP=<eip>:<addr>:<len>`):
+    /// dispara na primeira vez em que o loop principal está prestes a
+    /// executar a instrução em `eip`. Ao contrário do dump por contador
+    /// de instruções, é exato por trajetória: JIT e interpretador contam
+    /// instruções de forma diferente (o JIT não conta chamadas HLE via
+    /// thunk em `instructions`; REP conta iterações num modo e 1 passo
+    /// no outro), então só o EIP alinha os dois modos no mesmo ponto do
+    /// programa. O EIP precisa ser início de bloco (alvo de salto/call/
+    /// retorno) — dentro de um bloco o loop não o observa.
+    pub mem_dump_eip: Option<(u32, u32, u32)>,
+    /// Loga draws descartados (`EMU_DROP_LOG=1`, rodada 4): no descarte
+    /// por falta de recurso GPU do VB, imprime o ret do chamador, o VB
+    /// e a primitiva — para achar qual código do jogo emite os draws
+    /// extras que só um modo faz.
+    pub drop_log: bool,
     /// Contador de "dicas" de progresso do render (log único por evento).
     pub render_hints: std::collections::HashSet<&'static str>,
     /// Contadores de render D3D8.
@@ -3492,6 +3516,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             state_hash_every: 0,
             state_hash_last: 0,
             state_hash_cache: std::collections::HashMap::new(),
+            mem_dump_at: Vec::new(),
+            mem_dump_eip: None,
+            drop_log: false,
             render_hints: std::collections::HashSet::new(),
             counters: RenderCounters::default(),
             op_stats: std::collections::HashMap::new(),
@@ -4472,6 +4499,21 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 self.state_hash_last = self.instructions;
                 self.log_state_hash();
             }
+            // Dump de memória pontual (`EMU_MEM_DUMP_AT`): dispara cada
+            // pedido uma só vez, na primeira iteração em que o contador
+            // atinge `at`. (Se o orçamento acabar antes — `executed`
+            // conta os thunks HLE, `instructions` não — o dump final em
+            // `main.rs` cobre o resto.)
+            if !self.mem_dump_at.is_empty() {
+                let (due, later): (Vec<_>, Vec<_>) = self
+                    .mem_dump_at
+                    .drain(..)
+                    .partition(|(at, _, _)| self.instructions >= *at);
+                self.mem_dump_at = later;
+                for (_, addr, len) in due {
+                    self.dump_mem(addr, len);
+                }
+            }
             // Poke de diagnóstico com atraso (`EMU_POKE_AT=<insn>:<addr>:<valor>`):
             // escreve um u32 no guest quando o contador de instruções atinge
             // `insn` (uma vez por entrada). O contador é o desta chamada a
@@ -4616,6 +4658,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             if self.force_active && self.main_base != 0 {
                 let _ = self.mem.write_u32(0x631f3c, 1);
                 let _ = self.mem.write_u32(0x631f34, 3);
+            }
+            // Dump de memória por EIP (`EMU_MEM_DUMP_EIP`, rodada 4):
+            // dispara na primeira vez em que o loop está prestes a
+            // executar a instrução em `eip` (mesmo ponto do multi-trap:
+            // antes de executar, cobre JIT e interpretador).
+            if let Some((eip, addr, len)) = self.mem_dump_eip {
+                if self.regs.eip == eip {
+                    self.mem_dump_eip = None;
+                    self.dump_mem(addr, len);
+                }
             }
             // Multi-trap silencioso **exato**: checa o EIP antes de executar,
             // cobrindo tanto o interpretador quanto o JIT (um bloco JIT pode
@@ -5384,8 +5436,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         if let Ok(after) = self.mem.read_u32(a) {
                             if after != before {
                                 eprintln!(
-                                    "WATCH {a:#010x}: {before:#010x} -> {after:#010x} (eip={:#010x})",
-                                    self.regs.eip
+                                    "WATCH {a:#010x}: {before:#010x} -> {after:#010x} (eip={:#010x} insn={})",
+                                    self.regs.eip, self.instructions
                                 );
                             }
                         }
@@ -6044,6 +6096,41 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             eprintln!(
                 "[statehash] insn={executed} page={:#010x} h=UNMAPPED",
                 pg * 0x1000
+            );
+        }
+    }
+
+    /// Despeja a memória pedida por `EMU_MEM_DUMP_AT` (uso único: tira
+    /// os pedidos e despeja `len` bytes a partir de `addr` em
+    /// hexadecimal). Não faz nada se nenhum dump estiver pendente (já
+    /// disparou no loop).
+    pub fn mem_dump_now(&mut self) {
+        for (_, addr, len) in std::mem::take(&mut self.mem_dump_at) {
+            self.dump_mem(addr, len);
+        }
+    }
+
+    /// Despeja `len` bytes a partir de `addr` em hexadecimal (16 por
+    /// linha). Usado pelos dois gatilhos de dump.
+    pub fn dump_mem(&mut self, addr: u32, len: u32) {
+        let mut buf = vec![0u8; len as usize];
+        if self.mem.read(addr, &mut buf).is_ok() {
+            eprintln!(
+                "[memdump] insn={} eip={:#010x} addr={addr:#010x} len={len}",
+                self.instructions, self.regs.eip
+            );
+            for (i, chunk) in buf.chunks(16).enumerate() {
+                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                eprintln!(
+                    "[memdump] {:#010x}: {}",
+                    addr.wrapping_add((i * 16) as u32),
+                    hex.join(" ")
+                );
+            }
+        } else {
+            eprintln!(
+                "[memdump] insn={} eip={:#010x} addr={addr:#010x} len={len} FALHOU (leitura)",
+                self.instructions, self.regs.eip
             );
         }
     }

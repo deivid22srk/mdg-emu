@@ -400,6 +400,44 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_STATE_HASH") {
         machine.state_hash_every = v.parse().unwrap_or(0);
     }
+    // Dump de memória pontual (`EMU_MEM_DUMP_AT=<insn>:<addr>:<len>[;...]`,
+    // rodada 4): despeja `len` bytes a partir de `addr` quando o
+    // contador de instruções atinge `insn`. Vários pedidos separados
+    // por `;` (para despejar várias páginas divergentes num só run).
+    if let Ok(v) = std::env::var("EMU_MEM_DUMP_AT") {
+        for spec in v.split(';') {
+            let mut it = spec.split(':');
+            if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
+                if let (Ok(insn), Ok(addr), Ok(len)) = (
+                    a.parse::<u64>(),
+                    u32::from_str_radix(b.trim().trim_start_matches("0x"), 16),
+                    c.parse::<u32>(),
+                ) {
+                    machine.mem_dump_at.push((insn, addr, len));
+                }
+            }
+        }
+    }
+    // Dump de memória por EIP (`EMU_MEM_DUMP_EIP=<eip>:<addr>:<len>`,
+    // rodada 4): despeja `len` bytes a partir de `addr` na primeira vez
+    // em que o loop está prestes a executar a instrução em `eip`.
+    // Exato por trajetória (os dois modos contam instruções diferente).
+    if let Ok(v) = std::env::var("EMU_MEM_DUMP_EIP") {
+        let mut it = v.split(':');
+        if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
+            if let (Ok(eip), Ok(addr), Ok(len)) = (
+                u32::from_str_radix(a.trim().trim_start_matches("0x"), 16),
+                u32::from_str_radix(b.trim().trim_start_matches("0x"), 16),
+                c.parse::<u32>(),
+            ) {
+                machine.mem_dump_eip = Some((eip, addr, len));
+            }
+        }
+    }
+    // Log de draws descartados (`EMU_DROP_LOG=1`, rodada 4).
+    if std::env::var("EMU_DROP_LOG").is_ok() {
+        machine.drop_log = true;
+    }
     // Amostragem de EIP (EMU_EIP_SAMPLE=N): a cada N instruções registra
     // (thread, eip) num histograma impresso no status — acha loops quentes.
     if let Ok(v) = std::env::var("EMU_EIP_SAMPLE") {
@@ -641,6 +679,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         // do teste), então sem ela a última janela ficaria sem amostra.
         if machine.state_hash_every != 0 {
             machine.log_state_hash();
+        }
+        // Dump final (`EMU_MEM_DUMP_AT`): idem — o loop pode sair antes
+        // de `instructions` atingir `at` (thunks HLE contam no budget,
+        // não em `instructions`).
+        if !machine.mem_dump_at.is_empty() {
+            machine.mem_dump_now();
         }
         r
     };

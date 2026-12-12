@@ -8649,6 +8649,30 @@ fn emit_draw(
     // (o `NullGpu` começa em 0). Só não emite se o backend faltou na criação.
     if m.com_data(ss.vb, 4) == 0 {
         m.counters.draw_drop_no_gpu_res += 1;
+        // Diagnóstico (`EMU_DROP_LOG=1`, rodada 4): de onde o guest
+        // chamou o draw descartado (ret no topo da pilha, como o
+        // `EMU_PRESENT_RET`) + qual VB/primitiva. Serve para achar qual
+        // código do jogo emite os draws extras que só um modo faz.
+        if m.drop_log {
+            let ret = m.memory_read_u32(m.regs.esp).unwrap_or(0);
+            // Cadeia de retorno na pilha do guest: [esp] é o ret para o
+            // wrapper RenderWare (0x4f9f7d), e ~10 dwords acima está o ret
+            // para quem chamou o wrapper — o código do jogo que decidiu
+            // o draw. Sem ele, todos os draws parecem vir do mesmo ret.
+            let mut stk = String::new();
+            for i in 0..12u32 {
+                let v = m
+                    .memory_read_u32(m.regs.esp.wrapping_add(i * 4))
+                    .unwrap_or(0);
+                stk.push_str(&format!(" {v:#010x}"));
+            }
+            eprintln!(
+                "[drop] insn={} ret={ret:#010x} vb={:#010x} prim={prim_type} start={start_vertex} count={prim_count} indexed={indexed} fvf={fvf:#x} stride={stride} stk={}",
+                m.instructions,
+                ss.vb,
+                stk.trim_start()
+            );
+        }
         return;
     }
 
