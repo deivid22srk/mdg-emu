@@ -78,6 +78,8 @@ fun AboutScreen(onBack: () -> Unit) {
     }
     val exported = stringResource(R.string.about_export_success)
     val exportFailed = stringResource(R.string.about_export_error)
+    val copied = stringResource(R.string.about_copy_success)
+    val copyFailed = stringResource(R.string.about_copy_error)
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
@@ -205,15 +207,21 @@ fun AboutScreen(onBack: () -> Unit) {
                     }
                     FilledTonalButton(
                         onClick = {
+                            // Antes, mostrava "Log exportado." ao copiar —
+                            // e mostrava sucesso mesmo sem clipboard (nada
+                            // era copiado).
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
                                 as? ClipboardManager
-                            clipboard?.setPrimaryClip(
-                                ClipData.newPlainText(
-                                    "MDG Emu logs",
-                                    logSnapshot(context, versionName, nativeVersion),
-                                ),
-                            )
-                            scope.launch { snackbar.showSnackbar(exported) }
+                            val ok = clipboard?.let {
+                                it.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "MDG Emu logs",
+                                        logSnapshot(context, versionName, nativeVersion),
+                                    ),
+                                )
+                                true
+                            } ?: false
+                            scope.launch { snackbar.showSnackbar(if (ok) copied else copyFailed) }
                         },
                         modifier = Modifier.weight(1f),
                     ) {

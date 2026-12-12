@@ -178,3 +178,82 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
+
+// ---- Verificação de design (ui-android) ------------------------------------
+// O plugin detekt 1.23.x é compilado contra Gradle 8/AGP 8 e o 2.0 (Gradle 9)
+// ainda é alpha — ver config/detekt/detekt.yml. Até o 2.0 estável, esta task
+// aplica os regexes do detekt.yml sobre src/main/java (fora ui/theme/) e
+// falha em violações fora da baseline (config/detekt/detektDesign-baseline.txt).
+// A baseline agrupa por arquivo+trecho+contagem: uma ocorrência nova (ou uma
+// a mais do mesmo trecho no mesmo arquivo) quebra o `check`. Para remover uma
+// entrada, corrija o código e regenere a baseline com o inventário em
+// out/ui-reform-settings-REPORT.md (ou tools/detekt-inventory.py, se existir).
+tasks.register("detektDesign") {
+    group = "verification"
+    description = "Verifica as regras de design (tokens, sem literais fora do tema)."
+    doLast {
+        val projectDirFile = project.projectDir
+        val baselineFile = rootProject.file("config/detekt/detektDesign-baseline.txt")
+        val baseline = mutableMapOf<String, Int>()
+        if (baselineFile.isFile) {
+            baselineFile.readLines().forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+                val parts = trimmed.split("\t")
+                if (parts.size >= 3) {
+                    baseline["${parts[0]}\t${parts[1]}"] = parts[2].trim().toInt()
+                }
+            }
+        }
+
+        val patterns = mapOf(
+            "Hardcoded dp literal outside theme" to Regex("""\b\d+\.dp\b"""),
+            "Hardcoded sp literal outside Type.kt" to Regex("""\b\d+\.sp\b"""),
+            "Color literal Color(0x...) outside Color.kt" to Regex("""Color\(0x[0-9A-Fa-f]+\)"""),
+            "Generic gradient (purple→pink etc.)" to Regex(
+                """(?i)Brush\.\w*Gradient\([^)]*(?:purple|pink|magenta|fuchsia|violet|indigo)""",
+            ),
+            "Filler copy" to Regex(
+                """(?i)(Lorem ipsum|Lightning fast|Blazing fast|Powered by AI|Built for the modern|Get started in seconds|Beautiful and intuitive|Seamlessly integrate|Effortlessly|The future of|Reimagined|Unleash the power of)""",
+            ),
+            "Generic CTA" to Regex("\"(Get Started|Learn More|Click Here|Submit)\""),
+            "Buzzword in code/copy" to Regex(
+                "(?i)\"[^\"\\n]*\\b(clean|modern|professional|sleek|premium|beautiful|elegant)\\b[^\"\\n]*\"",
+            ),
+            "Inline FontFamily('Inter')" to Regex("""FontFamily\("Inter"\)"""),
+            "Infinite transition decoration" to Regex("""rememberInfiniteTransition"""),
+        )
+
+        // Agrupa por arquivo+trecho para comparar com a baseline (números de
+        // linha mudam; a contagem por trecho não).
+        val found = mutableMapOf<String, MutableList<String>>()
+        val srcDir = projectDirFile.resolve("src/main/java")
+        srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" && !it.path.contains("/ui/theme/") }.forEach { f ->
+            val text = f.readText()
+            val rel = f.relativeTo(projectDirFile).path
+            patterns.forEach { (label, regex) ->
+                regex.findAll(text).forEach { match ->
+                    val line = text.substring(0, match.range.first).count { it == '\n' } + 1
+                    val key = "$rel\t${match.value}"
+                    found.getOrPut(key) { mutableListOf() } += "$rel:$line  [$label]  ${match.value}"
+                }
+            }
+        }
+
+        val excess = mutableListOf<String>()
+        found.forEach { (key, occurrences) ->
+            val allowed = baseline[key] ?: 0
+            if (occurrences.size > allowed) {
+                excess += occurrences.drop(allowed)
+            }
+        }
+        if (excess.isNotEmpty()) {
+            throw GradleException(
+                "ui-android design rule violations (novas ou acima da baseline):\n" +
+                    excess.joinToString("\n"),
+            )
+        }
+    }
+}
+
+tasks.named("check") { dependsOn("detektDesign") }

@@ -137,15 +137,22 @@ usam Filled nos dois estados.
 Antes de considerar qualquer trabalho de UI pronto, rode:
 
 ```bash
-./gradlew detekt lint
+./gradlew detektDesign lint
 ```
 
-Nota: o plugin detekt ainda não está no projeto. O arquivo
-`config/detekt/detekt.yml` existe com as regras de design; ligar o plugin no
-`build.gradle.kts` (e a task `detektDesign` com o grep de padrões) é
-follow-up de CI — não foi verificado localmente porque não há JDK/SDK nesta
-máquina. Até lá, a verificação é o grep documentado em `verification.md`
-(T1–T12 / U1–U14) feito por leitura.
+A task `detektDesign` (em `android/app/build.gradle.kts`, ligada ao `check`)
+aplica os regexes de `config/detekt/detekt.yml` sobre `src/main/java` (fora
+`ui/theme/`) e falha em violações fora da baseline
+`config/detekt/detektDesign-baseline.txt` (agrupada por arquivo+trecho+
+contagem). O plugin detekt em si NÃO está ligado: a linha 1.23.x é compilada
+contra Gradle 8/AGP 8 e o projeto usa Gradle 9.8.2/AGP 9.5.3; a linha 2.0,
+que suporta Gradle 9, ainda é alpha — reavaliar quando sair estável (ver o
+cabeçalho do `detekt.yml`). O workflow de CI roda `lintDebug testDebugUnitTest`
+e não `check`: para a verificação valer no CI, o workflow precisa rodar
+`./gradlew detektDesign`. Nada disso foi verificado localmente com Gradle
+porque não há JDK/SDK nesta máquina — a task foi revisada por leitura e o
+inventário que gerou a baseline foi rodado por grep (ver
+`out/ui-reform-settings-REPORT.md`).
 
 ## Anatomia de componentes
 

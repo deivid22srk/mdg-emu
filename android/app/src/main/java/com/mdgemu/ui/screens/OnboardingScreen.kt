@@ -1,6 +1,7 @@
 package com.mdgemu.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -60,6 +60,14 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     val pickFolder = rememberFolderPicker { uri ->
         viewModel.onFolderChosen(uri)
+    }
+
+    // Voltar na página 2/3 volta uma página, em vez de sair do app: o
+    // onboarding não é uma rota do NavHost, então sem isto o gesto
+    // encerrava a Activity. Na página 1, o padrão (sair) é o esperado
+    // de uma tela raiz.
+    BackHandler(enabled = pagerState.currentPage > 0) {
+        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
     }
 
     Scaffold { inner ->
@@ -149,9 +157,6 @@ fun OnboardingScreen(
                         }
                     },
                     modifier = Modifier.weight(1f).height(56.dp), // Altura do botao (56dp: dimensao de componente, nao espacamento).
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                    ),
                 ) {
                     Text(
                         when (pagerState.currentPage) {

@@ -2,6 +2,7 @@
 
 package com.mdgemu.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +69,7 @@ fun GameSettingsScreen(
     // no Antz) para o usuário ver o que o jogo realmente vai usar.
     var argsText by remember(game.key) { mutableStateOf(effective.cmdlineArgs) }
     var argsDirty by remember(game.key) { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
 
     fun save(updated: GameOverrides) {
         currentOverride = updated
@@ -84,6 +87,13 @@ fun GameSettingsScreen(
         saveArgs()
         onBack()
     }
+
+    // O voltar do sistema tem que salvar como o botão da barra: sem
+    // BackHandler, o gesto saía direto e o texto dos args (só salvo ao
+    // sair, no Done ou ao perder o foco) se perdia. Não há diálogo aqui —
+    // o contrato da tela é salvar ao sair ("Salvo automaticamente.");
+    // descartar é explícito no "Redefinir", que pede confirmação.
+    BackHandler { backSaving() }
 
     Scaffold(
         topBar = {
@@ -168,13 +178,7 @@ fun GameSettingsScreen(
                             Text(stringResource(R.string.action_done))
                         }
                         TextButton(
-                            onClick = {
-                                currentOverride = GameOverrides()
-                                touchScale = settings.touchScale
-                                argsText = ""
-                                argsDirty = false
-                                viewModel.clearGameOverride(game)
-                            },
+                            onClick = { showResetDialog = true },
                         ) {
                             Icon(Icons.Filled.RestartAlt, contentDescription = null)
                             Spacer(Modifier.size(MaterialTheme.spacing.sm))
@@ -189,5 +193,33 @@ fun GameSettingsScreen(
                 }
             }
         }
+    }
+
+    // "Redefinir" apaga os ajustes deste jogo: pede confirmação, como o
+    // "Restaurar padrões" global. Sem isto, um toque acidental perdia os
+    // overrides sem volta.
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = { Text(stringResource(R.string.game_settings_reset_confirm_title)) },
+            text = { Text(stringResource(R.string.game_settings_reset_confirm_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDialog = false
+                        currentOverride = GameOverrides()
+                        touchScale = settings.touchScale
+                        argsText = ""
+                        argsDirty = false
+                        viewModel.clearGameOverride(game)
+                    },
+                ) { Text(stringResource(R.string.action_reset)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }

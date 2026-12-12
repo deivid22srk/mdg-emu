@@ -118,7 +118,13 @@ fun FoldersScreen(
                             onClick = { viewModel.refreshLibrary() },
                             enabled = current != null && !scanning,
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                            // Botão só-ícone: o nome acessível é obrigatório
+                            // (TalkBack); o rótulo visível ficaria apertado
+                            // ao lado de "Trocar pasta".
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.action_rescan),
+                            )
                         }
                     }
                 }
