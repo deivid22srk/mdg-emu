@@ -191,9 +191,12 @@ dependencies {
 tasks.register("detektDesign") {
     group = "verification"
     description = "Verifica as regras de design (tokens, sem literais fora do tema)."
+    // Caminhos capturados em tempo de configuração: acessar `project` dentro
+    // do doLast (tempo de execução) quebra o configuration cache do Gradle 9
+    // (run 49034146746). File é serializável, Project não.
+    val projectDirFile = projectDir
+    val baselineFile = rootProject.file("config/detekt/detektDesign-baseline.txt")
     doLast {
-        val projectDirFile = project.projectDir
-        val baselineFile = rootProject.file("config/detekt/detektDesign-baseline.txt")
         val baseline = mutableMapOf<String, Int>()
         if (baselineFile.isFile) {
             baselineFile.readLines().forEach { line ->
