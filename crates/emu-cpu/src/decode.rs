@@ -846,6 +846,17 @@ fn decode_x87(
                 pop: false,
                 unord: true,
             },
+            // DB /6 (F0+i) = `fcomi` real (objdump: `DB F1` = `fcomi
+            // st,st(1)`). Antes caía no `_ => Nop` — o `fcomi` real nunca
+            // chegava nem ao interpretador nem ao JIT (e o histograma da
+            // rodada 10 não podia tê-lo visto mesmo que existisse). O
+            // interpretador (`CompareInt`, sem `pop`) e o JIT (kind
+            // `KIND_FCOMI`) já tratam a forma; só faltava decodificar.
+            6 => X87::CompareInt {
+                i: rm,
+                pop: false,
+                unord: false,
+            },
             7 => X87::CompareInt {
                 i: rm,
                 pop: true,

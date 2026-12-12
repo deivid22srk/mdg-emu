@@ -1071,12 +1071,15 @@ fn tradutor_x87_nao_suportado_termina_antes() {
     let blk = translate(&code, 0x1000, &regs, true).expect("fsin deve traduzir");
     assert_eq!(blk.insn_count, 2); // fsin + nop
     assert_eq!(blk.x86_len, 3);
-    // fcomip (DF F0) ; nop — fcomi/fucomi não são traduzidos em v1.
+    // fcomip (DF F0) ; nop — fcomi/fucomi traduzidos na rodada 11 (kind
+    // `KIND_FCOMI`); o bloco cobre a instrução.
     // (DB F0 decodifica para `Nop` no decodificador — reg 6 não mapeado
     // no braço 0xDB — então o teste usa DF F0, que decodifica para
     // `CompareInt`.)
     let code = [0xDFu8, 0xF0, 0x90];
-    assert!(translate(&code, 0x1000, &regs, true).is_err());
+    let blk = translate(&code, 0x1000, &regs, true).expect("fcomip deve traduzir");
+    assert_eq!(blk.insn_count, 2); // fcomip + nop
+    assert_eq!(blk.x86_len, 3);
 }
 
 #[test]
@@ -1091,6 +1094,62 @@ fn tradutor_x87_fcom_no_bloco() {
     let blk = translate(&code, 0x1000, &regs, true).unwrap();
     assert!(blk.has_x87);
     assert_eq!(blk.insn_count, 3);
+}
+
+#[test]
+fn tradutor_x87_fcomi_jcc_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // fld qword [eax] ; fld qword [eax] ; fcomi st(1) (DB E9) ; ja +0 ; nop
+    // O `ja` seguinte ao `fcomi` DEVE ser decidido nativamente no mesmo
+    // bloco (via `materialize_jcc` sobre `W_RES`) — sem o braço KIND_FCOMI
+    // o bloco quebra antes do `ja` (insn_count 4, não 5).
+    let code = [
+        0xDDu8, 0x00, // fld qword [eax] (0x1000)
+        0xDD, 0x00, // fld qword [eax] (0x1002)
+        0xDB, 0xF1, // fcomi st(1) (0x1004)
+        0x77, 0x00, // ja +0 -> 0x1008 (0x1006)
+        0x90, // nop (0x1008)
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, true).expect("fcomi+ja deve traduzir");
+    assert_eq!(blk.insn_count, 5);
+    assert_eq!(blk.x86_len, 9);
+    // Sem o fix do decodificador (`DB /6` → `Nop`), o `fcomi` não
+    // marcaria flags: `sets_flags` seria falso e `last_flag_kind` 0.
+    assert!(blk.sets_flags);
+    assert_eq!(blk.last_flag_kind, emu_cpu_jit::block::KIND_FCOMI);
+}
+
+#[test]
+fn tradutor_x87_fcomi_setcc_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // fld ; fld ; fcomi st(1) ; seta %al (0F 97 C0) ; nop
+    // Sem o caminho `emit_fcomi_cond_bit`, o bloco quebra antes do `seta`.
+    let code = [
+        0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x97, 0xC0, 0x90,
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, true).expect("fcomi+seta deve traduzir");
+    assert_eq!(blk.insn_count, 5);
+    assert_eq!(blk.x86_len, 10);
+    assert!(blk.sets_flags);
+    assert_eq!(blk.last_flag_kind, emu_cpu_jit::block::KIND_FCOMI);
+}
+
+#[test]
+fn tradutor_x87_fcomi_cmov_no_bloco() {
+    use emu_cpu_jit::block::translate;
+    // fld ; fld ; fcomi st(1) ; cmova %eax, %ebx (0F 47 C3) ; nop
+    // Sem o caminho `emit_fcomi_cond_bit`, o bloco quebra antes do `cmova`.
+    let code = [
+        0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x47, 0xC3, 0x90,
+    ];
+    let regs = Registers::default();
+    let blk = translate(&code, 0x1000, &regs, true).expect("fcomi+cmova deve traduzir");
+    assert_eq!(blk.insn_count, 5);
+    assert_eq!(blk.x86_len, 10);
+    assert!(blk.sets_flags);
+    assert_eq!(blk.last_flag_kind, emu_cpu_jit::block::KIND_FCOMI);
 }
 
 // ---------------------------------------------------------------------------

@@ -361,6 +361,16 @@ pub const KIND_SAHF: u32 = 28;
 /// velhas. Mesmo padrão do `KIND_SAHF` (o `popf` também não é
 /// commitável: as flags não vêm do NZCV).
 pub const KIND_POPF: u32 = 29;
+/// `fcomi`/`fucomi` (`CompareInt`): `W_RES` guarda os bits CF=1 e ZF=64
+/// já computados pelo código gerado (via `FCMP` + `CSEL`s — ver o braço
+/// `CompareInt` do `emit_x87`); PF e OF são sempre 0 e SF/AF são
+/// preservados (o interpretador só escreve CF/OF/ZF/PF — ver
+/// `flags_to_x86`, que limpa só esses 4 bits e aplica `r & 0x41`).
+/// Desvia do hardware real num ponto: o interpretador mapeia NaN para
+/// `Less` (`compare_values` em `emu-cpu`), então NaN dá CF=1, ZF=0, PF=0
+/// — e NÃO CF=ZF=PF=1 (unordered do x86). O `W_RES` já nasce com esse
+/// mapeamento (CF = CC|VS, ZF = EQ&!VS).
+pub const KIND_FCOMI: u32 = 30;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -955,7 +965,14 @@ pub fn translate(
                     break;
                 }
                 let arm = last_flag.and_then(|op| arm_cond(*cond, op));
-                if arm.is_none() && !eflags_live {
+                // Caminho do `fcomi` (`KIND_FCOMI`): o bit vem de `W_RES`
+                // (não do NZCV nem do slot 9) — ver `emit_fcomi_cond_bit`.
+                let fcomi = if arm.is_none() && last_flag_kind == Some(KIND_FCOMI) {
+                    emit_fcomi_cond_bit(&mut asm, *cond)
+                } else {
+                    None
+                };
+                if arm.is_none() && fcomi.is_none() && !eflags_live {
                     break;
                 }
                 if is_mem(dst) {
@@ -969,21 +986,30 @@ pub fn translate(
                         asm.csel_w(X4, X10, 31, c);
                     }
                     None => {
-                        // Caminho do slot 9 (EFLAGS de entrada): o bit
-                        // isolado vale 1 quando a condição é VERDADEIRA só
-                        // se `when_one`; nas condições com `when_one=false`
-                        // (No/Ae/Ne/Ns/Np/A/Ge/G) ele vale 1 quando a
-                        // condição é FALSA — inverter antes de guardar.
-                        // Sem isto, um `setg` no início de um bloco (ex.:
-                        // 0x513c4a, Antz 1B: EFLAGS de entrada 0x84 →
-                        // setg=0 no interpretador) devolvia 1 no JIT e o
-                        // atômico Y era descartado no frustum (resíduo
-                        // −806 draws). Rodada 9.
-                        let when_one = emit_eflags_cond_bit(&mut asm, *cond);
-                        entry_eflags = true;
-                        if !when_one {
-                            asm.mov_imm_w(X10, 1);
-                            asm.eor_reg_w(X4, X4, X10);
+                        if let Some(when_one) = fcomi {
+                            // Mesmo caso do slot 9, sem `entry_eflags`
+                            // (o bit vem de `W_RES`, escrito neste bloco).
+                            if !when_one {
+                                asm.mov_imm_w(X10, 1);
+                                asm.eor_reg_w(X4, X4, X10);
+                            }
+                        } else {
+                            // Caminho do slot 9 (EFLAGS de entrada): o bit
+                            // isolado vale 1 quando a condição é VERDADEIRA só
+                            // se `when_one`; nas condições com `when_one=false`
+                            // (No/Ae/Ne/Ns/Np/A/Ge/G) ele vale 1 quando a
+                            // condição é FALSA — inverter antes de guardar.
+                            // Sem isto, um `setg` no início de um bloco (ex.:
+                            // 0x513c4a, Antz 1B: EFLAGS de entrada 0x84 →
+                            // setg=0 no interpretador) devolvia 1 no JIT e o
+                            // atômico Y era descartado no frustum (resíduo
+                            // −806 draws). Rodada 9.
+                            let when_one = emit_eflags_cond_bit(&mut asm, *cond);
+                            entry_eflags = true;
+                            if !when_one {
+                                asm.mov_imm_w(X10, 1);
+                                asm.eor_reg_w(X4, X4, X10);
+                            }
                         }
                     }
                 }
@@ -1005,7 +1031,14 @@ pub fn translate(
                     break;
                 }
                 let arm = last_flag.and_then(|op| arm_cond(*cond, op));
-                if arm.is_none() && !eflags_live {
+                // Caminho do `fcomi` (`KIND_FCOMI`): o bit vem de `W_RES`
+                // — ver `emit_fcomi_cond_bit` e o gancho do `setcc`.
+                let fcomi = if arm.is_none() && last_flag_kind == Some(KIND_FCOMI) {
+                    emit_fcomi_cond_bit(&mut asm, *cond)
+                } else {
+                    None
+                };
+                if arm.is_none() && fcomi.is_none() && !eflags_live {
                     break;
                 }
                 if is_mem(dst) || is_mem(src) {
@@ -1035,8 +1068,14 @@ pub fn translate(
                         // (o epílogo commita pelos metadados; consumidores
                         // posteriores re-leem o slot 9 ou restabelecem o
                         // NZCV no setter seguinte).
-                        let when_one = emit_eflags_cond_bit(&mut asm, *cond);
-                        entry_eflags = true;
+                        let when_one = match fcomi {
+                            Some(w) => w,
+                            None => {
+                                let w = emit_eflags_cond_bit(&mut asm, *cond);
+                                entry_eflags = true;
+                                w
+                            }
+                        };
                         asm.cmp_imm_w(X4, 0);
                         let c = if when_one {
                             crate::aarch64::cond::NE
@@ -1181,6 +1220,36 @@ pub fn translate(
         // se o NZCV morreu, termina o bloco e o interpretador executa o
         // `pushf` (mesmo padrão do `needs_commit` acima).
         if matches!(insn, Insn::Pushf(_)) && sets_flags {
+            match last_flag_kind {
+                Some(k) if committable_kind(k) && last_flag.is_some() => {
+                    emit_flag_commit(&mut asm, k);
+                }
+                _ => break,
+            }
+        }
+        // `lahf` lê o EFLAGS do slot 9: mesmo guarda do `pushf` — se um
+        // flag-setter já rodou neste bloco e o NZCV morreu (ex.: `fcomi`,
+        // que destrói o NZCV no `FCMP`), termina o bloco e o interpretador
+        // executa o `lahf` com as flags commitadas no fim do bloco. Sem
+        // isto, o `lahf` leria o slot 9 obsoleto (o mesmo buraco existia
+        // para `add; lahf` — o guarda o fecha de brinde, ver o teste
+        // diferencial `lahf_apos_add`).
+        if matches!(insn, Insn::Lahf) && sets_flags {
+            match last_flag_kind {
+                Some(k) if committable_kind(k) && last_flag.is_some() => {
+                    emit_flag_commit(&mut asm, k);
+                }
+                _ => break,
+            }
+        }
+        // `fcomi`/`fucomi` PRESERVA SF/AF: o `flags_to_x86` do fim da
+        // cadeia os tira do slot 9 — se um flag-setter já rodou neste
+        // bloco, o slot 9 está obsoleto (o setter não o escreveu). Mesmo
+        // guarda do `pushf`/`lahf`: commita quando dá, senão termina o
+        // bloco e o interpretador executa o `fcomi` com as flags certas.
+        // (Entre blocos encadeados vale a mesma limitação pré-existente do
+        // `sahf` — flags só sincronizam no fim da cadeia.)
+        if matches!(insn, Insn::X87(X87::CompareInt { .. })) && sets_flags {
             match last_flag_kind {
                 Some(k) if committable_kind(k) && last_flag.is_some() => {
                     emit_flag_commit(&mut asm, k);
@@ -1822,6 +1891,47 @@ fn emit_eflags_cond_bit(asm: &mut Asm, cond: Cond) -> bool {
     when_one
 }
 
+/// Emite o cálculo do bit de condição (0/1 isolado em `X4`) a partir dos
+/// bits `W_RES` deixados por um `fcomi`/`fucomi` (`KIND_FCOMI`: CF=bit 0,
+/// ZF=bit 6, PF=OF=0). Devolve `Some(when_one)` com o mesmo contrato do
+/// `emit_eflags_cond_bit`, ou `None` quando a condição depende de SF
+/// (S/Ns/L/Ge/Le/G — o SF é preservado do EFLAGS de entrada e não está
+/// em `W_RES`; o chamador quebra o bloco e o interpretador decide).
+/// NÃO seta `entry_eflags`: o bit vem de `W_RES`, escrito neste bloco
+/// pelo `fcomi` — seguro para encadeamento.
+fn emit_fcomi_cond_bit(asm: &mut Asm, cond: Cond) -> Option<bool> {
+    if matches!(
+        cond,
+        Cond::S | Cond::Ns | Cond::L | Cond::Ge | Cond::Le | Cond::G
+    ) {
+        return None;
+    }
+    asm.ldr_w(X3, X0, W_RES * 4);
+    // Bits de `W_RES`: CF=0, PF=2, ZF=6, OF=11 (PF e OF são sempre 0).
+    let (src, bit, when_one): (u32, u32, bool) = match cond {
+        Cond::B => (X3, 0, true),
+        Cond::Ae => (X3, 0, false),
+        Cond::E => (X3, 6, true),
+        Cond::Ne => (X3, 6, false),
+        Cond::P => (X3, 2, true),
+        Cond::Np => (X3, 2, false),
+        Cond::O => (X3, 11, true),
+        Cond::No => (X3, 11, false),
+        Cond::Be | Cond::A => {
+            // bit6 := ZF | CF (CF deslocado da posição 0 para a 6)
+            asm.lsl_imm_w(X4, X3, 6);
+            asm.orr_reg_w(X4, X4, X3);
+            (X4, 6, matches!(cond, Cond::Be))
+        }
+        // SF-dependentes já retornaram `None` acima.
+        Cond::S | Cond::Ns | Cond::L | Cond::Ge | Cond::Le | Cond::G => {
+            unreachable!()
+        }
+    };
+    asm.ubfm_w(X4, src, bit, bit);
+    Some(when_one)
+}
+
 /// Tamanho do operando (1/2/4) da instrução que mexe em flags, ou `None`
 /// quando o tamanho não é relevante para a materialização (`imul` de 2/3
 /// operandos e `comis` ficam no interpretador — ver `materialize_jcc`).
@@ -1838,6 +1948,10 @@ fn flag_op_size(insn: &Insn) -> Option<u32> {
         Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => {
             op_size(dst)
         }
+        // `fcomi`/`fucomi`: não há operando inteiro, mas o `materialize_jcc`
+        // exige um size — 4 é a sentinela (o braço `KIND_FCOMI` não usa o
+        // shift; o COMIS faz o mesmo no array via `store_flag_size(4)`).
+        Insn::X87(X87::CompareInt { .. }) => Some(4),
         _ => None,
     }
 }
@@ -1867,6 +1981,45 @@ fn flag_op_size(insn: &Insn) -> Option<u32> {
 /// desconhecido e PF (`P`/`Np`, que não existe no `NZCV`) devolvem
 /// `None` e o `jcc` fica no interpretador. O mapeamento é checado ANTES
 /// de emitir qualquer coisa, então `None` nunca deixa código morto.
+/// Materializa um `jcc` após `fcomi`/`fucomi` (`KIND_FCOMI`): `W_RES`
+/// guarda CF(1)|ZF(64), PF=OF=0 sempre, SF desconhecido (preservado do
+/// EFLAGS de entrada, não está em `W_RES`).
+///
+/// * B/Ae/E/Ne/Be/A: `ands` sobre `W_RES` com a máscara e o código ARM
+///   NE/EQ sobre o Z resultante.
+/// * P/Np/O/No: constantes (PF=OF=0): P e O nunca, Np e No sempre — via
+///   `mov #0; cmp #0` (Z=1) + NE/EQ.
+/// * S/Ns/L/Ge/Le/G: dependem de SF — `None` (o bloco quebra e o
+///   interpretador decide com as flags commitadas no fim do bloco).
+fn materialize_fcomi_jcc(asm: &mut Asm, cond: Cond) -> Option<u32> {
+    use crate::aarch64::cond::*;
+    let (mask, taken): (u32, u32) = match cond {
+        Cond::B => (1, NE),      // CF
+        Cond::Ae => (1, EQ),     // !CF
+        Cond::E => (64, NE),     // ZF
+        Cond::Ne => (64, EQ),    // !ZF
+        Cond::Be => (0x41, NE),  // CF|ZF
+        Cond::A => (0x41, EQ),   // !CF & !ZF
+        Cond::P | Cond::O => {
+            // PF=OF=0 sempre após fcomi: nunca tomado.
+            asm.mov_imm_w(X10, 0);
+            asm.cmp_imm_w(X10, 0);
+            return Some(NE);
+        }
+        Cond::Np | Cond::No => {
+            // PF=OF=0 sempre após fcomi: sempre tomado.
+            asm.mov_imm_w(X10, 0);
+            asm.cmp_imm_w(X10, 0);
+            return Some(EQ);
+        }
+        Cond::S | Cond::Ns | Cond::L | Cond::Ge | Cond::Le | Cond::G => return None,
+    };
+    asm.ldr_w(X_VAL, X0, W_RES * 4);
+    asm.mov_imm_w(X11, mask);
+    asm.ands_reg_w(X10, X_VAL, X11);
+    Some(taken)
+}
+
 fn materialize_jcc(
     asm: &mut Asm,
     cond: Cond,
@@ -1877,6 +2030,11 @@ fn materialize_jcc(
         (Some(k), Some(s)) => (k, s),
         _ => return None,
     };
+    // `fcomi`/`fucomi`: as flags não vêm de operandos inteiros (não há
+    // `adds`/`subs` que as reproduza) — o braço próprio lê `W_RES`.
+    if k == KIND_FCOMI {
+        return materialize_fcomi_jcc(asm, cond);
+    }
     // INC/DEC (fix 2.3 completo): o adds/subs sobre o operando
     // (OPA±1) reproduz N/Z/V; o C do host NÃO é o CF do x86 (inc/dec
     // preserva o CF), então condições com CF são recusadas aqui e o
@@ -2196,9 +2354,13 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
 /// `fsqrt`/`frndint`, `ftst`/`fxam`, `fnstsw`/`fnstcw`/`fldcw`,
 /// `fincstp`/`fdecstp`, `fcompp`, `faddp/fsubp/fmulp/fdivp`.
 ///
-/// NÃO traduzimos (o bloco termina e o interpretador assume):
-/// * `fcomi`/`fucomi` (`CompareInt`): mexem em EFLAGS e precisariam de um
-///   kind novo de metadados de flags. Raros (7 ocorrências estáticas).
+/// Também traduzidas:
+/// * `fcomi`/`fucomi` (`CompareInt`, rodada 11): mexem em EFLAGS via o
+///   kind novo `KIND_FCOMI` — `W_RES` guarda CF=1/ZF=64 computados do
+///   NZCV do `FCMP` (CF = CC|VS, ZF = EQ&!VS, PF=OF=0, SF/AF
+///   preservados), exatamente a semântica do interpretador (que mapeia
+///   NaN para `Less`, não para unordered do hardware). Consumidores no
+///   mesmo bloco via `materialize_jcc` / `emit_fcomi_cond_bit`.
 /// * `fprem`/`fprem1`: traduzidos na rodada 10 (ver `emit_x87`): o resto
 ///   do `fprem` é o `fmod` da libm (exato — `fmul`+`fsub` difeririam em
 ///   1 ulp) e o do `fprem1` é `x - q*y` com `q = round_ties_even(x/y)`
@@ -2208,12 +2370,8 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
 /// * Transcendentais (`fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/
 ///   `f2xm1`/`fscale`): traduzidas via chamada à MESMA libm do
 ///   interpretador (`emit_libm_call` — ver `emit_x87`).
-fn x87_supported(x: &X87) -> bool {
-    use X87::*;
-    !matches!(
-        x,
-        CompareInt { .. }
-    )
+fn x87_supported(_x: &X87) -> bool {
+    true
 }
 
 /// `true` se a variante x87 usa `FCMP` (destrói o NZCV do host).
@@ -2227,6 +2385,9 @@ fn x87_uses_fcmp(x: &X87) -> bool {
             | ComparePop2
             | Test
             | Examine
+            // `fcomi`/`fucomi`: o `FCMP` destrói o NZCV — e as flags x86
+            // dele NÃO vêm do NZCV (vão para `W_RES` via `KIND_FCOMI`).
+            | CompareInt { .. }
             // `fprem`/`fprem1`: o guarda `|q| < 9e18` das flags usa `FCMP`.
             | Prem
             | Prem1
@@ -2450,6 +2611,8 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Sar { .. }
             | Insn::Imul { .. }
             | Insn::Sse(Sse::Comis { .. })
+            // `fcomi`/`fucomi`: mexem em EFLAGS (kind `KIND_FCOMI`).
+            | Insn::X87(X87::CompareInt { .. })
             // `popf` carrega o EFLAGS da pilha (é flag-setter; o `pushf`
             // só lê, não é). O kind é `KIND_POPF` (ver `flag_kind`).
             | Insn::Popf(_)
@@ -2484,6 +2647,10 @@ fn flag_kind(insn: &Insn) -> u32 {
         Insn::Sar { .. } => KIND_SHIFT_SAR,
         Insn::Imul { .. } => KIND_IMUL,
         Insn::Sse(Sse::Comis { .. }) => KIND_COMIS,
+        // `fcomi`/`fucomi`: os bits CF/ZF vão para `W_RES` (ver a emissão);
+        // o `flags_to_x86` limpa CF/PF/ZF/OF e aplica `r & 0x41`,
+        // preservando SF/AF.
+        Insn::X87(X87::CompareInt { .. }) => KIND_FCOMI,
         // `sahf`: o byte baixo novo (AH & 0xD5) vai para `W_RES` (ver a
         // emissão); o `flags_to_x86` aplica só os bits 0..7.
         Insn::Sahf => KIND_SAHF,
@@ -3420,10 +3587,36 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
             }
             emit_fpu_pop(asm);
         }
-        // Não traduzida em v1 (o `supported` já a exclui — o bloco
-        // termina e o interpretador assume).
-        CompareInt { .. } => {
-            debug_assert!(false, "x87 não suportado chegou ao emit_x87: {:?}", x);
+        CompareInt { i, pop, .. } => {
+            // `fcomi`/`fucomi` (rodada 11): compara st(0) com st(i) e grava
+            // as flags em EFLAGS via `KIND_FCOMI` — `W_RES` = CF(1)|ZF(64)
+            // a partir do NZCV do `FCMP` (mesmo padrão do COMIS, ver
+            // `emit_sse`): CF = CC|VS, ZF = EQ&!VS, PF=OF=0. É a semântica
+            // do interpretador (`compare_values` mapeia NaN para `Less`:
+            // CF=1, ZF=0, PF=0) — NÃO a do hardware (unordered daria
+            // CF=ZF=PF=1). SF/AF são preservados pelo `flags_to_x86`.
+            // `unord` é ignorado, como no interpretador (a diferença real
+            // fcomi/fucomi só aparece em #IA com SNaN, que não modelamos).
+            emit_fpu_load(asm, *i as u32, D_VAL2);
+            emit_fpu_load(asm, 0, D_VAL);
+            asm.fcmp_d(D_VAL, D_VAL2);
+            use crate::aarch64::cond;
+            // X14 = CF: 1 se CC (!C, menor) ou VS (NaN).
+            asm.mov_imm_w(X11, 1);
+            asm.csel_w(X14, X11, 31, cond::CC);
+            asm.csel_w(X14, X11, X14, cond::VS);
+            // X12 = ZF: 64 se EQ (igual) e não-VS (ordenado).
+            asm.mov_imm_w(X11, 64);
+            asm.csel_w(X12, X11, 31, cond::EQ);
+            asm.csel_w(X12, 31, X12, cond::VS);
+            asm.orr_reg_w(X10, X12, X14);
+            asm.str_w(X10, X0, W_RES * 4);
+            asm.mov_imm_w(X10, KIND_FCOMI);
+            asm.str_w(X10, X0, W_KIND * 4);
+            store_flag_size(asm, 4);
+            if *pop {
+                emit_fpu_pop(asm);
+            }
         }
     }
 }

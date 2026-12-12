@@ -985,3 +985,244 @@ fn x87_fprem() {
         );
     }
 }
+
+#[test]
+fn x87_fcomi() {
+    // fcomi: o resultado vai para o EFLAGS (CF/ZF/PF), não para o status
+    // word — como o `fcom` clássico. Cada caso carrega b e a, faz
+    // `fcomi st(1)` (DB F1) e observa as flags com 7 `setcc` gravados em
+    // memória (o harness compara também o eflags & 0x8D5). Casos: GT, LT,
+    // EQ, NaN dos dois lados, -0.0/+0.0, ±inf.
+    // NaN dá os MESMOS bits que LT no interpretador (`compare_values`
+    // mapeia NaN para `Less`) — diferente do hardware real (unordered:
+    // CF=ZF=PF=1). O JIT espelha o interpretador, não o hardware.
+    // Ordem dos bytes gravados: [seta, setb, sete, setbe, setp, setae, setne].
+    let cases: [(f64, f64, [u8; 7]); 8] = [
+        (2.0, 1.0, [1, 0, 0, 0, 0, 1, 1]), // GT
+        (1.0, 2.0, [0, 1, 0, 1, 0, 0, 1]), // LT
+        (1.5, 1.5, [0, 0, 1, 1, 0, 1, 0]), // EQ
+        (f64::NAN, 1.0, [0, 1, 0, 1, 0, 0, 1]), // NaN = LT no interp
+        (1.0, f64::NAN, [0, 1, 0, 1, 0, 0, 1]), // NaN = LT no interp
+        (-0.0, 0.0, [0, 0, 1, 1, 0, 1, 0]), // -0 == +0
+        (f64::INFINITY, 1.0e308, [1, 0, 0, 0, 0, 1, 1]), // +inf GT
+        (f64::NEG_INFINITY, f64::INFINITY, [0, 1, 0, 1, 0, 0, 1]), // -inf LT
+    ];
+    // fld [0x1800] (b) ; fld [0x1808] (a) ; fcomi st(1) ; 7× (setcc, mov [mem],al)
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800]
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808]
+        0xDB, 0xF1, // fcomi st(1)
+        0x0F, 0x97, 0xC0, // seta %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+        0x0F, 0x92, 0xC0, // setb %al
+        0x88, 0x05, 0x11, 0x18, 0x00, 0x00, // mov [0x1811], %al
+        0x0F, 0x94, 0xC0, // sete %al
+        0x88, 0x05, 0x12, 0x18, 0x00, 0x00, // mov [0x1812], %al
+        0x0F, 0x96, 0xC0, // setbe %al
+        0x88, 0x05, 0x13, 0x18, 0x00, 0x00, // mov [0x1813], %al
+        0x0F, 0x9A, 0xC0, // setp %al
+        0x88, 0x05, 0x14, 0x18, 0x00, 0x00, // mov [0x1814], %al
+        0x0F, 0x93, 0xC0, // setae %al
+        0x88, 0x05, 0x15, 0x18, 0x00, 0x00, // mov [0x1815], %al
+        0x0F, 0x95, 0xC0, // setne %al
+        0x88, 0x05, 0x16, 0x18, 0x00, 0x00, // mov [0x1816], %al
+    ];
+    for (a, b, expected) in cases {
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, b);
+        put_f64(&mut data, 8, a);
+        let (_, out) = compare(&code, 17, &data);
+        assert_eq!(&out[16..23], &expected, "fcomi({a}, {b}): setcc errado");
+    }
+}
+
+#[test]
+fn x87_fcomi_jcc() {
+    // `ja`/`jb`/`je`/`jp` logo após o `fcomi`: o `jcc` é decidido
+    // nativamente no mesmo bloco (via `materialize_jcc` sobre `W_RES`).
+    // O caso NaN+`jp` é o discriminador contra o hardware: no
+    // interpretador PF=0 (NaN = LT), então o `jp` NUNCA pula — no
+    // hardware real (PF=1) ele pularia.
+    // Layout: fld b; fld a; fcomi st(1); jcc +4; xor eax,eax; jmp +5;
+    //   mov eax,1; mov [0x1810],al. Tomado: 6 passos; não tomado: 7.
+    let cases: [(f64, f64, u8, u8, usize); 8] = [
+        (2.0, 1.0, 0x77, 1, 6), // GT, ja pula
+        (1.0, 2.0, 0x77, 0, 7), // LT, ja não pula
+        (1.0, 2.0, 0x72, 1, 6), // LT, jb pula
+        (2.0, 1.0, 0x72, 0, 7), // GT, jb não pula
+        (1.5, 1.5, 0x74, 1, 6), // EQ, je pula
+        (2.0, 1.0, 0x74, 0, 7), // GT, je não pula
+        (f64::NAN, 1.0, 0x7A, 0, 7), // NaN, jp NÃO pula (PF=0)
+        (2.0, 1.0, 0x7A, 0, 7), // GT, jp não pula (PF=0)
+    ];
+    for (a, b, jcc, expected, n) in cases {
+        let code = [
+            0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800]
+            0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808]
+            0xDB, 0xF1, // fcomi st(1)
+            jcc, 0x04, // jcc +4 -> 0x1014
+            0x31, 0xC0, // xor eax, eax
+            0xEB, 0x05, // jmp +5 -> 0x1019
+            0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+        ];
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, b);
+        put_f64(&mut data, 8, a);
+        let (_, out) = compare(&code, n, &data);
+        assert_eq!(
+            out[16], expected,
+            "fcomi({a}, {b}) + jcc 0x{jcc:02X}: esperado {expected}"
+        );
+    }
+}
+
+#[test]
+fn x87_fcomip() {
+    // `fcomip` (DF F1): compara e dá pop — o st0 restante é o b.
+    // fld [0x1800] (b) ; fld [0x1808] (a) ; fcomip st(1) ; seta %al ;
+    // mov [0x1810],al ; fstp qword [0x1818] (devolve o st0 restante).
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800]
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808]
+        0xDF, 0xF1, // fcomip st(1)
+        0x0F, 0x97, 0xC0, // seta %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+        0xDD, 0x1D, 0x18, 0x18, 0x00, 0x00, // fstp qword [0x1818]
+    ];
+    for (a, b, expected_seta) in [(2.0, 1.0, 1u8), (1.0, 2.0, 0u8)] {
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, b);
+        put_f64(&mut data, 8, a);
+        let (_, out) = compare(&code, 6, &data);
+        assert_eq!(out[16], expected_seta, "fcomip({a}, {b}): seta errado");
+        assert_eq!(
+            get_f64(&out, 24).to_bits(),
+            b.to_bits(),
+            "fcomip({a}, {b}): pop errado — st0 restante devia ser {b}"
+        );
+    }
+}
+
+#[test]
+fn x87_fucomi() {
+    // `fucomi` (DB E9) e `fucomip` (DF E9): o interpretador ignora o
+    // `unord` — os bits são idênticos aos do `fcomi`/`fcomip`, inclusive
+    // NaN = LT. Mesmo layout do `x87_fcomi`, 3 casos.
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800]
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808]
+        0xDB, 0xE9, // fucomi st(1)
+        0x0F, 0x97, 0xC0, // seta %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+        0x0F, 0x92, 0xC0, // setb %al
+        0x88, 0x05, 0x11, 0x18, 0x00, 0x00, // mov [0x1811], %al
+        0x0F, 0x94, 0xC0, // sete %al
+        0x88, 0x05, 0x12, 0x18, 0x00, 0x00, // mov [0x1812], %al
+        0x0F, 0x96, 0xC0, // setbe %al
+        0x88, 0x05, 0x13, 0x18, 0x00, 0x00, // mov [0x1813], %al
+        0x0F, 0x9A, 0xC0, // setp %al
+        0x88, 0x05, 0x14, 0x18, 0x00, 0x00, // mov [0x1814], %al
+        0x0F, 0x93, 0xC0, // setae %al
+        0x88, 0x05, 0x15, 0x18, 0x00, 0x00, // mov [0x1815], %al
+        0x0F, 0x95, 0xC0, // setne %al
+        0x88, 0x05, 0x16, 0x18, 0x00, 0x00, // mov [0x1816], %al
+    ];
+    for (a, b, expected) in [
+        (2.0, 1.0, [1u8, 0, 0, 0, 0, 1, 1]),
+        (1.0, 2.0, [0, 1, 0, 1, 0, 0, 1]),
+        (f64::NAN, 1.0, [0, 1, 0, 1, 0, 0, 1]),
+    ] {
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, b);
+        put_f64(&mut data, 8, a);
+        let (_, out) = compare(&code, 17, &data);
+        assert_eq!(&out[16..23], &expected, "fucomi({a}, {b}): setcc errado");
+    }
+    // `fucomip` (DF E9): compara e dá pop.
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800]
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808]
+        0xDF, 0xE9, // fucomip st(1)
+        0x0F, 0x97, 0xC0, // seta %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+        0xDD, 0x1D, 0x18, 0x18, 0x00, 0x00, // fstp qword [0x1818]
+    ];
+    let mut data = [0u8; DATA_LEN];
+    put_f64(&mut data, 0, 1.0);
+    put_f64(&mut data, 8, 2.0);
+    let (_, out) = compare(&code, 6, &data);
+    assert_eq!(out[16], 1, "fucomip(2.0, 1.0): seta errado");
+    assert_eq!(
+        get_f64(&out, 24).to_bits(),
+        1.0f64.to_bits(),
+        "fucomip(2.0, 1.0): pop errado"
+    );
+}
+
+#[test]
+fn x87_fcomi_preserva_sf_af() {
+    // `fcomi` preserva SF/AF: o `flags_to_x86` do fim do bloco os tira do
+    // slot 9 — se um flag-setter já rodou neste bloco, o guarda do
+    // tradutor commita as flags antes do `fcomi`. Sem o guarda, os dois
+    // casos abaixo divergem (SF/AF voltam do EFLAGS de entrada do bloco).
+    // Caso SF: `cmp eax,0` com eax=-1 deixa SF=1; `fcomi` GT; o `sets`
+    // (SF) sai do bloco (condição S não é nativa no `W_RES`) e é decidido
+    // pelo despachante com as flags sincronizadas. (`setg` não serviria
+    // como probe: o interpretador zera OF no `fcomi`, então SF==OF nunca
+    // vale com SF=1.)
+    let code_sf = [
+        0xB8u8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, -1
+        0x83, 0xF8, 0x00, // cmp eax, 0
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800] (b=1.0)
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808] (a=2.0)
+        0xDB, 0xF1, // fcomi st(1) ; GT
+        0x0F, 0x98, 0xC0, // sets %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+    ];
+    let mut data = [0u8; DATA_LEN];
+    put_f64(&mut data, 0, 1.0);
+    put_f64(&mut data, 8, 2.0);
+    let (regs, out) = compare(&code_sf, 7, &data);
+    assert_eq!(out[16], 1, "fcomi preserva SF: sets devia ser 1");
+    assert_eq!(
+        regs.eflags & 0x8D5,
+        0x80,
+        "fcomi preserva SF: eflags devia ser só SF"
+    );
+    // Caso AF: `add $1,%eax` com eax=0xF deixa AF=1; `fcomi` GT; o `seta`
+    // é nativo no mesmo bloco.
+    let code_af = [
+        0xB8u8, 0x0F, 0x00, 0x00, 0x00, // mov eax, 0xF
+        0x83, 0xC0, 0x01, // add $1, %eax
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800] (b=1.0)
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld qword [0x1808] (a=2.0)
+        0xDB, 0xF1, // fcomi st(1) ; GT
+        0x0F, 0x97, 0xC0, // seta %al
+        0x88, 0x05, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %al
+    ];
+    let (regs, out) = compare(&code_af, 7, &data);
+    assert_eq!(out[16], 1, "fcomi preserva AF: seta devia ser 1");
+    assert_eq!(
+        regs.eflags & 0x8D5,
+        0x10,
+        "fcomi preserva AF: eflags devia ser só AF"
+    );
+}
+
+#[test]
+fn lahf_apos_add() {
+    // `lahf` lê o EFLAGS do slot 9: o guarda novo (mesmo do `pushf`)
+    // commita as flags do `add` antes do `lahf`. Sem o guarda, o `lahf`
+    // leria o slot 9 obsoleto (AF=0) e o AH sairia 0x02 em vez de 0x12.
+    // `add $1,%eax` com eax=0xF: AF=1, resto 0 — AH = AF(0x10) | bit1(0x02).
+    let code = [
+        0xB8u8, 0x0F, 0x00, 0x00, 0x00, // mov eax, 0xF
+        0x83, 0xC0, 0x01, // add $1, %eax
+        0x9F, // lahf
+        0x88, 0x25, 0x10, 0x18, 0x00, 0x00, // mov [0x1810], %ah
+    ];
+    let data = [0u8; DATA_LEN];
+    let (_, out) = compare(&code, 4, &data);
+    assert_eq!(out[16], 0x12, "lahf após add: AH devia ser 0x12 (AF|bit1)");
+}

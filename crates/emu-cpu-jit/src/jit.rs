@@ -9,9 +9,9 @@ use emu_api::cpu::Registers;
 use crate::block::translate;
 use crate::block::{
     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
-    KIND_DEC16, KIND_DEC8, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC, KIND_LOGIC16,
-    KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR,
-    KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
+    KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC,
+    KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8,
+    KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
 /// Erro do JIT.
@@ -584,9 +584,16 @@ unsafe fn chain_resolve_inner(
         // quando já houve flags no bloco, um `imul`/`inc`/`dec` é sempre o
         // primeiro flag-setter do seu bloco — recusar pelo primeiro fecha o
         // buraco também no caminho de fault.
+        // `fcomi`/`fucomi` (rodada 11) entram na mesma lista: preservam
+        // SF/AF, e o guarda do tradutor só commita quando o `fcomi` NÃO é
+        // o primeiro flag-setter do bloco — como primeiro, o slot 9 no fim
+        // da cadeia seria o de entrada (obsoleto se um bloco anterior
+        // mexeu em SF/AF). (O `sahf` tem o mesmo buraco pré-existente e
+        // não está na lista — follow-up, fora do escopo desta rodada.)
         if c.first_flag_kind == KIND_IMUL
             || c.first_flag_kind == KIND_INC
             || c.first_flag_kind == KIND_DEC
+            || c.first_flag_kind == KIND_FCOMI
         {
             let cache = &mut *jit.resolve_cache.get();
             cache[cache_idx] = ResolveEntry {
@@ -2993,6 +3000,19 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
                 | EFlags::SF.bits()
                 | EFlags::OF.bits();
             f = (f & !COMIS_CLEAR) | (r & 0x45);
+        }
+        KIND_FCOMI => {
+            // fcomi/fucomi: `W_RES` guarda CF=1, ZF=64 já computados pelo
+            // código gerado (via `FCMP` + `CSEL`s); PF e OF são sempre 0.
+            // Diferente do COMIS, SF e AF são PRESERVADOS: o interpretador
+            // (`CompareInt`) só escreve CF/OF/ZF/PF. O NaN já vem mapeado
+            // para `Less` no `W_RES` (CF=1, ZF=0) — não é o unordered do
+            // hardware (CF=ZF=PF=1).
+            const FCOMI_CLEAR: u32 = EFlags::CF.bits()
+                | EFlags::PF.bits()
+                | EFlags::ZF.bits()
+                | EFlags::OF.bits();
+            f = (f & !FCOMI_CLEAR) | (r & 0x41);
         }
         KIND_SAHF => {
             // sahf: `W_RES` guarda o byte baixo novo (AH & 0xD5) já
