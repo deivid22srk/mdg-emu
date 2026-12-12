@@ -263,6 +263,65 @@ fn diferencial_setcc_cmov_apos_cmp() {
 }
 
 #[test]
+fn diferencial_setcc_cmov_eflags_entrada() {
+    // `setcc`/`cmov` na PRIMEIRA instrução do bloco: sem flag viva em
+    // NZCV, a decisão sai dos bits do slot 9 (EFLAGS de entrada). O bit
+    // isolado vale 1 quando a condição é verdadeira só nas condições com
+    // `when_one` (O/B/E/S/P/Be/L/Le); nas outras (No/Ae/Ne/Ns/Np/A/Ge/G)
+    // ele vale 1 quando a condição é FALSA e precisa ser invertido.
+    // Sem o fix, um `setg` com EFLAGS de entrada 0x84 (SF=1, ZF=0, OF=0
+    // → G falso) devolvia 1 no JIT e o atômico Y era descartado no
+    // frustum do Antz (resíduo −806 draws, 1B). Rodada 9.
+    //
+    // Código por condição: jmp +2 ; nop ; nop ; setCC cl ; mov eax,1.
+    // O `jmp` fecha o primeiro bloco e o `setcc` abre o segundo (caminho
+    // do slot 9). O interpretador executa 3 passos (jmp, setcc, mov).
+    let conds: [u8; 16] = [
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D,
+        0x9E, 0x9F,
+    ];
+    // EFLAGS de entrada: 0x000 (tudo zero), 0x084 (SF+PF, o caso do Antz),
+    // 0x8C5 (CF+PF+ZF+SF+OF) e 0x801 (CF+OF). Juntos dão verdadeiro e falso
+    // para cada uma das 16 condições.
+    for flags in [0x000u32, 0x084, 0x8C5, 0x801] {
+        for opc in conds {
+            let code = [
+                0xEBu8, 0x02, // jmp +2 -> 0x1004
+                0x90, 0x90, // nop ; nop
+                0x0F, opc, 0xC1, // setCC cl
+                0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+            ];
+            let mut regs = Registers::default();
+            regs.eflags = flags;
+            compare(&code, 3, regs);
+        }
+    }
+    // `cmov` pelo mesmo caminho: cmovCC eax,ebx com ebx=0x77.
+    // Condições com `when_one=false` (Ne/A/Ge/G) usam `csel EQ`.
+    for (opc, flags) in [
+        (0x45u8, 0x084u32), // cmovne: ZF=0 -> eax=0x77
+        (0x45u8, 0x8C5u32), // cmovne: ZF=1 -> eax=0
+        (0x47u8, 0x084u32), // cmova: CF=0,ZF=0 -> eax=0x77
+        (0x47u8, 0x8C5u32), // cmova: CF=1,ZF=1 -> eax=0
+        (0x4Du8, 0x084u32), // cmovge: SF=1,OF=0 -> eax=0
+        (0x4Du8, 0x8C5u32), // cmovge: SF=1,OF=1 -> eax=0x77
+        (0x4Fu8, 0x084u32), // cmovg: SF=1,OF=0 -> eax=0
+        (0x4Fu8, 0x000u32), // cmovg: ZF=0,SF=0,OF=0 -> eax=0x77
+    ] {
+        let code = [
+            0xEBu8, 0x02, // jmp +2 -> 0x1004
+            0x90, 0x90, // nop ; nop
+            0x0F, opc, 0xC3, // cmovCC eax,ebx
+            0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        ];
+        let mut regs = Registers::default();
+        regs.eflags = flags;
+        regs.ebx = 0x77;
+        compare(&code, 3, regs);
+    }
+}
+
+#[test]
 fn diferencial_cdq_cwde_fwait() {
     // mov eax,-5 ; cdq (edx=~0) ; fwait ; mov eax,0x12348000 ; cwde
     let code = [

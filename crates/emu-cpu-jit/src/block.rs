@@ -967,8 +967,22 @@ pub fn translate(
                         asm.csel_w(X4, X10, 31, c);
                     }
                     None => {
-                        emit_eflags_cond_bit(&mut asm, *cond);
+                        // Caminho do slot 9 (EFLAGS de entrada): o bit
+                        // isolado vale 1 quando a condição é VERDADEIRA só
+                        // se `when_one`; nas condições com `when_one=false`
+                        // (No/Ae/Ne/Ns/Np/A/Ge/G) ele vale 1 quando a
+                        // condição é FALSA — inverter antes de guardar.
+                        // Sem isto, um `setg` no início de um bloco (ex.:
+                        // 0x513c4a, Antz 1B: EFLAGS de entrada 0x84 →
+                        // setg=0 no interpretador) devolvia 1 no JIT e o
+                        // atômico Y era descartado no frustum (resíduo
+                        // −806 draws). Rodada 9.
+                        let when_one = emit_eflags_cond_bit(&mut asm, *cond);
                         entry_eflags = true;
+                        if !when_one {
+                            asm.mov_imm_w(X10, 1);
+                            asm.eor_reg_w(X4, X4, X10);
+                        }
                     }
                 }
                 store_op(&mut asm, dst, X4, regalloc);
@@ -1006,9 +1020,28 @@ pub fn translate(
                         asm.csel_w(rd, rs, rd, c);
                     }
                     None => {
-                        emit_eflags_cond_bit(&mut asm, *cond);
+                        // Mesmo caso do `setcc` acima, com um detalhe a
+                        // mais: o `csel` lê o NZCV, não o bit em X4 — então
+                        // é preciso refletir o bit no Z (`cmp w4,#0`:
+                        // Z=1 sse bit==0) e selecionar por EQ (bit==0) ou
+                        // NE (bit==1) conforme `when_one`. Sem o `cmp`, o
+                        // `csel` testava o NZCV obsoleto do bloco (cmovne
+                        // com ZF=1 movia mesmo assim — teste diferencial).
+                        // O NZCV é descartável aqui: `arm` é None, logo
+                        // nenhum flag-setter deste bloco deixou NZCV vivo
+                        // que o epílogo ou um consumidor posterior lesse
+                        // (o epílogo commita pelos metadados; consumidores
+                        // posteriores re-leem o slot 9 ou restabelecem o
+                        // NZCV no setter seguinte).
+                        let when_one = emit_eflags_cond_bit(&mut asm, *cond);
                         entry_eflags = true;
-                        asm.csel_w(rd, rs, rd, crate::aarch64::cond::NE);
+                        asm.cmp_imm_w(X4, 0);
+                        let c = if when_one {
+                            crate::aarch64::cond::NE
+                        } else {
+                            crate::aarch64::cond::EQ
+                        };
+                        asm.csel_w(rd, rs, rd, c);
                     }
                 }
                 store_op(&mut asm, dst, rd, regalloc);

@@ -438,6 +438,26 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
     }
+    // Dump do estado x87 por EIP (`EMU_X87_DUMP_EIP=<eip>:<min_insn>:<max_insn>[;...]`,
+    // rodada 9): despeja TOP/control/status/st(0..7)+tags e os registradores
+    // inteiros em todo ponto de despacho em `eip` com o contador dentro da
+    // janela (até 200 dumps). Para comparar a pilha x87 JIT × interpretador
+    // no início do teste de frustum (0x513c03) e na entrada do `setg`
+    // (0x513c4a). O EIP precisa ser início de bloco (ponto de despacho).
+    if let Ok(v) = std::env::var("EMU_X87_DUMP_EIP") {
+        for spec in v.split(';') {
+            let mut it = spec.split(':');
+            if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
+                if let (Ok(eip), Ok(lo), Ok(hi)) = (
+                    u32::from_str_radix(a.trim().trim_start_matches("0x"), 16),
+                    b.parse::<u64>(),
+                    c.parse::<u64>(),
+                ) {
+                    machine.x87_dump_eip.push((eip, lo, hi));
+                }
+            }
+        }
+    }
     // Log de draws descartados (`EMU_DROP_LOG=1`, rodada 4).
     if std::env::var("EMU_DROP_LOG").is_ok() {
         machine.drop_log = true;

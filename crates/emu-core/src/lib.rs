@@ -2855,6 +2855,17 @@ pub struct Machine {
     /// programa. O EIP precisa ser início de bloco (alvo de salto/call/
     /// retorno) — dentro de um bloco o loop não o observa.
     pub mem_dump_eip: Option<(u32, u32, u32)>,
+    /// Dump do estado x87 por EIP (`EMU_X87_DUMP_EIP=<eip>:<min_insn>:<max_insn>[;...]`,
+    /// rodada 9): dispara toda vez em que o loop principal está prestes a
+    /// executar a instrução em `eip` com `min_insn <= instructions <= max_insn`
+    /// (até 200 dumps no total). Imprime TOP, control/status, st(0..7) em bits
+    /// + tags, e os registradores inteiros. Serve para comparar o estado da
+    /// pilha x87 entre JIT e interpretador no início do teste de frustum
+    /// (0x513c03) e na entrada do bloco do `setg` (0x513c4a). O EIP precisa
+    /// ser início de bloco (ponto de despacho), como no `mem_dump_eip`.
+    pub x87_dump_eip: Vec<(u32, u64, u64)>,
+    /// Quantos dumps x87 já foram impressos (teto de 200, anti-explosão).
+    pub x87_dump_count: u32,
     /// Loga draws descartados (`EMU_DROP_LOG=1`, rodada 4): no descarte
     /// por falta de recurso GPU do VB, imprime o ret do chamador, o VB
     /// e a primitiva — para achar qual código do jogo emite os draws
@@ -3518,6 +3529,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             state_hash_cache: std::collections::HashMap::new(),
             mem_dump_at: Vec::new(),
             mem_dump_eip: None,
+            x87_dump_eip: Vec::new(),
+            x87_dump_count: 0,
             drop_log: false,
             render_hints: std::collections::HashSet::new(),
             counters: RenderCounters::default(),
@@ -4668,6 +4681,21 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 if self.regs.eip == eip {
                     self.mem_dump_eip = None;
                     self.dump_mem(addr, len);
+                }
+            }
+            // Dump do estado x87 por EIP (`EMU_X87_DUMP_EIP`, rodada 9):
+            // dispara em todo ponto de despacho em `eip` com o contador
+            // dentro da janela (até 200 dumps).
+            if self.x87_dump_count < 200 && !self.x87_dump_eip.is_empty() {
+                let cur_eip = self.regs.eip;
+                let cur_insn = self.instructions;
+                if self
+                    .x87_dump_eip
+                    .iter()
+                    .any(|(eip, lo, hi)| *eip == cur_eip && cur_insn >= *lo && cur_insn <= *hi)
+                {
+                    self.x87_dump_count += 1;
+                    self.dump_x87();
                 }
             }
             // Multi-trap silencioso **exato**: checa o EIP antes de executar,
@@ -6137,6 +6165,41 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         for (_, addr, len) in std::mem::take(&mut self.mem_dump_at) {
             self.dump_mem(addr, len);
         }
+    }
+
+    /// Despeja o estado x87 + registradores inteiros (`EMU_X87_DUMP_EIP`,
+    /// rodada 9). No modo JIT, `self.interp.fpu` está sincronizado no fim
+    /// de cada cadeia que tocou x87 (`array_to_fpu`), então num ponto de
+    /// despacho o estado é o corrente; no interpretador é sempre corrente.
+    pub fn dump_x87(&self) {
+        let f = &self.interp.fpu;
+        let mut sts = String::new();
+        for i in 0..8u8 {
+            sts.push_str(&format!(
+                " st{}={:#018x}{}",
+                i,
+                f.st(i).to_bits(),
+                if f.is_empty(i) { "E" } else { "" }
+            ));
+        }
+        eprintln!(
+            "[x87dump] insn={} eip={:#010x} top={} ctrl={:#06x} status={:#06x} eflags={:#010x} eax={:#010x} ecx={:#010x} edx={:#010x} ebx={:#010x} esp={:#010x} ebp={:#010x} esi={:#010x} edi={:#010x}{}",
+            self.instructions,
+            self.regs.eip,
+            f.top,
+            f.control,
+            f.status,
+            self.regs.eflags,
+            self.regs.eax,
+            self.regs.ecx,
+            self.regs.edx,
+            self.regs.ebx,
+            self.regs.esp,
+            self.regs.ebp,
+            self.regs.esi,
+            self.regs.edi,
+            sts
+        );
     }
 
     /// Despeja `len` bytes a partir de `addr` em hexadecimal (16 por
