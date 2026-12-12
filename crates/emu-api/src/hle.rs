@@ -8,6 +8,7 @@
 use crate::cpu::Registers;
 use crate::error::{EmuError, EmuResult};
 use crate::Address;
+use std::collections::HashMap;
 
 /// Convenção de chamada de uma função HLE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,10 +536,32 @@ pub trait HleContext {
     }
 }
 
+/// Normaliza um nome de DLL para a chave do índice (a mesma regra do
+/// `resolve` original): só o nome-base (sem caminho), sem o sufixo
+/// `.dll`/`.DLL`, em minúsculas ASCII.
+fn norm_dll_name(s: &str) -> String {
+    // Só o nome-base: o guest pode passar o caminho completo
+    // (`C:\WINDOWS\SYSTEM32\dinput8.dll`).
+    let base = s.rsplit(['\\', '/']).next().unwrap_or(s);
+    base.trim_end_matches(".dll")
+        .trim_end_matches(".DLL")
+        .to_ascii_lowercase()
+}
+
 /// Registro central de funções HLE, resolvidas na hora do import.
 #[derive(Default)]
 pub struct HleRegistry {
     pub modules: Vec<HleModule>,
+    /// Índice `(dll normalizada, função em minúsculas) → (módulo, função)`,
+    /// mantido por `add_module`. O `resolve` do caminho quente (`call_hle`,
+    /// ~200k chamadas não-COM em 1 bi de instruções) fazia uma varredura
+    /// linear com ~21 alocações de `String` por chamada (normalizar a DLL
+    /// de TODOS os módulos + comparar função por função); o índice reduz
+    /// a um hash. Semântica idêntica: o primeiro módulo (ordem de registro)
+    /// que casa vence. No `miss` do índice o `resolve` cai na varredura
+    /// original — cobre módulos empurrados direto em `modules` sem passar
+    /// por `add_module` (o campo é público).
+    index: HashMap<(String, String), (usize, usize)>,
 }
 
 /// Um módulo HLE (uma DLL do sistema).
@@ -555,21 +578,31 @@ impl HleRegistry {
 
     /// Adiciona um módulo.
     pub fn add_module(&mut self, module: HleModule) {
+        let m = self.modules.len();
+        let dll = norm_dll_name(module.dll);
+        for (f, func) in module.functions.iter().enumerate() {
+            // Primeiro registro vence (mesma ordem da varredura original).
+            self.index
+                .entry((dll.clone(), func.name.to_ascii_lowercase()))
+                .or_insert((m, f));
+        }
         self.modules.push(module);
     }
 
     /// Resolve um import `(dll, nome)`. Casa sem diferenciar maiúsculas e
     /// ignorando o sufixo `.dll`.
     pub fn resolve(&self, dll: &str, name: &str) -> Option<&HleFunction> {
-        let norm = |s: &str| {
-            // Só o nome-base: o guest pode passar o caminho completo
-            // (`C:\WINDOWS\SYSTEM32\dinput8.dll`).
-            let base = s.rsplit(['\\', '/']).next().unwrap_or(s);
-            base.trim_end_matches(".dll")
-                .trim_end_matches(".DLL")
-                .to_ascii_lowercase()
-        };
-        let want = norm(dll);
+        let key = (norm_dll_name(dll), name.to_ascii_lowercase());
+        if let Some(&(m, f)) = self.index.get(&key) {
+            return Some(&self.modules[m].functions[f]);
+        }
+        self.resolve_slow(dll, name)
+    }
+
+    /// Varredura original (fallback do `resolve` quando o índice não tem
+    /// a chave — ex.: módulo empurrado direto em `modules`).
+    fn resolve_slow(&self, dll: &str, name: &str) -> Option<&HleFunction> {
+        let want = norm_dll_name(dll);
         // Uma DLL pode estar dividida em vários módulos (ex.: kernel32 no
         // `module()` e no `kernel32_extra_module()`): procura em TODOS os
         // módulos com esse nome, não só no primeiro. Antes, `SetPriorityClass`
@@ -577,7 +610,7 @@ impl HleRegistry {
         // principal — e o Batman morria com UnimplementedImport.
         self.modules
             .iter()
-            .filter(|m| norm(m.dll) == want)
+            .filter(|m| norm_dll_name(m.dll) == want)
             .find_map(|m| {
                 m.functions
                     .iter()
@@ -599,5 +632,106 @@ pub fn missing_import(dll: &str, function: &str) -> EmuError {
     EmuError::UnimplementedImport {
         dll: dll.to_string(),
         function: function.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::CallingConvention;
+
+    fn dummy_handler(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+        Ok(0)
+    }
+
+    fn func(name: &'static str) -> HleFunction {
+        HleFunction {
+            dll: "",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args: 0,
+            handler: dummy_handler,
+        }
+    }
+
+    fn registry() -> HleRegistry {
+        let mut r = HleRegistry::new();
+        r.add_module(HleModule {
+            dll: "kernel32.dll",
+            functions: vec![func("HeapAlloc"), func("HeapFree")],
+        });
+        // Mesmo DLL dividido em dois módulos: a função só existe no extra.
+        r.add_module(HleModule {
+            dll: "kernel32.dll",
+            functions: vec![func("SetPriorityClass")],
+        });
+        r.add_module(HleModule {
+            dll: "winmm.dll",
+            functions: vec![func("mmioOpenA")],
+        });
+        r
+    }
+
+    #[test]
+    fn resolve_index_igual_a_varredura() {
+        let r = registry();
+        let queries = [
+            ("kernel32.dll", "HeapAlloc"),
+            ("KERNEL32.DLL", "heapalloc"),
+            ("kernel32", "HeapFree"),
+            (r"C:\WINDOWS\SYSTEM32\kernel32.dll", "HeapAlloc"),
+            ("kernel32.dll", "SetPriorityClass"),
+            ("KERNEL32", "setpriorityclass"),
+            ("winmm.dll", "mmioOpenA"),
+            ("WINMM.DLL", "MMIOOPENA"),
+            ("winmm", "mmioOpenA"),
+            ("kernel32.dll", "HeapInexistente"),
+            ("dinput8.dll", "DirectInput8Create"),
+            ("", "HeapAlloc"),
+        ];
+        for (dll, name) in queries {
+            let fast = r.resolve(dll, name).map(|f| f.name);
+            let slow = r.resolve_slow(dll, name).map(|f| f.name);
+            assert_eq!(fast, slow, "resolve({dll:?}, {name:?})");
+        }
+        // Primeiro módulo vence quando a função existe nos dois.
+        let mut r2 = HleRegistry::new();
+        r2.add_module(HleModule {
+            dll: "a.dll",
+            functions: vec![HleFunction {
+                dll: "a.dll",
+                name: "Dup",
+                convention: CallingConvention::Stdcall,
+                stack_args: 1,
+                handler: dummy_handler,
+            }],
+        });
+        r2.add_module(HleModule {
+            dll: "a.dll",
+            functions: vec![HleFunction {
+                dll: "a.dll",
+                name: "Dup",
+                convention: CallingConvention::Stdcall,
+                stack_args: 2,
+                handler: dummy_handler,
+            }],
+        });
+        assert_eq!(r2.resolve("a.dll", "Dup").unwrap().stack_args, 1);
+    }
+
+    #[test]
+    fn resolve_cai_na_varredura_sem_add_module() {
+        let mut r = registry();
+        // Módulo empurrado direto em `modules` (sem `add_module`): o
+        // índice não o conhece, mas o fallback resolve.
+        r.modules.push(HleModule {
+            dll: "extra.dll",
+            functions: vec![func("ExtraFn")],
+        });
+        assert_eq!(
+            r.resolve("extra.dll", "ExtraFn").map(|f| f.name),
+            Some("ExtraFn")
+        );
+        assert!(r.resolve("extra.dll", "NaoExiste").is_none());
     }
 }
