@@ -721,3 +721,53 @@
 - PROXIMO GARGALO (sem iniciar): native (18,3-18,8s) e
   residuo do loop principal; record sem item seguro
   restante anotado no Round 11.
+
+## Round 13 (2026-12-12): decomposicao do native + cache de sucessos no resolvedor
+- Instrumentacao permanente (amostrada x1024, so EMU_PROF):
+  `resolve`/`resf`/`ress` no [prof] (split rapido/lento do
+  chain_resolve, com desconto do custo do relogio),
+  buckets `natbk`/`natn` de native por tipo do bloco de
+  entrada (regalloc/x87/mem/plano), `presched` (sub-split
+  do loop_pre ate schedule_threads/timers/polls) e
+  contadores `nulls=` (returns null sem contador do
+  resolvedor: eip-mismatch/epoca/bl-nao-B).
+- Medido na corrida 2,6bi: native=18,65s = resolvedor
+  1,93-2,02s (fast 0,71s/33,9M chamadas ~21ns; slow
+  1,23s/23,3M ~53ns) + codigo gerado; buckets: mem
+  12,62s (61% dos despachos), x87 5,56s (37%),
+  plano 0,38s, regalloc ~0 (entrada pelo despachante
+  quase nunca e regalloc — cadeias entram nele via
+  resolvedor). loop_pre=~2,0-3,2s (variancia termica
+  entre corridas; amostragem tem vies de ~0,3-0,5s do
+  proprio Instant::now), presched=1,21s.
+- nulls: eip-mismatch so 54k, epoca/bl-nao-B zero — os
+  ~12M lentos restantes eram SUCESSOS sem contador:
+  arestas regalloc (nunca remendadas), fora do alcance
+  do `b` (±128MiB entre chunks) e ja-remendadas apos
+  unpatch, repetidas no caminho lento a cada salto.
+- Fix: os 3 retornos de sucesso do caminho lento
+  (regalloc/veneno, ja-remendado, remendado/fora de
+  alcance) gravam a entrada no resolve_cache (mesmos
+  campos writes/has_x87 do bloco) e o caminho rapido
+  aceita qualquer entrada valida (epoca+geracao ja
+  validam; efeitos laterais identicos — FPU-null
+  recusa, chain_has_x87, chain_wrote_mem, W_DYN_EXIT).
+  A 1a passagem lenta segue remendando o BL->B.
+  `prof_last_fast` gated por `jit.prof` (custo zero
+  em producao alem de ~2 loads no wrapper).
+- A/B mesma trajetoria: draws identicos (382,578;
+  frames/present/begin iguais), rfast 33,9M -> 43,8M,
+  x87unp 352,722 -> 8,118, resolves 57,19M -> 55,14M,
+  ress 1,23s -> 0,80s, resf 0,71s -> 0,94s (resolve
+  total amostrado 1,93s -> 1,74s, -0,19s), patches
+  +286 (layout), screenshot RMSE 0,0143 (timing).
+- Validacao: verify 0 divergencias ate 510M e 1,1B;
+  emu-cpu-jit fastdev 237/0; exec alloc 1/1, resume
+  8/8, x87 24/24, teste prescan verde em exec;
+  emu-core 298/0; Batman 2058 cores; synth4 exato.
+  (emu-gpu nao tocado neste passo.)
+- PROXIMO GARGALO (sem iniciar): loop_pre/presched
+  (~1,2s amostrado) e o bucket mem do native (codigo
+  gerado + guardas/EA); HLE RaiseException 1,19s/84,5k
+  chamadas registrado no prof-hle. Crash 0x937,
+  atomico-Y do vault e nome do Batman abertos.

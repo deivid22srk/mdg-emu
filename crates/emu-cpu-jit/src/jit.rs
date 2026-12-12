@@ -154,9 +154,11 @@ pub struct Jit {
     /// repetidas do resolvedor: saídas dinâmicas (`ret`/`jmp [mem]`, ~8,9M
     /// chamadas no Antz) e recusas permanentes (`entry_eflags`/flagkind).
     /// Chave: hash(bl_addr, target_eip); validação: geração do Jit (muda
-    /// no `invalidate`) + época da página do alvo. Sucessos estáticos NÃO
-    /// usam o caminho rápido (precisam cair no caminho lento p/ remendar
-    /// o BL->B na primeira vez; depois disso nem chegam aqui).
+    /// no `invalidate`) + época da página do alvo. Sucessos estáticos
+    /// passam pelo caminho lento na 1ª vez (remendar o BL->B; depois
+    /// disso o `b` antecipado nem chama aqui) e são cacheados p/ os
+    /// casos que voltam ao SETUP (alvo regalloc, fora do alcance do
+    /// `b`, unpatch por veneno x87).
     // Boxado: o `Machine` move o `Jit` inteiro a cada despacho
     // (`Option::take`), e 10KB inline viraram ~100GB de memcpy numa
     // medição (2x mais lento) — alocado uma vez, ponteiro se move.
@@ -179,6 +181,16 @@ pub struct Jit {
     resolve_dynexit: core::cell::Cell<u64>,
     resolve_no_cache: core::cell::Cell<u64>,
     resolve_ok_unpatched_other: core::cell::Cell<u64>,
+    /// Returns `null` sem contador no caminho lento (diagnóstico):
+    /// slot ocupado por outro bloco, época divergente, `bl` não-B.
+    resolve_null_eip: core::cell::Cell<u64>,
+    resolve_null_epoch: core::cell::Cell<u64>,
+    resolve_null_word: core::cell::Cell<u64>,
+    /// Classe da última chamada ao resolvedor (p/ split de perfil).
+    prof_last_fast: core::cell::Cell<bool>,
+    /// Tempos amostrados (x1024) do resolvedor: caminho rápido/lento.
+    prof_resolve_fast_ns: core::cell::Cell<u64>,
+    prof_resolve_slow_ns: core::cell::Cell<u64>,
     /// `true` se a cadeia executada pelo último `run_block` escreveu na
     /// memória do guest (qualquer bloco da cadeia, não só o primeiro).
     /// O verificador diferencial (`EMU_JIT_VERIFY`) usa isso como
@@ -205,6 +217,16 @@ pub struct Jit {
     prof_fpu_sync_ns: u64,
     /// Tempo amostrado (x1024) de regs_to_array + array_to_regs.
     prof_regs_sync_ns: u64,
+    /// Tempo amostrado (x1024, com desconto do custo do relógio) do
+    /// `chain_resolve`: roda DENTRO do tempo `native` (é chamado pelo
+    /// código gerado), então precisa de split próprio. `Cell` porque o
+    /// resolvedor acessa o `Jit` por referência compartilhada.
+    prof_resolve_ns: core::cell::Cell<u64>,
+    /// `native` amostrado (x1024) por tipo do bloco de ENTRADA da cadeia:
+    /// [0]=regalloc, [1]=x87, [2]=toca memória, [3]=plano.
+    prof_natbk_ns: [u64; 4],
+    /// Despachos amostrados por bucket (contagem crua da amostra).
+    prof_natbk_n: [u64; 4],
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -417,12 +439,61 @@ unsafe extern "C" fn chain_resolve(
     _save_mem: u64,
     setup_addr: u64,
 ) -> *mut u8 {
+    // Wrapper de perfil: amostra 1 a cada 1024 chamadas (mesmo padrão
+    // dos syncs), descontando o custo de um par vazio de relógios p/
+    // não inflar a estimativa com o overhead do próprio `Instant::now`
+    // (viés = custo × nº de chamadas, ~1s em 57M chamadas sem desconto).
+    unsafe {
+        if !CHAIN_JIT.is_null() {
+            let jit = &*CHAIN_JIT;
+            if jit.prof && (jit.resolve_calls.get() & 1023) == 0 {
+                let a = std::time::Instant::now();
+                let b = std::time::Instant::now();
+                let clock_cost = b.duration_since(a).as_nanos() as u64;
+                let t0 = std::time::Instant::now();
+                let r = chain_resolve_inner(
+                    array, _mem_base, _fs_ptr, bl_addr, _save_fs, _save_array, _save_mem,
+                    setup_addr,
+                );
+                let d = t0.elapsed().as_nanos() as u64;
+                let extra = d.saturating_sub(clock_cost) * 1024;
+                jit.prof_resolve_ns.set(jit.prof_resolve_ns.get() + extra);
+                if jit.prof_last_fast.get() {
+                    jit.prof_resolve_fast_ns
+                        .set(jit.prof_resolve_fast_ns.get() + extra);
+                } else {
+                    jit.prof_resolve_slow_ns
+                        .set(jit.prof_resolve_slow_ns.get() + extra);
+                }
+                return r;
+            }
+        }
+        chain_resolve_inner(
+            array, _mem_base, _fs_ptr, bl_addr, _save_fs, _save_array, _save_mem, setup_addr,
+        )
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn chain_resolve_inner(
+    array: *mut u32,
+    _mem_base: *mut u8,
+    _fs_ptr: *mut u8,
+    bl_addr: u64,
+    _save_fs: u64,
+    _save_array: u64,
+    _save_mem: u64,
+    setup_addr: u64,
+) -> *mut u8 {
     // SAFETY: chamado só pelo código gerado durante `run_block`.
     unsafe {
         if CHAIN_JIT.is_null() {
             return core::ptr::null_mut();
         }
         let jit = &*CHAIN_JIT;
+        if jit.prof {
+            jit.prof_last_fast.set(false);
+        }
         jit.resolve_calls.set(jit.resolve_calls.get() + 1);
         if !jit.chaining {
             return core::ptr::null_mut();
@@ -449,10 +520,13 @@ unsafe extern "C" fn chain_resolve(
                 && ent.bl == bl_addr
                 && ent.eip == target_eip
                 && ent.epoch == cur_epoch
-                && (ent.is_dyn || ent.target.is_null())
             {
-                // Caminho rápido: saída dinâmica repetida ou recusa
-                // permanente — replica os efeitos laterais do caminho lento.
+                // Caminho rápido: recusa permanente, saída dinâmica
+                // repetida ou sucesso já validado pelo caminho lento
+                // (alvo regalloc/fora de alcance/já remendado — a 1ª
+                // passagem lenta grava a entrada; época+geração
+                // invalidam como antes) — replica os efeitos laterais
+                // do caminho lento.
                 if *array.add(W_DYN_EXIT) != 0 {
                     *array.add(W_DYN_EXIT) = 0;
                 }
@@ -466,6 +540,9 @@ unsafe extern "C" fn chain_resolve(
                     jit.chain_wrote_mem.set(jit.chain_wrote_mem.get() | ent.writes);
                 }
                 jit.resolve_fast.set(jit.resolve_fast.get() + 1);
+                if jit.prof {
+                    jit.prof_last_fast.set(true);
+                }
                 return ent.target;
             }
         }
@@ -477,6 +554,7 @@ unsafe extern "C" fn chain_resolve(
         }
         let c = &jit.blocks[cached as usize];
         if c.eip != target_eip {
+            jit.resolve_null_eip.set(jit.resolve_null_eip.get() + 1);
             return core::ptr::null_mut();
         }
         // O alvo não pode ter `imul`/`inc`/`dec` como PRIMEIRO flag-setter:
@@ -532,6 +610,7 @@ unsafe extern "C" fn chain_resolve(
         // compilação, o bloco está obsoleto (auto-patch). Sem tabela
         // (testes), pula a checagem — a arena é estática no teste.
         if !jit.epoch_table.is_null() && cur_epoch != c.page_epoch {
+            jit.resolve_null_epoch.set(jit.resolve_null_epoch.get() + 1);
             return core::ptr::null_mut();
         }
         // Alvo x87: os slots da FPU são sincronizados pelo `run_block` no
@@ -594,14 +673,41 @@ unsafe extern "C" fn chain_resolve(
         if target_is_regalloc || (c.has_x87 && jit.x87_patch_poisoned.get()) {
             // regalloc nunca remenda (cadeia entra pelo ptr); x87 com
             // despacho sem FPU já visto: devolve o alvo sem remendar.
+            // Cacheia o sucesso: as próximas chamadas desta aresta
+            // caem no caminho rápido (mesmo ponteiro devolvido).
             jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
+            let cache = &mut *jit.resolve_cache.get();
+            cache[cache_idx] = ResolveEntry {
+                bl: bl_addr,
+                eip: target_eip,
+                epoch: cur_epoch,
+                gen: jit.resolve_gen.get(),
+                target,
+                writes: c.writes_mem,
+                has_x87: c.has_x87,
+                is_dyn: false,
+                valid: true,
+            };
             return target;
         }
         if (word >> 26) == 0b000101 {
             let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
             let cur = (bl_addr as isize).wrapping_add((off as isize) * 4);
             if cur as u64 != setup_addr {
-                // Já remendado: devolve o alvo atual do `b`.
+                // Já remendado: devolve o alvo atual do `b` (e cacheia
+                // p/ as próximas — ex.: após um unpatch por veneno x87).
+                let cache = &mut *jit.resolve_cache.get();
+                cache[cache_idx] = ResolveEntry {
+                    bl: bl_addr,
+                    eip: target_eip,
+                    epoch: cur_epoch,
+                    gen: jit.resolve_gen.get(),
+                    target: cur as *mut u8,
+                    writes: c.writes_mem,
+                    has_x87: c.has_x87,
+                    is_dyn: false,
+                    valid: true,
+                };
                 return cur as *mut u8;
             }
             // Não remendado (aponta p/ o SETUP): remapeia p/ o alvo (mesmo
@@ -619,8 +725,23 @@ unsafe extern "C" fn chain_resolve(
                 flush_icache(bl_addr as *mut u8, 4);
             }
         } else {
+            jit.resolve_null_word.set(jit.resolve_null_word.get() + 1);
             return core::ptr::null_mut();
         }
+        // Sucesso (remendado ou fora do alcance do `b`): cacheia p/
+        // as próximas chamadas caírem no caminho rápido.
+        let cache = &mut *jit.resolve_cache.get();
+        cache[cache_idx] = ResolveEntry {
+            bl: bl_addr,
+            eip: target_eip,
+            epoch: cur_epoch,
+            gen: jit.resolve_gen.get(),
+            target,
+            writes: c.writes_mem,
+            has_x87: c.has_x87,
+            is_dyn: false,
+            valid: true,
+        };
         target
     }
 }
@@ -1468,6 +1589,12 @@ impl Jit {
             resolve_dynexit: core::cell::Cell::new(0),
             resolve_no_cache: core::cell::Cell::new(0),
             resolve_ok_unpatched_other: core::cell::Cell::new(0),
+            resolve_null_eip: core::cell::Cell::new(0),
+            resolve_null_epoch: core::cell::Cell::new(0),
+            resolve_null_word: core::cell::Cell::new(0),
+            prof_last_fast: core::cell::Cell::new(false),
+            prof_resolve_fast_ns: core::cell::Cell::new(0),
+            prof_resolve_slow_ns: core::cell::Cell::new(0),
             chain_wrote_mem: core::cell::Cell::new(false),
             chain_has_x87: core::cell::Cell::new(false),
             prof: std::env::var("EMU_PROF").is_ok(),
@@ -1476,6 +1603,9 @@ impl Jit {
             prof_runblock_ns: 0,
             prof_fpu_sync_ns: 0,
             prof_regs_sync_ns: 0,
+            prof_resolve_ns: core::cell::Cell::new(0),
+            prof_natbk_ns: [0; 4],
+            prof_natbk_n: [0; 4],
         }
     }
 
@@ -1532,6 +1662,25 @@ impl Jit {
         )
     }
 
+    /// Tempo amostrado (x1024) do resolvedor de encadeamento.
+    pub fn prof_resolve_ns(&self) -> u64 {
+        self.prof_resolve_ns.get()
+    }
+
+    /// Split rápido/lento do tempo amostrado do resolvedor.
+    pub fn prof_resolve_split(&self) -> (u64, u64) {
+        (
+            self.prof_resolve_fast_ns.get(),
+            self.prof_resolve_slow_ns.get(),
+        )
+    }
+
+    /// Buckets de `native` por tipo do bloco de entrada (ns extrapolados
+    /// x1024 + contagens cruas da amostra).
+    pub fn prof_native_buckets(&self) -> ([u64; 4], [u64; 4]) {
+        (self.prof_natbk_ns, self.prof_natbk_n)
+    }
+
     /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
     /// que entraram em x87 só pela cadeia) — diagnóstico.
     pub fn fpu_sync_stats(&self) -> (u64, u64, u64, u64) {
@@ -1548,8 +1697,9 @@ impl Jit {
     }
 
     /// (chamadas, recusas entry_eflags, remendos, x87 sem remendo, saídas
-    /// dinâmicas, sem cache, acertos rápidos) — diagnóstico.
-    pub fn resolve_stats(&self) -> (u64, u64, u64, u64, u64, u64, u64) {
+    /// dinâmicas, sem cache, acertos rápidos, nulls: eip/época/bl-não-B)
+    /// — diagnóstico.
+    pub fn resolve_stats(&self) -> (u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) {
         (
             self.resolve_calls.get(),
             self.resolve_refuse_entry_eflags.get(),
@@ -1558,6 +1708,9 @@ impl Jit {
             self.resolve_dynexit.get(),
             self.resolve_no_cache.get(),
             self.resolve_fast.get(),
+            self.resolve_null_eip.get(),
+            self.resolve_null_epoch.get(),
+            self.resolve_null_word.get(),
         )
     }
 
@@ -2014,7 +2167,24 @@ impl Jit {
             CHAIN_FPU = core::ptr::null_mut();
         }
         if let Some(t) = prof_native_t0 {
-            self.prof_native_ns += t.elapsed().as_nanos() as u64;
+            let ns = t.elapsed().as_nanos() as u64;
+            self.prof_native_ns += ns;
+            if prof_sample {
+                // Bucket pelo tipo do bloco de ENTRADA (a cadeia mistura
+                // tipos; é a atribuição disponível sem instrumentar o
+                // código gerado).
+                let b = if block_regalloc {
+                    0
+                } else if block_has_x87 {
+                    1
+                } else if touches_mem {
+                    2
+                } else {
+                    3
+                };
+                self.prof_natbk_ns[b] += ns * 1024;
+                self.prof_natbk_n[b] += 1;
+            }
         }
         if faulted {
             // Precise resume (§2 do design em

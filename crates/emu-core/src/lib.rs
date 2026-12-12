@@ -2672,6 +2672,10 @@ pub struct Machine {
     dbg_recent_writes: u64,
     dbg_timer_calls: u64,
     prof_loop_pre_ns: u64,
+    /// Sub-split amostrado (x1024) do `loop_pre`: do início do segmento
+    /// até depois de `schedule_threads`/timers/polls (o resto do
+    /// segmento é force_active/trap/trace/thunk/watch).
+    prof_pre_sched_ns: u64,
     /// Tempos do caminho de draw do HLE (só sob EMU_PROF): resolução
     /// em emit_draw e enqueue (emit_draw_resolved) por draw.
     prof_emit_resolve_ns: u64,
@@ -3299,6 +3303,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             dbg_recent_writes: 0,
             dbg_timer_calls: 0,
             prof_loop_pre_ns: 0,
+            prof_pre_sched_ns: 0,
             prof_emit_resolve_ns: 0,
             prof_emit_enqueue_ns: 0,
             prof_post_ns_raw: 0,
@@ -4429,6 +4434,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     }
                 }
             }
+            if let Some(t0) = seg_t0 {
+                self.prof_pre_sched_ns += t0.elapsed().as_nanos() as u64 * 1024;
+            }
             // Hack de diagnóstico (`EMU_FORCE_ACTIVE`): força a flag de cena
             // ativa (`0x631f3c=1` + estágio 3) a cada fatia, para verificar se a
             // inatividade é o que impede o `BeginScene`.
@@ -5528,6 +5536,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .as_ref()
                 .map(|j| j.prof_timings())
                 .unwrap_or((0, 0, 0, 0, 0));
+            let (p_res, (p_resf, p_ress), (p_bk, p_bkn)) = self
+                .jit
+                .as_ref()
+                .map(|j| {
+                    (
+                        j.prof_resolve_ns(),
+                        j.prof_resolve_split(),
+                        j.prof_native_buckets(),
+                    )
+                })
+                .unwrap_or((0, (0, 0), ([0; 4], [0; 4])));
             let wall = self.prof_wall0.elapsed().as_nanos() as u64;
             let accounted = self.prof_jit_ns + self.prof_interp_ns + self.prof_hle_ns;
             let gpu = self
@@ -5537,7 +5556,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={}) interp={} hle={} loop_other={} loop_pre={} post={} glue={} emitres={} emitenq={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={} resolve={} resf={} ress={} natbk={}/{}/{}/{} natn={}/{}/{}/{}) interp={} hle={} loop_other={} loop_pre={} presched={} post={} glue={} emitres={} emitenq={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
@@ -5545,10 +5564,22 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 s(p_rb),
                 s(p_fpu),
                 s(p_regs),
+                s(p_res),
+                s(p_resf),
+                s(p_ress),
+                s(p_bk[0]),
+                s(p_bk[1]),
+                s(p_bk[2]),
+                s(p_bk[3]),
+                p_bkn[0],
+                p_bkn[1],
+                p_bkn[2],
+                p_bkn[3],
                 s(self.prof_interp_ns),
                 s(self.prof_hle_ns),
                 s(wall.saturating_sub(accounted)),
                 s(self.prof_loop_pre_ns),
+                s(self.prof_pre_sched_ns),
                 s(self.prof_post_ns_raw * 1024),
                 s(self.prof_interp_glue_ns_raw * 1024),
                 s(self.prof_emit_resolve_ns),
@@ -5704,7 +5735,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={} sset={}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={} sset={} nulls={}/{}/{}",
                 jit.block_count(),
                 jit.average_insn_per_block(),
                 jit.dispatch_count(),
@@ -5718,7 +5749,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 jit.fpu_sync_stats().0,
                 jit.fpu_sync_stats().1,
                 jit.fpu_sync_stats().2,
-                jit.fpu_sync_stats().3
+                jit.fpu_sync_stats().3,
+                jit.resolve_stats().7,
+                jit.resolve_stats().8,
+                jit.resolve_stats().9
             );
         }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
