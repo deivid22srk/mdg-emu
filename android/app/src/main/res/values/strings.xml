@@ -326,6 +326,41 @@
     <string name="controls_layout">Layout e toque</string>
     <string name="controls_gamepad_none">Nenhum gamepad conectado.</string>
     <string name="controls_gamepad_connected">Conectado: %1$s</string>
+    <string name="controls_gamepad_id">ID %1$d</string>
+    <string name="controls_gamepad_open">Configurar controle físico</string>
+    <string name="controls_gamepad_open_summary">Detecção, controle ativo, mapeamento e teste de entrada.</string>
+
+    <!-- Controle físico -->
+    <string name="physical_gamepad_title">Controle físico</string>
+    <string name="physical_gamepad_devices">Controles detectados</string>
+    <string name="physical_gamepad_auto">Automático (primeiro conectado)</string>
+    <string name="physical_gamepad_active">Ativo</string>
+    <string name="physical_gamepad_buttons">Botões</string>
+    <string name="physical_gamepad_axes">Eixos</string>
+    <string name="physical_gamepad_unbound">Não vinculado</string>
+    <string name="physical_gamepad_listening">Aperte um botão do controle…</string>
+    <string name="physical_gamepad_listening_axis">Mova um eixo do controle…</string>
+    <string name="physical_gamepad_cancel">Cancelar</string>
+    <string name="physical_gamepad_reset">Restaurar padrão</string>
+    <string name="physical_gamepad_test">Teste de entrada</string>
+    <string name="physical_gamepad_test_hint">Aperte um botão ou mova um eixo para ver aqui.</string>
+    <string name="physical_gamepad_test_last">Última entrada: %1$s</string>
+    <string name="physical_gamepad_triggers_note">Os gatilhos analógicos (L2/R2) sempre vão para L/R; os botões de clique dos analógicos (L3/R3) não têm ação no jogo.</string>
+    <string name="physical_button_dpad_up">D-pad para cima</string>
+    <string name="physical_button_dpad_down">D-pad para baixo</string>
+    <string name="physical_button_dpad_left">D-pad para esquerda</string>
+    <string name="physical_button_dpad_right">D-pad para direita</string>
+    <string name="physical_button_a">Botão A</string>
+    <string name="physical_button_b">Botão B</string>
+    <string name="physical_button_x">Botão X</string>
+    <string name="physical_button_y">Botão Y</string>
+    <string name="physical_button_shoulder_l">Ombro esquerdo (L1)</string>
+    <string name="physical_button_shoulder_r">Ombro direito (R1)</string>
+    <string name="physical_button_start">Start</string>
+    <string name="physical_button_select">Select</string>
+    <string name="physical_stick_left">Analógico esquerdo</string>
+    <string name="physical_stick_right">Analógico direito</string>
+    <string name="physical_stick_axis">%1$s — eixo %2$s</string>
     <string name="controls_note_input">A prévia é interativa e as preferências são reais.</string>
     <string name="controls_input_limitation">Limitação atual: o backend Android de entrada ainda não encaminha os controles ao guest. O JNI recebe os eventos, mas o mapeamento para o jogo ainda está em desenvolvimento.</string>
 

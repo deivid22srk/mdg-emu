@@ -54,6 +54,15 @@ data class AppSettings(
     val activeControlProfileByMode: Map<ControlMode, String> = emptyMap(),
     /** Perfil ativo por jogo (chave do jogo → id do perfil). */
     val controlProfileByGame: Map<String, String> = emptyMap(),
+     * Mapeamento do controle físico (botões/eixos → ações do guest).
+     * O padrão é o mapeamento de hoje; editar não muda o overlay virtual.
+     */
+    val physicalGamepadMapping: PhysicalGamepadMapping = PhysicalGamepadMapping.default(),
+    /**
+     * Controle físico ativo (id do [InputDevice]) quando há mais de um;
+     * -1 = automático (qualquer controle conectado vale).
+     */
+    val physicalGamepadActiveId: Int = -1,
     /** Overrides por jogo (cpu/fps/resolução/tamanho do touch/args/modo/layouts). */
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
     /**

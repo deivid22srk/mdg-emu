@@ -62,6 +62,7 @@ fun ControlsScreen(
     onBack: () -> Unit,
     // Abrir a lista de perfis (rota `controlProfiles`).
     onOpenControlProfiles: () -> Unit = {},
+    onOpenPhysicalGamepad: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     // effectiveFor aloca um EffectiveSettings novo; cacheia por settings/jogo.
@@ -97,7 +98,12 @@ fun ControlsScreen(
                         ControlsPreview(effective)
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                        ControlsSettings(settings, viewModel, onOpenControlProfiles)
+                        ControlsSettings(
+                            settings,
+                            viewModel,
+                            onOpenControlProfiles,
+                            onOpenPhysicalGamepad,
+                        )
                     }
                 }
             } else {
@@ -109,7 +115,12 @@ fun ControlsScreen(
                 ) {
                     ControlsPreview(effective)
                     Spacer(Modifier.height(MaterialTheme.spacing.xl))
-                    ControlsSettings(settings, viewModel, onOpenControlProfiles)
+                    ControlsSettings(
+                        settings,
+                        viewModel,
+                        onOpenControlProfiles,
+                        onOpenPhysicalGamepad,
+                    )
                     Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
                 }
             }
@@ -175,12 +186,14 @@ private fun ControlsSettings(
     settings: AppSettings,
     viewModel: AppViewModel,
     onOpenControlProfiles: () -> Unit,
+    onOpenPhysicalGamepad: () -> Unit,
 ) {
     // Lista ao vivo (fluxo do ViewModel): conectar/desconectar um
     // controle atualiza aqui sem reabrir a tela. Antes era um
     // `remember { connectedGamepads() }` — foto do momento em que a
-    // tela abriu.
-    val gamepads by viewModel.connectedGamepadNames.collectAsStateWithLifecycle()
+    // tela abriu. A lista carrega o id: dois controles iguais têm o
+    // mesmo nome, e só o id distingue um do outro.
+    val gamepads by viewModel.connectedGamepads.collectAsStateWithLifecycle()
 
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.profiles_title)) {
@@ -217,20 +230,34 @@ private fun ControlsSettings(
                     )
                 }
             } else {
-                gamepads.forEach { name ->
+                gamepads.forEach { device ->
                     Row(
                         modifier = Modifier.padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Filled.Gamepad, contentDescription = null)
                         Spacer(Modifier.width(MaterialTheme.spacing.lg))
-                        Text(
-                            text = stringResource(R.string.controls_gamepad_connected, name),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.controls_gamepad_connected, device.name),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.controls_gamepad_id, device.id),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
+            ValueRow(
+                title = stringResource(R.string.controls_gamepad_open),
+                value = "",
+                summary = stringResource(R.string.controls_gamepad_open_summary),
+                onClick = onOpenPhysicalGamepad,
+                trailingIcon = Icons.Filled.ChevronRight,
+            )
         }
         Surface(
             shape = MaterialTheme.shapes.large,

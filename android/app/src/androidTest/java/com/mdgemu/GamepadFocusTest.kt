@@ -12,11 +12,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyPress
+import com.mdgemu.data.ControlMode
+import com.mdgemu.ui.screens.gamepadOverlayVisible
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -91,5 +95,43 @@ class GamepadFocusTest {
 
         play.performKeyPress(Key.Enter)
         composeRule.runOnIdle { assertEquals(2, clicks) }
+    }
+
+    /**
+     * Auto-hide do overlay virtual, no nível da composição: a decisão é a
+     * mesma função pura que o [com.mdgemu.ui.screens.GameScreen] usa
+     * ([gamepadOverlayVisible]), alimentada pelo fluxo
+     * `physicalGamepadConnected` — cuja matriz (0/1/2 controles, volta ao
+     * desconectar) está no [GamepadConnectionTest]. Aqui o que se prova é
+     * que a decisão vira presença/ausência do overlay na tela: 0 controles
+     * mostra, 1 ou 2 escondem, desconectar mostra de novo.
+     */
+    @Test
+    fun overlayHidesWithAnyGamepadAndReturnsOnDisconnect() {
+        var connectedCount by mutableIntStateOf(0)
+        composeRule.setContent {
+            Column {
+                if (gamepadOverlayVisible(
+                        touchControlsEnabled = true,
+                        controlMode = ControlMode.GAMEPAD,
+                        physicalGamepadConnected = connectedCount > 0,
+                        gamepadEnabled = true,
+                    )
+                ) {
+                    Text("Overlay virtual")
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Overlay virtual").assertIsDisplayed()
+
+        composeRule.runOnIdle { connectedCount = 1 }
+        composeRule.onNodeWithText("Overlay virtual").assertDoesNotExist()
+
+        composeRule.runOnIdle { connectedCount = 2 }
+        composeRule.onNodeWithText("Overlay virtual").assertDoesNotExist()
+
+        composeRule.runOnIdle { connectedCount = 0 }
+        composeRule.onNodeWithText("Overlay virtual").assertIsDisplayed()
     }
 }

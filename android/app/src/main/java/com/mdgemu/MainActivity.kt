@@ -102,12 +102,80 @@ class MainActivity : ComponentActivity() {
     }
 
     /** O pad vai para o guest só com o jogo rodando e sem a UI o capturar. */
-    private fun routeToGuest(): Boolean =
+    private fun routeToGuest(deviceId: Int = -1): Boolean =
         GamepadInput.routeToGuest(
             gamepadEnabled = viewModel.settings.value.gamepadEnabled,
             gameRunning = viewModel.gameSession.state is GameRuntimeState.Running,
             uiCapture = viewModel.gamepadUiCapture.value,
+            deviceId = deviceId,
+            activeDeviceId = viewModel.settings.value.physicalGamepadActiveId,
         )
+
+    /** Mapeamento físico atual (botões/eixos → ações do guest). */
+    private fun physicalMapping() = viewModel.settings.value.physicalGamepadMapping
+
+    /**
+     * Relata uma tecla do controle à sonda da tela de controle físico
+     * (só com a sonda ligada, só tecla de gamepad, só o pressionar).
+     */
+    private fun reportProbeKey(event: KeyEvent) {
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return
+        if (event.source and (InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_JOYSTICK) == 0) return
+        viewModel.reportGamepadProbeEvent(
+            GamepadProbeEvent(label = GamepadInput.keyLabel(event.keyCode)),
+        )
+    }
+
+    /**
+     * Relata o eixo dominante à sonda (só quando muda de eixo ou o valor
+     * quantizado anda ≥ 0,1, para não inundar a UI a cada evento).
+     */
+    private var lastProbeAxis: Int? = null
+    private var lastProbeAxisValue = 0f
+
+    private fun reportProbeMotion(event: MotionEvent) {
+        val axis = GamepadInput.dominantAxis(stickAxisValues(event), 0.2f) ?: return
+        val value = (event.getAxisValue(axis) * 100f).let {
+            kotlin.math.round(it) / 100f
+        }
+        if (axis != lastProbeAxis || kotlin.math.abs(value - lastProbeAxisValue) >= 0.1f) {
+            lastProbeAxis = axis
+            lastProbeAxisValue = value
+            viewModel.reportGamepadProbeEvent(
+                GamepadProbeEvent(
+                    label = GamepadInput.axisLabel(axis),
+                    detail = String.format(java.util.Locale.US, "%.2f", value),
+                ),
+            )
+        }
+    }
+
+    /**
+     * Valores dos eixos que interessam à sonda/captura (analógicos, hat e
+     * gatilhos). A captura de eixo só aceita os de analógico/hat — o
+     * gatilho é botão, não eixo de analógico.
+     */
+    private fun stickAxisValues(event: MotionEvent): Map<Int, Float> = mapOf(
+        MotionEvent.AXIS_X to event.getAxisValue(MotionEvent.AXIS_X),
+        MotionEvent.AXIS_Y to event.getAxisValue(MotionEvent.AXIS_Y),
+        MotionEvent.AXIS_Z to event.getAxisValue(MotionEvent.AXIS_Z),
+        MotionEvent.AXIS_RZ to event.getAxisValue(MotionEvent.AXIS_RZ),
+        MotionEvent.AXIS_HAT_X to event.getAxisValue(MotionEvent.AXIS_HAT_X),
+        MotionEvent.AXIS_HAT_Y to event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+        MotionEvent.AXIS_LTRIGGER to event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+        MotionEvent.AXIS_RTRIGGER to event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+    )
+
+    private fun capturableAxisValues(event: MotionEvent): Map<Int, Float> = mapOf(
+        MotionEvent.AXIS_X to event.getAxisValue(MotionEvent.AXIS_X),
+        MotionEvent.AXIS_Y to event.getAxisValue(MotionEvent.AXIS_Y),
+        MotionEvent.AXIS_Z to event.getAxisValue(MotionEvent.AXIS_Z),
+        MotionEvent.AXIS_RZ to event.getAxisValue(MotionEvent.AXIS_RZ),
+        MotionEvent.AXIS_RX to event.getAxisValue(MotionEvent.AXIS_RX),
+        MotionEvent.AXIS_RY to event.getAxisValue(MotionEvent.AXIS_RY),
+        MotionEvent.AXIS_HAT_X to event.getAxisValue(MotionEvent.AXIS_HAT_X),
+        MotionEvent.AXIS_HAT_Y to event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+    )
 
     /**
      * Tecla de gamepad em modo guest é capturada AQUI, antes da View: o
@@ -124,10 +192,11 @@ class MainActivity : ComponentActivity() {
     // dispatcher) interceptando antes só as teclas do modo guest.
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val control = GamepadInput.controlFor(event.keyCode)
+        reportProbeKey(event)
+        val control = GamepadInput.controlFor(event.keyCode, physicalMapping())
         if (control != null &&
             viewModel.settings.value.gamepadEnabled &&
-            routeToGuest()
+            routeToGuest(event.deviceId)
         ) {
             viewModel.sendGamepadInput(control, event.action == KeyEvent.ACTION_DOWN)
             return true
@@ -141,7 +210,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!viewModel.settings.value.gamepadEnabled) return super.onKeyDown(keyCode, event)
-        if (!routeToGuest()) {
+        if (!routeToGuest(event.deviceId)) {
             return when (keyCode) {
                 // B volta: dispara o back dispatcher (BackHandler dos
                 // diálogos/drawer/telas) em vez de ir para o guest.
@@ -157,14 +226,15 @@ class MainActivity : ComponentActivity() {
                 else -> super.onKeyDown(keyCode, event)
             }
         }
-        val control = GamepadInput.controlFor(event.keyCode) ?: return super.onKeyDown(keyCode, event)
+        val control = GamepadInput.controlFor(event.keyCode, physicalMapping())
+            ?: return super.onKeyDown(keyCode, event)
         viewModel.sendGamepadInput(control, true)
         return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (!viewModel.settings.value.gamepadEnabled) return super.onKeyUp(keyCode, event)
-        if (!routeToGuest()) {
+        if (!routeToGuest(event.deviceId)) {
             return when (keyCode) {
                 KeyEvent.KEYCODE_BUTTON_B -> true
                 KeyEvent.KEYCODE_BUTTON_A ->
@@ -172,7 +242,8 @@ class MainActivity : ComponentActivity() {
                 else -> super.onKeyUp(keyCode, event)
             }
         }
-        val control = GamepadInput.controlFor(event.keyCode) ?: return super.onKeyUp(keyCode, event)
+        val control = GamepadInput.controlFor(event.keyCode, physicalMapping())
+            ?: return super.onKeyUp(keyCode, event)
         viewModel.sendGamepadInput(control, false)
         return true
     }
@@ -182,7 +253,17 @@ class MainActivity : ComponentActivity() {
         if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) {
             return super.onGenericMotionEvent(event)
         }
-        if (!routeToGuest()) {
+        // Captura de eixo (tela de controle físico): o movimento vira o
+        // vínculo, não vai ao guest nem move o foco da UI. Sem movimento
+        // acima do limiar o evento é consumido do mesmo jeito — senão o
+        // analógico mexeria o foco enquanto o usuário espera para vincular.
+        if (viewModel.axisCaptureTarget.value != null) {
+            GamepadInput.dominantAxis(capturableAxisValues(event))
+                ?.let { viewModel.completeAxisCapture(it) }
+            return true
+        }
+        reportProbeMotion(event)
+        if (!routeToGuest(event.deviceId)) {
             // Na UI, o D-pad por eixo hat (alguns controles não mandam
             // KEYCODE_DPAD_*) vira D-pad sintético para mover o foco.
             // Só na borda (entrar/sair de uma direção), para não repetir
@@ -199,16 +280,20 @@ class MainActivity : ComponentActivity() {
         val r = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
         viewModel.sendGamepadInput(EmuInput.SHOULDER_L, l > 0.5f)
         viewModel.sendGamepadInput(EmuInput.SHOULDER_R, r > 0.5f)
-        // Analógicos físicos: mesmos eixos/zona morta do virtual (ver EmuInput).
+        // Analógicos físicos: eixos do mapeamento do usuário (padrão X/Y
+        // e Z/RZ), mesma zona morta do virtual (ver EmuInput).
+        val mapping = physicalMapping()
+        val (leftX, leftY) = mapping.stickAxes(EmuInput.STICK_LEFT)
+        val (rightX, rightY) = mapping.stickAxes(EmuInput.STICK_RIGHT)
         sendStickAxis(
             EmuInput.STICK_LEFT,
-            event.getAxisValue(MotionEvent.AXIS_X),
-            event.getAxisValue(MotionEvent.AXIS_Y),
+            event.getAxisValue(leftX),
+            event.getAxisValue(leftY),
         )
         sendStickAxis(
             EmuInput.STICK_RIGHT,
-            event.getAxisValue(MotionEvent.AXIS_Z),
-            event.getAxisValue(MotionEvent.AXIS_RZ),
+            event.getAxisValue(rightX),
+            event.getAxisValue(rightY),
         )
         return true
     }

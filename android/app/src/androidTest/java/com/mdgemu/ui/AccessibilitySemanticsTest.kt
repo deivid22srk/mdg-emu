@@ -3,7 +3,6 @@ package com.mdgemu.ui
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Slider
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsToggleable
