@@ -1,0 +1,141 @@
+# Validação do sb4.exe (The SpongeBob SquarePants Movie, PC/D3D8) em ARM64.
+#
+# Roda no runner `ubuntu-24.04-arm` com o JIT x86→AArch64 em modo
+# JIT-only (`EMU_JIT_ONLY=1`): nenhuma instrução pode executar no
+# interpretador — instrução sem suporte no JIT para com erro claro
+# (endereço + opcode) e o job falha. Não usa `EMU_JIT_VERIFY` (ele
+# reexecuta o interpretador por construção) nem o `EMU_POKE_AT` do
+# Madagascar.
+#
+# O jogo NÃO está no git: ele vive como asset `SB.zip` da release
+# privada `game-assets` deste repositório (o repo é privado; só quem
+# tem acesso ao repo vê a release), mesmo esquema do MD.zip do
+# Madagascar em `game-arm.yml`. Se o asset ainda não existir, o passo
+# de download falha com o erro do `gh release download` — é preciso
+# subir o `SB.zip` (a pasta do jogo zipada) para a release
+# `game-assets` antes do primeiro run verde.
+#
+# Disparo manual (workflow_dispatch) com orçamento configurável.
+# Custo: o repositório é privado — minutos ARM são cobrados.
+
+name: SpongeBob AArch64 (JIT-only)
+
+on:
+  # O push (só quando este arquivo muda) registra o workflow no GitHub:
+  # um workflow só de workflow_dispatch que nunca rodou não pode ser
+  # disparado pela API (404) — mesmo motivo do game-arm.yml.
+  push:
+    branches: [feature/spongebob-movie-support]
+    paths:
+      - ".github/workflows/spongebob-arm.yml"
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Orçamento de instruções (ex.: 50000000, 300000000)"
+        type: string
+        required: false
+        default: "300000000"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  spongebob-arm:
+    name: Rodar sb4.exe com JIT-only em ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.100.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: spongebob-arm
+
+      - name: Instalar Vulkan por software (lavapipe), PIL e unzip
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools python3-pil unzip
+
+      - name: Baixar o jogo (asset SB.zip da release game-assets)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download game-assets --pattern 'SB.zip' --dir .
+          ls -lh SB.zip
+          mkdir -p game
+          unzip -q SB.zip -d game
+          find game -iname 'sb4.exe' | head
+
+      - name: Rodar sb4.exe JIT-only e capturar screenshot
+        env:
+          EMU_JIT_ONLY: "1"
+          EMU_VULKAN: "1"
+        run: |
+          set -euo pipefail
+          # Sem EMU_JIT_VERIFY de propósito: o verify roda o
+          # interpretador a cada bloco. Sem EMU_POKE_AT: nada de poke
+          # do modo do Madagascar — o jogo anda com o que ele mesmo faz.
+          BUDGET="${{ inputs.budget }}"
+          [ -n "$BUDGET" ] || BUDGET=300000000
+          EXE="$(find game -iname 'sb4.exe' | head -n1)"
+          [ -n "$EXE" ] || { echo "sb4.exe nao encontrado no SB.zip"; exit 1; }
+          cargo build -q -p emu-cli --profile fastdev
+          mkdir -p out/spongebob
+          set +e
+          EMU_BUDGET="$BUDGET" \
+          EMU_STATUS_EVERY=50000000 \
+          EMU_SCREENSHOT="$PWD/out/spongebob/screenshot.png" \
+            ./target/fastdev/emu run "$EXE" > out/spongebob/run.log 2>&1
+          echo "emu_exit=$?" >> out/spongebob/report.txt
+          set -e
+          tail -n 30 out/spongebob/run.log || true
+
+      - name: Exigir zero instruções interpretadas e sem erro JIT-only
+        run: |
+          set -euo pipefail
+          cat out/spongebob/report.txt
+          # A última linha [jit] é a prova: interp_instructions tem que
+          # ser exatamente 0 (o contador só anda quando o interpretador
+          # executa uma instrução de verdade).
+          LINE="$(grep '^\[jit\] interp_instructions=' out/spongebob/run.log | tail -n1 || true)"
+          echo "ultima linha: $LINE"
+          case "$LINE" in
+            *"interp_instructions=0 "*) ;;
+            *) echo "FALHA: interp_instructions != 0 (ou linha ausente)"; exit 1 ;;
+          esac
+          if grep -q "JIT-only:" out/spongebob/run.log; then
+            echo "FALHA: instrução sem suporte no JIT (ver run.log)"
+            grep "JIT-only:" out/spongebob/run.log | head
+            exit 1
+          fi
+          if [ -f out/spongebob/screenshot.png ]; then
+            python3 - out/spongebob/screenshot.png <<'PY'
+          import sys
+          from PIL import Image
+          im = Image.open(sys.argv[1]).convert("RGB")
+          px = list(im.getdata())
+          nonblack = sum(1 for r, g, b in px if r > 8 or g > 8 or b > 8)
+          print(f"screenshot: {im.size} pixels_nao_pretos={100.0*nonblack/len(px):.1f}%")
+          PY
+          else
+            echo "AVISO: sem screenshot (sem Vulkan utilizável no runner?)"
+          fi
+
+      - name: Publicar log, relatório e screenshot
+        if: always()
+        continue-on-error: true # Cota de artefatos pode estar cheia; o resultado do jogo é o que importa.
+        uses: actions/upload-artifact@v4
+        with:
+          name: spongebob-arm-run
+          path: out/spongebob/
+          if-no-files-found: warn
+          retention-days: 30
