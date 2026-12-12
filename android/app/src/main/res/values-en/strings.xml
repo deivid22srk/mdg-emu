@@ -16,6 +16,7 @@
     <string name="action_clear">Clear</string>
     <string name="action_close">Close</string>
     <string name="action_continue">Continue</string>
+    <string name="action_discard">Discard</string>
     <string name="action_done">Done</string>
     <string name="action_more">More actions</string>
     <string name="action_quit_game">Quit</string>
@@ -100,6 +101,11 @@
     <string name="convert_done">%1$s converted</string>
     <string name="convert_failed_title">Conversion failed</string>
     <string name="convert_back_to_library">Back to library</string>
+    <string name="convert_cancel_confirm_title">Cancel the conversion?</string>
+    <string name="convert_cancel_confirm_body">The partial file will be deleted and the conversion will have to start over.</string>
+    <string name="convert_cancel_action">Cancel conversion</string>
+    <string name="convert_discard_confirm_title">Discard changes?</string>
+    <string name="convert_discard_confirm_body">The chosen name and cover will be lost.</string>
     <string name="filter_favorites">Favorites</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>
@@ -248,6 +254,8 @@
     <string name="game_settings_override_touch_summary">When off, uses the global scale.</string>
     <string name="game_settings_effective">Effective: CPU %1$s · %2$s · %3$s</string>
     <string name="game_settings_reset">Use global only</string>
+    <string name="game_settings_reset_confirm_title">Reset this game\'s settings?</string>
+    <string name="game_settings_reset_confirm_body">This game\'s settings go back to following the global ones. Global settings don\'t change.</string>
     <string name="game_settings_autosave">Saved automatically.</string>
     <string name="game_settings_cmdline">Command line</string>
     <string name="game_settings_cmdline_summary">Arguments passed to the game at launch. E.g. Antz Extreme Racing needs -C2. Empty = none.</string>
@@ -296,6 +304,7 @@
     <string name="name_entry_confirm_enter">Confirm with ENTER at the end</string>
     <string name="name_entry_send">Type</string>
     <string name="name_entry_cancel">Cancel</string>
+    <string name="name_entry_unsupported_chars">No matching key — will not be typed: %1$s</string>
     <string name="game_finished_title">Game ended</string>
     <string name="game_finished_body">The core returned. Go back to the library whenever you want.</string>
     <string name="game_native_missing_title">Native core missing</string>
@@ -337,6 +346,8 @@
     <string name="about_copy_logs">Copy</string>
     <string name="about_export_success">Log exported.</string>
     <string name="about_export_error">Could not export the log.</string>
+    <string name="about_copy_success">Log copied.</string>
+    <string name="about_copy_error">Could not copy the log.</string>
     <string name="about_source">Source code</string>
     <string name="about_source_body">The project is built in Rust (core) and Kotlin/Compose (app).</string>
     <string name="about_open_source">Open on GitHub</string>

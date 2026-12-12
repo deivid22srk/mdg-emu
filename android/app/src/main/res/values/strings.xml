@@ -21,6 +21,7 @@
     <string name="action_clear">Limpar</string>
     <string name="action_close">Fechar</string>
     <string name="action_continue">Continuar</string>
+    <string name="action_discard">Descartar</string>
     <string name="action_done">Concluir</string>
     <string name="action_more">Mais ações</string>
     <string name="action_quit_game">Sair</string>
@@ -107,6 +108,11 @@
     <string name="convert_done">%1$s convertido</string>
     <string name="convert_failed_title">A conversão falhou</string>
     <string name="convert_back_to_library">Voltar para a biblioteca</string>
+    <string name="convert_cancel_confirm_title">Cancelar a conversão?</string>
+    <string name="convert_cancel_confirm_body">O arquivo parcial será apagado e a conversão terá que recomeçar do início.</string>
+    <string name="convert_cancel_action">Cancelar conversão</string>
+    <string name="convert_discard_confirm_title">Descartar as alterações?</string>
+    <string name="convert_discard_confirm_body">O nome e a capa escolhidos serão perdidos.</string>
     <string name="filter_favorites">Favoritos</string>
     <string name="sort_name">Nome</string>
     <string name="sort_recent">Recentes</string>
@@ -258,6 +264,8 @@
     <string name="game_settings_override_touch_summary">Quando desligado, usa a escala global.</string>
     <string name="game_settings_effective">Efetivo: CPU %1$s · %2$s · %3$s</string>
     <string name="game_settings_reset">Usar só o global</string>
+    <string name="game_settings_reset_confirm_title">Redefinir os ajustes deste jogo?</string>
+    <string name="game_settings_reset_confirm_body">Os ajustes deste jogo voltam a seguir o global. Os ajustes globais não mudam.</string>
     <string name="game_settings_autosave">Salvo automaticamente.</string>
     <string name="game_settings_cmdline">Linha de comando</string>
     <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
@@ -310,6 +318,7 @@
     <string name="name_entry_confirm_enter">Confirmar com ENTER no final</string>
     <string name="name_entry_send">Digitar</string>
     <string name="name_entry_cancel">Cancelar</string>
+    <string name="name_entry_unsupported_chars">Sem tecla correspondente — não serão digitados: %1$s</string>
     <string name="game_finished_title">Jogo encerrado</string>
     <string name="game_finished_body">O núcleo retornou. Volte para a biblioteca quando quiser.</string>
     <string name="game_native_missing_title">Núcleo nativo ausente</string>
@@ -353,6 +362,8 @@
     <string name="about_copy_logs">Copiar</string>
     <string name="about_export_success">Log exportado.</string>
     <string name="about_export_error">Não foi possível exportar o log.</string>
+    <string name="about_copy_success">Log copiado.</string>
+    <string name="about_copy_error">Não foi possível copiar o log.</string>
     <string name="about_source">Código-fonte</string>
     <string name="about_source_body">O projeto é desenvolvido em Rust (núcleo) e Kotlin/Compose (app).</string>
     <string name="about_open_source">Abrir no GitHub</string>

@@ -4,6 +4,7 @@ package com.mdgemu.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +41,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,8 +78,11 @@ import kotlinx.coroutines.withContext
  * - [ConvertState.Failed]: erro + voltar;
  * - [ConvertState.Idle]: nada para converter — volta sozinha.
  *
- * Voltar no meio da conversão cancela (o conversor apaga o ISO parcial),
- * como o Cancelar.
+ * Voltar no meio da conversão pede confirmação e cancela (o conversor
+ * apaga o ISO parcial), como o Cancelar; com nome/capa editados, pede
+ * confirmação antes de descartar. O voltar do sistema e o botão da barra
+ * passam pelo mesmo caminho — sem isso, o gesto voltava direto e a
+ * conversão continuava rodando em segundo plano.
  */
 @Composable
 fun ConvertScreen(
@@ -88,13 +96,24 @@ fun ConvertScreen(
         if (convertState is ConvertState.Idle) onBack()
     }
 
+    var showCancelDialog by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
     val onBackPressed: () -> Unit = {
-        if (convertState is ConvertState.Running) {
-            viewModel.cancelConvert()
-        } else {
-            viewModel.dismissConvertState()
+        when (convertBackAction(convertState)) {
+            ConvertBackAction.CONFIRM_CANCEL -> showCancelDialog = true
+            ConvertBackAction.CONFIRM_DISCARD -> showDiscardDialog = true
+            ConvertBackAction.BACK -> {
+                viewModel.dismissConvertState()
+                onBack()
+            }
         }
-        onBack()
+    }
+
+    // Sem isto, o gesto de voltar (e o predictive back) saía da tela sem
+    // cancelar a conversão nem avisar da edição descartada.
+    BackHandler(enabled = convertState !is ConvertState.Idle) {
+        onBackPressed()
     }
 
     Scaffold(
@@ -131,6 +150,7 @@ fun ConvertScreen(
             )
             is ConvertState.Failed -> ConvertFailed(
                 state = state,
+                viewModel = viewModel,
                 onBack = onBackPressed,
                 modifier = Modifier.fillMaxSize().padding(inner),
             )
@@ -138,6 +158,27 @@ fun ConvertScreen(
                 // Volta via LaunchedEffect.
             }
         }
+    }
+
+    if (showCancelDialog) {
+        ConfirmCancelConvertDialog(
+            onConfirm = {
+                showCancelDialog = false
+                viewModel.cancelConvert()
+                onBack()
+            },
+            onDismiss = { showCancelDialog = false },
+        )
+    }
+    if (showDiscardDialog) {
+        ConfirmDiscardConvertDialog(
+            onConfirm = {
+                showDiscardDialog = false
+                viewModel.dismissConvertState()
+                onBack()
+            },
+            onDismiss = { showDiscardDialog = false },
+        )
     }
 }
 
@@ -419,6 +460,7 @@ private fun ConvertDone(
 @Composable
 private fun ConvertFailed(
     state: ConvertState.Failed,
+    viewModel: AppViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -445,7 +487,16 @@ private fun ConvertFailed(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                // Tentar de novo sem perder o trabalho: retryConvert volta
+                // à edição com o nome e a capa escolhidos e recomeça.
+                Button(
+                    onClick = { viewModel.retryConvert() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_retry))
+                }
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
+                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.action_back))
                 }
             }
@@ -489,4 +540,82 @@ private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+/** O que o voltar faz no estado atual da conversão (puro, ver ConvertBackActionTest). */
+internal enum class ConvertBackAction {
+    /** Volta direto (o estado é descartado, sem perda de trabalho). */
+    BACK,
+
+    /** Conversão em andamento: confirmar antes de cancelar de verdade. */
+    CONFIRM_CANCEL,
+
+    /** Edição com nome/capa alterados: confirmar antes de descartar. */
+    CONFIRM_DISCARD,
+}
+
+/** Edição "suja": nome diferente do detectado ou capa escolhida. */
+internal fun isConvertEditingDirty(
+    gameName: String,
+    detectedName: String,
+    hasCover: Boolean,
+): Boolean = gameName != detectedName || hasCover
+
+internal fun convertBackAction(state: ConvertState): ConvertBackAction = when (state) {
+    is ConvertState.Running -> ConvertBackAction.CONFIRM_CANCEL
+    is ConvertState.Editing -> if (
+        isConvertEditingDirty(state.gameName, state.detectedName, state.coverUri != null)
+    ) {
+        ConvertBackAction.CONFIRM_DISCARD
+    } else {
+        ConvertBackAction.BACK
+    }
+
+    else -> ConvertBackAction.BACK
+}
+
+/** Confirmação antes de cancelar a conversão em andamento. */
+@Composable
+internal fun ConfirmCancelConvertDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.convert_cancel_confirm_title)) },
+        text = { Text(stringResource(R.string.convert_cancel_confirm_body)) },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.convert_cancel_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_continue))
+            }
+        },
+    )
+}
+
+/** Confirmação antes de descartar o nome/a capa editados. */
+@Composable
+internal fun ConfirmDiscardConvertDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.convert_discard_confirm_title)) },
+        text = { Text(stringResource(R.string.convert_discard_confirm_body)) },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.action_discard))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_continue))
+            }
+        },
+    )
 }

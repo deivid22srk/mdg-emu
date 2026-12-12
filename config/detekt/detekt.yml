@@ -1,10 +1,23 @@
 # ui-android slop-blocking detekt rules. Merge into config/detekt/detekt.yml.
 # Active bans: gradient-slop, filler-copy, arbitrary-values
 #
-# Apply via app/build.gradle.kts:
+# DECISÃO (2026-12-12, frente settings): o plugin detekt NÃO está ligado.
+# Motivo: o projeto usa Gradle 9.8.2 + AGP 9.5.3; a linha 1.23.x é compilada
+# contra Gradle 8/AGP 8 (1.23.8 = Gradle 8.12.1/AGP 8.8.1) e a linha que
+# suporta Gradle 9/AGP 9 (2.0.0-alpha.7, Gradle 9.9.3/AGP 9.5.3) ainda é
+# alpha e exige `android.newDsl=false` + `android.builtInKotlin=false`.
+# Ligar o 1.23.6 da receita antiga quebraria o build; ligar o alpha
+# exigiria desativar o DSL novo do AGP 9. Reavaliar quando o detekt 2.0
+# sair estável. Até lá, a verificação é a task `detektDesign` em
+# app/build.gradle.kts (grep dos padrões abaixo, com baseline em
+# config/detekt/detektDesign-baseline.txt), que roda no `check`.
+# O workflow de CI roda `lintDebug testDebugUnitTest` (não `check`): para
+# a verificação valer no CI, o workflow precisa rodar `./gradlew detektDesign`.
+#
+# Receita do plugin (quando o 2.0 for estável):
 #
 # plugins {
-#   id("io.gitlab.arturbosch.detekt") version "1.23.6"
+#   id("dev.detekt") version "<2.0 estável>"
 # }
 # detekt {
 #   config.setFrom(files("$rootDir/config/detekt/detekt.yml"))

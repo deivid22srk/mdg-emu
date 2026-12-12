@@ -299,6 +299,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val convertCancelled = AtomicBoolean(false)
 
     /**
+     * Última edição confirmada para conversão (nome/capa/saída). O
+     * "Tentar de novo" da tela de falha restaura esta edição em vez de
+     * recomeçar do zero — sem ela, o nome e a capa escolhidos se perdiam.
+     */
+    private var lastConvertEditing: ConvertState.Editing? = null
+
+    /**
      * JPEG da capa escolhida (já redimensionado para ≤512px). Fica fora do
      * estado porque ByteArray não tem equals estrutural (o data class do
      * estado compararia por identidade).
@@ -316,6 +323,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         convertCancelled.set(false)
         convertCoverJpeg = null
         convertCoverResizing = false
+        lastConvertEditing = null
         val root = libraryRootFile()
         if (root == null) {
             convertState = ConvertState.Failed(
@@ -419,6 +427,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             outputIso = editing.outputIso,
         )
         convertCancelled.set(false)
+        lastConvertEditing = editing
         viewModelScope.launch(Dispatchers.IO) {
             // Temporários (CAB extraído) na mesma pasta do destino — mesmo
             // filesystem e espaço garantido (o armazenamento interno pode
@@ -435,6 +444,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     isCancelled = { convertCancelled.get() },
                 )
             }.onSuccess { result ->
+                lastConvertEditing = null
                 convertState = ConvertState.Done(item, result.outputIso)
                 LogStore.log(
                     "convert",
@@ -443,6 +453,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 refreshLibrary()
             }.onFailure { error ->
                 if (convertCancelled.get()) {
+                    lastConvertEditing = null
                     convertState = ConvertState.Idle
                     LogStore.log("convert", "conversão cancelada pelo usuário")
                 } else {
@@ -458,11 +469,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         convertCancelled.set(true)
     }
 
+    /**
+     * Tenta a conversão de novo após uma falha, com a mesma edição (nome,
+     * capa e arquivo de saída) — o ISO parcial já foi apagado pelo
+     * conversor. Sem edição guardada, recomeça do pedido original.
+     */
+    fun retryConvert() {
+        val failed = convertState as? ConvertState.Failed ?: return
+        val snapshot = lastConvertEditing?.takeIf { it.item == failed.item }
+        if (snapshot != null) {
+            convertState = snapshot.copy(error = null)
+            confirmConvert()
+        } else if (failed.item != null) {
+            requestConvert(failed.item)
+        }
+    }
+
     /** Fecha o diálogo/estado de conversão (após concluir, falhar ou cancelar). */
     fun dismissConvertState() {
         convertState = ConvertState.Idle
         convertCoverJpeg = null
         convertCoverResizing = false
+        lastConvertEditing = null
     }
 
     /**

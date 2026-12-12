@@ -253,6 +253,11 @@ fun GameScreen(
             if (nameEntryOpen) {
                 val focusRequester = remember { FocusRequester() }
                 LaunchedEffect(Unit) { focusRequester.requestFocus() }
+                // Caracteres sem tecla no guest (ex.: ã, €) seriam
+                // descartados em silêncio por nameTypeSteps — avise quais
+                // antes de enviar, em vez de digitar um nome diferente do
+                // que o usuário escreveu.
+                val unsupported = unsupportedNameChars(nameText)
                 AlertDialog(
                     onDismissRequest = { nameEntryOpen = false },
                     title = { Text(stringResource(R.string.name_entry_title)) },
@@ -262,6 +267,17 @@ fun GameScreen(
                                 value = nameText,
                                 onValueChange = { nameText = it },
                                 label = { Text(stringResource(R.string.name_entry_label)) },
+                                supportingText = {
+                                    if (unsupported.isNotEmpty()) {
+                                        Text(
+                                            stringResource(
+                                                R.string.name_entry_unsupported_chars,
+                                                unsupported,
+                                            ),
+                                        )
+                                    }
+                                },
+                                isError = unsupported.isNotEmpty(),
                                 singleLine = true,
                                 modifier = Modifier.focusRequester(focusRequester),
                             )
@@ -611,6 +627,14 @@ internal const val NAME_KEY_GAP_MS = 60L
 
 /** Um passo da digitação do nome: envia [dik] ([pressed] = pressiona/solta) e espera [delayAfterMs] depois. */
 internal data class NameTypeStep(val dik: Int, val pressed: Boolean, val delayAfterMs: Long)
+
+/**
+ * Caracteres de [text] sem tecla no [Dik.forChar] — não chegam ao jogo e
+ * [nameTypeSteps] os descarta. Distintos, na ordem em que aparecem,
+ * separados por ", " para exibir no diálogo de nome.
+ */
+internal fun unsupportedNameChars(text: String): String =
+    text.filter { Dik.forChar(it) == null }.toSet().joinToString(", ")
 
 /** Monta a sequência de teclas + esperas para digitar [text] no guest (Shift p/ maiúsculas). */
 internal fun nameTypeSteps(text: String, confirmEnter: Boolean): List<NameTypeStep> {
