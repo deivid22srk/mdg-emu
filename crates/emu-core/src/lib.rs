@@ -2628,6 +2628,73 @@ struct TimeEvent {
 /// (que apresenta frames rápido no menu/demo).
 const TIMER_MIN_FRAMES_AFTER_CREATION: u64 = 10;
 
+/// Memória embrulhada que registra os writes do replay (undo log do
+/// verify noskip/collect). Cada `write` guarda (addr, bytes_antigos)
+/// antes de escrever. No DIVERGE coletado, desfazer o log (ordem
+/// reversa) devolve a memória ao estado pós-JIT exato — sem isso o
+/// replay deixa o heap corrompido (ele escreve valores errados nos
+/// endereços que a cadeia leu após escrever, fora do snapshot de
+/// escopo) e a trajetória do jogo desvia (o collect 1B ficou com
+/// frames=0 aos 700M por causa disso).
+/// Todos os writes do interpretador passam por `write` (os
+/// `write_u8/u16/u32` padrão delegam para ele) e o interpretador não
+/// usa `slice_mut`, então basta interceptar `write`. Os writes do JIT
+/// não passam por aqui (vão direto pelo ponteiro base), então o log só
+/// vê o replay.
+struct ReplayLogMem<'a> {
+    inner: &'a mut dyn GuestMemory,
+    /// (addr, len, bytes_antigos) — inline até 8 bytes, que cobre todos
+    /// os writes do interpretador (u8/u16/u32 e pares u32 do x87). Sem
+    /// alocação por write: a versão com `Vec<u8>` por entrada deixou o
+    /// collect ~2,5× mais lento.
+    log: Vec<(u32, u8, [u8; 8])>,
+    /// Writes maiores que 8 bytes (não ocorrem no interpretador hoje).
+    overflow: Vec<(u32, Vec<u8>)>,
+}
+
+impl<'a> ReplayLogMem<'a> {
+    fn new(inner: &'a mut dyn GuestMemory) -> Self {
+        ReplayLogMem {
+            inner,
+            log: Vec::new(),
+            overflow: Vec::new(),
+        }
+    }
+}
+
+impl GuestMemory for ReplayLogMem<'_> {
+    fn read(&self, addr: Address, dst: &mut [u8]) -> EmuResult<()> {
+        self.inner.read(addr, dst)
+    }
+
+    fn write(&mut self, addr: Address, src: &[u8]) -> EmuResult<()> {
+        if src.len() <= 8 {
+            let mut old = [0u8; 8];
+            if self.inner.read(addr, &mut old[..src.len()]).is_ok() {
+                self.log.push((addr, src.len() as u8, old));
+            }
+        } else {
+            let mut old = vec![0u8; src.len()];
+            if self.inner.read(addr, &mut old).is_ok() {
+                self.overflow.push((addr, old));
+            }
+        }
+        self.inner.write(addr, src)
+    }
+
+    fn slice(&self, addr: Address, len: usize) -> EmuResult<&[u8]> {
+        self.inner.slice(addr, len)
+    }
+
+    fn slice_mut(&mut self, addr: Address, len: usize) -> EmuResult<&mut [u8]> {
+        self.inner.slice_mut(addr, len)
+    }
+
+    fn is_mapped(&self, addr: Address, len: usize) -> bool {
+        self.inner.is_mapped(addr, len)
+    }
+}
+
 pub struct Machine {
     pub mem: GuestArena,
     pub regs: Registers,
@@ -2818,12 +2885,11 @@ pub struct Machine {
     /// Buffers reutilizáveis do snapshot noskip (páginas + conteúdo).
     pub verify_snap_pages: Vec<u32>,
     pub verify_snap_buf: Vec<u8>,
-    /// Buffer do snapshot pós-JIT (modo collect): fotografado logo após o
-    /// JIT rodar, nas mesmas páginas do pré-snapshot. No DIVERGE coletado
-    /// ele é restaurado (a memória volta ao estado pós-JIT exato) e a run
-    /// segue — sem re-executar o bloco, porque a re-execução não é
-    /// determinística com snapshot de escopo (o heap fora do escopo foi
-    /// corrompido pelo replay).
+    /// Buffer do snapshot pós-JIT: fotografado logo após o JIT rodar
+    /// (quando há snapshot), nas mesmas páginas do pré-snapshot.
+    /// Após o replay ele é restaurado, para a memória voltar exatamente
+    /// ao estado pós-JIT e o replay ser transparente (ver o comentário
+    /// no `if diverged` do loop principal).
     pub verify_post_buf: Vec<u8>,
     /// Contadores do verify (diagnóstico): blocos pulados por escreverem
     /// memória (só no verify comum), snapshots tirados, cadeias que
@@ -4755,15 +4821,6 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         if ran {
                             let jit_after = self.regs;
                             let jit_fpu_after = self.interp.fpu.clone();
-                            // Modo collect: fotografa a memória pós-JIT
-                            // (mesmas páginas do pré-snapshot) antes do
-                            // replay — no DIVERGE ela é restaurada e a run
-                            // segue com o estado exato do JIT.
-                            if snapshotted && self.verify_collect {
-                                let pages = self.verify_snap_pages.clone();
-                                self.mem
-                                    .snapshot_pages(&pages, &mut self.verify_post_buf);
-                            }
                             // Agora o bloco já está no cache: dá para saber se
                             // a CADEIA tocou memória (o que inviabiliza
                             // reexecutar o interpretador sobre a mesma memória
@@ -4792,6 +4849,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     continue;
                                 }
                                 if snapshotted {
+                                    // Fotografa o pós-JIT (mesmas páginas do
+                                    // pré-snapshot) ANTES de restaurar o
+                                    // pré-JIT: o cleanup após o replay repõe
+                                    // o pós-JIT, para o replay ser
+                                    // transparente (ver o comentário no
+                                    // `if diverged` abaixo).
+                                    let pg = self.verify_snap_pages.clone();
+                                    self.mem.snapshot_pages(&pg, &mut self.verify_post_buf);
                                     // Restaura a memória pré-JIT e compara
                                     // mesmo assim (variante noskip, com
                                     // escopo ou integral).
@@ -4838,32 +4903,84 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                             // `insn_count`.)
                             self.regs = jit_before;
                             self.interp.fpu = fpu_before.clone();
+                            // Undo log do replay: registra cada write do
+                            // replay para desfazê-lo após a comparação (o
+                            // replay tem que ser transparente — ver abaixo).
+                            // O wrapper é usado em todo replay do verify, não
+                            // só no collect: um replay poluído escreve valores
+                            // errados mesmo quando os registradores coincidem.
+                            let mut replay_log: Vec<(u32, u8, [u8; 8])> = Vec::new();
+                            let mut replay_overflow: Vec<(u32, Vec<u8>)> = Vec::new();
                             let mut guard = 0;
-                            while guard < covered {
-                                if self.interp.step(&mut self.regs, &mut self.mem).is_err() {
-                                    break;
+                            {
+                                let mut logged =
+                                    ReplayLogMem::new(&mut self.mem as &mut dyn GuestMemory);
+                                while guard < covered {
+                                    if self
+                                        .interp
+                                        .step(&mut self.regs, &mut logged)
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    guard += 1;
                                 }
-                                guard += 1;
+                                replay_log = std::mem::take(&mut logged.log);
+                                replay_overflow = std::mem::take(&mut logged.overflow);
                             }
                             let interp_after = self.regs;
-                            if jit_after != interp_after
-                                || !fpu_eq(&jit_fpu_after, &self.interp.fpu)
-                            {
+                            let diverged = jit_after != interp_after
+                                || !fpu_eq(&jit_fpu_after, &self.interp.fpu);
+                            if diverged {
                                 eprintln!(
                                     "[verify] DIVERGE em eip={:#x} insn={}\n  jit:    {jit_after:?}\n  interp: {interp_after:?}",
                                     jit_before.eip, self.instructions
                                 );
-                                if self.verify_collect && snapshotted {
-                                    // Coleta: não aborta. O replay corrompeu
-                                    // a memória com os valores dele; restaura
-                                    // o snapshot pós-JIT (fotografado antes
-                                    // do replay) e segue com o estado do JIT.
-                                    // O eip entra na blocklist em memória
-                                    // para não divergir de novo (um loop
-                                    // quente RMW divergiria milhões de
-                                    // vezes). A classificação (falso positivo
-                                    // vs real) é feita depois, pelo
-                                    // desmontado do bloco.
+                            }
+                            // Transparência do replay: desfaz os writes do
+                            // replay (undo log, ordem reversa) e restaura o
+                            // snapshot pós-JIT, para a memória voltar
+                            // exatamente ao estado pós-JIT — com ou sem
+                            // divergência. Sem isso, um replay poluído (que
+                            // leu um valor pós-JIT que a cadeia escreveu)
+                            // deixa valores errados na memória mesmo quando
+                            // os registradores coincidem (divergência
+                            // só-de-memória), e o jogo desvia — o collect 1B
+                            // morreu com falha em 0xcdcdcded (heap não
+                            // inicializado) por causa disso. A ordem importa:
+                            // o undo devolve a pilha ao pré-JIT (o replay
+                            // leu a pilha restaurada), e o post snapshot a
+                            // repõe ao pós-JIT. Sem snapshot (lite), o undo
+                            // sozinho basta (o replay rodou sobre a memória
+                            // pós-JIT).
+                            for (addr, old) in replay_overflow.iter().rev() {
+                                let _ = self.mem.write(*addr, old);
+                            }
+                            for (addr, len, old) in replay_log.iter().rev() {
+                                let _ = self.mem.write(*addr, &old[..*len as usize]);
+                            }
+                            if snapshotted {
+                                let pages =
+                                    std::mem::take(&mut self.verify_snap_pages);
+                                let buf = std::mem::take(&mut self.verify_post_buf);
+                                self.mem.restore_pages(&pages, &buf);
+                                self.verify_snap_pages = pages;
+                                self.verify_post_buf = buf;
+                            }
+                            if diverged {
+                                if self.verify_collect {
+                                    // Coleta: não aborta. No modo com
+                                    // snapshot o post snapshot também é
+                                    // restaurado (acima); no lite, o undo
+                                    // sozinho basta (o replay rodou sobre a
+                                    // memória pós-JIT, então os valores
+                                    // antigos do log SÃO os pós-JIT). O eip
+                                    // entra na blocklist em memória para não
+                                    // divergir de novo (um loop quente RMW
+                                    // divergiria milhões de vezes). A
+                                    // classificação (falso positivo vs real)
+                                    // é feita depois, pelo desmontado do
+                                    // bloco.
                                     self.verify_collected += 1;
                                     if !self
                                         .verify_noskip_skip_eips
@@ -4872,12 +4989,6 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                         self.verify_noskip_skip_eips
                                             .push(jit_before.eip);
                                     }
-                                    let pages =
-                                        std::mem::take(&mut self.verify_snap_pages);
-                                    let buf = std::mem::take(&mut self.verify_post_buf);
-                                    self.mem.restore_pages(&pages, &buf);
-                                    self.verify_snap_pages = pages;
-                                    self.verify_post_buf = buf;
                                     self.regs = jit_after;
                                     self.interp.fpu = jit_fpu_after;
                                     executed += covered as u64;
