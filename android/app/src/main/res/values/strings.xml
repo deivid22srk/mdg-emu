@@ -56,7 +56,6 @@
     <string name="library_scanning">Procurando jogos…</string>
     <string name="library_scanning_hint">Varrendo a pasta escolhida em segundo plano.</string>
     <string name="library_search_hint">Buscar jogos</string>
-    <string name="library_search_hint_long">Busque por nome do jogo ou caminho do .exe.</string>
     <string name="library_recent">Jogados recentemente</string>
     <string name="library_empty_title">Sua biblioteca está vazia</string>
     <string name="library_empty_body">Escolha a pasta que contém o .exe do jogo para começar.</string>
@@ -113,6 +112,7 @@
 
     <!-- Detalhes -->
     <string name="details_title">Detalhes</string>
+    <string name="details_no_game_body">Nenhum jogo foi selecionado. Volte para a biblioteca e toque num jogo.</string>
     <string name="details_subtitle">Informações e configurações do jogo</string>
     <string name="details_quick_settings">Configuração efetiva</string>
     <string name="details_per_game">Configurações por jogo</string>

@@ -140,6 +140,12 @@ fun GameScreen(
         }
     }
 
+    fun restartFromDrawer() {
+        val game = viewModel.selectedGame ?: return
+        scope.launch { drawerState.close() }
+        viewModel.prepareGame(game)
+    }
+
     DisposableEffect(Unit) {
         onGameMode(true)
         onDispose { onGameMode(false) }
@@ -196,6 +202,7 @@ fun GameScreen(
                 page = drawerPage,
                 onPageChange = { drawerPage = it },
                 onResume = { resumeFromDrawer() },
+                onRestart = { restartFromDrawer() },
                 onExit = {
                     viewModel.exitGame()
                     onExit()
@@ -226,14 +233,16 @@ fun GameScreen(
             if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
                 // Um único botão pequeno e semi-transparente no topo, entre
                 // o StatsPill (TopStart) e o ombro R (TopEnd) — não cobre o
-                // centro da tela. Abre o drawer pausado.
+                // centro da tela. Abre o drawer pausado. Alfa 0.55, igual
+                // ao do StatsPill: 0.45 deixava os ícones lavados sobre
+                // frames claros do jogo.
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.displayCutout)
                         .padding(top = MaterialTheme.spacing.md),
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.45f),
+                    color = Color.Black.copy(alpha = 0.55f),
                     contentColor = Color.White,
                 ) {
                     Row {

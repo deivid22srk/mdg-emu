@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
@@ -53,13 +56,13 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
@@ -74,9 +77,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -97,12 +106,12 @@ import com.mdgemu.ui.components.ErrorState
 import com.mdgemu.ui.components.GameCover
 import com.mdgemu.ui.components.LoadingState
 import com.mdgemu.ui.components.OptionPillRow
-import com.mdgemu.ui.components.ScanProgress
 import com.mdgemu.ui.rememberFolderPicker
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
+import java.util.Locale
 
 private enum class SortMode { NAME, RECENT }
 
@@ -124,8 +133,7 @@ fun LibraryScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var sortMode by rememberSaveable { mutableStateOf(SortMode.NAME) }
-    var fabExpanded by remember { mutableStateOf(false) }
-    var searchActive by remember { mutableStateOf(false) }
+    var fabExpanded by rememberSaveable { mutableStateOf(false) }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
         rememberTopAppBarState(),
@@ -158,7 +166,9 @@ fun LibraryScreen(
                     game.allExecutables.any { it.contains(query, ignoreCase = true) }
             }
         when (sortMode) {
-            SortMode.NAME -> base.sortedBy { it.name.lowercase() }
+            // Locale.ROOT: lowercase() sem locale depende do locale do
+            // aparelho (o "I" turco ordenaria errado).
+            SortMode.NAME -> base.sortedBy { it.name.lowercase(Locale.ROOT) }
             SortMode.RECENT -> base.sortedByDescending { game ->
                 recentKeys.indexOf(game.key).let { if (it < 0) Int.MAX_VALUE else it }
             }
@@ -252,7 +262,7 @@ fun LibraryScreen(
                         viewModel.refreshLibrary()
                     },
                     text = { Text(stringResource(R.string.action_rescan)) },
-                    icon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                 )
                 FloatingActionButtonMenuItem(
                     onClick = {
@@ -283,8 +293,6 @@ fun LibraryScreen(
                 LibrarySearchAndFilters(
                     query = query,
                     onQueryChange = { query = it },
-                    searchActive = searchActive,
-                    onSearchActiveChange = { searchActive = it },
                     favoritesOnly = favoritesOnly,
                     onFavoritesOnlyChange = { favoritesOnly = it },
                     sortMode = sortMode,
@@ -320,7 +328,15 @@ fun LibraryScreen(
                     item(key = "library_loading", span = { GridItemSpan(maxLineSpan) }) {
                         Column(Modifier.padding(MaterialTheme.spacing.xxl)) {
                             LoadingState(message = stringResource(R.string.library_scanning))
-                            ScanProgress(label = stringResource(R.string.library_scanning_hint))
+                            // Um só indicador: o LoadingState já gira; a
+                            // linha ondulada extra era um segundo spinner.
+                            Text(
+                                text = stringResource(R.string.library_scanning_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -340,9 +356,13 @@ fun LibraryScreen(
                 }
                 is LibraryState.Error -> {
                     item(key = "library_error", span = { GridItemSpan(maxLineSpan) }) {
-                        LibraryErrorState(state, onChooseFolder = {
-                            pickFolder(settings.gameFolderUri?.let(Uri::parse))
-                        })
+                        LibraryErrorState(
+                            state,
+                            onChooseFolder = {
+                                pickFolder(settings.gameFolderUri?.let(Uri::parse))
+                            },
+                            onRescan = { viewModel.refreshLibrary() },
+                        )
                     }
                 }
                 is LibraryState.Ready -> {
@@ -417,8 +437,10 @@ private fun InstallableCard(
     onInstall: () -> Unit,
     onConvert: () -> Unit,
 ) {
+    // Sem onClick no card: instalar é só pelo botão. Antes, tocar em
+    // qualquer lugar do card instalava — um toque acidental num item da
+    // lista não pode disparar uma instalação.
     Card(
-        onClick = onInstall,
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -501,6 +523,11 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                     }
                 },
                 confirmButton = {
+                    // Sem botão de confirmação: a estimativa ainda está
+                    // sendo calculada, não há o que confirmar. O Cancelar
+                    // é dismiss, não confirm (antes ocupava o slot errado).
+                },
+                dismissButton = {
                     TextButton(onClick = { viewModel.dismissInstallState() }) {
                         Text(stringResource(R.string.action_cancel))
                     }
@@ -635,21 +662,25 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
 private fun LibrarySearchAndFilters(
     query: String,
     onQueryChange: (String) -> Unit,
-    searchActive: Boolean,
-    onSearchActiveChange: (Boolean) -> Unit,
     favoritesOnly: Boolean,
     onFavoritesOnlyChange: (Boolean) -> Unit,
     sortMode: SortMode,
     onSortModeChange: (SortMode) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     Column(Modifier.fillMaxWidth()) {
-        SearchBar(
-            query = query,
-            onQueryChange = onQueryChange,
-            onSearch = { onSearchActiveChange(false) },
-            active = searchActive,
-            onActiveChange = onSearchActiveChange,
-            modifier = Modifier.fillMaxWidth(),
+        // Campo de busca em linha, sem overlay: a SearchBar do M3, quando
+        // ativa, cobre a tela com o seu próprio conteúdo — e o conteúdo só
+        // mostrava uma dica com a busca vazia. Com texto, a busca exibia
+        // um overlay vazio e os resultados ficavam escondidos atrás dele.
+        // Aqui os resultados continuam sendo a grade abaixo, que filtra
+        // a cada tecla; o teclado fecha com a ação de busca.
+        TextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = stringResource(R.string.library_search_hint) },
             placeholder = { Text(stringResource(R.string.library_search_hint)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
@@ -659,14 +690,19 @@ private fun LibrarySearchAndFilters(
                     }
                 }
             },
-            colors = SearchBarDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
             ),
-        ) {
-            if (query.isBlank()) {
-                ListSearchHint()
-            }
-        }
+        )
         Spacer(Modifier.height(MaterialTheme.spacing.md))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -706,17 +742,6 @@ private fun LibrarySearchAndFilters(
             onSelected = { index ->
                 onSortModeChange(if (index == 0) SortMode.NAME else SortMode.RECENT)
             },
-        )
-    }
-}
-
-@Composable
-private fun ListSearchHint() {
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
-        Text(
-            text = stringResource(R.string.library_search_hint_long),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -839,7 +864,11 @@ private fun GameCard(
 }
 
 @Composable
-private fun LibraryErrorState(state: LibraryState.Error, onChooseFolder: () -> Unit) {
+private fun LibraryErrorState(
+    state: LibraryState.Error,
+    onChooseFolder: () -> Unit,
+    onRescan: () -> Unit,
+) {
     when (state.reason) {
         LibraryError.NATIVE_MISSING -> ErrorState(
             title = stringResource(R.string.game_native_missing_title),
@@ -862,7 +891,11 @@ private fun LibraryErrorState(state: LibraryState.Error, onChooseFolder: () -> U
         LibraryError.READ_FAILED -> ErrorState(
             title = stringResource(R.string.library_error_title),
             body = state.detail ?: stringResource(R.string.library_error_body),
-            onRetry = onChooseFolder,
+            // "Tentar de novo" re-varre a pasta, não abre o seletor: a
+            // falha foi de leitura, e a pasta pode já estar legível de
+            // novo. Antes, o botão abria o seletor de pasta com o rótulo
+            // de tentar de novo — recuperação errada.
+            onRetry = onRescan,
         )
     }
 }

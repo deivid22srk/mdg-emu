@@ -11,6 +11,7 @@ import com.mdgemu.install.IsoMetadata
 import com.mdgemu.install.RandomAccessFileInput
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Locale
 
 /**
  * Varre a pasta escolhida (SAF) e monta a lista de jogos.
@@ -159,6 +160,10 @@ object GameScanner {
                     iconUri = null,
                     folderLabel = iso.fileName.substringBeforeLast('.'),
                     executables = listOf(iso.relativePath),
+                    // O ISO jogável não é agrupado por pasta: sem override,
+                    // um ISO na mesma pasta de um jogo de .exe teria a
+                    // mesma chave que ele (ver GameEntry.keyOverride).
+                    keyOverride = iso.relativePath,
                 ),
             )
             playableIsos.add(iso.relativePath)
@@ -185,11 +190,15 @@ object GameScanner {
                     iconUri = null,
                     folderLabel = cue.fileName.substringBeforeLast('.'),
                     executables = listOf(cue.relativePath),
+                    // Mesmo caso do ISO jogável (ver acima).
+                    keyOverride = cue.relativePath,
                 ),
             )
             playableCueBins.add(cue.binRelativePath)
         }
-        games.sortBy { it.name.lowercase() }
+        // Locale.ROOT: lowercase() sem locale depende do locale do
+        // aparelho (o "I" turco ordenaria errado).
+        games.sortBy { it.name.lowercase(Locale.ROOT) }
         // Jogos já instalados não aparecem para instalar: o arquivo de
         // origem é mantido por padrão após instalar, então sem este filtro
         // ele seria redetectado como instalável a cada varredura.

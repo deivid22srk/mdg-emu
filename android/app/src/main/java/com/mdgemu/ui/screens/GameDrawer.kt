@@ -102,6 +102,7 @@ fun GameDrawerSheet(
     page: GameDrawerPage,
     onPageChange: (GameDrawerPage) -> Unit,
     onResume: () -> Unit,
+    onRestart: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -142,8 +143,13 @@ fun GameDrawerSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                 FilledTonalButton(
-                    onClick = { if (game != null) viewModel.prepareGame(game) },
-                    enabled = game != null,
+                    // Reiniciar fecha o drawer e recomeça o jogo: antes, o
+                    // drawer ficava aberto sobre o jogo já rodando e só o
+                    // Retomar o fechava. Sem jogo, ou fora de rodando/
+                    // pausado (ex.: preparando), não há o que reiniciar.
+                    onClick = onRestart,
+                    enabled = game != null &&
+                        (state is GameRuntimeState.Running || state is GameRuntimeState.Paused),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = null)

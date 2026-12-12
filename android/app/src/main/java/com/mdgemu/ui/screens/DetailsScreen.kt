@@ -5,7 +5,6 @@
 
 package com.mdgemu.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -36,7 +34,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SplitButtonDefaults
@@ -45,7 +42,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,9 +60,9 @@ import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.Resolution
+import com.mdgemu.ui.components.ErrorState
 import com.mdgemu.ui.components.GameCover
 import com.mdgemu.ui.components.InfoPill
-import com.mdgemu.ui.components.RestartBadge
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
@@ -127,8 +122,15 @@ fun DetailsScreen(
         },
     ) { inner ->
         if (game == null) {
+            // Sem jogo selecionado (ex.: processo recriado com a rota
+            // órfã): estado de erro com saída, não um texto solto sem ação.
             Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.error_generic_title))
+                ErrorState(
+                    title = stringResource(R.string.error_generic_title),
+                    body = stringResource(R.string.details_no_game_body),
+                    onRetry = onBack,
+                    retryLabel = stringResource(R.string.action_back),
+                )
             }
             return@Scaffold
         }
@@ -148,6 +150,7 @@ fun DetailsScreen(
                         Spacer(Modifier.height(MaterialTheme.spacing.xl))
                         PlayActions(
                             game = game,
+                            favorite = favorite,
                             nativeAvailable = NativeBridge.isAvailable,
                             menuOpen = menuOpen,
                             onMenuOpenChange = { menuOpen = it },
@@ -185,6 +188,7 @@ fun DetailsScreen(
                     Spacer(Modifier.height(MaterialTheme.spacing.xl))
                     PlayActions(
                         game = game,
+                        favorite = favorite,
                         nativeAvailable = NativeBridge.isAvailable,
                         menuOpen = menuOpen,
                         onMenuOpenChange = { menuOpen = it },
@@ -218,25 +222,15 @@ private fun HeroSection(
     effective: com.mdgemu.data.EffectiveSettings,
     favorite: Boolean,
 ) {
-    Box(contentAlignment = Alignment.Center) {
-        // toShape() é @Composable: tem que ser chamado aqui, no escopo de
-        // composição (um val top-level com ele não compila).
-        val decoration = MaterialShapes.Clover4Leaf.toShape()
-        Box(
-            modifier = Modifier
-                // Decoração atrás da capa (dimensão de componente, não espaçamento).
-                .size(300.dp)
-                .clip(decoration)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
-        )
-        GameCover(
-            game = game,
-            // Largura da capa do herói (dimensão de componente, não espaçamento).
-            modifier = Modifier.width(220.dp),
-            aspectRatio = 3f / 4f,
-            cornerRadius = 30,
-        )
-    }
+    // Só a capa: a forma decorativa atrás dela não ajudava a usar nada —
+    // era enfeite sobre enfeite (a capa já carrega a identidade do jogo).
+    GameCover(
+        game = game,
+        // Largura da capa do herói (dimensão de componente, não espaçamento).
+        modifier = Modifier.width(220.dp),
+        aspectRatio = 3f / 4f,
+        cornerRadius = 30,
+    )
     Spacer(Modifier.height(MaterialTheme.spacing.lg))
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -260,8 +254,10 @@ private fun HeroSection(
             InfoPill(
                 text = stringResource(R.string.filter_favorites),
                 icon = Icons.Filled.Favorite,
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                // Favorito é estado positivo: primaryContainer, não a cor
+                // de erro (antes, a pílula era vermelha como um alerta).
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }
@@ -270,6 +266,7 @@ private fun HeroSection(
 @Composable
 private fun PlayActions(
     game: GameEntry,
+    favorite: Boolean,
     nativeAvailable: Boolean,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
@@ -354,19 +351,32 @@ private fun PlayActions(
                             leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.game_favorite)) },
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (favorite) R.string.game_unfavorite else R.string.game_favorite,
+                                    ),
+                                )
+                            },
                             onClick = {
                                 onMenuOpenChange(false)
                                 onToggleFavorite()
                             },
-                            leadingIcon = { Icon(Icons.Filled.FavoriteBorder, contentDescription = null) },
+                            leadingIcon = {
+                                Icon(
+                                    if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = null,
+                                )
+                            },
                         )
                     }
                 }
             },
         )
         Spacer(Modifier.height(MaterialTheme.spacing.md))
-        RestartBadge()
+        // Sem RestartBadge aqui: o jogo ainda nem começou nesta tela, então
+        // "reiniciar" não se aplica — o texto abaixo já diz que CPU e
+        // resolução valem no próximo início. A pílula só repetia isso.
         Text(
             text = stringResource(R.string.details_apply_hint),
             style = MaterialTheme.typography.bodySmall,
