@@ -1104,15 +1104,39 @@ fn client_to_screen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn message_box_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // MessageBoxA(hwnd, lpText, lpCaption, uType): sem UI real, o
-    // diálogo é "respondido" com o botão padrão do conjunto de botões
-    // do uType (o primeiro botão, ou o MB_DEFBUTTON2/3). O texto, o
-    // título, o tipo e o resultado ficam em `LAST_MSGBOX`.
-    // Botões: IDOK=1, IDCANCEL=2, IDABORT=3, IDRETRY=4, IDIGNORE=5,
-    // IDYES=6, IDNO=7, IDTRYAGAIN=10, IDCONTINUE=11.
+    // MessageBoxA(hwnd, lpText, lpCaption, uType)
     let text = ctx.arg32(1)?;
     let caption = ctx.arg32(2)?;
     let utype = ctx.arg32(3)?;
+    message_box_common(ctx, text, caption, utype)
+}
+
+fn message_box_indirect_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MessageBoxIndirectA(LPMSGBOXPARAMSA): a struct tem cbSize(+0),
+    // hwndOwner(+4), hInstance(+8), lpszText(+12), lpszCaption(+16),
+    // dwStyle(+20), ... O sb4.exe importa esta variante.
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    let text = ctx.memory_read_u32(p + 12)?;
+    let caption = ctx.memory_read_u32(p + 16)?;
+    let utype = ctx.memory_read_u32(p + 20)?;
+    message_box_common(ctx, text, caption, utype)
+}
+
+fn message_box_common(
+    ctx: &mut dyn HleContext,
+    text: u32,
+    caption: u32,
+    utype: u32,
+) -> EmuResult<u32> {
+    // Sem UI real, o diálogo é "respondido" com o botão padrão do
+    // conjunto de botões do uType (o primeiro botão, ou o
+    // MB_DEFBUTTON2/3). O texto, o título, o tipo e o resultado ficam
+    // em `LAST_MSGBOX`.
+    // Botões: IDOK=1, IDCANCEL=2, IDABORT=3, IDRETRY=4, IDIGNORE=5,
+    // IDYES=6, IDNO=7, IDTRYAGAIN=10, IDCONTINUE=11.
     let t = ctx
         .memory_read_cstr(text, 512)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -2310,6 +2334,46 @@ fn get_window_rgn(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+fn clip_cursor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ClipCursor(lpRect): sem cursor real confinável neste HLE; lê o
+    // retângulo se houver (para validar o ponteiro) e devolve TRUE.
+    // O sb4.exe importa esta função.
+    let rect = ctx.arg32(0)?;
+    if rect != 0 {
+        let _ = ctx.memory_read_buf(rect, &mut [0u8; 16]);
+    }
+    Ok(1)
+}
+
+fn get_top_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetTopWindow(hwnd): a janela principal não tem filhas neste modelo
+    // (uma janela só) — NULL é a resposta verdadeira.
+    let _hwnd = ctx.arg32(0)?;
+    Ok(0)
+}
+
+fn get_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetWindow(hwnd, uCmd): com uma única janela, não há próxima/anterior,
+    // filha nem dona — NULL para GW_HWNDNEXT(2)/GW_HWNDPREV(3)/
+    // GW_OWNER(4)/GW_CHILD(5); GW_ENABLEDPOPUP(6) devolve a própria
+    // janela quando ela está habilitada. O binkw32.dll importa isto.
+    let hwnd = ctx.arg32(0)?;
+    let cmd = ctx.arg32(1)?;
+    Ok(match cmd {
+        6 => hwnd,
+        _ => 0,
+    })
+}
+
+fn get_class_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetClassLongA(hwnd, nIndex): sem classe real registrada além da
+    // principal; só GCL_HMODULE(-16) tem valor útil (base do módulo
+    // principal, 0x0040_0000), o resto é 0. O binkw32.dll importa isto.
+    let _hwnd = ctx.arg32(0)?;
+    let idx = ctx.arg32(1)? as i32;
+    Ok(if idx == -16 { 0x0040_0000 } else { 0 })
+}
+
 fn get_keyboard_layout(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x0409_0409) // en-US
 }
@@ -2951,6 +3015,11 @@ pub fn module() -> HleModule {
             f("SetCursorPos", 2, set_cursor_pos),
             f("ClientToScreen", 2, client_to_screen),
             f("MessageBoxA", 4, message_box_a),
+            f("MessageBoxIndirectA", 1, message_box_indirect_a),
+            f("ClipCursor", 1, clip_cursor),
+            f("GetTopWindow", 1, get_top_window),
+            f("GetWindow", 2, get_window),
+            f("GetClassLongA", 2, get_class_long_a),
             f("ShowCursor", 1, show_cursor),
             f("SetCapture", 1, set_capture),
             f("ReleaseCapture", 0, release_capture),
@@ -3336,6 +3405,9 @@ pub fn gdi_module() -> HleModule {
             gf("SetViewportExtEx", 4, set_viewport_ext_ex),
             gf("ScaleWindowExtEx", 5, set_window_ext_ex),
             gf("ScaleViewportExtEx", 5, set_viewport_ext_ex),
+            gf("SetTextAlign", 2, set_text_align),
+            gf("AddFontResourceA", 1, add_font_resource_a),
+            gf("RemoveFontResourceA", 1, remove_font_resource_a),
             gf("SetMapMode", 2, ret_positive_gdi),
             gf("GetMapMode", 1, ret_one_gdi),
         ],
@@ -3497,6 +3569,36 @@ fn set_bk_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 fn set_text_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
+}
+static LAST_TEXT_ALIGN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn set_text_align(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetTextAlign(hdc, align): devolve o alinhamento anterior (nasce em
+    // TA_LEFT|TA_TOP = 0). Sem DC real, guarda um único valor global —
+    // basta para o vai-e-vem do chamador. O sb4.exe importa isto.
+    let _hdc = ctx.arg32(0)?;
+    let align = ctx.arg32(1)?;
+    Ok(LAST_TEXT_ALIGN.swap(align, std::sync::atomic::Ordering::SeqCst))
+}
+fn add_font_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // AddFontResourceA(lpFilename): sem fontes reais carregáveis neste
+    // HLE; caminho não-vazio conta como 1 fonte "adicionada" (CreateFontA
+    // já devolve handles sintéticos), vazio/NULL devolve 0.
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        return Ok(0);
+    }
+    let name = ctx.memory_read_cstr(ptr, 260).unwrap_or_default();
+    Ok(if name.is_empty() { 0 } else { 1 })
+}
+fn remove_font_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RemoveFontResourceA(lpFilename): espelha o Add — TRUE se o nome
+    // não for vazio, FALSE senão.
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        return Ok(0);
+    }
+    let name = ctx.memory_read_cstr(ptr, 260).unwrap_or_default();
+    Ok(if name.is_empty() { 0 } else { 1 })
 }
 fn set_bk_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(2)

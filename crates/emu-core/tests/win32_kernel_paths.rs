@@ -933,3 +933,62 @@ fn kernel32_locale_and_virtual_memory() {
         0
     );
 }
+
+/// Valores fixos de `GlobalMemoryStatus` (contrato do lote SpongeBob):
+/// struct de 32 bytes com dwLength=32 e os totais documentados no
+/// handler. Ponteiro NULL não escreve nada.
+#[test]
+fn global_memory_status_preenche_struct_fixa() {
+    let mut m = new_machine();
+    let p = BUF;
+    call(&mut m, "kernel32.dll", "GlobalMemoryStatus", &[p]);
+    let esperado = [
+        32u32,
+        50,
+        0x2000_0000,
+        0x1000_0000,
+        0x4000_0000,
+        0x3000_0000,
+        0x7FFF_0000,
+        0x7FFE_0000,
+    ];
+    for (i, v) in esperado.iter().enumerate() {
+        assert_eq!(m.mem.read_u32(p + 4 * i as u32).unwrap(), *v, "campo {i}");
+    }
+    assert_eq!(call(&mut m, "kernel32.dll", "SetStdHandle", &[0xFFFF_FFF5u32, 0x1234]), 1);
+    assert_eq!(call(&mut m, "kernel32.dll", "SetStdHandle", &[0, 0]), 1);
+}
+
+/// `WaitForMultipleObjects` (importado pelo binkw32.dll): poll com
+/// timeout 0 sobre eventos; o sinalizado consome e devolve
+/// WAIT_OBJECT_0+índice; nenhum sinalizado devolve WAIT_TIMEOUT.
+#[test]
+fn wait_for_multiple_objects_poll() {
+    let mut m = new_machine();
+    let e1 = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 0, 0, 0]);
+    let e2 = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 0, 0, 0]);
+    assert_ne!(e1, 0);
+    assert_ne!(e2, 0);
+    m.mem.write_u32(BUF, e1).unwrap();
+    m.mem.write_u32(BUF + 4, e2).unwrap();
+    // Nenhum sinalizado, timeout 0.
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[2, BUF, 0, 0]),
+        0x102
+    );
+    // Sinaliza o segundo: índice 1, consumido (auto-reset).
+    assert_eq!(call(&mut m, "kernel32.dll", "SetEvent", &[e2]), 1);
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[2, BUF, 0, 0]),
+        1
+    );
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[2, BUF, 0, 0]),
+        0x102
+    );
+    // nCount 0 é WAIT_FAILED.
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[0, BUF, 0, 0]),
+        0xFFFF_FFFF
+    );
+}

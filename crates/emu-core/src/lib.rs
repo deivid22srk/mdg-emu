@@ -764,6 +764,66 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         }
         Ok(0)
     }
+    // ---- waveOut* (o binkw32.dll do sb4.exe usa waveOut para o áudio
+    // dos vídeos Bink) ----
+    //
+    // Sink silencioso e imediato: abrir devolve um handle sintético,
+    // escrever um header marca WHDR_DONE (dwFlags bit 0, em +16 do
+    // WAVEHDR) como se a reprodução tivesse terminado na hora. Os
+    // retornos são MMSYSERR (0 = NOERROR, 5 = INVALHANDLE,
+    // 11 = INVALPARAM). Limitação honesta: nada disto sai pelo alto-
+    // falante — o caminho de áudio com saída real do sb4.exe é o
+    // DirectSound (DSOUND.dll), não o waveOut do Bink.
+    fn wave_out_open(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(0)?; // phwo
+        if out == 0 {
+            return Ok(11);
+        }
+        ctx.memory_write_u32(out, 0x574F_0001)?;
+        Ok(0)
+    }
+    fn wave_out_header_ptr(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        h: u32,
+        pwh: u32,
+    ) -> emu_api::EmuResult<u32> {
+        if h == 0 {
+            return Ok(5);
+        }
+        if pwh == 0 {
+            return Ok(11);
+        }
+        Ok(0)
+    }
+    fn wave_out_prepare_header(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let pwh = ctx.arg32(1)?;
+        wave_out_header_ptr(ctx, h, pwh)
+    }
+    fn wave_out_unprepare_header(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let pwh = ctx.arg32(1)?;
+        wave_out_header_ptr(ctx, h, pwh)
+    }
+    fn wave_out_write(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        let h = ctx.arg32(0)?;
+        let pwh = ctx.arg32(1)?;
+        let r = wave_out_header_ptr(ctx, h, pwh)?;
+        if r == 0 {
+            // WHDR_DONE: reprodução instantânea silenciosa.
+            if let Ok(flags) = ctx.memory_read_u32(pwh + 16) {
+                let _ = ctx.memory_write_u32(pwh + 16, flags | 1);
+            }
+        }
+        Ok(r)
+    }
+    fn wave_out_simple(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // Pause/Restart/Reset/Close/SetVolume: só valida o handle.
+        let h = ctx.arg32(0)?;
+        Ok(if h == 0 { 5 } else { 0 })
+    }
     let f = |name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler| HleFunction {
         dll: "winmm.dll",
         name,
@@ -789,6 +849,15 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             f("mmioGetInfo", 3, mmio_get_info),
             f("mmioAdvance", 3, mmio_advance),
             f("mmioSetInfo", 3, mmio_set_info),
+            f("waveOutOpen", 6, wave_out_open),
+            f("waveOutPrepareHeader", 3, wave_out_prepare_header),
+            f("waveOutUnprepareHeader", 3, wave_out_unprepare_header),
+            f("waveOutWrite", 3, wave_out_write),
+            f("waveOutPause", 1, wave_out_simple),
+            f("waveOutRestart", 1, wave_out_simple),
+            f("waveOutReset", 1, wave_out_simple),
+            f("waveOutClose", 1, wave_out_simple),
+            f("waveOutSetVolume", 2, wave_out_simple),
         ],
     }
 }
@@ -1103,6 +1172,27 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         }
         Ok(0) // S_OK
     }
+    // SHGetSpecialFolderPathA(hwndOwner, pszPath, nFolder, fCreate):
+    // variante BOOL do SHGetFolderPathA (mesmas pastas, mesmos args); o
+    // sb4.exe importa esta. Sem buffer de saída, FALSE.
+    fn sh_get_special_folder_path_a(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        let _hwnd = ctx.arg32(0)?;
+        let out = ctx.arg32(1)?;
+        let folder = ctx.arg32(2)?;
+        if out == 0 {
+            return Ok(0);
+        }
+        let path = match folder & 0xFFFF {
+            0x001a => "C:\\WINDOWS\\Application Data",
+            0x0023 => "C:\\WINDOWS\\Application Data",
+            _ => "C:\\Documents and Settings\\User\\My Documents",
+        };
+        ctx.memory_write_buf(out, path.as_bytes())?;
+        ctx.memory_write_buf(out + path.len() as u32, &[0])?;
+        Ok(1) // TRUE
+    }
     fn sh_browse_for_folder_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // SHBrowseForFolderA: sem UI de seleção de pasta headless —
         // NULL (usuário cancelou).
@@ -1141,6 +1231,7 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         dll: "shell32.dll",
         functions: vec![
             f("SHGetFolderPathA", 5, sh_get_folder_path_a),
+            f("SHGetSpecialFolderPathA", 4, sh_get_special_folder_path_a),
             f("SHBrowseForFolderA", 1, sh_browse_for_folder_a),
             f("SHGetMalloc", 1, sh_get_malloc),
             f("SHGetPathFromIDListA", 2, sh_get_path_from_id_list_a),

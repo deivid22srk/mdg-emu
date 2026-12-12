@@ -136,3 +136,48 @@ fn mmio_set_info_validates() {
     assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[1, 0xFFFF_F000, 0]), 11); // ilegível
     assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[1, SCRATCH, 0]), 0);
 }
+
+/// Lote SpongeBob (winmm): `waveOut*` do binkw32.dll — abrir grava o
+/// handle sintético fixo e devolve NOERROR; escrever marca WHDR_DONE
+/// (dwFlags bit 0); handles/ponteiros inválidos devolvem os
+/// MMSYSERR documentados (5/11).
+#[test]
+fn spongebob_waveout_sink() {
+    let mut m = new_machine();
+    let hwo_out = SCRATCH + 0x100;
+    let hdr = SCRATCH + 0x200;
+    m.mem.write_u32(hdr + 16, 0).unwrap(); // dwFlags
+    assert_eq!(
+        call(&mut m, "winmm.dll", "waveOutOpen", &[hwo_out, 0xFFFF_FFFF, 0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(m.mem.read_u32(hwo_out).unwrap(), 0x574F_0001);
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutOpen", &[0, 0, 0, 0, 0, 0]), 11);
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutWrite", &[0x574F_0001, hdr, 0xB0]), 0);
+    assert_eq!(m.mem.read_u32(hdr + 16).unwrap(), 1); // WHDR_DONE
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutWrite", &[0, hdr, 0xB0]), 5);
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutPrepareHeader", &[0x574F_0001, 0, 0]), 11);
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutPause", &[0x574F_0001]), 0);
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutClose", &[0]), 5);
+}
+
+/// Lote SpongeBob (shell32): `SHGetSpecialFolderPathA` (BOOL) escreve a
+/// mesma pasta do `SHGetFolderPathA` no buffer do chamador.
+#[test]
+fn spongebob_sh_get_special_folder_path() {
+    let mut m = new_machine();
+    let out = SCRATCH + 0x300;
+    assert_eq!(
+        call(&mut m, "shell32.dll", "SHGetSpecialFolderPathA", &[0, out, 0x1A, 0]),
+        1
+    );
+    let bytes = m.mem.read_cstr(out, 128).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes),
+        "C:\\WINDOWS\\Application Data"
+    );
+    assert_eq!(
+        call(&mut m, "shell32.dll", "SHGetSpecialFolderPathA", &[0, 0, 0x1A, 0]),
+        0
+    );
+}

@@ -483,3 +483,60 @@ fn begin_paint_aloca_dc_e_end_paint_libera() {
     assert_ne!(h2, hdc);
     assert_eq!(user32(&mut m, "ReleaseDC", &[MAIN_HWND, h2]), 1);
 }
+
+/// Lote SpongeBob (user32): `ClipCursor` devolve TRUE com e sem
+/// retângulo; `GetTopWindow`/`GetWindow` refletem o modelo de janela
+/// única (sem filhas/vizinhas); `GetClassLongA(GCL_HMODULE)` devolve a
+/// base do módulo principal.
+#[test]
+fn spongebob_user32_clip_e_janela() {
+    let mut m = new_machine();
+    let rc = SCRATCH + 0x100;
+    for i in 0..4 {
+        m.mem.write_u32(rc + 4 * i, i as u32 * 10).unwrap();
+    }
+    assert_eq!(user32(&mut m, "ClipCursor", &[rc]), 1);
+    assert_eq!(user32(&mut m, "ClipCursor", &[0]), 1);
+    assert_eq!(user32(&mut m, "GetTopWindow", &[MAIN_HWND]), 0);
+    assert_eq!(user32(&mut m, "GetWindow", &[MAIN_HWND, 2]), 0); // GW_HWNDNEXT
+    assert_eq!(user32(&mut m, "GetWindow", &[MAIN_HWND, 5]), 0); // GW_CHILD
+    assert_eq!(user32(&mut m, "GetWindow", &[MAIN_HWND, 6]), MAIN_HWND); // GW_ENABLEDPOPUP
+    assert_eq!(user32(&mut m, "GetClassLongA", &[MAIN_HWND, 0xFFFF_FFF0]), 0x0040_0000);
+    assert_eq!(user32(&mut m, "GetClassLongA", &[MAIN_HWND, 0]), 0);
+}
+
+/// `MessageBoxIndirectA` lê a MSGBOXPARAMSA (texto +12, título +16,
+/// estilo +20) e responde como o MessageBoxA: MB_YESNO (4) com botão
+/// padrão 1 devolve IDYES (6).
+#[test]
+fn spongebob_message_box_indirect() {
+    let mut m = new_machine();
+    let p = SCRATCH + 0x100;
+    let titulo = SCRATCH + 0x200;
+    let texto = SCRATCH + 0x300;
+    write_cstr(&mut m, titulo, "Titulo");
+    write_cstr(&mut m, texto, "Texto");
+    m.mem.write_u32(p, 36).unwrap(); // cbSize
+    m.mem.write_u32(p + 12, texto).unwrap();
+    m.mem.write_u32(p + 16, titulo).unwrap();
+    m.mem.write_u32(p + 20, 4).unwrap(); // MB_YESNO
+    assert_eq!(user32(&mut m, "MessageBoxIndirectA", &[p]), 6);
+    assert_eq!(user32(&mut m, "MessageBoxIndirectA", &[0]), 0);
+}
+
+/// Lote SpongeBob (gdi32): `SetTextAlign` devolve o valor anterior
+/// (troca-e-devolve); fontes com nome contam 1, NULL/vazio contam 0.
+#[test]
+fn spongebob_gdi_fontes_e_alinhamento() {
+    let mut m = new_machine();
+    let fonte = SCRATCH + 0x100;
+    write_cstr(&mut m, fonte, "C:\\fonts\\sponge.ttf");
+    assert_eq!(call(&mut m, "gdi32.dll", "AddFontResourceA", &[fonte]), 1);
+    assert_eq!(call(&mut m, "gdi32.dll", "AddFontResourceA", &[0]), 0);
+    assert_eq!(call(&mut m, "gdi32.dll", "RemoveFontResourceA", &[fonte]), 1);
+    assert_eq!(call(&mut m, "gdi32.dll", "RemoveFontResourceA", &[0]), 0);
+    let prev0 = call(&mut m, "gdi32.dll", "SetTextAlign", &[1, 0x0002_0002]);
+    assert_eq!(prev0, 0); // TA_LEFT|TA_TOP inicial
+    let prev1 = call(&mut m, "gdi32.dll", "SetTextAlign", &[1, 0]);
+    assert_eq!(prev1, 0x0002_0002);
+}

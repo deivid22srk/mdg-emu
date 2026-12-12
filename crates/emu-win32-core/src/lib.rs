@@ -18,6 +18,44 @@ fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     })
 }
 
+fn set_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetStdHandle(nStdHandle, hHandle): os handles padrão deste HLE são
+    // pseudo-handles fixos (ver `get_std_handle`), então não há o que
+    // guardar — devolve TRUE para o CRT do guest seguir o boot. O
+    // sb4.exe importa esta função.
+    let _which = ctx.arg32(0)?;
+    let _handle = ctx.arg32(1)?;
+    Ok(1)
+}
+
+fn global_memory_status(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GlobalMemoryStatus(LPMEMORYSTATUS): VOID no Win32 (o retorno em eax
+    // é ignorado pelo chamador). Preenche a struct de 32 bytes com valores
+    // fixos plausíveis: dwLength=32, dwMemoryLoad=50 (percentual),
+    // 512 MiB físicos totais / 256 MiB disponíveis, page file 1 GiB /
+    // 768 MiB, espaço virtual 2 GiB - 64 KiB. O CRT do sb4.exe chama
+    // isto no boot (dinheiro do heap) e abortava com UnimplementedImport.
+    let ptr = ctx.arg32(0)?;
+    if ptr == 0 {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0);
+    }
+    let fields: [u32; 8] = [
+        32,           // dwLength
+        50,           // dwMemoryLoad (%)
+        0x2000_0000,  // dwTotalPhys    (512 MiB)
+        0x1000_0000,  // dwAvailPhys    (256 MiB)
+        0x4000_0000,  // dwTotalPageFile (1 GiB)
+        0x3000_0000,  // dwAvailPageFile (768 MiB)
+        0x7FFF_0000,  // dwTotalVirtual
+        0x7FFE_0000,  // dwAvailVirtual
+    ];
+    for (i, v) in fields.iter().enumerate() {
+        ctx.memory_write_u32(ptr + 4 * i as u32, *v)?;
+    }
+    Ok(0)
+}
+
 fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let code = ctx.arg32(0)?;
     if std::env::var("EMU_TRACE").is_ok() {
@@ -3045,6 +3083,74 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+fn wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WaitForMultipleObjects(nCount, lpHandles, bWaitAll, dwMilliseconds):
+    // devolve WAIT_OBJECT_0 + índice do objeto sinalizado, WAIT_TIMEOUT
+    // (0x102) no poll, ou WAIT_FAILED (0xFFFFFFFF). O binkw32.dll do
+    // sb4.exe importa esta função (thread de áudio do vídeo). A semântica
+    // de cada handle espelha `wait_for_single_object`: thread viva =
+    // não sinalizada; objeto de sincronização = consome uma unidade;
+    // qualquer outro handle = sinalizado.
+    let count = ctx.arg32(0)?;
+    let handles_ptr = ctx.arg32(1)?;
+    let wait_all = ctx.arg32(2)? != 0;
+    let timeout = ctx.arg32(3)?;
+    if count == 0 || handles_ptr == 0 {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0xFFFF_FFFF);
+    }
+    let mut handles = Vec::new();
+    for i in 0..count {
+        let h = ctx.memory_read_u32(handles_ptr + 4 * i)?;
+        if h == 0 {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+            return Ok(0xFFFF_FFFF);
+        }
+        handles.push(h);
+    }
+    // Sinalizado sem consumir (para wait-all poder checar todos antes de
+    // consumir qualquer um).
+    let signaled = |ctx: &dyn HleContext, h: u32| -> bool {
+        if ctx.thread_state(h) == Some(0) {
+            return false;
+        }
+        if let Some(n) = ctx.sync_count(h) {
+            return n > 0;
+        }
+        true
+    };
+    if wait_all {
+        if handles.iter().all(|&h| signaled(ctx, h)) {
+            for &h in &handles {
+                let _ = ctx.try_acquire_sync(h);
+            }
+            return Ok(0); // WAIT_OBJECT_0
+        }
+        if timeout == 0 {
+            return Ok(0x102);
+        }
+        ctx.block_current_thread_timeout(handles[0], timeout);
+        return Ok(0);
+    }
+    for (i, &h) in handles.iter().enumerate() {
+        let hit = if ctx.thread_state(h) == Some(0) {
+            false
+        } else if ctx.sync_count(h).is_some() {
+            ctx.try_acquire_sync(h)
+        } else {
+            true
+        };
+        if hit {
+            return Ok(i as u32); // WAIT_OBJECT_0 + i
+        }
+    }
+    if timeout == 0 {
+        return Ok(0x102);
+    }
+    ctx.block_current_thread_timeout(handles[0], timeout);
+    Ok(0)
+}
+
 /// Prioridade por thread (handle -> prioridade; NORMAL = 0 por padrão).
 static THREAD_PRIORITY: std::sync::Mutex<std::collections::BTreeMap<u32, i32>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -3972,6 +4078,8 @@ pub fn module() -> HleModule {
         dll: "kernel32.dll",
         functions: vec![
             f("GetStdHandle", 1, get_std_handle),
+            f("SetStdHandle", 2, set_std_handle),
+            f("GlobalMemoryStatus", 1, global_memory_status),
             f("WriteFile", 5, write_file_real),
             f("WriteFileEx", 5, write_file_ex),
             f("ExitProcess", 1, exit_process),
@@ -4183,6 +4291,8 @@ pub fn module() -> HleModule {
             f("ReleaseMutex", 1, release_mutex),
             f("ReleaseSemaphore", 3, release_semaphore),
             f("WaitForSingleObject", 2, wait_for_single_object),
+            f("WaitForMultipleObjects", 4, wait_for_multiple_objects),
+            f("WaitForMultipleObjectsEx", 5, wait_for_multiple_objects),
             f("SetEvent", 1, set_event),
             f("ResetEvent", 1, reset_event),
             f("Sleep", 1, sleep_ms),
