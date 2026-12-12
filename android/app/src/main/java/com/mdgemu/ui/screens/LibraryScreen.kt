@@ -677,12 +677,15 @@ private fun LibrarySearchAndFilters(
         // um overlay vazio e os resultados ficavam escondidos atrás dele.
         // Aqui os resultados continuam sendo a grade abaixo, que filtra
         // a cada tecla; o teclado fecha com a ação de busca.
+        // O stringResource fica fora do bloco semantics: ele não é
+        // contexto @Composable.
+        val searchDescription = stringResource(R.string.library_search_hint)
         TextField(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = stringResource(R.string.library_search_hint) },
+                .semantics { contentDescription = searchDescription },
             placeholder = { Text(stringResource(R.string.library_search_hint)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {

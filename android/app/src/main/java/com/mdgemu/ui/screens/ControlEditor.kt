@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
@@ -211,13 +212,15 @@ fun ControlEditorScreen(
                 // Rótulo + valor falados junto com o controle: sem o merge,
                 // o Slider anunciava só a fração do intervalo (0,5–3 vira
                 // "67%"), não o tamanho real ("150%"). A ação de ajuste
-                // sobrevive ao merge.
+                // sobrevive ao merge. O stringResource fica fora do bloco
+                // semantics: ele não é contexto @Composable.
+                val sizeValueDescription = stringResource(
+                    R.string.drawer_key_size_value,
+                    (selectedButton.size * 100).roundToInt(),
+                )
                 Column(
                     modifier = Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = stringResource(
-                            R.string.drawer_key_size_value,
-                            (selectedButton.size * 100).roundToInt(),
-                        )
+                        contentDescription = sizeValueDescription
                     },
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
                 ) {

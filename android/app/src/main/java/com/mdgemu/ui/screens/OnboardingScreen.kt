@@ -103,14 +103,17 @@ fun OnboardingScreen(
                 }
             }
 
+            // O stringResource fica fora do bloco semantics: ele não é
+            // contexto @Composable.
+            val pageIndicatorDescription = stringResource(
+                R.string.onboarding_page_indicator,
+                pagerState.currentPage + 1,
+                3,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = MaterialTheme.spacing.lg)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = stringResource(
-                            R.string.onboarding_page_indicator,
-                            pagerState.currentPage + 1,
-                            3,
-                        )
+                        contentDescription = pageIndicatorDescription
                     },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,

@@ -25,6 +25,9 @@ data class Spacing(
     val xl: Dp = 20.dp,
     val xxl: Dp = 24.dp,
     val xxxl: Dp = 32.dp,
+    // Alvo mínimo de toque (Material 3, 48dp). Não é espaçamento: é a
+    // dimensão mínima de um componente interativo.
+    val touchTarget: Dp = 48.dp,
     // Espaçamento de seção (telas e blocos de nível superior).
     val sectionSm: Dp = 32.dp,
     val sectionMd: Dp = 48.dp,

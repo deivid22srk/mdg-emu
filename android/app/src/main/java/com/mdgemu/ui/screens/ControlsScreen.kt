@@ -139,12 +139,14 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
                 // A prévia não é interativa (onInput vazio): sem isto, o
                 // overlay exporia ~15 botões que não fazem nada. O TalkBack
                 // lê a prévia como um elemento só; os controles de verdade
-                // estão no jogo.
+                // estão no jogo. O stringResource fica fora do
+                // clearAndSetSemantics: ele não é contexto @Composable.
+                val previewDescription = stringResource(R.string.controls_preview)
                 Box(
                     Modifier
                         .fillMaxSize()
                         .clearAndSetSemantics {
-                            contentDescription = stringResource(R.string.controls_preview)
+                            contentDescription = previewDescription
                         },
                 ) {
                     GamepadOverlay(

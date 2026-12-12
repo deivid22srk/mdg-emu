@@ -23,9 +23,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -702,7 +702,14 @@ private fun LanguageDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
+                            // Alvo mínimo de toque (48dp, token do tema):
+                            // minimumInteractiveComponentSize não existe
+                            // neste BOM do Compose; sizeIn com o token é
+                            // o equivalente exato.
+                            .sizeIn(
+                                minWidth = MaterialTheme.spacing.touchTarget,
+                                minHeight = MaterialTheme.spacing.touchTarget,
+                            )
                             .clickable(role = Role.RadioButton) { onSelect(tag) }
                             .padding(vertical = MaterialTheme.spacing.xs),
                         verticalAlignment = Alignment.CenterVertically,
