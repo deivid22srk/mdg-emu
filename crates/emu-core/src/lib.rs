@@ -2777,6 +2777,62 @@ pub struct Machine {
     pub present_ret_hist: std::collections::HashMap<u32, u64>,
     /// Modo de verificação: compara o JIT com o interpretador bloco a bloco.
     pub verify_jit: bool,
+    /// Variante `EMU_JIT_VERIFY_NOSKIP` do verify: não pula a comparação
+    /// dos blocos que escrevem memória (o verify comum os pula por causa
+    /// do `chain_wrote_mem` — foi o esconderijo do `sin`/`fprem1` do CRT).
+    /// Por padrão o noskip é "lite" (replay sobre a memória pós-JIT);
+    /// ver `verify_noskip_snap` para o modo com snapshot.
+    pub verify_noskip: bool,
+    /// `EMU_JIT_VERIFY_NOSKIP_SNAP=1`: liga o snapshot integral acima.
+    /// Desligado, o noskip usa o snapshot com escopo (pilha + TEB,
+    /// `GuestArena::snapshot_scoped`) — ~70× mais barato e suficiente
+    /// para a classe dominante de falsos positivos (contadores locais
+    /// de loop). `EMU_JIT_VERIFY_NOSKIP_LITE=1` desliga até o escopo:
+    /// o replay roda sobre a memória pós-JIT (só para comparação de
+    /// velocidade; dá falso positivo em qualquer RMW).
+    pub verify_noskip_snap: bool,
+    pub verify_noskip_lite: bool,
+    /// `EMU_JIT_VERIFY_NOSKIP_EIP=0x...`: com snapshot ligado, só tira
+    /// snapshot dos blocos que começam neste eip (confirmação direcionada
+    /// de um candidato achado no lite).
+    pub verify_noskip_only_eip: Option<u32>,
+    /// `EMU_JIT_VERIFY_NOSKIP_SKIP=0x...,0x...`: eips cujas cadeias que
+    /// escrevem memória NÃO são comparadas nem no lite — falsos positivos
+    /// já classificados (ex.: 0x52eb60, o entry point, que lê `fs:[0]`
+    /// e depois o escreve: o replay relê o valor escrito pelo JIT).
+    /// Também exclui o eip do verify inteiro (ver o `if self.verify_jit`
+    /// no loop principal): um eip listado roda só no JIT, sem snapshot
+    /// nem replay — o que também economiza o snapshot dos sites quentes
+    /// já listados.
+    pub verify_noskip_skip_eips: Vec<u32>,
+    /// `EMU_JIT_VERIFY_COLLECT=1`: no DIVERGE, em vez de abortar, loga,
+    /// põe o eip na blocklist em memória, restaura o snapshot pós-JIT
+    /// (fotografado antes do replay) e segue com o estado do JIT. Uma só
+    /// run varre 1B coletando TODOS os candidatos, em vez de uma run por
+    /// candidato. A classificação (falso positivo vs real) é feita depois,
+    /// pelo desmontado de cada eip. Só funciona com snapshot (não no
+    /// lite/gap); sem snapshot, aborta como antes.
+    pub verify_collect: bool,
+    /// Quantos DIVERGEs o collect já coletou (diagnóstico).
+    pub verify_collected: u64,
+    /// Buffers reutilizáveis do snapshot noskip (páginas + conteúdo).
+    pub verify_snap_pages: Vec<u32>,
+    pub verify_snap_buf: Vec<u8>,
+    /// Buffer do snapshot pós-JIT (modo collect): fotografado logo após o
+    /// JIT rodar, nas mesmas páginas do pré-snapshot. No DIVERGE coletado
+    /// ele é restaurado (a memória volta ao estado pós-JIT exato) e a run
+    /// segue — sem re-executar o bloco, porque a re-execução não é
+    /// determinística com snapshot de escopo (o heap fora do escopo foi
+    /// corrompido pelo replay).
+    pub verify_post_buf: Vec<u8>,
+    /// Contadores do verify (diagnóstico): blocos pulados por escreverem
+    /// memória (só no verify comum), snapshots tirados, cadeias que
+    /// escreveram sem snapshot (primeiro bloco não escrevia — o replay
+    /// continua pulado nesses), e comparações lite (noskip sem snapshot).
+    pub verify_skipped: u64,
+    pub verify_noskip_snaps: u64,
+    pub verify_noskip_gap: u64,
+    pub verify_lite_cmps: u64,
     /// Ponteiro para a linha de comando em memória do guest.
     pub cmd_line_ptr: u32,
     /// Argumentos extras da linha de comando do guest (após o caminho do
@@ -3362,6 +3418,20 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             frame_hist: std::collections::HashMap::new(),
             present_ret_hist: std::collections::HashMap::new(),
             verify_jit: false,
+            verify_noskip: false,
+            verify_noskip_snap: false,
+            verify_noskip_lite: false,
+            verify_noskip_only_eip: None,
+            verify_noskip_skip_eips: Vec::new(),
+            verify_collect: false,
+            verify_collected: 0,
+            verify_snap_pages: Vec::new(),
+            verify_snap_buf: Vec::new(),
+            verify_post_buf: Vec::new(),
+            verify_skipped: 0,
+            verify_noskip_snaps: 0,
+            verify_noskip_gap: 0,
+            verify_lite_cmps: 0,
             cmd_line_ptr: 0,
             cmdline_args: String::new(),
             main_hwnd: 0,
@@ -4602,9 +4672,72 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     // Modo de verificação: roda o bloco no JIT e no interpretador
                     // sobre cópias do estado e compara — para achar divergências.
                     // `covered` conta **instruções** x86 (não bytes).
-                    if self.verify_jit {
+                    // Um eip na blocklist (`verify_noskip_skip_eips`) pula o
+                    // verify inteiro e roda só no JIT (sem snapshot nem
+                    // replay).
+                    if self.verify_jit && !self.verify_noskip_skip_eips.contains(&self.regs.eip) {
                         let jit_before = self.regs;
                         let fpu_before = self.interp.fpu.clone();
+                        // Variante noskip (`EMU_JIT_VERIFY_NOSKIP`): a
+                        // comparação abaixo seria inviável quando a cadeia
+                        // escreve memória, porque o replay leria a memória
+                        // já alterada pelo JIT (falso positivo de
+                        // divergência, ex. 0x55acf9). Com snapshot, a
+                        // memória pré-bloco é restaurada antes do replay e
+                        // a comparação vale para esses blocos também.
+                        // O snapshot é tirado sempre no modo com escopo
+                        // (pilha + TEB): se um bloco posterior da cadeia
+                        // escrever sem o primeiro escrever, sem snapshot a
+                        // cadeia cai no `gap` e continua sem comparação.
+                        // No modo integral (confirmação direcionada) o
+                        // snapshot só é tirado quando a cadeia PODE
+                        // escrever e o eip passa no filtro.
+                        // Por padrão o snapshot é com escopo (pilha +
+                        // TEB); `verify_noskip_snap` pede o integral
+                        // (lento) e `verify_noskip_lite` desliga o
+                        // snapshot (replay sobre a memória pós-JIT).
+                        let mut snapshotted = false;
+                        if self.verify_noskip && !self.verify_noskip_lite {
+                            // No modo com escopo o snapshot é sempre tirado
+                            // (não só quando o primeiro bloco pode escrever):
+                            // um bloco posterior da cadeia pode escrever sem
+                            // o primeiro escrever, e esse era o `gap` — a
+                            // cadeia ficava sem comparação. O custo extra é
+                            // pequeno (o replay domina o tempo do verify).
+                            // No modo integral o filtro de eip continua
+                            // valendo (confirmação direcionada).
+                            let need_snap = !self.verify_noskip_snap
+                                || !cached
+                                || self
+                                    .jit
+                                    .as_ref()
+                                    .map(|j| j.entry_writes_mem(self.regs.eip))
+                                    .unwrap_or(false);
+                            if need_snap {
+                                let mut pages: Vec<u32> = Vec::new();
+                                if self.verify_noskip_snap
+                                    && self
+                                        .verify_noskip_only_eip
+                                        .map(|e| e == self.regs.eip)
+                                        .unwrap_or(true)
+                                {
+                                    pages = self.mem.mapped_page_list();
+                                    self.mem
+                                        .snapshot_pages(&pages, &mut self.verify_snap_buf);
+                                } else if !self.verify_noskip_snap {
+                                    pages = self.mem.snapshot_scoped(
+                                        self.regs.esp,
+                                        self.regs.fs_base,
+                                        &mut self.verify_snap_buf,
+                                    );
+                                }
+                                if !pages.is_empty() {
+                                    self.verify_snap_pages = pages;
+                                    snapshotted = true;
+                                    self.verify_noskip_snaps += 1;
+                                }
+                            }
+                        }
                         let mut jit = self.jit.take().unwrap();
                         let ran = unsafe {
                             jit.try_run_fpu(
@@ -4622,6 +4755,15 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         if ran {
                             let jit_after = self.regs;
                             let jit_fpu_after = self.interp.fpu.clone();
+                            // Modo collect: fotografa a memória pós-JIT
+                            // (mesmas páginas do pré-snapshot) antes do
+                            // replay — no DIVERGE ela é restaurada e a run
+                            // segue com o estado exato do JIT.
+                            if snapshotted && self.verify_collect {
+                                let pages = self.verify_snap_pages.clone();
+                                self.mem
+                                    .snapshot_pages(&pages, &mut self.verify_post_buf);
+                            }
                             // Agora o bloco já está no cache: dá para saber se
                             // a CADEIA tocou memória (o que inviabiliza
                             // reexecutar o interpretador sobre a mesma memória
@@ -4637,9 +4779,50 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 .map(|j| j.chain_wrote_mem())
                                 .unwrap_or(false);
                             if skip_cmp {
-                                executed += covered as u64;
-                                self.instructions += covered as u64;
-                                continue;
+                                self.verify_skipped += 1;
+                                if self
+                                    .verify_noskip_skip_eips
+                                    .contains(&jit_before.eip)
+                                {
+                                    // Falso positivo já classificado: segue
+                                    // com o estado pós-JIT, sem restaurar
+                                    // nem replay.
+                                    executed += covered as u64;
+                                    self.instructions += covered as u64;
+                                    continue;
+                                }
+                                if snapshotted {
+                                    // Restaura a memória pré-JIT e compara
+                                    // mesmo assim (variante noskip, com
+                                    // escopo ou integral).
+                                    let pages =
+                                        std::mem::take(&mut self.verify_snap_pages);
+                                    let buf = std::mem::take(&mut self.verify_snap_buf);
+                                    self.mem.restore_pages(&pages, &buf);
+                                    self.verify_snap_pages = pages;
+                                    self.verify_snap_buf = buf;
+                                } else if self.verify_noskip_lite {
+                                    // Lite: compara mesmo assim, sobre a
+                                    // memória pós-JIT. Pode dar falso
+                                    // positivo se o bloco ler um endereço
+                                    // que ele mesmo escreve antes (RMW).
+                                    self.verify_lite_cmps += 1;
+                                } else if self.verify_noskip {
+                                    // Cadeia escreveu sem snapshot (o
+                                    // primeiro bloco não escrevia) — sem a
+                                    // memória pré-bloco não dá para comparar
+                                    // sem poluição.
+                                    self.verify_noskip_gap += 1;
+                                    executed += covered as u64;
+                                    self.instructions += covered as u64;
+                                    continue;
+                                } else {
+                                    // Verify comum: cadeia escreveu, sem
+                                    // snapshot — não dá para comparar.
+                                    executed += covered as u64;
+                                    self.instructions += covered as u64;
+                                    continue;
+                                }
                             }
                             // Refaz no interpretador exatamente as instruções que o
                             // bloco cobriu. (Antes o laço parava quando o eip
@@ -4654,7 +4837,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                             // slot 14 (W_COUNT), com fallback para
                             // `insn_count`.)
                             self.regs = jit_before;
-                            self.interp.fpu = fpu_before;
+                            self.interp.fpu = fpu_before.clone();
                             let mut guard = 0;
                             while guard < covered {
                                 if self.interp.step(&mut self.regs, &mut self.mem).is_err() {
@@ -4667,9 +4850,40 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 || !fpu_eq(&jit_fpu_after, &self.interp.fpu)
                             {
                                 eprintln!(
-                                    "[verify] DIVERGE em eip={:#x}\n  jit:    {jit_after:?}\n  interp: {interp_after:?}",
-                                    jit_before.eip
+                                    "[verify] DIVERGE em eip={:#x} insn={}\n  jit:    {jit_after:?}\n  interp: {interp_after:?}",
+                                    jit_before.eip, self.instructions
                                 );
+                                if self.verify_collect && snapshotted {
+                                    // Coleta: não aborta. O replay corrompeu
+                                    // a memória com os valores dele; restaura
+                                    // o snapshot pós-JIT (fotografado antes
+                                    // do replay) e segue com o estado do JIT.
+                                    // O eip entra na blocklist em memória
+                                    // para não divergir de novo (um loop
+                                    // quente RMW divergiria milhões de
+                                    // vezes). A classificação (falso positivo
+                                    // vs real) é feita depois, pelo
+                                    // desmontado do bloco.
+                                    self.verify_collected += 1;
+                                    if !self
+                                        .verify_noskip_skip_eips
+                                        .contains(&jit_before.eip)
+                                    {
+                                        self.verify_noskip_skip_eips
+                                            .push(jit_before.eip);
+                                    }
+                                    let pages =
+                                        std::mem::take(&mut self.verify_snap_pages);
+                                    let buf = std::mem::take(&mut self.verify_post_buf);
+                                    self.mem.restore_pages(&pages, &buf);
+                                    self.verify_snap_pages = pages;
+                                    self.verify_post_buf = buf;
+                                    self.regs = jit_after;
+                                    self.interp.fpu = jit_fpu_after;
+                                    executed += covered as u64;
+                                    self.instructions += covered as u64;
+                                    continue;
+                                }
                                 return Err(EmuError::Internal("divergência JIT".into()));
                             }
                             self.regs = jit_after;
@@ -5542,6 +5756,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
     pub fn dump_op_stats(&self) {
+        if self.verify_jit {
+            eprintln!(
+                "[verify] comparados: pulados_por_escrita_mem={} noskip_snaps={} noskip_gap={} noskip_lite={} coletados={}",
+                self.verify_skipped, self.verify_noskip_snaps, self.verify_noskip_gap, self.verify_lite_cmps, self.verify_collected
+            );
+        }
         if !self.op_stats.is_empty() {
             let mut v: Vec<_> = self.op_stats.iter().collect();
             v.sort_by(|a, b| b.1.cmp(a.1));

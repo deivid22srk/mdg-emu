@@ -460,6 +460,50 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_JIT_VERIFY").is_ok() {
         machine.verify_jit = true;
     }
+    // Variante noskip do verify (`EMU_JIT_VERIFY_NOSKIP`): compara também
+    // os blocos que escrevem memória, com snapshot/restauração da memória
+    // mapeada (ver `Machine::verify_noskip`). Implica o verify.
+    // Por padrão o snapshot é com escopo (pilha + TEB);
+    // `EMU_JIT_VERIFY_NOSKIP_SNAP=1` pede o snapshot integral (lento,
+    // só para confirmação direcionada) e
+    // `EMU_JIT_VERIFY_NOSKIP_EIP=0x...` restringe o snapshot integral
+    // a um eip. `EMU_JIT_VERIFY_NOSKIP_LITE=1` desliga o snapshot:
+    // replay sobre a memória pós-JIT.
+    if std::env::var("EMU_JIT_VERIFY_NOSKIP").is_ok() {
+        machine.verify_jit = true;
+        machine.verify_noskip = true;
+    }
+    if std::env::var("EMU_JIT_VERIFY_NOSKIP_SNAP").is_ok() {
+        machine.verify_jit = true;
+        machine.verify_noskip = true;
+        machine.verify_noskip_snap = true;
+    }
+    if std::env::var("EMU_JIT_VERIFY_NOSKIP_LITE").is_ok() {
+        machine.verify_jit = true;
+        machine.verify_noskip = true;
+        machine.verify_noskip_lite = true;
+    }
+    // Modo collect (`EMU_JIT_VERIFY_COLLECT`): no DIVERGE, loga e segue
+    // (ver `Machine::verify_collect`) em vez de abortar a run.
+    if std::env::var("EMU_JIT_VERIFY_COLLECT").is_ok() {
+        machine.verify_jit = true;
+        machine.verify_collect = true;
+    }
+    if let Ok(v) = std::env::var("EMU_JIT_VERIFY_NOSKIP_EIP") {
+        if let Ok(eip) = u32::from_str_radix(v.trim().trim_start_matches("0x"), 16) {
+            machine.verify_noskip_only_eip = Some(eip);
+        }
+    }
+    // Blocklist de falsos positivos do lite (`EMU_JIT_VERIFY_NOSKIP_SKIP`):
+    // eips separados por vírgula, em hexadecimal.
+    if let Ok(v) = std::env::var("EMU_JIT_VERIFY_NOSKIP_SKIP") {
+        for one in v.split(',') {
+            if let Ok(eip) = u32::from_str_radix(one.trim().trim_start_matches("0x"), 16)
+            {
+                machine.verify_noskip_skip_eips.push(eip);
+            }
+        }
+    }
 
     // Modo janela X11 (`EMU_WINDOW=1` com `DISPLAY` definido): cria a janela,
     // liga o Vulkan à GPU do `Machine` e apresenta os `Present` do jogo. Sem

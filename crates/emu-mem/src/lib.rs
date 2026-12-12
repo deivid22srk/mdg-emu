@@ -182,6 +182,111 @@ impl GuestArena {
     pub fn write_epoch_table(&self) -> (*const u32, usize) {
         (self.write_epoch.as_ptr(), self.write_epoch.len())
     }
+
+    /// Lista as páginas (índices de 4 KiB) atualmente mapeadas, legíveis E
+    /// graváveis. Só essas entram no snapshot noskip, pelos dois lados:
+    /// - sem READ o emulador não consegue ler a página (o acesso falha
+    ///   no host), então nenhum bloco pode observar o conteúdo dela;
+    /// - sem WRITE a página não pode mudar durante um bloco (um store do
+    ///   guest falharia do mesmo jeito no JIT e no interpretador), então
+    ///   não há o que restaurar — e tentar escrever nela no restore dá
+    ///   SIGSEGV (foi o crash no `.text` R-X em 0x401000).
+    /// Páginas R-X (código) e R-only ficam fora com segurança.
+    pub fn mapped_page_list(&self) -> Vec<u32> {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p & 0x83 == 0x83)
+            .map(|(i, _)| i as u32)
+            .collect()
+    }
+
+    /// Quantas páginas mapeadas ficam fora do snapshot (diagnóstico noskip).
+    pub fn nonsnapshot_mapped_pages(&self) -> usize {
+        self.pages
+            .iter()
+            .filter(|p| **p & 0x80 != 0 && **p & 0x03 != 0x03)
+            .count()
+    }
+
+    /// Quantos bytes estão mapeados no momento.
+    pub fn mapped_bytes(&self) -> usize {
+        self.pages.iter().filter(|p| **p & 0x80 != 0).count() * 4096
+    }
+
+    /// Snapshot com escopo (pilha + TEB): tira a foto só das páginas que
+    /// uma cadeia costuma tocar — a pilha ao redor de `esp` (128 KiB
+    /// abaixo a 16 KiB acima, onde vivem os contadores/ponteiros locais
+    /// que os loops incrementam) e as 2 páginas do TEB (`fs_base`, onde
+    /// vive `fs:[0]`, a cabeça da cadeia SEH). É ~70× menor que o
+    /// snapshot integral (36 páginas vs 2634 no boot) e elimina a classe
+    /// dominante de falsos positivos do noskip-lite. Contadores globais
+    /// e heap continuam fora — esses vão para a blocklist
+    /// (`EMU_JIT_VERIFY_NOSKIP_SKIP`). Devolve as páginas fotografadas
+    /// (só as mapeadas RW, mesma regra de `mapped_page_list`).
+    pub fn snapshot_scoped(&self, esp: u32, fs_base: u32, buf: &mut Vec<u8>) -> Vec<u32> {
+        let mut pages: Vec<u32> = Vec::with_capacity(40);
+        let lo = esp.saturating_sub(0x20000) & !0xfff;
+        let hi = esp.saturating_add(0x4000) & !0xfff;
+        let mut a = lo;
+        while a < hi {
+            let pg = a >> 12;
+            if (pg as usize) < self.pages.len() && self.pages[pg as usize] & 0x83 == 0x83 {
+                pages.push(pg);
+            }
+            a = a.wrapping_add(0x1000);
+        }
+        for b in [fs_base, fs_base.wrapping_add(0x1000)] {
+            let pg = b >> 12;
+            if (pg as usize) < self.pages.len()
+                && self.pages[pg as usize] & 0x83 == 0x83
+                && !pages.contains(&pg)
+            {
+                pages.push(pg);
+            }
+        }
+        self.snapshot_pages(&pages, buf);
+        pages
+    }
+
+    /// Copia o conteúdo das páginas listadas para `buf` (redimensionado).
+    /// Usado pelo `EMU_JIT_VERIFY_NOSKIP`: tira uma foto da memória do
+    /// guest antes do JIT executar, para restaurá-la antes do replay do
+    /// interpretador. Só é seguro copiar páginas mapeadas (bit 0x80).
+    pub fn snapshot_pages(&self, pages: &[u32], buf: &mut Vec<u8>) {
+        buf.resize(pages.len() * 4096, 0);
+        for (i, p) in pages.iter().enumerate() {
+            // SAFETY: a página está mapeada e é legível+gravável (ver
+            // `mapped_page_list`), então o intervalo é legível; `buf`
+            // tem o tamanho exato.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.base.add(*p as usize * 4096),
+                    buf.as_mut_ptr().add(i * 4096),
+                    4096,
+                );
+            }
+        }
+    }
+
+    /// Restaura o conteúdo das páginas a partir de um snapshot feito por
+    /// `snapshot_pages` (mesma lista, na mesma ordem).
+    pub fn restore_pages(&mut self, pages: &[u32], buf: &[u8]) {
+        debug_assert_eq!(buf.len(), pages.len() * 4096);
+        for (i, p) in pages.iter().enumerate() {
+            // SAFETY: a página está mapeada, então o intervalo é gravável;
+            // `buf` tem o tamanho exato. Não toca `write_epoch` de
+            // propósito: a restauração repõe o estado pré-bloco, não é
+            // uma escrita do guest.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    buf.as_ptr().add(i * 4096),
+                    self.base.add(*p as usize * 4096),
+                    4096,
+                );
+            }
+        }
+    }
 }
 
 impl GuestMemory for GuestArena {
@@ -275,5 +380,36 @@ impl Drop for GuestArena {
         unsafe {
             libc::munmap(self.base as *mut libc::c_void, self.len);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emu_api::memory::perms;
+
+    #[test]
+    fn snapshot_restore_roundtrip() {
+        let mut arena = GuestArena::reserve().unwrap();
+        arena
+            .map_region(0x1000, 8192, perms::READ | perms::WRITE)
+            .unwrap();
+        arena.write(0x1000, &[1, 2, 3, 4]).unwrap();
+        arena.write(0x2000, &[9, 9, 9]).unwrap();
+        let pages = arena.mapped_page_list();
+        assert_eq!(pages, vec![1, 2]);
+        assert_eq!(arena.mapped_bytes(), 8192);
+        let mut buf = Vec::new();
+        arena.snapshot_pages(&pages, &mut buf);
+        // Muta tudo e restaura: tem que voltar ao estado do snapshot.
+        arena.write(0x1000, &[0, 0, 0, 0]).unwrap();
+        arena.write(0x2000, &[0, 0, 0]).unwrap();
+        arena.restore_pages(&pages, &buf);
+        let mut out = [0u8; 4];
+        arena.read(0x1000, &mut out).unwrap();
+        assert_eq!(out, [1, 2, 3, 4]);
+        let mut out3 = [0u8; 3];
+        arena.read(0x2000, &mut out3).unwrap();
+        assert_eq!(out3, [9, 9, 9]);
     }
 }
