@@ -93,10 +93,13 @@ O `EMU_POKE_AT` do Madagascar **não** é usado para este jogo.
 ## CI / entrega
 
 - `.github/workflows/spongebob-arm.yml`: roda o `sb4.exe` do asset
-  `SB.zip` da release privada `game-assets` (mesmo esquema do
-  `MD.zip`) no `ubuntu-24.04-arm` com `EMU_JIT_ONLY=1`, captura
-  screenshot e falha se `interp_instructions != 0`. Exige subir o
-  `SB.zip` para a release `game-assets` antes do primeiro run.
+  `SB.zip` da release `game-assets` no `ubuntu-24.04-arm` com
+  `EMU_JIT_ONLY=1`, captura screenshot e falha se
+  `interp_instructions != 0`. **Bloqueio:** o repositório é público
+  (verificado via API), então o `SB.zip` não pode ser publicado numa
+  release dele; a validação ARM do jogo exige que o dono torne o repo
+  privado ou hospede o asset em canal privado. O passo de download
+  falha de propósito até lá.
 - O APK continua sendo o `android.yml` do `master` (dispatch manual
   na branch, sem `skip_rust`): `gh workflow run android.yml
   --ref feature/spongebob-movie-support`.

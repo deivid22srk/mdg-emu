@@ -7,16 +7,16 @@
 # reexecuta o interpretador por construção) nem o `EMU_POKE_AT` do
 # Madagascar.
 #
-# O jogo NÃO está no git: ele vive como asset `SB.zip` da release
-# privada `game-assets` deste repositório (o repo é privado; só quem
-# tem acesso ao repo vê a release), mesmo esquema do MD.zip do
-# Madagascar em `game-arm.yml`. Se o asset ainda não existir, o passo
-# de download falha com o erro do `gh release download` — é preciso
-# subir o `SB.zip` (a pasta do jogo zipada) para a release
-# `game-assets` antes do primeiro run verde.
+# O jogo NÃO está no git. Este repositório é PÚBLICO (verificado via
+# API em 2026-12-12), então o `SB.zip` NÃO pode ir para uma release
+# dele — seria distribuição pública de cópia do jogo. O passo de
+# download abaixo espera o asset `SB.zip` na release `game-assets`
+# (mesmo nome do esquema do MD.zip no `game-arm.yml`): ele só passa
+# a valer se o dono mover este repo para privado ou hospedar o asset
+# num lugar privado acessível ao GITHUB_TOKEN. Sem isso, o job falha
+# nesse passo de propósito — falha clara, não verde falso.
 #
 # Disparo manual (workflow_dispatch) com orçamento configurável.
-# Custo: o repositório é privado — minutos ARM são cobrados.
 
 name: SpongeBob AArch64 (JIT-only)
 
