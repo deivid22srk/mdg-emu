@@ -457,7 +457,7 @@ pub struct VulkanGpu {
     /// (`vb_versions`) incrementa a cada `UpdateBuffer`, que também
     /// derruba a entrada do cache. Teto de ~128 MiB: ao passar, limpa tudo
     /// (a próxima passada recopia sob demanda).
-    vb_snapshots: HashMap<(GpuResource, u64, usize, usize), std::rc::Rc<Vec<u8>>>,
+    vb_snapshots: HashMap<GpuResource, HashMap<(u64, usize, usize), std::rc::Rc<Vec<u8>>>>,
     vb_versions: HashMap<GpuResource, u64>,
     vb_snapshot_bytes: usize,
     /// Perfil opcional (`EMU_PROF=1`): tempos acumulados (ns) de snapshot de
@@ -470,6 +470,8 @@ pub struct VulkanGpu {
     snap_bytes_total: u64,
     /// Draws efetivamente registrados no record.
     record_draws: u64,
+    /// Chaves varridas pelo filtro do evict de snapshots (diagnóstico).
+    evict_scanned: u64,
     prof_prepara_ns: u64,
     prof_record_ns: u64,
     prof_wait_ns: u64,
@@ -1231,6 +1233,7 @@ impl VulkanGpu {
             snap_hits: 0,
             snap_bytes_total: 0,
             record_draws: 0,
+            evict_scanned: 0,
             prof_prepara_ns: 0,
             prof_record_ns: 0,
             prof_wait_ns: 0,
@@ -3980,8 +3983,11 @@ impl VulkanGpu {
     ) -> Option<std::rc::Rc<Vec<u8>>> {
         self.snap_calls += 1;
         let version = *self.vb_versions.get(&buffer).unwrap_or(&0);
-        let key = (buffer, version, start, end);
-        if let Some(rc) = self.vb_snapshots.get(&key) {
+        if let Some(rc) = self
+            .vb_snapshots
+            .get(&buffer)
+            .and_then(|m| m.get(&(version, start, end)))
+        {
             self.snap_hits += 1;
             return Some(rc.clone());
         }
@@ -4017,21 +4023,19 @@ impl VulkanGpu {
         self.vb_snapshot_bytes += bytes.len();
         self.snap_bytes_total += bytes.len() as u64;
         let rc = std::rc::Rc::new(bytes);
-        self.vb_snapshots.insert(key, rc.clone());
+        self.vb_snapshots
+            .entry(buffer)
+            .or_default()
+            .insert((version, start, end), rc.clone());
         Some(rc)
     }
 
     /// Remove do cache de snapshots todas as entradas do buffer (update
     /// invalida o conteúdo; destroy libera o recurso).
     fn vb_snapshots_evict(&mut self, buffer: GpuResource) {
-        let keys: Vec<_> = self
-            .vb_snapshots
-            .keys()
-            .filter(|k| k.0 == buffer)
-            .cloned()
-            .collect();
-        for k in keys {
-            if let Some(old) = self.vb_snapshots.remove(&k) {
+        if let Some(map) = self.vb_snapshots.remove(&buffer) {
+            self.evict_scanned += map.len() as u64;
+            for old in map.values() {
                 self.vb_snapshot_bytes = self.vb_snapshot_bytes.saturating_sub(old.len());
             }
         }
@@ -6352,7 +6356,7 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_pipeline_ns)
         );
         format!(
-            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={}",
+            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={}",
             self.staging_ring_allocs,
             self.staging_uploads_via_ring,
             self.staging_uploads_owned,
@@ -6362,6 +6366,8 @@ impl GpuBackend for VulkanGpu {
             self.snap_hits,
             self.snap_bytes_total as f64 / 1048576.0,
             self.record_draws,
+            self.evict_scanned,
+            self.vb_snapshots.values().map(|m| m.len()).sum::<usize>(),
         )
     }
 }

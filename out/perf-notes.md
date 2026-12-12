@@ -565,3 +565,27 @@
   este registro, sem force. Daqui em diante NENHUMA
   atividade (sem jobs, sem push, sem APK) ate nova ordem
   do usuario.
+
+## Round 10 (retomado): evict de snapshots em dois niveis (2026-12-12)
+- Medicao (race-gpu4): evictscan=28,856,031 chaves varridas
+  (filtro linear sobre todo o cache a cada UpdateBuffer),
+  snapcache=334 no fim. Custo embutido no vbsub (~0.24s).
+- Implementado: vb_snapshots vira HashMap por buffer
+  (buffer -> (versao,inicio,fim) -> Rc); evict remove o mapa
+  interno do buffer em O(entradas dele); get/insert iguais;
+  clear de 128MB e contabilidade de bytes iguais.
+  evictscan agora conta entradas removidas (semantica nova
+  do contador, registrada aqui).
+- A/B vs race-gpu4 (mesma trajetoria): evictscan
+  28,856,031 -> 84,139; snapcalls/snaphits/snapmb/recdraws
+  identicos; dispatches -6; screenshot RMSE 0 (pixel-
+  identico), 97,279 cores. snapshot 0.63s nesta sessao
+  (termico; timer nao isola o evict — o sinal e o contador).
+- Validacao: build limpo; emu-gpu plain 52/52; exec:
+  50 passed + 2 cubemap pre-existentes (base limpa igual,
+  stash verificado no Round 9b); emu-core 298/0; Batman
+  idioma integra (2058 cores); synth4 exato.
+- PROXIMO GARGALO (sem iniciar): Present/record (cmd
+  ~1.0s de gravacao por draw + qsubmit ~0.43s) e o residuo
+  do loop principal; crash 0x937 e atomico-Y do JIT seguem
+  abertos conforme o vault do usuario (Estado-atual).
