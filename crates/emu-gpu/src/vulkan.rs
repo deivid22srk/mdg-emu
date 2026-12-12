@@ -470,6 +470,11 @@ pub struct VulkanGpu {
     snap_bytes_total: u64,
     /// Draws efetivamente registrados no record.
     record_draws: u64,
+    /// Frames gravados (`record_and_submit_frame` — 1 por Present, com
+    /// ou sem superfície; o `present_ok` só conta o caminho com surface).
+    frame_seq: u64,
+    /// Texturas já despejadas por `EMU_TEXDUMP` (só o nível 0, uma vez).
+    texdump_done: std::collections::HashSet<u32>,
     /// Chaves varridas pelo filtro do evict de snapshots (diagnóstico).
     evict_scanned: u64,
     prof_prepara_ns: u64,
@@ -1254,6 +1259,8 @@ impl VulkanGpu {
             snap_hits: 0,
             snap_bytes_total: 0,
             record_draws: 0,
+            frame_seq: 0,
+            texdump_done: std::collections::HashSet::new(),
             evict_scanned: 0,
             prof_prepara_ns: 0,
             prof_record_ns: 0,
@@ -3003,6 +3010,99 @@ impl VulkanGpu {
         if bpp == 0 || eff_pitch == 0 {
             return Ok(());
         }
+        // Dump de texturas p/ diagnóstico (`EMU_TEXDUMP=<dir>`): nível 0
+        // como PPM (RGB + alfa em escala de cinza), uma vez por textura.
+        // Temporário, só diagnóstico — p/ ver o texel real (ex.: a roda
+        // é rosa no texel ou no difuso? a fumaça é branca com alfa?).
+        if mip == 0
+            && kind == TextureKind::TwoD
+            && !self.texdump_done.contains(&texture.0)
+        {
+            if let Ok(dir) = std::env::var("EMU_TEXDUMP") {
+                let (px, pitch): (Vec<u8>, usize) = if is_astc {
+                    match &bgra_mip_src {
+                        Some((b, p)) => (b.clone(), *p as usize),
+                        None => (Vec::new(), 0),
+                    }
+                } else {
+                    (bytes.clone(), eff_pitch as usize)
+                };
+                if !px.is_empty() && pitch > 0 {
+                    let w = extent.width as usize;
+                    let h = extent.height as usize;
+                    let mut rgb = Vec::with_capacity(w * h * 3);
+                    let mut alpha = Vec::with_capacity(w * h);
+                    let mut ok = true;
+                    for y in 0..h {
+                        for x in 0..w {
+                            match vk_format {
+                                vk::Format::B8G8R8A8_UNORM => {
+                                    let i = y * pitch + x * 4;
+                                    if i + 4 > px.len() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    rgb.extend_from_slice(&[px[i + 2], px[i + 1], px[i]]);
+                                    alpha.push(px[i + 3]);
+                                }
+                                vk::Format::R5G6B5_UNORM_PACK16 => {
+                                    let i = y * pitch + x * 2;
+                                    if i + 2 > px.len() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    let v = u16::from_le_bytes([px[i], px[i + 1]]);
+                                    let r = (((v >> 11) & 31) << 3 | ((v >> 11) & 31) >> 2) as u8;
+                                    let g = (((v >> 5) & 63) << 2 | ((v >> 5) & 63) >> 4) as u8;
+                                    let b = ((v & 31) << 3 | (v & 31) >> 2) as u8;
+                                    rgb.extend_from_slice(&[r, g, b]);
+                                    alpha.push(255);
+                                }
+                                vk::Format::A1R5G5B5_UNORM_PACK16 => {
+                                    let i = y * pitch + x * 2;
+                                    if i + 2 > px.len() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    let v = u16::from_le_bytes([px[i], px[i + 1]]);
+                                    let r = (((v >> 10) & 31) << 3 | ((v >> 10) & 31) >> 2) as u8;
+                                    let g = (((v >> 5) & 31) << 3 | ((v >> 5) & 31) >> 2) as u8;
+                                    let b = ((v & 31) << 3 | (v & 31) >> 2) as u8;
+                                    rgb.extend_from_slice(&[r, g, b]);
+                                    alpha.push(if v & 0x8000 != 0 { 255 } else { 0 });
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ok {
+                            break;
+                        }
+                    }
+                    if ok && rgb.len() == w * h * 3 {
+                        self.texdump_done.insert(texture.0);
+                        let base = format!(
+                            "{}/tex_{:04}_{:?}_{}x{}",
+                            dir, texture.0, format, extent.width, extent.height
+                        );
+                        let mut f = Vec::new();
+                        f.extend_from_slice(
+                            format!("P6\n{} {}\n255\n", w, h).as_bytes(),
+                        );
+                        f.extend_from_slice(&rgb);
+                        let _ = std::fs::write(format!("{base}_rgb.ppm"), &f);
+                        let mut fa = Vec::new();
+                        fa.extend_from_slice(
+                            format!("P5\n{} {}\n255\n", w, h).as_bytes(),
+                        );
+                        fa.extend_from_slice(&alpha);
+                        let _ = std::fs::write(format!("{base}_a.ppm"), &fa);
+                    }
+                }
+            }
+        }
         // Cadeia mip num submit só (textura nova `desc_levels<=1`): em vez
         // de um `update_texture` recursivo por nível (1 staging + 1 submit
         // + 2 barreiras por nível — ~10 submits numa 512²), todos os
@@ -4409,6 +4509,18 @@ impl VulkanGpu {
         // O dreno é por frame: o pico retido é no máximo os
         // aposentados de UM frame, não o acumulado do processo.
         let draws = std::mem::take(&mut self.pending_draws);
+        // Log de draws p/ diagnóstico (`EMU_DRAWLOG=1`, a partir do frame
+        // `EMU_DRAWLOG_FROM`, default 0): uma linha por draw com FVF,
+        // primitiva, nº de vértices, blend, textura ligada e o intervalo
+        // da cor difusa (min/max por canal) — p/ identificar os draws de
+        // partícula/folha/roda sem adivinhar. Temporário, só diagnóstico.
+        let drawlog_from: u64 = std::env::var("EMU_DRAWLOG_FROM")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        self.frame_seq += 1;
+        let drawlog =
+            std::env::var_os("EMU_DRAWLOG").is_some() && self.frame_seq >= drawlog_from;
         // Resolve pipelines e vertex buffers antes de gravar (empréstimo
         // mutável); o registro depois só lê os valores resolvidos.
         // Cada draw tem seu vertex buffer pré-transformado (tela→NDC) na
@@ -4530,6 +4642,12 @@ impl VulkanGpu {
             // dst=ZERO`. Só quando o blend do jogo está desligado; com o
             // blend do jogo ligado, o passe único (texel + blend do jogo)
             // é a aproximação (a difusa é ignorada — ver `textured_fs`).
+            // FORA do llvmpipe o passe único usa o FS modulado mesmo com
+            // blend ligado (a difusa — cor E alfa — entra no `OpFMul` e o
+            // blend do jogo aplica-se sobre o resultado correto; é a
+            // semântica D3D8 de COLOROP=MODULATE / ALPHAOP=MODULATE, que o
+            // jogo usa para o fade das partículas e para a cor dos
+            // materiais — sem isso a fumaça sai opaca e as rodas cinzas).
             // O FVF 0x102 não tem difusa (o `prepara_vertices` escreve
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
             // já é o resultado final. O 0x142 e o 0x152 TÊM difusa real,
@@ -4553,13 +4671,17 @@ impl VulkanGpu {
             // (`use_modulate_fs`) o FS faz `difusa * texel` em UM passe —
             // bit 16 da variante do pipeline principal abaixo — e o passe 2
             // some; no llvmpipe (e só lá) segue o fallback de 2 passes.
-            // Com blend do jogo ligado, nenhum dos dois: passe único com
-            // texel + blend do jogo (aproximação antiga, difusa ignorada).
-            let modulate_eligible = textured
-                && !self.no_modulate
-                && !d.blend.0
-                && (d.fvf & 0xFFFF) != FVF_XYZ_TEX1
-                && (d.fvf & 0xFFFF) != FVF_XYZ_NORMAL_TEX1;
+            // Com blend do jogo ligado, o 1 passe modulado também vale
+            // FORA do llvmpipe (`modulate_one_pass_eligible`); no llvmpipe
+            // segue a aproximação antiga (texel + blend do jogo, difusa
+            // ignorada — o FS lá não faz o `OpFMul`).
+            let modulate_eligible = modulate_one_pass_eligible(
+                textured,
+                self.no_modulate,
+                d.blend.0,
+                self.use_modulate_fs,
+                d.fvf & 0xFFFF,
+            );
             let modulate_one_pass = modulate_eligible && self.use_modulate_fs;
             let modulate = if modulate_eligible && !modulate_one_pass {
                 match self.pipeline_for(
@@ -4707,6 +4829,69 @@ impl VulkanGpu {
                     } else {
                         None
                     };
+                    if drawlog {
+                        // Intervalo da difusa no VB de entrada (D3D A8R8G8B8
+                        // LE: byte3=alfa): 0x144→off 16, 0x142→off 12,
+                        // 0x152→off 24; 0x102/0x112 não têm difusa.
+                        let dif_off: Option<usize> = match d.fvf & 0xFFFF {
+                            FVF_XYZRHW_DIFFUSE_TEX1 => Some(16),
+                            FVF_XYZ_DIFFUSE_TEX1 => Some(12),
+                            FVF_XYZ_NORMAL_DIFFUSE_TEX1 => Some(24),
+                            _ => None,
+                        };
+                        let (mut dmin, mut dmax) =
+                            ([255u32; 4], [0u32; 4]);
+                        let mut dif_n = 0usize;
+                        if let Some(off) = dif_off {
+                            let st = d.stride as usize;
+                            if st > 0 {
+                                for v in src_bytes.chunks(st) {
+                                    if v.len() < off + 4 {
+                                        break;
+                                    }
+                                    let c = u32::from_le_bytes([
+                                        v[off],
+                                        v[off + 1],
+                                        v[off + 2],
+                                        v[off + 3],
+                                    ]);
+                                    let ch = [
+                                        (c >> 24) & 0xFF,
+                                        (c >> 16) & 0xFF,
+                                        (c >> 8) & 0xFF,
+                                        c & 0xFF,
+                                    ];
+                                    for k in 0..4 {
+                                        dmin[k] = dmin[k].min(ch[k]);
+                                        dmax[k] = dmax[k].max(ch[k]);
+                                    }
+                                    dif_n += 1;
+                                }
+                            }
+                        }
+                        let tex_s = match d.texture.and_then(|t| {
+                            self.textures.get(&t).map(|tx| (tx.format, tx.extent))
+                        }) {
+                            Some((f, e)) => format!("{f:?} {}x{}", e.width, e.height),
+                            None => "none".to_string(),
+                        };
+                        eprintln!(
+                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?}",
+                            self.frame_seq,
+                            d.fvf & 0xFFFF,
+                            d.primitive,
+                            d.vertex_count,
+                            d.blend.0,
+                            d.blend.1,
+                            d.blend.2,
+                            modulate.is_some(),
+                            d.texture.map(|t| t.0),
+                            tex_s,
+                            dif_n,
+                            dmin,
+                            dmax,
+                        );
+                    }
                     prepared.push((
                         d,
                         p,
@@ -5214,6 +5399,28 @@ impl VulkanGpu {
 /// Mapeia um fator de blend do emulador para o fator Vulkan.
 /// Glifo 5×7 do overlay de FPS (7 linhas, 5 bits — bit 4 = pixel esquerdo).
 /// Só o alfabeto do texto "<N> FPS".
+/// MODULATE elegível para um draw texturizado: o FS de 1 passe
+/// (`difusa × texel`, bit 16 da variante) vale sempre que o draw tem
+/// difusa (FVF 0x102/0x112 não têm) e o `no_modulate` não foi pedido.
+/// Com blend do jogo ligado, só vale fora do llvmpipe (`use_modulate_fs`
+/// — o FS lá não faz o `OpFMul`); com blend desligado vale em todo
+/// device (no llvmpipe o 1 passe vira o fallback de 2 passes com blend
+/// `DST_COLOR`/`ZERO`, no resto é o FS modulado). Função pura p/ o
+/// teste unitário — a decisão é a mesma no `record_and_submit_frame`.
+fn modulate_one_pass_eligible(
+    textured: bool,
+    no_modulate: bool,
+    blend_on: bool,
+    use_modulate_fs: bool,
+    fvf_base: u32,
+) -> bool {
+    textured
+        && !no_modulate
+        && (!blend_on || use_modulate_fs)
+        && fvf_base != FVF_XYZ_TEX1
+        && fvf_base != FVF_XYZ_NORMAL_TEX1
+}
+
 fn fps_glyph(c: char) -> [u8; 7] {
     match c {
         '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
@@ -8176,6 +8383,233 @@ mod tests {
             (100..=160).contains(&r) && g < 50 && b < 50,
             "centro deveria ser vermelho meio (128,0,0) via MODULATE 1 passe, saiu BGR=({b},{g},{r})"
         );
+    }
+
+    /// MODULATE em 1 passe COM blend do jogo ligado (fora do llvmpipe):
+    /// texel cinza (128) × difusa vermelha opaca deve sair vermelho meio
+    /// (r≈128, g≈b≈0) mesmo com `SrcAlpha`/`InvSrcAlpha` — sem o fix o FS
+    /// devolvia só o texel (cinza, g≈128) e a difusa era ignorada. É o
+    /// caso da fumaça e das folhas do Antz (draws com blend ligado). No
+    /// llvmpipe o teste sai cedo (o gate `use_modulate_fs` mantém a
+    /// aproximação antiga — o FS lá não faz o `OpFMul`).
+    #[test]
+    fn draw_modulate_um_passe_com_blend_respeita_difusa() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        if !gpu.use_modulate_fs {
+            return; // llvmpipe: 1 passe com blend não se aplica
+        }
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![128, 128, 128, 0xFF], // cinza meio opaco (B,G,R,A)
+            row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::SetBlend {
+            enable: true,
+            src: emu_api::gpu::Blend::SrcAlpha,
+            dst: emu_api::gpu::Blend::InvSrcAlpha,
+        })
+        .unwrap();
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes());
+            data.extend_from_slice(&0xffff_0000u32.to_le_bytes()); // difusa vermelha opaca
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            (100..=160).contains(&r) && g < 50 && b < 50,
+            "centro deveria ser vermelho meio (128,0,0) via MODULATE 1 passe com blend, saiu BGR=({b},{g},{r})"
+        );
+    }
+
+    /// MODULATE em 1 passe COM blend: o ALFA da difusa também entra —
+    /// texel branco opaco × difusa vermelha com alfa 128 deve sair
+    /// vermelho meio (r≈128) sobre o fundo preto, não branco opaco. Sem
+    /// o fix o FS devolvia o texel com alfa 255 e o blend cobria tudo
+    /// de branco — é o caso da fumaça do Antz (difusa branca com alfa
+    /// 0–127, texel X8 opaco). No llvmpipe sai cedo, como o teste acima.
+    #[test]
+    fn draw_modulate_um_passe_com_blend_respeita_alfa_difusa() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        if !gpu.use_modulate_fs {
+            return; // llvmpipe: 1 passe com blend não se aplica
+        }
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco (B,G,R,A)
+            row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::SetBlend {
+            enable: true,
+            src: emu_api::gpu::Blend::SrcAlpha,
+            dst: emu_api::gpu::Blend::InvSrcAlpha,
+        })
+        .unwrap();
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 3 * FVF_144_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes());
+            data.extend_from_slice(&1.0f32.to_le_bytes());
+            data.extend_from_slice(&0x80ff_0000u32.to_le_bytes()); // vermelha, alfa 128
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 3,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleList,
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            stride: FVF_144_STRIDE,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r) = (px[i], px[i + 1], px[i + 2]);
+        assert!(
+            (115..=140).contains(&r) && g < 20 && b < 20,
+            "centro deveria ser vermelho ≈128 (alfa difusa 128/255 sobre preto), saiu BGR=({b},{g},{r})"
+        );
+    }
+
+    /// Decisão do MODULATE de 1 passe, sem GPU: com blend ligado só
+    /// vale fora do llvmpipe; com blend desligado vale em todo device;
+    /// FVF sem difusa (0x102/0x112) e `no_modulate` nunca valem.
+    #[test]
+    fn modulate_um_passe_elegivel_cobre_blend_ligado_fora_do_llvmpipe() {
+        // blend ligado + FS modulado (Adreno): vale (o fix).
+        assert!(modulate_one_pass_eligible(true, false, true, true, 0x144));
+        assert!(modulate_one_pass_eligible(true, false, true, true, 0x142));
+        // blend ligado + llvmpipe: não vale (aproximação antiga).
+        assert!(!modulate_one_pass_eligible(true, false, true, false, 0x144));
+        // blend desligado: vale nos dois (2 passes no llvmpipe).
+        assert!(modulate_one_pass_eligible(true, false, false, false, 0x144));
+        assert!(modulate_one_pass_eligible(true, false, false, true, 0x144));
+        // sem textura, no_modulate ou FVF sem difusa: nunca vale.
+        assert!(!modulate_one_pass_eligible(false, false, true, true, 0x144));
+        assert!(!modulate_one_pass_eligible(true, true, true, true, 0x144));
+        assert!(!modulate_one_pass_eligible(true, false, true, true, 0x102));
+        assert!(!modulate_one_pass_eligible(true, false, true, true, 0x112));
     }
 
     /// Pipeline cache persistente: com `pipeline_cache_path`, o `Drop`
