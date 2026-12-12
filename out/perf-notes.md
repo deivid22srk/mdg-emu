@@ -542,6 +542,37 @@
   Lock/Unlock de VB (57,322 chamadas, 1.18s); depois o
   residuo do loop principal medido no Round 8.
 
+## Round 10: decomposicao Present/record (2026-12-12)
+- Instrumentacao permanente: splits cmdsetup/recloop no
+  record, qsubmit dentro do submit, contadores de binds
+  por tipo (pipe/set/vb/ib) e drawcalls no gpu[...].
+  Corrida race-gpu6 (wall=43.97s): cmd=1.01s = cmdsetup
+  0.15s + recloop 0.77s + resto (end/barreiras) ~0.09s;
+  submit=0.48s ≈ qsubmit=0.47s (reset_fences ~0.01s);
+  overlay=0.05s. Binds/drawcalls: pipe=87,361 (0.23/draw,
+  elisao ativa), set=577,675 (1.52/draw: set0 por troca de
+  textura + set1 UBO por draw transformado), vb=380,100
+  (1.00/draw: offset novo na arena, inevitavel), ib=
+  321,167 (0.84/draw), drawcalls=380,100. Custo por
+  chamada de API de gravacao ≈ 0.4us — piso do driver.
+- Lock/Unlock de VB apos o mapping persistente (Round 9b):
+  VB:12 total 0.29-0.33s (vbread=0.07s + vbsub=0.24s) —
+  ja nao e o maior item; o upload direto pelo mapping
+  persistente ja capturou o ganho aqui.
+- Decisao do passo (b): NENHUMA otimizacao implementada.
+  O recloop e, em sua maioria, chamadas de API do driver
+  inevitaveis por draw (binds com elisao ja ativa,
+  1 submit/frame ja minimo, setup minimo); fundir draws
+  indexados ja quebrou pixels no passado (15k px) e nao
+  foi tentado. Registrado conforme a diretriz (medir,
+  nao insistir sem ganho seguro).
+- PROXIMO GARGALO (sem iniciar): o residuo do loop
+  principal em producao (loop_pre real ~1.4-1.7s medido
+  no Round 8, pos/glue reais pequenos) e o native em si
+  (19-27s termico-dependente, o maior bloco). Crash
+  0x937, atomico-Y do JIT e nome do Batman seguem abertos
+  conforme o vault do usuario.
+
 ## PARADA / SYNC FINAL (2026-12-11)
 - Round 10 PARADO na medicao: a decomposicao ate o Round 9(b)
   esta registrada acima (commit a35772e). A instrumentacao
