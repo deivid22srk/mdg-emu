@@ -28,6 +28,9 @@ import com.mdgemu.ui.theme.MdgTheme
  *
  * - Telas do app: retrato em telefones. Em telas grandes (>= 600dp) o Android
  *   16 ignora a orientação; a UI Compose é adaptativa e não quebra.
+ *   Exceção: o fluxo do editor de controles (editor + tela do controle)
+ *   trava em paisagem `sensorLandscape` — o overlay do jogo é paisagem e
+ *   o editor precisa espelhá-lo em tela cheia.
  * - Jogo: entra em paisagem `sensorLandscape`, esconde as barras do sistema,
  *   usa shortEdges no recorte e mantém a tela ligada. Ao sair, restaura tudo.
  * - `configChanges` no manifesto evita recriar a Activity na rotação; a sessão
@@ -54,6 +57,7 @@ class MainActivity : ComponentActivity() {
                     MdgApp(
                         viewModel = viewModel,
                         onGameMode = ::setGameMode,
+                        onEditorMode = ::setEditorMode,
                     )
                 }
             }
@@ -351,17 +355,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Alterna entre modo app (retrato, barras visíveis) e modo jogo
-     * (paisagem, imersivo, tela ligada, recorte shortEdges).
-     */
+    // Orientação pedida: paisagem enquanto o jogo OU o editor de controles
+    // estiver ativo; retrato no resto do app. Os dois modos nunca
+    // coexistem (o editor vive fora do jogo), mas as flags evitam que o
+    // restore de um apague a paisagem do outro na troca de rota.
+    private var gameModeActive = false
+    private var editorModeActive = false
+
     @SuppressLint("SourceLockedOrientationActivity")
-    private fun setGameMode(active: Boolean) {
-        requestedOrientation = if (active) {
+    private fun applyOrientation() {
+        requestedOrientation = if (gameModeActive || editorModeActive) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+    }
+
+    /**
+     * Só a orientação: o editor trava em paisagem mas não esconde as
+     * barras do sistema, não prende a tela nem muda o recorte — é uma
+     * tela do app, não o jogo.
+     */
+    private fun setEditorMode(active: Boolean) {
+        editorModeActive = active
+        applyOrientation()
+    }
+
+    /**
+     * Alterna entre modo app (retrato, barras visíveis) e modo jogo
+     * (paisagem, imersivo, tela ligada, recorte shortEdges).
+     */
+    private fun setGameMode(active: Boolean) {
+        gameModeActive = active
+        applyOrientation()
 
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (active) {

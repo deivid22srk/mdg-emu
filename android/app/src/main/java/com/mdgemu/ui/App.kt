@@ -158,6 +158,7 @@ private fun defaultPopExitTransition(): ExitTransition =
 fun MdgApp(
     viewModel: AppViewModel,
     onGameMode: (Boolean) -> Unit,
+    onEditorMode: (Boolean) -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     if (!settings.loaded) {
@@ -171,7 +172,7 @@ fun MdgApp(
             onFinished = { viewModel.setOnboardingDone(true) },
         )
     } else {
-        MainShell(viewModel, onGameMode)
+        MainShell(viewModel, onGameMode, onEditorMode)
     }
 }
 
@@ -189,11 +190,19 @@ private fun BootScreen() {
 private fun MainShell(
     viewModel: AppViewModel,
     onGameMode: (Boolean) -> Unit,
+    onEditorMode: (Boolean) -> Unit,
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: Routes.LIBRARY
     val isTop = topDestinations.any { it.route == route }
+    // Editor de controles (editor + tela do controle, que abre por cima
+    // dele): trava em paisagem enquanto a rota está no fluxo do editor e
+    // volta a retrato ao sair. A rota do jogo não passa por aqui — lá quem
+    // manda na orientação é o modo jogo (GameScreen via onGameMode); as
+    // duas flags se somam na MainActivity, sem briga.
+    val isEditorRoute = route == Routes.CONTROL_EDITOR || route == Routes.CONTROL_ELEMENT
+    LaunchedEffect(isEditorRoute) { onEditorMode(isEditorRoute) }
     // Estado do rail fora do `if (expanded)`: o remember não pode sumir e
     // reaparecer quando a largura cruza 840dp (perderia o estado).
     val railState = rememberWideNavigationRailState()
