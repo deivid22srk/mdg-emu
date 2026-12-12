@@ -148,17 +148,40 @@ fn window_from_surface(_env: &mut JNIEnv, _surface: &JObject) -> usize {
 #[cfg(target_os = "android")]
 mod aaudio {
     use std::ffi::{c_void, CString};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    use emu_audio::{AudioSink, NullSink, RingBuffer};
+    use emu_audio::{AudioSink, RingBuffer};
 
     const AAUDIO_OK: i32 = 0;
     const AAUDIO_FORMAT_PCM_I16: i32 = 1;
     const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
+    const AAUDIO_SHARING_MODE_EXCLUSIVE: i32 = 0;
+    const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
+    const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 11;
     const AAUDIO_CALLBACK_CONTINUE: i32 = 0;
     const AAUDIO_CALLBACK_STOP: i32 = 1;
     const STREAM_CHANNELS: u16 = 2;
     const STREAM_RATE_REQUEST: i32 = 48000;
+    /// Taxa do modo Pull (Kotlin/AudioTrack): fixa, igual à pedida ao AAudio.
+    pub const PULL_RATE: u32 = 48000;
+
+    /// Último erro do callback de erro do AAudio (0 = nenhum). O `poll()`
+    /// lê e zera — é o sinal de que o stream desconectou e precisa reabrir.
+    static STREAM_ERROR: AtomicI32 = AtomicI32::new(0);
+    /// `true` = o AAudio falhou e o modo Pull (Kotlin) assumiu.
+    static FALLBACK_PULL: AtomicBool = AtomicBool::new(false);
+    /// Último motivo de falha do AAudio, para o `status()` / logcat.
+    static LAST_FAILURE: Mutex<String> = Mutex::new(String::new());
+    /// Stream AAudio vivo (lib + ponteiro como `usize` — ponteiro cru
+    /// não é `Send`/`Sync`), para `pause()`/`resume()`. O `Drop` do sink
+    /// limpa o registro sob o mesmo lock e fecha o stream sob o lock —
+    /// então `pause()` nunca toca num stream já fechado.
+    static CURRENT: Mutex<Option<(AaLib, usize)>> = Mutex::new(None);
+    /// Taxa do stream vivo (0 = parado); para o `status()`.
+    static STREAM_RATE: AtomicU32 = AtomicU32::new(0);
+    /// Ring do modo Pull, drenado pelo Kotlin via `nativeAudioRead`.
+    static PULL_RING: Mutex<Option<Arc<RingBuffer>>> = Mutex::new(None);
 
     /// `AAudioAudioBuffer` (AAudio/AAudio.h): buffer do callback.
     #[repr(C)]
@@ -170,11 +193,17 @@ mod aaudio {
 
     type DataCallback =
         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
     type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
     type SetDataCallback =
-        unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void) -> i32;
-    type BuilderSetI32 = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+        unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void);
+    type SetErrorCallback =
+        unsafe extern "C" fn(*mut c_void, ErrorCallback, *mut c_void);
+    // Os setters do builder retornam `void` no NDK (não `aaudio_result_t`):
+    // declará-los com retorno e conferir o "código" leria lixo do
+    // registrador e poderia reprovar a abertura do stream sem motivo.
+    type BuilderSetI32 = unsafe extern "C" fn(*mut c_void, i32);
     type OpenStream = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
     type StreamStartStop = unsafe extern "C" fn(*mut c_void) -> i32;
     type GetSampleRate = unsafe extern "C" fn(*const c_void) -> i32;
@@ -184,7 +213,10 @@ mod aaudio {
         create_builder: CreateBuilder,
         delete_builder: DeleteBuilder,
         set_data_callback: SetDataCallback,
+        set_error_callback: SetErrorCallback,
         set_direction: BuilderSetI32,
+        set_sharing_mode: BuilderSetI32,
+        set_performance_mode: BuilderSetI32,
         set_format: BuilderSetI32,
         set_channel_count: BuilderSetI32,
         set_sample_rate: BuilderSetI32,
@@ -192,6 +224,8 @@ mod aaudio {
         stream_start: StreamStartStop,
         stream_stop: StreamStartStop,
         stream_close: StreamStartStop,
+        request_start: StreamStartStop,
+        request_pause: StreamStartStop,
         stream_get_sample_rate: GetSampleRate,
     }
 
@@ -222,7 +256,13 @@ mod aaudio {
             create_builder: sym(handle, "AAudio_createStreamBuilder")?,
             delete_builder: sym(handle, "AAudioStreamBuilder_delete")?,
             set_data_callback: sym(handle, "AAudioStreamBuilder_setDataCallback")?,
+            set_error_callback: sym(handle, "AAudioStreamBuilder_setErrorCallback")?,
             set_direction: sym(handle, "AAudioStreamBuilder_setDirection")?,
+            set_sharing_mode: sym(handle, "AAudioStreamBuilder_setSharingMode")?,
+            set_performance_mode: sym(
+                handle,
+                "AAudioStreamBuilder_setPerformanceMode",
+            )?,
             set_format: sym(handle, "AAudioStreamBuilder_setFormat")?,
             set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
             set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
@@ -230,6 +270,8 @@ mod aaudio {
             stream_start: sym(handle, "AAudioStream_start")?,
             stream_stop: sym(handle, "AAudioStream_stop")?,
             stream_close: sym(handle, "AAudioStream_close")?,
+            request_start: sym(handle, "AAudioStream_requestStart")?,
+            request_pause: sym(handle, "AAudioStream_requestPause")?,
             stream_get_sample_rate: sym(handle, "AAudioStream_getSampleRate")?,
         })
     }
@@ -258,6 +300,17 @@ mod aaudio {
             ring.pop_into(out);
             AAUDIO_CALLBACK_CONTINUE
         }
+    }
+
+    /// Callback de erro do AAudio: só registra o código. Parar/fechar o
+    /// stream a partir daqui é proibido pelo NDK — o `poll()` reabre o
+    /// stream na thread do jogo.
+    unsafe extern "C" fn error_callback(
+        _stream: *mut c_void,
+        _user_data: *mut c_void,
+        error: i32,
+    ) {
+        STREAM_ERROR.store(error, Ordering::SeqCst);
     }
 
     /// Sink global Android: converte o PCM do guest para o formato do
@@ -315,11 +368,21 @@ mod aaudio {
             // Arc vazado no install; stop+close antes de recolher o Arc
             // garante que nenhum callback está em voo ao liberá-lo.
             unsafe {
+                // Limpa o registro do stream vivo e fecha sob o mesmo
+                // lock: nenhum pause/resume em voo toca no stream.
+                let mut cur = CURRENT.lock().unwrap();
+                if let Some((_, s)) = *cur {
+                    if s == self.stream as usize {
+                        *cur = None;
+                    }
+                }
                 if !self.stream.is_null() {
                     (self.lib.stream_stop)(self.stream);
                     (self.lib.stream_close)(self.stream);
                     self.stream = std::ptr::null_mut();
                 }
+                drop(cur);
+                STREAM_RATE.store(0, Ordering::SeqCst);
                 if !self.builder.is_null() {
                     (self.lib.delete_builder)(self.builder);
                     self.builder = std::ptr::null_mut();
@@ -332,20 +395,90 @@ mod aaudio {
         }
     }
 
-    fn install_null(reason: &str) {
-        eprintln!("[mdg-emu] audio android: {reason} — sink nulo (mudo)");
-        emu_audio::set_global_sink(Box::new(NullSink::new()));
+    /// Sink do modo Pull: converte o PCM para 48 kHz estéreo e empurra no
+    /// ring drenado pelo Kotlin via `nativeAudioRead` (AudioTrack). É o
+    /// plano B quando o AAudio não abre (dispositivo ocupado, API 26 sem
+    /// stream exclusivo nem compartilhado, ou sem `libaaudio.so`).
+    pub struct PullSink {
+        ring: Arc<RingBuffer>,
+        frames: u64,
+        pushes: u64,
+    }
+
+    // SAFETY: como o `AAudioSink` — só o ring (Mutex interno) é tocado
+    // fora da thread dona.
+    unsafe impl Send for PullSink {}
+
+    impl AudioSink for PullSink {
+        fn push_i16(&mut self, samples: &[i16], sample_rate: u32, channels: u16) {
+            if samples.is_empty() || sample_rate == 0 || channels == 0 {
+                return;
+            }
+            let converted = emu_audio::convert_format(
+                samples,
+                sample_rate,
+                channels,
+                PULL_RATE,
+                STREAM_CHANNELS,
+            );
+            if converted.is_empty() {
+                return;
+            }
+            self.frames += (converted.len() / STREAM_CHANNELS as usize) as u64;
+            self.pushes += 1;
+            self.ring.push(&converted);
+        }
+        fn frames_pushed(&self) -> u64 {
+            self.frames
+        }
+        fn pushes(&self) -> u64 {
+            self.pushes
+        }
+        fn flush(&mut self) {
+            // O ring drena pelo Kotlin; nada a forçar aqui.
+        }
+    }
+
+    impl Drop for PullSink {
+        fn drop(&mut self) {
+            let mut ring = PULL_RING.lock().unwrap();
+            if let Some(arc) = ring.as_ref() {
+                if Arc::ptr_eq(arc, &self.ring) {
+                    *ring = None;
+                }
+            }
+        }
+    }
+
+    /// Instala o modo Pull: marca o fallback, cria o ring e instala o
+    /// `PullSink` como sink global. Nunca falha (o ring é só memória).
+    fn install_pull(reason: &str) {
+        *LAST_FAILURE.lock().unwrap() = reason.to_string();
+        FALLBACK_PULL.store(true, Ordering::SeqCst);
+        STREAM_RATE.store(0, Ordering::SeqCst);
+        let ring = Arc::new(RingBuffer::new(
+            PULL_RATE as usize * STREAM_CHANNELS as usize * 2,
+        ));
+        *PULL_RING.lock().unwrap() = Some(Arc::clone(&ring));
+        emu_audio::set_global_sink(Box::new(PullSink {
+            ring,
+            frames: 0,
+            pushes: 0,
+        }));
+        eprintln!("[mdg-emu] audio android: fallback Pull ({reason}) — Kotlin drena via AudioTrack");
     }
 
     /// Abre o stream de saída e instala o [`AAudioSink`] como sink global
-    /// (substituindo o anterior). Qualquer falha cai para [`NullSink`].
+    /// (substituindo o anterior). Exclusivo primeiro, compartilhado se
+    /// falhar, Pull se falhar também — nunca crasha, nunca trava o jogo.
     pub fn install() {
         if let Some(mut old) = emu_audio::take_global_sink() {
             old.flush();
             drop(old);
         }
+        FALLBACK_PULL.store(false, Ordering::SeqCst);
         let Some(lib) = load() else {
-            install_null("libaaudio.so indisponivel (API < 26?)");
+            install_pull("libaaudio.so indisponivel (API < 26?)");
             return;
         };
         // ~2 s de estéreo na taxa pedida (amostras intercaladas).
@@ -354,40 +487,37 @@ mod aaudio {
         ));
         let mut builder: *mut c_void = std::ptr::null_mut();
         // SAFETY: chamadas do AAudio com ponteiros do builder/stream que
-        // acabamos de criar; os códigos de retorno são conferidos.
+        // acabamos de criar; os códigos de retorno são conferidos onde o
+        // NDK devolve código (os setters devolvem void — ver o tipo).
         unsafe {
             if (lib.create_builder)(&mut builder) != AAUDIO_OK || builder.is_null() {
-                install_null("AAudio_createStreamBuilder falhou");
+                install_pull("AAudio_createStreamBuilder falhou");
                 return;
             }
             let user_data = Arc::into_raw(Arc::clone(&ring)) as *mut c_void;
-            // Limpeza dos recursos parciais ao voltar por falha.
-            macro_rules! bail {
-                ($msg:expr) => {{
-                    (lib.delete_builder)(builder);
-                    drop(Arc::from_raw(user_data as *const RingBuffer));
-                    install_null($msg);
-                    return;
-                }};
-            }
-            if (lib.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT) != AAUDIO_OK {
-                bail!("AAudioStreamBuilder_setDirection falhou");
-            }
-            if (lib.set_format)(builder, AAUDIO_FORMAT_PCM_I16) != AAUDIO_OK {
-                bail!("AAudioStreamBuilder_setFormat falhou");
-            }
-            if (lib.set_channel_count)(builder, STREAM_CHANNELS as i32) != AAUDIO_OK {
-                bail!("AAudioStreamBuilder_setChannelCount falhou");
-            }
-            if (lib.set_sample_rate)(builder, STREAM_RATE_REQUEST) != AAUDIO_OK {
-                bail!("AAudioStreamBuilder_setSampleRate falhou");
-            }
-            if (lib.set_data_callback)(builder, data_callback, user_data) != AAUDIO_OK {
-                bail!("AAudioStreamBuilder_setDataCallback falhou");
-            }
+            (lib.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
+            (lib.set_format)(builder, AAUDIO_FORMAT_PCM_I16);
+            (lib.set_channel_count)(builder, STREAM_CHANNELS as i32);
+            (lib.set_sample_rate)(builder, STREAM_RATE_REQUEST);
+            (lib.set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+            (lib.set_error_callback)(builder, error_callback, std::ptr::null_mut());
+            (lib.set_data_callback)(builder, data_callback, user_data);
+            // Exclusivo primeiro; compartilhado se falhar (o NDK permite
+            // reusar o builder após um `openStream` falho).
             let mut stream: *mut c_void = std::ptr::null_mut();
-            if (lib.open_stream)(builder, &mut stream) != AAUDIO_OK || stream.is_null() {
-                bail!("AAudioStreamBuilder_openStream falhou");
+            let mut sharing = "exclusive";
+            (lib.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
+            let mut rc = (lib.open_stream)(builder, &mut stream);
+            if rc != AAUDIO_OK || stream.is_null() {
+                sharing = "shared";
+                (lib.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+                rc = (lib.open_stream)(builder, &mut stream);
+            }
+            if rc != AAUDIO_OK || stream.is_null() {
+                (lib.delete_builder)(builder);
+                drop(Arc::from_raw(user_data as *const RingBuffer));
+                install_pull(&format!("AAudioStreamBuilder_openStream falhou (rc={rc})"));
+                return;
             }
             let actual = (lib.stream_get_sample_rate)(stream);
             let sample_rate = if actual > 0 {
@@ -397,8 +527,13 @@ mod aaudio {
             };
             if (lib.stream_start)(stream) != AAUDIO_OK {
                 (lib.stream_close)(stream);
-                bail!("AAudioStream_start falhou");
+                (lib.delete_builder)(builder);
+                drop(Arc::from_raw(user_data as *const RingBuffer));
+                install_pull("AAudioStream_start falhou");
+                return;
             }
+            *CURRENT.lock().unwrap() = Some((lib, stream as usize));
+            STREAM_RATE.store(sample_rate, Ordering::SeqCst);
             let sink = AAudioSink {
                 ring,
                 user_data,
@@ -411,7 +546,7 @@ mod aaudio {
             };
             emu_audio::set_global_sink(Box::new(sink));
             eprintln!(
-                "[mdg-emu] audio android: AAudio aberto a {sample_rate} Hz estereo"
+                "[mdg-emu] audio android: AAudio {sharing} aberto a {sample_rate} Hz estereo"
             );
         }
     }
@@ -422,6 +557,80 @@ mod aaudio {
             sink.flush();
             drop(sink);
         }
+        FALLBACK_PULL.store(false, Ordering::SeqCst);
+    }
+
+    /// Chamado a cada fatia do loop do jogo: se o callback de erro marcou
+    /// uma desconexão, fecha o stream e reabre (exclusivo → compartilhado
+    /// → Pull). Sem erro, não faz nada.
+    pub fn poll() {
+        if STREAM_ERROR.swap(0, Ordering::SeqCst) == 0 {
+            return;
+        }
+        if FALLBACK_PULL.load(Ordering::SeqCst) {
+            return; // modo Pull: nada a reabrir.
+        }
+        eprintln!("[mdg-emu] audio android: stream desconectou, reabrindo");
+        install();
+    }
+
+    /// Pausa o stream vivo (a posição congela: o callback para de
+    /// renderizar). No modo Pull não há nada a fazer aqui — o dreno do
+    /// Kotlin para quando o jogo pausa.
+    pub fn pause() {
+        let cur = CURRENT.lock().unwrap();
+        if let Some((lib, stream)) = *cur {
+            unsafe {
+                (lib.request_pause)(stream as *mut c_void);
+            }
+        }
+    }
+
+    /// Retoma o stream após `pause()`.
+    pub fn resume() {
+        let cur = CURRENT.lock().unwrap();
+        if let Some((lib, stream)) = *cur {
+            unsafe {
+                (lib.request_start)(stream as *mut c_void);
+            }
+        }
+    }
+
+    /// `true` se o AAudio falhou e o Kotlin deve drenar via AudioTrack.
+    pub fn needs_pull() -> bool {
+        FALLBACK_PULL.load(Ordering::SeqCst)
+    }
+
+    /// Drena até `out.len()` amostras do ring do modo Pull (silêncio no
+    /// que faltar). Devolve as amostras que vieram da fila. Sem ring
+    /// (não é modo Pull), devolve 0 e zera a saída.
+    pub fn read_pull(out: &mut [i16]) -> usize {
+        let ring = PULL_RING.lock().unwrap().clone();
+        match ring {
+            Some(r) => r.pop_into(out),
+            None => {
+                out.fill(0);
+                0
+            }
+        }
+    }
+
+    /// Taxa de saída do modo Pull (fixa, 48 kHz estéreo).
+    pub fn pull_rate() -> u32 {
+        PULL_RATE
+    }
+
+    /// Uma linha de diagnóstico para o logcat / `nativeAudioStatus()`.
+    pub fn status() -> String {
+        if FALLBACK_PULL.load(Ordering::SeqCst) {
+            let why = LAST_FAILURE.lock().unwrap().clone();
+            return format!("pull {}Hz (AAudio falhou: {why})", PULL_RATE);
+        }
+        let rate = STREAM_RATE.load(Ordering::SeqCst);
+        if rate > 0 {
+            return format!("aaudio {rate}Hz tocando");
+        }
+        "parado".to_string()
     }
 }
 
@@ -795,6 +1004,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 return false;
             }
         }
+        // Áudio: reabre o stream AAudio após desconexão (erro do
+        // callback); sem erro, não faz nada. No host é no-op.
+        #[cfg(target_os = "android")]
+        aaudio::poll();
         STATE
             .instructions
             .store(machine.instructions, Ordering::Relaxed);
@@ -848,6 +1061,8 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(true, Ordering::SeqCst);
+    #[cfg(target_os = "android")]
+    aaudio::pause();
     emu_input::reset_all();
 }
 
@@ -855,6 +1070,8 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _t
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(false, Ordering::SeqCst);
+    #[cfg(target_os = "android")]
+    aaudio::resume();
 }
 
 /// `nativeSurfaceChanged(surface, w, h)`.
