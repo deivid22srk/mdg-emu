@@ -95,16 +95,29 @@ const val DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID = "default-keyboard-as-gamepad"
 
 /**
  * Âncora de um cluster do overlay do gamepad, em fração da tela — os
- * mesmos valores do editor antigo. O deslocamento editado do cluster
- * ([GamepadLayout.offsets]) soma aqui.
+ * centros reais dos clusters no overlay ([GamepadOverlay]) na tela de
+ * referência 800×360dp, arredondados para a grade de 2% do editor:
+ *
+ * - D-pad (101, 267)dp e face (699, 267)dp: caixa de 162dp (3 botões)
+ *   alinhada embaixo, com margem de 20dp nas laterais e 12dp embaixo;
+ * - analógicos (151, 118)dp e (649, 118)dp: 116,6dp, 72,9dp para dentro
+ *   e 172dp acima da base — as âncoras antigas (0,24/0,76; 0,52)
+ *   desenhavam os sticks 70dp abaixo e 40dp para dentro do lugar, um
+ *   por cima do outro no centro;
+ * - ombros (47, 39)dp e (753, 39)dp: botão de 54dp no topo, margem 20dp;
+ * - sistema y=0,90: pílulas de 42dp, 4dp acima da base.
+ *
+ * As âncoras antigas vinham do editor antigo e não batiam com o overlay:
+ * o editor mostrava um layout que o jogo nunca usa. O deslocamento
+ * editado do cluster ([GamepadLayout.offsets]) soma aqui, sem perda.
  */
 fun gamepadClusterAnchor(cluster: GamepadCluster): Pair<Float, Float> = when (cluster) {
-    GamepadCluster.DPAD -> 0.13f to 0.78f
-    GamepadCluster.FACE -> 0.87f to 0.78f
-    GamepadCluster.STICK_LEFT -> 0.24f to 0.52f
-    GamepadCluster.STICK_RIGHT -> 0.76f to 0.52f
+    GamepadCluster.DPAD -> 0.12f to 0.74f
+    GamepadCluster.FACE -> 0.88f to 0.74f
+    GamepadCluster.STICK_LEFT -> 0.18f to 0.32f
+    GamepadCluster.STICK_RIGHT -> 0.82f to 0.32f
     GamepadCluster.SHOULDERS -> 0.50f to 0.10f
-    GamepadCluster.SYSTEM -> 0.50f to 0.92f
+    GamepadCluster.SYSTEM -> 0.50f to 0.90f
 }
 
 /** Perfil padrão do modo teclado: o teclado padrão atual, como elementos. */
@@ -279,11 +292,12 @@ fun migrateGamepadLayout(layout: GamepadLayout): ControlProfile {
                 visible = !hidden(GamepadCluster.STICK_RIGHT),
             ),
         )
-        // Ombros: botões nas bordas do topo (centro ≈ meio botão da borda).
+        // Ombros: botões nas bordas do topo (centro a 47dp da borda:
+        // margem de 20dp + meio botão de 54dp).
         val (_, shouldersY) = at(GamepadCluster.SHOULDERS)
         val shouldersVisible = !hidden(GamepadCluster.SHOULDERS)
-        add(gamepadButton("pad-l", EmuInput.SHOULDER_L, "L", 0.04f, shouldersY, visible = shouldersVisible))
-        add(gamepadButton("pad-r", EmuInput.SHOULDER_R, "R", 0.96f, shouldersY, visible = shouldersVisible))
+        add(gamepadButton("pad-l", EmuInput.SHOULDER_L, "L", 0.06f, shouldersY, visible = shouldersVisible))
+        add(gamepadButton("pad-r", EmuInput.SHOULDER_R, "R", 0.94f, shouldersY, visible = shouldersVisible))
         // Sistema: SELECT/START lado a lado, em pílula (0,78× o botão).
         val (systemX, systemY) = at(GamepadCluster.SYSTEM)
         val systemVisible = !hidden(GamepadCluster.SYSTEM)

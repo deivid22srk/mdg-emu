@@ -119,8 +119,12 @@ class ControlProfilesTest {
         val byId = profile.elements.associateBy { it.id }
         val dpad = byId.getValue("cluster-dpad")
         assertEquals(ControlElementType.D_PAD, dpad.type)
-        assertEquals(0.13f, dpad.x, 0.0001f)
-        assertEquals(0.78f, dpad.y, 0.0001f)
+        // Âncoras = centros reais dos clusters no overlay, na referência
+        // 800×360dp (ver gamepadClusterAnchor): D-pad (0,12; 0,74),
+        // analógicos (0,18/0,82; 0,32), ombros (0,06/0,94; 0,10),
+        // sistema (0,45/0,55; 0,90).
+        assertEquals(0.12f, dpad.x, 0.0001f)
+        assertEquals(0.74f, dpad.y, 0.0001f)
         assertEquals(3f, dpad.scale, 0.0001f)
         assertEquals(
             listOf(EmuInput.DPAD_UP, EmuInput.DPAD_DOWN, EmuInput.DPAD_LEFT, EmuInput.DPAD_RIGHT),
@@ -128,6 +132,20 @@ class ControlProfilesTest {
         )
         assertEquals(ControlElementType.STICK, byId.getValue("stick-left").type)
         assertEquals(ControlElementType.STICK, byId.getValue("stick-right").type)
+        assertEquals(0.18f, byId.getValue("stick-left").x, 0.0001f)
+        assertEquals(0.32f, byId.getValue("stick-left").y, 0.0001f)
+        assertEquals(2.16f, byId.getValue("stick-left").scale, 0.0001f)
+        assertEquals(0.82f, byId.getValue("stick-right").x, 0.0001f)
+        assertEquals(0.32f, byId.getValue("stick-right").y, 0.0001f)
+        assertEquals(0.88f, byId.getValue("pad-y").x, 0.0001f)
+        assertEquals(0.59f, byId.getValue("pad-y").y, 0.0001f)
+        assertEquals(0.89f, byId.getValue("pad-a").y, 0.0001f)
+        assertEquals(0.06f, byId.getValue("pad-l").x, 0.0001f)
+        assertEquals(0.10f, byId.getValue("pad-l").y, 0.0001f)
+        assertEquals(0.94f, byId.getValue("pad-r").x, 0.0001f)
+        assertEquals(0.45f, byId.getValue("pad-select").x, 0.0001f)
+        assertEquals(0.55f, byId.getValue("pad-start").x, 0.0001f)
+        assertEquals(0.90f, byId.getValue("pad-select").y, 0.0001f)
         assertEquals(EmuInput.STICK_LEFT, byId.getValue("stick-left").bindings[0].code)
         assertEquals(EmuInput.STICK_RIGHT, byId.getValue("stick-right").bindings[0].code)
         assertEquals(EmuInput.BUTTON_A, byId.getValue("pad-a").bindings[0].code)
@@ -148,10 +166,10 @@ class ControlProfilesTest {
             ),
         )
         val byId = migrateGamepadLayout(layout).elements.associateBy { it.id }
-        assertEquals(0.18f, byId.getValue("cluster-dpad").x, 0.0001f)
-        assertEquals(0.75f, byId.getValue("cluster-dpad").y, 0.0001f)
+        assertEquals(0.17f, byId.getValue("cluster-dpad").x, 0.0001f)
+        assertEquals(0.71f, byId.getValue("cluster-dpad").y, 0.0001f)
         assertEquals(0.43f, byId.getValue("pad-select").x, 0.0001f)
-        assertEquals(0.93f, byId.getValue("pad-select").y, 0.0001f)
+        assertEquals(0.91f, byId.getValue("pad-select").y, 0.0001f)
         assertFalse(byId.getValue("pad-a").visible)
         assertFalse(byId.getValue("pad-b").visible)
         assertFalse(byId.getValue("stick-left").visible)
