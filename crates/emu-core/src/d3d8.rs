@@ -3835,8 +3835,8 @@ fn iks_property_set(
 // ---------------------------------------------------------------------------
 // DirectSound: armazenamento de estado (volume/pan/frequência/formato/caps/3D).
 //
-// O áudio continua mudo (não há saída de som), mas os getters devolvem os
-// valores que os setters guardaram — o comportamento que os jogos esperam do
+// Os getters devolvem os valores que os setters guardaram; o PCM só sai
+// quando há sink global instalado (`emu_audio`) — sem ele, mudo como antes. — o comportamento que os jogos esperam do
 // DirectSound real. Os defaults seguem o dsound.h / Microsoft Learn
 // (defaults de DS3DBUFFER/DS3DLISTENER, DSCAPS/DSBCAPS).
 // ---------------------------------------------------------------------------
@@ -3847,7 +3847,8 @@ const DS8_COOP_LEVEL: usize = 0; // DSSCL_NORMAL(1) por default
 const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
-/// Slots de dados do `IDirectSoundBuffer8` (criado com 15 slots).
+/// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
+const DSBUF_SLOTS: usize = 18;
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
@@ -3859,6 +3860,16 @@ const DSBUF_PLAYING: usize = 11; // 1 = Play chamado, Stop ainda não
 const DSBUF_LOOPING: usize = 12; // 1 = Play com DSBPLAY_LOOPING
 const DSBUF_POSITION: usize = 13; // cursor de reprodução (SetCurrentPosition)
 const DSBUF_LOCKED: usize = 14; // 1 = Lock pendente (Unlock ainda não chamado)
+// Slots 15..=17 (áudio): snapshot do PCM preenchido com o buffer parado
+// (Lock/Unlock antes do Play) e flag de streaming (Unlock durante o Play
+// já empurrou os chunks direto ao sink — o poll não deve repeti-los).
+const DSBUF_SNAPSHOT_PTR: usize = 15; // cópia guest do PCM (0 = sem snapshot)
+const DSBUF_SNAPSHOT_LEN: usize = 16; // bytes preenchidos no último Unlock parado
+const DSBUF_STREAMING: usize = 17; // 1 = pushes de Unlock-como-streaming ativos
+
+/// Teto de bytes PCM empurrados por reprodução/poll: protege host e guest
+/// de um `dwBufferBytes` lixo (ex.: buffer primário com tamanho absurdo).
+const DS_AUDIO_MAX_PUSH_BYTES: u32 = 16 * 1024 * 1024;
 
 /// WAVEFORMATEX default (PCM 22050 Hz estéreo 16-bit) — o formato do buffer
 /// primário quando o jogo não passa formato no DSBUFFERDESC.
@@ -4220,6 +4231,168 @@ fn dsbuf_bytes_per_sec(m: &Machine, this: Address) -> u64 {
     }
 }
 
+/// Partes úteis do WAVEFORMATEX guardado: `(tag, canais 1..=2, taxa, bits)`.
+fn dsbuf_format_parts(m: &Machine, this: Address) -> (u16, u16, u32, u16) {
+    let fmt = if m.com_data(this, DSBUF_FMT_INIT) != 0 {
+        dsbuf_fmt(m, this)
+    } else {
+        DSBUF_DEFAULT_FMT
+    };
+    let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+    let channels = u16::from_le_bytes([fmt[2], fmt[3]]).clamp(1, 2);
+    let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+    let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+    (tag, channels, rate, bits)
+}
+
+/// Taxa efetiva de reprodução: `SetFrequency` (slot DSBUF_FREQ, que nasce
+/// igual à taxa do formato na criação) quando válida; senão a do formato.
+fn dsbuf_playback_rate(m: &Machine, this: Address, fmt_rate: u32) -> u32 {
+    let f = dsbuf_freq(m, this);
+    if (100..=100_000).contains(&f) {
+        f
+    } else if fmt_rate != 0 {
+        fmt_rate
+    } else {
+        22050
+    }
+}
+
+/// Lê `len` bytes do guest (curto/ilegível vira zeros no trecho que faltar,
+/// como nos outros reads best-effort do HLE — nunca propaga erro ao guest).
+fn dsbuf_read_guest(m: &mut Machine, ptr: Address, len: u32) -> Vec<u8> {
+    if ptr == 0 || len == 0 {
+        return Vec::new();
+    }
+    let len = len.min(DS_AUDIO_MAX_PUSH_BYTES) as usize;
+    let mut buf = vec![0u8; len];
+    let _ = m.memory_read_buf(ptr, &mut buf);
+    buf
+}
+
+/// Decodifica PCM cru (tag 1, 8/16 bits) aplicando volume/pan guardados e
+/// empurra ao sink global. Sem sink, não faz nada (áudio mudo, como antes).
+/// Devolve os frames empurrados e atualiza os contadores da máquina.
+fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8]) -> u64 {
+    if raw.is_empty() || !emu_audio::has_global_sink() {
+        return 0;
+    }
+    let (tag, channels, fmt_rate, bits) = dsbuf_format_parts(m, this);
+    if tag != 1 {
+        return 0; // só PCM (WAVE_FORMAT_PCM); o resto segue mudo
+    }
+    let ch = channels as usize;
+    let decoded: Vec<i16> = match bits {
+        16 => raw
+            .chunks_exact(2 * ch)
+            .flat_map(|f| {
+                (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]))
+            })
+            .collect(),
+        8 => raw
+            .chunks_exact(ch)
+            .flat_map(|f| (0..ch).map(move |c| (f[c] as i16 - 128) << 8))
+            .collect(),
+        _ => return 0,
+    };
+    if decoded.is_empty() {
+        return 0;
+    }
+    let mut samples = decoded;
+    emu_audio::apply_gain_db(&mut samples, m.com_data(this, DSBUF_VOLUME) as i32);
+    emu_audio::apply_pan(&mut samples, channels, m.com_data(this, DSBUF_PAN) as i32);
+    let rate = dsbuf_playback_rate(m, this, fmt_rate);
+    let frames = emu_audio::push_global(&samples, rate, channels);
+    if frames > 0 {
+        m.audio_frames_pushed += frames;
+        m.audio_pushes += 1;
+    }
+    frames
+}
+
+/// Fonte PCM de um buffer: o snapshot feito no Unlock parado (slot 15/16)
+/// ou, se a cópia falhou, o bloco compartilhado do `Lock` (os primeiros
+/// `SNAPSHOT_LEN` bytes). Começos além do preenchido não empurram nada.
+fn dsbuf_push_range(m: &mut Machine, this: Address, start: u32, len: u32) -> u64 {
+    let snap_ptr = m.com_data(this, DSBUF_SNAPSHOT_PTR);
+    let snap_len = m.com_data(this, DSBUF_SNAPSHOT_LEN);
+    let (base, avail) = if snap_ptr != 0 {
+        (snap_ptr, snap_len)
+    } else {
+        (m.d3d8_audio_buffer, snap_len)
+    };
+    if base == 0 || start >= avail || len == 0 {
+        return 0;
+    }
+    let len = len.min(avail - start).min(DS_AUDIO_MAX_PUSH_BYTES);
+    let raw = dsbuf_read_guest(m, base.wrapping_add(start), len);
+    dsbuf_decode_and_push(m, this, &raw)
+}
+
+/// Libera o snapshot anterior do buffer (cópia guest do PCM parado).
+fn dsbuf_clear_snapshot(m: &mut Machine, this: Address) {
+    let old = m.com_data(this, DSBUF_SNAPSHOT_PTR);
+    if old != 0 {
+        m.guest_free(old);
+    }
+    m.com_set_data(this, DSBUF_SNAPSHOT_PTR, 0);
+    m.com_set_data(this, DSBUF_SNAPSHOT_LEN, 0);
+    m.com_set_data(this, DSBUF_STREAMING, 0);
+}
+
+/// No `Unlock` com o buffer parado: guarda cópia guest do PCM recém-escrito
+/// (segmento 1 + segmento 2) para o `Play` empurrar ao sink — cada buffer
+/// com o seu conteúdo, mesmo com o bloco compartilhado do `Lock` sendo
+/// reutilizado por outros buffers depois.
+fn dsbuf_store_snapshot(
+    m: &mut Machine,
+    this: Address,
+    p1: Address,
+    b1: u32,
+    p2: Address,
+    b2: u32,
+) {
+    let mut raw = Vec::new();
+    if p1 != 0 && b1 > 0 {
+        raw.extend_from_slice(&dsbuf_read_guest(m, p1, b1));
+    }
+    if p2 != 0 && b2 > 0 {
+        raw.extend_from_slice(&dsbuf_read_guest(m, p2, b2));
+    }
+    let total = raw.len() as u32;
+    dsbuf_clear_snapshot(m, this);
+    // LEN mesmo sem cópia: é o fallback para ler do bloco compartilhado.
+    m.com_set_data(this, DSBUF_SNAPSHOT_LEN, total);
+    if total == 0 || total > DS_AUDIO_MAX_PUSH_BYTES {
+        return;
+    }
+    let blk = m.guest_alloc(total, 16);
+    if blk != 0 && m.memory_write_buf(blk, &raw).is_ok() {
+        m.com_set_data(this, DSBUF_SNAPSHOT_PTR, blk);
+    }
+}
+
+/// No poll de um buffer em loop (não-streaming): o `Play` já empurrou a
+/// primeira passagem inteira; aqui só as passagens que começam depois da
+/// primeira volta do cursor virtual `[from, to)` são empurradas de novo.
+fn dsbuf_push_loop_passes(m: &mut Machine, this: Address, from: u64, to: u64, buf_bytes: u32) {
+    if buf_bytes == 0 || to <= from {
+        return;
+    }
+    let b = buf_bytes as u64;
+    let mut cur = (from / b + 1) * b;
+    let mut passes = 0u32;
+    while cur < to && passes < 1024 {
+        let len = (to - cur).min(b).min(DS_AUDIO_MAX_PUSH_BYTES as u64) as u32;
+        if len == 0 {
+            break;
+        }
+        dsbuf_push_range(m, this, 0, len);
+        cur += b;
+        passes += 1;
+    }
+}
+
 /// Lê as entradas guardadas de um Notify (a cópia guest do array):
 /// `(offset, evento)`. Devolve vazio se não há array guardado ou ele não
 /// está legível.
@@ -4440,6 +4613,14 @@ fn dsnotify_poll_one(m: &mut Machine, this: Address, now: u64) {
             m.com_set_data(this, DSNOTIFY_ANCHORED, 0);
             return;
         }
+    }
+    // Loop: passagens depois da primeira volta voltam ao sink (a primeira
+    // foi empurrada no Play; streaming já empurrou em cada Unlock).
+    if looping
+        && m.com_data(parent, DSBUF_STREAMING) == 0
+        && emu_audio::has_global_sink()
+    {
+        dsbuf_push_loop_passes(m, parent, vpos, new_vpos, bytes);
     }
     dsnotify_fire_crossed(m, this, vpos, new_vpos, bytes);
     // A âncora anda só pelo tempo consumido: o resto (< 1 byte) fica
@@ -4944,7 +5125,7 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
 
 /// `IDirectSound8`: caps reais (DSCAPS), cooperative level e speaker config
 /// guardados; `CreateSoundBuffer` lê o DSBUFFERDESC e inicializa o estado
-/// do buffer (tamanho, flags, formato). O áudio continua mudo.
+/// do buffer (tamanho, flags, formato).
 fn idirect_sound8(
     m: &mut Machine,
     index: usize,
@@ -4982,7 +5163,7 @@ fn idirect_sound8(
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
-                vec![0; 15],
+                vec![0; DSBUF_SLOTS],
             )?;
             m.com_set_data(buf, DSBUF_BYTES, bytes);
             m.com_set_data(buf, DSBUF_DESC_FLAGS, flags);
@@ -5033,10 +5214,16 @@ fn idirect_sound8(
         5 => {
             let orig = args[0];
             let out = args[1];
-            let mut data = vec![0u32; 15];
+            let mut data = vec![0u32; DSBUF_SLOTS];
             for (i, v) in data.iter_mut().enumerate() {
                 *v = m.com_data(orig, i);
             }
+            // O snapshot de PCM não é compartilhado: liberá-lo num buffer
+            // não pode deixar o ponteiro pendurado no outro. O duplicado
+            // volta a encher via Lock/Unlock antes de tocar.
+            data[DSBUF_SNAPSHOT_PTR] = 0;
+            data[DSBUF_SNAPSHOT_LEN] = 0;
+            data[DSBUF_STREAMING] = 0;
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
@@ -5090,7 +5277,9 @@ fn idirect_sound8(
     }
 }
 
-/// `IDirectSoundBuffer8`: buffer de áudio mudo (só responde ao engine).
+/// `IDirectSoundBuffer8`: estado do buffer + pushes ao sink global de
+/// áudio (`emu_audio`) no Play/Unlock-streaming/poll em loop, quando há
+/// sink instalado; sem sink, comportamento mudo histórico.
 fn idirect_sound_buffer8(
     m: &mut Machine,
     index: usize,
@@ -5233,6 +5422,8 @@ fn idirect_sound_buffer8(
             let pfmt = m.memory_read_u32(desc + 16).unwrap_or(0);
             m.com_set_data(this, DSBUF_BYTES, bytes);
             m.com_set_data(this, DSBUF_DESC_FLAGS, flags);
+            // Re-inicializar descarta o PCM anterior (snapshot/streaming).
+            dsbuf_clear_snapshot(m, this);
             if pfmt != 0 {
                 let mut fmt = [0u8; 18];
                 if m.memory_read_buf(pfmt, &mut fmt).is_ok() {
@@ -5287,7 +5478,7 @@ fn idirect_sound_buffer8(
             Ok((0, 7))
         }
         // Play(dwReserved1, dwPriority, dwFlags): marca o buffer como
-        // tocando (o áudio continua mudo — nada é reproduzido). Flags fora
+        // tocando. Flags fora
         // de `DSBPLAY_*` (0x3F: LOOPING=1, LOCHARDWARE=2, LOCSOFTWARE=4,
         // TERMINATEBY_TIME=8, TERMINATEBY_DISTANCE=16,
         // TERMINATEBY_PRIORITY=32) → `DSERR_INVALIDPARAM`.
@@ -5299,11 +5490,28 @@ fn idirect_sound_buffer8(
             if flags & !0x3F != 0 {
                 return Ok((DSERR_INVALIDPARAM, 3));
             }
+            let was_playing = m.com_data(this, DSBUF_PLAYING) != 0;
             m.com_set_data(this, DSBUF_PLAYING, 1);
             m.com_set_data(this, DSBUF_LOOPING, flags & 0x1);
             let now = m.now_micros();
             for notify in dsnotify_for_parent(m, this) {
                 dsnotify_reanchor(m, notify, now);
+            }
+            // Áudio: nova reprodução (parado → tocando) empurra o PCM do
+            // buffer ao sink global uma vez, do cursor guardado ao fim do
+            // preenchido. Play repetido sem Stop não reempurra (o jogo que
+            // quer repetir faz Stop/SetCurrentPosition(0)/Play — ou o poll
+            // encerra o buffer sem loop ao fim, liberando o próximo Play).
+            // Sem sink instalado isto é no-op e o estado fica idêntico ao
+            // histórico. O cursor visível (`GetCurrentPosition`) não anda,
+            // como antes; o cursor virtual das notificações avança no poll.
+            if !was_playing {
+                m.com_set_data(this, DSBUF_STREAMING, 0);
+                let pos = m.com_data(this, DSBUF_POSITION);
+                let bytes = m.com_data(this, DSBUF_BYTES);
+                if bytes > pos {
+                    dsbuf_push_range(m, this, pos, bytes - pos);
+                }
             }
             Ok((0, 3))
         }
@@ -5388,8 +5596,8 @@ fn idirect_sound_buffer8(
         }
         // Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2):
         // valida os ponteiros contra o bloco do `Lock` (o buffer de áudio
-        // compartilhado) e limpa o flag de lock. Os dados continuam mudos
-        // (não há upload para lugar nenhum).
+        // compartilhado), limpa o flag de lock e entrega o PCM ao áudio:
+        // snapshot se parado, empurrão direto se for streaming.
         19 => {
             let p1 = args[0];
             let b1 = args[1];
@@ -5399,6 +5607,25 @@ fn idirect_sound_buffer8(
             let cap = m.d3d8_audio_capacity;
             if (p1 != 0 && p1 != block) || b1 > cap || (p2 != 0 && p2 != block) || b2 > cap {
                 return Ok((DSERR_INVALIDPARAM, 4));
+            }
+            // Áudio: com o buffer parado, o PCM vai para o snapshot do
+            // buffer (o Play empurra); tocando, é streaming — cada chunk
+            // recém-preenchido vai direto ao sink, em ordem. Sem sink
+            // global, nada disso acontece (nem a alocação do snapshot,
+            // que mexeria no heap do guest): comportamento idêntico ao
+            // histórico, mudo.
+            if !emu_audio::has_global_sink() {
+                dsbuf_clear_snapshot(m, this);
+            } else if m.com_data(this, DSBUF_PLAYING) != 0 {
+                m.com_set_data(this, DSBUF_STREAMING, 1);
+                for (p, b) in [(p1, b1), (p2, b2)] {
+                    if p != 0 && b > 0 {
+                        let raw = dsbuf_read_guest(m, p, b);
+                        dsbuf_decode_and_push(m, this, &raw);
+                    }
+                }
+            } else {
+                dsbuf_store_snapshot(m, this, p1, b1, p2, b2);
             }
             m.com_set_data(this, DSBUF_LOCKED, 0);
             Ok((0, 4))
@@ -10938,5 +11165,102 @@ mod tests {
         for fmt in [0, 21, 22, 71, 73, 79] {
             assert!(!d3d_is_depth_format(fmt), "fmt {fmt} não é depth");
         }
+    }
+
+    /// Sink contador do teste de wiring.
+    struct VecSink {
+        frames: u64,
+    }
+    impl emu_audio::AudioSink for VecSink {
+        fn push_i16(&mut self, samples: &[i16], _rate: u32, channels: u16) {
+            if channels > 0 {
+                self.frames += (samples.len() / channels as usize) as u64;
+            }
+        }
+        fn frames_pushed(&self) -> u64 {
+            self.frames
+        }
+    }
+
+    #[test]
+    fn dsound_play_empurra_pcm_uma_vez_por_reproducao() {
+        // Sink global é estado compartilhado do processo: este teste o
+        // instala e o retira; as asserções fortes são nos contadores da
+        // própria máquina (determinísticos mesmo em paralelo).
+        let _ = emu_audio::take_global_sink();
+        emu_audio::set_global_sink(Box::new(VecSink { frames: 0 }));
+        let result = std::panic::catch_unwind(|| {
+            let mut m = Machine::new().unwrap();
+            const SCRATCH: u32 = 0x1000_0000;
+            m.mem
+                .map_region(
+                    SCRATCH,
+                    0x1000,
+                    emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+                )
+                .unwrap();
+            let (desc, fmt_addr, out) = (SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300);
+            // WAVEFORMATEX: PCM mono 22050 Hz 16 bits; buffer de 8 bytes
+            // (4 frames: 1000, -1000, 2000, 0).
+            let mut fmt = [0u8; 18];
+            fmt[0..2].copy_from_slice(&1u16.to_le_bytes());
+            fmt[2..4].copy_from_slice(&1u16.to_le_bytes());
+            fmt[4..8].copy_from_slice(&22050u32.to_le_bytes());
+            fmt[8..12].copy_from_slice(&44100u32.to_le_bytes());
+            fmt[12..14].copy_from_slice(&2u16.to_le_bytes());
+            fmt[14..16].copy_from_slice(&16u16.to_le_bytes());
+            m.memory_write_buf(fmt_addr, &fmt).unwrap();
+            m.memory_write_u32(desc + 8, 8).unwrap();
+            m.memory_write_u32(desc + 16, fmt_addr).unwrap();
+            let ds = m
+                .create_com_object("IDirectSound8", crate::IDIRECTSOUND8, vec![1, 0, 0x12, 0, 0, 0, 0, 0])
+                .unwrap();
+            let (ret, _) = idirect_sound8(&mut m, 3, ds, &[desc, out, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            let buf = m.memory_read_u32(out).unwrap();
+            assert_ne!(buf, 0);
+            // Lock -> escreve o PCM no bloco devolvido -> Unlock (parado).
+            let (ret, _) = idirect_sound_buffer8(
+                &mut m,
+                11,
+                buf,
+                &[0, 8, out, out + 4, 0, 0, 0, 0],
+            )
+            .unwrap();
+            assert_eq!(ret, 0);
+            let lock_ptr = m.memory_read_u32(out).unwrap();
+            assert_ne!(lock_ptr, 0);
+            let pcm: Vec<u8> = [1000i16, -1000, 2000, 0]
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+            m.memory_write_buf(lock_ptr, &pcm).unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 19, buf, &[lock_ptr, 8, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+
+            // Play (parado -> tocando): empurra os 4 frames, uma vez.
+            let (ret, _) = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            assert_eq!(m.audio_frames_pushed, 4);
+            assert_eq!(m.audio_pushes, 1);
+            // Play repetido sem Stop não reempurra.
+            let _ = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(m.audio_frames_pushed, 4);
+            assert_eq!(m.audio_pushes, 1);
+            // Stop + seek para o frame 2 (byte 4) + Play: só o resto.
+            let _ = idirect_sound_buffer8(&mut m, 18, buf, &[0; 8]).unwrap();
+            let _ = idirect_sound_buffer8(&mut m, 13, buf, &[4, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            let _ = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(m.audio_frames_pushed, 6);
+            assert_eq!(m.audio_pushes, 2);
+        });
+        let sink = emu_audio::take_global_sink().expect("sink do teste");
+        if result.is_err() {
+            std::panic::resume_unwind(result.unwrap_err());
+        }
+        // Os frames conferem pelo contador do trait (amostras de outros
+        // testes em paralelo só somariam; o exato está na máquina acima).
+        assert!(sink.frames_pushed() >= 6);
     }
 }

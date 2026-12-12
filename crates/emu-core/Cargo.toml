@@ -15,6 +15,7 @@ emu-d3d8 = { path = "../emu-d3d8" }
 emu-cpu-jit = { path = "../emu-cpu-jit" }
 emu-win32-core = { path = "../emu-win32-core" }
 emu-win32-ui = { path = "../emu-win32-ui" }
+emu-audio = { path = "../emu-audio" }
 
 [dev-dependencies]
 emu-gpu = { path = "../emu-gpu" }

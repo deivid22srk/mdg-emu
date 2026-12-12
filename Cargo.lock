@@ -50,6 +50,7 @@ name = "emu-android-jni"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-audio",
  "emu-core",
  "emu-cpu-jit",
  "emu-gpu",
@@ -91,6 +92,7 @@ name = "emu-core"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-audio",
  "emu-cpu",
  "emu-cpu-jit",
  "emu-d3d8",

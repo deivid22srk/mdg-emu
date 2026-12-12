@@ -132,6 +132,322 @@ fn window_from_surface(_env: &mut JNIEnv, _surface: &JObject) -> usize {
     0
 }
 
+// ---------------------------------------------------------------------------
+// Áudio Android (AAudio, manual via dlopen — sem mudança de build/link)
+//
+// `libaaudio.so` só existe em API 26+ e o app mira `platform 24` no CI:
+// linkar `-laaudio` direto criaria um DT_NEEDED que impede até o carregamento
+// da libemu.so em API 24/25. Por isso resolvemos os símbolos em runtime com
+// dlopen/dlsym (libc já é dependência android deste crate); sem libaaudio
+// (ou se qualquer símbolo falhar), instalamos um `NullSink` — mudo, mas o
+// app carrega e o jogo roda. O callback drena um `RingBuffer` do `emu-audio`
+// alimentado pelo thread do emulador via `AudioSink::push_i16` (convertido
+// para a taxa efetiva do stream, estéreo).
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "android")]
+mod aaudio {
+    use std::ffi::{c_void, CString};
+    use std::sync::Arc;
+
+    use emu_audio::{AudioSink, NullSink, RingBuffer};
+
+    const AAUDIO_OK: i32 = 0;
+    const AAUDIO_FORMAT_PCM_I16: i32 = 1;
+    const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
+    const AAUDIO_CALLBACK_CONTINUE: i32 = 0;
+    const AAUDIO_CALLBACK_STOP: i32 = 1;
+    const STREAM_CHANNELS: u16 = 2;
+    const STREAM_RATE_REQUEST: i32 = 48000;
+
+    /// `AAudioAudioBuffer` (AAudio/AAudio.h): buffer do callback.
+    #[repr(C)]
+    struct AudioBuffer {
+        buffer: *mut c_void,
+        num_frames: i32,
+        capacity_frames: i32,
+    }
+
+    type DataCallback =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
+    type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
+    type SetDataCallback =
+        unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void) -> i32;
+    type BuilderSetI32 = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+    type OpenStream = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
+    type StreamStartStop = unsafe extern "C" fn(*mut c_void) -> i32;
+    type GetSampleRate = unsafe extern "C" fn(*const c_void) -> i32;
+
+    #[derive(Clone, Copy)]
+    struct AaLib {
+        create_builder: CreateBuilder,
+        delete_builder: DeleteBuilder,
+        set_data_callback: SetDataCallback,
+        set_direction: BuilderSetI32,
+        set_format: BuilderSetI32,
+        set_channel_count: BuilderSetI32,
+        set_sample_rate: BuilderSetI32,
+        open_stream: OpenStream,
+        stream_start: StreamStartStop,
+        stream_stop: StreamStartStop,
+        stream_close: StreamStartStop,
+        stream_get_sample_rate: GetSampleRate,
+    }
+
+    /// Resolve um símbolo da `libaaudio.so` aberta. `T` é o tipo exato do
+    /// símbolo exportado (os tipos acima espelham o AAudio.h público).
+    fn sym<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
+        let cname = CString::new(name).ok()?;
+        let p = unsafe { libc::dlsym(handle, cname.as_ptr()) };
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: `p` é o endereço exportado de `name` em libaaudio e `T` é
+        // quem declara o tipo-modelo; transmute_copy apenas relê o ponteiro
+        // como o tipo de função pedido.
+        Some(unsafe { std::mem::transmute_copy(&p) })
+    }
+
+    /// `dlopen("libaaudio.so")` + resolução dos símbolos do builder/stream.
+    /// O handle nunca é fechado (vaza de propósito): a lib vive pelo
+    /// processo e nenhuma lib é descarregada com stream aberta depois disso.
+    fn load() -> Option<AaLib> {
+        let name = CString::new("libaaudio.so").ok()?;
+        let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
+        if handle.is_null() {
+            return None;
+        }
+        Some(AaLib {
+            create_builder: sym(handle, "AAudio_createStreamBuilder")?,
+            delete_builder: sym(handle, "AAudioStreamBuilder_delete")?,
+            set_data_callback: sym(handle, "AAudioStreamBuilder_setDataCallback")?,
+            set_direction: sym(handle, "AAudioStreamBuilder_setDirection")?,
+            set_format: sym(handle, "AAudioStreamBuilder_setFormat")?,
+            set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
+            set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
+            open_stream: sym(handle, "AAudioStreamBuilder_openStream")?,
+            stream_start: sym(handle, "AAudioStream_start")?,
+            stream_stop: sym(handle, "AAudioStream_stop")?,
+            stream_close: sym(handle, "AAudioStream_close")?,
+            stream_get_sample_rate: sym(handle, "AAudioStream_getSampleRate")?,
+        })
+    }
+
+    /// Callback do AAudio: drena o ring buffer (silêncio no que faltar).
+    /// `user_data` é um `Arc<RingBuffer>` vazado via `Arc::into_raw`.
+    unsafe extern "C" fn data_callback(
+        _stream: *mut c_void,
+        user_data: *mut c_void,
+        audio: *mut AudioBuffer,
+    ) -> i32 {
+        // SAFETY: o AAudio só chama com `user_data`/`audio` válidos durante
+        // a vida do stream; nós conferimos nulos e tamanhos antes de usar.
+        unsafe {
+            if user_data.is_null() || audio.is_null() {
+                return AAUDIO_CALLBACK_STOP;
+            }
+            let ring = &*(user_data as *const RingBuffer);
+            let buf = &*audio;
+            if buf.buffer.is_null() || buf.num_frames <= 0 {
+                return AAUDIO_CALLBACK_CONTINUE;
+            }
+            let frames = buf.num_frames as usize;
+            let out =
+                std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
+            ring.pop_into(out);
+            AAUDIO_CALLBACK_CONTINUE
+        }
+    }
+
+    /// Sink global Android: converte o PCM do guest para o formato do
+    /// stream (taxa efetiva, estéreo) e empurra no ring buffer drenado
+    /// pelo callback do AAudio.
+    pub struct AAudioSink {
+        ring: Arc<RingBuffer>,
+        user_data: *mut c_void,
+        lib: AaLib,
+        stream: *mut c_void,
+        builder: *mut c_void,
+        sample_rate: u32,
+        frames: u64,
+        pushes: u64,
+    }
+
+    // SAFETY: os ponteiros opacos só são tocados pela thread dona do sink
+    // (push/drop); o callback acessa apenas o `Arc<RingBuffer>` (Send+Sync
+    // na prática via Mutex interno). Mover o sink entre threads é seguro.
+    unsafe impl Send for AAudioSink {}
+
+    impl AudioSink for AAudioSink {
+        fn push_i16(&mut self, samples: &[i16], sample_rate: u32, channels: u16) {
+            if samples.is_empty() || sample_rate == 0 || channels == 0 {
+                return;
+            }
+            let converted = emu_audio::convert_format(
+                samples,
+                sample_rate,
+                channels,
+                self.sample_rate,
+                STREAM_CHANNELS,
+            );
+            if converted.is_empty() {
+                return;
+            }
+            self.frames += (converted.len() / STREAM_CHANNELS as usize) as u64;
+            self.pushes += 1;
+            self.ring.push(&converted);
+        }
+        fn frames_pushed(&self) -> u64 {
+            self.frames
+        }
+        fn pushes(&self) -> u64 {
+            self.pushes
+        }
+        fn flush(&mut self) {
+            // O ring drena pelo callback do AAudio; nada a forçar aqui.
+        }
+    }
+
+    impl Drop for AAudioSink {
+        fn drop(&mut self) {
+            // SAFETY: stream/builder vieram do AAudio e o user_data é o
+            // Arc vazado no install; stop+close antes de recolher o Arc
+            // garante que nenhum callback está em voo ao liberá-lo.
+            unsafe {
+                if !self.stream.is_null() {
+                    (self.lib.stream_stop)(self.stream);
+                    (self.lib.stream_close)(self.stream);
+                    self.stream = std::ptr::null_mut();
+                }
+                if !self.builder.is_null() {
+                    (self.lib.delete_builder)(self.builder);
+                    self.builder = std::ptr::null_mut();
+                }
+                if !self.user_data.is_null() {
+                    drop(Arc::from_raw(self.user_data as *const RingBuffer));
+                    self.user_data = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+
+    fn install_null(reason: &str) {
+        eprintln!("[mdg-emu] audio android: {reason} — sink nulo (mudo)");
+        emu_audio::set_global_sink(Box::new(NullSink::new()));
+    }
+
+    /// Abre o stream de saída e instala o [`AAudioSink`] como sink global
+    /// (substituindo o anterior). Qualquer falha cai para [`NullSink`].
+    pub fn install() {
+        if let Some(mut old) = emu_audio::take_global_sink() {
+            old.flush();
+            drop(old);
+        }
+        let Some(lib) = load() else {
+            install_null("libaaudio.so indisponivel (API < 26?)");
+            return;
+        };
+        // ~2 s de estéreo na taxa pedida (amostras intercaladas).
+        let ring = Arc::new(RingBuffer::new(
+            STREAM_RATE_REQUEST as usize * STREAM_CHANNELS as usize * 2,
+        ));
+        let mut builder: *mut c_void = std::ptr::null_mut();
+        // SAFETY: chamadas do AAudio com ponteiros do builder/stream que
+        // acabamos de criar; os códigos de retorno são conferidos.
+        unsafe {
+            if (lib.create_builder)(&mut builder) != AAUDIO_OK || builder.is_null() {
+                install_null("AAudio_createStreamBuilder falhou");
+                return;
+            }
+            let user_data = Arc::into_raw(Arc::clone(&ring)) as *mut c_void;
+            // Limpeza dos recursos parciais ao voltar por falha.
+            macro_rules! bail {
+                ($msg:expr) => {{
+                    (lib.delete_builder)(builder);
+                    drop(Arc::from_raw(user_data as *const RingBuffer));
+                    install_null($msg);
+                    return;
+                }};
+            }
+            if (lib.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT) != AAUDIO_OK {
+                bail!("AAudioStreamBuilder_setDirection falhou");
+            }
+            if (lib.set_format)(builder, AAUDIO_FORMAT_PCM_I16) != AAUDIO_OK {
+                bail!("AAudioStreamBuilder_setFormat falhou");
+            }
+            if (lib.set_channel_count)(builder, STREAM_CHANNELS as i32) != AAUDIO_OK {
+                bail!("AAudioStreamBuilder_setChannelCount falhou");
+            }
+            if (lib.set_sample_rate)(builder, STREAM_RATE_REQUEST) != AAUDIO_OK {
+                bail!("AAudioStreamBuilder_setSampleRate falhou");
+            }
+            if (lib.set_data_callback)(builder, data_callback, user_data) != AAUDIO_OK {
+                bail!("AAudioStreamBuilder_setDataCallback falhou");
+            }
+            let mut stream: *mut c_void = std::ptr::null_mut();
+            if (lib.open_stream)(builder, &mut stream) != AAUDIO_OK || stream.is_null() {
+                bail!("AAudioStreamBuilder_openStream falhou");
+            }
+            let actual = (lib.stream_get_sample_rate)(stream);
+            let sample_rate = if actual > 0 {
+                actual as u32
+            } else {
+                STREAM_RATE_REQUEST as u32
+            };
+            if (lib.stream_start)(stream) != AAUDIO_OK {
+                (lib.stream_close)(stream);
+                bail!("AAudioStream_start falhou");
+            }
+            let sink = AAudioSink {
+                ring,
+                user_data,
+                lib,
+                stream,
+                builder,
+                sample_rate,
+                frames: 0,
+                pushes: 0,
+            };
+            emu_audio::set_global_sink(Box::new(sink));
+            eprintln!(
+                "[mdg-emu] audio android: AAudio aberto a {sample_rate} Hz estereo"
+            );
+        }
+    }
+
+    /// Libera o sink global atual (fecha o stream no drop do `AAudioSink`).
+    pub fn uninstall() {
+        if let Some(mut sink) = emu_audio::take_global_sink() {
+            sink.flush();
+            drop(sink);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn install_audio_sink() {
+    aaudio::install();
+}
+
+#[cfg(not(target_os = "android"))]
+fn install_audio_sink() {
+    // Host: o sink de áudio é o de `EMU_AUDIO_WAV` (instalado no
+    // `Machine::new`); aqui apenas garantimos o mesmo efeito.
+    let _ = emu_audio::install_from_env();
+}
+
+#[cfg(target_os = "android")]
+fn uninstall_audio_sink() {
+    aaudio::uninstall();
+}
+
+#[cfg(not(target_os = "android"))]
+fn uninstall_audio_sink() {
+    // Host (CLI): o sink de env vive até o fim do processo (o header do
+    // WAV é reescrito a cada push); não há o que liberar no nativeStop.
+}
+
 /// `nativeStart(surface, path, fps, width, height) -> boolean`.
 ///
 /// Bloqueia enquanto o jogo roda (é chamado numa thread dedicada no Kotlin).
@@ -156,6 +472,9 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
     STATE.height.store(height.max(0), Ordering::SeqCst);
     *STATE.game_exe.lock().unwrap() = Some(path.clone());
     STATE.running.store(true, Ordering::SeqCst);
+    // Áudio: instala o sink global antes do loop do jogo (AAudio no
+    // Android via dlopen; no host, o sink de `EMU_AUDIO_WAV`).
+    install_audio_sink();
 
     // `path` pode ser: a pasta do jogo (diretório), um `.exe` absoluto, ou um
     // caminho relativo à pasta escolhida. Resolvemos para um `.exe` real.
@@ -516,6 +835,8 @@ fn run_idle_loop() -> bool {
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _this: JClass) {
     STATE.running.store(false, Ordering::SeqCst);
+    // Libera o sink de áudio (fecha o stream AAudio no Android).
+    uninstall_audio_sink();
     *STATE.window.lock().unwrap() = 0;
     emu_input::reset_all();
 }

@@ -14,6 +14,7 @@ emu-core = { path = "../emu-core" }
 emu-cpu-jit = { path = "../emu-cpu-jit" }
 emu-gpu = { path = "../emu-gpu" }
 emu-input = { path = "../emu-input" }
+emu-audio = { path = "../emu-audio" }
 emu-vfs = { path = "../emu-vfs" }
 jni = "0.21"
 

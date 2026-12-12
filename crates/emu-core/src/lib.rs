@@ -2860,6 +2860,11 @@ pub struct Machine {
     /// 1 ms virtual — sem isto o scan dos objetos COM custaria por
     /// instrução enquanto um som com notificações toca.
     pub dsound_notify_last_poll: u64,
+    /// Áudio DirectSound empurrado ao sink global (`emu_audio`): frames PCM
+    /// entregues e número de pushes (0 = nenhum sink instalado — mudo, como
+    /// antes). Contadores por máquina, não o estado do sink.
+    pub audio_frames_pushed: u64,
+    pub audio_pushes: u64,
     /// Total de instruções executadas (estatística).
     pub instructions: u64,
     /// Teclas fake temporizadas via `EMU_FAKE_KEYS`
@@ -3240,6 +3245,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     }
 
     pub fn new() -> EmuResult<Self> {
+        // Áudio: instala o sink de `EMU_AUDIO_WAV` (WavFileSink) quando
+        // pedido — idempotente e sem efeito sem a env/sem sink anterior
+        // (no Android quem instala é o `nativeStart`, via AAudio).
+        let _ = emu_audio::install_from_env();
         Ok(Self {
             mem: GuestArena::reserve()?,
             regs: Registers::default(),
@@ -3380,6 +3389,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             timers: Vec::new(),
             next_timer_id: 1,
             dsound_notify_last_poll: 0,
+            audio_frames_pushed: 0,
+            audio_pushes: 0,
             instructions: 0,
             fake_keys: Self::parse_fake_keys(),
             frames: 0,
