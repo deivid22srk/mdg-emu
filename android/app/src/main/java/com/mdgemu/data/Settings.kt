@@ -43,6 +43,16 @@ data class AppSettings(
     val keyboardLayout: KeyboardLayout? = null,
     /** Layout editado do gamepad; `null` = overlay como hoje ([GamepadLayout.isDefault]). */
     val gamepadLayout: GamepadLayout? = null,
+    /**
+     * Mapeamento do controle físico (botões/eixos → ações do guest).
+     * O padrão é o mapeamento de hoje; editar não muda o overlay virtual.
+     */
+    val physicalGamepadMapping: PhysicalGamepadMapping = PhysicalGamepadMapping.default(),
+    /**
+     * Controle físico ativo (id do [InputDevice]) quando há mais de um;
+     * -1 = automático (qualquer controle conectado vale).
+     */
+    val physicalGamepadActiveId: Int = -1,
     /** Overrides por jogo (cpu/fps/resolução/tamanho do touch/args/modo/layouts). */
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
     /**

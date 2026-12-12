@@ -19,6 +19,7 @@ import com.mdgemu.data.GamepadLayout
 import com.mdgemu.data.KeyboardLayout
 import com.mdgemu.data.LibraryState
 import com.mdgemu.data.LogStore
+import com.mdgemu.data.PhysicalGamepadMapping
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.StickKeyMap
@@ -75,30 +76,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Fonte da lista de gamepads (ponto de injeção p/ testes: por padrão
      * escaneia os [InputDevice] reais; testes trocam por um fake e chamam
-     * [refreshGamepads]). Declarado antes de [_connectedGamepadNames],
-     * que o usa no valor inicial.
+     * [refreshGamepads]). Declarado antes de [_connectedGamepads],
+     * que o usa no valor inicial. A lista carrega o id do dispositivo
+     * (dois controles iguais têm o mesmo nome — dedupar por nome escondia
+     * o segundo).
      */
     @androidx.annotation.VisibleForTesting
-    var gamepadScanner: () -> List<String> = PhysicalGamepad::scan
+    var gamepadScanner: () -> List<PhysicalGamepad.Info> = PhysicalGamepad::scanDevices
 
     /**
-     * Gamepads físicos conectados no momento (nomes), para a UI mostrar
-     * quem está conectado e para o [GameScreen] esconder o overlay virtual.
-     * Atualizado por [refreshGamepads], que o [MainActivity] chama quando
-     * um dispositivo de entrada entra/sai/muda — sem polling. O fluxo só
-     * reemite quando a lista muda de verdade, então o overlay não pisca.
+     * Gamepads físicos conectados no momento (id + nome), para a UI
+     * mostrar quem está conectado, escolher o ativo e para o [GameScreen]
+     * esconder o overlay virtual. Atualizado por [refreshGamepads], que o
+     * [MainActivity] chama quando um dispositivo de entrada entra/sai/muda
+     * — sem polling. O fluxo só reemite quando a lista muda de verdade,
+     * então o overlay não pisca.
      */
-    private val _connectedGamepadNames =
+    private val _connectedGamepads =
         MutableStateFlow(gamepadScanner())
-    val connectedGamepadNames: StateFlow<List<String>> = _connectedGamepadNames.asStateFlow()
+    val connectedGamepads: StateFlow<List<PhysicalGamepad.Info>> =
+        _connectedGamepads.asStateFlow()
+
+    /** Nomes dos gamepads conectados (para as telas que só mostram nomes). */
+    val connectedGamepadNames: StateFlow<List<String>> = _connectedGamepads
+        .map { devices -> devices.map { it.name } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = _connectedGamepads.value.map { it.name },
+        )
 
     /** `true` quando há pelo menos um gamepad físico conectado. */
-    val physicalGamepadConnected: StateFlow<Boolean> = _connectedGamepadNames
+    val physicalGamepadConnected: StateFlow<Boolean> = _connectedGamepads
         .map { it.isNotEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
-            initialValue = _connectedGamepadNames.value.isNotEmpty(),
+            initialValue = _connectedGamepads.value.isNotEmpty(),
         )
 
     /**
@@ -116,7 +130,117 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Re-escaneia os gamepads físicos (chamado ao conectar/desconectar). */
     fun refreshGamepads() {
-        _connectedGamepadNames.value = gamepadScanner()
+        val previous = _connectedGamepads.value
+        val next = gamepadScanner()
+        _connectedGamepads.value = next
+        // Um botão segurado na hora da desconexão nunca recebe o key-up:
+        // sem isto o guest ficava com o botão preso até o próximo toque.
+        val lost = previous.map { it.id }.toSet() - next.map { it.id }.toSet()
+        if (lost.isNotEmpty() && gameSession.state is GameRuntimeState.Running) {
+            releaseGamepadInputs()
+        }
+        // O controle ativo sumiu: volta ao automático em vez de ficar
+        // apontando para um id que não existe mais.
+        val active = settings.value.physicalGamepadActiveId
+        if (active != -1 && next.none { it.id == active }) {
+            viewModelScope.launch { settingsRepo.setActiveGamepadId(-1) }
+        }
+    }
+
+    /**
+     * Solta todos os botões e zera os analógicos do gamepad no guest
+     * (desconexão com botão segurado, ou troca de controle ativo).
+     */
+    fun releaseGamepadInputs() {
+        for (control in GamepadInput.ALL_CONTROLS) {
+            sendGamepadInput(control, false)
+        }
+        sendGamepadAxis(EmuInput.STICK_LEFT, 0f, 0f)
+        sendGamepadAxis(EmuInput.STICK_RIGHT, 0f, 0f)
+    }
+
+    /**
+     * Controle físico ativo quando há mais de um (-1 = automático).
+     * Trocar solta os botões do anterior para não deixar nada preso.
+     */
+    fun setActiveGamepad(deviceId: Int) {
+        if (deviceId == settings.value.physicalGamepadActiveId) return
+        if (deviceId != -1 && _connectedGamepads.value.none { it.id == deviceId }) return
+        if (gameSession.state is GameRuntimeState.Running) releaseGamepadInputs()
+        viewModelScope.launch { settingsRepo.setActiveGamepadId(deviceId) }
+    }
+
+    /**
+     * Mapeamento do controle físico (botões/eixos → ações do guest).
+     * Vincular um botão a uma ação tira o mesmo botão físico de outra
+     * ação; o padrão é o mapeamento de hoje.
+     */
+    fun setPhysicalGamepadButton(control: Int, keyCode: Int) {
+        viewModelScope.launch {
+            settingsRepo.setPhysicalGamepadMapping(
+                settings.value.physicalGamepadMapping.withButton(control, keyCode),
+            )
+        }
+    }
+
+    /** Volta o mapeamento do controle físico ao padrão de hoje. */
+    fun resetPhysicalGamepadMapping() {
+        viewModelScope.launch {
+            settingsRepo.setPhysicalGamepadMapping(PhysicalGamepadMapping.default())
+        }
+    }
+
+    // --- Teste de entrada e captura (tela de controle físico) -------------
+    //
+    // A tela liga a sonda ao entrar e desliga ao sair: o [MainActivity]
+    // relata cada tecla/eixo do controle físico em [lastProbeEvent], e a
+    // captura de eixo completa o vínculo quando o usuário move um eixo.
+    // Fora da tela nada disso acontece — o caminho do jogo não muda.
+
+    /** A sonda de entrada está ligada (tela de controle físico aberta). */
+    private val _gamepadProbeActive = MutableStateFlow(false)
+    val gamepadProbeActive: StateFlow<Boolean> = _gamepadProbeActive.asStateFlow()
+
+    /** Última entrada física observada com a sonda ligada, ou `null`. */
+    private val _lastProbeEvent = MutableStateFlow<GamepadProbeEvent?>(null)
+    val lastProbeEvent: StateFlow<GamepadProbeEvent?> = _lastProbeEvent.asStateFlow()
+
+    /**
+     * Captura de eixo em andamento: (analógico, índice) — 0 = X, 1 = Y —
+     * ou `null` quando não há captura. A captura de botão é local da tela
+     * (onPreviewKeyEvent); a de eixo passa pelo [MainActivity], que vê o
+     * MotionEvent antes da View.
+     */
+    private val _axisCaptureTarget = MutableStateFlow<Pair<Int, Int>?>(null)
+    val axisCaptureTarget: StateFlow<Pair<Int, Int>?> = _axisCaptureTarget.asStateFlow()
+
+    fun setGamepadProbeActive(active: Boolean) {
+        _gamepadProbeActive.value = active
+        if (!active) _axisCaptureTarget.value = null
+    }
+
+    fun reportGamepadProbeEvent(event: GamepadProbeEvent) {
+        if (_gamepadProbeActive.value) _lastProbeEvent.value = event
+    }
+
+    fun startAxisCapture(stick: Int, axisIndex: Int) {
+        _axisCaptureTarget.value = stick to axisIndex
+    }
+
+    fun cancelAxisCapture() {
+        _axisCaptureTarget.value = null
+    }
+
+    /** Completa a captura de eixo com o eixo que o usuário moveu. */
+    fun completeAxisCapture(axis: Int) {
+        val target = _axisCaptureTarget.value ?: return
+        _axisCaptureTarget.value = null
+        viewModelScope.launch {
+            settingsRepo.setPhysicalGamepadMapping(
+                settings.value.physicalGamepadMapping
+                    .withStickAxis(target.first, target.second, axis),
+            )
+        }
     }
 
     /** Pedido de cancelamento da instalação em andamento. */

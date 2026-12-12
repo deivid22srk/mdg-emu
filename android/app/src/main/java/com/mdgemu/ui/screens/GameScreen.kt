@@ -353,7 +353,13 @@ fun GameScreen(
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.displayCutout),
                     )
-                } else if (!physicalGamepadConnected) {
+                } else if (gamepadOverlayVisible(
+                        touchControlsEnabled = settings.touchControlsEnabled,
+                        controlMode = effective.controlMode,
+                        physicalGamepadConnected = physicalGamepadConnected,
+                        gamepadEnabled = settings.gamepadEnabled,
+                    )
+                ) {
                     // Overlay de gamepad (toque ou teclado-como-gamepad)
                     // some com o controle físico conectado e volta ao
                     // desconectar — sem piscar (ver physicalGamepadConnected).
@@ -643,6 +649,26 @@ private fun GameErrorOverlay(
         }
     }
 }
+
+/**
+ * O overlay virtual de gamepad (toque ou teclado-como-gamepad) aparece?
+ *
+ * Some com qualquer controle físico conectado — e volta ao desconectar —
+ * mas só quando o gamepad físico está habilitado: com o pad desligado o
+ * overlay sumir deixaria o usuário sem nenhuma entrada. O teclado virtual
+ * ([ControlMode.KEYBOARD]) fica sempre: o gamepad físico não digita.
+ * A auditoria dos casos (nenhum/um/dois controles, desconexão no jogo,
+ * controle já conectado ao abrir o jogo) está no relatório da frente de
+ * controle físico; o comportamento é o mesmo do fluxo
+ * `physicalGamepadConnected`, que só muda quando um dispositivo entra/sai.
+ */
+internal fun gamepadOverlayVisible(
+    touchControlsEnabled: Boolean,
+    controlMode: ControlMode,
+    physicalGamepadConnected: Boolean,
+    gamepadEnabled: Boolean,
+): Boolean = touchControlsEnabled && controlMode != ControlMode.KEYBOARD &&
+    !(physicalGamepadConnected && gamepadEnabled)
 
 /**
  * Tempo que cada tecla fica segurada ao digitar o nome no guest (ms).

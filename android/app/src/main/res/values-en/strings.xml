@@ -294,6 +294,41 @@
     <string name="controls_layout">Layout and touch</string>
     <string name="controls_gamepad_none">No gamepad connected.</string>
     <string name="controls_gamepad_connected">Connected: %1$s</string>
+    <string name="controls_gamepad_id">ID %1$d</string>
+    <string name="controls_gamepad_open">Configure physical controller</string>
+    <string name="controls_gamepad_open_summary">Detection, active controller, mapping and input test.</string>
+
+    <!-- Physical controller -->
+    <string name="physical_gamepad_title">Physical controller</string>
+    <string name="physical_gamepad_devices">Detected controllers</string>
+    <string name="physical_gamepad_auto">Automatic (first connected)</string>
+    <string name="physical_gamepad_active">Active</string>
+    <string name="physical_gamepad_buttons">Buttons</string>
+    <string name="physical_gamepad_axes">Axes</string>
+    <string name="physical_gamepad_unbound">Not bound</string>
+    <string name="physical_gamepad_listening">Press a button on the controller…</string>
+    <string name="physical_gamepad_listening_axis">Move an axis on the controller…</string>
+    <string name="physical_gamepad_cancel">Cancel</string>
+    <string name="physical_gamepad_reset">Restore defaults</string>
+    <string name="physical_gamepad_test">Input test</string>
+    <string name="physical_gamepad_test_hint">Press a button or move an axis to see it here.</string>
+    <string name="physical_gamepad_test_last">Last input: %1$s</string>
+    <string name="physical_gamepad_triggers_note">Analog triggers (L2/R2) always go to L/R; analog stick clicks (L3/R3) have no action in the game.</string>
+    <string name="physical_button_dpad_up">D-pad up</string>
+    <string name="physical_button_dpad_down">D-pad down</string>
+    <string name="physical_button_dpad_left">D-pad left</string>
+    <string name="physical_button_dpad_right">D-pad right</string>
+    <string name="physical_button_a">Button A</string>
+    <string name="physical_button_b">Button B</string>
+    <string name="physical_button_x">Button X</string>
+    <string name="physical_button_y">Button Y</string>
+    <string name="physical_button_shoulder_l">Left shoulder (L1)</string>
+    <string name="physical_button_shoulder_r">Right shoulder (R1)</string>
+    <string name="physical_button_start">Start</string>
+    <string name="physical_button_select">Select</string>
+    <string name="physical_stick_left">Left stick</string>
+    <string name="physical_stick_right">Right stick</string>
+    <string name="physical_stick_axis">%1$s — %2$s axis</string>
     <string name="controls_note_input">The preview is interactive and the preferences are real.</string>
     <string name="controls_input_limitation">Current limitation: the Android input backend does not forward controls to the guest yet. JNI receives the events, but mapping into the game is still in development.</string>
 

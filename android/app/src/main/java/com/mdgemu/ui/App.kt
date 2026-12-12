@@ -60,6 +60,7 @@ import com.mdgemu.ui.screens.ConvertScreen
 import com.mdgemu.ui.screens.GameSettingsScreen
 import com.mdgemu.ui.screens.LibraryScreen
 import com.mdgemu.ui.screens.OnboardingScreen
+import com.mdgemu.ui.screens.PhysicalGamepadScreen
 import com.mdgemu.ui.screens.SavesScreen
 import com.mdgemu.ui.screens.SettingsCategory
 import com.mdgemu.ui.screens.SettingsCategoryScreen
@@ -73,6 +74,7 @@ object Routes {
     const val GAME_SETTINGS = "game_settings"
     const val CONVERT = "convert"
     const val CONTROLS = "controls"
+    const val PHYSICAL_GAMEPAD = "physical_gamepad"
     const val FOLDERS = "folders"
     const val SAVES = "saves"
     const val ABOUT = "about"
@@ -365,6 +367,17 @@ private fun MainShell(
                                     navController.navigateTop(Routes.LIBRARY)
                                 }
                             },
+                            onOpenPhysicalGamepad = {
+                                navController.navigate(Routes.PHYSICAL_GAMEPAD) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+                    composable(Routes.PHYSICAL_GAMEPAD) {
+                        PhysicalGamepadScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
                         )
                     }
                     composable(Routes.FOLDERS) {

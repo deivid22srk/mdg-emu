@@ -115,6 +115,19 @@ class SettingsRepository(private val context: Context) {
         else prefs[KEY_GAMEPAD_LAYOUT] = encodeGamepadLayout(layout)
     }
 
+    /** Mapeamento do controle físico (botões/eixos → ações do guest). */
+    suspend fun setPhysicalGamepadMapping(mapping: PhysicalGamepadMapping) = edit {
+        it[KEY_PHYSICAL_GAMEPAD_MAP] = encodePhysicalGamepadMapping(mapping)
+    }
+
+    /**
+     * Controle físico ativo quando há mais de um (id do `InputDevice`);
+     * -1 = automático (qualquer controle conectado vale).
+     */
+    suspend fun setActiveGamepadId(deviceId: Int) = edit {
+        it[KEY_ACTIVE_GAMEPAD_ID] = deviceId
+    }
+
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true
@@ -214,6 +227,8 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_LEFT_STICK_KEYS)
         prefs.remove(KEY_KEYBOARD_LAYOUT)
         prefs.remove(KEY_GAMEPAD_LAYOUT)
+        prefs.remove(KEY_PHYSICAL_GAMEPAD_MAP)
+        prefs.remove(KEY_ACTIVE_GAMEPAD_ID)
         prefs.remove(KEY_OVERRIDES)
         prefs.remove(KEY_EXE_OVERRIDES)
     }
@@ -245,6 +260,10 @@ class SettingsRepository(private val context: Context) {
             ?.takeIf { it.buttons != defaultKeyboardLayout() },
         gamepadLayout = prefs[KEY_GAMEPAD_LAYOUT]?.let(::decodeGamepadLayout)
             ?.takeIf { !it.isDefault },
+        physicalGamepadMapping = prefs[KEY_PHYSICAL_GAMEPAD_MAP]
+            ?.let(::decodePhysicalGamepadMapping)
+            ?: PhysicalGamepadMapping.default(),
+        physicalGamepadActiveId = prefs[KEY_ACTIVE_GAMEPAD_ID] ?: -1,
         gameFolderUri = prefs[KEY_GAME_FOLDER],
         lastExe = prefs[KEY_LAST_EXE],
         customDriverPath = prefs[KEY_CUSTOM_DRIVER_PATH],
@@ -283,6 +302,8 @@ class SettingsRepository(private val context: Context) {
         private val KEY_LEFT_STICK_KEYS = stringPreferencesKey("left_stick_keys")
         private val KEY_KEYBOARD_LAYOUT = stringPreferencesKey("keyboard_layout")
         private val KEY_GAMEPAD_LAYOUT = stringPreferencesKey("gamepad_layout")
+        private val KEY_PHYSICAL_GAMEPAD_MAP = stringPreferencesKey("physical_gamepad_map")
+        private val KEY_ACTIVE_GAMEPAD_ID = intPreferencesKey("active_gamepad_id")
         private val KEY_GAME_FOLDER = stringPreferencesKey("game_folder_uri")
         private val KEY_LAST_EXE = stringPreferencesKey("last_exe")
         private val KEY_CUSTOM_DRIVER_PATH = stringPreferencesKey("custom_driver_path")
