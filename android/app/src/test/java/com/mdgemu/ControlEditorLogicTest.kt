@@ -71,7 +71,7 @@ class ControlEditorLogicTest {
     }
 
     @Test
-    fun `snap clamps to 0..1`() {
+    fun `snap clamps to the 0 to 1 range`() {
         assertEquals(0f, snapToGrid(0f), 0.001f)
         assertEquals(1f, snapToGrid(1f), 0.001f)
         assertEquals(0f, snapToGrid(-0.05f), 0.001f)
@@ -79,7 +79,7 @@ class ControlEditorLogicTest {
     }
 
     @Test
-    fun `clampPosition keeps values inside 0..1`() {
+    fun `clampPosition keeps values inside 0 to 1`() {
         assertEquals(0f, clampPosition(-0.1f), 0.001f)
         assertEquals(1f, clampPosition(1.2f), 0.001f)
         assertEquals(0.5f, clampPosition(0.5f), 0.001f)
