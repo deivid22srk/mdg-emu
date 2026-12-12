@@ -740,6 +740,22 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
     }
 
+    // Stats de áudio (`EMU_AUDIO_LOG=1`): o que o jogo empurrou ao sink
+    // (frames/pushes da máquina) e os contadores globais do sink. Aqui,
+    // antes do `match result`: os braços de erro fazem `process::exit` e
+    // o código depois do match nunca rodaria no fim de orçamento (o caso
+    // normal de validação). Sem engine, não há `pump()`: os contadores já
+    // refletem tudo o que foi empurrado.
+    if std::env::var("EMU_AUDIO_LOG").is_ok() {
+        eprintln!(
+            "[audio] frames_pushed={} pushes={} global_frames={} global_pushes={}",
+            machine.audio_frames_pushed,
+            machine.audio_pushes,
+            emu_audio::global_frames(),
+            emu_audio::global_pushes()
+        );
+    }
+
     match result {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");

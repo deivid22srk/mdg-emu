@@ -16,6 +16,7 @@ bench = false
 
 [dependencies]
 emu-api = { path = "../emu-api" }
+emu-audio = { path = "../emu-audio" }
 emu-gpu = { path = "../emu-gpu" }
 emu-platform = { path = "../emu-platform" }
 emu-mem = { path = "../emu-mem" }

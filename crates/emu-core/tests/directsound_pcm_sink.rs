@@ -1,0 +1,175 @@
+//! Teste de integração: o PCM que o jogo escreve via `Lock`/`Unlock` do
+//! DirectSound chega ao sink `emu-audio`, o `GetCurrentPosition` avança
+//! com o relógio virtual e o `DuplicateSoundBuffer` toca sem Lock/Unlock.
+//!
+//! Ao contrário de `directsound_playback.rs` (que testa o estado guardado
+//! pelos métodos), aqui o sink é o objeto do teste (`NullSink`, que conta
+//! frames) e a posição anda com `advance_clock` + poll — o modelo do
+//! celular (cursor virtual no buffer, sem engine). Um único `#[test]`
+//! sequencial — o sink global é compartilhado no processo.
+
+use emu_api::hle::HleContext;
+use emu_api::memory::GuestMemory;
+
+const SCRATCH: u32 = 0x1000_0000;
+const DESC_ADDR: u32 = SCRATCH + 0x100; // DSBUFFERDESC (20 bytes)
+const FMT_ADDR: u32 = SCRATCH + 0x200; // WAVEFORMATEX (18 bytes)
+const OUT_ADDR: u32 = SCRATCH + 0x300; // ponteiro de saída / struct de saída
+const OUT2_ADDR: u32 = SCRATCH + 0x400; // segundo ponteiro de saída
+
+fn setup() -> emu_core::Machine {
+    let mut m = emu_core::Machine::new().unwrap();
+    m.mem
+        .map_region(
+            SCRATCH,
+            0x1000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m
+}
+
+fn create_ds8(m: &mut emu_core::Machine) -> u32 {
+    m.create_com_object(
+        "IDirectSound8",
+        emu_core::IDIRECTSOUND8,
+        vec![1, 0, 0x12, 0, 0, 0, 0, 0],
+    )
+    .unwrap()
+}
+
+fn ds8(m: &mut emu_core::Machine, index: usize, this: u32, args: [u32; 8]) -> (u32, u32) {
+    emu_core::d3d8::dispatch(m, "IDirectSound8", index, this, &args).unwrap()
+}
+
+fn dsbuf(m: &mut emu_core::Machine, index: usize, this: u32, args: [u32; 8]) -> (u32, u32) {
+    emu_core::d3d8::dispatch(m, "IDirectSoundBuffer8", index, this, &args).unwrap()
+}
+
+/// Cria um buffer com DSBUFFERDESC (PCM 44100 Hz estéreo 16-bit, 44100
+/// bytes, flags CTRL_FREQUENCY|CTRL_PAN|CTRL_VOLUME) e devolve o `this`.
+fn create_buffer(m: &mut emu_core::Machine, ds8_this: u32) -> u32 {
+    let mut fmt = [0u8; 18];
+    fmt[0..2].copy_from_slice(&1u16.to_le_bytes());
+    fmt[2..4].copy_from_slice(&2u16.to_le_bytes());
+    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&176400u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&4u16.to_le_bytes());
+    fmt[14..16].copy_from_slice(&16u16.to_le_bytes());
+    m.memory_write_buf(FMT_ADDR, &fmt).unwrap();
+    m.memory_write_u32(DESC_ADDR, 20).unwrap();
+    m.memory_write_u32(DESC_ADDR + 4, 0xE0).unwrap();
+    m.memory_write_u32(DESC_ADDR + 8, 44100).unwrap();
+    m.memory_write_u32(DESC_ADDR + 12, 0).unwrap();
+    m.memory_write_u32(DESC_ADDR + 16, FMT_ADDR).unwrap();
+    m.memory_write_u32(OUT_ADDR, 0).unwrap();
+    let (ret, _) = ds8(m, 3, ds8_this, [DESC_ADDR, OUT_ADDR, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(ret, 0, "CreateSoundBuffer deve retornar S_OK");
+    let buf = m.mem.read_u32(OUT_ADDR).unwrap();
+    assert_ne!(buf, 0, "CreateSoundBuffer deve devolver um objeto");
+    buf
+}
+
+fn read_u32(m: &emu_core::Machine, addr: u32) -> u32 {
+    m.mem.read_u32(addr).unwrap()
+}
+
+fn get_position(m: &mut emu_core::Machine, buf: u32) -> (u32, u32) {
+    let (ret, n) = dsbuf(m, 4, buf, [OUT_ADDR, OUT2_ADDR, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((ret, n), (0, 2));
+    (read_u32(m, OUT_ADDR), read_u32(m, OUT2_ADDR))
+}
+
+fn get_status(m: &mut emu_core::Machine, buf: u32) -> u32 {
+    let (ret, n) = dsbuf(m, 9, buf, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((ret, n), (0, 1));
+    read_u32(m, OUT_ADDR)
+}
+
+/// Avança o relógio virtual e roda o poll de notificações/posição.
+fn advance_and_poll(m: &mut emu_core::Machine, micros: u64) {
+    m.advance_clock(micros);
+    emu_core::d3d8::dsound_poll_notifications(m);
+}
+
+#[test]
+fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
+    let _ = emu_audio::take_global_sink();
+    emu_audio::set_global_sink(Box::new(emu_audio::NullSink::new()));
+
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    // --- Lock(0, 4096) → escreve 1024 frames de rampa no bloco ---
+    let (ret, n) = dsbuf(
+        &mut m,
+        11,
+        buf,
+        [0, 4096, OUT_ADDR, OUT2_ADDR, OUT_ADDR + 8, OUT2_ADDR + 8, 0, 0],
+    );
+    assert_eq!((ret, n), (0, 7));
+    let p1 = read_u32(&m, OUT_ADDR);
+    assert_ne!(p1, 0);
+    assert_eq!(read_u32(&m, OUT2_ADDR), 4096);
+
+    let mut pcm = Vec::with_capacity(4096);
+    for i in 0..1024i16 {
+        pcm.extend_from_slice(&(1000 + i).to_le_bytes()); // L
+        pcm.extend_from_slice(&(-(1000 + i)).to_le_bytes()); // R
+    }
+    m.memory_write_buf(p1, &pcm).unwrap();
+
+    // --- Unlock entrega o PCM ao snapshot (sem Play, nada é empurrado) ---
+    assert_eq!(dsbuf(&mut m, 19, buf, [p1, 4096, 0, 0, 0, 0, 0, 0]), (0, 4));
+    assert_eq!(m.audio_frames_pushed, 0);
+    assert_eq!(m.audio_pushes, 0);
+    assert_eq!(get_position(&mut m, buf), (0, 0));
+
+    // --- Play: os 1024 frames chegam ao sink ---
+    assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(m.audio_frames_pushed, 1024);
+    assert_eq!(m.audio_pushes, 1);
+
+    // --- A posição avança com o relógio virtual: 11610 us = 2048 bytes ---
+    advance_and_poll(&mut m, 11_610);
+    assert_eq!(get_position(&mut m, buf), (2048, 2048));
+    advance_and_poll(&mut m, 11_610);
+    assert_eq!(get_position(&mut m, buf), (4096, 4096));
+
+    // --- Sem loop, o buffer para sozinho no fim (44100 bytes) ---
+    advance_and_poll(&mut m, 300_000);
+    assert_eq!(get_position(&mut m, buf), (44100, 44100));
+    assert_eq!(get_status(&mut m, buf), 0, "sem loop o buffer para no fim");
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (44100, 44100));
+
+    // --- DuplicateSoundBuffer: o duplicado toca sem Lock/Unlock ---
+    // (o original parou no fim: o duplicado herda a posição 44100, então
+    // volta o cursor a 0 antes do Play, como o jogo faria).
+    let (ret, _) = ds8(&mut m, 5, ds, [buf, OUT_ADDR, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(ret, 0);
+    let dup = read_u32(&m, OUT_ADDR);
+    assert_ne!(dup, 0);
+    assert_ne!(dup, buf);
+    assert_eq!(dsbuf(&mut m, 13, dup, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(dsbuf(&mut m, 12, dup, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(m.audio_frames_pushed, 2048);
+    assert_eq!(m.audio_pushes, 2);
+
+    // --- Stop congela: mesmo com o relógio andando, a posição não anda ---
+    assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
+    advance_and_poll(&mut m, 10_000);
+    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+    assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
+    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+
+    // O sink recebeu os 3 Plays (1024 frames cada).
+    assert_eq!(m.audio_frames_pushed, 3072);
+    assert_eq!(m.audio_pushes, 3);
+    let sink = emu_audio::take_global_sink().expect("sink do teste");
+    assert_eq!(sink.frames_pushed(), 3072);
+}
