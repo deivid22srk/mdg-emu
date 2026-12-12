@@ -36,6 +36,7 @@ import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -52,6 +53,8 @@ import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.ui.components.AppLogo
 import com.mdgemu.ui.screens.AboutScreen
+import com.mdgemu.ui.screens.ControlElementScreen
+import com.mdgemu.ui.screens.ControlProfileEditorScreen
 import com.mdgemu.ui.screens.ControlsScreen
 import com.mdgemu.ui.screens.DetailsScreen
 import com.mdgemu.ui.screens.FoldersScreen
@@ -64,6 +67,9 @@ import com.mdgemu.ui.screens.SavesScreen
 import com.mdgemu.ui.screens.SettingsCategory
 import com.mdgemu.ui.screens.SettingsCategoryScreen
 import com.mdgemu.ui.screens.SettingsScreen
+import com.mdgemu.ui.screens.withDefaultElements
+import com.mdgemu.ui.screens.withElement
+import com.mdgemu.ui.screens.withoutElement
 import com.mdgemu.ui.theme.spacing
 
 object Routes {
@@ -77,9 +83,18 @@ object Routes {
     const val SAVES = "saves"
     const val ABOUT = "about"
     const val GAME = "game"
+    const val CONTROL_EDITOR = "controlEditor/{profileId}"
+    const val CONTROL_ELEMENT = "controlElement/{profileId}/{elementId}"
 
     /** Rota de uma categoria de Configurações, ex.: `settings/appearance`. */
     fun settingsCategory(segment: String) = "$SETTINGS/$segment"
+
+    /** Rota do editor de um perfil, ex.: `controlEditor/abc`. */
+    fun controlEditor(profileId: String) = "controlEditor/$profileId"
+
+    /** Rota da tela de um controle, ex.: `controlElement/abc/el-1`. */
+    fun controlElement(profileId: String, elementId: String) =
+        "controlElement/$profileId/$elementId"
 }
 
 @Immutable
@@ -366,6 +381,65 @@ private fun MainShell(
                                 }
                             },
                         )
+                    }
+                    // Editor de perfil de controles (frente 3): o perfil vem
+                    // do selecionado no ViewModel — a tela de perfis (frente
+                    // 2) seleciona antes de navegar, o mesmo padrão de
+                    // selectedGame + DETAILS. A persistência é do
+                    // repositório da frente 1 (ver TODOs abaixo).
+                    composable(Routes.CONTROL_EDITOR) { backStackEntry ->
+                        val profileId = backStackEntry.arguments?.getString("profileId")
+                        val profile = viewModel.selectedControlProfile
+                        if (profile != null && profile.id == profileId) {
+                            ControlProfileEditorScreen(
+                                profile = profile,
+                                onProfileChange = { updated ->
+                                    viewModel.selectControlProfile(updated)
+                                    // TODO(frente 1): persistir o perfil no repositório.
+                                },
+                                onOpenElement = { elementId ->
+                                    navController.navigate(
+                                        Routes.controlElement(profile.id, elementId),
+                                    ) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onReset = {
+                                    viewModel.selectControlProfile(profile.withDefaultElements())
+                                    // TODO(frente 1): persistir o padrão.
+                                },
+                                onBack = { navController.popBackStack() },
+                            )
+                        } else {
+                            // Sem perfil selecionado (morte do processo ou
+                            // rota aberta sem passar pela tela de perfis):
+                            // volta em vez de mostrar uma tela vazia.
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        }
+                    }
+                    composable(Routes.CONTROL_ELEMENT) { backStackEntry ->
+                        val profileId = backStackEntry.arguments?.getString("profileId")
+                        val elementId = backStackEntry.arguments?.getString("elementId")
+                        val profile = viewModel.selectedControlProfile
+                        val element = profile?.elements?.firstOrNull { it.id == elementId }
+                        if (profile != null && profile.id == profileId && element != null) {
+                            ControlElementScreen(
+                                element = element,
+                                onSave = { updated ->
+                                    viewModel.selectControlProfile(profile.withElement(updated))
+                                    // TODO(frente 1): persistir o perfil no repositório.
+                                },
+                                onDelete = {
+                                    viewModel.selectControlProfile(
+                                        profile.withoutElement(element.id),
+                                    )
+                                    // TODO(frente 1): persistir o perfil no repositório.
+                                },
+                                onBack = { navController.popBackStack() },
+                            )
+                        } else {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        }
                     }
                     composable(Routes.FOLDERS) {
                         FoldersScreen(

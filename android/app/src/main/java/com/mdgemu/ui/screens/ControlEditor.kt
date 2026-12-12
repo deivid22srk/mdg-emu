@@ -9,21 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -66,6 +58,8 @@ import com.mdgemu.data.KEY_CATALOG
 import com.mdgemu.data.KeyGroup
 import com.mdgemu.data.KeyboardLayout
 import com.mdgemu.ui.components.ControlKeyMetrics
+import com.mdgemu.ui.components.MOVE_PAD_STEP
+import com.mdgemu.ui.components.MovePad
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.theme.spacing
@@ -446,66 +440,6 @@ private fun keyGroupLabel(group: KeyGroup): String = when (group) {
     KeyGroup.SYSTEM -> stringResource(R.string.drawer_key_group_system)
 }
 
-/** Passo de cada toque nos botões de mover (2% da tela): ajuste fino sem
- * campo numérico — e o mesmo passo das ações de acessibilidade do canvas.
- */
-private const val EDITOR_NUDGE_STEP = 0.02f
-
-/**
- * Alternativa sem arrastar para posicionar o item selecionado: quatro
- * botões de direção (IconButton do M3, 48dp cada) mais a posição atual em
- * texto. O TalkBack não enxerga o arraste, então o editor precisa deste
- * caminho — dentro do painel do item que já existe, sem card novo. Cada
- * toque move 2% e persiste na hora.
- */
-@Composable
-private fun MovePad(
-    positionText: String,
-    onMove: (dx: Float, dy: Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
-    ) {
-        Text(
-            text = stringResource(R.string.drawer_move_label),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-            text = positionText,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-            IconButton(onClick = { onMove(-EDITOR_NUDGE_STEP, 0f) }) {
-                Icon(
-                    Icons.Filled.KeyboardArrowLeft,
-                    contentDescription = stringResource(R.string.drawer_move_left),
-                )
-            }
-            IconButton(onClick = { onMove(0f, -EDITOR_NUDGE_STEP) }) {
-                Icon(
-                    Icons.Filled.KeyboardArrowUp,
-                    contentDescription = stringResource(R.string.drawer_move_up),
-                )
-            }
-            IconButton(onClick = { onMove(0f, EDITOR_NUDGE_STEP) }) {
-                Icon(
-                    Icons.Filled.KeyboardArrowDown,
-                    contentDescription = stringResource(R.string.drawer_move_down),
-                )
-            }
-            IconButton(onClick = { onMove(EDITOR_NUDGE_STEP, 0f) }) {
-                Icon(
-                    Icons.Filled.KeyboardArrowRight,
-                    contentDescription = stringResource(R.string.drawer_move_right),
-                )
-            }
-        }
-    }
-}
-
 /** Descrição falada de um item do canvas: rótulo + posição em texto. */
 @Composable
 private fun canvasItemDescription(label: String, x: Float, y: Float): String =
@@ -539,10 +473,10 @@ private fun EditorCanvas(
     // quatro direções do MovePad, com o mesmo passo.
     fun moveActions(nudge: (dx: Float, dy: Float) -> Unit): List<CustomAccessibilityAction> =
         listOf(
-            CustomAccessibilityAction(moveUp) { nudge(0f, -EDITOR_NUDGE_STEP); true },
-            CustomAccessibilityAction(moveDown) { nudge(0f, EDITOR_NUDGE_STEP); true },
-            CustomAccessibilityAction(moveLeft) { nudge(-EDITOR_NUDGE_STEP, 0f); true },
-            CustomAccessibilityAction(moveRight) { nudge(EDITOR_NUDGE_STEP, 0f); true },
+            CustomAccessibilityAction(moveUp) { nudge(0f, -MOVE_PAD_STEP); true },
+            CustomAccessibilityAction(moveDown) { nudge(0f, MOVE_PAD_STEP); true },
+            CustomAccessibilityAction(moveLeft) { nudge(-MOVE_PAD_STEP, 0f); true },
+            CustomAccessibilityAction(moveRight) { nudge(MOVE_PAD_STEP, 0f); true },
         )
     BoxWithConstraints(
         modifier = Modifier

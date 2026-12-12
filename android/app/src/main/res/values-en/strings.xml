@@ -16,6 +16,7 @@
     <string name="action_clear">Clear</string>
     <string name="action_close">Close</string>
     <string name="action_continue">Continue</string>
+    <string name="action_delete">Delete</string>
     <string name="action_discard">Discard</string>
     <string name="action_done">Done</string>
     <string name="action_more">More actions</string>
@@ -24,6 +25,7 @@
     <string name="action_reset">Restore</string>
     <string name="action_resume">Resume</string>
     <string name="action_retry">Try again</string>
+    <string name="action_save">Save</string>
     <string name="action_skip">Skip</string>
 
     <string name="onboarding_welcome_title">Your games, your pace</string>
@@ -178,6 +180,47 @@
     <string name="drawer_key_group_arrows">Arrows</string>
     <string name="drawer_key_group_modifiers">Modifiers</string>
     <string name="drawer_key_group_system">System</string>
+
+    <string name="control_editor_add">Add control</string>
+    <string name="control_editor_hint">Drag to move (snaps to the grid); tap a control to edit it.</string>
+    <string name="control_editor_grid_show">Show grid</string>
+    <string name="control_editor_grid_hide">Hide grid</string>
+    <string name="control_editor_reset_title">Restore default?</string>
+    <string name="control_editor_reset_text">The controls in this profile return to the default.</string>
+    <string name="control_type_button">Button</string>
+    <string name="control_type_stick">Stick</string>
+    <string name="control_type_dpad">D-pad</string>
+    <string name="control_element_appearance">Appearance</string>
+    <string name="control_element_type">Type</string>
+    <string name="control_element_type_locked">The type cannot change after creation.</string>
+    <string name="control_element_shape">Shape</string>
+    <string name="control_shape_circle">Circle</string>
+    <string name="control_shape_round_rect">Rounded rectangle</string>
+    <string name="control_element_scale">Scale</string>
+    <string name="control_element_scale_value">Scale: %1$d%%</string>
+    <string name="control_element_opacity">Opacity</string>
+    <string name="control_element_opacity_value">Opacity: %1$d%%</string>
+    <string name="control_element_behavior">Behavior</string>
+    <string name="control_element_label">Label</string>
+    <string name="control_element_toggle">Toggle</string>
+    <string name="control_element_toggle_summary">On, tapping toggles the state. Off, the button only counts while held.</string>
+    <string name="control_element_visible">Visible</string>
+    <string name="control_element_visible_summary">Off, the control is hidden from the overlay.</string>
+    <string name="control_element_position">Position</string>
+    <string name="control_element_bindings">Bindings</string>
+    <string name="control_element_no_bindings">No bindings — capture a key or a gamepad button.</string>
+    <string name="control_element_capture">Capture binding</string>
+    <string name="control_element_listening">Press a key or a gamepad button…</string>
+    <string name="control_element_binding_unknown">Key not recognized — try another.</string>
+    <string name="control_element_binding_keyboard">Keyboard</string>
+    <string name="control_element_binding_gamepad">Gamepad</string>
+    <string name="control_element_binding_clear">Remove binding %1$s</string>
+    <string name="control_element_delete">Delete control</string>
+    <string name="control_element_delete_title">Delete this control?</string>
+    <string name="control_element_delete_text">Control %1$s will be removed from the profile.</string>
+    <string name="control_element_discard_title">Discard changes?</string>
+    <string name="control_element_discard_text">Unsaved changes will be lost.</string>
+    <string name="control_element_hidden">Hidden</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Global app and core preferences</string>

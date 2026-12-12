@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.GameOverrides
@@ -62,6 +63,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val gameSession = GameSession(application)
 
     var selectedGame: GameEntry? by mutableStateOf(null)
+        private set
+
+    /**
+     * Perfil de controles selecionado para o editor (frente 3): a tela de
+     * perfis (frente 2) seleciona antes de navegar para
+     * `controlEditor/{id}` — o mesmo padrão de [selectedGame] + [selectGame].
+     * A persistência do perfil é do repositório da frente 1; aqui vive só
+     * a seleção para a navegação.
+     */
+    var selectedControlProfile: ControlProfile? by mutableStateOf(null)
         private set
 
     /** Último erro ao instalar um driver Turnip; `null` = sem erro. */
@@ -162,6 +173,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectGame(game: GameEntry) {
         selectedGame = game
         viewModelScope.launch { settingsRepo.addRecentGame(game.key) }
+    }
+
+    /** Seleciona o perfil de controles que o editor vai mostrar. */
+    fun selectControlProfile(profile: ControlProfile?) {
+        selectedControlProfile = profile
     }
 
     fun refreshLibrary() {
