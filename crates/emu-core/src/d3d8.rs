@@ -4319,17 +4319,24 @@ fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8]) -> u64 {
     frames
 }
 
+/// Fonte PCM do snapshot de um buffer: o ponteiro da cópia guest
+/// (slot 15/16) ou, se a cópia falhou, o bloco compartilhado do `Lock`
+/// (os primeiros `SNAPSHOT_LEN` bytes). `(0, 0)` = sem PCM guardado.
+fn dsbuf_snapshot_source(m: &Machine, this: Address) -> (Address, u32) {
+    let snap_ptr = m.com_data(this, DSBUF_SNAPSHOT_PTR);
+    let snap_len = m.com_data(this, DSBUF_SNAPSHOT_LEN);
+    if snap_ptr != 0 {
+        (snap_ptr, snap_len)
+    } else {
+        (m.d3d8_audio_buffer, snap_len)
+    }
+}
+
 /// Fonte PCM de um buffer: o snapshot feito no Unlock parado (slot 15/16)
 /// ou, se a cópia falhou, o bloco compartilhado do `Lock` (os primeiros
 /// `SNAPSHOT_LEN` bytes). Começos além do preenchido não empurram nada.
 fn dsbuf_push_range(m: &mut Machine, this: Address, start: u32, len: u32) -> u64 {
-    let snap_ptr = m.com_data(this, DSBUF_SNAPSHOT_PTR);
-    let snap_len = m.com_data(this, DSBUF_SNAPSHOT_LEN);
-    let (base, avail) = if snap_ptr != 0 {
-        (snap_ptr, snap_len)
-    } else {
-        (m.d3d8_audio_buffer, snap_len)
-    };
+    let (base, avail) = dsbuf_snapshot_source(m, this);
     if base == 0 || start >= avail || len == 0 {
         return 0;
     }
@@ -5273,7 +5280,13 @@ fn idirect_sound8(
             Ok((0, 1))
         }
         // DuplicateSoundBuffer(pOriginal, ppDuplicate): o duplicado herda o
-        // estado do original (volume/pan/frequência/formato/tamanho).
+        // estado do original (volume/pan/frequência/formato/tamanho) E o
+        // conteúdo: os bytes do snapshot do original são copiados para um
+        // snapshot próprio do duplicado — como no DirectSound real, que
+        // compartilha os dados. O duplicado toca imediatamente, sem
+        // precisar de Lock/Unlock antes. O ponteiro em si NÃO é
+        // compartilhado: liberá-lo num buffer não pode deixar o ponteiro
+        // pendurado no outro.
         5 => {
             let orig = args[0];
             let out = args[1];
@@ -5281,9 +5294,6 @@ fn idirect_sound8(
             for (i, v) in data.iter_mut().enumerate() {
                 *v = m.com_data(orig, i);
             }
-            // O snapshot de PCM não é compartilhado: liberá-lo num buffer
-            // não pode deixar o ponteiro pendurado no outro. O duplicado
-            // volta a encher via Lock/Unlock antes de tocar.
             data[DSBUF_SNAPSHOT_PTR] = 0;
             data[DSBUF_SNAPSHOT_LEN] = 0;
             data[DSBUF_STREAMING] = 0;
@@ -5292,6 +5302,10 @@ fn idirect_sound8(
                 crate::IDIRECTSOUNDBUFFER8,
                 data,
             )?;
+            let (base, len) = dsbuf_snapshot_source(m, orig);
+            if base != 0 && len > 0 {
+                dsbuf_store_snapshot(m, buf, base, len, 0, 0);
+            }
             if out != 0 {
                 m.memory_write_u32(out, buf)?;
             }
@@ -11253,6 +11267,11 @@ mod tests {
         }
     }
 
+    /// Serializa os testes que instalam o sink global (estado compartilhado
+    /// do processo): sem isto dois testes em paralelo roubam o sink um do
+    /// outro no `take_global_sink` e o `expect` do fim falha.
+    static SINK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Sink contador do teste de wiring.
     struct VecSink {
         frames: u64,
@@ -11273,6 +11292,7 @@ mod tests {
         // Sink global é estado compartilhado do processo: este teste o
         // instala e o retira; as asserções fortes são nos contadores da
         // própria máquina (determinísticos mesmo em paralelo).
+        let _sink_guard = SINK_TEST_LOCK.lock().unwrap();
         let _ = emu_audio::take_global_sink();
         emu_audio::set_global_sink(Box::new(VecSink { frames: 0 }));
         let result = std::panic::catch_unwind(|| {
@@ -11348,5 +11368,97 @@ mod tests {
         // Os frames conferem pelo contador do trait (amostras de outros
         // testes em paralelo só somariam; o exato está na máquina acima).
         assert!(sink.frames_pushed() >= 6);
+    }
+
+    #[test]
+    fn dsound_duplicate_herda_pcm_e_toca() {
+        // O duplicado herda o CONTEÚDO do original (cópia própria do
+        // snapshot) e toca imediatamente, sem Lock/Unlock antes — como no
+        // DirectSound real. Sem a cópia, o Play do duplicado empurra 0
+        // frames (snapshot vazio).
+        let _sink_guard = SINK_TEST_LOCK.lock().unwrap();
+        let _ = emu_audio::take_global_sink();
+        emu_audio::set_global_sink(Box::new(VecSink { frames: 0 }));
+        let result = std::panic::catch_unwind(|| {
+            let mut m = Machine::new().unwrap();
+            const SCRATCH: u32 = 0x1000_0000;
+            m.mem
+                .map_region(
+                    SCRATCH,
+                    0x1000,
+                    emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+                )
+                .unwrap();
+            let (desc, fmt_addr, out) = (SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300);
+            let mut fmt = [0u8; 18];
+            fmt[0..2].copy_from_slice(&1u16.to_le_bytes());
+            fmt[2..4].copy_from_slice(&1u16.to_le_bytes());
+            fmt[4..8].copy_from_slice(&22050u32.to_le_bytes());
+            fmt[8..12].copy_from_slice(&44100u32.to_le_bytes());
+            fmt[12..14].copy_from_slice(&2u16.to_le_bytes());
+            fmt[14..16].copy_from_slice(&16u16.to_le_bytes());
+            m.memory_write_buf(fmt_addr, &fmt).unwrap();
+            m.memory_write_u32(desc + 8, 8).unwrap();
+            m.memory_write_u32(desc + 16, fmt_addr).unwrap();
+            let ds = m
+                .create_com_object("IDirectSound8", crate::IDIRECTSOUND8, vec![1, 0, 0x12, 0, 0, 0, 0, 0])
+                .unwrap();
+            let (ret, _) = idirect_sound8(&mut m, 3, ds, &[desc, out, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            let buf = m.memory_read_u32(out).unwrap();
+            // Lock -> escreve o PCM -> Unlock (parado): snapshot no original.
+            let (ret, _) = idirect_sound_buffer8(
+                &mut m,
+                11,
+                buf,
+                &[0, 8, out, out + 4, 0, 0, 0, 0],
+            )
+            .unwrap();
+            assert_eq!(ret, 0);
+            let lock_ptr = m.memory_read_u32(out).unwrap();
+            let pcm: Vec<u8> = [1000i16, -1000, 2000, 0]
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+            m.memory_write_buf(lock_ptr, &pcm).unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 19, buf, &[lock_ptr, 8, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            assert_ne!(m.com_data(buf, DSBUF_SNAPSHOT_PTR), 0);
+
+            // DuplicateSoundBuffer: o duplicado nasce com snapshot próprio.
+            let dup_out = out + 8;
+            let (ret, _) =
+                idirect_sound8(&mut m, 5, ds, &[buf, dup_out, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            let dup = m.memory_read_u32(dup_out).unwrap();
+            assert_ne!(dup, 0);
+            assert_ne!(dup, buf);
+            assert_ne!(m.com_data(dup, DSBUF_SNAPSHOT_PTR), 0);
+            assert_ne!(
+                m.com_data(dup, DSBUF_SNAPSHOT_PTR),
+                m.com_data(buf, DSBUF_SNAPSHOT_PTR),
+                "o snapshot é uma cópia, não o mesmo ponteiro"
+            );
+            assert_eq!(m.com_data(dup, DSBUF_SNAPSHOT_LEN), 8);
+
+            // Play no duplicado empurra os mesmos 4 frames do original.
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 12, dup, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            assert_eq!(m.audio_frames_pushed, 4);
+            assert_eq!(m.audio_pushes, 1);
+            // Play no original empurra de novo (o snapshot dele continua lá).
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(ret, 0);
+            assert_eq!(m.audio_frames_pushed, 8);
+            assert_eq!(m.audio_pushes, 2);
+        });
+        let sink = emu_audio::take_global_sink().expect("sink do teste");
+        if result.is_err() {
+            std::panic::resume_unwind(result.unwrap_err());
+        }
+        assert!(sink.frames_pushed() >= 8);
     }
 }
