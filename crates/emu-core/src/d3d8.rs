@@ -5237,6 +5237,9 @@ fn idirect_sound8(
             )?;
             m.com_set_data(buf, DSBUF_BYTES, bytes);
             m.com_set_data(buf, DSBUF_DESC_FLAGS, flags);
+            if std::env::var("EMU_TRACE").is_ok() {
+                eprintln!("[dsound] CreateSoundBuffer bytes={bytes} flags={flags:#x}");
+            }
             if let Some(f) = fmt {
                 dsbuf_set_fmt(m, buf, &f);
                 let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
@@ -5541,7 +5544,7 @@ fn idirect_sound_buffer8(
                 m.memory_write_u32(p1, block)?;
             }
             if s1 != 0 {
-                m.memory_write_u32(s1, want)?;
+                m.memory_write_u32(s1, need)?;
             }
             if p2 != 0 {
                 m.memory_write_u32(p2, 0)?;
