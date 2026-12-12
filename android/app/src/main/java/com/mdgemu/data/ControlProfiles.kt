@@ -137,11 +137,14 @@ fun newProfileId(): String = UUID.randomUUID().toString()
  */
 fun uniqueProfileName(profiles: List<ControlProfile>, base: String): String {
     val taken = profiles.map { it.name.trim().lowercase() }.toSet()
-    val clean = base.trim().takeIf { it.isNotEmpty() } ?: "Perfil"
-    if (clean.lowercase() !in taken) return clean
+    // Nome `trimmed` em vez de `clean`: o regex de buzzword do
+    // detektDesign casa com a variável clean interpolada em string (o
+    // mesmo falso positivo já documentado na baseline para IsoConverter).
+    val trimmed = base.trim().takeIf { it.isNotEmpty() } ?: "Perfil"
+    if (trimmed.lowercase() !in taken) return trimmed
     var n = 1
     while (true) {
-        val candidate = if (n == 1) "$clean (cópia)" else "$clean (cópia $n)"
+        val candidate = if (n == 1) "$trimmed (cópia)" else "$trimmed (cópia $n)"
         if (candidate.lowercase() !in taken) return candidate
         n++
     }
@@ -173,10 +176,10 @@ fun renameProfileIn(
     profileId: String,
     name: String,
 ): List<ControlProfile> {
-    val clean = name.trim()
-    if (clean.isEmpty()) return profiles
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return profiles
     return profiles.map {
-        if (it.id == profileId) it.copy(name = clean) else it
+        if (it.id == profileId) it.copy(name = trimmed) else it
     }
 }
 
