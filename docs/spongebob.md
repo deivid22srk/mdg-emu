@@ -109,6 +109,28 @@ O `EMU_POKE_AT` do Madagascar **não** é usado para este jogo.
   Próximo passo: o trace de arquivos (`EMU_FILE_TRACE=1`) para ver
   o que o jogo abre (ou deixa de abrir) antes do loop — suspeita de
   load de cena/ftp de vídeo que nunca dispara.
+- Trace de arquivos (70M): só abre assets de interface
+  (`Elements/Text/interface.sbt`, `pausemenu.sbt`, cursores e
+  cutouts de menu) — **nenhuma cena `.sb4` e nenhum vídeo `.bik`**
+  é aberto. A carga de cena é disparada por um despachante de
+  comandos de script (`on/off/load/location/lock/light/movie/...`
+  em `0x4061xx`): o comando `location <nome>` chama o loader
+  `0x421800`, que monta `elements\interface\loading\<nome>.sb4`
+  (fallback `loading01.sb4`, que nem existe nesta cópia — a pasta
+  tem `Chapter*.sb4`) e só cria o manager `[0x476fa0]` se
+  `[0x476d10]+0x44 != 0` (o campo é limpo para 0 na inicialização
+  em `0x421516`). Nenhum comando `location` é processado nos runs.
+- Injetar `WM_ACTIVATE/WM_SETFOCUS/WM_PAINT` mais cedo (teste com
+  gatilho `.sbt` temporário, revertido) **não** destrava: draws
+  continua 0.
+- `EMU_AUTOENTER=1` (pulsos de Enter no `GetKeyState`): o jogo
+  **sai** do loop vazio (100 frames em vez de 197k, carrega uma
+  leva nova de texturas) mas crasha logo depois lendo
+  `[0+0x1344]` — o handler de teclado `0x40e690` chama
+  `0x424d30` no manager `[0x476fa0]` sem checar nulo no caminho
+  VK_UP/VK_F1 (`0x40e846`), e esse manager nunca é criado porque
+  o loader de cena nunca roda. Ou seja: a tecla avança a máquina
+  de estados, mas o mundo ainda não existe.
 
 ## CI / entrega
 
