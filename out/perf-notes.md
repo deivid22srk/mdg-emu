@@ -655,3 +655,27 @@
   em push constants (136B: clip+wv+tci+viewer) e o set1 e
   pulado; stock Adreno (128) mantem UBO. Mesmos valores
   nos dois caminhos (bit-exato por construcao).
+- Passo (b) implementado: variante push_wv do VS de
+  transformacao (bit 32 da variante; world_view no membro 1
+  do push, 136B) selecionada por capacidade
+  (maxPush>=136 && !EMU_NO_PUSH_WV && VS ligado); no record,
+  push de 136B (clip+wv+tci+viewer) e PushKey com wv; no
+  resolve, ubo_info=None nesse caminho (sem escrita de UBO
+  nem bind de set1). Layout com push range de 136B so nesse
+  modo. Stock Adreno segue no UBO (72B) sem mudanca.
+- A/B vs race-gpu6 (mesma trajetoria): bindset1
+  353,950 -> 0; bindseg 0.29s -> 0.22s; recloop 0.77s ->
+  0.69s; cmd 1.01s -> 0.92s; contadores deterministicos
+  identicos (snapcalls/hits/snapmb, dispatches, sset);
+  screenshot RMSE 0.0150 (timing), 97,279 cores.
+- Validacao: build limpo; emu-gpu plain 52/52; exec nos
+  DOIS caminhos (push_wv padrao Turnip e EMU_NO_PUSH_WV=1):
+  50 passed + 2 cubemap pre-existentes (base igual);
+  emu-core 298/0; Batman idioma integra (2058 cores);
+  synth4 exato.
+- PROXIMO GARGALO (sem iniciar): drawseg 0.41s (piso do
+  driver por cmd_draw) + cmdsetup 0.15s + qsubmit 0.45s —
+  sem item seguro restante no record; o native e o
+  residuo do loop principal seguem sendo os maiores
+  blocos. Crash 0x937, atomico-Y e nome do Batman abertos
+  conforme o vault do usuario.

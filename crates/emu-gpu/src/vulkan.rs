@@ -566,7 +566,7 @@ pub struct VulkanGpu {
     /// Módulo VS (passthrough, independe do extent — a conversão
     /// tela→NDC é feita na CPU; ver `prepara_vertices`).
     vs_module: Option<vk::ShaderModule>,
-    vs_xform_modules: std::collections::HashMap<(bool, bool, u32), vk::ShaderModule>,
+    vs_xform_modules: std::collections::HashMap<(bool, bool, u32, bool), vk::ShaderModule>,
     rhw_vs_modules: std::collections::HashMap<u32, vk::ShaderModule>,
     /// VS de transformação (matriz via push constants) liberado neste
     /// device — desligado no llvmpipe (VS com float não produz fragmentos
@@ -724,6 +724,10 @@ pub struct VulkanGpu {
     /// efeito visível: o depth buffer é `D32_SFLOAT` (sem stencil).
     stencil_clear_pending: Option<u32>,
     use_vs_transform: bool,
+    /// World-view em push constants (136B) em vez do UBO dinâmico:
+    /// só quando `maxPushConstantsSize >= 136` (Turnip). Stock Adreno
+    /// (128) segue no UBO. `EMU_NO_PUSH_WV=1` força o UBO (testes A/B).
+    use_push_wv: bool,
     /// `EMU_NO_MODULATE` lido UMA vez no init (antes: a cada draw).
     no_modulate: bool,
     /// MODULATE em 1 passe via FS (`spirv::modulated_fs`): só fora do
@@ -1375,6 +1379,10 @@ impl VulkanGpu {
             // Adreno (128) volta a usar o VS de transformação.
             use_vs_transform: !device_name.to_lowercase().contains("llvmpipe")
                 && std::env::var_os("EMU_NO_VS").is_none(),
+            use_push_wv: max_push >= 136
+                && !device_name.to_lowercase().contains("llvmpipe")
+                && std::env::var_os("EMU_NO_VS").is_none()
+                && std::env::var_os("EMU_NO_PUSH_WV").is_none(),
             no_modulate: std::env::var_os("EMU_NO_MODULATE").is_some(),
             // Fora do llvmpipe o `OpFMul` do FS funciona (mesmo gate do VS);
             // lá o MODULATE segue em 2 passes (ver `record_and_submit_frame`).
@@ -2378,7 +2386,13 @@ impl VulkanGpu {
         let push_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX)
             .offset(0)
-            .size(if self.use_vs_transform { 72 } else { 64 });
+            .size(if self.use_push_wv {
+                136
+            } else if self.use_vs_transform {
+                72
+            } else {
+                64
+            });
         let layouts = [set_layout, ubo_layout];
         let ci = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&layouts)
@@ -3697,15 +3711,16 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool, uv_dim: u32) -> EmuResult<vk::ShaderModule> {
-        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal, uv_dim)) {
+    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool, uv_dim: u32, push_wv: bool) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal, uv_dim, push_wv)) {
             return Ok(*m);
         }
-        let words = spirv::transform_vs(with_col, with_normal, uv_dim);
+        let words = spirv::transform_vs(with_col, with_normal, uv_dim, push_wv);
         spirv::validate_module(&words)
             .map_err(|e| EmuError::Gpu(format!("SPIR-V do VS transform inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
-        self.vs_xform_modules.insert((with_col, with_normal, uv_dim), module);
+        self.vs_xform_modules
+            .insert((with_col, with_normal, uv_dim, push_wv), module);
         Ok(module)
     }
 
@@ -3766,6 +3781,7 @@ impl VulkanGpu {
         // (0 CPU, 1 transform, 2 RHW) — o chamador mantém `variant` base no
         // `prepared` p/ push constants.
         let modulate_fs = variant & 16 != 0;
+        let push_wv = variant & 32 != 0;
         let base_variant = variant & 15;
         let vs = if base_variant == 2 {
             // RHW na GPU (escala via push constants; ver `spirv::rhw_vs`).
@@ -3775,6 +3791,7 @@ impl VulkanGpu {
                 vs_with_col,
                 vs_with_normal,
                 if kind == TextureKind::TwoD { 2 } else { 3 },
+                push_wv,
             )?
         } else if kind == TextureKind::TwoD {
             self.vs_module()?
@@ -4553,7 +4570,7 @@ impl VulkanGpu {
                     (true, Blend::DstColor, Blend::Zero),
                     depth_test,
                     kind,
-                    variant,
+                    variant | if self.use_push_wv && variant == 1 { 32 } else { 0 },
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -4572,7 +4589,9 @@ impl VulkanGpu {
                 d.blend,
                 depth_test,
                 kind,
-                if modulate_one_pass { variant | 16 } else { variant },
+                variant
+                    | if modulate_one_pass { 16 } else { 0 }
+                    | if self.use_push_wv && variant == 1 { 32 } else { 0 },
             );
             if let Some(t) = prof_pipe_t0 {
                 self.prof_pipeline_ns += t.elapsed().as_nanos() as u64;
@@ -4676,7 +4695,7 @@ impl VulkanGpu {
                     // UBO da world_view (só variant 1): escrita já na
                     // fase de resolve (o loop de gravação tem borrow
                     // imutável do device). Falha aqui = draw ignorado.
-                    let ubo_info = if variant == 1 && d.transform.is_some() {
+                    let ubo_info = if variant == 1 && d.transform.is_some() && !self.use_push_wv {
                         let wv = d.world_view.unwrap_or([0.0; 16]);
                         match self.ubo_write_wv(slot, &wv) {
                             Ok(v) => Some(v),
@@ -4956,25 +4975,48 @@ impl VulkanGpu {
                                 );
                             }
                         }
-                        let key = PushKey::Xform(adj, tci, viewer);
+                        let wv = d.world_view.unwrap_or([0.0; 16]);
+                        let key = PushKey::Xform(adj, wv, tci, viewer);
                         if last_push != Some(key) {
                             if let Some(layout) = self.pipeline_layout {
-                                let mut words = [0u32; 18];
-                                for (i, f) in adj.iter().enumerate() {
-                                    words[i] = f.to_bits();
+                                if self.use_push_wv {
+                                    let mut words = [0u32; 34];
+                                    for (i, f) in adj.iter().enumerate() {
+                                        words[i] = f.to_bits();
+                                    }
+                                    for (i, f) in wv.iter().enumerate() {
+                                        words[16 + i] = f.to_bits();
+                                    }
+                                    words[32] = tci;
+                                    words[33] = viewer;
+                                    let bytes = unsafe {
+                                        std::slice::from_raw_parts(words.as_ptr() as *const u8, 136)
+                                    };
+                                    device.cmd_push_constants(
+                                        cmd,
+                                        layout,
+                                        vk::ShaderStageFlags::VERTEX,
+                                        0,
+                                        bytes,
+                                    );
+                                } else {
+                                    let mut words = [0u32; 18];
+                                    for (i, f) in adj.iter().enumerate() {
+                                        words[i] = f.to_bits();
+                                    }
+                                    words[16] = tci;
+                                    words[17] = viewer;
+                                    let bytes = unsafe {
+                                        std::slice::from_raw_parts(words.as_ptr() as *const u8, 72)
+                                    };
+                                    device.cmd_push_constants(
+                                        cmd,
+                                        layout,
+                                        vk::ShaderStageFlags::VERTEX,
+                                        0,
+                                        bytes,
+                                    );
                                 }
-                                words[16] = tci;
-                                words[17] = viewer;
-                                let bytes = unsafe {
-                                    std::slice::from_raw_parts(words.as_ptr() as *const u8, 72)
-                                };
-                                device.cmd_push_constants(
-                                    cmd,
-                                    layout,
-                                    vk::ShaderStageFlags::VERTEX,
-                                    0,
-                                    bytes,
-                                );
                             }
                             last_push = Some(key);
                         }
@@ -6864,7 +6906,7 @@ fn gen_texcoord(
 /// Chave do último push de constantes (transformação ou escala RHW).
 #[derive(Clone, Copy, PartialEq)]
 enum PushKey {
-    Xform([f32; 16], u32, u32),
+    Xform([f32; 16], [f32; 16], u32, u32),
     Rhw(f32, f32),
 }
 

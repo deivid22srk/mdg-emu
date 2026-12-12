@@ -286,7 +286,7 @@ fn passthrough_vs_impl(uv_dim: u32) -> Vec<u32> {
 /// Aviso llvmpipe: VS com aritmética float não produz fragmentos lá
 /// (ver `passthrough_vs`) — o backend só usa este shader fora do
 /// llvmpipe e mantém a CPU como fallback.
-pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32) -> Vec<u32> {
+pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: bool) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
     let glsl_set = b.id();
@@ -361,21 +361,33 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32) -> Vec<u32> 
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
-    // Push constants ≤128 bytes (mínimo garantido Vulkan 1.1): mat4 (64) +
-    // tci + viewer = 72. A world_view (64B) foi para o UBO dinâmico
-    // (set 1) — stock Adreno reporta maxPushConstantsSize=128 e o total
-    // antigo de 136 desligava o VS inteiro nesse driver.
-    for (member, off) in [(0u32, 0u32), (1, 64), (2, 68)] {
-        b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+    // Dois caminhos p/ world_view, mesmos valores:
+    // - push_wv (só quando maxPush>=136, ex. Turnip): push = clip(64) +
+    //   wv(64) + tci + viewer = 136B, sem UBO/bind de set1 por draw.
+    // - senão: push = clip + tci + viewer = 72B (≤128 garantido em
+    //   todo device 1.1, incl. stock Adreno=128) e wv no UBO dinâmico.
+    if push_wv {
+        for (member, off) in [(0u32, 0u32), (1, 64), (2, 128), (3, 132)] {
+            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+        }
+    } else {
+        for (member, off) in [(0u32, 0u32), (1, 64), (2, 68)] {
+            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+        }
     }
     b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
     b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::COL_MAJOR]);
-    b.instr(op::DECORATE, &[ubo_struct, decoration::BLOCK]);
-    b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::OFFSET, 0]);
-    b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16]);
-    b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::COL_MAJOR]);
-    b.instr(op::DECORATE, &[ubo_var, decoration::DESCRIPTOR_SET, 1]);
-    b.instr(op::DECORATE, &[ubo_var, decoration::BINDING, 0]);
+    if push_wv {
+        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::MATRIX_STRIDE, 16]);
+        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::COL_MAJOR]);
+    } else {
+        b.instr(op::DECORATE, &[ubo_struct, decoration::BLOCK]);
+        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::OFFSET, 0]);
+        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16]);
+        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::COL_MAJOR]);
+        b.instr(op::DECORATE, &[ubo_var, decoration::DESCRIPTOR_SET, 1]);
+        b.instr(op::DECORATE, &[ubo_var, decoration::BINDING, 0]);
+    }
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
@@ -385,10 +397,16 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32) -> Vec<u32> 
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
     b.instr(op::TYPE_MATRIX, &[mat4, vec4, 4]);
-    b.instr(op::TYPE_STRUCT, &[push_struct, mat4, int, int]);
+    if push_wv {
+        b.instr(op::TYPE_STRUCT, &[push_struct, mat4, mat4, int, int]);
+    } else {
+        b.instr(op::TYPE_STRUCT, &[push_struct, mat4, int, int]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
-    b.instr(op::TYPE_STRUCT, &[ubo_struct, mat4]);
-    b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
+    if !push_wv {
+        b.instr(op::TYPE_STRUCT, &[ubo_struct, mat4]);
+        b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec_uv]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
@@ -418,7 +436,9 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32) -> Vec<u32> 
     b.instr(op::CONSTANT_COMPOSITE, &[vec2, c05, f05, f05]);
 
     b.instr(op::VARIABLE, &[ptr_push, push_var, storage::PUSH_CONSTANT]);
-    b.instr(op::VARIABLE, &[ptr_ubo, ubo_var, storage::UNIFORM]);
+    if !push_wv {
+        b.instr(op::VARIABLE, &[ptr_ubo, ubo_var, storage::UNIFORM]);
+    }
     b.instr(op::VARIABLE, &[ptr_in_vec3, in_pos, storage::INPUT]);
     if with_normal {
         b.instr(op::VARIABLE, &[ptr_in_vec3, in_normal, storage::INPUT]);
@@ -440,16 +460,23 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32) -> Vec<u32> 
     b.instr(op::LOAD, &[push_struct, pc, push_var]);
     let clip_m = b.id();
     b.instr(op::COMPOSITE_EXTRACT, &[mat4, clip_m, pc, 0]);
-    // wv agora vem do UBO dinâmico (set 1, binding 0); push só tem
-    // clip + tci + viewer (72 bytes).
-    let ubo_v = b.id();
-    b.instr(op::LOAD, &[ubo_struct, ubo_v, ubo_var]);
     let wv_m = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[mat4, wv_m, ubo_v, 0]);
     let tci = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[int, tci, pc, 1]);
     let viewer = b.id();
-    b.instr(op::COMPOSITE_EXTRACT, &[int, viewer, pc, 2]);
+    if push_wv {
+        // world_view no push constants (membro 1); tci/viewer em 2/3.
+        b.instr(op::COMPOSITE_EXTRACT, &[mat4, wv_m, pc, 1]);
+        b.instr(op::COMPOSITE_EXTRACT, &[int, tci, pc, 2]);
+        b.instr(op::COMPOSITE_EXTRACT, &[int, viewer, pc, 3]);
+    } else {
+        // world_view do UBO dinâmico (set 1, binding 0); push só tem
+        // clip + tci + viewer (72 bytes).
+        let ubo_v = b.id();
+        b.instr(op::LOAD, &[ubo_struct, ubo_v, ubo_var]);
+        b.instr(op::COMPOSITE_EXTRACT, &[mat4, wv_m, ubo_v, 0]);
+        b.instr(op::COMPOSITE_EXTRACT, &[int, tci, pc, 1]);
+        b.instr(op::COMPOSITE_EXTRACT, &[int, viewer, pc, 2]);
+    }
 
     // pos4 = (pos, 1); gl_Position = clip * pos4
     let pos = b.id();
@@ -1070,7 +1097,7 @@ mod tests {
         for with_col in [true, false] {
             for with_normal in [true, false] {
             for uv_dim in [2u32, 3] {
-            let words = transform_vs(with_col, with_normal, uv_dim);
+            let words = transform_vs(with_col, with_normal, uv_dim, false);
             validate_module(&words).unwrap();
             // OpMatrixTimesVector (145) presente.
             assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
