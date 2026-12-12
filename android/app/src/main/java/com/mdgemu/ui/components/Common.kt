@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -36,7 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,7 +95,9 @@ fun SectionCard(
         if (title != null) {
             Text(
                 text = title,
-                modifier = Modifier.padding(start = MaterialTheme.spacing.sm, end = MaterialTheme.spacing.sm, bottom = MaterialTheme.spacing.sm),
+                // Título de seção é heading: o TalkBack navega por títulos
+                // e a ordem das seções fica explícita sem mudar o visual.
+                modifier = Modifier.padding(start = MaterialTheme.spacing.sm, end = MaterialTheme.spacing.sm, bottom = MaterialTheme.spacing.sm).semantics { heading() },
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -134,12 +139,24 @@ fun SwitchRow(
     enabled: Boolean = true,
 ) {
     ListItem(
-        modifier = modifier,
+        // A fileira inteira alterna: o alvo passa a ser a fileira (72dp com
+        // resumo, acima dos 48dp) e o rótulo vai junto para o TalkBack. Sem
+        // o merge, o Switch era anunciado solto ("interruptor, ativado"),
+        // sem dizer o que ele liga. O Switch interno fica sem ação própria
+        // para não duplicar o foco nem o toque.
+        modifier = modifier
+            .toggleable(
+                value = checked,
+                onValueChange = onCheckedChange,
+                role = Role.Switch,
+                enabled = enabled,
+            )
+            .semantics(mergeDescendants = true) {},
         leadingContent = null,
         trailingContent = {
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 enabled = enabled,
             )
         },
@@ -421,7 +438,18 @@ fun LabeledSlider(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.sm)) {
+    Column(
+        // Rótulo + valor falados junto com o controle: sem o merge, o
+        // TalkBack lia o rótulo solto e o Slider anunciava só a fração do
+        // intervalo ("53%"), não o valor real ("60%"). A ação de ajuste do
+        // Slider sobrevive ao merge; o valor em texto continua visível.
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.sm)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label: $valueLabel"
+            },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

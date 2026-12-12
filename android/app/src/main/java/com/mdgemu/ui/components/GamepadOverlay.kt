@@ -97,8 +97,16 @@ fun GamepadOverlay(
         // cada lado se sobrepõem. Limita pelo menor eixo disponível.
         // O 54dp vive em [ControlKeyMetrics] — é a mesma base dos botões
         // extras e da prévia do editor.
+        // Piso de 48dp no alvo de toque (M3): na escala mínima (0,75) o
+        // botão media 40,5dp. O encolhimento por maxWidth/9 só vale na
+        // prévia em retrato — em jogo (paisagem) a largura sempre comporta
+        // 3×48dp por lado; abaixo de 432dp de largura o encolhimento vence
+        // porque 3 botões de 48dp não cabem lado a lado.
         val size = minOf(
-            ControlKeyMetrics.gamepadExtraSize * settings.touchScale,
+            maxOf(
+                ControlKeyMetrics.gamepadExtraSize * settings.touchScale,
+                48.dp,
+            ),
             maxWidth / 9f,
         )
         val padSize = size * 3f
@@ -185,7 +193,7 @@ fun GamepadOverlay(
             val stickSize = minOf(
                 padSize * 0.72f,
                 (maxHeight - padSize - 24.dp) * 0.9f,
-            ).coerceAtLeast(40.dp)
+            ).coerceAtLeast(48.dp) // Alvo de toque ≥48dp (M3), como os botões.
             val stickBottom = padSize + 10.dp
             val stickInset = padSize * 0.45f
             if (GamepadCluster.STICK_LEFT !in layout.hiddenClusters) {

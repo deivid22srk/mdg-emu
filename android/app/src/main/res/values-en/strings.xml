@@ -143,7 +143,15 @@
     <string name="drawer_stick_arrows">Arrows</string>
     <string name="drawer_keyboard_note">Keys go to the game\'s DirectInput keyboard — they work in games that read the keyboard (WASD, arrows, shortcuts).</string>
     <string name="drawer_video_resolution_note">Resolution lives under Performance.</string>
-    <string name="drawer_editor_hint">Drag buttons to move; tap to select. The preview is approximate — positions work on any screen.</string>
+    <string name="drawer_editor_hint">Drag buttons to move; tap to select. To move without dragging, select the button and use the move buttons. The preview is approximate — positions work on any screen.</string>
+    <string name="drawer_move_label">Move</string>
+    <string name="drawer_move_up">Move up</string>
+    <string name="drawer_move_down">Move down</string>
+    <string name="drawer_move_left">Move left</string>
+    <string name="drawer_move_right">Move right</string>
+    <string name="drawer_position">Position: %1$d%% horizontal, %2$d%% vertical</string>
+    <string name="drawer_item_selected">Selected</string>
+    <string name="drawer_key_size_value">Key size: %1$d%%</string>
     <string name="drawer_layout_this_game">Only for this game</string>
     <string name="drawer_layout_this_game_summary">Off, the layout applies to all games.</string>
     <string name="drawer_key_size">Key size</string>
@@ -355,6 +363,7 @@
     <string name="control_shoulder_r">Right shoulder</string>
     <string name="control_start">Start</string>
     <string name="control_select">Select</string>
+    <string name="control_key_button">Key %1$s</string>
     <string name="control_stick_left">Left analog stick</string>
     <string name="control_stick_right">Right analog stick</string>
     <plurals name="library_count">

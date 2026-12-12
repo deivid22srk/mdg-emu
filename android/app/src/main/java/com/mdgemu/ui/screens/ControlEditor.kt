@@ -9,13 +9,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -35,6 +43,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -112,6 +127,46 @@ fun ControlEditorScreen(
         selectedId?.removePrefix("cluster:")?.let(GamepadCluster::fromId)
     }
 
+    // Mover sem persistir (arraste: persiste só ao soltar) e mover com
+    // persistência imediata (botões de mover e ações de acessibilidade:
+    // cada toque é uma edição completa).
+    fun moveButton(id: String, dx: Float, dy: Float) {
+        if (mode == ControlMode.KEYBOARD) {
+            kbd = kbd.copy(buttons = kbd.buttons.map {
+                if (it.id == id) it.copy(
+                    x = (it.x + dx).coerceIn(0f, 1f),
+                    y = (it.y + dy).coerceIn(0f, 1f),
+                ) else it
+            })
+        } else {
+            pad = pad.copy(extras = pad.extras.map {
+                if (it.id == id) it.copy(
+                    x = (it.x + dx).coerceIn(0f, 1f),
+                    y = (it.y + dy).coerceIn(0f, 1f),
+                ) else it
+            })
+        }
+    }
+
+    fun moveCluster(cluster: GamepadCluster, dx: Float, dy: Float) {
+        val current = pad.offsetFor(cluster)
+        val next = ClusterOffset(
+            x = (current.x + dx).coerceIn(-0.2f, 0.2f),
+            y = (current.y + dy).coerceIn(-0.2f, 0.2f),
+        )
+        pad = pad.copy(offsets = pad.offsets + (cluster to next))
+    }
+
+    fun moveButtonCommitted(id: String, dx: Float, dy: Float) {
+        moveButton(id, dx, dy)
+        persistNow()
+    }
+
+    fun moveClusterCommitted(cluster: GamepadCluster, dx: Float, dy: Float) {
+        moveCluster(cluster, dx, dy)
+        persistNow()
+    }
+
     // Sem verticalScroll próprio: o editor é composto DENTRO do Column
     // com rolagem do drawer (GameDrawerSheet). Um scroll dentro de outro
     // mede o interno com altura infinita e derruba o app com
@@ -119,7 +174,7 @@ fun ControlEditorScreen(
     // drawer já rola esta página inteira.
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
     ) {
         Text(
             text = stringResource(R.string.drawer_editor_hint),
@@ -140,31 +195,10 @@ fun ControlEditorScreen(
             gamepadLayout = pad,
             selectedId = selectedId,
             onSelect = { selectedId = it },
-            onMoveButton = { id, dx, dy ->
-                if (mode == ControlMode.KEYBOARD) {
-                    kbd = kbd.copy(buttons = kbd.buttons.map {
-                        if (it.id == id) it.copy(
-                            x = (it.x + dx).coerceIn(0f, 1f),
-                            y = (it.y + dy).coerceIn(0f, 1f),
-                        ) else it
-                    })
-                } else {
-                    pad = pad.copy(extras = pad.extras.map {
-                        if (it.id == id) it.copy(
-                            x = (it.x + dx).coerceIn(0f, 1f),
-                            y = (it.y + dy).coerceIn(0f, 1f),
-                        ) else it
-                    })
-                }
-            },
-            onMoveCluster = { cluster, dx, dy ->
-                val current = pad.offsetFor(cluster)
-                val next = ClusterOffset(
-                    x = (current.x + dx).coerceIn(-0.2f, 0.2f),
-                    y = (current.y + dy).coerceIn(-0.2f, 0.2f),
-                )
-                pad = pad.copy(offsets = pad.offsets + (cluster to next))
-            },
+            onMoveButton = ::moveButton,
+            onMoveCluster = ::moveCluster,
+            onNudgeButton = ::moveButtonCommitted,
+            onNudgeCluster = ::moveClusterCommitted,
             onDragEnd = { persistNow() },
         )
 
@@ -174,27 +208,49 @@ fun ControlEditorScreen(
                     modifier = Modifier.padding(MaterialTheme.spacing.xl),
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
                 ) {
-                Text(
-                    text = stringResource(R.string.drawer_key_size),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Slider(
-                    value = selectedButton.size,
-                    onValueChange = { size ->
-                        val update: (ControlButton) -> ControlButton =
-                            { it.copy(size = size) }
-                        if (mode == ControlMode.KEYBOARD) {
-                            kbd = kbd.copy(buttons = kbd.buttons.map {
-                                if (it.id == selectedButton.id) update(it) else it
-                            })
-                        } else {
-                            pad = pad.copy(extras = pad.extras.map {
-                                if (it.id == selectedButton.id) update(it) else it
-                            })
-                        }
+                // Rótulo + valor falados junto com o controle: sem o merge,
+                // o Slider anunciava só a fração do intervalo (0,5–3 vira
+                // "67%"), não o tamanho real ("150%"). A ação de ajuste
+                // sobrevive ao merge.
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = stringResource(
+                            R.string.drawer_key_size_value,
+                            (selectedButton.size * 100).roundToInt(),
+                        )
                     },
-                    onValueChangeFinished = { persistNow() },
-                    valueRange = 0.5f..3f,
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                ) {
+                    Text(
+                        text = stringResource(R.string.drawer_key_size),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Slider(
+                        value = selectedButton.size,
+                        onValueChange = { size ->
+                            val update: (ControlButton) -> ControlButton =
+                                { it.copy(size = size) }
+                            if (mode == ControlMode.KEYBOARD) {
+                                kbd = kbd.copy(buttons = kbd.buttons.map {
+                                    if (it.id == selectedButton.id) update(it) else it
+                                })
+                            } else {
+                                pad = pad.copy(extras = pad.extras.map {
+                                    if (it.id == selectedButton.id) update(it) else it
+                                })
+                            }
+                        },
+                        onValueChangeFinished = { persistNow() },
+                        valueRange = 0.5f..3f,
+                    )
+                }
+                MovePad(
+                    positionText = stringResource(
+                        R.string.drawer_position,
+                        (selectedButton.x * 100).roundToInt(),
+                        (selectedButton.y * 100).roundToInt(),
+                    ),
+                    onMove = { dx, dy -> moveButtonCommitted(selectedButton.id, dx, dy) },
                 )
                 OutlinedButton(
                     onClick = {
@@ -233,6 +289,21 @@ fun ControlEditorScreen(
                         persistNow()
                     },
                 )
+                // Posição do cluster = âncora + deslocamento editado.
+                val clusterOffset = pad.offsetFor(selectedCluster)
+                val clusterAnchor = clusterAnchor(selectedCluster)
+                MovePad(
+                    positionText = stringResource(
+                        R.string.drawer_position,
+                        ((clusterAnchor.x + clusterOffset.x) * 100).roundToInt(),
+                        ((clusterAnchor.y + clusterOffset.y) * 100).roundToInt(),
+                    ),
+                    onMove = { dx, dy -> moveClusterCommitted(selectedCluster, dx, dy) },
+                    modifier = Modifier.padding(
+                        horizontal = MaterialTheme.spacing.lg,
+                        vertical = MaterialTheme.spacing.sm,
+                    ),
+                )
             }
         }
 
@@ -248,8 +319,8 @@ fun ControlEditorScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
                 ) {
                     for ((code, label) in GAMEPAD_ACTION_DEFS) {
                         SuggestionChip(
@@ -276,11 +347,11 @@ fun ControlEditorScreen(
                     text = keyGroupLabel(group),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = MaterialTheme.spacing.sm),
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
                 ) {
                     for (key in KEY_CATALOG.filter { it.group == group }) {
                         SuggestionChip(
@@ -372,6 +443,75 @@ private fun keyGroupLabel(group: KeyGroup): String = when (group) {
     KeyGroup.SYSTEM -> stringResource(R.string.drawer_key_group_system)
 }
 
+/** Passo de cada toque nos botões de mover (2% da tela): ajuste fino sem
+ * campo numérico — e o mesmo passo das ações de acessibilidade do canvas.
+ */
+private const val EDITOR_NUDGE_STEP = 0.02f
+
+/**
+ * Alternativa sem arrastar para posicionar o item selecionado: quatro
+ * botões de direção (IconButton do M3, 48dp cada) mais a posição atual em
+ * texto. O TalkBack não enxerga o arraste, então o editor precisa deste
+ * caminho — dentro do painel do item que já existe, sem card novo. Cada
+ * toque move 2% e persiste na hora.
+ */
+@Composable
+private fun MovePad(
+    positionText: String,
+    onMove: (dx: Float, dy: Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+    ) {
+        Text(
+            text = stringResource(R.string.drawer_move_label),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            text = positionText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
+            IconButton(onClick = { onMove(-EDITOR_NUDGE_STEP, 0f) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowLeft,
+                    contentDescription = stringResource(R.string.drawer_move_left),
+                )
+            }
+            IconButton(onClick = { onMove(0f, -EDITOR_NUDGE_STEP) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowUp,
+                    contentDescription = stringResource(R.string.drawer_move_up),
+                )
+            }
+            IconButton(onClick = { onMove(0f, EDITOR_NUDGE_STEP) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.drawer_move_down),
+                )
+            }
+            IconButton(onClick = { onMove(EDITOR_NUDGE_STEP, 0f) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowRight,
+                    contentDescription = stringResource(R.string.drawer_move_right),
+                )
+            }
+        }
+    }
+}
+
+/** Descrição falada de um item do canvas: rótulo + posição em texto. */
+@Composable
+private fun canvasItemDescription(label: String, x: Float, y: Float): String =
+    "$label, " + stringResource(
+        R.string.drawer_position,
+        (x * 100).roundToInt(),
+        (y * 100).roundToInt(),
+    )
+
 @Composable
 private fun EditorCanvas(
     mode: ControlMode,
@@ -381,16 +521,33 @@ private fun EditorCanvas(
     onSelect: (String) -> Unit,
     onMoveButton: (id: String, dx: Float, dy: Float) -> Unit,
     onMoveCluster: (cluster: GamepadCluster, dx: Float, dy: Float) -> Unit,
+    onNudgeButton: (id: String, dx: Float, dy: Float) -> Unit,
+    onNudgeCluster: (cluster: GamepadCluster, dx: Float, dy: Float) -> Unit,
     onDragEnd: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val selectedDescription = stringResource(R.string.drawer_item_selected)
+    val moveUp = stringResource(R.string.drawer_move_up)
+    val moveDown = stringResource(R.string.drawer_move_down)
+    val moveLeft = stringResource(R.string.drawer_move_left)
+    val moveRight = stringResource(R.string.drawer_move_right)
+
+    // Ações de acessibilidade de mover (o TalkBack não arrasta): as mesmas
+    // quatro direções do MovePad, com o mesmo passo.
+    fun moveActions(nudge: (dx: Float, dy: Float) -> Unit): List<CustomAccessibilityAction> =
+        listOf(
+            CustomAccessibilityAction(moveUp) { nudge(0f, -EDITOR_NUDGE_STEP); true },
+            CustomAccessibilityAction(moveDown) { nudge(0f, EDITOR_NUDGE_STEP); true },
+            CustomAccessibilityAction(moveLeft) { nudge(-EDITOR_NUDGE_STEP, 0f); true },
+            CustomAccessibilityAction(moveRight) { nudge(EDITOR_NUDGE_STEP, 0f); true },
+        )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium),
     ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
@@ -459,6 +616,10 @@ private fun EditorCanvas(
                     height = h,
                     selected = button.id == selectedId,
                     selectedBorder = selectedBorder,
+                    description = canvasItemDescription(button.label, button.x, button.y),
+                    selectedDescription = selectedDescription,
+                    onSelect = { onSelect(button.id) },
+                    customActions = moveActions { dx, dy -> onNudgeButton(button.id, dx, dy) },
                     modifier = Modifier
                         .offset {
                             IntOffset(
@@ -476,6 +637,13 @@ private fun EditorCanvas(
                 val hidden = cluster in gamepadLayout.hiddenClusters
                 val cx = (anchor.x + off.x) * widthPx
                 val cy = (anchor.y + off.y) * heightPx
+                // Descrição fora do bloco semantics (não é escopo @Composable).
+                val clusterDescription = canvasItemDescription(
+                    clusterLabel(cluster),
+                    cx / widthPx,
+                    cy / heightPx,
+                )
+                val clusterSelected = "cluster:${cluster.id}" == selectedId
                 // Fantasma do cluster em escala real: o cluster tem 3
                 // botões de lado (ex.: o D-pad mede 3×54dp na tela).
                 val k = ControlKeyMetrics.previewKeySize(
@@ -504,7 +672,22 @@ private fun EditorCanvas(
                             },
                             shape = RoundedCornerShape(8.dp),
                         )
-                        .draggableCluster(cluster),
+                        .draggableCluster(cluster)
+                        // Sem isto o fantasma é invisível para o TalkBack:
+                        // sem nome, sem ação, e a seleção só pela borda
+                        // (cor) não é comunicada. O merge funde o texto
+                        // interno à descrição para não ler duas vezes.
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = clusterDescription
+                            role = Role.Button
+                            if (clusterSelected) {
+                                stateDescription = selectedDescription
+                            }
+                            onClick { onSelect("cluster:${cluster.id}"); true }
+                            customActions = moveActions { dx, dy ->
+                                onNudgeCluster(cluster, dx, dy)
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -526,6 +709,10 @@ private fun EditorCanvas(
                     height = h,
                     selected = button.id == selectedId,
                     selectedBorder = selectedBorder,
+                    description = canvasItemDescription(button.label, button.x, button.y),
+                    selectedDescription = selectedDescription,
+                    onSelect = { onSelect(button.id) },
+                    customActions = moveActions { dx, dy -> onNudgeButton(button.id, dx, dy) },
                     modifier = Modifier
                         .offset {
                             IntOffset(
@@ -547,6 +734,10 @@ private fun EditorKey(
     height: Dp,
     selected: Boolean,
     selectedBorder: androidx.compose.ui.graphics.Color,
+    description: String,
+    selectedDescription: String,
+    onSelect: () -> Unit,
+    customActions: List<CustomAccessibilityAction>,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -558,7 +749,22 @@ private fun EditorKey(
                 width = if (selected) 2.dp else 1.dp,
                 color = if (selected) selectedBorder else MaterialTheme.colorScheme.outline,
                 shape = RoundedCornerShape(8.dp),
-            ),
+            )
+            // Sem isto a tecla é invisível para o TalkBack: sem nome, sem
+            // ação, e a seleção só pela borda (cor) não é comunicada. O
+            // merge funde o texto interno à descrição para não ler duas
+            // vezes. O alvo de toque aqui é a prévia em escala (menor que
+            // 48dp); o caminho acessível de mover é o MovePad e estas
+            // ações customizadas, não o toque preciso no canvas.
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+                if (selected) {
+                    stateDescription = selectedDescription
+                }
+                onClick { onSelect(); true }
+                this.customActions = customActions
+            },
         contentAlignment = Alignment.Center,
     ) {
         Text(
