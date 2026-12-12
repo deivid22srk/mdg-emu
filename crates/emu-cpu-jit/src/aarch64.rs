@@ -361,6 +361,15 @@ impl Asm {
         self.emit(0x1E65_C000 | (rn << 5) | rd);
     }
 
+    /// `FRINTN Dd, Dn` (arredonda para o inteiro mais próximo, meio para
+    /// par). É exatamente o `f64::round_ties_even` do Rust (usado pelo
+    /// interpretador no `fprem1`): modo fixo, independente do `FPCR`.
+    /// Codificação conferida contra `aarch64-linux-gnu-as`
+    /// (`frintn d0, d1` = `0x1E644020`).
+    pub fn frintn_d(&mut self, rd: u32, rn: u32) {
+        self.emit(0x1E64_4000 | (rn << 5) | rd);
+    }
+
     /// `ADR Xd, #imm` (endereço de `PC + imm`, `imm` com sinal de 21 bits).
     pub fn adr_x(&mut self, rd: u32, imm: i32) {
         debug_assert!((-1 << 20..1 << 20).contains(&imm));

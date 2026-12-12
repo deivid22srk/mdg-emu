@@ -885,3 +885,103 @@ fn p2_popf16_debug_eflags() {
     );
     assert_eq!(out_regs.eflags & 0x40, 0x40, "ZF não foi restaurado pelo popf16");
 }
+
+/// Código comum dos testes de `fprem`/`fprem1`:
+/// `fld [0x1808]` (y) ; `fld [0x1800]` (x) ; `fprem(1)` ;
+/// `fstp [0x1810]` (resto) ; `fnstsw ax` ; `mov [0x1818], eax`.
+/// st(0)=x, st(1)=y na hora do `fprem(1)`.
+fn prem_code(prem1: bool) -> [u8; 27] {
+    let op = if prem1 { 0xF5 } else { 0xF8 };
+    [
+        0xDD, 0x05, 0x08, 0x18, 0x00, 0x00, // fld [0x1808] (y)
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, // fld [0x1800] (x)
+        0xD9, op, // fprem1 (F5) / fprem (F8)
+        0xDD, 0x1D, 0x10, 0x18, 0x00, 0x00, // fstp [0x1810] (resto)
+        0xDF, 0xE0, // fnstsw ax
+        0xA3, 0x18, 0x18, 0x00, 0x00, // mov [0x1818], eax
+    ]
+}
+
+#[test]
+fn x87_fprem1() {
+    // (x, y, resto esperado, status esperado).
+    // q = round_ties_even(x/y); r = x - q*y; status = bits 0/1/2 de q
+    // (C0/C3/C1) quando finito e |q| < 9e18, senão 0; C2 = 0.
+    // Casos: quocientes 3, 4, 2, 4 (meio-para-par), -3, |q| > 9e18,
+    // |q| = 9e18 (limite estrito), zero, -0.0, NaN, inf, y = 0 e y = inf.
+    let cases: [(f64, f64, f64, u32); 14] = [
+        (10.0, 3.0, 1.0, 0x4100),
+        (7.5, 2.0, -0.5, 0x0200),
+        (5.0, 2.0, 1.0, 0x4000),
+        (7.0, 2.0, -1.0, 0x0200),
+        (-10.0, 3.0, -1.0, 0x0300),
+        (1e20, 3.0, 1e20 - (1e20f64 / 3.0).round_ties_even() * 3.0, 0x0000),
+        (1e18, 1.0, 0.0, 0x0000),
+        (9e18, 1.0, 0.0, 0x0000),
+        (0.0, 5.0, 0.0, 0x0000),
+        (-0.0, 3.0, 0.0, 0x0000),
+        (f64::NAN, 3.0, f64::NAN, 0x0000),
+        (f64::INFINITY, 3.0, f64::NAN, 0x0000),
+        (5.0, 0.0, f64::NAN, 0x0000),
+        (5.0, f64::INFINITY, f64::NAN, 0x0000),
+    ];
+    let code = prem_code(true);
+    for (x, y, expected_r, expected_status) in cases {
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, x);
+        put_f64(&mut data, 8, y);
+        let (_, out) = compare(&code, 6, &data);
+        let r = get_f64(&out, 16);
+        if expected_r.is_nan() {
+            assert!(r.is_nan(), "fprem1({x}, {y}): resto devia ser NaN, foi {r}");
+        } else {
+            assert_eq!(
+                r.to_bits(),
+                expected_r.to_bits(),
+                "fprem1({x}, {y}): resto errado"
+            );
+        }
+        assert_eq!(
+            get_u32(&out, 24),
+            expected_status,
+            "fprem1({x}, {y}): status errado"
+        );
+    }
+}
+
+#[test]
+fn x87_fprem() {
+    // (x, y, resto esperado, status esperado).
+    // q = trunc(x/y); r = x % y (fmod); status como no `fprem1`.
+    let cases: [(f64, f64, f64, u32); 7] = [
+        (10.0, 3.0, 1.0, 0x4100),
+        (7.5, 2.0, 1.5, 0x4100),
+        (-10.0, 3.0, -1.0, 0x0300),
+        (5.0, 2.0, 1.0, 0x4000),
+        (1e20, 3.0, 1e20 % 3.0, 0x0000),
+        (5.0, 0.0, f64::NAN, 0x0000),
+        (f64::INFINITY, 3.0, f64::NAN, 0x0000),
+    ];
+    let code = prem_code(false);
+    for (x, y, expected_r, expected_status) in cases {
+        let mut data = [0u8; DATA_LEN];
+        put_f64(&mut data, 0, x);
+        put_f64(&mut data, 8, y);
+        let (_, out) = compare(&code, 6, &data);
+        let r = get_f64(&out, 16);
+        if expected_r.is_nan() {
+            assert!(r.is_nan(), "fprem({x}, {y}): resto devia ser NaN, foi {r}");
+        } else {
+            assert_eq!(
+                r.to_bits(),
+                expected_r.to_bits(),
+                "fprem({x}, {y}): resto errado"
+            );
+        }
+        assert_eq!(
+            get_u32(&out, 24),
+            expected_status,
+            "fprem({x}, {y}): status errado"
+        );
+    }
+}

@@ -233,19 +233,21 @@ const W_FPU_STATUS: u32 = 41;
 
 /// Bits C0/C2/C3 do status word x87 (ver `emu-cpu/src/x87.rs`).
 const FPU_C0: u32 = 1 << 8;
+const FPU_C1: u32 = 1 << 9;
 const FPU_C2: u32 = 1 << 10;
 const FPU_C3: u32 = 1 << 14;
 
-/// Slots 104..=115: endereços libm das transcendentais x87 (devem bater
-/// com `jit.rs`): sin=104, cos=106, tan=108, atan2=110, log2=112, exp2=114
-/// (cada um um `u64` em 2 slots little-endian; base par — `ldr_x` exige
-/// offset múltiplo de 8).
+/// Slots 104..=117: endereços libm das transcendentais x87 (devem bater
+/// com `jit.rs`): sin=104, cos=106, tan=108, atan2=110, log2=112, exp2=114,
+/// fmod=116 (cada um um `u64` em 2 slots little-endian; base par —
+/// `ldr_x` exige offset múltiplo de 8).
 const W_LIBM_SIN: u32 = 104;
 const W_LIBM_COS: u32 = 106;
 const W_LIBM_TAN: u32 = 108;
 const W_LIBM_ATAN2: u32 = 110;
 const W_LIBM_LOG2: u32 = 112;
 const W_LIBM_EXP2: u32 = 114;
+const W_LIBM_FMOD: u32 = 116;
 
 /// Slots do SSE no array (devem bater com `jit.rs`):
 /// 48..=79 = os 8 registradores XMM (`xmm[i]` em 4 slots little-endian:
@@ -2197,10 +2199,12 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
 /// NÃO traduzimos (o bloco termina e o interpretador assume):
 /// * `fcomi`/`fucomi` (`CompareInt`): mexem em EFLAGS e precisariam de um
 ///   kind novo de metadados de flags. Raros (7 ocorrências estáticas).
-/// * `fprem`/`fprem1`: especialmente sensíveis (Box64 PR #3505:
-///   `fmod` + quociente `trunc(x/y)` / `remquo` — o interpretador já
-///   implementa exatamente isso; deixar no interpretador é o seguro).
-///   Raros e fora do laço quente.
+/// * `fprem`/`fprem1`: traduzidos na rodada 10 (ver `emit_x87`): o resto
+///   do `fprem` é o `fmod` da libm (exato — `fmul`+`fsub` difeririam em
+///   1 ulp) e o do `fprem1` é `x - q*y` com `q = round_ties_even(x/y)`
+///   (`frintn` + `fmul` + `fsub`, sem fusão), exatamente a fórmula do
+///   interpretador; as flags usam os 3 bits baixos do quociente quando
+///   finito e `|q| < 9e18`, senão 0, e C2=0 (redução completa).
 /// * Transcendentais (`fsin`/`fcos`/`fptan`/`fpatan`/`fsincos`/`fyl2x`/
 ///   `f2xm1`/`fscale`): traduzidas via chamada à MESMA libm do
 ///   interpretador (`emit_libm_call` — ver `emit_x87`).
@@ -2208,7 +2212,7 @@ fn x87_supported(x: &X87) -> bool {
     use X87::*;
     !matches!(
         x,
-        CompareInt { .. } | Prem | Prem1
+        CompareInt { .. }
     )
 }
 
@@ -2223,6 +2227,9 @@ fn x87_uses_fcmp(x: &X87) -> bool {
             | ComparePop2
             | Test
             | Examine
+            // `fprem`/`fprem1`: o guarda `|q| < 9e18` das flags usa `FCMP`.
+            | Prem
+            | Prem1
     )
 }
 
@@ -2230,7 +2237,7 @@ fn x87_uses_fcmp(x: &X87) -> bool {
 /// NZCV do host, como o `FCMP` acima).
 fn x87_calls_libm(x: &X87) -> bool {
     use X87::*;
-    matches!(x, Sin | Cos | Tan | Atan2 | SinCos | Yl2x | F2xm1 | Scale)
+    matches!(x, Sin | Cos | Tan | Atan2 | SinCos | Yl2x | F2xm1 | Scale | Prem)
 }
 
 /// Operando de memória SSE válido: o `emit_ea` só soma a base FS
@@ -2937,6 +2944,48 @@ fn emit_fpu_set_cc(asm: &mut Asm, less: u32, eq: u32, unord: u32) {
     asm.str_w(X11, X0, W_FPU_STATUS * 4);
 }
 
+/// Atualiza C0/C3/C1 do status word com os 3 bits baixos do quociente de
+/// `fprem`/`fprem1` (bit 0 → C0, bit 1 → C3, bit 2 → C1) e zera C2
+/// (redução completa, como o interpretador).
+///
+/// `q_d` tem o quociente arredondado em `f64` (truncado no `fprem`,
+/// meio-para-par no `fprem1`). O interpretador só usa os bits quando `q`
+/// é finito e `|q| < 9e18` (`prem_quotient_bits` em `emu-cpu`); fora
+/// disso as flags são 0. O `FCMP` com a constante decide: menor → MI;
+/// NaN/inf/grande → não-MI → 0. O `fcvtzs` fora de faixa satura, mas o
+/// `CSEL` descarta o valor nesses casos. Destrói X10/X11/X12/X13 e D3/D4
+/// (e o NZCV — `Prem`/`Prem1` estão em `x87_uses_fcmp`).
+fn emit_fpu_prem_flags(asm: &mut Asm, q_d: u32) {
+    use crate::aarch64::cond::*;
+    // |q| em D3; constante 9e18 em D4 (o MESMO f64 do literal do
+    // interpretador — `9.0e18f64.to_bits()`).
+    asm.fabs_d(3, q_d);
+    asm.mov_imm_x64(X10, 9.0e18f64.to_bits());
+    asm.fmov_d_x(4, X10);
+    asm.fcmp_d(3, 4);
+    // q_i64 = trunc(q); em faixa é exato (|q| < 9e18 < 2^63).
+    asm.fcvtzs_x_d(X10, q_d);
+    // X13 = bits C: o `ubfm` extrai o bit para a posição 0, então os
+    // deslocamentos são os das posições C: bit0 → C0 (8), bit1 → C3 (14),
+    // bit2 → C1 (9).
+    asm.ubfm_w(X13, X10, 0, 0);
+    asm.lsl_imm_w(X13, X13, 8);
+    asm.ubfm_w(X12, X10, 1, 1);
+    asm.lsl_imm_w(X12, X12, 14);
+    asm.orr_reg_w(X13, X13, X12);
+    asm.ubfm_w(X12, X10, 2, 2);
+    asm.lsl_imm_w(X12, X12, 9);
+    asm.orr_reg_w(X13, X13, X12);
+    // Em faixa (|q| < 9e18, MI) → bits; fora → 0.
+    asm.csel_w(X13, X13, XZR, MI);
+    // status = (status & ~0x4700) | X13
+    asm.ldr_w(X11, X0, W_FPU_STATUS * 4);
+    asm.mov_imm_w(X10, 0xB8FF); // ~(C0|C1|C2|C3) & 0xFFFF
+    asm.and_reg_w(X11, X11, X10);
+    asm.orr_reg_w(X11, X11, X13);
+    asm.str_w(X11, X0, W_FPU_STATUS * 4);
+}
+
 /// Lê um valor x87 da memória (`m`) para `Dd`, conforme `kind`.
 /// O endereço efetivo vai para `X_EA` (via `emit_ea`); o guarda de fault
 /// já foi emitido pelo `emit_insn`. Destrói `X3`/`X4` (EA) e `X_VAL`.
@@ -3210,14 +3259,21 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
         }
         SinCos => {
             // `fsincos`: st(0) = sin(st(0)); push cos(st(0)). O `sin`
-            // fica em D8 (callee-saved) enquanto o `cos` é chamado.
+            // fica em D8 (callee-saved) enquanto o `cos` é chamado — mas
+            // D8 é do CHAMADOR: salva/restaura na pilha do host, senão o
+            // código gerado corrompe um valor vivo do chamador (o `fprem`
+            // abaixo tinha o mesmo bug; ver o teste `x87_fprem`).
             emit_fpu_load(asm, 0, D_VAL);
             emit_libm_call(asm, W_LIBM_SIN);
+            asm.sub_imm_x_sp(31, 31, 16);
+            asm.str_d(8, 31, 0);
             asm.fmov_d_d(8, D_VAL);
             emit_fpu_load(asm, 0, D_VAL);
             emit_libm_call(asm, W_LIBM_COS);
             emit_fpu_push(asm, D_VAL);
             emit_fpu_store(asm, 1, 8);
+            asm.ldr_d(8, 31, 0);
+            asm.add_imm_x_sp(31, 31, 16);
         }
         Atan2 => {
             // `fpatan`: st(1) = atan2(st(1), st(0)); pop.
@@ -3253,6 +3309,42 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
             emit_fpu_load(asm, 0, D_VAL2);
             asm.fmul_d(D_VAL, D_VAL2, D_VAL);
             emit_fpu_store(asm, 0, D_VAL);
+        }
+        Prem => {
+            // `fprem`: r = x % y (o `fmod` da MESMA libm do interpretador
+            // — exato; `fmul`+`fsub` difeririam em 1 ulp) e q = trunc(x/y)
+            // para as flags. O quociente vai para D8 (callee-saved)
+            // enquanto o `fmod` é chamado.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_load(asm, 1, D_VAL2);
+            asm.fdiv_d(D_TMP, D_VAL, D_VAL2);
+            asm.frintz_d(D_TMP, D_TMP);
+            // D8 é callee-saved e pertence ao CHAMADOR: salva/restaura
+            // na pilha do host (sem isso o `fprem` corrompia um valor vivo
+            // do chamador — o teste `x87_fprem` via o `expected_r` virar
+            // o quociente 3.0).
+            asm.sub_imm_x_sp(31, 31, 16);
+            asm.str_d(8, 31, 0);
+            asm.fmov_d_d(8, D_TMP);
+            emit_libm_call(asm, W_LIBM_FMOD);
+            emit_fpu_store(asm, 0, D_VAL);
+            emit_fpu_prem_flags(asm, 8);
+            asm.ldr_d(8, 31, 0);
+            asm.add_imm_x_sp(31, 31, 16);
+        }
+        Prem1 => {
+            // `fprem1`: q = round_ties_even(x/y) (`frintn`, modo fixo);
+            // r = x - q*y (`fmul`+`fsub` separados — `fmsub` fundiria os
+            // arredondamentos e diferiria do interpretador). Flags do
+            // quociente via `emit_fpu_prem_flags`.
+            emit_fpu_load(asm, 0, D_VAL);
+            emit_fpu_load(asm, 1, D_VAL2);
+            asm.fdiv_d(D_TMP, D_VAL, D_VAL2);
+            asm.frintn_d(D_TMP, D_TMP);
+            asm.fmul_d(3, D_TMP, D_VAL2);
+            asm.fsub_d(D_VAL, D_VAL, 3);
+            emit_fpu_store(asm, 0, D_VAL);
+            emit_fpu_prem_flags(asm, D_TMP);
         }
         Test => {
             emit_fpu_load(asm, 0, D_VAL);
@@ -3328,19 +3420,9 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
             }
             emit_fpu_pop(asm);
         }
-        // Não traduzidas em v1 (o `supported` já as exclui — o bloco
+        // Não traduzida em v1 (o `supported` já a exclui — o bloco
         // termina e o interpretador assume).
-        CompareInt { .. }
-        | Sin
-        | Cos
-        | Tan
-        | Atan2
-        | SinCos
-        | Yl2x
-        | F2xm1
-        | Scale
-        | Prem
-        | Prem1 => {
+        CompareInt { .. } => {
             debug_assert!(false, "x87 não suportado chegou ao emit_x87: {:?}", x);
         }
     }
