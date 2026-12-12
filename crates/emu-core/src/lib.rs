@@ -2822,6 +2822,20 @@ pub struct Machine {
     pub trap_last_esp: u32,
     /// Imprime um resumo de progresso a cada N instruções (0 = desligado).
     pub status_every: u64,
+    /// Bisseção por hash de estado (`EMU_STATE_HASH=N`, rodada 4 do JIT
+    /// zero-interpretador): a cada N instruções registra um hash da
+    /// memória do guest (0 = desligado). Loga um hash combinado por
+    /// amostra + as páginas que mudaram desde a amostra anterior, para
+    /// comparar runs do JIT e do interpretador e achar o primeiro
+    /// intervalo em que a memória diverge (divergência só-de-memória:
+    /// registradores iguais, valor escrito diferente — invisível ao
+    /// verify por bloco, que "cura" o valor no replay).
+    pub state_hash_every: u64,
+    /// Última instrução em que o hash de estado foi registrado.
+    pub state_hash_last: u64,
+    /// Último hash visto por página (índice de 4 KiB) — para logar só
+    /// os deltas entre amostras.
+    pub state_hash_cache: std::collections::HashMap<u32, u64>,
     /// Contador de "dicas" de progresso do render (log único por evento).
     pub render_hints: std::collections::HashSet<&'static str>,
     /// Contadores de render D3D8.
@@ -3475,6 +3489,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             trap_hits: 0,
             trap_last_esp: 0,
             status_every: 0,
+            state_hash_every: 0,
+            state_hash_last: 0,
+            state_hash_cache: std::collections::HashMap::new(),
             render_hints: std::collections::HashSet::new(),
             counters: RenderCounters::default(),
             op_stats: std::collections::HashMap::new(),
@@ -4443,6 +4460,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             if self.status_every != 0 && executed - last_status >= self.status_every {
                 last_status = executed;
                 self.print_status(executed);
+            }
+            // Hash de estado (`EMU_STATE_HASH=N`, rodada 4): amostra a
+            // memória do guest a cada N instruções para bisseção do
+            // resíduo de draws (divergência só-de-memória). Usa
+            // `self.instructions` (total), não `executed` (que zera a
+            // cada fatia no modo com janela).
+            if self.state_hash_every != 0
+                && self.instructions - self.state_hash_last >= self.state_hash_every
+            {
+                self.state_hash_last = self.instructions;
+                self.log_state_hash();
             }
             // Poke de diagnóstico com atraso (`EMU_POKE_AT=<insn>:<addr>:<valor>`):
             // escreve um u32 no guest quando o contador de instruções atinge
@@ -5960,6 +5988,66 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     }
 
     /// Resumo de progresso periódico (diagnóstico sem log por instrução).
+    /// Registra o hash de estado da memória do guest (`EMU_STATE_HASH`).
+    /// Uma linha de cabeçalho com o hash combinado de todas as páginas RW
+    /// mapeadas + uma linha por página que mudou desde a amostra anterior
+    /// (ou que apareceu/desapareceu do mapeamento). O `insn` é
+    /// `self.instructions` (total desde o início, não o contador da
+    /// chamada a `run()` — que zera a cada fatia no modo com janela), então
+    /// amostras de runs diferentes alinham por ordinal (amostra k cobre
+    /// [k*N, (k+1)*N)); o `insn` exato varia um pouco entre JIT e
+    /// interpretador porque o JIT amostra na primeira fronteira de bloco
+    /// após o múltiplo de N.
+    pub fn log_state_hash(&mut self) {
+        let executed = self.instructions;
+        let pages = self.mem.mapped_page_list();
+        // FNV-1a combinado sobre (página, hash) em ordem crescente de
+        // página — um só número por amostra para achar o primeiro
+        // intervalo divergente; os deltas abaixo dizem quais páginas.
+        let mut combined: u64 = 0xcbf29ce484222325;
+        let mut changed: Vec<(u32, u64)> = Vec::new();
+        for &pg in &pages {
+            let h = self.mem.hash_page(pg);
+            combined ^= pg as u64;
+            combined = combined.wrapping_mul(0x100000001b3);
+            combined ^= h;
+            combined = combined.wrapping_mul(0x100000001b3);
+            match self.state_hash_cache.get(&pg) {
+                Some(&old) if old == h => {}
+                _ => {
+                    self.state_hash_cache.insert(pg, h);
+                    changed.push((pg, h));
+                }
+            }
+        }
+        // Páginas que estavam no cache e sumiram do mapeamento.
+        let cached: Vec<u32> = self.state_hash_cache.keys().copied().collect();
+        let mut gone: Vec<u32> = Vec::new();
+        for pg in cached {
+            if pages.binary_search(&pg).is_err() {
+                self.state_hash_cache.remove(&pg);
+                gone.push(pg);
+            }
+        }
+        eprintln!(
+            "[statehash] insn={executed} pages={} state={combined:016x} changed={}",
+            pages.len(),
+            changed.len()
+        );
+        for (pg, h) in changed {
+            eprintln!(
+                "[statehash] insn={executed} page={:#010x} h={h:016x}",
+                pg * 0x1000
+            );
+        }
+        for pg in gone {
+            eprintln!(
+                "[statehash] insn={executed} page={:#010x} h=UNMAPPED",
+                pg * 0x1000
+            );
+        }
+    }
+
     ///
     /// Mostra a thread principal, os contadores de render e quantas entradas no
     /// `trap_entry` ocorreram. Ajuda a ver o jogo progredir sem gerar GB de log.

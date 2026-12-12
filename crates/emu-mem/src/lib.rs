@@ -214,6 +214,27 @@ impl GuestArena {
         self.pages.iter().filter(|p| **p & 0x80 != 0).count() * 4096
     }
 
+    /// Hash FNV-1a (64 bits) do conteúdo de uma página mapeada.
+    /// Usado pelo `EMU_STATE_HASH` (bisseção por hash de estado, rodada 4
+    /// do JIT zero-interpretador): compara a memória do guest entre runs
+    /// do JIT e do interpretador para achar o primeiro intervalo em que
+    /// os valores escritos divergem. Lê em palavras de 8 bytes; a página
+    /// tem 4096 bytes (múltiplo de 8). O chamador garante que a página
+    /// está mapeada e legível (só páginas de `mapped_page_list`).
+    pub fn hash_page(&self, page: u32) -> u64 {
+        // SAFETY: a página está mapeada e legível, então o intervalo de
+        // 4096 bytes a partir de `base + page*4096` é legível.
+        let ptr = unsafe { self.base.add(page as usize * 4096) as *const u64 };
+        let mut h: u64 = 0xcbf29ce484222325;
+        for i in 0..512 {
+            // SAFETY: `i < 512`, dentro da página.
+            let w = unsafe { std::ptr::read_unaligned(ptr.add(i)) };
+            h ^= w;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+
     /// Snapshot com escopo (pilha + TEB): tira a foto só das páginas que
     /// uma cadeia costuma tocar — a pilha ao redor de `esp` (128 KiB
     /// abaixo a 16 KiB acima, onde vivem os contadores/ponteiros locais
@@ -387,6 +408,22 @@ impl Drop for GuestArena {
 mod tests {
     use super::*;
     use emu_api::memory::perms;
+
+    #[test]
+    fn hash_page_detects_one_bit() {
+        let mut arena = GuestArena::reserve().unwrap();
+        arena
+            .map_region(0x1000, 4096, perms::READ | perms::WRITE)
+            .unwrap();
+        arena.write(0x1000, &[0xAA; 4096]).unwrap();
+        let h1 = arena.hash_page(1);
+        assert_eq!(h1, arena.hash_page(1), "hash determinístico");
+        arena.write(0x1000, &[0xAB]).unwrap();
+        let h2 = arena.hash_page(1);
+        assert_ne!(h1, h2, "1 bit muda o hash");
+        arena.write(0x1000, &[0xAA]).unwrap();
+        assert_eq!(h1, arena.hash_page(1), "voltou ao valor original");
+    }
 
     #[test]
     fn snapshot_restore_roundtrip() {

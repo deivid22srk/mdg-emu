@@ -394,6 +394,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(v) = std::env::var("EMU_STATUS_EVERY") {
         machine.status_every = v.parse().unwrap_or(0);
     }
+    // Hash de estado (`EMU_STATE_HASH=N`, rodada 4 do JIT zero-interp):
+    // a cada N instruções registra um hash da memória do guest para
+    // bisseção do resíduo de draws entre JIT e interpretador.
+    if let Ok(v) = std::env::var("EMU_STATE_HASH") {
+        machine.state_hash_every = v.parse().unwrap_or(0);
+    }
     // Amostragem de EIP (EMU_EIP_SAMPLE=N): a cada N instruções registra
     // (thread, eip) num histograma impresso no status — acha loops quentes.
     if let Ok(v) = std::env::var("EMU_EIP_SAMPLE") {
@@ -629,6 +635,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         // (`Ok(Exit)`), não imprime — o budget não é o total executado.
         if r.is_err() {
             machine.print_status(budget);
+        }
+        // Amostra final do hash de estado (`EMU_STATE_HASH`): o hook do
+        // loop não dispara no instante exato do budget (o laço sai antes
+        // do teste), então sem ela a última janela ficaria sem amostra.
+        if machine.state_hash_every != 0 {
+            machine.log_state_hash();
         }
         r
     };
