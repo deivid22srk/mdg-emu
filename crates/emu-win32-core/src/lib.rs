@@ -3045,6 +3045,74 @@ fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+fn wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles,
+    //                              BOOL bWaitAll, DWORD dwMilliseconds)
+    let count = ctx.arg32(0)?;
+    let handles_ptr = ctx.arg32(1)?;
+    let wait_all = ctx.arg32(2)?;
+    let timeout = ctx.arg32(3)?;
+    if count == 0 || count > 64 {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0xFFFF_FFFF); // WAIT_FAILED
+    }
+    // Coleta os handles. Um handle vazio/0 conta como sinalizado (o jogo usa
+    // listas com slots nulos enquanto inicializa).
+    let mut handles = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let h = ctx.memory_read_u32(handles_ptr + i * 4).unwrap_or(0);
+        handles.push(h);
+    }
+    if wait_all != 0 {
+        // Espera por todos; como o escalonador é cooperativo e não temos um
+        // wait-all nativo, tratamos como: se qualquer handle for sinalizado,
+        // retornamos WAIT_OBJECT_0 (aproximação suficiente p/ o boot).
+        for &h in &handles {
+            if h == 0 {
+                return Ok(0);
+            }
+            if ctx.thread_state(h) == Some(2) {
+                return Ok(0);
+            }
+            if ctx.sync_count(h).is_some() && ctx.try_acquire_sync(h) {
+                return Ok(0);
+            }
+        }
+        return Ok(0x102); // WAIT_TIMEOUT
+    }
+    // Wait-any: devolve o índice do primeiro sinalizado (WAIT_OBJECT_0 + i).
+    for (i, &h) in handles.iter().enumerate() {
+        if h == 0 {
+            continue;
+        }
+        let signaled = match ctx.thread_state(h) {
+            Some(0) => false, // thread viva: não sinalizada
+            Some(2) => true,  // thread terminada
+            Some(_) => true,
+            None => {
+                // Objeto de sincronização: consome se possível.
+                if ctx.sync_count(h).is_some() {
+                    ctx.try_acquire_sync(h)
+                } else {
+                    true // objeto não-thread: sinalizado
+                }
+            }
+        };
+        if signaled {
+            return Ok(i as u32); // WAIT_OBJECT_0 + i
+        }
+    }
+    // Nada sinalizado. Se timeout finito, cede a vez (o escalonador acorda
+    // quando algum handle ficar pronto); o retorno segue sendo WAIT_TIMEOUT.
+    if timeout == 0 {
+        return Ok(0x102); // WAIT_TIMEOUT
+    }
+    if let Some(&h) = handles.iter().find(|&&h| h != 0) {
+        ctx.block_current_thread_timeout(h, timeout);
+    }
+    Ok(0x102)
+}
+
 /// Prioridade por thread (handle -> prioridade; NORMAL = 0 por padrão).
 static THREAD_PRIORITY: std::sync::Mutex<std::collections::BTreeMap<u32, i32>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -4183,6 +4251,7 @@ pub fn module() -> HleModule {
             f("ReleaseMutex", 1, release_mutex),
             f("ReleaseSemaphore", 3, release_semaphore),
             f("WaitForSingleObject", 2, wait_for_single_object),
+            f("WaitForMultipleObjects", 4, wait_for_multiple_objects),
             f("SetEvent", 1, set_event),
             f("ResetEvent", 1, reset_event),
             f("Sleep", 1, sleep_ms),

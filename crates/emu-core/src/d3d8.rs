@@ -5525,7 +5525,7 @@ fn idirect_sound_buffer8(
             // novos no heap do guest; com áudio ativo isso esgotava o heap
             // (`sem memória para objeto COM`). Mantemos um buffer único, grande
             // o bastante para o bloco pedido, e o devolvemos sempre.
-            let need = want.max(0x40);
+            let need = want.max(0x40).min(16 * 1024 * 1024); // cap 16 MiB (áudio é mutado)
             if m.d3d8_audio_capacity < need {
                 let block = m.guest_alloc(need, 16);
                 if block == 0 {
