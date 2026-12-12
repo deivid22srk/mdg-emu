@@ -117,6 +117,12 @@ class MainActivity : ComponentActivity() {
      * modo UI, o evento segue o despacho normal (a View tenta primeiro;
      * o [onKeyDown]/[onKeyUp] abaixo só traduz o que sobrar).
      */
+    // O super.dispatchKeyEvent é RestrictedApi (grupo androidx): a
+    // restrição mira chamadores externos, não a subclasse chamando a
+    // sua própria implementação no override — é o único jeito de manter
+    // o despacho normal (janela → views → onKeyDown, incluindo o back
+    // dispatcher) interceptando antes só as teclas do modo guest.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val control = GamepadInput.controlFor(event.keyCode)
         if (control != null &&
