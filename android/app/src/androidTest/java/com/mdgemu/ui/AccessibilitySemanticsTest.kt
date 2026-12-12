@@ -2,9 +2,6 @@ package com.mdgemu.ui
 
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -22,19 +19,21 @@ import com.mdgemu.R
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ButtonKind
 import com.mdgemu.data.ControlButton
-import com.mdgemu.data.ControlMode
+import com.mdgemu.data.ControlElement
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
-import com.mdgemu.data.GamepadLayout
 import com.mdgemu.data.KeyboardLayout
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.ThemeMode
+import com.mdgemu.data.defaultKeyboardProfile
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
 import com.mdgemu.ui.screens.ControlEditorScreen
+import com.mdgemu.ui.screens.ControlElementScreen
 import com.mdgemu.ui.theme.MdgTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -90,23 +89,22 @@ class AccessibilitySemanticsTest {
     }
 
     @Test
-    fun controlEditor_canvasButtonHasDescription_selectsAndMovesWithoutDragging() {
+    fun controlEditor_canvasButtonHasDescription_opensElementAndMovesWithoutDragging() {
+        // O editor novo trabalha sobre um perfil (não mais sobre os layouts
+        // crus): a tecla W vem do perfil padrão de teclado.
+        val profile = defaultKeyboardProfile()
+        var openedElement: String? = null
+        var currentProfile = profile
         setContent {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                ControlEditorScreen(
-                    mode = ControlMode.KEYBOARD,
-                    keyboardLayout = KeyboardLayout(),
-                    gamepadLayout = GamepadLayout(),
-                    perGame = false,
-                    onPerGameChange = {},
-                    onSaveKeyboardGlobal = {},
-                    onSaveKeyboardOverride = {},
-                    onSaveGamepadGlobal = {},
-                    onSaveGamepadOverride = {},
-                )
-            }
+            ControlEditorScreen(
+                profile = currentProfile,
+                onProfileChange = { currentProfile = it },
+                onOpenElement = { openedElement = it },
+                onReset = {},
+                onBack = {},
+            )
         }
-        // Tecla W do layout padrão: 508/800 = 64% horizontal,
+        // Tecla W do perfil padrão: 508/800 = 64% horizontal,
         // 104/360 = 29% vertical. Strings via recursos (o emulador do CI
         // pode estar em outro locale).
         val ctx = composeTestRule.activity
@@ -116,19 +114,36 @@ class AccessibilitySemanticsTest {
             substring = true,
         )
         key.assertExists()
-        key.performScrollTo()
         key.performClick()
-        // O painel do item selecionado aparece com os botões de mover.
+        // Tocar abre a tela dedicada do controle (não há mais painel
+        // embutido no editor).
+        val wElement = profile.elements.single { it.label == "W" }
+        assertEquals(wElement.id, openedElement)
+
+        // Na tela dedicada, o MovePad move sem arrastar: um toque para
+        // cima, 29% − 2% = 27% vertical, e o salvar entrega o elemento.
+        var saved: ControlElement? = null
+        setContent {
+            ControlElementScreen(
+                element = wElement,
+                onSave = { saved = it },
+                onDelete = {},
+                onBack = {},
+            )
+        }
         val moveUp = composeTestRule.onNodeWithContentDescription(
             ctx.getString(R.string.drawer_move_up),
         )
         moveUp.assertExists()
         moveUp.performScrollTo()
         moveUp.performClick()
-        // Um toque para cima: 29% − 2% = 27% vertical.
         composeTestRule
             .onNodeWithText(ctx.getString(R.string.drawer_position, 64, 27))
             .assertExists()
+        composeTestRule
+            .onNodeWithText(ctx.getString(R.string.action_save))
+            .performClick()
+        assertEquals(wElement.y - 0.02f, saved?.y ?: -1f, 0.001f)
     }
 
     @Test

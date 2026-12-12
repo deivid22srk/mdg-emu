@@ -21,6 +21,7 @@
     <string name="action_clear">Limpar</string>
     <string name="action_close">Fechar</string>
     <string name="action_continue">Continuar</string>
+    <string name="action_delete">Excluir</string>
     <string name="action_discard">Descartar</string>
     <string name="action_done">Concluir</string>
     <string name="action_more">Mais ações</string>
@@ -29,6 +30,7 @@
     <string name="action_reset">Restaurar</string>
     <string name="action_resume">Retomar</string>
     <string name="action_retry">Tentar de novo</string>
+    <string name="action_save">Salvar</string>
     <string name="action_skip">Pular</string>
 
     <!-- Onboarding -->
@@ -149,8 +151,6 @@
     <string name="drawer_control_keyboard_as_gamepad">Teclado→Pad</string>
     <string name="drawer_keyboard_as_gamepad_note">As teclas do teclado funcionam como botões do gamepad (para jogos que só leem gamepad): WASD = analógico esquerdo, setas = D-pad, I/J/K/L = Y/X/A/B, Q/E = LB/RB, ENTER = Start, ESC = Select. O analógico é digital (tecla apertada = tudo ou nada).</string>
     <string name="drawer_control_mode_summary">Vale ao vivo: o overlay troca sem reiniciar o jogo.</string>
-    <string name="drawer_edit_gamepad">Editar gamepad</string>
-    <string name="drawer_edit_keyboard">Editar teclado</string>
     <string name="drawer_stick_keys">Analógico esquerdo</string>
     <string name="drawer_stick_keys_summary">Quando mapeado, o analógico esquerdo dispara teclas em vez de mandar o eixo. Diagonais pressionam duas teclas.</string>
     <string name="drawer_stick_off">Desligado</string>
@@ -158,34 +158,54 @@
     <string name="drawer_stick_arrows">Setas</string>
     <string name="drawer_keyboard_note">As teclas vão para o teclado DirectInput do jogo — funcionam nos jogos que leem o teclado (WASD, setas, atalhos).</string>
     <string name="drawer_video_resolution_note">A resolução fica em Desempenho.</string>
-    <string name="drawer_editor_hint">Arraste os botões para mover; toque para selecionar. Para mover sem arrastar, selecione o botão e use os botões de mover. A prévia é aproximada — as posições valem em qualquer tela.</string>
     <string name="drawer_move_label">Mover</string>
     <string name="drawer_move_up">Mover para cima</string>
     <string name="drawer_move_down">Mover para baixo</string>
     <string name="drawer_move_left">Mover para a esquerda</string>
     <string name="drawer_move_right">Mover para a direita</string>
     <string name="drawer_position">Posição: %1$d%% horizontal, %2$d%% vertical</string>
-    <string name="drawer_item_selected">Selecionado</string>
-    <string name="drawer_key_size_value">Tamanho da tecla: %1$d%%</string>
-    <string name="drawer_layout_this_game">Só deste jogo</string>
-    <string name="drawer_layout_this_game_summary">Desligado, o layout vale para todos os jogos.</string>
-    <string name="drawer_key_size">Tamanho da tecla</string>
-    <string name="drawer_add_button">Adicionar botão</string>
-    <string name="drawer_add_gamepad_actions">Ações do gamepad</string>
-    <string name="drawer_cluster_visible">Mostrar cluster</string>
-    <string name="drawer_cluster_visible_summary">Desligado, o cluster some do overlay.</string>
-    <string name="drawer_cluster_dpad">D-pad</string>
-    <string name="drawer_cluster_face">Botões A/B/X/Y</string>
-    <string name="drawer_cluster_stick_left">Analógico esquerdo</string>
-    <string name="drawer_cluster_stick_right">Analógico direito</string>
-    <string name="drawer_cluster_shoulders">Ombros L/R</string>
-    <string name="drawer_cluster_system">Start/Select</string>
-    <string name="drawer_key_group_letters">Letras</string>
-    <string name="drawer_key_group_digits">Números</string>
-    <string name="drawer_key_group_function">Função</string>
-    <string name="drawer_key_group_arrows">Setas</string>
-    <string name="drawer_key_group_modifiers">Modificadores</string>
-    <string name="drawer_key_group_system">Sistema</string>
+
+    <!-- Editor de perfil de controles -->
+    <string name="control_editor_add">Adicionar controle</string>
+    <string name="control_editor_hint">Arraste para mover (encaixa na grade); toque num controle para editar.</string>
+    <string name="control_editor_grid_show">Mostrar grade</string>
+    <string name="control_editor_grid_hide">Ocultar grade</string>
+    <string name="control_editor_reset_title">Restaurar padrão?</string>
+    <string name="control_editor_reset_text">Os controles deste perfil voltam ao padrão.</string>
+    <string name="control_type_button">Botão</string>
+    <string name="control_type_stick">Analógico</string>
+    <string name="control_type_dpad">D-pad</string>
+    <string name="control_element_appearance">Aparência</string>
+    <string name="control_element_type">Tipo</string>
+    <string name="control_element_type_locked">O tipo não muda depois de criado.</string>
+    <string name="control_element_shape">Forma</string>
+    <string name="control_shape_circle">Círculo</string>
+    <string name="control_shape_round_rect">Retângulo arredondado</string>
+    <string name="control_element_scale">Escala</string>
+    <string name="control_element_scale_value">Escala: %1$d%%</string>
+    <string name="control_element_opacity">Opacidade</string>
+    <string name="control_element_opacity_value">Opacidade: %1$d%%</string>
+    <string name="control_element_behavior">Comportamento</string>
+    <string name="control_element_label">Rótulo</string>
+    <string name="control_element_toggle">Alternar</string>
+    <string name="control_element_toggle_summary">Ligado, tocar alterna o estado. Desligado, o botão só vale enquanto segurado.</string>
+    <string name="control_element_visible">Visível</string>
+    <string name="control_element_visible_summary">Desligado, o controle some do overlay.</string>
+    <string name="control_element_position">Posição</string>
+    <string name="control_element_bindings">Ligações</string>
+    <string name="control_element_no_bindings">Nenhuma ligação — capture uma tecla ou um botão do gamepad.</string>
+    <string name="control_element_capture">Capturar ligação</string>
+    <string name="control_element_listening">Pressione uma tecla ou um botão do gamepad…</string>
+    <string name="control_element_binding_unknown">Tecla não reconhecida — tente outra.</string>
+    <string name="control_element_binding_keyboard">Teclado</string>
+    <string name="control_element_binding_gamepad">Gamepad</string>
+    <string name="control_element_binding_clear">Remover ligação %1$s</string>
+    <string name="control_element_delete">Excluir controle</string>
+    <string name="control_element_delete_title">Excluir este controle?</string>
+    <string name="control_element_delete_text">O controle %1$s será removido do perfil.</string>
+    <string name="control_element_discard_title">Descartar alterações?</string>
+    <string name="control_element_discard_text">As alterações não salvas serão perdidas.</string>
+    <string name="control_element_hidden">Oculto</string>
 
     <!-- Configurações -->
     <string name="settings_title">Configurações</string>
@@ -349,8 +369,6 @@
     <string name="profiles_mode_gamepad">Gamepad</string>
     <string name="profiles_mode_keyboard">Teclado</string>
     <string name="profiles_mode_keyboard_as_gamepad">Teclado→Pad</string>
-    <string name="profiles_editor_placeholder_body">O editor de tela cheia (canvas de arrastar, propriedades do elemento) chega na frente 3. Este é só o destino da navegação: %1$s.</string>
-    <string name="profiles_element_placeholder_body">A tela do elemento (%1$s do perfil %2$s) chega na frente 3.</string>
 
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>

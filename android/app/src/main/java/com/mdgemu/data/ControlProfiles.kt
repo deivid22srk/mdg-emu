@@ -95,8 +95,8 @@ const val DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID = "default-keyboard-as-gamepad"
 
 /**
  * Âncora de um cluster do overlay do gamepad, em fração da tela — os
- * mesmos valores do editor (`ControlEditor.kt::clusterAnchor`). O
- * deslocamento editado do cluster ([GamepadLayout.offsets]) soma aqui.
+ * mesmos valores do editor antigo. O deslocamento editado do cluster
+ * ([GamepadLayout.offsets]) soma aqui.
  */
 fun gamepadClusterAnchor(cluster: GamepadCluster): Pair<Float, Float> = when (cluster) {
     GamepadCluster.DPAD -> 0.13f to 0.78f

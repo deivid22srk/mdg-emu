@@ -76,6 +76,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var selectedGame: GameEntry? by mutableStateOf(null)
         private set
 
+    /**
+     * Perfil de controles selecionado para o editor (frente 3): a tela de
+     * perfis (frente 2) seleciona antes de navegar para
+     * `controlEditor/{id}` — o mesmo padrão de [selectedGame] + [selectGame].
+     * A persistência do perfil é do repositório da frente 1; aqui vive só
+     * a seleção para a navegação.
+     */
+    var selectedControlProfile: ControlProfile? by mutableStateOf(null)
+        private set
+
     /** Último erro ao instalar um driver Turnip; `null` = sem erro. */
     var driverInstallError: String? by mutableStateOf(null)
         private set
@@ -176,6 +186,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectGame(game: GameEntry) {
         selectedGame = game
         viewModelScope.launch { settingsRepo.addRecentGame(game.key) }
+    }
+
+    /** Seleciona o perfil de controles que o editor vai mostrar. */
+    fun selectControlProfile(profile: ControlProfile?) {
+        selectedControlProfile = profile
     }
 
     fun refreshLibrary() {
@@ -818,6 +833,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Tira o ativo por jogo ([gameKey] volta ao ativo global do modo). */
     fun clearGameActiveProfile(gameKey: String) {
         viewModelScope.launch { settingsRepo.setControlProfileForGame(gameKey, null) }
+    }
+
+    /**
+     * Persiste um perfil editado no editor (frente 3): o editor chama a
+     * cada mudança discreta (soltar o arraste, nudge, adicionar, salvar o
+     * elemento, restaurar o padrão) — não a cada frame do arraste.
+     */
+    fun saveControlProfile(profile: ControlProfile) {
+        viewModelScope.launch { settingsRepo.saveControlProfile(profile) }
     }
 
     /** Override por jogo do modo de controles (`null` = usar o global). */
