@@ -3330,12 +3330,12 @@ pub fn gdi_module() -> HleModule {
             gf("CreateBrushIndirect", 1, create_gdi_object),
             gf("CreateSolidBrush", 1, create_gdi_object),
             gf("CreateFontIndirectA", 1, create_gdi_object),
-            gf("CreateFontA", 7, create_gdi_object),
+            gf("CreateFontA", 14, create_gdi_object),
             gf("CreateCompatibleDC", 1, create_gdi_object),
             gf("CreateCompatibleBitmap", 2, create_gdi_object),
             gf("CreateBitmap", 5, create_gdi_object),
             gf("CreateDIBitmap", 6, create_gdi_object),
-            gf("CreateDIBSection", 5, create_dib_section),
+            gf("CreateDIBSection", 6, create_dib_section),
             gf("CreateRectRgn", 4, create_gdi_object),
             gf("CreateRectRgnIndirect", 1, create_gdi_object),
             gf("SelectObject", 2, select_object),
@@ -3458,8 +3458,12 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         let _ = (planes, bpp);
         size_image = rd(ctx, 20);
         if size_image == 0 && w > 0 && h != 0 {
+            // biHeight negativo = DIB top-down (o gerador de fonte do
+            // sb4.exe usa -altura): o tamanho usa o módulo. Com
+            // `h as u32` a conta estourava para ~4 GiB, o guest_alloc
+            // devolvia 0 e *ppvBits ficava sem escrever.
             let row = (((w as u32) * bpp + 31) / 32) * 4;
-            size_image = row * (h as u32);
+            size_image = row * h.unsigned_abs();
         }
     }
     let _ = (w, h, bpp);

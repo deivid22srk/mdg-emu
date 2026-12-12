@@ -266,3 +266,46 @@ fn text_out_a_w_e_ext_text_out() {
     );
     assert_eq!(r, 1);
 }
+
+/// Regressão (sb4.exe): `stack_args` é o que o `call_hle` desempilha —
+/// valor errado descompensa o ESP do guest e corrompe as suas variáveis
+/// locais (o gerador de fonte do SpongeBob morria lendo um local como
+/// ponteiro COM). CreateDIBSection tem 6 args, CreateFontA tem 14.
+#[test]
+fn stack_args_create_dibsection_e_createfont() {
+    let m = setup();
+    let f = m.hle.resolve("gdi32.dll", "CreateDIBSection").unwrap();
+    assert_eq!(f.stack_args, 6);
+    let f = m.hle.resolve("gdi32.dll", "CreateFontA").unwrap();
+    assert_eq!(f.stack_args, 14);
+}
+
+/// Regressão (sb4.exe): `CreateDIBSection` com biHeight negativo
+/// (top-down) e biSizeImage=0 tem que alocar w*|h|*bpp/8 bytes e gravar
+/// o ponteiro em *ppvBits — antes a conta com `h as u32` estourava e
+/// o ponteiro ficava sem escrever.
+#[test]
+fn create_dibsection_altura_negativa_aloca_bits() {
+    let mut m = setup();
+    let pbmi = OUT_ADDR;
+    let ppv = OUT_ADDR + 0x40;
+    m.mem.write_u32(pbmi, 40).unwrap(); // biSize
+    m.mem.write_u32(pbmi + 4, 4).unwrap(); // biWidth
+    m.mem.write_u32(pbmi + 8, (-2i32) as u32).unwrap(); // biHeight (top-down)
+    m.mem.write_u32(pbmi + 12, 1 | (32 << 16)).unwrap(); // planes=1, bpp=32
+    m.mem.write_u32(pbmi + 20, 0).unwrap(); // biSizeImage = 0
+    m.mem.write_u32(ppv, 0xDEAD_BEEF).unwrap();
+    let h = call_hle(
+        &mut m,
+        "gdi32.dll",
+        "CreateDIBSection",
+        &[0, pbmi, 0, ppv, 0, 0],
+    );
+    assert_ne!(h, 0);
+    let bits = m.mem.read_u32(ppv).unwrap();
+    assert_ne!(bits, 0xDEAD_BEEF);
+    assert_ne!(bits, 0);
+    // 4 px x 2 linhas x 4 bytes = 32 bytes graváveis a partir de bits.
+    m.mem.write(bits, &[0xAAu8; 32]).unwrap();
+    assert_eq!(m.mem.read_u8(bits + 31).unwrap(), 0xAA);
+}
