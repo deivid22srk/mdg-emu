@@ -2607,6 +2607,14 @@ fn call_next_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// pressionada em pulsos, para avançar telas de "pressione uma tecla" (intro/
 /// menu) sem input real. Sem a variável, nenhuma tecla está pressionada.
 fn auto_key_state(vk: u32) -> u32 {
+    // EMU_AUTOCLICK: pulsa VK_LBUTTON (menus que selecionam por clique
+    // via GetKeyState, como o do sb4.exe) com o mesmo ciclo do Enter.
+    if vk == 0x01 && std::env::var("EMU_AUTOCLICK").is_ok() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CLICK_PULSE: AtomicU32 = AtomicU32::new(0);
+        let n = CLICK_PULSE.fetch_add(1, Ordering::Relaxed);
+        return if n % 256 < 8 { 0x8000 } else { 0 };
+    }
     if std::env::var("EMU_AUTOENTER").is_err() || vk != 0x0D {
         return 0;
     }

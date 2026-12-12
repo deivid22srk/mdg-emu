@@ -3159,6 +3159,13 @@ pub struct Machine {
     /// menus em capturas/testes — sem isto não há caminho de teclado no
     /// desktop (ver README § Input mapping).
     pub fake_keys: Vec<(u64, u64, u8)>,
+    /// Mouse fake cronometrado via `EMU_FAKE_MOUSE`
+    /// (`insn:x:y[,insn:x:y...]` em instruções do guest): cada entrada
+    /// é disparada uma vez ao atingir `insn`, postando
+    /// WM_MOUSEMOVE+WM_LBUTTONDOWN+WM_LBUTTONUP na fila — menus que
+    /// selecionam por mouse (sb4.exe) não têm como ser clicados em
+    /// capturas/testes sem isto.
+    pub fake_mouse: Vec<(u64, u32, u32)>,
     /// Quadros apresentados (estatística).
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
@@ -3487,6 +3494,33 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     out
 }
 
+/// Parseia `EMU_FAKE_MOUSE` ("insn:x:y,...", tudo decimal; insn em
+/// instruções do guest).
+fn parse_fake_mouse() -> Vec<(u64, u32, u32)> {
+    let Ok(v) = std::env::var("EMU_FAKE_MOUSE") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in v.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut it = part.split(':');
+        let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        if let (Ok(a), Ok(b), Ok(c)) = (
+            a.trim().parse::<u64>(),
+            b.trim().parse::<u32>(),
+            c.trim().parse::<u32>(),
+        ) {
+            out.push((a, b, c));
+        }
+    }
+    out
+}
+
     /// DIK (scancode set 1) → (VK, caractere WM_CHAR) p/ teclas comuns
     /// de digitação/navegação. `ch=0` = sem WM_CHAR (só KEYDOWN/UP).
     pub fn dik_to_vk_char(dik: u8) -> Option<(u8, u8)> {
@@ -3707,6 +3741,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             audio_pushes: 0,
             instructions: 0,
             fake_keys: Self::parse_fake_keys(),
+            fake_mouse: Self::parse_fake_mouse(),
             frames: 0,
             jit: None,
             gpu: None,
@@ -4823,6 +4858,27 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 }
                             }
                             fake_prev = active;
+                        }
+                    }
+                    // Mouse fake cronometrado (`EMU_FAKE_MOUSE`): cada
+                    // entrada dispara uma vez (move+down+up) ao atingir
+                    // a instrução-alvo.
+                    if !self.fake_mouse.is_empty() {
+                        let hwnd = self.main_hwnd();
+                        if hwnd != 0 {
+                            let mut i = 0;
+                            while i < self.fake_mouse.len() {
+                                let (at, x, y) = self.fake_mouse[i];
+                                if self.instructions >= at {
+                                    self.fake_mouse.remove(i);
+                                    let lp = (x & 0xFFFF) | ((y & 0xFFFF) << 16);
+                                    self.msg_queue.push_back((hwnd, 0x0200, 0, lp)); // WM_MOUSEMOVE
+                                    self.msg_queue.push_back((hwnd, 0x0201, 1, lp)); // WM_LBUTTONDOWN
+                                    self.msg_queue.push_back((hwnd, 0x0202, 0, lp)); // WM_LBUTTONUP
+                                } else {
+                                    i += 1;
+                                }
+                            }
                         }
                     }
                 }

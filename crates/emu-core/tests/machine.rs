@@ -1415,3 +1415,34 @@ fn jit_only_com_verify_eh_recusado() {
     assert!(err.contains("incompatível"), "erro: {err}");
     assert_eq!(m.interp_instructions, 0);
 }
+
+/// Mouse fake cronometrado (`EMU_FAKE_MOUSE`): ao atingir a instrução
+/// alvo, o loop posta WM_MOUSEMOVE+WM_LBUTTONDOWN+WM_LBUTTONUP com o
+/// lParam empacotado (x | y<<16) na fila do hwnd principal — é o
+/// caminho que destrava menus por mouse (sb4.exe) em capturas/testes.
+#[test]
+fn fake_mouse_injeta_move_down_up() {
+    let mut m = emu_core::Machine::new().unwrap();
+    write_code(&mut m, 0x1000, &[0xEB, 0xFE]); // jmp $
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    m.main_hwnd = 0x0001_0000;
+    m.frames = 1;
+    m.fake_mouse = vec![(0, 100, 50)];
+    let _ = m.run(200_000);
+    let lp = 100u32 | (50u32 << 16);
+    assert!(
+        m.msg_queue.contains(&(0x0001_0000, 0x0200, 0, lp)),
+        "fila: {:?}",
+        m.msg_queue
+    );
+    assert!(m.msg_queue.contains(&(0x0001_0000, 0x0201, 1, lp)));
+    assert!(m.msg_queue.contains(&(0x0001_0000, 0x0202, 0, lp)));
+    assert!(m.fake_mouse.is_empty(), "entrada devia ser consumida");
+}
