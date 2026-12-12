@@ -143,6 +143,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { LogStore.log("settings", "migração falhou: ${it.message}") }
             runCatching { settingsRepo.migrateGameKeysIfNeeded() }
                 .onFailure { LogStore.log("settings", "migração de chaves falhou: ${it.message}") }
+            runCatching { settingsRepo.migrateControlProfilesIfNeeded() }
+                .onFailure { LogStore.log("settings", "migração de perfis falhou: ${it.message}") }
             val current = settings.first()
             if (current.gameFolderUri != null &&
                 !GameFolder.hasAllFilesAccess(getApplication())

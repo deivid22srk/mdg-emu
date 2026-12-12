@@ -115,6 +115,82 @@ class SettingsRepository(private val context: Context) {
         else prefs[KEY_GAMEPAD_LAYOUT] = encodeGamepadLayout(layout)
     }
 
+    /** Insere ou substitui um perfil de controles (por id). */
+    suspend fun saveControlProfile(profile: ControlProfile) = edit { prefs ->
+        val current = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES])
+        val next = (current.filterNot { it.id == profile.id } + profile)
+        prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(next)
+    }
+
+    /** Remove um perfil e as referências a ele (ativo global e por jogo). */
+    suspend fun deleteControlProfile(profileId: String) = edit { prefs ->
+        val current = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES])
+        prefs[KEY_CONTROL_PROFILES] =
+            encodeControlProfiles(current.filterNot { it.id == profileId })
+        val active = decodeActiveControlProfiles(prefs[KEY_ACTIVE_CONTROL_PROFILE])
+            .filterValues { it != profileId }
+        prefs[KEY_ACTIVE_CONTROL_PROFILE] = encodeActiveControlProfiles(active)
+        val perGame = decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME])
+            .filterValues { it != profileId }
+        prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(perGame)
+    }
+
+    /** Perfil ativo global de um modo; `null` = voltar ao padrão do modo. */
+    suspend fun setActiveControlProfile(mode: ControlMode, profileId: String?) =
+        edit { prefs ->
+            val active = decodeActiveControlProfiles(prefs[KEY_ACTIVE_CONTROL_PROFILE])
+                .toMutableMap()
+            if (profileId.isNullOrBlank()) active.remove(mode) else active[mode] = profileId
+            prefs[KEY_ACTIVE_CONTROL_PROFILE] = encodeActiveControlProfiles(active)
+        }
+
+    /** Perfil ativo só deste jogo; `null` = herdar o ativo global do modo. */
+    suspend fun setControlProfileForGame(gameKey: String, profileId: String?) =
+        edit { prefs ->
+            val perGame = decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME]).toMutableMap()
+            if (profileId.isNullOrBlank()) perGame.remove(gameKey) else perGame[gameKey] = profileId
+            prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(perGame)
+        }
+
+    /**
+     * Migração única dos layouts antigos para perfis de controles (ver
+     * [migrateLayoutsToProfiles]): cria os perfis a partir dos layouts
+     * salvos (global + overrides por jogo) e marca o flag. Os dados
+     * antigos (chaves `keyboard_layout`/`gamepad_layout` e os layouts
+     * dentro de `game_overrides`) NÃO são apagados aqui — só depois que
+     * a migração for validada por teste.
+     */
+    suspend fun migrateControlProfilesIfNeeded() = withContext(Dispatchers.IO) {
+        val snapshot = context.settingsDataStore.data.first()
+        if (snapshot[KEY_CONTROL_PROFILES_MIGRATED] == true) return@withContext
+        val current = toSettings(snapshot)
+        val migrated = migrateLayoutsToProfiles(
+            globalKeyboard = prefsKeyboardLayout(snapshot),
+            globalGamepad = prefsGamepadLayout(snapshot),
+            gameOverrides = current.gameOverrides,
+            globalControlMode = current.controlMode,
+        )
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(migrated.profiles)
+            prefs[KEY_ACTIVE_CONTROL_PROFILE] =
+                encodeActiveControlProfiles(migrated.activeByMode)
+            prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(migrated.perGame)
+            prefs[KEY_CONTROL_PROFILES_MIGRATED] = true
+        }
+    }
+
+    /**
+     * Layouts globais como salvos, sem o filtro de "é o padrão" de
+     * [toSettings]: a migração precisa distinguir "sem layout salvo"
+     * (vira o perfil padrão) de "layout salvo igual ao padrão" (também
+     * vira o perfil padrão — o resultado é o mesmo).
+     */
+    private fun prefsKeyboardLayout(prefs: Preferences): KeyboardLayout? =
+        prefs[KEY_KEYBOARD_LAYOUT]?.let(::decodeKeyboardLayout)
+
+    private fun prefsGamepadLayout(prefs: Preferences): GamepadLayout? =
+        prefs[KEY_GAMEPAD_LAYOUT]?.let(::decodeGamepadLayout)
+
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true
@@ -214,6 +290,10 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_LEFT_STICK_KEYS)
         prefs.remove(KEY_KEYBOARD_LAYOUT)
         prefs.remove(KEY_GAMEPAD_LAYOUT)
+        prefs.remove(KEY_CONTROL_PROFILES)
+        prefs.remove(KEY_ACTIVE_CONTROL_PROFILE)
+        prefs.remove(KEY_CONTROL_PROFILE_BY_GAME)
+        prefs.remove(KEY_CONTROL_PROFILES_MIGRATED)
         prefs.remove(KEY_OVERRIDES)
         prefs.remove(KEY_EXE_OVERRIDES)
     }
@@ -245,6 +325,10 @@ class SettingsRepository(private val context: Context) {
             ?.takeIf { it.buttons != defaultKeyboardLayout() },
         gamepadLayout = prefs[KEY_GAMEPAD_LAYOUT]?.let(::decodeGamepadLayout)
             ?.takeIf { !it.isDefault },
+        controlProfiles = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES]),
+        activeControlProfileByMode =
+            decodeActiveControlProfiles(prefs[KEY_ACTIVE_CONTROL_PROFILE]),
+        controlProfileByGame = decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME]),
         gameFolderUri = prefs[KEY_GAME_FOLDER],
         lastExe = prefs[KEY_LAST_EXE],
         customDriverPath = prefs[KEY_CUSTOM_DRIVER_PATH],
@@ -283,6 +367,11 @@ class SettingsRepository(private val context: Context) {
         private val KEY_LEFT_STICK_KEYS = stringPreferencesKey("left_stick_keys")
         private val KEY_KEYBOARD_LAYOUT = stringPreferencesKey("keyboard_layout")
         private val KEY_GAMEPAD_LAYOUT = stringPreferencesKey("gamepad_layout")
+        private val KEY_CONTROL_PROFILES = stringPreferencesKey("control_profiles")
+        private val KEY_ACTIVE_CONTROL_PROFILE = stringPreferencesKey("active_control_profile")
+        private val KEY_CONTROL_PROFILE_BY_GAME = stringPreferencesKey("control_profile_by_game")
+        private val KEY_CONTROL_PROFILES_MIGRATED =
+            booleanPreferencesKey("control_profiles_migrated")
         private val KEY_GAME_FOLDER = stringPreferencesKey("game_folder_uri")
         private val KEY_LAST_EXE = stringPreferencesKey("last_exe")
         private val KEY_CUSTOM_DRIVER_PATH = stringPreferencesKey("custom_driver_path")
@@ -293,6 +382,30 @@ class SettingsRepository(private val context: Context) {
         private val KEY_OVERRIDES = stringPreferencesKey("game_overrides")
         private val KEY_EXE_OVERRIDES = stringPreferencesKey("game_executables")
         private val KEY_GROUP_KEYS_MIGRATED = booleanPreferencesKey("group_keys_migrated")
+
+        /** Mapa modo → id do perfil ativo, como JSON (ex.: `{"keyboard":"…"}`). */
+        private fun encodeActiveControlProfiles(values: Map<ControlMode, String>): String {
+            val root = JSONObject()
+            values.forEach { (mode, profileId) -> root.put(mode.id, profileId) }
+            return root.toString()
+        }
+
+        private fun decodeActiveControlProfiles(raw: String?): Map<ControlMode, String> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val root = JSONObject(raw)
+                buildMap {
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val mode = ControlMode.fromId(key)
+                            .takeIf { it.id == key } ?: continue
+                        root.optString(key).takeIf { it.isNotBlank() }
+                            ?.let { put(mode, it) }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
 
         private fun encodeList(values: List<String>): String =
             JSONArray(values).toString()

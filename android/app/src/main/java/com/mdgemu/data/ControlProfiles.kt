@@ -1,0 +1,510 @@
+package com.mdgemu.data
+
+import com.mdgemu.EmuInput
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Perfis de controles, no modelo do editor do Winlator: um perfil é uma
+ * lista de elementos posicionáveis em coordenadas normalizadas (0..1),
+ * cada um com suas ligações (tecla DIK ou ação do gamepad). Não há
+ * ligação de mouse: não existe caminho de injeção de botão de mouse no
+ * emulador, só teclado e gamepad.
+ *
+ * Os layouts antigos ([KeyboardLayout]/[GamepadLayout]) continuam
+ * existindo como origem da migração ([migrateKeyboardLayout],
+ * [migrateGamepadLayout]) e não são apagados até a migração ser validada
+ * (ver [SettingsRepository.migrateControlProfilesIfNeeded]).
+ */
+enum class ControlElementType(val id: String) {
+    BUTTON("button"),
+    STICK("stick"),
+    D_PAD("dpad");
+
+    companion object {
+        fun fromId(id: String?): ControlElementType =
+            entries.firstOrNull { it.id == id } ?: BUTTON
+    }
+}
+
+enum class ControlElementShape(val id: String) {
+    CIRCLE("circle"),
+    ROUND_RECT("round_rect");
+
+    companion object {
+        fun fromId(id: String?): ControlElementShape =
+            entries.firstOrNull { it.id == id } ?: CIRCLE
+    }
+}
+
+enum class BindingTarget(val id: String) {
+    KEYBOARD("key"),
+    GAMEPAD("pad");
+
+    companion object {
+        fun fromId(id: String?): BindingTarget =
+            entries.firstOrNull { it.id == id } ?: KEYBOARD
+    }
+}
+
+/**
+ * Uma ligação de um elemento: `code` é um DIK ([Dik]) quando
+ * [target] é [BindingTarget.KEYBOARD], ou uma constante de [EmuInput]
+ * quando é [BindingTarget.GAMEPAD]. `label` é o rótulo curto exibido
+ * (ex.: "A", "↑", "SPACE").
+ */
+data class ControlBinding(
+    val target: BindingTarget,
+    val code: Int,
+    val label: String,
+)
+
+/**
+ * Um elemento posicionável de um perfil. `x`/`y` são o centro em fração
+ * da largura/altura da tela (0..1); `scale` é o multiplicador de tamanho
+ * (1 = botão padrão de 48dp); `visible = false` é um cluster escondido
+ * do layout antigo, preservado para o usuário poder reexibi-lo.
+ */
+data class ControlElement(
+    val id: String,
+    val type: ControlElementType,
+    val shape: ControlElementShape,
+    val x: Float,
+    val y: Float,
+    val scale: Float = 1f,
+    val opacity: Float = 1f,
+    val bindings: List<ControlBinding> = emptyList(),
+    val label: String = "",
+    val toggle: Boolean = false,
+    val visible: Boolean = true,
+)
+
+/** Um perfil de controles: elementos + modo + velocidade do cursor. */
+data class ControlProfile(
+    val id: String,
+    val name: String,
+    val mode: ControlMode,
+    val elements: List<ControlElement>,
+    val cursorSpeed: Float = 1f,
+)
+
+const val DEFAULT_KEYBOARD_PROFILE_ID = "default-keyboard"
+const val DEFAULT_GAMEPAD_PROFILE_ID = "default-gamepad"
+const val DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID = "default-keyboard-as-gamepad"
+
+/**
+ * Âncora de um cluster do overlay do gamepad, em fração da tela — os
+ * mesmos valores do editor (`ControlEditor.kt::clusterAnchor`). O
+ * deslocamento editado do cluster ([GamepadLayout.offsets]) soma aqui.
+ */
+fun gamepadClusterAnchor(cluster: GamepadCluster): Pair<Float, Float> = when (cluster) {
+    GamepadCluster.DPAD -> 0.13f to 0.78f
+    GamepadCluster.FACE -> 0.87f to 0.78f
+    GamepadCluster.STICK_LEFT -> 0.24f to 0.52f
+    GamepadCluster.STICK_RIGHT -> 0.76f to 0.52f
+    GamepadCluster.SHOULDERS -> 0.50f to 0.10f
+    GamepadCluster.SYSTEM -> 0.50f to 0.92f
+}
+
+/** Perfil padrão do modo teclado: o teclado padrão atual, como elementos. */
+fun defaultKeyboardProfile(): ControlProfile =
+    migrateKeyboardLayout(KeyboardLayout()).copy(
+        id = DEFAULT_KEYBOARD_PROFILE_ID,
+        name = "Teclado padrão",
+        mode = ControlMode.KEYBOARD,
+    )
+
+/**
+ * Perfil padrão do modo gamepad: os clusters atuais do overlay como
+ * elementos nas âncoras de [gamepadClusterAnchor]. O D-pad é um elemento
+ * [ControlElementType.D_PAD] com as 4 direções; cada analógico é um
+ * [ControlElementType.STICK]; face, ombros e sistema são botões nas
+ * posições relativas que o overlay usa hoje (face em cruz dentro de um
+ * quadrado de 3 botões de lado, ombros nas bordas do topo, SELECT/START
+ * lado a lado no centro inferior).
+ */
+fun defaultGamepadProfile(): ControlProfile =
+    migrateGamepadLayout(GamepadLayout()).copy(
+        id = DEFAULT_GAMEPAD_PROFILE_ID,
+        name = "Gamepad padrão",
+        mode = ControlMode.GAMEPAD,
+    )
+
+/** Perfil padrão de um modo; teclado-como-gamepad reusa o teclado padrão. */
+fun defaultProfileFor(mode: ControlMode): ControlProfile = when (mode) {
+    ControlMode.KEYBOARD -> defaultKeyboardProfile()
+    ControlMode.GAMEPAD -> defaultGamepadProfile()
+    ControlMode.KEYBOARD_AS_GAMEPAD -> defaultKeyboardProfile().copy(
+        id = DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID,
+        name = "Teclado como gamepad padrão",
+        mode = ControlMode.KEYBOARD_AS_GAMEPAD,
+    )
+}
+
+private fun buttonToElement(button: ControlButton): ControlElement =
+    ControlElement(
+        id = button.id,
+        type = ControlElementType.BUTTON,
+        shape = ControlElementShape.ROUND_RECT,
+        x = button.x,
+        y = button.y,
+        scale = button.size,
+        bindings = listOf(
+            ControlBinding(
+                target = if (button.kind == ButtonKind.KEY) {
+                    BindingTarget.KEYBOARD
+                } else {
+                    BindingTarget.GAMEPAD
+                },
+                code = button.code,
+                label = button.label,
+            ),
+        ),
+        label = button.label,
+    )
+
+/**
+ * Migração sem perda do teclado virtual: cada botão vira um elemento
+ * BUTTON com mesma posição, tamanho (`size` → `scale`), rótulo e ligação.
+ */
+fun migrateKeyboardLayout(layout: KeyboardLayout): ControlProfile =
+    ControlProfile(
+        id = "migrated-keyboard",
+        name = "Teclado (migrado)",
+        mode = ControlMode.KEYBOARD,
+        elements = layout.buttons.map(::buttonToElement),
+    )
+
+private fun gamepadButton(
+    id: String,
+    code: Int,
+    label: String,
+    x: Float,
+    y: Float,
+    scale: Float = 1f,
+    shape: ControlElementShape = ControlElementShape.CIRCLE,
+    visible: Boolean = true,
+): ControlElement = ControlElement(
+    id = id,
+    type = ControlElementType.BUTTON,
+    shape = shape,
+    x = x,
+    y = y,
+    scale = scale,
+    bindings = listOf(
+        ControlBinding(BindingTarget.GAMEPAD, code, label),
+    ),
+    label = label,
+    visible = visible,
+)
+
+/**
+ * Migração sem perda do gamepad: os botões extras viram elementos BUTTON
+ * como no teclado; cada cluster vira elemento(s) na âncora +
+ * deslocamento editado, com `visible = false` quando estava escondido.
+ * O deslocamento de um botão da face/ombro/sistema move o cluster todo:
+ * a posição do elemento é âncora + deslocamento + posição relativa do
+ * botão dentro do cluster.
+ */
+fun migrateGamepadLayout(layout: GamepadLayout): ControlProfile {
+    fun at(cluster: GamepadCluster): Pair<Float, Float> {
+        val anchor = gamepadClusterAnchor(cluster)
+        val offset = layout.offsetFor(cluster)
+        return (anchor.first + offset.x) to (anchor.second + offset.y)
+    }
+    fun hidden(cluster: GamepadCluster): Boolean = cluster in layout.hiddenClusters
+
+    val elements = buildList {
+        // D-pad: um elemento com as 4 direções (padSize = 3× o botão).
+        val (dpadX, dpadY) = at(GamepadCluster.DPAD)
+        add(
+            ControlElement(
+                id = "cluster-dpad",
+                type = ControlElementType.D_PAD,
+                shape = ControlElementShape.CIRCLE,
+                x = dpadX,
+                y = dpadY,
+                scale = 3f,
+                bindings = listOf(
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.DPAD_UP, "↑"),
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.DPAD_DOWN, "↓"),
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.DPAD_LEFT, "←"),
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.DPAD_RIGHT, "→"),
+                ),
+                label = "D-pad",
+                visible = !hidden(GamepadCluster.DPAD),
+            ),
+        )
+        // Face: 4 botões em cruz; o centro de cada um fica a um botão de
+        // distância do centro do cluster (54dp em 800×360dp de referência).
+        val (faceX, faceY) = at(GamepadCluster.FACE)
+        val dx = 54f / LAYOUT_REFERENCE_WIDTH_DP
+        val dy = 54f / LAYOUT_REFERENCE_HEIGHT_DP
+        val faceVisible = !hidden(GamepadCluster.FACE)
+        add(gamepadButton("pad-y", EmuInput.BUTTON_Y, "Y", faceX, faceY - dy, visible = faceVisible))
+        add(gamepadButton("pad-a", EmuInput.BUTTON_A, "A", faceX, faceY + dy, visible = faceVisible))
+        add(gamepadButton("pad-x", EmuInput.BUTTON_X, "X", faceX - dx, faceY, visible = faceVisible))
+        add(gamepadButton("pad-b", EmuInput.BUTTON_B, "B", faceX + dx, faceY, visible = faceVisible))
+        // Analógicos: um elemento STICK por lado (stickSize = 2,16× o botão).
+        val (stickLX, stickLY) = at(GamepadCluster.STICK_LEFT)
+        add(
+            ControlElement(
+                id = "stick-left",
+                type = ControlElementType.STICK,
+                shape = ControlElementShape.CIRCLE,
+                x = stickLX,
+                y = stickLY,
+                scale = 2.16f,
+                bindings = listOf(
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.STICK_LEFT, "L"),
+                ),
+                label = "Analógico esquerdo",
+                visible = !hidden(GamepadCluster.STICK_LEFT),
+            ),
+        )
+        val (stickRX, stickRY) = at(GamepadCluster.STICK_RIGHT)
+        add(
+            ControlElement(
+                id = "stick-right",
+                type = ControlElementType.STICK,
+                shape = ControlElementShape.CIRCLE,
+                x = stickRX,
+                y = stickRY,
+                scale = 2.16f,
+                bindings = listOf(
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.STICK_RIGHT, "R"),
+                ),
+                label = "Analógico direito",
+                visible = !hidden(GamepadCluster.STICK_RIGHT),
+            ),
+        )
+        // Ombros: botões nas bordas do topo (centro ≈ meio botão da borda).
+        val (_, shouldersY) = at(GamepadCluster.SHOULDERS)
+        val shouldersVisible = !hidden(GamepadCluster.SHOULDERS)
+        add(gamepadButton("pad-l", EmuInput.SHOULDER_L, "L", 0.04f, shouldersY, visible = shouldersVisible))
+        add(gamepadButton("pad-r", EmuInput.SHOULDER_R, "R", 0.96f, shouldersY, visible = shouldersVisible))
+        // Sistema: SELECT/START lado a lado, em pílula (0,78× o botão).
+        val (systemX, systemY) = at(GamepadCluster.SYSTEM)
+        val systemVisible = !hidden(GamepadCluster.SYSTEM)
+        add(
+            gamepadButton(
+                "pad-select", EmuInput.SELECT, "SELECT",
+                systemX - 0.05f, systemY, scale = 0.78f,
+                shape = ControlElementShape.ROUND_RECT, visible = systemVisible,
+            ),
+        )
+        add(
+            gamepadButton(
+                "pad-start", EmuInput.START, "START",
+                systemX + 0.05f, systemY, scale = 0.78f,
+                shape = ControlElementShape.ROUND_RECT, visible = systemVisible,
+            ),
+        )
+        // Extras posicionáveis do layout antigo, sem perda.
+        layout.extras.mapTo(this, ::buttonToElement)
+    }
+    return ControlProfile(
+        id = "migrated-gamepad",
+        name = "Gamepad (migrado)",
+        mode = ControlMode.GAMEPAD,
+        elements = elements,
+    )
+}
+
+/**
+ * Perfil ativo para um jogo: o perfil por jogo vence; sem ele, o ativo
+ * global do modo; sem ele (ou com modo diferente), o padrão do modo.
+ */
+fun resolveActiveProfile(
+    profiles: List<ControlProfile>,
+    activeByMode: Map<ControlMode, String>,
+    perGame: Map<String, String>,
+    mode: ControlMode,
+    gameKey: String?,
+): ControlProfile {
+    val byId = profiles.associateBy { it.id }
+    val perGameId = gameKey?.let { perGame[it] }
+    val active = perGameId?.let(byId::get)?.takeIf { it.mode == mode }
+        ?: activeByMode[mode]?.let(byId::get)?.takeIf { it.mode == mode }
+    return active ?: defaultProfileFor(mode)
+}
+
+/** Resultado da migração dos layouts antigos para perfis. */
+data class MigratedControlProfiles(
+    val profiles: List<ControlProfile>,
+    val activeByMode: Map<ControlMode, String>,
+    val perGame: Map<String, String>,
+)
+
+/**
+ * Migração dos layouts salvos (global + overrides por jogo) para perfis.
+ * Layout global padrão (ou ausente) vira o perfil padrão do modo; layout
+ * editado vira um perfil "migrado" e passa a ser o ativo global do modo.
+ * Cada jogo com layout próprio ganha um perfil migrado; o ativo por jogo
+ * aponta para o do modo efetivo dele (override de modo ou o global) —
+ * quando o jogo tem layout dos dois modos, o outro perfil continua na
+ * lista para o editor oferecer depois. Sem nenhum layout editado, só os
+ * dois padrões.
+ */
+fun migrateLayoutsToProfiles(
+    globalKeyboard: KeyboardLayout?,
+    globalGamepad: GamepadLayout?,
+    gameOverrides: Map<String, GameOverrides>,
+    globalControlMode: ControlMode = ControlMode.GAMEPAD,
+): MigratedControlProfiles {
+    fun slug(gameKey: String): String =
+        gameKey.map { if (it.isLetterOrDigit()) it.lowercaseChar() else '-' }
+            .joinToString("").trim('-').takeIf { it.isNotBlank() } ?: "jogo"
+
+    val profiles = mutableListOf<ControlProfile>()
+    val activeByMode = mutableMapOf<ControlMode, String>()
+    val perGame = mutableMapOf<String, String>()
+
+    val keyboardProfile = if (globalKeyboard != null && globalKeyboard.buttons != defaultKeyboardLayout()) {
+        migrateKeyboardLayout(globalKeyboard)
+    } else {
+        defaultKeyboardProfile()
+    }
+    val gamepadProfile = if (globalGamepad != null && !globalGamepad.isDefault) {
+        migrateGamepadLayout(globalGamepad)
+    } else {
+        defaultGamepadProfile()
+    }
+    profiles += keyboardProfile
+    profiles += gamepadProfile
+    activeByMode[ControlMode.KEYBOARD] = keyboardProfile.id
+    activeByMode[ControlMode.GAMEPAD] = gamepadProfile.id
+
+    for ((gameKey, override) in gameOverrides) {
+        val gameKeyboard = override.keyboardLayout
+            ?.takeIf { it.buttons != defaultKeyboardLayout() }
+            ?.let { migrateKeyboardLayout(it).copy(id = "migrated-kbd-${slug(gameKey)}") }
+        val gameGamepad = override.gamepadLayout
+            ?.takeIf { !it.isDefault }
+            ?.let { migrateGamepadLayout(it).copy(id = "migrated-pad-${slug(gameKey)}") }
+        if (gameKeyboard == null && gameGamepad == null) continue
+        gameKeyboard?.let { profiles += it }
+        gameGamepad?.let { profiles += it }
+        val effectiveMode = override.controlMode ?: globalControlMode
+        val chosen = when (effectiveMode) {
+            ControlMode.KEYBOARD, ControlMode.KEYBOARD_AS_GAMEPAD -> gameKeyboard ?: gameGamepad
+            ControlMode.GAMEPAD -> gameGamepad ?: gameKeyboard
+        }
+        chosen?.let { perGame[gameKey] = it.id }
+    }
+    return MigratedControlProfiles(
+        profiles = profiles,
+        activeByMode = activeByMode,
+        perGame = perGame,
+    )
+}
+
+// --- Serialização (org.json, mesmo estilo tolerante de InputLayouts.kt) ---
+
+private fun encodeBinding(binding: ControlBinding): JSONObject = JSONObject().apply {
+    put("t", binding.target.id)
+    put("c", binding.code)
+    put("l", binding.label)
+}
+
+private fun decodeBinding(raw: JSONObject?): ControlBinding? {
+    if (raw == null || !raw.has("c")) return null
+    return runCatching {
+        ControlBinding(
+            target = BindingTarget.fromId(raw.optString("t")),
+            code = raw.optInt("c"),
+            label = raw.optString("l"),
+        )
+    }.getOrNull()
+}
+
+private fun encodeElement(element: ControlElement): JSONObject = JSONObject().apply {
+    put("id", element.id)
+    put("t", element.type.id)
+    put("s", element.shape.id)
+    put("x", element.x.toDouble())
+    put("y", element.y.toDouble())
+    put("sc", element.scale.toDouble())
+    put("o", element.opacity.toDouble())
+    put("v", element.visible)
+    put("l", element.label)
+    put("tg", element.toggle)
+    put("b", JSONArray().apply {
+        element.bindings.forEach { put(encodeBinding(it)) }
+    })
+}
+
+private fun decodeElement(raw: JSONObject?): ControlElement? {
+    if (raw == null) return null
+    return runCatching {
+        val id = raw.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val bindings = buildList {
+            val array = raw.optJSONArray("b") ?: return@buildList
+            for (i in 0 until array.length()) {
+                decodeBinding(array.optJSONObject(i))?.let(::add)
+            }
+        }
+        ControlElement(
+            id = id,
+            type = ControlElementType.fromId(raw.optString("t")),
+            shape = ControlElementShape.fromId(raw.optString("s")),
+            x = raw.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+            y = raw.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
+            scale = raw.optDouble("sc", 1.0).toFloat().coerceIn(0.25f, 4f),
+            opacity = raw.optDouble("o", 1.0).toFloat().coerceIn(0.05f, 1f),
+            bindings = bindings,
+            label = raw.optString("l"),
+            toggle = raw.optBoolean("tg"),
+            visible = raw.optBoolean("v", true),
+        )
+    }.getOrNull()
+}
+
+fun encodeControlProfile(profile: ControlProfile): String = JSONObject().apply {
+    put("id", profile.id)
+    put("name", profile.name)
+    put("mode", profile.mode.id)
+    put("cursor", profile.cursorSpeed.toDouble())
+    put("elements", JSONArray().apply {
+        profile.elements.forEach { put(encodeElement(it)) }
+    })
+}.toString()
+
+fun decodeControlProfile(raw: String?): ControlProfile? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching {
+        val root = JSONObject(raw)
+        val id = root.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val elements = buildList {
+            val array = root.optJSONArray("elements") ?: return@buildList
+            for (i in 0 until array.length()) {
+                decodeElement(array.optJSONObject(i))?.let(::add)
+            }
+        }
+        ControlProfile(
+            id = id,
+            name = root.optString("name"),
+            mode = ControlMode.fromId(root.optString("mode")),
+            elements = elements,
+            cursorSpeed = root.optDouble("cursor", 1.0).toFloat().coerceIn(0.25f, 4f),
+        )
+    }.getOrNull()
+}
+
+fun encodeControlProfiles(profiles: List<ControlProfile>): String =
+    JSONArray().apply {
+        profiles.forEach { put(JSONObject(encodeControlProfile(it))) }
+    }.toString()
+
+fun decodeControlProfiles(raw: String?): List<ControlProfile> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                decodeControlProfile(item.toString())?.let(::add)
+            }
+        }
+    }.getOrDefault(emptyList())
+}
