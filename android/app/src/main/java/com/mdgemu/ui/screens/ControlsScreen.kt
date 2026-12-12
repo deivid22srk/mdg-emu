@@ -1,6 +1,5 @@
 package com.mdgemu.ui.screens
 
-import android.view.InputDevice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -167,7 +166,11 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
 
 @Composable
 private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
-    val gamepads = remember { connectedGamepads() }
+    // Lista ao vivo (fluxo do ViewModel): conectar/desconectar um
+    // controle atualiza aqui sem reabrir a tela. Antes era um
+    // `remember { connectedGamepads() }` — foto do momento em que a
+    // tela abriu.
+    val gamepads by viewModel.connectedGamepadNames.collectAsStateWithLifecycle()
 
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.controls_layout)) {
@@ -224,19 +227,6 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
             }
         }
     }
-}
-
-internal fun connectedGamepads(): List<String> {
-    return runCatching {
-        InputDevice.getDeviceIds().toList().mapNotNull { id ->
-            val device = InputDevice.getDevice(id) ?: return@mapNotNull null
-            val sources = device.sources
-            val hasGamepad =
-                (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                    (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-            if (hasGamepad) device.name else null
-        }.distinct()
-    }.getOrDefault(emptyList())
 }
 
 @Preview(name = "Controles — prévia", widthDp = 390, heightDp = 300)

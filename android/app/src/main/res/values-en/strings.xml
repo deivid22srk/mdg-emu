@@ -27,6 +27,7 @@
     <string name="action_skip">Skip</string>
 
     <string name="onboarding_welcome_title">Your games, your pace</string>
+    <string name="onboarding_page_indicator">Page %1$d of %2$d</string>
     <string name="onboarding_welcome_body">A library designed for a phone, with settings that really reach the emulation core.</string>
     <string name="onboarding_feature_library">A real library</string>
     <string name="onboarding_feature_library_body">Scans the chosen folder, finds .exe files and uses local covers when available.</string>

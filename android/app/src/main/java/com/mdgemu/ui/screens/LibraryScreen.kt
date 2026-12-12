@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -201,7 +202,7 @@ fun LibraryScreen(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.library_title)) },
+                title = { Text(stringResource(R.string.library_title), modifier = Modifier.semantics { heading() }) },
                 subtitle = {
                     Text(
                         text = when (val state = library) {
@@ -558,11 +559,12 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                                 .toggleable(
                                     value = state.keepSource,
                                     onValueChange = { viewModel.setInstallKeepSource(it) },
-                                ),
+                                )
+                                .semantics(mergeDescendants = true) {},
                         ) {
                             Checkbox(
                                 checked = state.keepSource,
-                                onCheckedChange = { viewModel.setInstallKeepSource(it) },
+                                onCheckedChange = null,
                             )
                             Text(
                                 text = stringResource(R.string.install_keep_source),

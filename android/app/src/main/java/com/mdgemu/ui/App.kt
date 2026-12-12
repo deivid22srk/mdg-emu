@@ -247,14 +247,21 @@ private fun MainShell(
                             wide = wide,
                             onOpenGame = { game ->
                                 viewModel.selectGame(game)
-                                navController.navigate(Routes.DETAILS)
+                                // launchSingleTop: sem ele, tocar em dois
+                                // jogos empilha dois DETAILS; voltar
+                                // passaria por um DETAILS velho.
+                                navController.navigate(Routes.DETAILS) {
+                                    launchSingleTop = true
+                                }
                             },
                             onOpenSettings = { navController.navigateTop(Routes.SETTINGS) },
                             onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
                             onOpenControls = { navController.navigateTop(Routes.CONTROLS) },
                             onConvert = { item ->
                                 viewModel.requestConvert(item)
-                                navController.navigate(Routes.CONVERT)
+                                navController.navigate(Routes.CONVERT) {
+                                    launchSingleTop = true
+                                }
                             },
                         )
                     }
@@ -279,11 +286,25 @@ private fun MainShell(
                             onBack = { navController.popBackStack() },
                             onPlay = { game ->
                                 viewModel.prepareGame(game)
-                                navController.navigate(Routes.GAME)
+                                navController.navigate(Routes.GAME) {
+                                    launchSingleTop = true
+                                }
                             },
-                            onOpenGameSettings = { navController.navigate(Routes.GAME_SETTINGS) },
-                            onOpenControls = { navController.navigate(Routes.CONTROLS) },
-                            onOpenSaves = { navController.navigate(Routes.SAVES) },
+                            onOpenGameSettings = {
+                                navController.navigate(Routes.GAME_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenControls = {
+                                navController.navigate(Routes.CONTROLS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenSaves = {
+                                navController.navigate(Routes.SAVES) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenFolders = { navController.navigateTop(Routes.FOLDERS) },
                         )
                     }
@@ -318,7 +339,11 @@ private fun MainShell(
                                         navController.navigateTop(Routes.SETTINGS)
                                     }
                                 },
-                                onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                                onOpenAbout = {
+                                    navController.navigate(Routes.ABOUT) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenFolders = {
                                     navController.navigate(Routes.FOLDERS) {
                                         launchSingleTop = true

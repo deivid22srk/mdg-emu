@@ -47,6 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -119,7 +121,7 @@ fun ConvertScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.convert_title)) },
+                title = { Text(stringResource(R.string.convert_title), modifier = Modifier.semantics { heading() }) },
                 navigationIcon = {
                     IconButton(onClick = onBackPressed) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
@@ -231,16 +233,12 @@ private fun ConvertEditing(
         }
         item(key = "convert_name") {
             Column {
-                Text(
-                    text = stringResource(R.string.convert_name_label),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 OutlinedTextField(
                     value = state.gameName,
                     onValueChange = { viewModel.setConvertName(it) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    label = { Text(stringResource(R.string.convert_name_label)) },
                     placeholder = { Text(state.detectedName) },
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.xs))

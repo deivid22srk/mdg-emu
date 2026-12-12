@@ -33,6 +33,7 @@
 
     <!-- Onboarding -->
     <string name="onboarding_welcome_title">Seu jogo, no seu ritmo</string>
+    <string name="onboarding_page_indicator">Página %1$d de %2$d</string>
     <string name="onboarding_welcome_body">Uma biblioteca pensada para o celular, com ajustes que realmente chegam ao núcleo de emulação.</string>
     <string name="onboarding_feature_library">Biblioteca de verdade</string>
     <string name="onboarding_feature_library_body">Varre a pasta escolhida, encontra os .exe e usa capas locais quando existem.</string>

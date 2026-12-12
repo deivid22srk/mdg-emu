@@ -196,7 +196,7 @@ jobs:
 
       - name: Lint e testes unitários
         working-directory: android
-        run: ./gradlew --no-daemon --stacktrace lintDebug testDebugUnitTest
+        run: ./gradlew --no-daemon --stacktrace lintDebug testDebugUnitTest detektDesign
 
       - name: build APK debug
         working-directory: android

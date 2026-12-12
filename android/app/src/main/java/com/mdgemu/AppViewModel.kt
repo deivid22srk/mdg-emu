@@ -33,9 +33,12 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -68,6 +71,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Estado da instalação de um jogo (ver [InstallState]). */
     var installState: InstallState by mutableStateOf(InstallState.Idle)
         private set
+
+    /**
+     * Fonte da lista de gamepads (ponto de injeção p/ testes: por padrão
+     * escaneia os [InputDevice] reais; testes trocam por um fake e chamam
+     * [refreshGamepads]). Declarado antes de [_connectedGamepadNames],
+     * que o usa no valor inicial.
+     */
+    @androidx.annotation.VisibleForTesting
+    var gamepadScanner: () -> List<String> = PhysicalGamepad::scan
+
+    /**
+     * Gamepads físicos conectados no momento (nomes), para a UI mostrar
+     * quem está conectado e para o [GameScreen] esconder o overlay virtual.
+     * Atualizado por [refreshGamepads], que o [MainActivity] chama quando
+     * um dispositivo de entrada entra/sai/muda — sem polling. O fluxo só
+     * reemite quando a lista muda de verdade, então o overlay não pisca.
+     */
+    private val _connectedGamepadNames =
+        MutableStateFlow(gamepadScanner())
+    val connectedGamepadNames: StateFlow<List<String>> = _connectedGamepadNames.asStateFlow()
+
+    /** `true` quando há pelo menos um gamepad físico conectado. */
+    val physicalGamepadConnected: StateFlow<Boolean> = _connectedGamepadNames
+        .map { it.isNotEmpty() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = _connectedGamepadNames.value.isNotEmpty(),
+        )
+
+    /**
+     * A UI do jogo está capturando o gamepad físico (drawer aberto ou
+     * diálogo de entrada de nome aberto): os eventos vão para a UI
+     * (navegação/voltar) em vez do guest. O [GameScreen] mantém este
+     * valor; o [MainActivity] lê em [GamepadInput.routeToGuest].
+     */
+    private val _gamepadUiCapture = MutableStateFlow(false)
+    val gamepadUiCapture: StateFlow<Boolean> = _gamepadUiCapture.asStateFlow()
+
+    fun setGamepadUiCapture(active: Boolean) {
+        _gamepadUiCapture.value = active
+    }
+
+    /** Re-escaneia os gamepads físicos (chamado ao conectar/desconectar). */
+    fun refreshGamepads() {
+        _connectedGamepadNames.value = gamepadScanner()
+    }
 
     /** Pedido de cancelamento da instalação em andamento. */
     private val installCancelled = AtomicBoolean(false)
