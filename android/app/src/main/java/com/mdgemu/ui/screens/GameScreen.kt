@@ -97,6 +97,10 @@ fun GameScreen(
     viewModel: AppViewModel,
     onGameMode: (Boolean) -> Unit,
     onExit: () -> Unit,
+    // Abrir a lista de perfis a partir do drawer (encerra o jogo — ver
+    // App.kt): o editor embutido no drawer morreu; os perfis vivem fora
+    // do jogo, na rota `controlProfiles`.
+    onOpenControlProfiles: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val session = viewModel.gameSession
@@ -225,6 +229,7 @@ fun GameScreen(
                 onResume = { resumeFromDrawer() },
                 onRestart = { restartFromDrawer() },
                 resumeFocusRequester = drawerFocusRequester,
+                onOpenControlProfiles = onOpenControlProfiles,
                 onExit = {
                     viewModel.exitGame()
                     onExit()

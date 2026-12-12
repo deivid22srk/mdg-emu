@@ -52,19 +52,17 @@ class GamepadNavigationTest {
     }
 
     @Test
-    fun `back on an edit page returns to Controls`() {
-        assertEquals(GameDrawerPage.Controls, drawerBackTarget(GameDrawerPage.EditGamepad))
-        assertEquals(GameDrawerPage.Controls, drawerBackTarget(GameDrawerPage.EditKeyboard))
-    }
-
-    @Test
-    fun `back on any other drawer page returns to the list`() {
+    fun `back on any drawer page returns to the list`() {
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Performance))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Controls))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Video))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Game))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.System))
     }
+
+    // O editor embutido morreu (frente 2): não há mais páginas
+    // EditGamepad/EditKeyboard no drawer — os perfis vivem na rota
+    // `controlProfiles` (ver Routes.CONTROL_PROFILES).
 
     // --- Voltar na conversão (ConvertScreen BackHandler) ---
 

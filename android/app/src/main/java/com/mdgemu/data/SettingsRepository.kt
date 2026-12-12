@@ -115,6 +115,45 @@ class SettingsRepository(private val context: Context) {
         else prefs[KEY_GAMEPAD_LAYOUT] = encodeGamepadLayout(layout)
     }
 
+    // ---- Perfis de controles (ver data/ControlProfiles.kt) ----
+
+    /** Guarda a lista de perfis (o padrão embutido não é guardado). */
+    suspend fun setControlProfiles(profiles: List<ControlProfile>) = edit { prefs ->
+        val stored = profiles.filterNot { it.id == DEFAULT_PROFILE_ID }
+        if (stored.isEmpty()) prefs.remove(KEY_CONTROL_PROFILES)
+        else prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(stored)
+    }
+
+    /** Perfil ativo global de um modo (`null` = voltar ao padrão do modo). */
+    suspend fun setGlobalActiveProfile(mode: ControlMode, profileId: String?) = edit { prefs ->
+        val all = decodeStringMap(prefs[KEY_ACTIVE_PROFILE_BY_MODE]).toMutableMap()
+        if (profileId.isNullOrBlank()) all.remove(mode.id) else all[mode.id] = profileId
+        prefs[KEY_ACTIVE_PROFILE_BY_MODE] = encodeStringMap(all)
+    }
+
+    /** Perfil ativo de um jogo (`null` = voltar ao ativo global do modo). */
+    suspend fun setGameActiveProfile(gameKey: String, profileId: String?) = edit { prefs ->
+        val all = decodeStringMap(prefs[KEY_ACTIVE_PROFILE_BY_GAME]).toMutableMap()
+        if (profileId.isNullOrBlank()) all.remove(gameKey) else all[gameKey] = profileId
+        prefs[KEY_ACTIVE_PROFILE_BY_GAME] = encodeStringMap(all)
+    }
+
+    /**
+     * Atualiza lista + ativos dos perfis numa só escrita (usado ao apagar
+     * um perfil, quando os ativos que apontavam para ele caem juntos).
+     */
+    suspend fun updateControlProfileState(
+        profiles: List<ControlProfile>,
+        activeByMode: Map<String, String>,
+        activeByGame: Map<String, String>,
+    ) = edit { prefs ->
+        val stored = profiles.filterNot { it.id == DEFAULT_PROFILE_ID }
+        if (stored.isEmpty()) prefs.remove(KEY_CONTROL_PROFILES)
+        else prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(stored)
+        prefs[KEY_ACTIVE_PROFILE_BY_MODE] = encodeStringMap(activeByMode)
+        prefs[KEY_ACTIVE_PROFILE_BY_GAME] = encodeStringMap(activeByGame)
+    }
+
     suspend fun setFolder(uri: String) = edit { prefs ->
         prefs[KEY_GAME_FOLDER] = uri
         prefs[KEY_ONBOARDING_DONE] = true
@@ -188,6 +227,13 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_RECENT_GAMES] = encodeList(migrated.recentGames)
             prefs[KEY_OVERRIDES] = encodeOverrides(migrated.gameOverrides)
             prefs[KEY_EXE_OVERRIDES] = encodeStringMap(migrated.exeOverrides)
+            prefs[KEY_ACTIVE_PROFILE_BY_GAME] = encodeStringMap(
+                buildMap {
+                    decodeStringMap(prefs[KEY_ACTIVE_PROFILE_BY_GAME]).forEach { (key, value) ->
+                        putIfAbsent(com.mdgemu.GameGrouping.groupKeyOf(key), value)
+                    }
+                },
+            )
             if (migrated.lastExe == null) prefs.remove(KEY_LAST_EXE)
             else prefs[KEY_LAST_EXE] = migrated.lastExe
             prefs[KEY_GROUP_KEYS_MIGRATED] = true
@@ -254,6 +300,10 @@ class SettingsRepository(private val context: Context) {
         recentFolders = decodeList(prefs[KEY_RECENT_FOLDERS]),
         gameOverrides = decodeOverrides(prefs[KEY_OVERRIDES]),
         exeOverrides = decodeStringMap(prefs[KEY_EXE_OVERRIDES]),
+        controlProfiles = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES])
+            .ifEmpty { listOf(defaultControlProfile(ControlMode.fromId(prefs[KEY_CONTROL_MODE]))) },
+        activeProfileByMode = decodeStringMap(prefs[KEY_ACTIVE_PROFILE_BY_MODE]),
+        activeProfileByGame = decodeStringMap(prefs[KEY_ACTIVE_PROFILE_BY_GAME]),
     )
 
     companion object {
@@ -293,6 +343,9 @@ class SettingsRepository(private val context: Context) {
         private val KEY_OVERRIDES = stringPreferencesKey("game_overrides")
         private val KEY_EXE_OVERRIDES = stringPreferencesKey("game_executables")
         private val KEY_GROUP_KEYS_MIGRATED = booleanPreferencesKey("group_keys_migrated")
+        private val KEY_CONTROL_PROFILES = stringPreferencesKey("control_profiles")
+        private val KEY_ACTIVE_PROFILE_BY_MODE = stringPreferencesKey("active_profile_by_mode")
+        private val KEY_ACTIVE_PROFILE_BY_GAME = stringPreferencesKey("active_profile_by_game")
 
         private fun encodeList(values: List<String>): String =
             JSONArray(values).toString()

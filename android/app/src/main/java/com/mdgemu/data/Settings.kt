@@ -46,6 +46,16 @@ data class AppSettings(
     /** Overrides por jogo (cpu/fps/resolução/tamanho do touch/args/modo/layouts). */
     val gameOverrides: Map<String, GameOverrides> = emptyMap(),
     /**
+     * Perfis de controles ([ControlProfile]): a lista guardada. Vazia =
+     * só o padrão embutido ([defaultControlProfile]) — o repositório
+     * injeta o padrão ao ler, então a UI nunca vê a lista vazia.
+     */
+    val controlProfiles: List<ControlProfile> = emptyList(),
+    /** Perfil ativo global por modo: modo ([ControlMode.id]) → profileId. */
+    val activeProfileByMode: Map<String, String> = emptyMap(),
+    /** Perfil ativo por jogo: gameKey → profileId (vence o global). */
+    val activeProfileByGame: Map<String, String> = emptyMap(),
+    /**
      * Executável escolhido por jogo: chave = pasta do jogo ([GameEntry.groupKey]),
      * valor = caminho relativo do `.exe` selecionado. Sem entrada = o padrão
      * do scanner (o `.exe` principal da pasta).
