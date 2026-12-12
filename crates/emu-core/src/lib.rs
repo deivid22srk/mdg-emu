@@ -2891,6 +2891,16 @@ pub struct Machine {
     /// Histograma dos endereços de retorno dos `Present` do guest
     /// (diagnóstico `EMU_PRESENT_RET=1`).
     pub present_ret_hist: std::collections::HashMap<u32, u64>,
+    /// Modo JIT-only (`EMU_JIT_ONLY=1`): nenhuma instrução pode executar no
+    /// interpretador, nem como fallback. Instrução sem suporte no JIT (ou
+    /// JIT indisponível neste host) para com erro claro com endereço e
+    /// opcode, em vez de cair no interpretador. Incompatível com
+    /// `verify_jit` (o verify reexecuta o interpretador por construção).
+    pub jit_only: bool,
+    /// Total de instruções executadas pelo interpretador (loop principal,
+    /// `call_guest` e replay do verify). É a prova do zero-interpretado:
+    /// num run com `jit_only`, este contador tem que terminar em 0.
+    pub interp_instructions: u64,
     /// Modo de verificação: compara o JIT com o interpretador bloco a bloco.
     pub verify_jit: bool,
     /// Variante `EMU_JIT_VERIFY_NOSKIP` do verify: não pula a comparação
@@ -3540,6 +3550,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             ret_hist: std::collections::HashMap::new(),
             frame_hist: std::collections::HashMap::new(),
             present_ret_hist: std::collections::HashMap::new(),
+            jit_only: false,
+            interp_instructions: 0,
             verify_jit: false,
             verify_noskip: false,
             verify_noskip_snap: false,
@@ -4460,6 +4472,39 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     }
 
     /// Redimensiona a tela virtual e o backend gráfico (janela X11).
+    /// Bytes da instrução em `regs.eip` (até o comprimento decodificado,
+    /// ou o 1º byte se o decode falhar) em hex espaçado, para o erro do
+    /// modo JIT-only. String vazia se nem o 1º byte for legível.
+    fn opcode_bytes_at_eip(&self) -> String {
+        let mut bytes = [0u8; 15];
+        if self.mem.read(self.regs.eip, &mut bytes).is_err() {
+            return String::new();
+        }
+        let len = match emu_cpu::decode::decode(&bytes, &self.regs) {
+            Ok((_, n)) if n > 0 => (n as usize).min(15),
+            _ => 1,
+        };
+        bytes[..len]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Erro do modo JIT-only ao alcançar uma instrução que o JIT não
+    /// executou: endereço, opcode e o motivo (tipo de falha), sem cair
+    /// no interpretador. `motivo` distingue "sem suporte na tradução"
+    /// de "JIT indisponível neste host".
+    fn jit_only_unsupported_error(&self, motivo: &str) -> EmuError {
+        let opcode = self.opcode_bytes_at_eip();
+        EmuError::Internal(format!(
+            "JIT-only: {motivo} em eip={:#010x} opcode=[{opcode}] \
+             (interp_instructions={} — nenhum fallback para o interpretador \
+             é permitido com EMU_JIT_ONLY=1)",
+            self.regs.eip, self.interp_instructions
+        ))
+    }
+
     pub fn resize_display(&mut self, width: u32, height: u32) -> EmuResult<()> {
         if width > 0 && height > 0 {
             self.display = (width, height);
@@ -4480,6 +4525,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// [`THREAD_SLICE`] instruções, simulando a concorrência do Windows (o jogo
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
+        // JIT-only × verify são mutuamente exclusivos por construção: o
+        // verify reexecuta cada bloco no interpretador para comparar.
+        if self.jit_only && self.verify_jit {
+            self.fault_eip = self.regs.eip;
+            return Err(EmuError::Internal(
+                "EMU_JIT_ONLY=1 é incompatível com EMU_JIT_VERIFY=1: o modo \
+                 JIT-only proíbe executar qualquer instrução no interpretador, \
+                 e o verify depende dele para comparar bloco a bloco"
+                    .into(),
+            ));
+        }
         let mut executed = 0u64;
         let mut slice = 0u64;
         let mut last_status = 0u64;
@@ -5053,6 +5109,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 let mut logged =
                                     ReplayLogMem::new(&mut self.mem as &mut dyn GuestMemory);
                                 while guard < covered {
+                                    self.interp_instructions += 1;
                                     if self
                                         .interp
                                         .step(&mut self.regs, &mut logged)
@@ -5219,6 +5276,23 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             } else {
                 None
             };
+            // JIT-only: chegar aqui significa que o JIT não executou esta
+            // instrução (sem tradução/suporte, bailout de memória, bytes
+            // ilegíveis ou JIT indisponível neste host). Proibido delegar
+            // ao interpretador: parar com endereço + opcode. O contador
+            // `interp_instructions` prova o zero — ele só anda depois
+            // desta guarda.
+            if self.jit_only {
+                self.fault_eip = self.regs.eip;
+                let motivo = if self.jit.is_none() {
+                    "JIT indisponível neste host (o JIT x86→AArch64 só \
+                     executa em AArch64; em x86_64 ele é um stub)"
+                } else {
+                    "instrução sem suporte no JIT"
+                };
+                return Err(self.jit_only_unsupported_error(motivo));
+            }
+            self.interp_instructions += 1;
             let step_res = self.interp.step(&mut self.regs, &mut self.mem);
             if let Some(t) = prof_t0 {
                 self.prof_interp_ns += t.elapsed().as_nanos() as u64;
@@ -6004,6 +6078,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
 
     /// Faz o dump do histograma de opcodes (chamado no fim do orçamento).
     pub fn dump_op_stats(&self) {
+        eprintln!(
+            "[jit] interp_instructions={} jit_only={} instructions={}",
+            self.interp_instructions, self.jit_only, self.instructions
+        );
         if self.verify_jit {
             eprintln!(
                 "[verify] comparados: pulados_por_escrita_mem={} noskip_snaps={} noskip_gap={} noskip_lite={} coletados={}",
@@ -7351,6 +7429,28 @@ impl HleContext for Machine {
             } else {
                 None
             };
+            // JIT-only vale também dentro de `call_guest` (handlers SEH,
+            // DllMain, callbacks): sem tradução no JIT, erro claro em vez
+            // de interpretar — restaurando os registradores salvos como
+            // no braço de erro do `step` abaixo.
+            if self.jit_only {
+                self.fault_eip = cur_eip;
+                let motivo = if self.jit.is_none() {
+                    "JIT indisponível neste host (o JIT x86→AArch64 só \
+                     executa em AArch64; em x86_64 ele é um stub)"
+                } else {
+                    "instrução sem suporte no JIT (call_guest)"
+                };
+                let e = self.jit_only_unsupported_error(motivo);
+                self.regs.eip = saved_eip;
+                self.regs.esp = saved_esp;
+                self.regs.ebp = saved_ebp;
+                self.regs.ebx = saved_ebx;
+                self.regs.esi = saved_esi;
+                self.regs.edi = saved_edi;
+                return Err(e);
+            }
+            self.interp_instructions += 1;
             let step_res = self.interp.step(&mut self.regs, &mut self.mem);
             if let Some(t) = prof_t0 {
                 self.prof_interp_ns += t.elapsed().as_nanos() as u64;

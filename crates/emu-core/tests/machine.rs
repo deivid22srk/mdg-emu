@@ -1353,3 +1353,65 @@ fn device_copy_rects_limpa_5_args_como_o_d3d8_real() {
     assert_ne!(m.mem.read_u32(surf1_out).unwrap(), 0);
     assert_ne!(m.mem.read_u32(surf2_out).unwrap(), 0);
 }
+
+/// O contador prova quantas instruções o interpretador executou: sem JIT,
+/// `mov eax,40 ; add eax,2 ; hlt` são exatamente 3 passos interpretados.
+/// Valores esperados fixos (não derivados do código sob teste).
+#[test]
+fn contador_de_interpretadas_sem_jit() {
+    let mut m = emu_core::Machine::new().unwrap();
+    let code = [0xB8, 0x28, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x02, 0xF4];
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    let res = m.run(1000).unwrap();
+    assert_eq!(res, StepResult::Exit(0));
+    assert_eq!(m.regs.eax, 42);
+    assert_eq!(m.interp_instructions, 3);
+}
+
+/// Modo JIT-only sem JIT disponível neste host: a primeira instrução para
+/// com erro claro (endereço + opcode do `mov eax,40`), `fault_eip` aponta
+/// para ela e o contador fica em 0 — nada foi interpretado.
+#[test]
+fn jit_only_sem_jit_para_com_eip_opcode_e_zero_interpretadas() {
+    let mut m = emu_core::Machine::new().unwrap();
+    m.jit_only = true;
+    let code = [0xB8, 0x28, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x02, 0xF4];
+    write_code(&mut m, 0x1000, &code);
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    let err = m.run(1000).unwrap_err().to_string();
+    assert!(err.contains("JIT-only"), "erro: {err}");
+    assert!(err.contains("eip=0x00001000"), "erro: {err}");
+    assert!(err.contains("opcode=[b8 28 00 00 00]"), "erro: {err}");
+    assert_eq!(m.fault_eip, 0x1000);
+    assert_eq!(m.interp_instructions, 0);
+    assert_eq!(m.regs.eax, 0, "nenhuma instrução pode ter executado");
+}
+
+/// JIT-only × verify: o verify reexecuta no interpretador por construção,
+/// então a combinação é recusada antes de qualquer execução.
+#[test]
+fn jit_only_com_verify_eh_recusado() {
+    let mut m = emu_core::Machine::new().unwrap();
+    m.jit_only = true;
+    m.verify_jit = true;
+    write_code(&mut m, 0x1000, &[0x90, 0xF4]);
+    m.start(0x1000, 0x0030_0800);
+    let err = m.run(1000).unwrap_err().to_string();
+    assert!(err.contains("incompatível"), "erro: {err}");
+    assert_eq!(m.interp_instructions, 0);
+}

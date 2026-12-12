@@ -305,7 +305,14 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_HLE_TRACE").is_ok() {
         machine.hle_trace = true;
     }
-    if std::env::var("EMU_JIT").is_ok() {
+    // Modo JIT-only (`EMU_JIT_ONLY=1`): nenhuma instrução executa no
+    // interpretador. Implica o JIT; sem JIT neste host (x86_64: o JIT
+    // x86→AArch64 é um stub fora de AArch64), falha clara já aqui, em
+    // vez de rodar interpretado em silêncio.
+    if std::env::var("EMU_JIT_ONLY").is_ok() {
+        machine.jit_only = true;
+    }
+    if std::env::var("EMU_JIT").is_ok() || machine.jit_only {
         machine.enable_jit(true);
         println!(
             "JIT: {}",
@@ -315,6 +322,14 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 "indisponível (interpretador)"
             }
         );
+        if machine.jit_only && machine.jit.is_none() {
+            return Err(emu_api::EmuError::Internal(format!(
+                "EMU_JIT_ONLY=1, mas o JIT está indisponível neste host \
+                 (arch={}): o JIT x86→AArch64 só executa em AArch64 — \
+                 rode num runner ubuntu-24.04-arm ou no celular",
+                std::env::consts::ARCH
+            )));
+        }
     }
     if std::env::var("EMU_DUMP").is_ok() {
         use emu_api::memory::GuestMemory;
@@ -746,6 +761,13 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     // o código depois do match nunca rodaria no fim de orçamento (o caso
     // normal de validação). Sem engine, não há `pump()`: os contadores já
     // refletem tudo o que foi empurrado.
+    // Prova do zero-interpretado (não depende de env): total de
+    // instruções executadas pelo interpretador nesta run.
+    eprintln!(
+        "[jit] interp_instructions={} jit_only={} instructions={}",
+        machine.interp_instructions, machine.jit_only, machine.instructions
+    );
+
     if std::env::var("EMU_AUDIO_LOG").is_ok() {
         eprintln!(
             "[audio] frames_pushed={} pushes={} global_frames={} global_pushes={}",
