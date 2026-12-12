@@ -1446,3 +1446,38 @@ fn fake_mouse_injeta_move_down_up() {
     assert!(m.msg_queue.contains(&(0x0001_0000, 0x0202, 0, lp)));
     assert!(m.fake_mouse.is_empty(), "entrada devia ser consumida");
 }
+
+/// Mouse real (host/JNI → `emu-input`): o poll do loop principal posta
+/// WM_MOUSEMOVE na mudança de posição e WM_LBUTTONDOWN/UP na transição
+/// do botão — o caminho dos menus por mouse no Android.
+#[test]
+fn mouse_real_posta_move_e_clique() {
+    emu_input::reset_all();
+    let mut m = emu_core::Machine::new().unwrap();
+    write_code(&mut m, 0x1000, &[0xEB, 0xFE]); // jmp $
+    m.mem
+        .map_region(
+            0x0030_0000,
+            0x2000,
+            emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+        )
+        .unwrap();
+    m.start(0x1000, 0x0030_0800);
+    m.main_hwnd = 0x0001_0000;
+    m.frames = 1;
+    emu_input::set_mouse_pos(120, 60);
+    emu_input::set_mouse_button(0, true);
+    let _ = m.run(200_000);
+    let lp = 120u32 | (60u32 << 16);
+    assert!(
+        m.msg_queue.contains(&(0x0001_0000, 0x0200, 0, lp)),
+        "fila: {:?}",
+        m.msg_queue
+    );
+    assert!(m.msg_queue.contains(&(0x0001_0000, 0x0201, 1, lp)));
+    // Liberar e rodar mais: deve postar o UP.
+    emu_input::set_mouse_button(0, false);
+    let _ = m.run(200_000);
+    assert!(m.msg_queue.contains(&(0x0001_0000, 0x0202, 0, lp)));
+    emu_input::reset_all();
+}

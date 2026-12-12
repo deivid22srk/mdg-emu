@@ -3166,6 +3166,10 @@ pub struct Machine {
     /// selecionam por mouse (sb4.exe) não têm como ser clicados em
     /// capturas/testes sem isto.
     pub fake_mouse: Vec<(u64, u32, u32)>,
+    /// Última posição/botões do mouse real já postados ao guest pelo
+    /// poll do loop principal (diff → `WM_MOUSEMOVE`/`WM_*BUTTON*`).
+    mouse_prev_pos: Option<(i32, i32)>,
+    mouse_prev_buttons: [bool; 3],
     /// Quadros apresentados (estatística).
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
@@ -3742,6 +3746,8 @@ fn parse_fake_mouse() -> Vec<(u64, u32, u32)> {
             instructions: 0,
             fake_keys: Self::parse_fake_keys(),
             fake_mouse: Self::parse_fake_mouse(),
+            mouse_prev_pos: None,
+            mouse_prev_buttons: [false; 3],
             frames: 0,
             jit: None,
             gpu: None,
@@ -4879,6 +4885,47 @@ fn parse_fake_mouse() -> Vec<(u64, u32, u32)> {
                                     i += 1;
                                 }
                             }
+                        }
+                    }
+                    // Mouse real (toque no Android via JNI → `emu-input`):
+                    // posição/botões novos viram mensagens de janela —
+                    // é o caminho dos menus por mouse (o WndProc guarda a
+                    // posição do WM_MOUSEMOVE e o clique lê o botão).
+                    {
+                        let hwnd = self.main_hwnd();
+                        if hwnd != 0 {
+                            if let Some(pos) = emu_input::mouse_pos() {
+                                if self.mouse_prev_pos != Some(pos) {
+                                    self.mouse_prev_pos = Some(pos);
+                                    let lp = (pos.0 as u32 & 0xFFFF)
+                                        | (((pos.1 as u32) & 0xFFFF) << 16);
+                                    self.msg_queue.push_back((hwnd, 0x0200, 0, lp));
+                                }
+                            }
+                            let cur = [
+                                emu_input::mouse_button_pressed(0),
+                                emu_input::mouse_button_pressed(1),
+                                emu_input::mouse_button_pressed(2),
+                            ];
+                            for i in 0..3 {
+                                if cur[i] != self.mouse_prev_buttons[i] {
+                                    let (dm, um, flag) = match i {
+                                        0 => (0x0201, 0x0202, 1),
+                                        1 => (0x0204, 0x0205, 2),
+                                        _ => (0x0207, 0x0208, 4),
+                                    };
+                                    let (px, py) =
+                                        self.mouse_prev_pos.unwrap_or((0, 0));
+                                    let lp = (px as u32 & 0xFFFF)
+                                        | (((py as u32) & 0xFFFF) << 16);
+                                    if cur[i] {
+                                        self.msg_queue.push_back((hwnd, dm, flag, lp));
+                                    } else {
+                                        self.msg_queue.push_back((hwnd, um, 0, lp));
+                                    }
+                                }
+                            }
+                            self.mouse_prev_buttons = cur;
                         }
                     }
                 }
@@ -7116,6 +7163,18 @@ impl HleContext for Machine {
 
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
         self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        emu_input::mouse_pos()
+    }
+
+    fn set_cursor_pos(&mut self, x: i32, y: i32) {
+        emu_input::set_mouse_pos(x, y);
+    }
+
+    fn mouse_button(&self, index: usize) -> bool {
+        emu_input::mouse_button_pressed(index)
     }
 
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {

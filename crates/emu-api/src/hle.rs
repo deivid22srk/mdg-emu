@@ -167,6 +167,21 @@ pub trait HleContext {
 
     /// Enfileira uma mensagem sintética `(hwnd, msg, wparam, lparam)`.
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32);
+
+    /// Posição absoluta atual do cursor (coords do cliente), se o host
+    /// (toque no Android) ou um `SetCursorPos` do guest já o posicionou.
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Define a posição absoluta do cursor. Padrão: não faz nada.
+    fn set_cursor_pos(&mut self, _x: i32, _y: i32) {}
+
+    /// Botão do mouse real pressionado agora (0=esquerdo, 1=direito,
+    /// 2=meio). Padrão: nenhum.
+    fn mouse_button(&self, _index: usize) -> bool {
+        false
+    }
     /// Retira a próxima mensagem da fila.
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)>;
 

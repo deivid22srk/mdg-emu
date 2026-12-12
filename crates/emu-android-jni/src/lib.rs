@@ -1407,6 +1407,25 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
     emu_input::set_key(dik as u8, pressed == JNI_TRUE);
 }
 
+/// `nativeMouse(x, y, buttons)`: posição absoluta do cursor (coords do
+/// cliente do guest) + máscara de botões (bit 0 = esquerdo, bit 1 =
+/// direito, bit 2 = meio). Vai para o estado compartilhado de
+/// `emu-input`; o loop principal do núcleo posta
+/// `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP` ao guest quando muda.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouse(
+    _env: JNIEnv,
+    _this: JClass,
+    x: jint,
+    y: jint,
+    buttons: jint,
+) {
+    emu_input::set_mouse_pos(x, y);
+    emu_input::set_mouse_button(0, buttons & 1 != 0);
+    emu_input::set_mouse_button(1, buttons & 2 != 0);
+    emu_input::set_mouse_button(2, buttons & 4 != 0);
+}
+
 /// `nativeLastError() -> String`: motivo da última falha de início ("" se
 /// nenhuma). O diálogo de erro mostra esse texto como detalhe.
 #[no_mangle]

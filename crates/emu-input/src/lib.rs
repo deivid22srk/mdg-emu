@@ -10,7 +10,7 @@
 /// enquanto o crate é um esqueleto).
 pub use emu_api as api;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// Analógico esquerdo — espelha `EmuInput.STICK_LEFT`.
@@ -119,6 +119,12 @@ static MOUSE_DX: AtomicU32 = AtomicU32::new(0);
 static MOUSE_DY: AtomicU32 = AtomicU32::new(0);
 static MOUSE_DZ: AtomicU32 = AtomicU32::new(0);
 static MOUSE_BUTTONS: Mutex<[bool; 8]> = Mutex::new([false; 8]);
+/// Posição absoluta do cursor (coords do cliente do guest), definida
+/// pelo host (JNI/toque no Android ou `SetCursorPos` do guest).
+/// `MOUSE_POS_SET` distingue "nunca posicionado" de `(0,0)` real.
+static MOUSE_X: AtomicU32 = AtomicU32::new(0);
+static MOUSE_Y: AtomicU32 = AtomicU32::new(0);
+static MOUSE_POS_SET: AtomicBool = AtomicBool::new(false);
 
 /// Teclas seguradas via `EMU_KEYS` (lista de códigos DIK em hexadecimal,
 /// separados por vírgula — ex. `EMU_KEYS=1c,39` segura Enter e Espaço).
@@ -345,6 +351,39 @@ pub fn move_mouse(dx: i32, dy: i32, dz: i32) {
     MOUSE_DZ.fetch_add(dz as u32, Ordering::Relaxed);
 }
 
+/// Define a posição absoluta do cursor (coords do cliente do guest).
+/// Acumula o delta no movimento relativo (`move_mouse`) para jogos
+/// DirectInput lerem o arrasto pelo caminho relativo de sempre.
+pub fn set_mouse_pos(x: i32, y: i32) {
+    if MOUSE_POS_SET.load(Ordering::Relaxed) {
+        let dx = x.wrapping_sub(MOUSE_X.load(Ordering::Relaxed) as i32);
+        let dy = y.wrapping_sub(MOUSE_Y.load(Ordering::Relaxed) as i32);
+        move_mouse(dx, dy, 0);
+    }
+    MOUSE_X.store(x as u32, Ordering::Relaxed);
+    MOUSE_Y.store(y as u32, Ordering::Relaxed);
+    MOUSE_POS_SET.store(true, Ordering::Relaxed);
+}
+
+/// Posição absoluta atual do cursor, se já foi posicionado alguma vez
+/// (host ou `SetCursorPos` do guest via `Machine`).
+pub fn mouse_pos() -> Option<(i32, i32)> {
+    if MOUSE_POS_SET.load(Ordering::Relaxed) {
+        Some((
+            MOUSE_X.load(Ordering::Relaxed) as i32,
+            MOUSE_Y.load(Ordering::Relaxed) as i32,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Botão do mouse pressionado agora (sem consumir nada — índices como
+/// os de `set_mouse_button`).
+pub fn mouse_button_pressed(index: usize) -> bool {
+    index < 8 && MOUSE_BUTTONS.lock().unwrap()[index]
+}
+
 /// Registra um botão do mouse pressionado (`true`) ou liberado (`false`).
 /// Índices 0..8 (0 = esquerdo, 1 = direito, 2 = meio, resto = extras).
 pub fn set_mouse_button(index: usize, pressed: bool) {
@@ -452,6 +491,9 @@ pub fn reset_all() {
     MOUSE_DY.store(0, Ordering::Relaxed);
     MOUSE_DZ.store(0, Ordering::Relaxed);
     *MOUSE_BUTTONS.lock().unwrap() = [false; 8];
+    MOUSE_X.store(0, Ordering::Relaxed);
+    MOUSE_Y.store(0, Ordering::Relaxed);
+    MOUSE_POS_SET.store(false, Ordering::Relaxed);
     *BUTTONS.lock().unwrap() = [false; BUTTON_COUNT];
     LEFT_X.store(0, Ordering::Relaxed);
     LEFT_Y.store(0, Ordering::Relaxed);

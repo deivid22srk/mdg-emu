@@ -1067,11 +1067,15 @@ fn set_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // GetCursorPos(lpPoint): devolve a posição guardada pelo SetCursorPos;
-    // nunca movido, devolve o centro do display (comportamento antigo).
+    // GetCursorPos(lpPoint): devolve a posição do mouse real (host) se
+    // houver; senão a guardada pelo SetCursorPos; nunca movido, o centro
+    // do display (comportamento antigo).
     let pt = ctx.arg32(0)?;
     if pt != 0 {
-        let (x, y) = match *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) {
+        let (x, y) = match ctx
+            .cursor_pos()
+            .or_else(|| *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()))
+        {
             Some((x, y)) => (x, y),
             None => {
                 let (w, h) = ctx.display_size();
@@ -1090,6 +1094,7 @@ fn set_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let x = ctx.arg32(0)? as i32;
     let y = ctx.arg32(1)? as i32;
     *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+    ctx.set_cursor_pos(x, y);
     Ok(1)
 }
 
@@ -2114,11 +2119,29 @@ fn bring_window_to_top(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(auto_key_state(ctx.arg32(0)?))
+    Ok(key_state_with_mouse(ctx, ctx.arg32(0)?))
 }
 
 fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(auto_key_state(ctx.arg32(0)?))
+    Ok(key_state_with_mouse(ctx, ctx.arg32(0)?))
+}
+
+/// Estado de tecla com o mouse real por cima: botões do mouse
+/// (VK_LBUTTON=1/VK_RBUTTON=2/VK_MBUTTON=4) vêm do estado do host;
+/// o resto segue o pulso de diagnóstico (`EMU_AUTOENTER`/`EMU_AUTOCLICK`).
+fn key_state_with_mouse(ctx: &dyn HleContext, vk: u32) -> u32 {
+    let btn = match vk {
+        0x01 => Some(0),
+        0x02 => Some(1),
+        0x04 => Some(2),
+        _ => None,
+    };
+    if let Some(i) = btn {
+        if ctx.mouse_button(i) {
+            return 0x8000;
+        }
+    }
+    auto_key_state(vk)
 }
 
 // ---- Teclado/clipboard/menu/janela: stubs para a UI do instalador ----
