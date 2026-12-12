@@ -194,8 +194,11 @@ tasks.register("detektDesign") {
     // Caminhos capturados em tempo de configuração: acessar `project` dentro
     // do doLast (tempo de execução) quebra o configuration cache do Gradle 9
     // (run 49034146746). File é serializável, Project não.
-    val projectDirFile = projectDir
-    val baselineFile = rootProject.file("config/detekt/detektDesign-baseline.txt")
+    // A baseline vive na raiz do repo (config/detekt/), junto com o
+    // detekt.yml — NÃO em android/config/. E as chaves da baseline são
+    // relativas a android/ ("app/src/..."), então o rel também é.
+    val gradleRootDir = rootProject.projectDir
+    val baselineFile = File(gradleRootDir.parentFile, "config/detekt/detektDesign-baseline.txt")
     doLast {
         val baseline = mutableMapOf<String, Int>()
         if (baselineFile.isFile) {
@@ -230,10 +233,10 @@ tasks.register("detektDesign") {
         // Agrupa por arquivo+trecho para comparar com a baseline (números de
         // linha mudam; a contagem por trecho não).
         val found = mutableMapOf<String, MutableList<String>>()
-        val srcDir = projectDirFile.resolve("src/main/java")
+        val srcDir = gradleRootDir.resolve("app/src/main/java")
         srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" && !it.path.contains("/ui/theme/") }.forEach { f ->
             val text = f.readText()
-            val rel = f.relativeTo(projectDirFile).path
+            val rel = f.relativeTo(gradleRootDir).path
             patterns.forEach { (label, regex) ->
                 regex.findAll(text).forEach { match ->
                     val line = text.substring(0, match.range.first).count { it == '\n' } + 1

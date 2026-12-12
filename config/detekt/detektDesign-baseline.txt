@@ -31,7 +31,9 @@ app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	1.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	10.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	24.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	40.dp	1
+app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	48.dp	2
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	5.dp	2
+app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	48.dp	2
 app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	5.dp	1
 app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	8.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	1.dp	3
