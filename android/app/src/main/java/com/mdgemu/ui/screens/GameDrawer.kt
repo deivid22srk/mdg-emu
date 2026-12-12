@@ -46,6 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +85,17 @@ enum class GameDrawerPage {
 }
 
 /**
+ * Para onde o voltar vai com o drawer aberto: `null` = fechar o drawer
+ * (nível 1); edição volta para Controles; qualquer outra página volta
+ * para a lista. Função pura para o teste de unidade fixar a ordem.
+ */
+internal fun drawerBackTarget(page: GameDrawerPage): GameDrawerPage? = when (page) {
+    GameDrawerPage.List -> null
+    GameDrawerPage.EditGamepad, GameDrawerPage.EditKeyboard -> GameDrawerPage.Controls
+    else -> GameDrawerPage.List
+}
+
+/**
  * Conteúdo do drawer do jogo ([ModalNavigationDrawer], aberto pela
  * [GameScreen]). Nível 1 é a lista de categorias; nível 2 é a tela da
  * categoria, com seta de voltar para a lista (ou para Controles, no caso
@@ -104,6 +117,10 @@ fun GameDrawerSheet(
     onResume: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    // Foco inicial do drawer (Retomar), pedido pelo GameScreen quando o
+    // drawer abre — sem ele, o D-pad do gamepad não opera o drawer até
+    // um primeiro toque na tela.
+    resumeFocusRequester: FocusRequester? = null,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val game = viewModel.selectedGame
@@ -134,7 +151,13 @@ fun GameDrawerSheet(
 
             Button(
                 onClick = onResume,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().then(
+                    if (resumeFocusRequester != null) {
+                        Modifier.focusRequester(resumeFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                ),
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
                 Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
@@ -633,7 +656,11 @@ private fun GamepadControlsSections(
         }
 
         SectionCard(title = stringResource(R.string.settings_gamepad)) {
-            val gamepads = remember { connectedGamepads() }
+            // Lista ao vivo (fluxo do ViewModel): conectar/desconectar um
+            // controle atualiza aqui sem reabrir o drawer. Antes era um
+            // `remember { connectedGamepads() }` — foto do momento em que
+            // a página abriu.
+            val gamepads by viewModel.connectedGamepadNames.collectAsStateWithLifecycle()
             if (gamepads.isEmpty()) {
                 Row(
                     modifier = Modifier.padding(MaterialTheme.spacing.xl),

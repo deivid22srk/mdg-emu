@@ -2,6 +2,7 @@
 
 package com.mdgemu.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -84,6 +85,11 @@ fun GameSettingsScreen(
         saveArgs()
         onBack()
     }
+
+    // Voltar do sistema tem que salvar igual ao botão da TopAppBar: sem
+    // este BackHandler, os args digitados (argsDirty) se perdiam ao sair
+    // pelo gesto/botão de voltar.
+    BackHandler(onBack = ::backSaving)
 
     Scaffold(
         topBar = {

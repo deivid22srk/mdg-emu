@@ -110,6 +110,21 @@ fun GameScreen(
     var nameEntryOpen by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmEnter by remember { mutableStateOf(true) }
+    // Gamepad físico conectado: o overlay virtual some (ver
+    // [PhysicalGamepad]) e volta sozinho ao desconectar, sem piscar —
+    // o fluxo só muda quando um dispositivo entra/sai de verdade.
+    val physicalGamepadConnected by viewModel.physicalGamepadConnected.collectAsStateWithLifecycle()
+    // Com o drawer ou o diálogo de nome aberto, o pad opera a UI (foco/
+    // voltar) em vez de ir para o guest (ver MainActivity.routeToGuest).
+    LaunchedEffect(drawerState.isOpen, nameEntryOpen) {
+        viewModel.setGamepadUiCapture(drawerState.isOpen || nameEntryOpen)
+    }
+    // Foco inicial do drawer no Retomar, para o D-pad do gamepad (ou do
+    // teclado) operar o drawer sem um primeiro toque na tela.
+    val drawerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) drawerFocusRequester.requestFocus()
+    }
     // effectiveFor aloca um EffectiveSettings novo; cacheia por
     // settings/jogo para o overlay não recompor à toa.
     val gameKey = viewModel.selectedGame?.key
@@ -142,7 +157,13 @@ fun GameScreen(
 
     DisposableEffect(Unit) {
         onGameMode(true)
-        onDispose { onGameMode(false) }
+        onDispose {
+            onGameMode(false)
+            // Sem este reset, sair do jogo com o drawer aberto deixaria
+            // o uiCapture preso em true e o pad iria para a UI no
+            // próximo jogo em vez do guest.
+            viewModel.setGamepadUiCapture(false)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -196,6 +217,7 @@ fun GameScreen(
                 page = drawerPage,
                 onPageChange = { drawerPage = it },
                 onResume = { resumeFromDrawer() },
+                resumeFocusRequester = drawerFocusRequester,
                 onExit = {
                     viewModel.exitGame()
                     onExit()
@@ -297,6 +319,7 @@ fun GameScreen(
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
                 if (effective.controlMode == ControlMode.KEYBOARD) {
+                    // Teclado virtual fica: o gamepad físico não digita.
                     VirtualKeyboardOverlay(
                         layout = effective.keyboardLayout,
                         settings = effective,
@@ -305,46 +328,51 @@ fun GameScreen(
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.displayCutout),
                     )
-                } else if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
-                    // Teclas viram botões/eixos do gamepad (mesmo caminho do
-                    // GamepadOverlay); ao sair do perfil, o mapper solta tudo.
-                    val padMapper = remember(viewModel) {
-                        KeyboardAsGamepadMapper(
+                } else if (!physicalGamepadConnected) {
+                    // Overlay de gamepad (toque ou teclado-como-gamepad)
+                    // some com o controle físico conectado e volta ao
+                    // desconectar — sem piscar (ver physicalGamepadConnected).
+                    if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
+                        // Teclas viram botões/eixos do gamepad (mesmo caminho do
+                        // GamepadOverlay); ao sair do perfil, o mapper solta tudo.
+                        val padMapper = remember(viewModel) {
+                            KeyboardAsGamepadMapper(
+                                onInput = viewModel::sendTouchInput,
+                                onAxis = viewModel::sendTouchAxis,
+                            )
+                        }
+                        DisposableEffect(padMapper) {
+                            onDispose { padMapper.releaseAll() }
+                        }
+                        KeyboardAsGamepadOverlay(
+                            settings = effective,
+                            onKey = padMapper::onKey,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.displayCutout),
+                        )
+                    } else {
+                        GamepadOverlay(
+                            settings = effective,
                             onInput = viewModel::sendTouchInput,
-                            onAxis = viewModel::sendTouchAxis,
+                            onAxis = { stick, x, y ->
+                                if (stick == EmuInput.STICK_LEFT &&
+                                    effective.leftStickKeys != StickKeyMap.OFF
+                                ) {
+                                    // Analógico mapeado para teclas: só teclas,
+                                    // sem eixo (o mapper solta ao voltar ao centro).
+                                    stickMapper.onAxis(x, y)
+                                } else {
+                                    viewModel.sendTouchAxis(stick, x, y)
+                                }
+                            },
+                            layout = effective.gamepadLayout,
+                            onKey = viewModel::sendKey,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.displayCutout),
                         )
                     }
-                    DisposableEffect(padMapper) {
-                        onDispose { padMapper.releaseAll() }
-                    }
-                    KeyboardAsGamepadOverlay(
-                        settings = effective,
-                        onKey = padMapper::onKey,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.displayCutout),
-                    )
-                } else {
-                    GamepadOverlay(
-                        settings = effective,
-                        onInput = viewModel::sendTouchInput,
-                        onAxis = { stick, x, y ->
-                            if (stick == EmuInput.STICK_LEFT &&
-                                effective.leftStickKeys != StickKeyMap.OFF
-                            ) {
-                                // Analógico mapeado para teclas: só teclas,
-                                // sem eixo (o mapper solta ao voltar ao centro).
-                                stickMapper.onAxis(x, y)
-                            } else {
-                                viewModel.sendTouchAxis(stick, x, y)
-                            }
-                        },
-                        layout = effective.gamepadLayout,
-                        onKey = viewModel::sendKey,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.displayCutout),
-                    )
                 }
             }
 
@@ -391,14 +419,11 @@ fun GameScreen(
     // a lista (edição volta para Controles); nível 1 fecha o drawer (o
     // jogo continua pausado).
     BackHandler(enabled = drawerState.isOpen) {
-        if (drawerPage == GameDrawerPage.List) {
+        val target = drawerBackTarget(drawerPage)
+        if (target == null) {
             scope.launch { drawerState.close() }
-        } else if (drawerPage == GameDrawerPage.EditGamepad ||
-            drawerPage == GameDrawerPage.EditKeyboard
-        ) {
-            drawerPage = GameDrawerPage.Controls
         } else {
-            drawerPage = GameDrawerPage.List
+            drawerPage = target
         }
     }
 }

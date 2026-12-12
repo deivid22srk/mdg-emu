@@ -4,6 +4,7 @@ package com.mdgemu.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -89,13 +90,18 @@ fun ConvertScreen(
     }
 
     val onBackPressed: () -> Unit = {
-        if (convertState is ConvertState.Running) {
+        if (shouldCancelConvertOnBack(convertState)) {
             viewModel.cancelConvert()
         } else {
             viewModel.dismissConvertState()
         }
         onBack()
     }
+
+    // Voltar do sistema (gesto/botão) tem que cancelar igual ao botão da
+    // TopAppBar: sem este BackHandler, o NavHost saía da tela sem chamar
+    // cancelConvert() e a conversão continuava em segundo plano.
+    BackHandler(onBack = onBackPressed)
 
     Scaffold(
         topBar = {
@@ -140,6 +146,14 @@ fun ConvertScreen(
         }
     }
 }
+
+/**
+ * Voltar no meio da conversão cancela (o conversor apaga o ISO parcial);
+ * em qualquer outro estado, só dispensa o estado. Função pura para o
+ * teste de unidade fixar o comportamento do [BackHandler].
+ */
+internal fun shouldCancelConvertOnBack(state: ConvertState): Boolean =
+    state is ConvertState.Running
 
 @Composable
 private fun ConvertEditing(

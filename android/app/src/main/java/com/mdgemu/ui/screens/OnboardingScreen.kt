@@ -1,6 +1,7 @@
 package com.mdgemu.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,14 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     val pickFolder = rememberFolderPicker { uri ->
         viewModel.onFolderChosen(uri)
+    }
+
+    // Voltar na página 2/3 volta uma página, em vez de sair do app: sem
+    // este BackHandler, o gesto de voltar no onboarding fechava o app.
+    BackHandler(enabled = pagerState.currentPage > 0) {
+        scope.launch {
+            pagerState.animateScrollToPage(pagerState.currentPage - 1)
+        }
     }
 
     Scaffold { inner ->
