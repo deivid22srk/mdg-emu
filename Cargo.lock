@@ -79,6 +79,7 @@ name = "emu-cli"
 version = "0.1.0"
 dependencies = [
  "emu-api",
+ "emu-audio",
  "emu-core",
  "emu-gpu",
  "emu-mem",
