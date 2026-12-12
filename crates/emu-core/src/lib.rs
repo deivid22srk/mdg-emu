@@ -38,6 +38,21 @@ pub mod ddraw;
 pub mod d3dx_image;
 pub mod directshow;
 pub mod imalloc;
+
+/// Contadores de diagnóstico do `mmioOpenA` (despejados como `[mmio]` sob
+/// `EMU_PROF`): aberturas que acharam o arquivo (`hit`) vs sínteses de WAV
+/// silencioso (`synth`, 1 por caminho distinto — depois da 1ª síntese o
+/// overlay tem o arquivo e as próximas aberturas caem no `hit`).
+static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// `(hit, synth)` do `mmioOpenA` desde o boot.
+pub fn mmio_open_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (MMIO_OPEN_HIT.load(Relaxed), MMIO_OPEN_SYNTH.load(Relaxed))
+}
 pub mod thunks;
 
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
@@ -522,9 +537,18 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         let raw = ctx.memory_read_cstr(name_ptr, 260)?;
         let path = String::from_utf8_lossy(&raw).into_owned();
         let h = ctx.file_open(&path, false, false);
-        if h != 0 || !path.to_ascii_lowercase().ends_with(".wav") {
+        if h != 0 {
+            MMIO_OPEN_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(h);
         }
+        if !path.to_ascii_lowercase().ends_with(".wav") {
+            return Ok(h);
+        }
+        // Contador de diagnóstico (despejado como `[mmio]` sob EMU_PROF):
+        // quantas vezes o caminho de síntese abaixo rodou (1 por caminho
+        // distinto — depois da 1ª síntese o overlay tem o arquivo e as
+        // próximas aberturas caem no `h != 0` acima).
+        MMIO_OPEN_SYNTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // WAV ausente na cópia do jogo (ex.: CDAUDIO\PRES*.WAV do Antz,
         // que vinha no CD): sem fallback, o loader de som aborta a
         // criação do buffer (helper 0xe100) e um wrapper posterior
@@ -6093,6 +6117,19 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             for (name, (calls, ns)) in by.iter().take(15) {
                 eprintln!("  [prof-hle] {name:44} calls={calls} {:.2}s", *ns as f64 / 1e9);
             }
+            // Mix estático de acessos explícitos à memória (todos os blocos
+            // traduzidos): L/S + tamanho 4/1-2 + elegível à forma LDUR.
+            if let Some(j) = self.jit.as_ref() {
+                let m = j.mem_mix_stats();
+                eprintln!(
+                    "[memmix] L4ok={} L4no={} L12ok={} L12no={} S4ok={} S4no={} S12ok={} S12no={} Lidx={} Sidx={} codewords={}",
+                    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
+                    j.code_words_total()
+                );
+            }
+            // `mmioOpenA`: achou o arquivo vs sintetizou WAV silencioso.
+            let (mhit, msyn) = crate::mmio_open_stats();
+            eprintln!("[mmio] open_hit={mhit} open_synth={msyn}");
         }
     }
 

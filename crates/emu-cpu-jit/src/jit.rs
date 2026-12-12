@@ -229,6 +229,13 @@ pub struct Jit {
     prof_natbk_n: [u64; 5],
     /// Instruções cobertas amostradas por bucket (p/ ns/insn).
     prof_natbk_cov: [u64; 5],
+    /// Mix estático agregado de acessos explícitos à memória de TODOS os
+    /// blocos traduzidos (ver `Block::mem_mix`): custo zero no caminho
+    /// quente (só soma na tradução), despejado como `[memmix]`.
+    mem_mix_total: [u64; 10],
+    /// Total de palavras de código gerado (soma de `code.len()` na
+    /// tradução): mede o efeito estático de mudanças de codegen.
+    code_words_total: u64,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -1631,6 +1638,8 @@ impl Jit {
             prof_natbk_ns: [0; 5],
             prof_natbk_n: [0; 5],
             prof_natbk_cov: [0; 5],
+            mem_mix_total: [0; 10],
+            code_words_total: 0,
         }
     }
 
@@ -1708,6 +1717,18 @@ impl Jit {
             self.prof_natbk_n,
             self.prof_natbk_cov,
         )
+    }
+
+    /// Mix estático agregado de acessos explícitos à memória de todos os
+    /// blocos traduzidos: [L4ok L4no L12ok L12no S4ok S4no S12ok S12no
+    /// Lidx Sidx] (ver `Block::mem_mix`).
+    pub fn mem_mix_stats(&self) -> [u64; 10] {
+        self.mem_mix_total
+    }
+
+    /// Total de palavras de código gerado (ver `code_words_total`).
+    pub fn code_words_total(&self) -> u64 {
+        self.code_words_total
     }
 
     /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
@@ -2015,6 +2036,7 @@ impl Jit {
             blk.chain_offset,
             blk.regalloc,
             &blk.chain_links,
+            blk.mem_mix,
         )?;
         if let Some(t) = prof_t0 {
             self.prof_translate_ns += t.elapsed().as_nanos() as u64;
@@ -2580,8 +2602,13 @@ impl Jit {
         chain_offset: u32,
         regalloc: bool,
         chain_links: &[(usize, usize, usize, usize)],
+        mem_mix: [u64; 10],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
+        self.code_words_total += code.len() as u64;
+        for (i, v) in mem_mix.iter().enumerate() {
+            self.mem_mix_total[i] += *v;
+        }
         // Aloca o bloco num *chunk* grande (bump allocator, mapeamento duplo
         // W^X), em vez de um `mmap` por bloco. Isso mantém o RSS baixo
         // (poucos chunks) mesmo com centenas de milhares de blocos.

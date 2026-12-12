@@ -1487,3 +1487,46 @@ fn emissor_neon_conversao_escalar() {
     a.orr_reg_x(10, 11, 12);
     assert_eq!(a.code[7], 0xAA0C_016A);
 }
+
+#[test]
+fn emissor_ldur_bh_codifica() {
+    use emu_cpu_jit::aarch64::Asm;
+    // Encodings conferidos com `aarch64-linux-gnu-as` (ver out/notes):
+    // ldurb w0,[x1,#-5]=0x385fb020 sturb w2,[x3,#7]=0x38007062
+    // ldurh w4,[x5,#-128]=0x785800a4 sturh w6,[x7,#255]=0x780ff0e6
+    let mut a = Asm::new();
+    a.ldur_b(0, 1, -5);
+    assert_eq!(a.code[0], 0x385F_B020);
+    a.stur_b(2, 3, 7);
+    assert_eq!(a.code[1], 0x3800_7062);
+    a.ldur_h(4, 5, -128);
+    assert_eq!(a.code[2], 0x7858_00A4);
+    a.stur_h(6, 7, 255);
+    assert_eq!(a.code[3], 0x780F_F0E6);
+}
+
+#[test]
+fn tradutor_ldur_1_2_bytes() {
+    use emu_cpu_jit::block::translate;
+    let regs = Registers::default();
+    // mov al, [ebp-4] ; ret — tem que usar LDURB (não o EA completo).
+    let blk = translate(&[0x8Au8, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
+    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3840_0000), "LDURB ausente: {:08x?}", blk.code);
+    assert_eq!(blk.mem_mix[2], 1, "L12ok");
+    // mov [ebp-8], al ; ret — STURB.
+    let blk = translate(&[0x88u8, 0x45, 0xF8, 0xC3], 0x1000, &regs, false).unwrap();
+    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3800_0000), "STURB ausente: {:08x?}", blk.code);
+    assert_eq!(blk.mem_mix[6], 1, "S12ok");
+    // mov ax, [ebp-4] ; ret — LDURH.
+    let blk = translate(&[0x66u8, 0x8B, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
+    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7840_0000), "LDURH ausente: {:08x?}", blk.code);
+    assert_eq!(blk.mem_mix[2], 1, "L12ok");
+    // mov [ebp-4], ax ; ret — STURH.
+    let blk = translate(&[0x66u8, 0x89, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
+    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7800_0000), "STURH ausente: {:08x?}", blk.code);
+    assert_eq!(blk.mem_mix[6], 1, "S12ok");
+    // Controle: mov eax, [ebp-4] continua LDUR (palavra).
+    let blk = translate(&[0x8Bu8, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
+    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0xB840_0000), "LDUR ausente: {:08x?}", blk.code);
+    assert_eq!(blk.mem_mix[0], 1, "L4ok");
+}

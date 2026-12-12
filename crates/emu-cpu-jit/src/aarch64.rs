@@ -69,6 +69,14 @@ pub struct Asm {
     /// bloco inteiro; a invalidação é por instrução escrita.
     pub ea_base: Option<u8>,
     pub ea_index: Option<u8>,
+    /// Mix estático de acessos à memória emitidos neste bloco (só
+    /// `load_op`/`store_op` — a família ALU/`mov`, que é o que a forma
+    /// LDUR cobre): [L4ok L4no L12ok L12no S4ok S4no S12ok S12no Lidx Sidx]
+    /// — `ok` = elegível à forma LDUR/STUR estendida (sem índice, disp em
+    /// [-256, 255]); `4`/`12` = tamanho 4 / 1-2 bytes; `idx` = com índice.
+    /// Diagnóstico de tradução (custo zero no caminho quente): agregado
+    /// pelo `Jit` e despejado como `[memmix]` sob `EMU_PROF`.
+    pub mem_mix: [u64; 10],
 }
 
 impl Asm {
@@ -78,6 +86,7 @@ impl Asm {
             code: Vec::new(),
             ea_base: None,
             ea_index: None,
+            mem_mix: [0; 10],
         }
     }
 
@@ -284,11 +293,38 @@ impl Asm {
         self.emit(0xB840_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
     }
 
+    /// `LDURB Wt, [Xn, #imm]` — byte com extensão zero, mesmo offset
+    /// com sinal de 9 bits do `ldur_w` (encodings conferidos com o
+    /// binutils: base 0x38400000).
+    pub fn ldur_b(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0x3840_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
+    /// `LDURH Wt, [Xn, #imm]` — meia-palavra com extensão zero
+    /// (encodings conferidos com o binutils: base 0x78400000).
+    pub fn ldur_h(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0x7840_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
     /// `STUR Wt, [Xn, #imm]` — offset com sinal de 9 bits (-256..=255).
     /// Ver `ldur_w`.
     pub fn stur_w(&mut self, rt: u32, rn: u32, imm: i32) {
         debug_assert!((-256..=255).contains(&imm));
         self.emit(0xB800_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
+    /// `STURB Wt, [Xn, #imm]` (base 0x38000000, conferida com o binutils).
+    pub fn stur_b(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0x3800_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
+
+    /// `STURH Wt, [Xn, #imm]` (base 0x78000000, conferida com o binutils).
+    pub fn stur_h(&mut self, rt: u32, rn: u32, imm: i32) {
+        debug_assert!((-256..=255).contains(&imm));
+        self.emit(0x7800_0000 | (((imm as u32) & 0x1FF) << 12) | (rn << 5) | rt);
     }
 
     /// `STR Wt, [Xn, #imm]` (imm múltiplo de 4).

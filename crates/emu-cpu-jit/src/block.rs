@@ -101,6 +101,9 @@ pub struct Block {
     pub chain_offset: u32,
     /// Bloco traduzido com regalloc de GPRs (prólogo carrega EAX–EBX).
     pub regalloc: bool,
+    /// Mix estático de acessos explícitos à memória deste bloco
+    /// (`load_op`/`store_op` — ver `Asm::mem_mix` em `aarch64.rs`).
+    pub mem_mix: [u64; 10],
     /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
     /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
@@ -1487,6 +1490,7 @@ pub fn translate(
         chain_offset,
         regalloc,
         chain_links,
+        mem_mix: asm.mem_mix,
     })
 }
 
@@ -5787,8 +5791,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
 /// [-256, 255] e sem índice — o acesso pode usar LDUR/STUR direto (o
 /// deslocamento vai no próprio load/store) em vez de calcular o EA
 /// completo. É o padrão dominante do jogo (`[ebp-X]`, locais da pilha).
+/// Vale para os 3 tamanhos (1/2/4 bytes — `LDURB`/`LDURH`/`LDUR`):
+/// antes só o tamanho 4 usava a forma rápida e os acessos de 1/2 bytes
+/// pagavam o EA completo (`mov_imm`+`add`+`add`, 2–3 insns a mais por
+/// acesso). Mix estático no Antz 1B: 2785 acessos 1/2 elegíveis (5,1%
+/// dos explícitos).
 fn mem_ldur_form(m: &MemOperand) -> Option<(u8, i32)> {
-    if m.size == 4 && m.index.is_none() && (-256..=255).contains(&m.disp) {
+    if m.index.is_none() && (-256..=255).contains(&m.disp) {
         m.base.map(|b| (b, m.disp))
     } else {
         None
@@ -5834,6 +5843,41 @@ fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
     asm.mov_reg_w(X15, X3);
     asm.ea_base = Some(base);
     asm.add_x_xtw(X_EA, segbase, X3);
+}
+
+/// Índices de `Asm::mem_mix` / `Block::mem_mix` (ver `aarch64.rs`).
+const MIX_L4_OK: usize = 0;
+const MIX_L4_NO: usize = 1;
+const MIX_L12_OK: usize = 2;
+const MIX_L12_NO: usize = 3;
+const MIX_S4_OK: usize = 4;
+const MIX_S4_NO: usize = 5;
+const MIX_S12_OK: usize = 6;
+const MIX_S12_NO: usize = 7;
+const MIX_LIDX: usize = 8;
+const MIX_SIDX: usize = 9;
+
+/// Conta UM acesso explícito à memória (`load_op`/`store_op`) no mix
+/// estático do bloco. `ok` = elegível à forma LDUR/STUR (sem índice,
+/// disp em [-256, 255]) — a regra atual só aceita tamanho 4, então os
+/// contadores `12ok` medem exatamente o que a extensão LDUR 1/2 bytes
+/// alcançaria.
+fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
+    let ok = m.index.is_none() && (-256..=255).contains(&m.disp);
+    let idx = match (is_store, m.size == 4, ok) {
+        (false, true, true) => MIX_L4_OK,
+        (false, true, false) => MIX_L4_NO,
+        (false, false, true) => MIX_L12_OK,
+        (false, false, false) => MIX_L12_NO,
+        (true, true, true) => MIX_S4_OK,
+        (true, true, false) => MIX_S4_NO,
+        (true, false, true) => MIX_S12_OK,
+        (true, false, false) => MIX_S12_NO,
+    };
+    asm.mem_mix[idx] += 1;
+    if m.index.is_some() {
+        asm.mem_mix[if is_store { MIX_SIDX } else { MIX_LIDX }] += 1;
+    }
 }
 
 fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
@@ -5886,9 +5930,14 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
         }
         Operand::Mem(m) => {
             let size = m.size;
+            count_mem(asm, m, false);
             if let Some((base, disp)) = mem_ldur_form(m) {
                 emit_ea_ldur(asm, m, base, regalloc);
-                asm.ldur_w(dst, X_EA, disp);
+                match size {
+                    1 => asm.ldur_b(dst, X_EA, disp),
+                    2 => asm.ldur_h(dst, X_EA, disp),
+                    _ => asm.ldur_w(dst, X_EA, disp),
+                }
                 return dst;
             }
             emit_ea(asm, m, regalloc);
@@ -5997,9 +6046,14 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
         }
         Operand::Mem(m) => {
             let size = m.size;
+            count_mem(asm, m, true);
             if let Some((base, disp)) = mem_ldur_form(m) {
                 emit_ea_ldur(asm, m, base, regalloc);
-                asm.stur_w(src, X_EA, disp);
+                match size {
+                    1 => asm.stur_b(src, X_EA, disp),
+                    2 => asm.stur_h(src, X_EA, disp),
+                    _ => asm.stur_w(src, X_EA, disp),
+                }
                 return;
             }
             emit_ea(asm, m, regalloc);
