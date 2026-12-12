@@ -495,6 +495,11 @@ pub struct VulkanGpu {
     binds_vb: u64,
     binds_ib: u64,
     draw_calls_rec: u64,
+    /// Split do recloop: segmento de binds+push e segmento de draws.
+    prof_binds_ns: u64,
+    prof_draws_ns: u64,
+    binds_set0: u64,
+    binds_set1: u64,
     /// Sub-tempos finos: scan de faixa do VB (`draw_vb_range` no submit)
     /// e lookup/criação de pipeline no record.
     prof_range_ns: u64,
@@ -1263,6 +1268,10 @@ impl VulkanGpu {
             binds_vb: 0,
             binds_ib: 0,
             draw_calls_rec: 0,
+            prof_binds_ns: 0,
+            prof_draws_ns: 0,
+            binds_set0: 0,
+            binds_set1: 0,
             prof_range_ns: 0,
             prof_pipeline_ns: 0,
             frame_pending: false,
@@ -4880,6 +4889,11 @@ impl VulkanGpu {
                         run_end += 1;
                     }
                 }
+                let prof_bind_t0 = if self.prof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
                 let merged = run_end - pi;
                 if last_pipeline != Some(*pipeline) {
                     self.binds_pipe += 1;
@@ -4892,6 +4906,7 @@ impl VulkanGpu {
                     if last_set != Some(*set) {
                         let layout = self.pipeline_layout;
                         if let Some(layout) = layout {
+                            self.binds_set0 += 1;
                             self.binds_set += 1;
                             device.cmd_bind_descriptor_sets(
                                 cmd,
@@ -4929,6 +4944,7 @@ impl VulkanGpu {
                         // set 1 com o offset dinâmico do draw.
                         if let Some((ubo_set, dyn_off)) = ubo_info {
                             if let Some(layout) = self.pipeline_layout {
+                                self.binds_set1 += 1;
                                 self.binds_set += 1;
                                 device.cmd_bind_descriptor_sets(
                                     cmd,
@@ -4987,6 +5003,14 @@ impl VulkanGpu {
                         last_push = Some(key);
                     }
                 }
+                if let Some(t) = prof_bind_t0 {
+                    self.prof_binds_ns += t.elapsed().as_nanos() as u64;
+                }
+                let prof_draw_t0 = if self.prof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
                 if let Some(ib_res) = d.ib {
                     let Some(ib) = self.buffers.get(&ib_res) else {
                         pi = run_end;
@@ -5069,6 +5093,9 @@ impl VulkanGpu {
                         self.draw_calls_rec += 1;
                         device.cmd_draw(cmd, d.vertex_count, 1, d.first_vertex, 0);
                     }
+                }
+                if let Some(t) = prof_draw_t0 {
+                    self.prof_draws_ns += t.elapsed().as_nanos() as u64;
                 }
                 pi = run_end;
             }
@@ -6409,7 +6436,7 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_pipeline_ns)
         );
         format!(
-            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={}",
+            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={} bindseg={} drawseg={} bindset0={} bindset1={}",
             self.staging_ring_allocs,
             self.staging_uploads_via_ring,
             self.staging_uploads_owned,
@@ -6429,6 +6456,10 @@ impl GpuBackend for VulkanGpu {
             self.binds_vb,
             self.binds_ib,
             self.draw_calls_rec,
+            s(self.prof_binds_ns),
+            s(self.prof_draws_ns),
+            self.binds_set0,
+            self.binds_set1,
         )
     }
 }

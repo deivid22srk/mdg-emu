@@ -638,3 +638,20 @@
   ~1.0s de gravacao por draw + qsubmit ~0.43s) e o residuo
   do loop principal; crash 0x937 e atomico-Y do JIT seguem
   abertos conforme o vault do usuario (Estado-atual).
+
+## Round 11 passo (a): decomposicao do recloop (2026-12-12)
+- Instrumentacao permanente: splits bindseg (binds+push) e
+  drawseg (draw calls) no loop de record, contadores
+  bindset0/bindset1 separados. Corrida race-gpu7
+  (wall=38.85s): recloop=0.77s = bindseg 0.29s + drawseg
+  0.45s + glue ~0.03s; cmdsetup=0.15s; qsubmit=0.47s
+  (≈ submit inteiro). Binds: pipe=87,361 (0.23/draw,
+  elisao ativa), set0=223,725, set1=353,950 (UBO dinamico
+  por draw transformado), vb=380,100 (1.00/draw, offset
+  novo na arena), ib=321,167, drawcalls=380,100.
+- Decisao do passo (b): maior item atacavel = binds set1
+  (353,950) + escrita do UBO no resolve. Desenho dual-path
+  por capacidade: com maxPush>=136 (Turnip), world_view vai
+  em push constants (136B: clip+wv+tci+viewer) e o set1 e
+  pulado; stock Adreno (128) mantem UBO. Mesmos valores
+  nos dois caminhos (bit-exato por construcao).
