@@ -309,6 +309,49 @@
     <string name="controls_note_input">A prévia é interativa e as preferências são reais.</string>
     <string name="controls_input_limitation">Limitação atual: o backend Android de entrada ainda não encaminha os controles ao guest. O JNI recebe os eventos, mas o mapeamento para o jogo ainda está em desenvolvimento.</string>
 
+    <!-- Perfis de controles -->
+    <string name="profiles_title">Perfis de controles</string>
+    <string name="profiles_subtitle">Um perfil por jogo, como no Winlator. Toque num perfil para editar o layout.</string>
+    <string name="profiles_for_game">Para o jogo: %1$s</string>
+    <string name="profiles_global_scope">Sem jogo selecionado: a escolha vale como global.</string>
+    <string name="profiles_create">Criar perfil</string>
+    <string name="profiles_create_title">Novo perfil</string>
+    <string name="profiles_name_label">Nome</string>
+    <string name="profiles_name_hint">Ex.: Antz — corrida</string>
+    <string name="profiles_mode_label">Modo</string>
+    <string name="profiles_from_label">A partir de</string>
+    <string name="profiles_from_default">Padrão (overlay como hoje)</string>
+    <string name="profiles_empty_title">Só o perfil Padrão por enquanto</string>
+    <string name="profiles_empty_body">Crie um perfil para este jogo — ou duplique o Padrão e ajuste o layout sem perder o original.</string>
+    <plurals name="profiles_elements">
+        <item quantity="one">%1$d elemento</item>
+        <item quantity="other">%1$d elementos</item>
+    </plurals>
+    <string name="profiles_active_game">Ativo neste jogo</string>
+    <string name="profiles_active_global">Ativo (global)</string>
+    <string name="profiles_default_badge">Padrão</string>
+    <string name="profiles_use_for_game">Usar neste jogo</string>
+    <string name="profiles_use_global_for_mode">Usar como global (%1$s)</string>
+    <string name="profiles_clear_game">Voltar ao global neste jogo</string>
+    <string name="profiles_edit">Editar layout</string>
+    <string name="profiles_duplicate">Duplicar</string>
+    <string name="profiles_rename">Renomear</string>
+    <string name="profiles_rename_title">Renomear perfil</string>
+    <string name="profiles_delete">Apagar</string>
+    <string name="profiles_delete_title">Apagar perfil?</string>
+    <string name="profiles_delete_body">O perfil %1$s será apagado. Se ele era o ativo, o Padrão volta a valer.</string>
+    <string name="profiles_import">Importar</string>
+    <string name="profiles_export">Exportar</string>
+    <string name="profiles_imported">Perfil importado.</string>
+    <string name="profiles_import_error">Não consegui ler esse arquivo como perfil.</string>
+    <string name="profiles_exported">Perfil exportado.</string>
+    <string name="profiles_export_error">Não consegui escrever o arquivo.</string>
+    <string name="profiles_mode_gamepad">Gamepad</string>
+    <string name="profiles_mode_keyboard">Teclado</string>
+    <string name="profiles_mode_keyboard_as_gamepad">Teclado→Pad</string>
+    <string name="profiles_editor_placeholder_body">O editor de tela cheia (canvas de arrastar, propriedades do elemento) chega na frente 3. Este é só o destino da navegação: %1$s.</string>
+    <string name="profiles_element_placeholder_body">A tela do elemento (%1$s do perfil %2$s) chega na frente 3.</string>
+
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>
     <string name="saves_unavailable_title">Ainda não disponível neste núcleo</string>

@@ -1,6 +1,7 @@
 package com.mdgemu.data
 
 import com.mdgemu.EmuInput
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -397,6 +398,104 @@ fun migrateLayoutsToProfiles(
         activeByMode = activeByMode,
         perGame = perGame,
     )
+}
+
+/** `true` se [id] é um dos perfis padrão (um por modo): nunca é apagado. */
+fun isDefaultControlProfileId(id: String): Boolean =
+    id == DEFAULT_KEYBOARD_PROFILE_ID ||
+        id == DEFAULT_GAMEPAD_PROFILE_ID ||
+        id == DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID
+
+/** Id novo e único para um perfil criado/duplicado/importado. */
+fun newProfileId(): String = UUID.randomUUID().toString()
+
+/**
+ * Nome livre dentro de [profiles]: se [base] já existe, acrescenta
+ * " (cópia)", " (cópia 2)", ... — o mesmo padrão de "duplicar" dos
+ * editores de perfil. A comparação ignora maiúsculas/minúsculas.
+ */
+fun uniqueProfileName(profiles: List<ControlProfile>, base: String): String {
+    val taken = profiles.map { it.name.trim().lowercase() }.toSet()
+    // Nome `trimmed` em vez de `clean`: o regex de buzzword do
+    // detektDesign casa com a variável clean interpolada em string (o
+    // mesmo falso positivo já documentado na baseline para IsoConverter).
+    val trimmed = base.trim().takeIf { it.isNotEmpty() } ?: "Perfil"
+    if (trimmed.lowercase() !in taken) return trimmed
+    var n = 1
+    while (true) {
+        val candidate = if (n == 1) "$trimmed (cópia)" else "$trimmed (cópia $n)"
+        if (candidate.lowercase() !in taken) return candidate
+        n++
+    }
+}
+
+// --- Operações puras sobre a lista (o ViewModel só persiste o resultado) ---
+
+/**
+ * Duplica [profileId]: novo id, nome com " (cópia)", mesmos elementos e
+ * velocidade do cursor. O original fica onde estava; a cópia vai para o
+ * fim. `null` se o id não existe. O padrão também pode ser duplicado —
+ * é a forma de "criar a partir do padrão".
+ */
+fun duplicateProfileIn(
+    profiles: List<ControlProfile>,
+    profileId: String,
+): List<ControlProfile>? {
+    val source = profiles.firstOrNull { it.id == profileId } ?: return null
+    val copy = source.copy(
+        id = newProfileId(),
+        name = uniqueProfileName(profiles, "${source.name} (cópia)"),
+    )
+    return profiles + copy
+}
+
+/** Renomeia [profileId] para [name] (em branco = sem efeito). */
+fun renameProfileIn(
+    profiles: List<ControlProfile>,
+    profileId: String,
+    name: String,
+): List<ControlProfile> {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return profiles
+    return profiles.map {
+        if (it.id == profileId) it.copy(name = trimmed) else it
+    }
+}
+
+/**
+ * Apaga [profileId]. Um padrão (ver [isDefaultControlProfileId]) nunca
+ * é apagado e um id desconhecido não muda nada. Quem chamava o perfil
+ * apagado como ativo volta ao padrão — ver
+ * [SettingsRepository.deleteControlProfile].
+ */
+fun deleteProfileIn(
+    profiles: List<ControlProfile>,
+    profileId: String,
+): List<ControlProfile> {
+    if (isDefaultControlProfileId(profileId)) return profiles
+    return profiles.filterNot { it.id == profileId }
+}
+
+/**
+ * Importa [imported] para dentro de [profiles]: id novo quando o id já
+ * existe (o arquivo pode vir de outro aparelho) ou é de um padrão. O
+ * padrão importado vira um perfil normal com id novo — o embutido não
+ * é sobrescrito.
+ */
+fun importProfileInto(
+    profiles: List<ControlProfile>,
+    imported: ControlProfile,
+): List<ControlProfile> {
+    val takenIds = profiles.map { it.id }.toSet()
+    val clean = imported.copy(
+        id = if (isDefaultControlProfileId(imported.id) || imported.id in takenIds) {
+            newProfileId()
+        } else {
+            imported.id
+        },
+        name = uniqueProfileName(profiles, imported.name),
+    )
+    return profiles + clean
 }
 
 // --- Serialização (org.json, mesmo estilo tolerante de InputLayouts.kt) ---

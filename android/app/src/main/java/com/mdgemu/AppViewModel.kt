@@ -11,7 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
+import com.mdgemu.data.isDefaultControlProfileId
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.GameOverrides
 import com.mdgemu.data.GameLibraryRepository
@@ -23,6 +25,16 @@ import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.StickKeyMap
 import com.mdgemu.data.ThemeMode
+import com.mdgemu.data.decodeControlProfile
+import com.mdgemu.data.defaultProfileFor
+import com.mdgemu.data.deleteProfileIn
+import com.mdgemu.data.duplicateProfileIn
+import com.mdgemu.data.encodeControlProfile
+import com.mdgemu.data.importProfileInto
+import com.mdgemu.data.newProfileId
+import com.mdgemu.data.renameProfileIn
+import com.mdgemu.data.resolveActiveProfile
+import com.mdgemu.data.uniqueProfileName
 import com.mdgemu.install.ConvertState
 import com.mdgemu.install.GameInstaller
 import com.mdgemu.install.InstallKind
@@ -660,6 +672,152 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Layout do gamepad, global (`null` = overlay como hoje). */
     fun setGamepadLayout(layout: GamepadLayout?) {
         viewModelScope.launch { settingsRepo.setGamepadLayout(layout) }
+    }
+
+    // ---- Perfis de controles (ver data/ControlProfiles.kt) ----
+    //
+    // A lista vem do DataStore (ver SettingsRepository): a migração do
+    // init garante os padrões (um por modo) na lista. As mutações são
+    // funções puras sobre a lista (testadas em unidade); aqui só persiste
+    // o resultado. O overlay ainda lê KeyboardLayout/GamepadLayout — a
+    // frente 4 liga o perfil ativo ao overlay; esta frente só gerencia a
+    // lista e o ativo.
+
+    /** Perfis de controles (o padrão embutido sempre presente). */
+    val controlProfiles: StateFlow<List<ControlProfile>> = settings
+        .map { it.controlProfiles }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = listOf(defaultProfileFor(ControlMode.GAMEPAD)),
+        )
+
+    /**
+     * Perfil ativo para um jogo (`null` = nenhum jogo selecionado, vale o
+     * global): 1º o ativo por jogo, 2º o ativo global do modo efetivo,
+     * 3º o padrão. Um fluxo novo por chamada — a tela guarda o do jogo
+     * selecionado enquanto estiver aberta.
+     */
+    fun activeProfileFor(gameKey: String?): StateFlow<ControlProfile?> =
+        settings
+            .map { current ->
+                val mode = current.gameOverrides[gameKey]?.controlMode
+                    ?: current.controlMode
+                resolveActiveProfile(
+                    profiles = current.controlProfiles,
+                    activeByMode = current.activeControlProfileByMode,
+                    perGame = current.controlProfileByGame,
+                    mode = mode,
+                    gameKey = gameKey,
+                )
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = null,
+            )
+
+    /**
+     * Cria um perfil: nome + modo + elementos copiados de [source] (ou
+     * vazios, quando `null` = "a partir do padrão"). Nome em branco não
+     * cria nada. O perfil criado não vira ativo sozinho.
+     */
+    fun createProfile(name: String, mode: ControlMode, source: ControlProfile?) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val current = controlProfiles.value
+            val profile = ControlProfile(
+                id = newProfileId(),
+                name = uniqueProfileName(current, clean),
+                mode = mode,
+                elements = source?.elements.orEmpty(),
+                cursorSpeed = source?.cursorSpeed ?: 1f,
+            )
+            settingsRepo.saveControlProfile(profile)
+            LogStore.log("profiles", "criado ${profile.name} (${mode.id})")
+        }
+    }
+
+    /** Duplica um perfil (novo id, nome com " (cópia)"). */
+    fun duplicateProfile(profileId: String) {
+        viewModelScope.launch {
+            val updated = duplicateProfileIn(controlProfiles.value, profileId)
+                ?: return@launch
+            updated.lastOrNull()?.let { settingsRepo.saveControlProfile(it) }
+            LogStore.log("profiles", "duplicado $profileId")
+        }
+    }
+
+    /** Renomeia um perfil (nome em branco não muda nada). */
+    fun renameProfile(profileId: String, name: String) {
+        viewModelScope.launch {
+            val updated = renameProfileIn(controlProfiles.value, profileId, name)
+            updated.firstOrNull { it.id == profileId }
+                ?.let { settingsRepo.saveControlProfile(it) }
+        }
+    }
+
+    /**
+     * Apaga um perfil. Apagar o ativo (por jogo ou global) volta ao
+     * padrão — as referências caem junto com a lista, numa só escrita.
+     * O padrão não é apagado.
+     */
+    fun deleteProfile(profileId: String) {
+        if (isDefaultControlProfileId(profileId)) return
+        viewModelScope.launch {
+            val current = settings.value
+            val updated = deleteProfileIn(current.controlProfiles, profileId)
+            if (updated.size == current.controlProfiles.size) return@launch
+            // O delete apaga o perfil e as referências a ele (ativo global
+            // e por jogo) numa só escrita.
+            settingsRepo.deleteControlProfile(profileId)
+            LogStore.log("profiles", "apagado $profileId")
+        }
+    }
+
+    /**
+     * Importa um perfil do JSON de [encodeControlProfile] (o arquivo que
+     * o exportar gera). `false` = JSON inválido, nada muda. Id em colisão
+     * ganha id novo; nome repetido ganha " (cópia)".
+     */
+    suspend fun importProfile(json: String): Boolean {
+        val imported = decodeControlProfile(json) ?: return false
+        val updated = importProfileInto(controlProfiles.value, imported)
+        updated.lastOrNull()?.let { settingsRepo.saveControlProfile(it) }
+        LogStore.log("profiles", "importado ${imported.name}")
+        return true
+    }
+
+    /** Um perfil como JSON (o arquivo do exportar); `null` se não existe. */
+    fun exportProfile(profileId: String): String? =
+        controlProfiles.value.firstOrNull { it.id == profileId }
+            ?.let(::encodeControlProfile)
+
+    /**
+     * Define o perfil ativo: com [gameKey], vale só para esse jogo;
+     * sem ele, vale como global do modo do perfil. Id desconhecido não
+     * muda nada.
+     */
+    fun setActiveProfile(profileId: String, gameKey: String? = null) {
+        viewModelScope.launch {
+            val profile = controlProfiles.value.firstOrNull { it.id == profileId }
+                ?: return@launch
+            if (gameKey == null) {
+                settingsRepo.setActiveControlProfile(profile.mode, profileId)
+            } else {
+                settingsRepo.setControlProfileForGame(gameKey, profileId)
+            }
+            LogStore.log(
+                "profiles",
+                "ativo ${profile.name} (${gameKey ?: "global"})",
+            )
+        }
+    }
+
+    /** Tira o ativo por jogo ([gameKey] volta ao ativo global do modo). */
+    fun clearGameActiveProfile(gameKey: String) {
+        viewModelScope.launch { settingsRepo.setControlProfileForGame(gameKey, null) }
     }
 
     /** Override por jogo do modo de controles (`null` = usar o global). */

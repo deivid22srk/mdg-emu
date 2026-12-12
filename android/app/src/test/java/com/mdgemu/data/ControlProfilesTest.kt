@@ -3,6 +3,7 @@ package com.mdgemu.data
 import com.mdgemu.EmuInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -370,6 +371,133 @@ class ControlProfilesTest {
             DEFAULT_KEYBOARD_PROFILE_ID,
             empty.copy(controlMode = ControlMode.KEYBOARD)
                 .effectiveFor(null).controlProfile.id,
+        )
+    }
+
+    // --- Operações puras sobre a lista (portadas da frente 2) ------------
+
+    private fun simpleProfile(id: String, name: String) = ControlProfile(
+        id = id,
+        name = name,
+        mode = ControlMode.GAMEPAD,
+        elements = listOf(
+            ControlElement(
+                id = "e1",
+                type = ControlElementType.BUTTON,
+                shape = ControlElementShape.CIRCLE,
+                x = 0.5f,
+                y = 0.5f,
+                label = "A",
+                bindings = listOf(
+                    ControlBinding(BindingTarget.GAMEPAD, EmuInput.BUTTON_A, "A"),
+                ),
+            ),
+        ),
+    )
+
+    private val defaultGamepad = defaultProfileFor(ControlMode.GAMEPAD)
+    private val listBase = listOf(defaultGamepad, simpleProfile("p1", "Antz"))
+
+    @Test
+    fun `padroes sao um por modo com ids estaveis`() {
+        assertEquals(DEFAULT_GAMEPAD_PROFILE_ID, defaultGamepad.id)
+        assertEquals(ControlMode.GAMEPAD, defaultGamepad.mode)
+        assertTrue(isDefaultControlProfileId(DEFAULT_KEYBOARD_PROFILE_ID))
+        assertTrue(isDefaultControlProfileId(DEFAULT_GAMEPAD_PROFILE_ID))
+        assertTrue(isDefaultControlProfileId(DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID))
+        assertFalse(isDefaultControlProfileId("p1"))
+    }
+
+    @Test
+    fun `duplicate keeps the elements and gets a new id and copy name`() {
+        val updated = duplicateProfileIn(listBase, "p1")
+        assertNotNull(updated)
+        assertEquals(3, updated!!.size)
+        val copy = updated.last()
+        assertNotEquals("p1", copy.id)
+        assertEquals("Antz (cópia)", copy.name)
+        assertEquals(ControlMode.GAMEPAD, copy.mode)
+        assertEquals(listBase[1].elements, copy.elements)
+        // O original não muda.
+        assertEquals("Antz", updated[1].name)
+    }
+
+    @Test
+    fun `duplicate of an unknown id returns null`() {
+        assertNull(duplicateProfileIn(listBase, "não-existe"))
+    }
+
+    @Test
+    fun `duplicating twice never repeats a name`() {
+        val once = duplicateProfileIn(listBase, "p1")!!
+        val twice = duplicateProfileIn(once, "p1")!!
+        val names = twice.map { it.name }
+        assertEquals(names.size, names.toSet().size)
+        assertTrue(names.contains("Antz (cópia)"))
+        assertTrue(names.any { it.startsWith("Antz (cópia) (cópia") })
+    }
+
+    @Test
+    fun `rename changes only the name`() {
+        val updated = renameProfileIn(listBase, "p1", "  Antz — corrida  ")
+        assertEquals("Antz — corrida", updated[1].name)
+        assertEquals(listBase[1].elements, updated[1].elements)
+    }
+
+    @Test
+    fun `blank rename is a no-op`() {
+        assertEquals(listBase, renameProfileIn(listBase, "p1", "   "))
+    }
+
+    @Test
+    fun `delete removes the profile`() {
+        val updated = deleteProfileIn(listBase, "p1")
+        assertEquals(listOf(defaultGamepad), updated)
+    }
+
+    @Test
+    fun `delete never removes the default profile`() {
+        assertEquals(listBase, deleteProfileIn(listBase, DEFAULT_GAMEPAD_PROFILE_ID))
+    }
+
+    @Test
+    fun `delete of an unknown id is a no-op`() {
+        assertEquals(listBase, deleteProfileIn(listBase, "não-existe"))
+    }
+
+    @Test
+    fun `import with a colliding id gets a new id and a deduped name`() {
+        val clash = simpleProfile("p1", "Antz")
+        val updated = importProfileInto(listBase, clash)
+        assertEquals(3, updated.size)
+        val imported = updated.last()
+        assertNotEquals("p1", imported.id)
+        assertEquals("Antz (cópia)", imported.name)
+        assertEquals(listBase[1].elements, imported.elements)
+    }
+
+    @Test
+    fun `import keeps a free id and name untouched`() {
+        val fresh = simpleProfile("p2", "Batman")
+        val updated = importProfileInto(listBase, fresh)
+        assertEquals(fresh, updated.last())
+    }
+
+    @Test
+    fun `import of the default id becomes a normal profile`() {
+        val imported = importProfileInto(listBase, defaultProfileFor(ControlMode.KEYBOARD))
+        val last = imported.last()
+        assertFalse(isDefaultControlProfileId(last.id))
+        assertEquals(ControlMode.KEYBOARD, last.mode)
+    }
+
+    @Test
+    fun `unique name keeps a free name and dedupes the rest`() {
+        assertEquals("Novo", uniqueProfileName(listBase, "Novo"))
+        assertEquals("Antz (cópia)", uniqueProfileName(listBase, "Antz"))
+        assertEquals(
+            "Antz (cópia 2)",
+            uniqueProfileName(listBase + simpleProfile("p2", "Antz (cópia)"), "Antz"),
         )
     }
 }

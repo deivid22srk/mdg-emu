@@ -80,30 +80,32 @@ enum class GameDrawerPage {
     Video,
     Game,
     System,
-    EditGamepad,
-    EditKeyboard,
 }
 
 /**
  * Para onde o voltar vai com o drawer aberto: `null` = fechar o drawer
- * (nível 1); edição volta para Controles; qualquer outra página volta
- * para a lista. Função pura para o teste de unidade fixar a ordem.
+ * (nível 1); qualquer outra página volta para a lista. Função pura para
+ * o teste de unidade fixar a ordem. O editor embutido morreu (frente 2):
+ * não há mais páginas de edição aqui — os perfis vivem na rota
+ * `controlProfiles`, fora do jogo.
  */
 internal fun drawerBackTarget(page: GameDrawerPage): GameDrawerPage? = when (page) {
     GameDrawerPage.List -> null
-    GameDrawerPage.EditGamepad, GameDrawerPage.EditKeyboard -> GameDrawerPage.Controls
     else -> GameDrawerPage.List
 }
 
 /**
  * Conteúdo do drawer do jogo ([ModalNavigationDrawer], aberto pela
  * [GameScreen]). Nível 1 é a lista de categorias; nível 2 é a tela da
- * categoria, com seta de voltar para a lista (ou para Controles, no caso
- * das telas de edição). O cabeçalho mostra nome do jogo, status e as
- * ações Retomar / Reiniciar / Sair — o que era a sheet de pausa.
+ * categoria, com seta de voltar para a lista. O cabeçalho mostra nome do
+ * jogo, status e as ações Retomar / Reiniciar / Sair — o que era a sheet
+ * de pausa.
  *
  * Abrir o drawer pausa o jogo; fechar não retoma sozinho — só Retomar
- * retoma (o mesmo comportamento da sheet antiga).
+ * retoma (o mesmo comportamento da sheet antiga). O editor de controles
+ * embutido morreu: a categoria Controles tem um item "Perfis de
+ * controles" que sai do jogo e abre a lista de perfis ([onOpenControlProfiles]);
+ * o editor volta como tela cheia na frente 3.
  */
 @Composable
 fun GameDrawerSheet(
@@ -118,6 +120,8 @@ fun GameDrawerSheet(
     onRestart: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    // Abrir a lista de perfis (sai do jogo — ver App.kt).
+    onOpenControlProfiles: () -> Unit = {},
     // Foco inicial do drawer (Retomar), pedido pelo GameScreen quando o
     // drawer abre — sem ele, o D-pad do gamepad não opera o drawer até
     // um primeiro toque na tela.
@@ -202,17 +206,7 @@ fun GameDrawerSheet(
             if (page != GameDrawerPage.List) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = {
-                            onPageChange(
-                                if (page == GameDrawerPage.EditGamepad ||
-                                    page == GameDrawerPage.EditKeyboard
-                                ) {
-                                    GameDrawerPage.Controls
-                                } else {
-                                    GameDrawerPage.List
-                                },
-                            )
-                        },
+                        onClick = { onPageChange(GameDrawerPage.List) },
                     ) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
@@ -239,7 +233,7 @@ fun GameDrawerSheet(
                     game = game,
                     currentOverride = currentOverride,
                     viewModel = viewModel,
-                    onPageChange = onPageChange,
+                    onOpenControlProfiles = onOpenControlProfiles,
                 )
                 GameDrawerPage.Video -> VideoDrawerPage(
                     settings = settings,
@@ -255,80 +249,9 @@ fun GameDrawerSheet(
                     settings = settings,
                     viewModel = viewModel,
                 )
-                GameDrawerPage.EditGamepad -> {
-                    if (game != null) {
-                        ControlEditorPage(
-                            mode = ControlMode.GAMEPAD,
-                            effective = effective,
-                            game = game,
-                            currentOverride = currentOverride,
-                            viewModel = viewModel,
-                        )
-                    }
-                }
-                GameDrawerPage.EditKeyboard -> {
-                    if (game != null) {
-                        ControlEditorPage(
-                            mode = ControlMode.KEYBOARD,
-                            effective = effective,
-                            game = game,
-                            currentOverride = currentOverride,
-                            viewModel = viewModel,
-                        )
-                    }
-                }
             }
         }
     }
-}
-
-/**
- * Uma só invocação do editor para os dois modos. Antes, um bloco de ~30
- * linhas vivia copiado para gamepad e teclado e só diferia no modo e em
- * qual override era lido/escrito ("só deste jogo"). O editor recebe os
- * dois layouts e os dois pares de callbacks e usa só os do modo — o que
- * muda aqui é só qual override conta como "só deste jogo".
- */
-@Composable
-private fun ControlEditorPage(
-    mode: ControlMode,
-    effective: EffectiveSettings,
-    game: GameEntry,
-    currentOverride: GameOverrides,
-    viewModel: AppViewModel,
-) {
-    val isKeyboard = mode == ControlMode.KEYBOARD
-    ControlEditorScreen(
-        mode = mode,
-        keyboardLayout = effective.keyboardLayout,
-        gamepadLayout = effective.gamepadLayout,
-        perGame = if (isKeyboard) {
-            currentOverride.keyboardLayout != null
-        } else {
-            currentOverride.gamepadLayout != null
-        },
-        onPerGameChange = { enabled ->
-            if (isKeyboard) {
-                viewModel.setGameKeyboardLayout(
-                    game,
-                    if (enabled) effective.keyboardLayout else null,
-                )
-            } else {
-                viewModel.setGameGamepadLayout(
-                    game,
-                    if (enabled) effective.gamepadLayout else null,
-                )
-            }
-        },
-        onSaveKeyboardGlobal = viewModel::setKeyboardLayout,
-        onSaveKeyboardOverride = { layout ->
-            viewModel.setGameKeyboardLayout(game, layout)
-        },
-        onSaveGamepadGlobal = viewModel::setGamepadLayout,
-        onSaveGamepadOverride = { layout ->
-            viewModel.setGameGamepadLayout(game, layout)
-        },
-    )
 }
 
 @Composable
@@ -339,8 +262,6 @@ private fun drawerPageTitle(page: GameDrawerPage): String = when (page) {
     GameDrawerPage.Video -> stringResource(R.string.drawer_category_video)
     GameDrawerPage.Game -> stringResource(R.string.drawer_category_game)
     GameDrawerPage.System -> stringResource(R.string.drawer_category_system)
-    GameDrawerPage.EditGamepad -> stringResource(R.string.drawer_edit_gamepad)
-    GameDrawerPage.EditKeyboard -> stringResource(R.string.drawer_edit_keyboard)
 }
 
 /**
@@ -452,8 +373,10 @@ private fun DrawerCategoryList(onPageChange: (GameDrawerPage) -> Unit) {
  * Controles: troca de modo (Global/Gamepad/Teclado) + seções do modo
  * efetivo. A troca vale ao vivo: o overlay recompõe a partir da
  * configuração efetiva, sem reiniciar o jogo. O mapeamento do analógico
- * e os layouts editados seguem o mesmo padrão de override por jogo dos
- * outros settings (`null` = herdar o global).
+ * segue o mesmo padrão de override por jogo dos outros settings
+ * (`null` = herdar o global). O layout do overlay não se edita mais
+ * aqui: o item "Perfis de controles" abre a lista de perfis, fora do
+ * jogo ([onOpenControlProfiles]).
  */
 @Composable
 private fun ControlsDrawerPage(
@@ -462,7 +385,7 @@ private fun ControlsDrawerPage(
     game: GameEntry?,
     currentOverride: GameOverrides,
     viewModel: AppViewModel,
-    onPageChange: (GameDrawerPage) -> Unit,
+    onOpenControlProfiles: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.drawer_control_mode)) {
@@ -508,7 +431,7 @@ private fun ControlsDrawerPage(
                 game = game,
                 currentOverride = currentOverride,
                 viewModel = viewModel,
-                onPageChange = onPageChange,
+                onOpenControlProfiles = onOpenControlProfiles,
             )
         } else if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
             KeyboardAsGamepadControlsSections(
@@ -523,7 +446,7 @@ private fun ControlsDrawerPage(
                 game = game,
                 currentOverride = currentOverride,
                 viewModel = viewModel,
-                onPageChange = onPageChange,
+                onOpenControlProfiles = onOpenControlProfiles,
             )
         }
     }
@@ -596,7 +519,7 @@ private fun GamepadControlsSections(
     game: GameEntry?,
     currentOverride: GameOverrides,
     viewModel: AppViewModel,
-    onPageChange: (GameDrawerPage) -> Unit,
+    onOpenControlProfiles: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.settings_controls)) {
@@ -700,10 +623,10 @@ private fun GamepadControlsSections(
             }
             SettingsDivider()
             ValueRow(
-                title = stringResource(R.string.drawer_edit_gamepad),
+                title = stringResource(R.string.profiles_title),
                 value = "",
                 trailingIcon = Icons.Filled.ChevronRight,
-                onClick = { onPageChange(GameDrawerPage.EditGamepad) },
+                onClick = onOpenControlProfiles,
             )
         }
 
@@ -730,7 +653,7 @@ private fun KeyboardControlsSections(
     game: GameEntry?,
     currentOverride: GameOverrides,
     viewModel: AppViewModel,
-    onPageChange: (GameDrawerPage) -> Unit,
+    onOpenControlProfiles: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
         SectionCard(title = stringResource(R.string.settings_controls)) {
@@ -754,10 +677,10 @@ private fun KeyboardControlsSections(
             }
             SettingsDivider()
             ValueRow(
-                title = stringResource(R.string.drawer_edit_keyboard),
+                title = stringResource(R.string.profiles_title),
                 value = "",
                 trailingIcon = Icons.Filled.ChevronRight,
-                onClick = { onPageChange(GameDrawerPage.EditKeyboard) },
+                onClick = onOpenControlProfiles,
             )
         }
     }

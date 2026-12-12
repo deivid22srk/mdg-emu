@@ -44,14 +44,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.ui.components.AppLogo
 import com.mdgemu.ui.screens.AboutScreen
+import com.mdgemu.ui.screens.ControlEditorPlaceholderScreen
+import com.mdgemu.ui.screens.ControlElementPlaceholderScreen
+import com.mdgemu.ui.screens.ControlProfilesScreen
 import com.mdgemu.ui.screens.ControlsScreen
 import com.mdgemu.ui.screens.DetailsScreen
 import com.mdgemu.ui.screens.FoldersScreen
@@ -73,6 +78,9 @@ object Routes {
     const val GAME_SETTINGS = "game_settings"
     const val CONVERT = "convert"
     const val CONTROLS = "controls"
+    const val CONTROL_PROFILES = "controlProfiles"
+    const val CONTROL_EDITOR = "controlEditor"
+    const val CONTROL_ELEMENT = "controlElement"
     const val FOLDERS = "folders"
     const val SAVES = "saves"
     const val ABOUT = "about"
@@ -80,6 +88,13 @@ object Routes {
 
     /** Rota de uma categoria de Configurações, ex.: `settings/appearance`. */
     fun settingsCategory(segment: String) = "$SETTINGS/$segment"
+
+    /** Editor de tela cheia de um perfil (frente 3). */
+    fun controlEditor(profileId: String) = "$CONTROL_EDITOR/$profileId"
+
+    /** Tela de um elemento do perfil (frente 3). */
+    fun controlElement(profileId: String, elementId: String) =
+        "$CONTROL_ELEMENT/$profileId/$elementId"
 }
 
 @Immutable
@@ -365,6 +380,59 @@ private fun MainShell(
                                     navController.navigateTop(Routes.LIBRARY)
                                 }
                             },
+                            onOpenControlProfiles = {
+                                navController.navigate(Routes.CONTROL_PROFILES) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+                    composable(Routes.CONTROL_PROFILES) {
+                        ControlProfilesScreen(
+                            viewModel = viewModel,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigateTop(Routes.LIBRARY)
+                                }
+                            },
+                            onOpenEditor = { profileId ->
+                                navController.navigate(Routes.controlEditor(profileId)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+                    // Editor de tela cheia (frente 3) e tela do elemento
+                    // (frente 3): as rotas existem e são navegáveis a
+                    // partir da lista; os destinos hoje são placeholders
+                    // que a frente 3 substitui — ver
+                    // ControlProfilesScreen.kt.
+                    composable(
+                        route = "${Routes.CONTROL_EDITOR}/{profileId}",
+                        arguments = listOf(
+                            navArgument("profileId") { type = NavType.StringType },
+                        ),
+                    ) { entry ->
+                        val profileId = entry.arguments?.getString("profileId").orEmpty()
+                        val profile = viewModel.controlProfiles.value
+                            .firstOrNull { it.id == profileId }
+                        ControlEditorPlaceholderScreen(
+                            profileId = profileId,
+                            profileName = profile?.name,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                    composable(
+                        route = "${Routes.CONTROL_ELEMENT}/{profileId}/{elementId}",
+                        arguments = listOf(
+                            navArgument("profileId") { type = NavType.StringType },
+                            navArgument("elementId") { type = NavType.StringType },
+                        ),
+                    ) { entry ->
+                        ControlElementPlaceholderScreen(
+                            profileId = entry.arguments?.getString("profileId").orEmpty(),
+                            elementId = entry.arguments?.getString("elementId").orEmpty(),
+                            onBack = { navController.popBackStack() },
                         )
                     }
                     composable(Routes.FOLDERS) {
@@ -416,6 +484,18 @@ private fun MainShell(
                             onExit = {
                                 if (!navController.popBackStack()) {
                                     navController.navigateTop(Routes.LIBRARY)
+                                }
+                            },
+                            // Perfis vivem fora do jogo: abrir a lista a
+                            // partir do drawer encerra o jogo (o mesmo
+                            // que Sair) e empilha os perfis sobre a
+                            // biblioteca. O jogo não fica rodando sem
+                            // superfície enquanto o usuário edita perfis.
+                            onOpenControlProfiles = {
+                                viewModel.exitGame()
+                                navController.navigate(Routes.CONTROL_PROFILES) {
+                                    popUpTo(Routes.LIBRARY)
+                                    launchSingleTop = true
                                 }
                             },
                         )

@@ -297,6 +297,49 @@
     <string name="controls_note_input">The preview is interactive and the preferences are real.</string>
     <string name="controls_input_limitation">Current limitation: the Android input backend does not forward controls to the guest yet. JNI receives the events, but mapping into the game is still in development.</string>
 
+    <!-- Control profiles -->
+    <string name="profiles_title">Control profiles</string>
+    <string name="profiles_subtitle">One profile per game, like Winlator. Tap a profile to edit the layout.</string>
+    <string name="profiles_for_game">For the game: %1$s</string>
+    <string name="profiles_global_scope">No game selected: the choice applies as global.</string>
+    <string name="profiles_create">Create profile</string>
+    <string name="profiles_create_title">New profile</string>
+    <string name="profiles_name_label">Name</string>
+    <string name="profiles_name_hint">E.g.: Antz — race</string>
+    <string name="profiles_mode_label">Mode</string>
+    <string name="profiles_from_label">Start from</string>
+    <string name="profiles_from_default">Default (overlay as today)</string>
+    <string name="profiles_empty_title">Only the Default profile for now</string>
+    <string name="profiles_empty_body">Create a profile for this game — or duplicate the Default and adjust the layout without losing the original.</string>
+    <plurals name="profiles_elements">
+        <item quantity="one">%1$d element</item>
+        <item quantity="other">%1$d elements</item>
+    </plurals>
+    <string name="profiles_active_game">Active for this game</string>
+    <string name="profiles_active_global">Active (global)</string>
+    <string name="profiles_default_badge">Default</string>
+    <string name="profiles_use_for_game">Use for this game</string>
+    <string name="profiles_use_global_for_mode">Use as global (%1$s)</string>
+    <string name="profiles_clear_game">Back to global for this game</string>
+    <string name="profiles_edit">Edit layout</string>
+    <string name="profiles_duplicate">Duplicate</string>
+    <string name="profiles_rename">Rename</string>
+    <string name="profiles_rename_title">Rename profile</string>
+    <string name="profiles_delete">Delete</string>
+    <string name="profiles_delete_title">Delete profile?</string>
+    <string name="profiles_delete_body">Profile %1$s will be deleted. If it was the active one, the Default applies again.</string>
+    <string name="profiles_import">Import</string>
+    <string name="profiles_export">Export</string>
+    <string name="profiles_imported">Profile imported.</string>
+    <string name="profiles_import_error">Could not read that file as a profile.</string>
+    <string name="profiles_exported">Profile exported.</string>
+    <string name="profiles_export_error">Could not write the file.</string>
+    <string name="profiles_mode_gamepad">Gamepad</string>
+    <string name="profiles_mode_keyboard">Keyboard</string>
+    <string name="profiles_mode_keyboard_as_gamepad">Keyboard→Pad</string>
+    <string name="profiles_editor_placeholder_body">The fullscreen editor (drag canvas, element properties) arrives in front 3. This is just the navigation destination: %1$s.</string>
+    <string name="profiles_element_placeholder_body">The element screen (%1$s of profile %2$s) arrives in front 3.</string>
+
     <string name="saves_title">Save states</string>
     <string name="saves_unavailable_title">Not available in this core yet</string>
     <string name="saves_unavailable_short">Unavailable</string>

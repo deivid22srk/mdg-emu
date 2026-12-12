@@ -171,10 +171,22 @@ class SettingsRepository(private val context: Context) {
             globalControlMode = current.controlMode,
         )
         context.settingsDataStore.edit { prefs ->
-            prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(migrated.profiles)
-            prefs[KEY_ACTIVE_CONTROL_PROFILE] =
-                encodeActiveControlProfiles(migrated.activeByMode)
-            prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(migrated.perGame)
+            // A migração lê o estado atual DENTRO da escrita: um perfil
+            // criado (ou um ativo trocado) entre a leitura do snapshot e
+            // esta escrita não é perdido — os existentes vencem e os
+            // migrados só completam o que falta.
+            val existing = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES])
+            val merged = existing + migrated.profiles.filterNot { m ->
+                existing.any { it.id == m.id }
+            }
+            prefs[KEY_CONTROL_PROFILES] = encodeControlProfiles(merged)
+            val active = decodeActiveControlProfiles(prefs[KEY_ACTIVE_CONTROL_PROFILE])
+                .toMutableMap()
+            migrated.activeByMode.forEach { (mode, id) -> active.putIfAbsent(mode, id) }
+            prefs[KEY_ACTIVE_CONTROL_PROFILE] = encodeActiveControlProfiles(active)
+            val perGame = decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME]).toMutableMap()
+            migrated.perGame.forEach { (game, id) -> perGame.putIfAbsent(game, id) }
+            prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(perGame)
             prefs[KEY_CONTROL_PROFILES_MIGRATED] = true
         }
     }
@@ -264,6 +276,13 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_RECENT_GAMES] = encodeList(migrated.recentGames)
             prefs[KEY_OVERRIDES] = encodeOverrides(migrated.gameOverrides)
             prefs[KEY_EXE_OVERRIDES] = encodeStringMap(migrated.exeOverrides)
+            prefs[KEY_CONTROL_PROFILE_BY_GAME] = encodeStringMap(
+                buildMap {
+                    decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME]).forEach { (key, value) ->
+                        putIfAbsent(com.mdgemu.GameGrouping.groupKeyOf(key), value)
+                    }
+                },
+            )
             if (migrated.lastExe == null) prefs.remove(KEY_LAST_EXE)
             else prefs[KEY_LAST_EXE] = migrated.lastExe
             prefs[KEY_GROUP_KEYS_MIGRATED] = true

@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ import com.mdgemu.data.AppSettings
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
+import com.mdgemu.ui.components.ValueRow
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
@@ -58,6 +60,8 @@ import com.mdgemu.ui.theme.MdgTheme
 fun ControlsScreen(
     viewModel: AppViewModel,
     onBack: () -> Unit,
+    // Abrir a lista de perfis (rota `controlProfiles`).
+    onOpenControlProfiles: () -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     // effectiveFor aloca um EffectiveSettings novo; cacheia por settings/jogo.
@@ -93,7 +97,7 @@ fun ControlsScreen(
                         ControlsPreview(effective)
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                        ControlsSettings(settings, viewModel)
+                        ControlsSettings(settings, viewModel, onOpenControlProfiles)
                     }
                 }
             } else {
@@ -105,7 +109,7 @@ fun ControlsScreen(
                 ) {
                     ControlsPreview(effective)
                     Spacer(Modifier.height(MaterialTheme.spacing.xl))
-                    ControlsSettings(settings, viewModel)
+                    ControlsSettings(settings, viewModel, onOpenControlProfiles)
                     Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
                 }
             }
@@ -167,7 +171,11 @@ private fun ControlsPreview(effective: com.mdgemu.data.EffectiveSettings) {
 }
 
 @Composable
-private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
+private fun ControlsSettings(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+    onOpenControlProfiles: () -> Unit,
+) {
     // Lista ao vivo (fluxo do ViewModel): conectar/desconectar um
     // controle atualiza aqui sem reabrir a tela. Antes era um
     // `remember { connectedGamepads() }` — foto do momento em que a
@@ -175,6 +183,16 @@ private fun ControlsSettings(settings: AppSettings, viewModel: AppViewModel) {
     val gamepads by viewModel.connectedGamepadNames.collectAsStateWithLifecycle()
 
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
+        SectionCard(title = stringResource(R.string.profiles_title)) {
+            ValueRow(
+                title = stringResource(R.string.profiles_title),
+                value = "",
+                summary = stringResource(R.string.profiles_subtitle),
+                leadingContent = { Icon(Icons.Filled.Gamepad, contentDescription = null) },
+                trailingIcon = Icons.Filled.ChevronRight,
+                onClick = onOpenControlProfiles,
+            )
+        }
         SectionCard(title = stringResource(R.string.controls_layout)) {
             TouchBasicRows(settings, viewModel)
             SwitchRow(
