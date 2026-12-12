@@ -313,8 +313,10 @@ fun migrateGamepadLayout(layout: GamepadLayout): ControlProfile {
 }
 
 /**
- * Perfil ativo para um jogo: o perfil por jogo vence; sem ele, o ativo
- * global do modo; sem ele (ou com modo diferente), o padrão do modo.
+ * Perfil ativo para um jogo: o perfil por jogo vence; sem entrada por
+ * jogo, o ativo global do modo; sem entrada global, o padrão do modo.
+ * Uma entrada presente mas inválida (id desconhecido ou de outro modo)
+ * cai direto no padrão do modo — não desce para o nível seguinte.
  */
 fun resolveActiveProfile(
     profiles: List<ControlProfile>,
@@ -325,9 +327,14 @@ fun resolveActiveProfile(
 ): ControlProfile {
     val byId = profiles.associateBy { it.id }
     val perGameId = gameKey?.let { perGame[it] }
-    val active = perGameId?.let(byId::get)?.takeIf { it.mode == mode }
-        ?: activeByMode[mode]?.let(byId::get)?.takeIf { it.mode == mode }
-    return active ?: defaultProfileFor(mode)
+    if (perGameId != null) {
+        return byId[perGameId]?.takeIf { it.mode == mode } ?: defaultProfileFor(mode)
+    }
+    val globalId = activeByMode[mode]
+    if (globalId != null) {
+        return byId[globalId]?.takeIf { it.mode == mode } ?: defaultProfileFor(mode)
+    }
+    return defaultProfileFor(mode)
 }
 
 /** Resultado da migração dos layouts antigos para perfis. */
