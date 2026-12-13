@@ -1986,20 +1986,21 @@ impl Jit {
     }
 
     /// Histograma dinâmico de execuções por bloco (`EMU_BLOCKHIST`):
-    /// (eip, code_len em bytes, insn_count, execuções), ordenado por
-    /// execuções (decrescente; desempate por eip). Inclui blocos com
-    /// contador mas 0 execuções (frios — traduzidos e nunca executados);
-    /// blocos traduzidos com a env desligada não têm contador e ficam
-    /// fora. O chamador ordena/agrega p/ o despejo `[blockhist]`.
-    pub fn blockhist_stats(&self) -> Vec<(u32, u32, u32, u64)> {
-        let mut v: Vec<(u32, u32, u32, u64)> = Vec::new();
+    /// (eip, code_len em bytes, insn_count, execuções, ptr do código),
+    /// ordenado por execuções (decrescente; desempate por eip). Inclui
+    /// blocos com contador mas 0 execuções (frios — traduzidos e nunca
+    /// executados); blocos traduzidos com a env desligada não têm
+    /// contador e ficam fora. O `ptr` serve à análise de layout
+    /// (dispersão do conjunto quente nos chunks — ver `blockhist-full`).
+    pub fn blockhist_stats(&self) -> Vec<(u32, u32, u32, u64, u64)> {
+        let mut v: Vec<(u32, u32, u32, u64, u64)> = Vec::new();
         for c in &self.blocks {
             if c.blockhist_slot == u32::MAX {
                 continue;
             }
             let slot = c.blockhist_slot as usize;
             let n = self.blockhist_counts[slot / 1024][slot % 1024];
-            v.push((c.eip, c.code_len, c.insn_count, n));
+            v.push((c.eip, c.code_len, c.insn_count, n, c.ptr as u64));
         }
         v.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
         v

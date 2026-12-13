@@ -6264,7 +6264,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     let top_s: Vec<String> = bh
                         .iter()
                         .take(20)
-                        .map(|(eip, len, insn, n)| {
+                        .map(|(eip, len, insn, n, _)| {
                             format!("0x{eip:08x}x{n}w{}i{insn}", len / 4)
                         })
                         .collect();
@@ -6278,6 +6278,21 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         total_words,
                         top_s.join(" ")
                     );
+                    // Histograma COMPLETO p/ análise de layout (perf4):
+                    // um tripleto por bloco, ordenado por endereço de
+                    // código: `0xPTRwWORDSxEXECS`. O analisador
+                    // (out/perf4-icache/analyze.py) deriva daqui o span,
+                    // as páginas e as linhas do conjunto quente.
+                    let mut by_ptr: Vec<(u64, u32, u64)> = bh
+                        .iter()
+                        .map(|(_, len, _, n, ptr)| (*ptr, len / 4, *n))
+                        .collect();
+                    by_ptr.sort_by_key(|b| b.0);
+                    let full_s: Vec<String> = by_ptr
+                        .iter()
+                        .map(|(ptr, w, n)| format!("0x{ptr:x}w{w}x{n}"))
+                        .collect();
+                    eprintln!("[blockhist-full] {}", full_s.join(" "));
                 }
             }
         }
