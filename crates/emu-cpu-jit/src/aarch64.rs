@@ -169,6 +169,16 @@ impl Asm {
         self.emit(0x9100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
     }
 
+    /// `ADD Xd, Xn, #imm12, LSL #12` (imediato deslocado: soma
+    /// `imm12 << 12`). Base `0x9140_0000` (bit 22 = shift) — encoding
+    /// conferida com o binutils (ver `labs_mix.rs` / REPORT.md).
+    /// Usado pelo fix perf3 LABS p/ materializar `disp` absoluto em
+    /// 2 `ADD`s (`hi` + `lo`) em vez de `MOVZ`+`MOVK`+`ADD`.
+    pub fn add_imm_x_lsl12(&mut self, rd: u32, rn: u32, imm: u32) {
+        debug_assert!(imm <= 0xFFF);
+        self.emit(0x9140_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);
+    }
+
     /// `SUB Wd, Wn, #imm12`.
     pub fn sub_imm_w(&mut self, rd: u32, rn: u32, imm: u32) {
         self.emit(0x5100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd);

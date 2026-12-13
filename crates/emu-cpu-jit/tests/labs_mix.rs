@@ -1,5 +1,6 @@
 //! Baldes do mix LABS (perf3, frente LABS) + custo em host insns do
-//! load absoluto antes do fix.
+//! load absoluto antes/depois do fix (fix: `ADD` imediato p/ disp em
+//! [0, 0xFFFFFF] + fold do `emit_ea_raw` p/ todo absoluto).
 //!
 //! Cada bloco é um `mov` de memória + `ret`; `code_len` inclui prólogo e
 //! epílogo (idênticos entre as formas), então o DELTA entre blocos é o
@@ -66,11 +67,12 @@ fn tradutor_labs_mix_faixas() {
 }
 
 #[test]
-fn tradutor_labs_custo_antes() {
-    // Custo estático do load absoluto ANTES do fix (pinado aqui; o fix
-    // baixa estes números — ver REPORT.md). Par: dois loads absolutos
+fn tradutor_labs_custo_depois() {
+    // Custo estático do load absoluto DEPOIS do fix (antes: pair=61,
+    // single=53, small=52 — ver REPORT.md). Par: dois loads absolutos
     // R3 seguidos; único: um load R3; R1: um load de disp pequeno.
-    // O delta par−único isola o custo marginal por acesso.
+    // O delta par−único isola o custo marginal por acesso (-3/accesso:
+    // EA+load 6 -> 3 no R3, 5 -> 2 no R1).
     let pair = blk(&{
         let mut c = abs4(0x62a1e4);
         c.pop(); // tira o ret
@@ -80,12 +82,51 @@ fn tradutor_labs_custo_antes() {
     let single = blk(&abs4(0x62a1e4));
     let small = blk(&abs4(0x100));
     eprintln!(
-        "[labs-mix] custo-antes pair={} single={} small={} (code_len)",
+        "[labs-mix] custo-depois pair={} single={} small={} (code_len)",
         pair.code.len(),
         single.code.len(),
         small.code.len()
     );
+    assert_eq!(pair.code.len(), 55, "pair R3 depois do fix");
+    assert_eq!(single.code.len(), 50, "single R3 depois do fix");
+    assert_eq!(small.code.len(), 49, "single R1 depois do fix");
     assert_eq!(pair.mem_mix[19], 2, "ABS4_R3 x2");
     assert_eq!(single.mem_mix[19], 1, "ABS4_R3 x1");
     assert_eq!(small.mem_mix[17], 1, "ABS4_R1 x1");
+}
+
+#[test]
+fn tradutor_labs_custo_depois_resto() {
+    // Custos DEPOIS do fix (antes: store=55, movzx=53, lea=50, r4=53,
+    // neg=53, bloco64=552 — ver REPORT.md): store R3, movzx R3, lea R3
+    // e bloco-64. Store/movzx ganham -3 (forma `ADD`); lea/R4/NEG
+    // ganham -2 (só o fold do `emit_ea_raw`); bloco-64 ganha -3 x 64.
+    let st = blk(&[0x89, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    let zx = blk(&[0x0F, 0xB6, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    let lea = blk(&[0x8D, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    let r4 = blk(&abs4(0x101e_f6b4));
+    let neg = blk(&abs4(0xFFFF_F000));
+    let mut code64 = Vec::with_capacity(6 * 64 + 1);
+    for _ in 0..64 {
+        code64.extend_from_slice(&[0x8B, 0x05, 0xE4, 0xA1, 0x62, 0x00]);
+    }
+    code64.push(0xC3);
+    let b64 = blk(&code64);
+    eprintln!(
+        "[labs-mix] custo-depois-resto store={} movzx={} lea={} r4={} neg={} bloco64={}",
+        st.code.len(),
+        zx.code.len(),
+        lea.code.len(),
+        r4.code.len(),
+        neg.code.len(),
+        b64.code.len()
+    );
+    assert_eq!(st.code.len(), 52, "store R3 depois do fix");
+    assert_eq!(zx.code.len(), 50, "movzx R3 depois do fix");
+    assert_eq!(lea.code.len(), 48, "lea R3 depois do fix");
+    assert_eq!(r4.code.len(), 51, "R4 depois do fix");
+    assert_eq!(neg.code.len(), 51, "NEG depois do fix");
+    assert_eq!(b64.code.len(), 360, "bloco-64 depois do fix");
+    assert_eq!(st.mem_mix[26], 1, "SABS4");
+    assert_eq!(b64.mem_mix[19], 64, "ABS4_R3 x64");
 }

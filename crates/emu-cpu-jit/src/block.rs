@@ -4496,7 +4496,15 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     }
                 }
                 Operand::Mem(m) => {
-                    emit_ea(asm, m, regalloc);
+                    // Absoluto com disp em [0, 0xFFFFFF]: mesma forma
+                    // `ADD` imediato do fix perf3 LABS (ver `load_op`).
+                    // Não passa por `count_mem` (fora do escopo do
+                    // `[memmix]`), mas o endereço é o mesmo do EA.
+                    if let Some(segbase) = mem_abs_add_seg(m) {
+                        emit_ea_abs_add(asm, segbase, m.disp);
+                    } else {
+                        emit_ea(asm, m, regalloc);
+                    }
                     if m.size == 1 {
                         asm.ldrb_w(X_VAL, X_EA, 0);
                     } else {
@@ -6028,6 +6036,40 @@ fn mem_ldr_form(m: &MemOperand) -> Option<(u8, i32)> {
     Some((base, d))
 }
 
+/// `Some(segbase)` se `m` é `[disp]` absoluto com `0 <= disp <= 0xFF_FFFF`
+/// — coberto por 1–2 `ADD` imediatos a partir da base do segmento
+/// (fix perf3 LABS). O `segbase` segue a mesma regra do `emit_ea`
+/// (FS = X2, resto = X1; GS não é suportado, como lá). `disp` negativo
+/// (endereço ≥ 0x80000000) e `disp` > 0xFFFFFF ficam no EA completo
+/// (com o fold do `emit_ea_raw`).
+fn mem_abs_add_seg(m: &MemOperand) -> Option<u32> {
+    if m.base.is_some() || m.index.is_some() {
+        return None;
+    }
+    if !(0..=0xFF_FFFF).contains(&m.disp) {
+        return None;
+    }
+    Some(if m.seg == 0x64 { X2 } else { X1 })
+}
+
+/// Emite `X_EA = segbase + disp` (`0 <= disp <= 0xFFFFFF`) com 1–2
+/// `ADD` imediatos: `disp <= 0xFFF` = 1 insn; senão `hi`
+/// (`disp & 0xFFF000`, LSL #12) + `lo` (`disp & 0xFFF`) = 2 insns.
+/// Semântica idêntica ao EA completo: a soma é exata (`disp` ≥ 0, sem
+/// extensão nem carry p/ fora dos 64 bits do ponteiro — `segbase` é um
+/// endereço host válido e `disp` < 2^24). Encodings conferidos com o
+/// binutils (ver `labs_mix.rs` / REPORT.md). Usado por `load_op`,
+/// `store_op` e `movzx`/`movsx` com fonte absoluta.
+fn emit_ea_abs_add(asm: &mut Asm, segbase: u32, disp: i32) {
+    let d = disp as u32;
+    if d <= 0xFFF {
+        asm.add_imm_x(X_EA, segbase, d);
+    } else {
+        asm.add_imm_x_lsl12(X_EA, segbase, (d >> 12) & 0xFFF);
+        asm.add_imm_x(X_EA, X_EA, d & 0xFFF);
+    }
+}
+
 /// Calcula o ponteiro do host para `[reg+disp]` (caminho rápido LDUR) em
 /// `X_EA`: `segbase + reg`. Destrói `W3`.
 impl Asm {
@@ -6274,6 +6316,26 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
                 }
                 return dst;
             }
+            // Forma `ADD` imediato (fix perf3 LABS): absoluto com disp
+            // em [0, 0xFFFFFF] — `X_EA = segbase + disp` em 1–2 insns +
+            // `LDR [X_EA, 0]`, em vez do EA completo (5–6 insns). Cobre
+            // R1+R2+R3: no Antz 1B, 99,999% dos loads absolutos
+            // executados; no Batman 0,06% (lá domina R4, que fica no EA
+            // completo com o fold do `emit_ea_raw`). Semântica idêntica:
+            // mesmo endereço, tamanho e extensão zero. `X_EA` é setado
+            // como nos outros caminhos rápidos; `X3` não é tocado —
+            // nenhum chamador de `load_op` com `Mem` lê `X3`/`X_EA`
+            // depois (o `Pusha` usa `load_op` só com `Reg32`; todo
+            // acesso seguinte recalcula o EA via `emit_ea`/`store_op`).
+            if let Some(segbase) = mem_abs_add_seg(m) {
+                emit_ea_abs_add(asm, segbase, m.disp);
+                match size {
+                    1 => asm.ldrb_w(dst, X_EA, 0),
+                    2 => asm.ldrh_w(dst, X_EA, 0),
+                    _ => asm.ldr_w(dst, X_EA, 0),
+                }
+                return dst;
+            }
             emit_ea(asm, m, regalloc);
             match size {
                 1 => asm.ldrb_w(dst, X_EA, 0),
@@ -6390,6 +6452,19 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
                 }
                 return;
             }
+            // Forma `ADD` imediato (fix perf3 LABS, simétrica à de
+            // `load_op`): store absoluto com disp em [0, 0xFFFFFF].
+            // No Antz 1B os stores absolutos são 3,3M/1B (21,6% do
+            // volume absoluto executado); no Batman são 22k/500M.
+            if let Some(segbase) = mem_abs_add_seg(m) {
+                emit_ea_abs_add(asm, segbase, m.disp);
+                match size {
+                    1 => asm.strb_w(src, X_EA, 0),
+                    2 => asm.strh_w(src, X_EA, 0),
+                    _ => asm.str_w(src, X_EA, 0),
+                }
+                return;
+            }
             emit_ea(asm, m, regalloc);
             match size {
                 1 => asm.strb_w(src, X_EA, 0),
@@ -6407,6 +6482,17 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
 ///
 /// Destrói `W3`/`W4`.
 fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
+    // Absoluto puro (`[disp]`, sem base nem índice): o disp JÁ é o EA
+    // guest — materializa direto em X3 (fix perf3 LABS, -2 insns: sem
+    // o `movz w3, #0` e sem o `add w3, w3, w4`). Semântica idêntica:
+    // W3 = `disp` como `u32` (o `add_x_xtw` do `emit_ea` estende por
+    // zero igual ao `0 + disp` anterior, inclusive p/ `disp` negativo
+    // — endereço guest ≥ 0x80000000). W4 não é tocado aqui (o contrato
+    // é "destrói W3/W4", não "escreve W4").
+    if m.base.is_none() && m.index.is_none() {
+        asm.mov_imm_w(X3, m.disp as u32);
+        return;
+    }
     match m.base {
         Some(b) => {
             let alloc_hr = if regalloc { alloc_reg32(b as u32) } else { None };
