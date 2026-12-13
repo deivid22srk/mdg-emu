@@ -6780,11 +6780,88 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
             eprintln!("{line}");
         }
+        // Diagnóstico de fuga de memória (F12 Bob Esponja): heap vivo vs
+        // livre + objetos COM vivos por tipo (refcount>0) + HeapAlloc/Free.
+        // `live` soma `alloc_sizes` (blocos vivos); `free` soma a free-list.
+        // Se `live` cresce sem parar, algo aloca sem liberar; se `live` é
+        // plano mas o cursor cresce, é fragmentação da free-list.
+        let live_bytes: u64 = self.alloc_sizes.values().map(|&s| s as u64).sum();
+        let free_bytes: u64 = self.free_blocks.values().map(|&s| s as u64).sum();
+        let mut live_com: std::collections::HashMap<&str, u64> =
+            std::collections::HashMap::new();
+        for o in &self.com.objects {
+            if o.refcount > 0 {
+                *live_com.entry(o.kind).or_default() += 1;
+            }
+        }
+        let mut kinds: Vec<(&str, u64)> = live_com.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let kinds_s = kinds
+            .iter()
+            .take(6)
+            .map(|(k, n)| format!("{k}:{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        // Histograma de tamanhos dos blocos vivos (F12): os 8 maiores
+        // tamanhos por bytes totais — diz O QUE segura o heap vivo.
+        let mut by_size: std::collections::HashMap<u32, (u64, u64)> =
+            std::collections::HashMap::new();
+        for &s in self.alloc_sizes.values() {
+            let e = by_size.entry(s).or_default();
+            e.0 += 1;
+            e.1 += s as u64;
+        }
+        let mut sizes: Vec<(u32, u64, u64)> =
+            by_size.into_iter().map(|(s, (n, b))| (s, n, b)).collect();
+        sizes.sort_by(|a, b| b.2.cmp(&a.2).then(b.0.cmp(&a.0)));
+        let hist_s = sizes
+            .iter()
+            .take(8)
+            .map(|(s, n, b)| format!("{s}B:{n}x/{}KiB", b / 1024))
+            .collect::<Vec<_>>()
+            .join(",");
+        // Bits de textura (vivos + zumbis com refcount 0 — o `Release`
+        // centralizado só zera o refcount e NÃO liberta `data[6]`; ver
+        // `d3d_device_create_texture`). Se `texbits` domina `live`, o
+        // vazamento é nosso (falta libertar no Release).
+        let mut tex_bits: u64 = 0;
+        let mut tex_n: u64 = 0;
+        let mut tex_live_bits: u64 = 0;
+        for o in &self.com.objects {
+            if matches!(
+                o.kind,
+                "IDirect3DTexture8" | "IDirect3DVolumeTexture8" | "IDirect3DCubeTexture8"
+            ) {
+                let sz = o.data.get(7).copied().unwrap_or(0) as u64;
+                tex_bits += sz;
+                tex_n += 1;
+                if o.refcount > 0 {
+                    tex_live_bits += sz;
+                }
+            }
+        }
         eprintln!(
-            "[status] heap usado={} KiB de 512 MiB (cursor={:#x}) com_objects={}",
+            "[status] heap hist live_top={} texbits={} KiB/{} tex (vivos {} KiB) lockrect_buf={} KiB",
+            hist_s,
+            tex_bits / 1024,
+            tex_n,
+            tex_live_bits / 1024,
+            self.d3d8_lockrect_capacity / 1024
+        );
+        eprintln!(
+            "[status] heap usado={} KiB de 512 MiB (cursor={:#x}) com_objects={} live={} KiB/{} blocos free={} KiB/{} blocos heapalloc={}/{} KiB heapfree={}/{} KiB livecom={}",
             self.heap_cursor.saturating_sub(0x2000_0000) / 1024,
             self.heap_cursor,
-            self.com.objects.len()
+            self.com.objects.len(),
+            live_bytes / 1024,
+            self.alloc_sizes.len(),
+            free_bytes / 1024,
+            self.free_blocks.len(),
+            emu_win32_core::HEAP_ALLOC_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            emu_win32_core::HEAP_ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1024,
+            emu_win32_core::HEAP_FREE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            emu_win32_core::HEAP_FREE_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1024,
+            kinds_s
         );
     }
 

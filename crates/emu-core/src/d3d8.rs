@@ -1775,6 +1775,81 @@ fn resource_type(m: &Machine, this: Address) -> u32 {
 }
 
 /// Libera o recurso GPU de um objeto COM destruído (`Release` com
+/// Liberta os bits do guest de um recurso COM cujo refcount chegou a 0
+/// (chamado pelo `Release` centralizado em [`dispatch`]; ver o comentário
+/// lá para o porquê e para a segurança zumbi).
+fn free_released_resource_bits(m: &mut Machine, kind: &str, this: Address) {
+    match kind {
+        "IDirect3DTexture8" | "IDirect3DVolumeTexture8" | "IDirect3DCubeTexture8" => {
+            let bits = m.com_data(this, 6);
+            let size = m.com_data(this, 7);
+            if bits != 0 {
+                if m.guest_free(bits) {
+                    TEX_MEM_USED.fetch_sub(size as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                m.com_set_data(this, 6, 0);
+                m.com_set_data(this, 7, 0);
+                // Invalida as superfícies filhas (GetSurfaceLevel /
+                // GetCubeMapSurface / GetVolumeLevel), que partilham este
+                // buffer: sem isso o `LockRect` delas devolveria um
+                // ponteiro para um bloco já devolvido à free-list.
+                let children: Vec<Address> = m
+                    .com
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        (o.kind == "IDirect3DSurface8" || o.kind == "IDirect3DVolume8")
+                            && o.data.get(2).copied().unwrap_or(0) == this
+                    })
+                    .map(|o| o.this)
+                    .collect();
+                for child in children {
+                    m.com_set_data(child, 5, 0);
+                }
+            }
+        }
+        "IDirect3DSurface8" => {
+            // Só superfícies com buffer próprio (`CreateImageSurface` e o
+            // caminho de preenchimento); as de nível (`data[2]` = textura
+            // pai) partilham o buffer da textura e morrem com ela.
+            if m.com_data(this, 2) == 0 {
+                let bits = m.com_data(this, 5);
+                if bits != 0 {
+                    m.guest_free(bits);
+                    m.com_set_data(this, 5, 0);
+                }
+            }
+        }
+        "IDirect3DVertexBuffer8" | "IDirect3DIndexBuffer8" => {
+            let base = m.com_data(this, 0);
+            if base != 0 {
+                m.guest_free(base);
+                m.com_set_data(this, 0, 0);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Garante bits de guest para uma textura cujo buffer foi libertado no
+/// `Release` (ou nunca existiu): realoca a cadeia completa e devolve-a a
+/// `data[6]`/`data[7]`. Chamado pelos `LockRect`/`LockBox` antes de
+/// devolverem `pBits` — sem ele um `LockRect` num objeto revivido
+/// (`AddRef` depois do `Release`, padrão que o Antz usa) devolveria
+/// `pBits = 0` e o jogo escreveria no endereço nulo.
+fn ensure_texture_bits(m: &mut Machine, this: Address, size: u32) {
+    if m.com_data(this, 6) != 0 || size == 0 {
+        return;
+    }
+    let bits = m.guest_alloc(size, 16);
+    if bits == 0 {
+        return;
+    }
+    m.com_set_data(this, 6, bits);
+    m.com_set_data(this, 7, size);
+    TEX_MEM_USED.fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Dispatcher de um método COM D3D8.
 ///
 /// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
@@ -1804,6 +1879,26 @@ pub fn dispatch(
     // (liberados) — o Reset volta a funcionar sem quebrar o Antz.
     // Objetos fora do registro caem no handler por-kind (comportamento
     // antigo).
+    // Liberta os bits do guest de um recurso COM cujo refcount chegou a 0
+    // (`Release` com `n == 0`). Antes o `Release` só zerava o refcount e
+    // os bits ficavam vivos para sempre no heap do guest — o Bob Esponja
+    // cria/liberta superfícies e texturas em loop na tela de loading e
+    // o heap ia 75 MB -> 523 MB até estourar os 512 MB (`sem memória
+    // para o buffer temporário de LockRect`). O objeto NÃO é removido do
+    // registro (o Antz quebra se remover — o jogo chama métodos em
+    // objetos já liberados); só os bits são devolvidos à free-list do
+    // `guest_alloc`, que os reutiliza. Segurança zumbi:
+    // - texturas: o `LockRect` realoca os bits sob demanda
+    //   (`ensure_texture_bits`); `UnlockRect`/`GetSurfaceLevel` já
+    //   tratam `bits == 0` sem fault;
+    // - superfícies: o `LockRect` usa o buffer temporário quando não há
+    //   bits próprios, e o caminho de preenchimento realoca sob demanda;
+    // - VB/IB: o `Lock` realoca sob demanda quando `base == 0`.
+    // Superfícies de `GetSurfaceLevel`/`GetCubeMapSurface`/`GetVolumeLevel`
+    // partilham o buffer da textura pai (`data[2] != 0`) e nunca são
+    // libertadas aqui — os bits morrem com a textura pai, e as filhas têm
+    // o ponteiro invalidado (`data[5] = 0`) para não escreverem num bloco
+    // já devolvido à free-list.
     if index == 1 || index == 2 {
         if let Some(pos) = m.com.objects.iter().position(|o| o.this == this) {
             if index == 1 {
@@ -1811,8 +1906,13 @@ pub fn dispatch(
                 m.com.objects[pos].refcount = n;
                 return Ok((n, 0));
             }
-            let n = m.com.objects[pos].refcount.saturating_sub(1);
+            let old = m.com.objects[pos].refcount;
+            let n = old.saturating_sub(1);
             m.com.objects[pos].refcount = n;
+            if old == 1 {
+                let kind = m.com.objects[pos].kind;
+                free_released_resource_bits(m, kind, this);
+            }
             return Ok((n, 0));
         }
     }
@@ -8992,8 +9092,16 @@ fn resource_buffer8(
             let offset = args[0];
             let size = args[1];
             let out = args[2];
-            let base = m.com_data(this, 0);
             let len = m.com_data(this, 1);
+            // Buffer revivido (`AddRef` depois do `Release`): os bits
+            // foram libertados — realoca antes de devolver o ponteiro.
+            let mut base = m.com_data(this, 0);
+            if base == 0 && len > 0 {
+                base = m.guest_alloc(len.max(4), 16);
+                if base != 0 {
+                    m.com_set_data(this, 0, base);
+                }
+            }
             // Intervalo travado p/ o Unlock subir só ele (size=0 = inteiro).
             m.com_set_data(this, 10, offset);
             m.com_set_data(this, 11, size);
@@ -10557,6 +10665,18 @@ fn texture8(
             let (mw, _mh) = mip_dims(m.com_data(this, 0), m.com_data(this, 1), level);
             let bpp = d3d_fmt_bpp(m.com_data(this, 3)).max(1);
             let pitch = mw.saturating_mul(bpp);
+            // Textura revivida (`AddRef` depois do `Release`): os bits
+            // foram libertados — realoca antes de devolver `pBits`.
+            ensure_texture_bits(
+                m,
+                this,
+                mip_chain_bytes(
+                    m.com_data(this, 0),
+                    m.com_data(this, 1),
+                    bpp,
+                    m.com_data(this, 2),
+                ),
+            );
             let bits = m.com_data(this, 6);
             let pbits = if bits != 0 {
                 bits.wrapping_add(mip_offset_bytes(
@@ -10675,6 +10795,9 @@ fn cube_texture8(
                 let bpp = d3d_fmt_bpp(fmt).max(1);
                 let pitch = mw.saturating_mul(bpp);
                 let chain = mip_chain_bytes(edge, edge, bpp, m.com_data(this, 2));
+                // Cubo revivido (`AddRef` depois do `Release`): realoca
+                // as 6 faces antes de devolver `pBits`.
+                ensure_texture_bits(m, this, chain.saturating_mul(6));
                 let bits = m.com_data(this, 6);
                 let pbits = if bits != 0 {
                     bits.wrapping_add(
@@ -10783,6 +10906,13 @@ fn volume_texture8(
             let bpp = d3d_fmt_bpp(fmt).max(1);
             let pitch = mw.saturating_mul(bpp);
             let slice = pitch.saturating_mul(mh);
+            // Volume revivido (`AddRef` depois do `Release`): realoca a
+            // cadeia 3D antes de devolver `pBits`.
+            ensure_texture_bits(
+                m,
+                this,
+                mip_chain_bytes_3d(w, h, depth, bpp, m.com_data(this, 2)),
+            );
             let bits = m.com_data(this, 6);
             let base = if bits != 0 {
                 bits.wrapping_add(mip_offset_bytes_3d(w, h, depth, bpp, level))

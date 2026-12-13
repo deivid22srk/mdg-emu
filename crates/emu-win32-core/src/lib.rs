@@ -8,6 +8,18 @@
 use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleHandler, HleModule};
 use emu_api::EmuResult;
 
+/// Contadores de `HeapAlloc`/`HeapFree` (diagnóstico de fuga de memória —
+/// lidos pelo `print_status` de emu-core; processo-inteiro, sem lock).
+/// `HEAP_ALLOC_BYTES`/`HEAP_FREE_BYTES` somam os tamanhos pedidos/liberados.
+pub static HEAP_ALLOC_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_ALLOC_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_FREE_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_FREE_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let which = ctx.arg32(0)?;
     Ok(match which as i32 {
@@ -784,6 +796,8 @@ fn heap_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // HeapAlloc(hHeap, dwFlags, dwBytes). HEAP_ZERO_MEMORY = 0x8.
     let flags = ctx.arg32(1)?;
     let size = ctx.arg32(2)?;
+    HEAP_ALLOC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HEAP_ALLOC_BYTES.fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
     let p = ctx.guest_alloc(size, 8);
     if flags & 0x8 != 0 && p != 0 && size > 0 {
         // `guest_alloc` devolve memória nova (mmap zerado), mas reutilizações
@@ -803,6 +817,11 @@ fn heap_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // devolve sucesso (o `guest_free` ignora) — o observável é o reuso.
     let mem = ctx.arg32(2)?;
     if mem != 0 {
+        HEAP_FREE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        HEAP_FREE_BYTES.fetch_add(
+            ctx.heap_size(mem) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         ctx.guest_free(mem);
     }
     Ok(1)
@@ -814,9 +833,13 @@ fn heap_realloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // lixo/nulos do bloco realocado. O bloco antigo é liberado (antes vazava).
     let old = ctx.arg32(2)?;
     let size = ctx.arg32(3)?;
+    HEAP_ALLOC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HEAP_ALLOC_BYTES.fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
     let new = ctx.guest_alloc(size, 8);
     if new != 0 && old != 0 {
         let old_size = ctx.heap_size(old);
+        HEAP_FREE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        HEAP_FREE_BYTES.fetch_add(old_size as u64, std::sync::atomic::Ordering::Relaxed);
         let copy = old_size.min(size);
         if copy > 0 {
             let mut buf = vec![0u8; copy as usize];
@@ -3186,7 +3209,7 @@ fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let access = ctx.arg32(1)?;
     let creation = ctx.arg32(4)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
-    if std::env::var("EMU_TRACE").is_ok() {
+    if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_FILE_TRACE").is_ok() {
         eprintln!("[CreateFileA] {name}");
     }
     let want_write = access & GENERIC_WRITE != 0;
