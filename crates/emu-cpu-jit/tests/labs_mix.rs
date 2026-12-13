@@ -2,6 +2,12 @@
 //! load absoluto antes/depois do fix (fix: `ADD` imediato p/ disp em
 //! [0, 0xFFFFFF] + fold do `emit_ea_raw` p/ todo absoluto).
 //!
+//! NOTA (rebase sobre b9ffa85): todo bloco com elo de cadeia carrega
+//! +16 palavras do prólogo do desvio inline do SETUP (perf3-dispatch).
+//! Os valores absolutos abaixo já incluem esse +16; os DELTAS do fix
+//! LABS estão intactos (medidos na base e6fb2d3: single R3 53 -> 50,
+//! par 61 -> 55, bloco-64 552 -> 360 — ver REPORT.md).
+//!
 //! Cada bloco é um `mov` de memória + `ret`; `code_len` inclui prólogo e
 //! epílogo (idênticos entre as formas), então o DELTA entre blocos é o
 //! custo da forma de endereçamento. Encodings: `mov r32,[disp32]` =
@@ -87,9 +93,9 @@ fn tradutor_labs_custo_depois() {
         single.code.len(),
         small.code.len()
     );
-    assert_eq!(pair.code.len(), 55, "pair R3 depois do fix");
-    assert_eq!(single.code.len(), 50, "single R3 depois do fix");
-    assert_eq!(small.code.len(), 49, "single R1 depois do fix");
+    assert_eq!(pair.code.len(), 71, "pair R3 depois do fix (+16 dispatch)");
+    assert_eq!(single.code.len(), 66, "single R3 depois do fix (+16 dispatch)");
+    assert_eq!(small.code.len(), 65, "single R1 depois do fix (+16 dispatch)");
     assert_eq!(pair.mem_mix[19], 2, "ABS4_R3 x2");
     assert_eq!(single.mem_mix[19], 1, "ABS4_R3 x1");
     assert_eq!(small.mem_mix[17], 1, "ABS4_R1 x1");
@@ -121,12 +127,12 @@ fn tradutor_labs_custo_depois_resto() {
         neg.code.len(),
         b64.code.len()
     );
-    assert_eq!(st.code.len(), 52, "store R3 depois do fix");
-    assert_eq!(zx.code.len(), 50, "movzx R3 depois do fix");
-    assert_eq!(lea.code.len(), 48, "lea R3 depois do fix");
-    assert_eq!(r4.code.len(), 51, "R4 depois do fix");
-    assert_eq!(neg.code.len(), 51, "NEG depois do fix");
-    assert_eq!(b64.code.len(), 360, "bloco-64 depois do fix");
+    assert_eq!(st.code.len(), 68, "store R3 depois do fix (+16 dispatch)");
+    assert_eq!(zx.code.len(), 66, "movzx R3 depois do fix (+16 dispatch)");
+    assert_eq!(lea.code.len(), 64, "lea R3 depois do fix (+16 dispatch)");
+    assert_eq!(r4.code.len(), 67, "R4 depois do fix (+16 dispatch)");
+    assert_eq!(neg.code.len(), 67, "NEG depois do fix (+16 dispatch)");
+    assert_eq!(b64.code.len(), 376, "bloco-64 depois do fix (+16 dispatch)");
     assert_eq!(st.mem_mix[26], 1, "SABS4");
     assert_eq!(b64.mem_mix[19], 64, "ABS4_R3 x64");
 }

@@ -140,7 +140,10 @@ fn tradutor_ldr_imm_mix_e_tamanho() {
     assert_eq!(unal.code.len(), 69, "desalinhado não muda");
     assert_eq!(over.code.len(), 69, "acima do alcance não muda");
     assert_eq!(lneg.code.len(), 70, "LNEG não muda");
-    assert_eq!(labs.code.len(), 69, "LABS não muda");
+    // LABS: 69 -> 67 pelo fix perf3 LABS (fold do `emit_ea_raw`: o disp
+    // 0x12345678 é R4, fora do `ADD` imediato, mas o EA dobra -2 insns
+    // — ver `labs_mix.rs`). Base sem o dispatch: 53 -> 51.
+    assert_eq!(labs.code.len(), 67, "LABS R4: 69 -> 67 (fold)");
     assert_eq!(lidx.code.len(), 73, "índice não muda");
     assert_eq!(ctrl.code.len(), 67, "LDUR não muda");
 }
