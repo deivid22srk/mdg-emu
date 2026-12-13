@@ -54,6 +54,7 @@ pub fn mmio_open_stats() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     (MMIO_OPEN_HIT.load(Relaxed), MMIO_OPEN_SYNTH.load(Relaxed))
 }
+
 pub mod thunks;
 
 /// Endereço sentinela que marca o retorno de uma chamada host→guest.
@@ -3107,6 +3108,14 @@ pub struct Machine {
     pub audio_pushes: u64,
     /// Total de instruções executadas (estatística).
     pub instructions: u64,
+    /// Instruções executadas dentro de `call_guest` desde o último dreno
+    /// em `run()` (F8 Bob Esponja). O `call_guest` não passava pelo loop
+    /// principal, então suas instruções não contavam em `executed` nem em
+    /// `instructions`: uma chamada longa (ex.: o blitter MMX do Bink, ~7M
+    /// insn/frame) congelava o contador e o orçamento nunca era atingido.
+    /// `call_guest` soma aqui (e em `instructions`); `run()` drena para
+    /// `executed` no topo de cada iteração.
+    pub guest_insn: u64,
     /// Teclas fake temporizadas via `EMU_FAKE_KEYS`
     /// (`inicio:fim:dik_hex,...` em instruções): (início, fim_exclusivo, DIK).
     /// Injetadas no estado de teclado do DirectInput (256 bytes) p/ navegar
@@ -3657,6 +3666,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             audio_frames_pushed: 0,
             audio_pushes: 0,
             instructions: 0,
+            guest_insn: 0,
             fake_keys: Self::parse_fake_keys(),
             frames: 0,
             jit: None,
@@ -4565,6 +4575,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let mut last_di_poll = 0u64;
         let mut fake_prev: Vec<u8> = Vec::new();
         while executed < budget {
+            // Dreno das instruções executadas dentro de `call_guest` (F8):
+            // sem isto o orçamento nunca via as instruções de chamadas
+            // longas ao guest e o run parecia travado para sempre.
+            if self.guest_insn != 0 {
+                executed += self.guest_insn;
+                self.guest_insn = 0;
+            }
             if self.prof_enabled {
                 self.dbg_iters += 1;
             }
@@ -7664,6 +7681,11 @@ impl HleContext for Machine {
                         }
                         self.jit = Some(jit);
                         if ran {
+                            // Contabilidade F8: as instruções da chamada
+                            // contam no total (e no dreno p/ `executed`).
+                            let n = covered as u64;
+                            self.instructions += n;
+                            self.guest_insn += n;
                             continue;
                         }
                     }
@@ -7676,6 +7698,12 @@ impl HleContext for Machine {
             let step_res = self.interp.step(&mut self.regs, &mut self.mem);
             if let Some(t) = prof_t0 {
                 self.prof_interp_ns += t.elapsed().as_nanos() as u64;
+            }
+            // Contabilidade F8: o passo do interpretador dentro da chamada
+            // também conta (só passos concluídos; fault aborta a chamada).
+            if step_res.is_ok() {
+                self.instructions += 1;
+                self.guest_insn += 1;
             }
             match step_res {
                     Ok(StepResult::Continue) => {}

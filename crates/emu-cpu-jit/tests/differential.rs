@@ -2868,3 +2868,90 @@ fn diferencial_transcendentais_pilha_cheia() {
     ];
     check_transcendental(&code, &setup4, &[0x2010, 0x2014, 0x2018]);
 }
+
+/// Saída de loop do blitter Bink (F8 Bob Esponja): `mov eax,[moffs32]`
+/// (A1 — ponteiro de fim guardado num global da DLL) ; `cmp edi,eax` ;
+/// `jb` de volta ao loop. O `jb` após `cmp` já é coberto por
+/// `diferencial_condicoes_apos_cmp`; aqui o ponto é o A1/A3 (moffs32) no
+/// mesmo bloco que decide a saída. edi < fim → jb tomado (ecx=0);
+/// edi >= fim → não tomado (ecx=1).
+#[test]
+fn diferencial_bink_loop_exit_moffs() {
+    // mov eax,0x1840 ; mov [0x2000],eax ; mov eax,[0x2000] ; cmp edi,eax ;
+    // jb +1 (pula o inc ecx) ; inc ecx
+    let code = [
+        0xB8u8, 0x40, 0x18, 0x00, 0x00, // mov eax,0x1840
+        0xA3, 0x00, 0x20, 0x00, 0x00, // mov [0x2000],eax
+        0xA1, 0x00, 0x20, 0x00, 0x00, // mov eax,[0x2000]
+        0x3B, 0xF8, // cmp edi,eax
+        0x72, 0x01, // jb +1
+        0x41, // inc ecx
+    ];
+    for edi in [0x1800u32, 0x1830, 0x1840, 0x1900, 0x17F0] {
+        let regs = Registers {
+            edi,
+            ..Registers::default()
+        };
+        compare_one_block(&code, regs);
+    }
+}
+
+/// Blocos de 1 instrução do blitter Bink (F8): entre dois MMX o JIT só
+/// traduz 1 instrução inteira (ex.: `add $0x10,%edi` isolado). Se o
+/// epílogo de um bloco de 1 instrução não gravar o registrador, o contador
+/// do loop nunca avança e o loop é infinito — padrão que só aparece em
+/// código MMX intercalado (Antz/Batman/Madagascar têm loops inteiros longos).
+#[test]
+fn diferencial_bink_bloco_1_insn() {
+    // add edi,0x10 (uma única instrução no bloco)
+    let regs = Registers {
+        edi: 0x1800,
+        ..Registers::default()
+    };
+    compare_one_block(&[0x83u8, 0xC7, 0x10], regs);
+    // xor eax,eax (1 instrução, zera o registrador)
+    let regs = Registers {
+        eax: 0x1234,
+        ..Registers::default()
+    };
+    compare_one_block(&[0x31u8, 0xC0], regs);
+    // mov eax,[0x2000] (1 instrução, moffs) — precisa do valor na memória;
+    // aqui só valida que o bloco executa sem divergir de eflags/regs.
+    let regs = Registers {
+        eax: 0x1234,
+        ..Registers::default()
+    };
+    compare_one_block(&[0xA1u8, 0x00, 0x20, 0x00, 0x00], regs);
+    // add edx,4 (outro contador do loop)
+    let regs = Registers {
+        edx: 0x100,
+        ..Registers::default()
+    };
+    compare_one_block(&[0x83u8, 0xC2, 0x04], regs);
+}
+
+/// Bloco REAL de saída do loop1 do blitter Bink (F8): `mov eax,[moffs]`
+/// ; `movq [edi-8],mm4` (0F 7F — MovqStore, TRADUZIDO pelo JIT, por isso
+/// o bloco inclui o `cmp`/`jb` e o trap em 0x100f3e0c nunca dispara) ;
+/// `cmp edi,eax` ; `jb`. Se o `movq` corromper edi/flags, o loop nunca sai.
+#[test]
+fn diferencial_bink_loop_exit_com_movq() {
+    // mov eax,0x1840 ; mov [0x2000],eax ; mov eax,[0x2000] ;
+    // movq [edi-8],mm4 ; cmp edi,eax ; jb +1 ; inc ecx
+    let code = [
+        0xB8u8, 0x40, 0x18, 0x00, 0x00, // mov eax,0x1840
+        0xA3, 0x00, 0x20, 0x00, 0x00, // mov [0x2000],eax
+        0xA1, 0x00, 0x20, 0x00, 0x00, // mov eax,[0x2000]
+        0x0F, 0x7F, 0x67, 0xF8, // movq [edi-8],mm4
+        0x3B, 0xF8, // cmp edi,eax
+        0x72, 0x01, // jb +1
+        0x41, // inc ecx
+    ];
+    for edi in [0x1800u32, 0x1830, 0x1840, 0x1900, 0x17F0] {
+        let regs = Registers {
+            edi,
+            ..Registers::default()
+        };
+        compare_one_block(&code, regs);
+    }
+}
