@@ -202,6 +202,13 @@ pub struct Jit {
     resolve_fast_x87poison: core::cell::Cell<u64>,
     resolve_fast_patched: core::cell::Cell<u64>,
     resolve_fast_ok: core::cell::Cell<u64>,
+    /// Caminho rápido por estado do `b` em memória (ver `setup`).
+    resolve_fast_word_setup: core::cell::Cell<u64>,
+    resolve_fast_word_patched: core::cell::Cell<u64>,
+    resolve_fast_word_other: core::cell::Cell<u64>,
+    /// Descartes de bloco por época (auto-patch) e elos desfeitos.
+    discard_epoch: core::cell::Cell<u64>,
+    unpatch_restored: core::cell::Cell<u64>,
     /// Despachos cujo bloco de entrada é regalloc.
     dispatch_regalloc: core::cell::Cell<u64>,
     /// Split amostrado (x1024, só com EMU_PROF) do regsync: entrada
@@ -456,7 +463,8 @@ static mut CHAIN_FPU: *mut emu_cpu::x87::Fpu = core::ptr::null_mut();
 /// rápido por tipo — diagnóstico perf3-dispatch): 0 = vazio, 1 = recusa
 /// (alvo nulo), 2 = saída dinâmica, 3 = alvo regalloc, 4 = x87 sem remendo
 /// (veneno), 5 = `b` já remendado, 6 = sucesso (remendado ou fora de
-/// alcance).
+/// alcance). `setup` é o endereço do SETUP da aresta (p/ o caminho rápido
+/// dizer se o `b` em memória ainda aponta p/ o SETUP ou já foi remendado).
 #[derive(Clone, Copy)]
 struct ResolveEntry {
     bl: u64,
@@ -469,6 +477,7 @@ struct ResolveEntry {
     is_dyn: bool,
     valid: bool,
     kind: u8,
+    setup: u64,
 }
 const RK_REFUSE: u8 = 1;
 const RK_DYN: u8 = 2;
@@ -488,6 +497,7 @@ impl ResolveEntry {
         is_dyn: false,
         valid: false,
         kind: 0,
+        setup: 0,
     };
 }
 
@@ -638,6 +648,24 @@ unsafe fn chain_resolve_inner(
                         .set(jit.resolve_fast_patched.get() + 1),
                     _ => jit.resolve_fast_ok.set(jit.resolve_fast_ok.get() + 1),
                 }
+                // Diagnóstico: o `b` em memória ainda aponta p/ o SETUP
+                // (o remendo não aconteceu/não valeu) ou já foi remendado
+                // (a chamada é espúria — a execução divergiu da memória)?
+                let w = core::ptr::read_unaligned(bl_addr as *const u32);
+                if (w >> 26) == 0b000101 {
+                    let off = ((w & 0x03FF_FFFF) as i32) << 6 >> 6;
+                    let cur = (bl_addr as isize).wrapping_add((off as isize) * 4) as u64;
+                    if cur == ent.setup {
+                        jit.resolve_fast_word_setup
+                            .set(jit.resolve_fast_word_setup.get() + 1);
+                    } else {
+                        jit.resolve_fast_word_patched
+                            .set(jit.resolve_fast_word_patched.get() + 1);
+                    }
+                } else {
+                    jit.resolve_fast_word_other
+                        .set(jit.resolve_fast_word_other.get() + 1);
+                }
                 if jit.prof {
                     jit.prof_last_fast.set(true);
                 }
@@ -712,6 +740,7 @@ unsafe fn chain_resolve_inner(
                 is_dyn: false,
                 valid: true,
                 kind: RK_REFUSE,
+                setup: setup_addr,
             };
             return core::ptr::null_mut();
         }
@@ -734,6 +763,7 @@ unsafe fn chain_resolve_inner(
                 is_dyn: false,
                 valid: true,
                 kind: RK_REFUSE,
+                setup: setup_addr,
             };
             return core::ptr::null_mut();
         }
@@ -793,6 +823,7 @@ unsafe fn chain_resolve_inner(
                 is_dyn: true,
                 valid: true,
                 kind: RK_DYN,
+                setup: setup_addr,
             };
             return target;
         }
@@ -829,6 +860,7 @@ unsafe fn chain_resolve_inner(
                 } else {
                     RK_X87POISON
                 },
+                setup: setup_addr,
             };
             return target;
         }
@@ -850,6 +882,7 @@ unsafe fn chain_resolve_inner(
                     is_dyn: false,
                     valid: true,
                     kind: RK_PATCHED,
+                setup: setup_addr,
                 };
                 return cur as *mut u8;
             }
@@ -888,6 +921,7 @@ unsafe fn chain_resolve_inner(
             is_dyn: false,
             valid: true,
             kind: RK_OK,
+            setup: setup_addr,
         };
         target
     }
@@ -1753,6 +1787,11 @@ impl Jit {
             resolve_fast_x87poison: core::cell::Cell::new(0),
             resolve_fast_patched: core::cell::Cell::new(0),
             resolve_fast_ok: core::cell::Cell::new(0),
+            resolve_fast_word_setup: core::cell::Cell::new(0),
+            resolve_fast_word_patched: core::cell::Cell::new(0),
+            resolve_fast_word_other: core::cell::Cell::new(0),
+            discard_epoch: core::cell::Cell::new(0),
+            unpatch_restored: core::cell::Cell::new(0),
             dispatch_regalloc: core::cell::Cell::new(0),
             prof_regs_sync_entry_ns: 0,
             prof_regs_sync_exit_ns: 0,
@@ -1951,6 +1990,21 @@ impl Jit {
             self.resolve_fast_patched.get(),
             self.resolve_fast_ok.get(),
         )
+    }
+
+    /// Caminho rápido por estado do `b` em memória: (ainda SETUP,
+    /// já remendado, outro) — diagnóstico.
+    pub fn resolve_fast_words(&self) -> (u64, u64, u64) {
+        (
+            self.resolve_fast_word_setup.get(),
+            self.resolve_fast_word_patched.get(),
+            self.resolve_fast_word_other.get(),
+        )
+    }
+
+    /// Descartes de bloco por época e elos desfeitos — diagnóstico.
+    pub fn discard_stats(&self) -> (u64, u64) {
+        (self.discard_epoch.get(), self.unpatch_restored.get())
     }
 
     /// Split amostrado (x1024) do regsync: (entrada, saída) em ns.
@@ -2183,6 +2237,8 @@ impl Jit {
                 // Antes, desfaz os remendos de encadeamento que apontam para
                 // este bloco (senão uma cadeia continuaria executando o código
                 // velho sem passar pelo despachante) — ver `unpatch_links_to`.
+                self.discard_epoch
+                    .set(self.discard_epoch.get() + 1);
                 self.unpatch_links_to(c.ptr, c.code_len);
                 self.table[s] = CACHE_EMPTY;
             }
@@ -2791,6 +2847,8 @@ impl Jit {
                 }
             }
         }
+        self.unpatch_restored
+            .set(self.unpatch_restored.get() + restored as u64);
         if restored > 0 && std::env::var("JIT_DEBUG").is_ok() {
             eprintln!("[jit] unpatch: {restored} elo(s) para {ptr:p} desfeito(s)");
         }

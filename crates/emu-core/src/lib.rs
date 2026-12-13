@@ -6487,14 +6487,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if let Some(jit) = &self.jit {
             let d = jit.resolve_decomp();
             let (rse, rsx) = jit.regsync_split();
+            let (dis, unp) = jit.discard_stats();
             eprintln!(
-                "[status] jit-dispatch disp_ra={} res_fast_null={} res_refuse_fk={} res_slow_regalloc={} res_slow_first={} res_slow_collide={} res_slow_epoch={} res_target_x87={} res_patch_oor={} regsync_entry_ns={} regsync_exit_ns={}",
-                d.8, d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, rse, rsx
+                "[status] jit-dispatch disp_ra={} res_fast_null={} res_refuse_fk={} res_slow_regalloc={} res_slow_first={} res_slow_collide={} res_slow_epoch={} res_target_x87={} res_patch_oor={} regsync_entry_ns={} regsync_exit_ns={} discard_epoch={} unpatch_restored={}",
+                d.8, d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, rse, rsx, dis, unp
             );
             let k = jit.resolve_fast_kinds();
+            let w = jit.resolve_fast_words();
             eprintln!(
-                "[status] jit-fast fast_refuse={} fast_dyn={} fast_regalloc={} fast_x87poison={} fast_patched={} fast_ok={}",
-                k.0, k.1, k.2, k.3, k.4, k.5
+                "[status] jit-fast fast_refuse={} fast_dyn={} fast_regalloc={} fast_x87poison={} fast_patched={} fast_ok={} word_setup={} word_patched={} word_other={}",
+                k.0, k.1, k.2, k.3, k.4, k.5, w.0, w.1, w.2
             );
         }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
