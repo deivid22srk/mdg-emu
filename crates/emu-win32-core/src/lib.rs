@@ -712,6 +712,28 @@ fn get_version_ex_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
+fn global_memory_status(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `GlobalMemoryStatus(LPMEMORYSTATUS)`: retorno void. Preenche a
+    // struct de 32 bytes com valores plausíveis de Windows XP com
+    // bastante RAM — todos != 0. O Bob Esponja (sb4.exe, chamador
+    // 0x42109f) faz um cheque de requisitos de memória no startup e
+    // exige dwAvailPhys, dwTotalPageFile, dwAvailPageFile e
+    // dwTotalVirtual != 0; sem este handler o jogo morria no primeiro
+    // run ("import não implementado").
+    let ptr = ctx.arg32(0)?;
+    let size = ctx.memory_read_u32(ptr)?;
+    if size >= 32 {
+        ctx.memory_write_u32(ptr + 4, 25)?; // dwMemoryLoad (%)
+        ctx.memory_write_u32(ptr + 8, 512 * 1024 * 1024)?; // dwTotalPhys
+        ctx.memory_write_u32(ptr + 12, 256 * 1024 * 1024)?; // dwAvailPhys
+        ctx.memory_write_u32(ptr + 16, 1024 * 1024 * 1024)?; // dwTotalPageFile
+        ctx.memory_write_u32(ptr + 20, 700 * 1024 * 1024)?; // dwAvailPageFile
+        ctx.memory_write_u32(ptr + 24, 2 * 1024 * 1024 * 1024)?; // dwTotalVirtual
+        ctx.memory_write_u32(ptr + 28, 1_900 * 1024 * 1024)?; // dwAvailVirtual
+    }
+    Ok(0)
+}
+
 /// Handle do heap do processo (nunca destruível, como no Windows).
 const PROCESS_HEAP: u32 = 0x00A0_0000;
 
@@ -4014,6 +4036,7 @@ pub fn module() -> HleModule {
             f("GetVersion", 0, get_version),
             f("GetVersionExA", 1, get_version_ex_a),
             f("GetVersionExW", 1, get_version_ex_w),
+            f("GlobalMemoryStatus", 1, global_memory_status),
             // heap
             f("HeapCreate", 3, heap_create),
             f("HeapDestroy", 1, heap_destroy),
