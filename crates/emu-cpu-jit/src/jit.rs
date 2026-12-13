@@ -185,6 +185,29 @@ pub struct Jit {
     resolve_null_eip: core::cell::Cell<u64>,
     resolve_null_epoch: core::cell::Cell<u64>,
     resolve_null_word: core::cell::Cell<u64>,
+    /// Decomposição perf3-dispatch (diagnóstico): por que o caminho lento
+    /// do resolvedor roda e o que o caminho rápido devolve.
+    resolve_refuse_flagkind: core::cell::Cell<u64>,
+    resolve_regalloc_unpatched: core::cell::Cell<u64>,
+    resolve_fast_null: core::cell::Cell<u64>,
+    resolve_slow_first: core::cell::Cell<u64>,
+    resolve_slow_collide: core::cell::Cell<u64>,
+    resolve_slow_epoch: core::cell::Cell<u64>,
+    resolve_target_x87: core::cell::Cell<u64>,
+    resolve_patch_oor: core::cell::Cell<u64>,
+    /// Caminho rápido por tipo de entrada cacheada (ver `kind`).
+    resolve_fast_refuse: core::cell::Cell<u64>,
+    resolve_fast_dyn: core::cell::Cell<u64>,
+    resolve_fast_regalloc: core::cell::Cell<u64>,
+    resolve_fast_x87poison: core::cell::Cell<u64>,
+    resolve_fast_patched: core::cell::Cell<u64>,
+    resolve_fast_ok: core::cell::Cell<u64>,
+    /// Despachos cujo bloco de entrada é regalloc.
+    dispatch_regalloc: core::cell::Cell<u64>,
+    /// Split amostrado (x1024, só com EMU_PROF) do regsync: entrada
+    /// (`regs_to_array`) e saída (`array_to_regs`).
+    prof_regs_sync_entry_ns: u64,
+    prof_regs_sync_exit_ns: u64,
     /// Classe da última chamada ao resolvedor (p/ split de perfil).
     prof_last_fast: core::cell::Cell<bool>,
     /// Tempos amostrados (x1024) do resolvedor: caminho rápido/lento.
@@ -428,6 +451,12 @@ static mut CHAIN_JIT: *const Jit = core::ptr::null();
 static mut CHAIN_FPU: *mut emu_cpu::x87::Fpu = core::ptr::null_mut();
 
 /// Entrada do cache direto-mapeado do resolvedor (ver `Jit::resolve_cache`).
+///
+/// `kind` classifica o desfecho do caminho lento (p/ decompor o caminho
+/// rápido por tipo — diagnóstico perf3-dispatch): 0 = vazio, 1 = recusa
+/// (alvo nulo), 2 = saída dinâmica, 3 = alvo regalloc, 4 = x87 sem remendo
+/// (veneno), 5 = `b` já remendado, 6 = sucesso (remendado ou fora de
+/// alcance).
 #[derive(Clone, Copy)]
 struct ResolveEntry {
     bl: u64,
@@ -439,7 +468,14 @@ struct ResolveEntry {
     has_x87: bool,
     is_dyn: bool,
     valid: bool,
+    kind: u8,
 }
+const RK_REFUSE: u8 = 1;
+const RK_DYN: u8 = 2;
+const RK_REGALLOC: u8 = 3;
+const RK_X87POISON: u8 = 4;
+const RK_PATCHED: u8 = 5;
+const RK_OK: u8 = 6;
 impl ResolveEntry {
     const EMPTY: Self = ResolveEntry {
         bl: 0,
@@ -451,6 +487,7 @@ impl ResolveEntry {
         has_x87: false,
         is_dyn: false,
         valid: false,
+        kind: 0,
     };
 }
 
@@ -581,10 +618,48 @@ unsafe fn chain_resolve_inner(
                     jit.chain_wrote_mem.set(jit.chain_wrote_mem.get() | ent.writes);
                 }
                 jit.resolve_fast.set(jit.resolve_fast.get() + 1);
+                if ent.target.is_null() {
+                    jit.resolve_fast_null
+                        .set(jit.resolve_fast_null.get() + 1);
+                }
+                match ent.kind {
+                    RK_REFUSE => jit
+                        .resolve_fast_refuse
+                        .set(jit.resolve_fast_refuse.get() + 1),
+                    RK_DYN => jit.resolve_fast_dyn.set(jit.resolve_fast_dyn.get() + 1),
+                    RK_REGALLOC => jit
+                        .resolve_fast_regalloc
+                        .set(jit.resolve_fast_regalloc.get() + 1),
+                    RK_X87POISON => jit
+                        .resolve_fast_x87poison
+                        .set(jit.resolve_fast_x87poison.get() + 1),
+                    RK_PATCHED => jit
+                        .resolve_fast_patched
+                        .set(jit.resolve_fast_patched.get() + 1),
+                    _ => jit.resolve_fast_ok.set(jit.resolve_fast_ok.get() + 1),
+                }
                 if jit.prof {
                     jit.prof_last_fast.set(true);
                 }
                 return ent.target;
+            }
+        }
+        // Classifica o miss do cache (diagnóstico perf3-dispatch): 1ª vez
+        // (slot vazio/geração velha), colisão (outra aresta ocupa o slot)
+        // ou época (mesma aresta, página reescrita desde o cache).
+        {
+            let cache = &*jit.resolve_cache.get();
+            let prev = cache[cache_idx];
+            let gen = jit.resolve_gen.get();
+            if !prev.valid || prev.gen != gen {
+                jit.resolve_slow_first
+                    .set(jit.resolve_slow_first.get() + 1);
+            } else if prev.bl == bl_addr && prev.eip == target_eip {
+                jit.resolve_slow_epoch
+                    .set(jit.resolve_slow_epoch.get() + 1);
+            } else {
+                jit.resolve_slow_collide
+                    .set(jit.resolve_slow_collide.get() + 1);
             }
         }
         let s = slot(target_eip);
@@ -597,6 +672,10 @@ unsafe fn chain_resolve_inner(
         if c.eip != target_eip {
             jit.resolve_null_eip.set(jit.resolve_null_eip.get() + 1);
             return core::ptr::null_mut();
+        }
+        if c.has_x87 {
+            jit.resolve_target_x87
+                .set(jit.resolve_target_x87.get() + 1);
         }
         // O alvo não pode ter `imul`/`inc`/`dec` como PRIMEIRO flag-setter:
         // essas instruções preservam parte das flags (SF/ZF/AF/PF no `imul`,
@@ -619,6 +698,8 @@ unsafe fn chain_resolve_inner(
             || c.first_flag_kind == KIND_DEC
             || c.first_flag_kind == KIND_FCOMI
         {
+            jit.resolve_refuse_flagkind
+                .set(jit.resolve_refuse_flagkind.get() + 1);
             let cache = &mut *jit.resolve_cache.get();
             cache[cache_idx] = ResolveEntry {
                 bl: bl_addr,
@@ -630,6 +711,7 @@ unsafe fn chain_resolve_inner(
                 has_x87: false,
                 is_dyn: false,
                 valid: true,
+                kind: RK_REFUSE,
             };
             return core::ptr::null_mut();
         }
@@ -651,6 +733,7 @@ unsafe fn chain_resolve_inner(
                 has_x87: false,
                 is_dyn: false,
                 valid: true,
+                kind: RK_REFUSE,
             };
             return core::ptr::null_mut();
         }
@@ -709,6 +792,7 @@ unsafe fn chain_resolve_inner(
                 has_x87: c.has_x87,
                 is_dyn: true,
                 valid: true,
+                kind: RK_DYN,
             };
             return target;
         }
@@ -723,7 +807,12 @@ unsafe fn chain_resolve_inner(
             // despacho sem FPU já visto: devolve o alvo sem remendar.
             // Cacheia o sucesso: as próximas chamadas desta aresta
             // caem no caminho rápido (mesmo ponteiro devolvido).
-            jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
+            if target_is_regalloc {
+                jit.resolve_regalloc_unpatched
+                    .set(jit.resolve_regalloc_unpatched.get() + 1);
+            } else {
+                jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
+            }
             let cache = &mut *jit.resolve_cache.get();
             cache[cache_idx] = ResolveEntry {
                 bl: bl_addr,
@@ -735,6 +824,11 @@ unsafe fn chain_resolve_inner(
                 has_x87: c.has_x87,
                 is_dyn: false,
                 valid: true,
+                kind: if target_is_regalloc {
+                    RK_REGALLOC
+                } else {
+                    RK_X87POISON
+                },
             };
             return target;
         }
@@ -755,6 +849,7 @@ unsafe fn chain_resolve_inner(
                     has_x87: c.has_x87,
                     is_dyn: false,
                     valid: true,
+                    kind: RK_PATCHED,
                 };
                 return cur as *mut u8;
             }
@@ -771,6 +866,9 @@ unsafe fn chain_resolve_inner(
                 }
                 jit.resolve_patches.set(jit.resolve_patches.get() + 1);
                 flush_icache(bl_addr as *mut u8, 4);
+            } else {
+                jit.resolve_patch_oor
+                    .set(jit.resolve_patch_oor.get() + 1);
             }
         } else {
             jit.resolve_null_word.set(jit.resolve_null_word.get() + 1);
@@ -789,6 +887,7 @@ unsafe fn chain_resolve_inner(
             has_x87: c.has_x87,
             is_dyn: false,
             valid: true,
+            kind: RK_OK,
         };
         target
     }
@@ -1640,6 +1739,23 @@ impl Jit {
             resolve_null_eip: core::cell::Cell::new(0),
             resolve_null_epoch: core::cell::Cell::new(0),
             resolve_null_word: core::cell::Cell::new(0),
+            resolve_refuse_flagkind: core::cell::Cell::new(0),
+            resolve_regalloc_unpatched: core::cell::Cell::new(0),
+            resolve_fast_null: core::cell::Cell::new(0),
+            resolve_slow_first: core::cell::Cell::new(0),
+            resolve_slow_collide: core::cell::Cell::new(0),
+            resolve_slow_epoch: core::cell::Cell::new(0),
+            resolve_target_x87: core::cell::Cell::new(0),
+            resolve_patch_oor: core::cell::Cell::new(0),
+            resolve_fast_refuse: core::cell::Cell::new(0),
+            resolve_fast_dyn: core::cell::Cell::new(0),
+            resolve_fast_regalloc: core::cell::Cell::new(0),
+            resolve_fast_x87poison: core::cell::Cell::new(0),
+            resolve_fast_patched: core::cell::Cell::new(0),
+            resolve_fast_ok: core::cell::Cell::new(0),
+            dispatch_regalloc: core::cell::Cell::new(0),
+            prof_regs_sync_entry_ns: 0,
+            prof_regs_sync_exit_ns: 0,
             prof_last_fast: core::cell::Cell::new(false),
             prof_resolve_fast_ns: core::cell::Cell::new(0),
             prof_resolve_slow_ns: core::cell::Cell::new(0),
@@ -1805,6 +1921,41 @@ impl Jit {
             self.resolve_null_epoch.get(),
             self.resolve_null_word.get(),
         )
+    }
+
+    /// Decomposição perf3-dispatch do resolvedor: (fast_null, refuse_fk,
+    /// slow_regalloc, slow_first, slow_collide, slow_epoch, target_x87,
+    /// patch_oor, dispatch_regalloc) — diagnóstico.
+    pub fn resolve_decomp(&self) -> (u64, u64, u64, u64, u64, u64, u64, u64, u64) {
+        (
+            self.resolve_fast_null.get(),
+            self.resolve_refuse_flagkind.get(),
+            self.resolve_regalloc_unpatched.get(),
+            self.resolve_slow_first.get(),
+            self.resolve_slow_collide.get(),
+            self.resolve_slow_epoch.get(),
+            self.resolve_target_x87.get(),
+            self.resolve_patch_oor.get(),
+            self.dispatch_regalloc.get(),
+        )
+    }
+
+    /// Caminho rápido por tipo de entrada cacheada: (refuse, dyn,
+    /// regalloc, x87poison, patched, ok) — diagnóstico.
+    pub fn resolve_fast_kinds(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.resolve_fast_refuse.get(),
+            self.resolve_fast_dyn.get(),
+            self.resolve_fast_regalloc.get(),
+            self.resolve_fast_x87poison.get(),
+            self.resolve_fast_patched.get(),
+            self.resolve_fast_ok.get(),
+        )
+    }
+
+    /// Split amostrado (x1024) do regsync: (entrada, saída) em ns.
+    pub fn regsync_split(&self) -> (u64, u64) {
+        (self.prof_regs_sync_entry_ns, self.prof_regs_sync_exit_ns)
     }
 
     /// Número de chunks de código (estatística; deve ficar pequeno).
@@ -2137,6 +2288,10 @@ impl Jit {
         // cadeia inteira. Contar despachos (não blocos) é o que mede o
         // efeito do encadeamento (ver `dispatches`).
         self.dispatches += 1;
+        if block_regalloc {
+            self.dispatch_regalloc
+                .set(self.dispatch_regalloc.get() + 1);
+        }
         let prof_sample = self.prof && (self.dispatches & 1023) == 0;
         let prof_t0 = if self.prof {
             Some(std::time::Instant::now())
@@ -2155,7 +2310,9 @@ impl Jit {
         };
         let mut regarray = regs_to_array(regs);
         if let Some(t) = regs_t0 {
-            self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
+            let ns = t.elapsed().as_nanos() as u64 * 1024;
+            self.prof_regs_sync_ns += ns;
+            self.prof_regs_sync_entry_ns += ns;
         }
         // Staging do sync lazy de XMM/MM (o prólogo do bloco SSE lê daqui;
         // o slot W_XMM_SYNCED fica 0 pelo zero-init do array).
@@ -2372,7 +2529,9 @@ impl Jit {
         };
         array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
         if let Some(t) = regs_t0 {
-            self.prof_regs_sync_ns += t.elapsed().as_nanos() as u64 * 1024;
+            let ns = t.elapsed().as_nanos() as u64 * 1024;
+            self.prof_regs_sync_ns += ns;
+            self.prof_regs_sync_exit_ns += ns;
         }
         if regarray[W_CHAIN_X87] & 2 != 0 {
             self.sse_touch_calls.set(self.sse_touch_calls.get() + 1);

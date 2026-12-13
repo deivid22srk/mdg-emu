@@ -6484,6 +6484,19 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 jit.resolve_stats().9
             );
         }
+        if let Some(jit) = &self.jit {
+            let d = jit.resolve_decomp();
+            let (rse, rsx) = jit.regsync_split();
+            eprintln!(
+                "[status] jit-dispatch disp_ra={} res_fast_null={} res_refuse_fk={} res_slow_regalloc={} res_slow_first={} res_slow_collide={} res_slow_epoch={} res_target_x87={} res_patch_oor={} regsync_entry_ns={} regsync_exit_ns={}",
+                d.8, d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, rse, rsx
+            );
+            let k = jit.resolve_fast_kinds();
+            eprintln!(
+                "[status] jit-fast fast_refuse={} fast_dyn={} fast_regalloc={} fast_x87poison={} fast_patched={} fast_ok={}",
+                k.0, k.1, k.2, k.3, k.4, k.5
+            );
+        }
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
         // Mostra o DELTA desde o último status (e zera) — assim a última linha
         // reflete a janela atual, não o run inteiro.
