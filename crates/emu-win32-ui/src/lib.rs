@@ -3283,6 +3283,7 @@ pub fn gdi_module() -> HleModule {
             gf("SetBkColor", 2, set_bk_color),
             gf("SetTextColor", 2, set_text_color),
             gf("SetBkMode", 2, set_bk_mode),
+            gf("SetTextAlign", 2, set_text_align),
             gf("SetStretchBltMode", 2, set_stretch_blt_mode),
             gf("SetROP2", 2, set_rop2),
             gf("MoveToEx", 4, move_to_ex),
@@ -3502,6 +3503,12 @@ fn set_text_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 fn set_bk_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(2)
+}
+fn set_text_align(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetTextAlign(hdc, fMode): devolve o alinhamento anterior. O HLE
+    // não guarda estado de DC, então devolve o padrão do Windows =
+    // TA_LEFT|TA_TOP|TA_NOUPDATECP = 0.
+    Ok(0)
 }
 fn set_stretch_blt_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(3)
