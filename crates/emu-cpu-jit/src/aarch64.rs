@@ -72,7 +72,9 @@ pub struct Asm {
     /// Mix estático de acessos à memória emitidos neste bloco (só
     /// `load_op`/`store_op` — a família ALU/`mov`, que é o que a forma
     /// LDUR cobre): [L4ok L4no L12ok L12no S4ok S4no S12ok S12no Lidx Sidx
-    /// LDR4 LDR2 LDR1 LPOS_NO LNEG LABS]
+    /// LDR4 LDR2 LDR1 LPOS_NO LNEG LABS
+    /// ABS4_NEG ABS4_R1 ABS4_R2 ABS4_R3 ABS4_R4
+    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12]
     /// — `ok` = elegível à forma LDUR/STUR estendida (sem índice, disp em
     /// [-256, 255]); `4`/`12` = tamanho 4 / 1-2 bytes; `idx` = com índice.
     /// Os 6 últimos são só de LOADS (diagnóstico da forma `LDR` com offset
@@ -81,10 +83,22 @@ pub struct Asm {
     /// %4==0; 2: ≤8190 %2==0; 1: ≤4095); `LPOS_NO` = disp positivo > 255
     /// sem índice mas NÃO elegível (desalinhado ou acima do alcance);
     /// `LNEG` = disp < -256 sem índice; `LABS` = sem base (endereço
-    /// absoluto). Diagnóstico de tradução (custo zero no caminho quente):
-    /// agregado pelo `Jit` e despejado como `[memmix]`/`[ldrmix]` sob
-    /// `EMU_PROF`.
-    pub mem_mix: [u64; 16],
+    /// absoluto). Os 12 seguintes (diagnóstico perf3 LABS) detalham o
+    /// absoluto por faixa de `disp` — as faixas são as coberturas das
+    /// formas candidatas ao fix: R1 (0..=0xFFF) = `ADD` imediato (1 insn)
+    /// e `LDR` direto p/ parte dela; R2 (≤0xFFFF) = `MOVZ` (1 insn);
+    /// R3 (≤0xFFFFFF) = 2× `ADD` imediato; R4 (>0xFFFFFF) = fora do
+    /// imediato (só o `MOVZ`+`MOVK`); NEG = endereço ≥ 0x80000000.
+    /// `SABS4`/`SABS12` = stores absolutos por tamanho. Diagnóstico de
+    /// tradução (custo zero no caminho quente): agregado pelo `Jit` e
+    /// despejado como `[memmix]`/`[ldrmix]`/`[labshist]` sob `EMU_PROF`.
+    pub mem_mix: [u64; 28],
+    /// Endereços guest (`disp` como `u32`) de cada load absoluto deste
+    /// bloco, na ordem de tradução (diagnóstico perf3 LABS: concentração
+    /// — poucos endereços quentes repetidos ou muitos?). Agregado pelo
+    /// `Jit` num histograma e despejado como `[labsaddrs]` (top 20) sob
+    /// `EMU_PROF`. Custo zero no caminho quente (só tradução).
+    pub labs_addrs: Vec<u32>,
 }
 
 impl Asm {
@@ -94,7 +108,8 @@ impl Asm {
             code: Vec::new(),
             ea_base: None,
             ea_index: None,
-            mem_mix: [0; 16],
+            mem_mix: [0; 28],
+            labs_addrs: Vec::new(),
         }
     }
 

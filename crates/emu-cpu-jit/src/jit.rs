@@ -266,7 +266,7 @@ pub struct Jit {
     /// Mix estático agregado de acessos explícitos à memória de TODOS os
     /// blocos traduzidos (ver `Block::mem_mix`): custo zero no caminho
     /// quente (só soma na tradução), despejado como `[memmix]`.
-    mem_mix_total: [u64; 16],
+    mem_mix_total: [u64; 28],
     /// Total de palavras de código gerado (soma de `code.len()` na
     /// tradução): mede o efeito estático de mudanças de codegen.
     code_words_total: u64,
@@ -280,6 +280,22 @@ pub struct Jit {
     /// `try_run` acumula aqui por despacho. [L4, L12, S4, S12].
     memcnt: bool,
     memcnt_counts: [u64; 4],
+    /// Contagem dinâmica de acessos ABSOLUTOS (`EMU_MEMCNT`, perf3 LABS):
+    /// [LABS4, LABS12, SABS4, SABS12] — slots 120..=121
+    /// (`W_MEMCNT_ABS` em `block.rs`).
+    memcnt_abs_counts: [u64; 4],
+    /// Contagem dinâmica dos loads absolutos por faixa de `disp`
+    /// (`EMU_MEMCNT`, perf3 LABS): [NEG, R1, R2, R3] — slots 122..=123
+    /// (`W_MEMCNT_ABS_RNG` em `block.rs`).
+    memcnt_rng_counts: [u64; 4],
+    /// Contagem dinâmica dos loads absolutos com `disp` > 0xFFFFFF
+    /// (faixa R4 — slot 124..=125, `W_MEMCNT_ABS_R4` em `block.rs`).
+    memcnt_r4_count: u64,
+    /// Histograma estático de endereços guest dos loads absolutos
+    /// (sítios por endereço — ver `Block::labs_addrs`): concentração
+    /// (poucos endereços quentes repetidos ou muitos?), despejado como
+    /// `[labsaddrs]` (top 20) sob `EMU_PROF`.
+    labs_addr_total: std::collections::HashMap<u32, u64>,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -298,6 +314,13 @@ const W_CHAIN_WROTE_MEM: usize = 20;
 /// empacotado em 4 pistas de 16 bits (L4 | L12<<16 | S4<<32 | S12<<48).
 /// Deve bater com `block.rs`.
 const W_MEMCNT: usize = 118;
+/// Slots 120..=125 dos contadores dinâmicos absolutos (`EMU_MEMCNT`,
+/// perf3 LABS — ver `block.rs`): 120..=121 = totais LABS/SABS por
+/// tamanho, 122..=123 = faixas NEG/R1/R2/R3, 124..=125 = faixa R4.
+/// Devem bater com `block.rs`.
+const W_MEMCNT_ABS: usize = 120;
+const W_MEMCNT_ABS_RNG: usize = 122;
+const W_MEMCNT_ABS_R4: usize = 124;
 /// Slot 47 (`W_CHAIN_X87`): algum bloco da cadeia executou insn x87
 /// (ver `block.rs`). Deve bater com `block.rs`.
 #[allow(dead_code)]
@@ -355,7 +378,9 @@ const W_SAVED_MARK: usize = 46;
 /// estado parcial num fault também volta certo.
 /// Slots 118..=119: contador dinâmico de acessos à memória (`EMU_MEMCNT`,
 /// perf3) — fora do layout original, p/ não colidir com nada (ver `W_MEMCNT`).
-const REGARRAY_LEN: usize = 120;
+/// Slots 120..=125: contadores dinâmicos absolutos (`EMU_MEMCNT`, perf3
+/// LABS — ver `W_MEMCNT_ABS*`): totais por tamanho + faixas de `disp`.
+const REGARRAY_LEN: usize = 126;
 /// Slots 104..=117: endereços das funções libm usadas pelas transcendentais
 /// x87 (`emit_libm_call` em `block.rs`) e pelo `fprem` (`fmod`): sin, cos,
 /// tan, atan2, log2, exp2, fmod — cada uma um `u64` em 2 slots
@@ -1842,11 +1867,15 @@ impl Jit {
             prof_natbk_ns: [0; 5],
             prof_natbk_n: [0; 5],
             prof_natbk_cov: [0; 5],
-            mem_mix_total: [0; 16],
+            mem_mix_total: [0; 28],
             code_words_total: 0,
             translated_insn_total: 0,
             memcnt: false,
             memcnt_counts: [0; 4],
+            memcnt_abs_counts: [0; 4],
+            memcnt_rng_counts: [0; 4],
+            memcnt_r4_count: 0,
+            labs_addr_total: std::collections::HashMap::new(),
         }
     }
 
@@ -1882,6 +1911,33 @@ impl Jit {
     /// 1-2 bytes. Escopo = o do `[memmix]` (x87/SSE/string-ops fora).
     pub fn memcnt_stats(&self) -> [u64; 4] {
         self.memcnt_counts
+    }
+
+    /// Totais dinâmicos de acessos ABSOLUTOS executados (`EMU_MEMCNT`,
+    /// perf3 LABS): [LABS4, LABS12, SABS4, SABS12] — loads/stores de
+    /// endereço absoluto, por tamanho.
+    pub fn memcnt_abs_stats(&self) -> [u64; 4] {
+        self.memcnt_abs_counts
+    }
+
+    /// Totais dinâmicos dos loads absolutos por faixa de `disp`
+    /// (`EMU_MEMCNT`, perf3 LABS): [NEG, R1, R2, R3] — ver `abs_range`
+    /// em `block.rs` (R4 sai em `memcnt_r4_stat`).
+    pub fn memcnt_rng_stats(&self) -> [u64; 4] {
+        self.memcnt_rng_counts
+    }
+
+    /// Total dinâmico dos loads absolutos com `disp` > 0xFFFFFF
+    /// (faixa R4 — `EMU_MEMCNT`, perf3 LABS).
+    pub fn memcnt_r4_stat(&self) -> u64 {
+        self.memcnt_r4_count
+    }
+
+    /// Histograma estático de endereços guest dos loads absolutos
+    /// (sítios por endereço — ver `Block::labs_addrs`). O chamador
+    /// ordena (top 20) p/ o despejo `[labsaddrs]`.
+    pub fn labs_addr_stats(&self) -> &std::collections::HashMap<u32, u64> {
+        &self.labs_addr_total
     }
 
     /// Liga/desliga o JIT em tempo de execução.
@@ -1946,8 +2002,11 @@ impl Jit {
 
     /// Mix estático agregado de acessos explícitos à memória de todos os
     /// blocos traduzidos: [L4ok L4no L12ok L12no S4ok S4no S12ok S12no
-    /// Lidx Sidx LDR4 LDR2 LDR1 LPOS_NO LNEG LABS] (ver `Block::mem_mix`).
-    pub fn mem_mix_stats(&self) -> [u64; 16] {
+    /// Lidx Sidx LDR4 LDR2 LDR1 LPOS_NO LNEG LABS
+    /// ABS4_NEG ABS4_R1 ABS4_R2 ABS4_R3 ABS4_R4
+    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12]
+    /// (ver `Block::mem_mix`).
+    pub fn mem_mix_stats(&self) -> [u64; 28] {
         self.mem_mix_total
     }
 
@@ -2341,6 +2400,7 @@ impl Jit {
             blk.regalloc,
             &blk.chain_links,
             blk.mem_mix,
+            &blk.labs_addrs,
         )?;
         if let Some(t) = prof_t0 {
             self.prof_translate_ns += t.elapsed().as_nanos() as u64;
@@ -2684,6 +2744,21 @@ impl Jit {
             self.memcnt_counts[1] += (packed >> 16) & 0xFFFF;
             self.memcnt_counts[2] += (packed >> 32) & 0xFFFF;
             self.memcnt_counts[3] += (packed >> 48) & 0xFFFF;
+            // Contadores absolutos (perf3 LABS): totais por tamanho,
+            // faixas de `disp` e R4 — ver `block.rs` (`pack_mem_mix_abs*`).
+            let abs = regarray[W_MEMCNT_ABS] as u64
+                | ((regarray[W_MEMCNT_ABS + 1] as u64) << 32);
+            self.memcnt_abs_counts[0] += abs & 0xFFFF;
+            self.memcnt_abs_counts[1] += (abs >> 16) & 0xFFFF;
+            self.memcnt_abs_counts[2] += (abs >> 32) & 0xFFFF;
+            self.memcnt_abs_counts[3] += (abs >> 48) & 0xFFFF;
+            let rng = regarray[W_MEMCNT_ABS_RNG] as u64
+                | ((regarray[W_MEMCNT_ABS_RNG + 1] as u64) << 32);
+            self.memcnt_rng_counts[0] += rng & 0xFFFF;
+            self.memcnt_rng_counts[1] += (rng >> 16) & 0xFFFF;
+            self.memcnt_rng_counts[2] += (rng >> 32) & 0xFFFF;
+            self.memcnt_rng_counts[3] += (rng >> 48) & 0xFFFF;
+            self.memcnt_r4_count += regarray[W_MEMCNT_ABS_R4] as u64;
         }
         if prof_sample {
             let b = if block_regalloc {
@@ -2929,13 +3004,18 @@ impl Jit {
         chain_offset: u32,
         regalloc: bool,
         chain_links: &[(usize, usize, usize, usize)],
-        mem_mix: [u64; 16],
+        mem_mix: [u64; 28],
+        labs_addrs: &[u32],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         self.code_words_total += code.len() as u64;
         self.translated_insn_total += insn_count as u64;
         for (i, v) in mem_mix.iter().enumerate() {
             self.mem_mix_total[i] += *v;
+        }
+        // Histograma estático de endereços absolutos (perf3 LABS).
+        for &a in labs_addrs {
+            *self.labs_addr_total.entry(a).or_insert(0) += 1;
         }
         // Aloca o bloco num *chunk* grande (bump allocator, mapeamento duplo
         // W^X), em vez de um `mmap` por bloco. Isso mantém o RSS baixo

@@ -6165,6 +6165,32 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     "[ldrmix] LDR4={} LDR2={} LDR1={} LPOS_NO={} LNEG={} LABS={}",
                     m[10], m[11], m[12], m[13], m[14], m[15]
                 );
+                // Baldes LABS (diagnóstico perf3): loads absolutos por
+                // faixa de `disp` × tamanho + stores absolutos por
+                // tamanho (ver `Block::mem_mix`).
+                eprintln!(
+                    "[labshist] ABS4_NEG={} ABS4_R1={} ABS4_R2={} ABS4_R3={} ABS4_R4={} ABS12_NEG={} ABS12_R1={} ABS12_R2={} ABS12_R3={} ABS12_R4={} SABS4={} SABS12={}",
+                    m[16], m[17], m[18], m[19], m[20], m[21], m[22], m[23],
+                    m[24], m[25], m[26], m[27]
+                );
+                // Concentração dos loads absolutos (top 20 endereços
+                // guest por nº de sítios — estático, não dinâmico).
+                let mut labs: Vec<(u32, u64)> = j
+                    .labs_addr_stats()
+                    .iter()
+                    .map(|(&a, &n)| (a, n))
+                    .collect();
+                labs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                labs.truncate(20);
+                let labs_s: Vec<String> = labs
+                    .iter()
+                    .map(|(a, n)| format!("0x{a:08x}x{n}"))
+                    .collect();
+                eprintln!(
+                    "[labsaddrs] distinct={} top20={}",
+                    j.labs_addr_stats().len(),
+                    labs_s.join(" ")
+                );
             }
             // `mmioOpenA`: achou o arquivo vs sintetizou WAV silencioso.
             let (mhit, msyn) = crate::mmio_open_stats();
@@ -6181,6 +6207,32 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         mc[2],
                         mc[3],
                         mc.iter().sum::<u64>()
+                    );
+                }
+                // Contagem dinâmica de acessos absolutos (`EMU_MEMCNT`,
+                // perf3 LABS): totais por tamanho e faixas de `disp`.
+                let ma = j.memcnt_abs_stats();
+                if ma.iter().any(|&v| v != 0) {
+                    eprintln!(
+                        "[memcnt2] LABS4={} LABS12={} SABS4={} SABS12={} total_abs={}",
+                        ma[0],
+                        ma[1],
+                        ma[2],
+                        ma[3],
+                        ma.iter().sum::<u64>()
+                    );
+                }
+                let mr = j.memcnt_rng_stats();
+                let r4 = j.memcnt_r4_stat();
+                if mr.iter().any(|&v| v != 0) || r4 != 0 {
+                    eprintln!(
+                        "[memcnt3] LABS_NEG={} LABS_R1={} LABS_R2={} LABS_R3={} LABS_R4={} total_labs={}",
+                        mr[0],
+                        mr[1],
+                        mr[2],
+                        mr[3],
+                        r4,
+                        mr.iter().sum::<u64>() + r4
                     );
                 }
             }

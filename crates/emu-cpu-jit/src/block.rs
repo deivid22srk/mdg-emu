@@ -104,7 +104,10 @@ pub struct Block {
     pub regalloc: bool,
     /// Mix estático de acessos explícitos à memória deste bloco
     /// (`load_op`/`store_op` — ver `Asm::mem_mix` em `aarch64.rs`).
-    pub mem_mix: [u64; 16],
+    pub mem_mix: [u64; 28],
+    /// Endereços guest de cada load absoluto deste bloco (ver
+    /// `Asm::labs_addrs` em `aarch64.rs`).
+    pub labs_addrs: Vec<u32>,
     /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
     /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
@@ -228,7 +231,7 @@ const W_MEMCNT: u32 = 118;
 /// 16 bits: L4 | L12<<16 | S4<<32 | S12<<48 (tamanhos 4 / 1-2 bytes;
 /// L/S = load/store). Saturado em 0xFFFF por pista (um bloco não chega
 /// nem perto: o limite da cadeia é 1024 insn por despacho).
-fn pack_mem_mix(mix: &[u64; 16]) -> u64 {
+fn pack_mem_mix(mix: &[u64; 28]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
     let l4 = sat(mix[MIX_L4_OK] + mix[MIX_L4_NO]);
     let l12 = sat(mix[MIX_L12_OK] + mix[MIX_L12_NO]);
@@ -237,18 +240,93 @@ fn pack_mem_mix(mix: &[u64; 16]) -> u64 {
     l4 | (l12 << 16) | (s4 << 32) | (s12 << 48)
 }
 
+/// Empacota os totais absolutos de um bloco/prefixo em 4 pistas de
+/// 16 bits: LABS4 | LABS12<<16 | SABS4<<32 | SABS12<<48 (diagnóstico
+/// perf3 LABS — o volume dinâmico de acessos absolutos por tamanho;
+/// despejado como `[memcnt2]`).
+fn pack_mem_mix_abs(mix: &[u64; 28]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    let labs4 = sat(
+        mix[MIX_ABS4_NEG]
+            + mix[MIX_ABS4_R1]
+            + mix[MIX_ABS4_R2]
+            + mix[MIX_ABS4_R3]
+            + mix[MIX_ABS4_R4],
+    );
+    let labs12 = sat(
+        mix[MIX_ABS12_NEG]
+            + mix[MIX_ABS12_R1]
+            + mix[MIX_ABS12_R2]
+            + mix[MIX_ABS12_R3]
+            + mix[MIX_ABS12_R4],
+    );
+    let sabs4 = sat(mix[MIX_SABS4]);
+    let sabs12 = sat(mix[MIX_SABS12]);
+    labs4 | (labs12 << 16) | (sabs4 << 32) | (sabs12 << 48)
+}
+
+/// Empacota a distribuição dinâmica dos loads absolutos por faixa de
+/// `disp` em 5 pistas de 16 bits: NEG | R1<<16 | R2<<32 | R3<<48 (R4
+/// vai na palavra seguinte — ver `pack_mem_mix_abs_r4`). Faixas iguais
+/// às dos baldes estáticos (`MIX_ABS*_R*`): é o que decide qual forma
+/// do fix cobre qual fração do volume executado (não só dos sítios).
+/// Despejado como `[memcnt3]`.
+fn pack_mem_mix_abs_rng(mix: &[u64; 28]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    let neg = sat(mix[MIX_ABS4_NEG] + mix[MIX_ABS12_NEG]);
+    let r1 = sat(mix[MIX_ABS4_R1] + mix[MIX_ABS12_R1]);
+    let r2 = sat(mix[MIX_ABS4_R2] + mix[MIX_ABS12_R2]);
+    let r3 = sat(mix[MIX_ABS4_R3] + mix[MIX_ABS12_R3]);
+    neg | (r1 << 16) | (r2 << 32) | (r3 << 48)
+}
+
+/// Quinta faixa (R4, `disp` > 0xFFFFFF) dos loads absolutos, numa pista
+/// só (o resto da palavra fica 0 — reserva p/ faixas futuras).
+fn pack_mem_mix_abs_r4(mix: &[u64; 28]) -> u64 {
+    (mix[MIX_ABS4_R4] + mix[MIX_ABS12_R4]).min(0xFFFF)
+}
+
+/// As 4 palavras empacotadas de uma vez (p/ os stubs de `jcc`: o
+/// snapshot do prefixo até o salto vale p/ todas).
+fn pack_memcnt_all(mix: &[u64; 28]) -> (u64, u64, u64, u64) {
+    (
+        pack_mem_mix(mix),
+        pack_mem_mix_abs(mix),
+        pack_mem_mix_abs_rng(mix),
+        pack_mem_mix_abs_r4(mix),
+    )
+}
+
 /// Soma `packed` ao contador do slot 118 (`W_MEMCNT`). Só emite com
 /// `MEMCNT_ENABLED` e `packed != 0`. X10/X11 são rascunho morto no
 /// epílogo/stub (só X0/X1/X2/X23 vivem no ponto de encadeamento).
 fn emit_memcnt_add(asm: &mut Asm, packed: u64) {
+    emit_memcnt_add_at(asm, packed, W_MEMCNT);
+}
+
+/// Soma `packed` ao contador de 64 bits do slot `slot` (dois slots
+/// `u32` consecutivos). Mesmas condições que `emit_memcnt_add`.
+/// Slots: 118 = mix geral, 120 = totais absolutos (`W_MEMCNT_ABS`),
+/// 122 = faixas R0..R3 (`W_MEMCNT_ABS_RNG`), 124 = faixa R4
+/// (`W_MEMCNT_ABS_R4`).
+fn emit_memcnt_add_at(asm: &mut Asm, packed: u64, slot: u32) {
     if packed == 0 || !MEMCNT_ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    asm.ldr_x(X10, X0, W_MEMCNT * 4);
+    asm.ldr_x(X10, X0, slot * 4);
     asm.mov_imm_x64(X11, packed);
     asm.add_reg_x64(X10, X10, X11);
-    asm.str_x(X10, X0, W_MEMCNT * 4);
+    asm.str_x(X10, X0, slot * 4);
 }
+
+/// Slots dos contadores dinâmicos absolutos (`EMU_MEMCNT`, perf3 LABS):
+/// 120..=121 = `[memcnt2]` (totais LABS/SABS por tamanho),
+/// 122..=123 = `[memcnt3]` (faixas NEG/R1/R2/R3), 124..=125 = faixa R4.
+/// Fora do layout original (ver `W_MEMCNT`); `REGARRAY_LEN` sobe p/ 126
+/// (ver `jit.rs`). Custo zero sem a env (nada é emitido).
+const W_MEMCNT_ABS: u32 = 120;
+const W_MEMCNT_ABS_RNG: u32 = 122;
+const W_MEMCNT_ABS_R4: u32 = 124;
 
 /// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
 /// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
@@ -583,7 +661,7 @@ pub fn translate(
     let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
-    let mut jcc_stubs: Vec<(usize, u32, u32, u64)> = Vec::new();
+    let mut jcc_stubs: Vec<(usize, u32, u32, (u64, u64, u64, u64))> = Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
 
@@ -740,7 +818,7 @@ pub fn translate(
                         count += 1;
                         // Instruções executadas se este `jcc` for tomado: todas
                         // até ele, inclusive.
-                        jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
+                        jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
                         // `jcc` não altera flags: segue pelo caminho reto.
                         continue;
                     }
@@ -753,7 +831,7 @@ pub fn translate(
                         entry_eflags = true;
                         pos += n as usize;
                         count += 1;
-                        jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
+                        jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
                         continue;
                     }
                     None => break,
@@ -1169,7 +1247,7 @@ pub fn translate(
                 asm.b_cond(crate::aarch64::cond::EQ, 0);
                 pos += n as usize;
                 count += 1;
-                jcc_stubs.push((at, target, count, pack_mem_mix(&asm.mem_mix)));
+                jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
                 last_flag = None;
                 continue;
             }
@@ -1183,7 +1261,7 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let br = emit_idiv(&mut asm, src, regalloc);
-                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
+                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -1227,9 +1305,9 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let (b0, b1) = emit_div(&mut asm, src, regalloc);
-                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
+                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
                 if let Some(b1) = b1 {
-                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_mem_mix(&asm.mem_mix)));
+                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
                 }
                 // O CMP do overflow size1 destroi o NZCV (nos outros
                 // tamanhos nao ha CMP, mas zerar e conservador).
@@ -1486,9 +1564,13 @@ pub fn translate(
     // Contagem no registrador X23 (zerado por despacho), descarregada no
     // slot 14 a cada bloco p/ o caminho de fault (`covered`).
     asm.add_imm_w(X_COUNT, X_COUNT, count);
-    // Contador dinâmico de acessos (`EMU_MEMCNT`, ver `W_MEMCNT`).
-    let memcnt_packed = pack_mem_mix(&asm.mem_mix);
+    // Contador dinâmico de acessos (`EMU_MEMCNT`, ver `W_MEMCNT`):
+    // mix geral + totais absolutos + faixas (perf3 LABS).
+    let (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4) = pack_memcnt_all(&asm.mem_mix);
     emit_memcnt_add(&mut asm, memcnt_packed);
+    emit_memcnt_add_at(&mut asm, memcnt_abs, W_MEMCNT_ABS);
+    emit_memcnt_add_at(&mut asm, memcnt_rng, W_MEMCNT_ABS_RNG);
+    emit_memcnt_add_at(&mut asm, memcnt_r4, W_MEMCNT_ABS_R4);
     // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
     // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
     if writes_mem {
@@ -1512,7 +1594,9 @@ pub fn translate(
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
-    for (branch_pos, target, executed, memcnt_packed) in jcc_stubs {
+    for (branch_pos, target, executed, (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4)) in
+        jcc_stubs
+    {
         let stub = asm.len();
         // Só as instruções até este `jcc` executaram (soma ao contador
         // X23 da cadeia, como no epílogo, e descarrega no slot 14).
@@ -1520,6 +1604,9 @@ pub fn translate(
         // Idem p/ o contador de acessos (`EMU_MEMCNT`): o snapshot é o do
         // prefixo até o `jcc`, não o do bloco inteiro.
         emit_memcnt_add(&mut asm, memcnt_packed);
+        emit_memcnt_add_at(&mut asm, memcnt_abs, W_MEMCNT_ABS);
+        emit_memcnt_add_at(&mut asm, memcnt_rng, W_MEMCNT_ABS_RNG);
+        emit_memcnt_add_at(&mut asm, memcnt_r4, W_MEMCNT_ABS_R4);
         // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
         if writes_mem {
             asm.mov_imm_w(X10, 1);
@@ -1553,6 +1640,7 @@ pub fn translate(
         regalloc,
         chain_links,
         mem_mix: asm.mem_mix,
+        labs_addrs: asm.labs_addrs,
     })
 }
 
@@ -6004,6 +6092,43 @@ const MIX_LDR1: usize = 12;
 const MIX_LPOS_NO: usize = 13;
 const MIX_LNEG: usize = 14;
 const MIX_LABS: usize = 15;
+/// Baldes de diagnóstico do absoluto (perf3 LABS, só LOADS salvo
+/// `SABS*`): faixa de `disp` × tamanho. Faixas: NEG (`disp` < 0, i.e.
+/// endereço guest ≥ 0x80000000); R1 (0..=0xFFF — 1× `ADD` imediato);
+/// R2 (0x1000..=0xFFFF — `MOVZ` 1 insn); R3 (0x10000..=0xFFFFFF —
+/// 2× `ADD` imediato); R4 (> 0xFFFFFF — fora do imediato). A soma
+/// `ABS4_*` alimenta a pista LABS4 do `[memcnt2]` e `ABS12_*` a LABS12;
+/// a soma por faixa alimenta o `[memcnt3]` (dinâmico).
+const MIX_ABS4_NEG: usize = 16;
+const MIX_ABS4_R1: usize = 17;
+const MIX_ABS4_R2: usize = 18;
+const MIX_ABS4_R3: usize = 19;
+const MIX_ABS4_R4: usize = 20;
+const MIX_ABS12_NEG: usize = 21;
+const MIX_ABS12_R1: usize = 22;
+const MIX_ABS12_R2: usize = 23;
+const MIX_ABS12_R3: usize = 24;
+const MIX_ABS12_R4: usize = 25;
+/// Stores absolutos por tamanho (só o total — o fix é de loads; o
+/// volume de stores decide se a forma simétrica vale a pena).
+const MIX_SABS4: usize = 26;
+const MIX_SABS12: usize = 27;
+
+/// Faixa de `disp` de um acesso absoluto (ver `MIX_ABS*_R*`): 0 = NEG,
+/// 1 = R1, 2 = R2, 3 = R3, 4 = R4.
+fn abs_range(disp: i32) -> usize {
+    if disp < 0 {
+        0
+    } else if disp <= 0xFFF {
+        1
+    } else if disp <= 0xFFFF {
+        2
+    } else if disp <= 0xFF_FFFF {
+        3
+    } else {
+        4
+    }
+}
 
 /// Conta UM acesso explícito à memória (`load_op`/`store_op`) no mix
 /// estático do bloco. `ok` = elegível à forma LDUR/STUR (sem índice,
@@ -6052,6 +6177,19 @@ fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
         };
         if let Some(i) = ldr_idx {
             asm.mem_mix[i] += 1;
+        }
+    }
+    // Baldes LABS (diagnóstico perf3): absoluto sem índice, por faixa
+    // de `disp` × tamanho (loads) e por tamanho (stores). O `disp`
+    // aqui é o endereço guest absoluto (base `None`).
+    if m.base.is_none() && m.index.is_none() {
+        if is_store {
+            asm.mem_mix[if m.size == 4 { MIX_SABS4 } else { MIX_SABS12 }] += 1;
+        } else {
+            let r = abs_range(m.disp);
+            let base_idx = if m.size == 4 { MIX_ABS4_NEG } else { MIX_ABS12_NEG };
+            asm.mem_mix[base_idx + r] += 1;
+            asm.labs_addrs.push(m.disp as u32);
         }
     }
 }

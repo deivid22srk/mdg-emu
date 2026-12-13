@@ -1,0 +1,91 @@
+//! Baldes do mix LABS (perf3, frente LABS) + custo em host insns do
+//! load absoluto antes do fix.
+//!
+//! Cada bloco é um `mov` de memória + `ret`; `code_len` inclui prólogo e
+//! epílogo (idênticos entre as formas), então o DELTA entre blocos é o
+//! custo da forma de endereçamento. Encodings: `mov r32,[disp32]` =
+//! `8B 05 <disp32>`; `mov r16,[disp32]` = `66 8B 05`; `mov r8,[disp32]`
+//! = `8A 05`; stores `89 05` / `66 89 05`.
+//!
+//! Baldes `mem_mix` (ver `Asm::mem_mix`): [15]=LABS,
+//! [16..20]=ABS4_NEG/R1/R2/R3/R4, [21..25]=ABS12_NEG/R1/R2/R3/R4,
+//! [26]=SABS4, [27]=SABS12. Faixas: NEG disp<0; R1 0..=0xFFF;
+//! R2 0x1000..=0xFFFF; R3 0x10000..=0xFFFFFF; R4 >0xFFFFFF.
+
+use emu_api::cpu::Registers;
+use emu_cpu_jit::block::translate;
+
+fn blk(code: &[u8]) -> emu_cpu_jit::block::Block {
+    let regs = Registers::default();
+    translate(code, 0x1000, &regs, false).unwrap()
+}
+
+/// `mov eax,[disp32]; ret` — o load absoluto canônico (4 bytes).
+fn abs4(disp: u32) -> Vec<u8> {
+    let mut c = vec![0x8B, 0x05];
+    c.extend_from_slice(&disp.to_le_bytes());
+    c.push(0xC3);
+    c
+}
+
+#[test]
+fn tradutor_labs_mix_faixas() {
+    // 0x62a1e4 (.data típico do jogo): R3, 4 bytes.
+    let b = blk(&abs4(0x62a1e4));
+    eprintln!("[labs-mix] abs4-62a1e4 code_len={}", b.code.len());
+    assert_eq!(b.mem_mix[15], 1, "LABS");
+    assert_eq!(b.mem_mix[19], 1, "ABS4_R3");
+    assert_eq!(b.labs_addrs, vec![0x62a1e4], "labs_addrs");
+
+    // R1 (0x100), R2 (0x1000), R4 (0x1000000), NEG (0xFFFFF000).
+    assert_eq!(blk(&abs4(0x100)).mem_mix[17], 1, "ABS4_R1");
+    assert_eq!(blk(&abs4(0x1000)).mem_mix[18], 1, "ABS4_R2");
+    assert_eq!(blk(&abs4(0x100_0000)).mem_mix[20], 1, "ABS4_R4");
+    assert_eq!(blk(&abs4(0xFFFF_F000)).mem_mix[16], 1, "ABS4_NEG");
+
+    // Limites das faixas: 0xFFF=R1, 0xFFFF=R2, 0xFFFFFF=R3.
+    assert_eq!(blk(&abs4(0xFFF)).mem_mix[17], 1, "0xFFF=R1");
+    assert_eq!(blk(&abs4(0xFFFF)).mem_mix[18], 1, "0xFFFF=R2");
+    assert_eq!(blk(&abs4(0xFF_FFFF)).mem_mix[19], 1, "0xFFFFFF=R3");
+
+    // 1-2 bytes: al em 0x62a1e4 -> ABS12_R3; ax em 0x800 -> ABS12_R1.
+    let b1 = blk(&[0x8A, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    assert_eq!(b1.mem_mix[24], 1, "ABS12_R3");
+    assert_eq!(b1.mem_mix[15], 1, "LABS (1 byte)");
+    let b2 = blk(&[0x66, 0x8B, 0x05, 0x00, 0x08, 0x00, 0x00, 0xC3]);
+    assert_eq!(b2.mem_mix[22], 1, "ABS12_R1");
+
+    // Stores absolutos: [0x62a1e4],eax -> SABS4; [..],ax -> SABS12.
+    // (Não entram em LABS nem nos baldes de faixa — só no total SABS.)
+    let s4 = blk(&[0x89, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    assert_eq!(s4.mem_mix[26], 1, "SABS4");
+    assert_eq!(s4.mem_mix[15], 0, "LABS é só loads");
+    assert_eq!(s4.labs_addrs.len(), 0, "labs_addrs é só loads");
+    let s12 = blk(&[0x66, 0x89, 0x05, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+    assert_eq!(s12.mem_mix[27], 1, "SABS12");
+}
+
+#[test]
+fn tradutor_labs_custo_antes() {
+    // Custo estático do load absoluto ANTES do fix (pinado aqui; o fix
+    // baixa estes números — ver REPORT.md). Par: dois loads absolutos
+    // R3 seguidos; único: um load R3; R1: um load de disp pequeno.
+    // O delta par−único isola o custo marginal por acesso.
+    let pair = blk(&{
+        let mut c = abs4(0x62a1e4);
+        c.pop(); // tira o ret
+        c.extend_from_slice(&[0x8B, 0x0D, 0xE4, 0xA1, 0x62, 0x00, 0xC3]);
+        c
+    });
+    let single = blk(&abs4(0x62a1e4));
+    let small = blk(&abs4(0x100));
+    eprintln!(
+        "[labs-mix] custo-antes pair={} single={} small={} (code_len)",
+        pair.code.len(),
+        single.code.len(),
+        small.code.len()
+    );
+    assert_eq!(pair.mem_mix[19], 2, "ABS4_R3 x2");
+    assert_eq!(single.mem_mix[19], 1, "ABS4_R3 x1");
+    assert_eq!(small.mem_mix[17], 1, "ABS4_R1 x1");
+}
