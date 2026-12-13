@@ -3249,6 +3249,8 @@ pub fn gdi_module() -> HleModule {
                 stack_args: 8,
                 handler: text_out,
             },
+            gf("AddFontResourceA", 1, add_font_resource_a),
+            gf("RemoveFontResourceA", 1, remove_font_resource_a),
             // Objetos/desenho no-op para a UI do instalador (VCL/Inno)
             gf("CreatePalette", 1, create_palette),
             gf("CreateHalftonePalette", 1, create_gdi_object),
@@ -3944,6 +3946,44 @@ fn get_text_metrics_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn text_out(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hdc = ctx.arg32(0)?;
     Ok(if hdc != 0 { 1 } else { 0 })
+}
+
+/// `int AddFontResourceA(LPCSTR lpszFilename)`: regista as fontes do
+/// arquivo e devolve o nº de fontes adicionadas. O HLE não tem
+/// rasterizador de fontes, então nada é carregado de verdade — mas o
+/// retorno é o contrato: o Bob Esponja (sb4.exe, call sites 0x40cc45/
+/// 0x40cc4c / 0x40cc53) CHECA o retorno (`test %eax,%eax`) e vai para
+/// o erro "could not load multiple file font" se for 0. Devolve 1 para
+/// qualquer caminho não-vazio e 0 só com ponteiro NULL ou string vazia.
+/// A forma multi-arquivo (`fonts\bikibr18.pfm|fonts\bikibr18.pfb`, um
+/// só cstr com `|` separando .pfm/.pfb) conta como um caminho válido.
+/// LIMITAÇÃO: o caminho NÃO é verificado no VFS — `Vfs::resolve` só
+/// resolve caminhos com letra de unidade (`C:\...`) e o jogo passa
+/// caminhos relativos (`fonts\...`, resolvidos no Windows contra o
+/// diretório do jogo); o HLE não tem diretório corrente. O jogo só usa
+/// o retorno como "carregou ou não", então devolver 1 sem verificar é
+/// o comportamento certo até haver rasterização/CWD no HLE.
+fn add_font_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let path = ctx.arg32(0)?;
+    if path == 0 {
+        return Ok(0);
+    }
+    let name = ctx.memory_read_cstr(path, 4096)?;
+    Ok(if name.is_empty() { 0 } else { 1 })
+}
+
+/// `BOOL RemoveFontResourceA(LPCSTR lpszFilename)`: remove as fontes
+/// registadas por `AddFontResourceA`; devolve TRUE em sucesso. O jogo
+/// (call sites 0x40d045 / 0x40d04c / 0x40d053) não checa o retorno,
+/// mas sem o handler o próximo bloqueio seria ele. Mesma validação do
+/// `AddFontResourceA`: 0 só com ponteiro NULL ou string vazia.
+fn remove_font_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let path = ctx.arg32(0)?;
+    if path == 0 {
+        return Ok(0);
+    }
+    let name = ctx.memory_read_cstr(path, 4096)?;
+    Ok(if name.is_empty() { 0 } else { 1 })
 }
 
 /// `GetDeviceCaps(hdc, nIndex)`: devolve a capacidade real do display
