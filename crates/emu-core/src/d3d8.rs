@@ -1845,9 +1845,55 @@ fn ensure_texture_bits(m: &mut Machine, this: Address, size: u32) {
     if bits == 0 {
         return;
     }
+    // Textura MANAGED (pool=1) nasce zerada no hardware real (cópia
+    // fresca em system-memory) — ver o comentário no
+    // `d3d_device_create_texture`. O bloco reutilizado vem com lixo de
+    // texturas já liberadas; sem zerar, o lixo vazaria nas regiões que
+    // o jogo não preenche (listras/estática no quarto do Bob Esponja).
+    if m.com_data(this, 13) == 1 {
+        let _ = m.mem.write(bits, &vec![0u8; size as usize]);
+    }
     m.com_set_data(this, 6, bits);
     m.com_set_data(this, 7, size);
     TEX_MEM_USED.fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Garante bits válidos para uma superfície filha de textura
+/// (`data[2]` = textura pai): se a textura foi liberada (`Release` com
+/// refcount 0) e depois revivida (`AddRef` — o jogo chama métodos em
+/// objetos já liberados, padrão do Antz/Bob Esponja), o `Release`
+/// invalidou a filha (`data[5] = 0`, ver `free_released_resource_bits`)
+/// e a cópia veria `dbits == 0` e viraria S_OK sem efeito. Aqui os bits
+/// da textura são realocados (`ensure_texture_bits`) e a filha volta a
+/// apontar para o seu nível — sem isso o `CopyRects` de volta da
+/// superfície temporária (o caminho real de preenchimento dos atlases
+/// do quarto) nunca chegava à textura e as peças grandes da sala
+/// (509/542/559) ficavam vazias. Superfícies standalone (sem pai) não
+/// têm o que reviver.
+fn ensure_texture_surface_bits(m: &mut Machine, surf: Address) {
+    if m.com_data(surf, 2) == 0 || m.com_data(surf, 5) != 0 {
+        return;
+    }
+    let tex_this = m.com_data(surf, 2);
+    if m.com_data(tex_this, 6) == 0 {
+        let w = m.com_data(tex_this, 0);
+        let h = m.com_data(tex_this, 1);
+        let bpp = d3d_fmt_bpp(m.com_data(tex_this, 3)).max(1);
+        let levels = m.com_data(tex_this, 2);
+        ensure_texture_bits(m, tex_this, mip_chain_bytes(w, h, bpp, levels));
+    }
+    let bits = m.com_data(tex_this, 6);
+    if bits != 0 {
+        let level = m.com_data(surf, 3);
+        let w = m.com_data(tex_this, 0);
+        let h = m.com_data(tex_this, 1);
+        let bpp = d3d_fmt_bpp(m.com_data(tex_this, 3)).max(1);
+        m.com_set_data(
+            surf,
+            5,
+            bits.wrapping_add(mip_offset_bytes(w, h, bpp, level)),
+        );
+    }
 }
 
 /// Dispatcher de um método COM D3D8.
@@ -6695,6 +6741,17 @@ pub(crate) fn d3d_device_create_texture(
     } else {
         (0, 0)
     };
+    // Texturas MANAGED (pool=1) nascem zeradas no hardware real: a cópia
+    // em system-memory do runtime é uma alocação fresca (o SO zera), e o
+    // jogo conta com isso — ele preenche cada atlas com 1 `CopyRects`
+    // pequeno e o resto tem que ser transparente, não lixo. O nosso
+    // `guest_alloc` reutiliza blocos liberados SEM zerar, então o resto
+    // vinha com pixels de texturas já liberadas (listras/estática no
+    // quarto do Bob Esponja). Zerar aqui devolve a semântica real.
+    // (POOL_DEFAULT fica como antes: memória de vídeo não-inicializada.)
+    if bits != 0 && bits_size > 0 && pool == 1 {
+        let _ = m.mem.write(bits, &vec![0u8; bits_size as usize]);
+    }
     TEX_MEM_USED.fetch_add(bits_size as u64, std::sync::atomic::Ordering::Relaxed);
     // Layout de `data` da textura (definido aqui; lido por
     // `texture8`/`surface8` e pelo `emit_draw`):
@@ -7262,6 +7319,11 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if matches!(sfmt, 70 | 71 | 73 | 75 | 77 | 79 | 80) {
                 return Ok((D3DERR_INVALIDCALL, 5));
             }
+            // Revive superfícies de textura liberadas+revividas (o
+            // `Release` invalidou `data[5]`; sem isso a cópia vira S_OK
+            // sem efeito — ver `ensure_texture_surface_bits`).
+            ensure_texture_surface_bits(m, src);
+            ensure_texture_surface_bits(m, dst);
             let (sbits, dbits) = (m.com_data(src, 5), m.com_data(dst, 5));
             if dbits == 0 {
                 // Destino GPU-only com as dimensões do backbuffer: o blit
@@ -8884,8 +8946,17 @@ fn surface8(
                 // só envia a região travada).
                 m.com_set_data(this, 6, args[1]);
                 m.com_set_data(this, 7, pitch);
+                // D3D8: com `pRect`, o `pBits` devolvido aponta para o
+                // primeiro pixel DO RETÂNGULO (ver o `LockRect` da
+                // textura, slot 16).
+                let pbits = if let Some((l, t, _, _)) = read_guest_rect(m, args[1]) {
+                    bits.wrapping_add(t.saturating_mul(pitch))
+                        .wrapping_add(l.saturating_mul(bpp))
+                } else {
+                    bits
+                };
                 m.memory_write_u32(out, pitch)?;
-                m.memory_write_u32(out + 4, bits)?;
+                m.memory_write_u32(out + 4, pbits)?;
             }
             Ok((0, 3))
         }
@@ -10678,7 +10749,7 @@ fn texture8(
                 ),
             );
             let bits = m.com_data(this, 6);
-            let pbits = if bits != 0 {
+            let mut pbits = if bits != 0 {
                 bits.wrapping_add(mip_offset_bytes(
                     m.com_data(this, 0),
                     m.com_data(this, 1),
@@ -10688,6 +10759,17 @@ fn texture8(
             } else {
                 0
             };
+            // D3D8: com `pRect`, o `pBits` devolvido aponta para o
+            // primeiro pixel DO RETÂNGULO, não para a base do nível
+            // (o jogo escreve assumindo isso; devolver a base faz os
+            // writes de cada retângulo caírem no mesmo lugar).
+            if pbits != 0 {
+                if let Some((l, t, _, _)) = read_guest_rect(m, args[2]) {
+                    pbits = pbits
+                        .wrapping_add(t.saturating_mul(pitch))
+                        .wrapping_add(l.saturating_mul(bpp));
+                }
+            }
             m.memory_write_u32(out, pitch)?;
             m.memory_write_u32(out + 4, pbits)?;
             m.tex_lock = Some((this, level, args[2], pitch));

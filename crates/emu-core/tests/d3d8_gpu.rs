@@ -2317,6 +2317,115 @@ fn d3d8_surface_desc_e_copyrects() {
 }
 
 #[test]
+fn d3d8_copyrects_revived_texture() {
+    // Textura MANAGED liberada (`Release` com refcount 0) e depois
+    // revivida (`AddRef`): o `CopyRects` de volta da superfície
+    // temporária tem que preencher a textura — antes do fix virava S_OK
+    // sem efeito porque o `Release` invalidava a superfície filha
+    // (`data[5] = 0`) e a cópia não revivia os bits. É o caminho de
+    // preenchimento dos atlases do quarto do Bob Esponja (as peças
+    // grandes 509/542/559 ficavam vazias).
+    let mut m = emu_core::Machine::new().unwrap();
+    let out = 0x3000_0000;
+    map_mem(&mut m, out, 0x2000);
+    let dev = create_device(&mut m, out + 0x100);
+    // CreateTexture(4, 4, 1, 0, 21, 1) = MANAGED A8R8G8B8.
+    let (ret, _) = dev_call(&mut m, 20, dev, &[4, 4, 1, 0, 21, 1, out + 0x200, 0]);
+    assert_eq!(ret, 0);
+    let tex = m.mem.read_u32(out + 0x200).unwrap();
+    assert_ne!(tex, 0);
+    // GetSurfaceLevel(tex, 0, &surf).
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DTexture8",
+        15,
+        tex,
+        &[0, out + 0x300, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!((ret, n), (0, 2));
+    let surf = m.mem.read_u32(out + 0x300).unwrap();
+    assert_ne!(surf, 0);
+    // Textura MANAGED nasce zerada (o `guest_alloc` reutiliza blocos
+    // liberados sem zerar — sem o fix, regiões não preenchidas vazam
+    // pixels de texturas mortas).
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DSurface8",
+        9,
+        surf,
+        &[out + 0x400, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, 0);
+    let bits = m.mem.read_u32(out + 0x404).unwrap();
+    assert_ne!(bits, 0);
+    assert_eq!(read_u32s(&m, bits, 16), [0u32; 16], "MANAGED nasce zerada");
+    // Escreve um padrão na textura (para o buffer revivido ter conteúdo
+    // não-zero — sem o zero no `ensure_texture_bits`, o resto do atlas
+    // voltaria com esse padrão).
+    let pattern = [0x1122_3344u32; 16];
+    write_u32s(&mut m, bits, &pattern);
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, surf, &[0; 8]).unwrap();
+    assert_eq!(ret, 0);
+    // Superfície de origem com outro padrão (CreateImageSurface +
+    // LockRect).
+    let (ret, _) = dev_call(&mut m, 27, dev, &[4, 4, 21, out + 0x500, 0, 0, 0, 0]);
+    assert_eq!(ret, 0);
+    let src = m.mem.read_u32(out + 0x500).unwrap();
+    assert_ne!(src, 0);
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DSurface8",
+        9,
+        src,
+        &[out + 0x400, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, 0);
+    let sbits = m.mem.read_u32(out + 0x404).unwrap();
+    let src_pattern = [0xAABB_CCDDu32; 16];
+    write_u32s(&mut m, sbits, &src_pattern);
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, src, &[0; 8]).unwrap();
+    assert_eq!(ret, 0);
+    // Release (refcount 0) liberta os bits e invalida a filha; AddRef
+    // revive o objeto — o jogo chama métodos em objetos já liberados.
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 2, tex, &[0; 8]).unwrap();
+    assert_eq!(ret, 0, "Release devolve o novo refcount");
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 1, tex, &[0; 8]).unwrap();
+    assert_eq!(ret, 1, "AddRef revive");
+    // CopyRects de só o retângulo (0,0,2,2): o resto do atlas tem que
+    // ficar zerado (buffer revivido limpo), não com o padrão antigo.
+    write_u32s(&mut m, out + 0x600, &[0, 0, 2, 2]);
+    let (ret, n) = dev_call(&mut m, 28, dev, &[src, out + 0x600, 1, surf, 0, 0, 0, 0]);
+    assert_eq!((ret, n), (0, 5));
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DSurface8",
+        9,
+        surf,
+        &[out + 0x400, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(ret, 0);
+    let dbits = m.mem.read_u32(out + 0x404).unwrap();
+    assert_eq!(
+        read_u32s(&m, dbits, 16),
+        [
+            0xAABB_CCDD, 0xAABB_CCDD, 0, 0,
+            0xAABB_CCDD, 0xAABB_CCDD, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+        ],
+        "só o rect copiado; o resto zerado"
+    );
+}
+
+#[test]
 fn d3d8_raster_validate_info() {
     let mut m = emu_core::Machine::new().unwrap();
     let out = 0x3000_0000;
