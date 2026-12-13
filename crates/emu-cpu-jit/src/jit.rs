@@ -3114,8 +3114,9 @@ impl Drop for Jit {
 ///
 /// O array NÃO é zerado por inteiro: `[0u32; 120]` custava ~19 insns de
 /// host por despacho (stores Q0 cobrindo os slots 10..=119 — ver
-/// `out/perf3-regsync/codegen/run_block.txt`, base a70105a), e só 10
-/// slots precisam começar em 0. O resto é escrito sempre abaixo, ou
+/// `out/perf3-regsync/codegen/run_block.txt`, base a70105a), e só 16
+/// slots precisam começar em 0 (10 do regsync + 6 dos contadores
+/// absolutos, perf3 LABS). O resto é escrito sempre abaixo, ou
 /// nunca é lido sem escrita prévia — auditado slot a slot
 /// (perf3-regsync; o relatório tem a tabela completa):
 ///
@@ -3142,6 +3143,14 @@ impl Drop for Jit {
 ///   zerado aqui) — o prólogo SSE os carrega dos ponteiros de staging
 ///   antes de qualquer leitura.
 /// * 103: livre, nunca lido nem escrito.
+/// * 118..=119 (`W_MEMCNT`): zerados aqui — o epílogo/stub SOMA o mix
+///   empacotado (lê antes de escrever; ver `emit_memcnt_add`).
+/// * 120..=125 (contadores absolutos, perf3 LABS — `W_MEMCNT_ABS`,
+///   `W_MEMCNT_ABS_RNG`, `W_MEMCNT_ABS_R4`): zerados aqui pelo mesmo
+///   motivo — o epílogo/stub soma as palavras empacotadas
+///   (`emit_memcnt_add_at`); sem o zero, o contador acumularia o
+///   valor obsoleto do despacho anterior (o quadro de pilha é
+///   reutilizado) e os `[memcnt2]`/`[memcnt3]` viriam errados.
 ///
 /// Como o array é `MaybeUninit`, um slot esquecido aqui leria o valor
 /// obsoleto do despacho anterior (o mesmo quadro de pilha é reutilizado)
@@ -3153,9 +3162,10 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     // sobre o array não-inicializado é válido; cada slot é escrito
     // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
-    // Os 10 slots que precisam começar em 0 (o LLVM os empacota em
+    // Os 16 slots que precisam começar em 0 (o LLVM os empacota em
     // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98, STR XZR
-    // p/ 118..=119).
+    // p/ 118..=119 — mais os 6 dos contadores absolutos, perf3 LABS,
+    // que o epílogo/stub também lê antes de escrever).
     a[W_KIND] = 0;
     a[W_FAULT_INFO] = 0;
     a[W_COUNT] = 0;
@@ -3166,6 +3176,12 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     a[W_XMM_SYNCED] = 0;
     a[W_MEMCNT] = 0;
     a[W_MEMCNT + 1] = 0;
+    a[W_MEMCNT_ABS] = 0;
+    a[W_MEMCNT_ABS + 1] = 0;
+    a[W_MEMCNT_ABS_RNG] = 0;
+    a[W_MEMCNT_ABS_RNG + 1] = 0;
+    a[W_MEMCNT_ABS_R4] = 0;
+    a[W_MEMCNT_ABS_R4 + 1] = 0;
     a[0] = regs.eax;
     a[1] = regs.ecx;
     a[2] = regs.edx;
