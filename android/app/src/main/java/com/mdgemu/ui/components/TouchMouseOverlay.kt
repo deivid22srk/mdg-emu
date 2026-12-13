@@ -101,17 +101,16 @@ fun TouchMouseOverlay(
                 sensitivity = settings.touchMouseSensitivity,
                 acceleration = settings.touchMouseAcceleration,
                 // Limiares de toque: os valores de referência do sistema
-                // (touch slop ~8dp, duplo toque ~16dp) em px da superfície —
-                // geometria de gesto, não espaçamento de tema (mesma classe
-                // de exceção da geometria do overlay de gamepad).
-                tapSlopPx = with(density) { 8.dp.toPx() },
-                doubleTapSlopPx = with(density) { 16.dp.toPx() },
+                // (touch slop ~sm, duplo toque ~lg) em px da superfície —
+                // geometria de gesto medida nos tokens de spacing.
+                tapSlopPx = with(density) { MaterialTheme.spacing.sm.toPx() },
+                doubleTapSlopPx = with(density) { MaterialTheme.spacing.lg.toPx() },
                 // Toque curto: soltar antes do limiar de longo toque do
                 // sistema; duplo toque: a janela padrão do sistema.
                 tapTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong(),
                 doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong(),
-                // Um entalhe da roda por ~1/8 da altura da tela em movimento.
-                scrollNotchPx = with(density) { 64.dp.toPx() },
+                // Um entalhe da roda por uma seção de tela em movimento.
+                scrollNotchPx = with(density) { MaterialTheme.spacing.sectionLg.toPx() },
                 surfaceWidth = surfaceWidth,
                 surfaceHeight = surfaceHeight,
                 gameWidth = gameWidth,
@@ -207,7 +206,7 @@ private fun MouseHoldButton(
     }
     Surface(
         modifier = modifier
-            .size(48.dp)
+            .size(MaterialTheme.spacing.touchTarget)
             // Interação de jogo (press/release), não navegação: o overlay
             // de gamepad usa o mesmo padrão, sem ripple de clique.
             .pointerInput(Unit) {
