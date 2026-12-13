@@ -3019,6 +3019,12 @@ fn emit_chain(
     let early_pos = asm.len();
     asm.b(0); // placeholder -> SETUP (remendado abaixo); o resolvedor o
               // remapeia para o alvo na primeira resolução da aresta
+    // INVARIANTE (perf4-resolves): `ret_pos == early_pos + 1` — o RET é
+    // a instrução seguinte ao `b`. O resolvedor depende disto p/
+    // remendar elos recusados p/ o RET (`b +1`, sem precisar do
+    // `ret_pos` como argumento): se este layout mudar, o remendo de
+    // recusa quebra — o teste `elo_recusado_nao_rechama_resolvedor`
+    // o detecta.
     let ret_pos = asm.len();
     emit_spill_alloc(asm, spill_mask, regalloc);
     // Saída ao despachante: descarrega o contador X23 no slot 14 (o

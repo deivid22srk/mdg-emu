@@ -158,6 +158,9 @@ pub struct Jit {
     resolve_refuse_entry_eflags: core::cell::Cell<u64>,
     /// Remendos BL->B gravados pelo resolvedor.
     resolve_patches: core::cell::Cell<u64>,
+    /// Elos recusados remendados p/ o RET (perf4-resolves): nº de `b`s
+    /// remapeados p/ o RET do próprio elo (ver `chain_resolve_inner`).
+    resolve_ret_patches: core::cell::Cell<u64>,
     /// Retornos do resolvedor sem remendar: x87 já sincronizado/não, saída dinâmica, sem cache.
     resolve_x87_unpatched: core::cell::Cell<u64>,
     /// Arestas x87 já remendadas BL->B: (endereço do BL, palavra original).
@@ -825,6 +828,56 @@ unsafe fn chain_resolve_inner(
             jit.resolve_target_x87
                 .set(jit.resolve_target_x87.get() + 1);
         }
+        // Remendo p/ o RET de um elo recusado (perf4-resolves): um elo
+        // recusado volta ao despachante em TODA travessia — o resolvedor
+        // só repetiria o mesmo "não". Em vez de pagar a chamada, remapeia
+        // o `b` antecipado p/ o RET do próprio elo. No layout do
+        // `emit_chain` o RET é a instrução seguinte ao `b`, logo
+        // `ret_pos == bl_addr + 4` e o `b` remendado é `b +1`
+        // (0x14000001). O RET descarrega o contador, grava o EIP
+        // estático no slot 8 (ou preserva o dinâmico, já gravado pelo
+        // braço de saída) e devolve ao despachante — exatamente o
+        // desfecho do `null` do resolvedor, sem a chamada. Só em
+        // travessia ESTÁTICA (`W_DYN_EXIT == 0`): numa saída dinâmica o
+        // mesmo `bl` pode ir p/ alvos diferentes e um alvo futuro pode
+        // ser encadeável — aí só cacheia a recusa (por eip), como antes.
+        // O remendo é permanente p/ o elo: se o alvo for descartado e
+        // recompilado encadeável, o elo continua voltando ao despachante
+        // (correto — o despachante resolve o eip fresco — só perde o
+        // encadeamento; `discard_epoch=0` em todos os runs medidos, e o
+        // `unpatch_links_to` não o restaura porque o alvo do `b` é o RET
+        // do próprio bloco, não o bloco descartado). Se o `b` já não
+        // aponta p/ o SETUP, não toca em nada — só cacheia.
+        let patch_ret = || {
+            if *array.add(W_DYN_EXIT) == 0 {
+                let word = core::ptr::read_unaligned(bl_addr as *const u32);
+                if (word >> 26) == 0b000101 {
+                    let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
+                    let cur = (bl_addr as isize).wrapping_add((off as isize) * 4);
+                    if cur as u64 == setup_addr {
+                        let waddr = jit.write_ptr(bl_addr as *mut u8);
+                        core::ptr::write_unaligned(waddr as *mut u32, 0x1400_0001u32);
+                        jit.resolve_ret_patches
+                            .set(jit.resolve_ret_patches.get() + 1);
+                        flush_icache(bl_addr as *mut u8, 4);
+                    }
+                }
+            }
+            let cache = &mut *jit.resolve_cache.get();
+            cache[cache_idx] = ResolveEntry {
+                bl: bl_addr,
+                eip: target_eip,
+                epoch: cur_epoch,
+                gen: jit.resolve_gen.get(),
+                target: core::ptr::null_mut(),
+                writes: false,
+                has_x87: false,
+                is_dyn: false,
+                valid: true,
+                kind: RK_REFUSE,
+                setup: setup_addr,
+            };
+        };
         // O alvo não pode ter `imul`/`inc`/`dec` como PRIMEIRO flag-setter:
         // essas instruções preservam parte das flags (SF/ZF/AF/PF no `imul`,
         // CF no `inc`/`dec`), e o `flags_to_x86` no fim da cadeia as
@@ -848,20 +901,7 @@ unsafe fn chain_resolve_inner(
         {
             jit.resolve_refuse_flagkind
                 .set(jit.resolve_refuse_flagkind.get() + 1);
-            let cache = &mut *jit.resolve_cache.get();
-            cache[cache_idx] = ResolveEntry {
-                bl: bl_addr,
-                eip: target_eip,
-                epoch: cur_epoch,
-                gen: jit.resolve_gen.get(),
-                target: core::ptr::null_mut(),
-                writes: false,
-                has_x87: false,
-                is_dyn: false,
-                valid: true,
-                kind: RK_REFUSE,
-                setup: setup_addr,
-            };
+            patch_ret();
             return core::ptr::null_mut();
         }
         // Idem para `jcc` decidido pelo slot de EFLAGS de entrada: numa
@@ -871,20 +911,7 @@ unsafe fn chain_resolve_inner(
         if c.entry_eflags {
             jit.resolve_refuse_entry_eflags
                 .set(jit.resolve_refuse_entry_eflags.get() + 1);
-            let cache = &mut *jit.resolve_cache.get();
-            cache[cache_idx] = ResolveEntry {
-                bl: bl_addr,
-                eip: target_eip,
-                epoch: cur_epoch,
-                gen: jit.resolve_gen.get(),
-                target: core::ptr::null_mut(),
-                writes: false,
-                has_x87: false,
-                is_dyn: false,
-                valid: true,
-                kind: RK_REFUSE,
-                setup: setup_addr,
-            };
+            patch_ret();
             return core::ptr::null_mut();
         }
         // Época da página do alvo: se o jogo reescreveu o código desde a
@@ -1991,6 +2018,7 @@ impl Jit {
             sse_touch_calls: core::cell::Cell::new(0),
             resolve_refuse_entry_eflags: core::cell::Cell::new(0),
             resolve_patches: core::cell::Cell::new(0),
+            resolve_ret_patches: core::cell::Cell::new(0),
             resolve_x87_unpatched: core::cell::Cell::new(0),
             x87_patches: core::cell::RefCell::new(Vec::with_capacity(1 << 16)),
             x87_patch_poisoned: core::cell::Cell::new(false),
@@ -2275,6 +2303,11 @@ impl Jit {
             self.resolve_null_epoch.get(),
             self.resolve_null_word.get(),
         )
+    }
+
+    /// Elos recusados remendados p/ o RET (perf4-resolves) — diagnóstico.
+    pub fn resolve_ret_patches(&self) -> u64 {
+        self.resolve_ret_patches.get()
     }
 
     /// Decomposição perf3-dispatch do resolvedor: (fast_null, refuse_fk,

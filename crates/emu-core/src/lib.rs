@@ -6586,13 +6586,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         if let Some(jit) = &self.jit {
             eprintln!(
-                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={} sset={} nulls={}/{}/{}",
+                "[status] jit blocks={} avg_insn={:.2} dispatches={} resolves={} refuse_ee={} patches={} retpatch={} x87unp={} dynexit={} nocache={} rfast={} fpusync={} fpuentry={} fpuchain={} sset={} nulls={}/{}/{}",
                 jit.block_count(),
                 jit.average_insn_per_block(),
                 jit.dispatch_count(),
                 jit.resolve_stats().0,
                 jit.resolve_stats().1,
                 jit.resolve_stats().2,
+                jit.resolve_ret_patches(),
                 jit.resolve_stats().3,
                 jit.resolve_stats().4,
                 jit.resolve_stats().5,

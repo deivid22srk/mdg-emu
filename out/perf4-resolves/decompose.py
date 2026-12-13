@@ -66,7 +66,7 @@ def main():
         "dispatches", "blocks", "resolves", "rfast", "slow",
         "fast_dyn", "fast_refuse", "fast_regalloc",
         "dynexit", "nocache", "refuse_ee", "res_refuse_fk", "res_slow_regalloc", "res_slow_collide", "res_slow_first",
-        "word_setup", "patches",
+        "word_setup", "patches", "retpatch",
     ]
     prev = None
     print(f"{'faixa':>22} " + " ".join(f"{k:>10}" for k in want))
