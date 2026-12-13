@@ -7593,6 +7593,13 @@ impl HleContext for Machine {
         if !self.pending_activate_done && lower.ends_with(".stream") {
             self.pending_activate_done = true;
             if let Some(hwnd) = self.pending_activate_hwnd {
+                // No Windows real a ativação do app envia WM_ACTIVATEAPP
+                // (wParam=TRUE) às janelas top-level antes do WM_ACTIVATE.
+                // Jogos ligam o update por frame ao WM_ACTIVATEAPP (o
+                // Bob Esponja só roda o update — e carrega a cena/menu —
+                // com ele; sem a mensagem o jogo gira ocioso e o Enter
+                // falha em NULL+0x1344 no WndProc).
+                self.msg_queue.push_back((hwnd, 0x001C, 1, 0)); // WM_ACTIVATEAPP
                 self.msg_queue.push_back((hwnd, 0x0006, 1, 0)); // WM_ACTIVATE
                 self.msg_queue.push_back((hwnd, 0x0007, 0, 0)); // WM_SETFOCUS
                 self.msg_queue.push_back((hwnd, 0x000F, 0, 0)); // WM_PAINT

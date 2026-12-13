@@ -6298,6 +6298,13 @@ fn do_present(m: &mut Machine) {
             let hwnd = m.main_hwnd();
             if hwnd != 0 {
                 ACTIVATED.store(true, Ordering::Relaxed);
+                // WM_ACTIVATEAPP primeiro: no Windows real a ativação do
+                // app precede o WM_ACTIVATE da janela. Jogos ligam o
+                // update por frame ao WM_ACTIVATEAPP (o Bob Esponja só
+                // roda o update — e carrega a cena/menu — com ele; sem a
+                // mensagem o jogo gira ocioso e o Enter falha em
+                // NULL+0x1344 no WndProc).
+                m.post_msg(hwnd, 0x001C, 1, 0); // WM_ACTIVATEAPP
                 m.post_msg(hwnd, 0x0006, 1, 0); // WM_ACTIVATE (WA_ACTIVE)
                 m.post_msg(hwnd, 0x0007, 0, 0); // WM_SETFOCUS
                 m.post_msg(hwnd, 0x000F, 0, 0); // WM_PAINT
