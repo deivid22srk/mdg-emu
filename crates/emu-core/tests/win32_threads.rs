@@ -126,6 +126,27 @@ fn suspend_current_thread_pseudo_handle() {
 }
 
 #[test]
+fn terminated_worker_switches_back_to_main() {
+    let mut m = new_machine();
+    write_code(&mut m);
+    // Worker que só retorna: `ret` (0xC3) em 0x1100 — volta ao sentinela
+    // 0xDEAD1000 no topo da pilha dela.
+    m.mem.write(0x1100, &[0xC3]).unwrap();
+    let _h = m.spawn_thread(0x1100, 0);
+    m.regs.esp = STACK;
+    // Sem o `thread_yield` forçado no término, o laço dá o próximo passo
+    // na thread morta (eip = sentinela) e falha com `falha de memória em
+    // 0xdead1000` em vez de voltar à main.
+    let res = m.run(200_000);
+    let err = format!("{res:?}");
+    assert!(
+        err.contains("orçamento"),
+        "devia esgotar o budget rodando a main, não falhar: {err}"
+    );
+    assert_eq!(m.threads[1].state, 2, "a worker devia estar terminada");
+}
+
+#[test]
 fn suspended_thread_is_skipped_by_scheduler() {
     let mut m = new_machine();
     write_code(&mut m);

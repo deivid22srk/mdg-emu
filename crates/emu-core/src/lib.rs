@@ -4291,6 +4291,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 self.threads[self.cur_thread].regs = self.regs;
                 let h = self.threads[self.cur_thread].handle;
                 self.thread_terminated(h);
+                // Força a troca imediata: sem isto o laço principal dá o
+                // próximo passo na thread morta (eip = sentinela
+                // 0xDEAD1000) e falha com `falha de memória em
+                // 0xdead1000` — a thread só trocaria no fim da fatia de
+                // 20k instruções, se o retorno caísse nela. O Bob Esponja
+                // cria uma worker que retorna logo após o update por frame
+                // começar a rodar e morria aí (9 frames).
+                self.thread_yield = true;
             } else if self.threads.len() > 1 {
                 self.threads[self.cur_thread].regs = self.regs;
             }
