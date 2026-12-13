@@ -6,6 +6,14 @@
 //! custo da forma de endereçamento. Medido antes do fix (EA completo p/
 //! disp positivo grande) e depois (forma `LDR` com offset imediato).
 //!
+//! NOTA (rebase perf3-dispatch sobre o master com o LDR): todo bloco com
+//! elo de cadeia (`ret` incluído) carrega o prólogo do desvio inline do
+//! SETUP — 16 palavras a mais por bloco (ver `emit_chain`, fix
+//! perf3-dispatch). Os valores absolutos abaixo já incluem esse +16; o
+//! que o LDR mede — os DELTAS entre as formas — está intacto (par LDR4
+//! continua 5 palavras mais barato que o EA completo, bloco-64 continua
+//! 191 mais barato).
+//!
 //! Baldes `mem_mix` (ver `Asm::mem_mix`): [10]=LDR4, [11]=LDR2,
 //! [12]=LDR1, [13]=LPOS_NO, [14]=LNEG, [15]=LABS.
 
@@ -42,8 +50,9 @@ fn tradutor_ldr_imm_bloco_grande() {
     );
     assert_eq!(blk.mem_mix[10], 64, "LDR4");
     // Medido: antes do fix 489 palavras; com o fix 298 (64 acessos:
-    // -2 no 1º, -3 nos 63 seguintes com a base cacheada).
-    assert_eq!(blk.code.len(), 298, "bloco-64 deve ter 298 palavras");
+    // -2 no 1º, -3 nos 63 seguintes com a base cacheada). +16 do
+    // prólogo do desvio inline do SETUP (perf3-dispatch) = 314.
+    assert_eq!(blk.code.len(), 314, "bloco-64 deve ter 314 palavras");
 }
 
 #[test]
@@ -117,19 +126,21 @@ fn tradutor_ldr_imm_mix_e_tamanho() {
     // + `add` + `add_xtw` + `ldr`); com o fix, 4 (base nova) + 2 (base
     // cacheada) = 6. Em `code_len` total (prólogo/epílogo idênticos):
     // 5 a menos. Medido antes do fix: pair=60; com o fix: pair=55.
+    // +16 do prólogo do desvio inline do SETUP (perf3-dispatch) = 71.
     assert_eq!(
         pair.code.len(),
-        55,
-        "par LDR4 deve ter 55 palavras com o fix (antes: 60)"
+        71,
+        "par LDR4 deve ter 71 palavras com o fix (antes: 76)"
     );
     // Acesso único: -2 palavras (EA 6 → LDR 4, base nova). Os demais
-    // não mudam (fora do alcance do imediato).
-    assert_eq!(l2.code.len(), 56, "LDR2 único: 58 → 56");
-    assert_eq!(l1.code.len(), 56, "LDR1 único: 58 → 56");
-    assert_eq!(unal.code.len(), 53, "desalinhado não muda");
-    assert_eq!(over.code.len(), 53, "acima do alcance não muda");
-    assert_eq!(lneg.code.len(), 54, "LNEG não muda");
-    assert_eq!(labs.code.len(), 53, "LABS não muda");
-    assert_eq!(lidx.code.len(), 57, "índice não muda");
-    assert_eq!(ctrl.code.len(), 51, "LDUR não muda");
+    // não mudam (fora do alcance do imediato). Todos +16 do prólogo
+    // do desvio inline do SETUP (perf3-dispatch).
+    assert_eq!(l2.code.len(), 72, "LDR2 único: 74 → 72");
+    assert_eq!(l1.code.len(), 72, "LDR1 único: 74 → 72");
+    assert_eq!(unal.code.len(), 69, "desalinhado não muda");
+    assert_eq!(over.code.len(), 69, "acima do alcance não muda");
+    assert_eq!(lneg.code.len(), 70, "LNEG não muda");
+    assert_eq!(labs.code.len(), 69, "LABS não muda");
+    assert_eq!(lidx.code.len(), 73, "índice não muda");
+    assert_eq!(ctrl.code.len(), 67, "LDUR não muda");
 }
