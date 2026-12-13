@@ -70,6 +70,9 @@ struct Compiled {
     /// bl do SETUP, ret) — o `unpatch_links_to` os usa p/ restaurar o `b`
     /// antecipado ao SETUP quando o alvo é invalidado.
     chain_links: Vec<(usize, usize, usize, usize)>,
+    /// Slot do contador de execuções deste bloco (`EMU_BLOCKHIST`, perf4
+    /// icache): `u32::MAX` = sem contador (traduzido com a env desligada).
+    blockhist_slot: u32,
 }
 
 /// Cache de blocos + execução.
@@ -300,6 +303,22 @@ pub struct Jit {
     /// (poucos endereços quentes repetidos ou muitos?), despejado como
     /// `[labsaddrs]` (top 20) sob `EMU_PROF`.
     labs_addr_total: std::collections::HashMap<u32, u64>,
+    /// Histograma dinâmico de execuções por bloco traduzido
+    /// (`EMU_BLOCKHIST`, perf4 icache): ligado por `set_blockhist`.
+    /// Cada bloco traduzido ganha um contador `u64` próprio (ver
+    /// `blockhist_alloc`); o código gerado o incrementa no ponto de
+    /// entrada comum (despachante E cadeia — ver `emit_blockhist_inc`
+    /// em `block.rs`). Custo zero sem a env (nada é emitido).
+    /// Despejado como `[blockhist]`.
+    blockhist: bool,
+    /// Contadores por bloco, em caixas fixas de 1024: o endereço de um
+    /// contador nunca se move (a caixa é alocada uma vez), então o
+    /// código gerado pode guardá-lo como imediato. `invalidate` zera
+    /// todos e reinicia `blockhist_next`.
+    blockhist_counts: Vec<Box<[u64; 1024]>>,
+    /// Próximo slot livre de contador
+    /// (`blockhist_counts[slot/1024][slot%1024]`).
+    blockhist_next: u32,
 }
 
 /// Tamanho de cada chunk de código (1 MiB: cabe ~65 mil blocos pequenos).
@@ -1910,6 +1929,9 @@ impl Jit {
             memcnt_rng_counts: [0; 4],
             memcnt_r4_count: 0,
             labs_addr_total: std::collections::HashMap::new(),
+            blockhist: false,
+            blockhist_counts: Vec::new(),
+            blockhist_next: 0,
         }
     }
 
@@ -1938,6 +1960,49 @@ impl Jit {
     pub fn set_memcnt(&mut self, on: bool) {
         self.memcnt = on;
         crate::block::set_memcnt(on);
+    }
+
+    /// Liga/desliga o histograma de execuções por bloco (`EMU_BLOCKHIST`,
+    /// diagnóstico perf4 icache). Com ele ligado, cada bloco traduzido
+    /// ganha um contador próprio incrementado no ponto de entrada comum
+    /// (ver `blockhist_stats`). Custo zero sem ele: nada é emitido.
+    pub fn set_blockhist(&mut self, on: bool) {
+        self.blockhist = on;
+    }
+
+    /// Aloca o contador de execuções de um bloco novo (`EMU_BLOCKHIST`):
+    /// devolve (slot, endereço estável do `u64`). O endereço nunca se
+    /// move (a caixa é alocada uma vez) — o código gerado o guarda como
+    /// imediato (ver `emit_blockhist_inc` em `block.rs`).
+    fn blockhist_alloc(&mut self) -> (u32, *const u64) {
+        let slot = self.blockhist_next;
+        self.blockhist_next += 1;
+        let b = (slot / 1024) as usize;
+        while self.blockhist_counts.len() <= b {
+            self.blockhist_counts.push(Box::new([0u64; 1024]));
+        }
+        let ctr = &self.blockhist_counts[b][(slot % 1024) as usize] as *const u64;
+        (slot, ctr)
+    }
+
+    /// Histograma dinâmico de execuções por bloco (`EMU_BLOCKHIST`):
+    /// (eip, code_len em bytes, insn_count, execuções), ordenado por
+    /// execuções (decrescente; desempate por eip). Inclui blocos com
+    /// contador mas 0 execuções (frios — traduzidos e nunca executados);
+    /// blocos traduzidos com a env desligada não têm contador e ficam
+    /// fora. O chamador ordena/agrega p/ o despejo `[blockhist]`.
+    pub fn blockhist_stats(&self) -> Vec<(u32, u32, u32, u64)> {
+        let mut v: Vec<(u32, u32, u32, u64)> = Vec::new();
+        for c in &self.blocks {
+            if c.blockhist_slot == u32::MAX {
+                continue;
+            }
+            let slot = c.blockhist_slot as usize;
+            let n = self.blockhist_counts[slot / 1024][slot % 1024];
+            v.push((c.eip, c.code_len, c.insn_count, n));
+        }
+        v.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
+        v
     }
 
     /// Totais dinâmicos de acessos explícitos à memória executados
@@ -2249,6 +2314,13 @@ impl Jit {
             }
             self.chunk_used = CHUNK_SIZE;
         }
+        // Histograma de blocos (`EMU_BLOCKHIST`): os contadores morrem
+        // com os blocos (o código que os incrementava foi desmapeado);
+        // zera tudo e reinicia os slots p/ a próxima geração de blocos.
+        for b in self.blockhist_counts.iter_mut() {
+            b.fill(0);
+        }
+        self.blockhist_next = 0;
         self.blocks.clear();
     }
 
@@ -2406,13 +2478,28 @@ impl Jit {
         } else {
             None
         };
+        // Histograma de execuções por bloco (`EMU_BLOCKHIST`, perf4
+        // icache): aloca o contador deste bloco e aponta o global p/
+        // ele antes de traduzir; o tradutor emite o incremento no ponto
+        // de entrada comum. Se a tradução falhar, o slot fica sem uso
+        // (só um buraco na sequência — o dump itera sobre os blocos,
+        // não sobre os slots).
+        let bh_slot = if self.blockhist {
+            let (slot, ctr) = self.blockhist_alloc();
+            crate::block::set_blockhist_ctr(ctr as u64);
+            slot
+        } else {
+            u32::MAX
+        };
         let blk = match translate(bytes, regs.eip, regs, fpu.is_some()) {
             Ok(b) => b,
             Err(_) => {
+                crate::block::set_blockhist_ctr(0);
                 self.dead[s] = dead_key;
                 return Ok(false);
             }
         };
+        crate::block::set_blockhist_ctr(0);
         if blk.code.is_empty() {
             self.dead[s] = dead_key;
             return Ok(false);
@@ -2435,6 +2522,7 @@ impl Jit {
             &blk.chain_links,
             blk.mem_mix,
             &blk.labs_addrs,
+            bh_slot,
         )?;
         if let Some(t) = prof_t0 {
             self.prof_translate_ns += t.elapsed().as_nanos() as u64;
@@ -3039,6 +3127,7 @@ impl Jit {
         chain_links: &[(usize, usize, usize, usize)],
         mem_mix: [u64; 28],
         labs_addrs: &[u32],
+        blockhist_slot: u32,
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         self.code_words_total += code.len() as u64;
@@ -3132,6 +3221,7 @@ impl Jit {
             chain_ptr: unsafe { ptr.add(chain_offset as usize) },
             regalloc,
             chain_links: chain_links.to_vec(),
+            blockhist_slot,
         });
         Ok(self.blocks.len() - 1)
     }

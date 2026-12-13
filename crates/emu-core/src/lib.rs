@@ -4486,6 +4486,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     if std::env::var("EMU_MEMCNT").is_ok() {
                         jit.set_memcnt(true);
                     }
+                    // Histograma de execuções por bloco (`EMU_BLOCKHIST`,
+                    // diagnóstico perf4 icache): custo zero sem a env.
+                    if std::env::var("EMU_BLOCKHIST").is_ok() {
+                        jit.set_blockhist(true);
+                    }
                 }
                 self.jit = Some(Box::new(jit));
             } else {
@@ -6241,6 +6246,37 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         mr[3],
                         r4,
                         mr.iter().sum::<u64>() + r4
+                    );
+                }
+                // Histograma de execuções por bloco (`EMU_BLOCKHIST`,
+                // perf4 icache): top 20 blocos + concentração. O total
+                // de execuções é o nº de entradas em blocos (despachante
+                // + cadeia); `codewords` aqui INCLUI as 7 palavras do
+                // incremento por bloco (só existe com a env ligada).
+                let bh = j.blockhist_stats();
+                if !bh.is_empty() {
+                    let total_exec: u64 = bh.iter().map(|b| b.3).sum();
+                    let total_words: u64 =
+                        bh.iter().map(|b| (b.1 / 4) as u64).sum();
+                    let exec_blocks = bh.iter().filter(|b| b.3 > 0).count();
+                    let top10: u64 = bh.iter().take(10).map(|b| b.3).sum();
+                    let top20: u64 = bh.iter().take(20).map(|b| b.3).sum();
+                    let top_s: Vec<String> = bh
+                        .iter()
+                        .take(20)
+                        .map(|(eip, len, insn, n)| {
+                            format!("0x{eip:08x}x{n}w{}i{insn}", len / 4)
+                        })
+                        .collect();
+                    eprintln!(
+                        "[blockhist] blocks={} executed={} exec_total={} top10={} top20={} words={} top20={}",
+                        bh.len(),
+                        exec_blocks,
+                        total_exec,
+                        top10,
+                        top20,
+                        total_words,
+                        top_s.join(" ")
                     );
                 }
             }

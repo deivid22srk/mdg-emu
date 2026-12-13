@@ -19,7 +19,7 @@ use emu_cpu::decode::{decode, Insn, MemOperand, Operand, ShiftCount};
 use emu_cpu::flags::Cond;
 use emu_cpu::sse::Sse;
 use emu_cpu::x87::{BinOp, X87, X87MemKind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::aarch64::*;
 
@@ -222,6 +222,39 @@ pub static MEMCNT_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Liga/desliga a contagem dinâmica de acessos à memória (`EMU_MEMCNT`).
 pub fn set_memcnt(on: bool) {
     MEMCNT_ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Endereço do contador de execuções do bloco sendo traduzido
+/// (diagnóstico `EMU_BLOCKHIST`, perf4 icache): 0 = desligado.
+/// O `Jit::try_run_inner` escreve aqui o endereço do contador do bloco
+/// antes de cada `translate` e zera depois; o tradutor lê no momento da
+/// emissão (mesmo padrão do `MEMCNT_ENABLED`: a escolha vale p/ os
+/// blocos traduzidos enquanto o valor está setado). O contador é um
+/// `u64` num array de caixas fixas do `Jit` (o endereço nunca se move —
+/// ver `blockhist_alloc` em `jit.rs`), então o código gerado pode
+/// guardá-lo como imediato sem risco de stale.
+pub static BLOCKHIST_CTR: AtomicU64 = AtomicU64::new(0);
+
+/// Seta o endereço do contador do bloco sendo traduzido (0 = desliga).
+pub fn set_blockhist_ctr(addr: u64) {
+    BLOCKHIST_CTR.store(addr, Ordering::Relaxed);
+}
+
+/// Incrementa o contador de execuções do bloco (`BLOCKHIST_CTR`).
+/// Só emite com o contador setado. X10/X11 são rascunho morto no ponto
+/// de entrada comum (o sync lazy de XMM logo abaixo usa os mesmos) e
+/// nenhuma das (até 7) instruções toca NZCV (`add` sem `S`, `movz`/
+/// `movk`, `ldr`/`str` não mexem em flags) — seguro tanto na entrada
+/// pelo despachante quanto pela cadeia.
+fn emit_blockhist_inc(asm: &mut Asm) {
+    let ctr = BLOCKHIST_CTR.load(Ordering::Relaxed);
+    if ctr == 0 {
+        return;
+    }
+    asm.mov_imm_x64(X10, ctr);
+    asm.ldr_x(X11, X10, 0);
+    asm.add_imm_x(X11, X11, 1);
+    asm.str_x(X11, X10, 0);
 }
 
 /// Slot 118 (`W_MEMCNT`, u64 nos slots 118..=119 — ver `MEMCNT_ENABLED`).
@@ -721,6 +754,13 @@ pub fn translate(
         asm.patch_branch(body_branch, body_pos);
     }
     let chain_offset = (asm.len() * 4) as u32;
+
+    // Histograma de execuções por bloco (`EMU_BLOCKHIST`, perf4 icache):
+    // conta TODAS as execuções do bloco — a entrada é comum ao
+    // despachante e à cadeia (inclusive elos já remendados p/ `b`, que
+    // contornam o resolvedor), então o contador no ponto de entrada é
+    // a única medição completa. Custo zero sem a env (nada é emitido).
+    emit_blockhist_inc(&mut asm);
 
     // Sync lazy de XMM/MM no prólogo do bloco SSE (depois do
     // chain_offset: roda na entrada pelo despachante E pela cadeia,
