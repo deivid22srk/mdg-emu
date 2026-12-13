@@ -176,8 +176,9 @@ pub struct Jit {
     /// no `invalidate`) + época da página do alvo. Sucessos estáticos
     /// passam pelo caminho lento na 1ª vez (remendar o BL->B; depois
     /// disso o `b` antecipado nem chama aqui) e são cacheados p/ os
-    /// casos que voltam ao SETUP (alvo regalloc, fora do alcance do
-    /// `b`, unpatch por veneno x87).
+    /// casos que voltam ao SETUP (fora do alcance do `b`, unpatch por
+    /// veneno x87) — alvos regalloc são remendados p/ o `ptr` desde
+    /// perf4-resolves e não passam mais por aqui.
     // Boxado: o `Machine` move o `Jit` inteiro a cada despacho
     // (`Option::take`), e 10KB inline viraram ~100GB de memcpy numa
     // medição (2x mais lento) — alocado uma vez, ponteiro se move.
@@ -940,9 +941,14 @@ unsafe fn chain_resolve_inner(
         // resolvedor (ex.: regalloc->não-regalloc remendada), e um flag
         // stale fazia um elo não-regalloc->regalloc entrar pela chain_ptr
         // com X19–X22 velhos (corrupção de heap determinística no Antz,
-        // 2026-12-10). O custo é 4 `ldr` no prólogo do alvo; arestas para
-        // regalloc nunca são remendadas (abaixo), então o resolvedor roda
-        // a cada salto para elas — correto e simples.
+        // 2026-12-10). O custo é 4 `ldr` no prólogo do alvo. Arestas p/
+        // regalloc SÃO remendadas (abaixo, p/ o `ptr`) desde perf4-resolves:
+        // o spill antes do `b` antecipado (2026-12-10) descarrega os sujos
+        // com a mesma máscara do SETUP, então o prólogo recarrega valores
+        // frescos; o alvo nunca lê flags de entrada (recusa por
+        // `first_flag_kind`/`entry_eflags` acima), então o NZCV vivo no
+        // caminho remendado (vs. clobberado pelo `bl` no caminho lento)
+        // não muda nada.
         let target_is_regalloc = c.regalloc;
         let target = if target_is_regalloc { c.ptr } else { c.chain_ptr };
         // A cadeia pode escrever memória neste bloco — o verificador
@@ -980,17 +986,11 @@ unsafe fn chain_resolve_inner(
         // `b` já aponta p/ outro lugar, a aresta foi remendada antes
         // (defensivo: arestas remendadas não passam pelo resolvedor).
         let word = core::ptr::read_unaligned(bl_addr as *const u32);
-        if target_is_regalloc || (c.has_x87 && jit.x87_patch_poisoned.get()) {
-            // regalloc nunca remenda (cadeia entra pelo ptr); x87 com
-            // despacho sem FPU já visto: devolve o alvo sem remendar.
-            // Cacheia o sucesso: as próximas chamadas desta aresta
-            // caem no caminho rápido (mesmo ponteiro devolvido).
-            if target_is_regalloc {
-                jit.resolve_regalloc_unpatched
-                    .set(jit.resolve_regalloc_unpatched.get() + 1);
-            } else {
-                jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
-            }
+        if c.has_x87 && jit.x87_patch_poisoned.get() {
+            // x87 com despacho sem FPU já visto: devolve o alvo sem
+            // remendar. Cacheia o sucesso: as próximas chamadas desta
+            // aresta caem no caminho rápido (mesmo ponteiro devolvido).
+            jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
             let cache = &mut *jit.resolve_cache.get();
             cache[cache_idx] = ResolveEntry {
                 bl: bl_addr,
@@ -1002,15 +1002,15 @@ unsafe fn chain_resolve_inner(
                 has_x87: c.has_x87,
                 is_dyn: false,
                 valid: true,
-                kind: if target_is_regalloc {
-                    RK_REGALLOC
-                } else {
-                    RK_X87POISON
-                },
+                kind: RK_X87POISON,
                 setup: setup_addr,
             };
             return target;
         }
+        // Alvo regalloc: cai no remendo normal abaixo, com `target` =
+        // `c.ptr` (perf4-resolves — antes este braço retornava sem
+        // remendar). O `unpatch_links_to` restaura o elo p/ o SETUP se o
+        // alvo for descartado (o `b` aponta p/ dentro do bloco alvo).
         if (word >> 26) == 0b000101 {
             let off = ((word & 0x03FF_FFFF) as i32) << 6 >> 6;
             let cur = (bl_addr as isize).wrapping_add((off as isize) * 4);
