@@ -6293,6 +6293,17 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         .map(|(ptr, w, n)| format!("0x{ptr:x}w{w}x{n}"))
                         .collect();
                     eprintln!("[blockhist-full] {}", full_s.join(" "));
+                    // Perfil p/ o placement guiado (PGO, perf4): os 500
+                    // eips mais executados — é o arquivo que
+                    // `EMU_BLOCKHIST_HOT` lê p/ empacotar o conjunto
+                    // quente em chunk(s) dedicado(s). O gerador
+                    // (out/perf4-icache/mkprofile.py) extrai daqui.
+                    let hot_s: Vec<String> = bh
+                        .iter()
+                        .take(500)
+                        .map(|(eip, _, _, _, _)| format!("0x{eip:08x}"))
+                        .collect();
+                    eprintln!("[blockhist-hot] {}", hot_s.join(" "));
                 }
             }
         }
