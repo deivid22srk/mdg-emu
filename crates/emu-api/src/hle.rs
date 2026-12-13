@@ -471,6 +471,14 @@ pub trait HleContext {
     /// Avança o relógio virtual e devolve os ticks (`GetTickCount`).
     fn tick_count(&self) -> u32;
 
+    /// Total de instruções guest executadas até aqui (0 por padrão).
+    /// A implementação real devolve o contador monotônico da máquina;
+    /// serve para gatilhos de teste por orçamento (ex.: o clique tardio
+    /// de `EMU_MOUSE_CLICK`, que só dispara depois de `after` insn).
+    fn executed(&self) -> u64 {
+        0
+    }
+
     /// Nome do módulo principal (caminho do exe).
     fn module_path(&self) -> String;
 

@@ -8224,6 +8224,10 @@ impl HleContext for Machine {
         (self.now_micros() / 1000) as u32
     }
 
+    fn executed(&self) -> u64 {
+        self.instructions
+    }
+
     fn module_path(&self) -> String {
         self.module_path.clone()
     }

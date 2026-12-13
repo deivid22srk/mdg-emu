@@ -2570,6 +2570,18 @@ fn call_next_hook_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// pressionada em pulsos, para avançar telas de "pressione uma tecla" (intro/
 /// menu) sem input real. Sem a variável, nenhuma tecla está pressionada.
 fn auto_key_state(vk: u32) -> u32 {
+    // VK_LBUTTON (0x01): estado real do botão, da injeção de clique
+    // (`EMU_MOUSE_CLICK` marca `MOUSE_LBUTTON_DOWN` no DOWN e solta no
+    // UP). Antes devolvia sempre 0 — o jogo (função 0x42c9b0, gameplay)
+    // nunca via o botão pressionado. Bit 0x8000 = pressionado agora.
+    if vk == 0x01 {
+        use std::sync::atomic::Ordering;
+        return if MOUSE_LBUTTON_DOWN.load(Ordering::Relaxed) {
+            0x8000
+        } else {
+            0
+        };
+    }
     if std::env::var("EMU_AUTOENTER").is_err() || vk != 0x0D {
         return 0;
     }
@@ -2804,49 +2816,64 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.call_guest(proc, &[hwnd, msg, wparam, lparam])
 }
 
-/// Alvo do clique de mouse de teste (`EMU_MOUSE_CLICK=x,y[,n]`).
+/// Alvos do clique de mouse de teste (`EMU_MOUSE_CLICK`).
 ///
-/// O Bob Esponja (sb4.exe) NÃO usa DirectInput — não importa dinput8.dll
-/// nem GetCursorPos/GetAsyncKeyState. O mouse chega por mensagens: o
-/// WndProc (0x420160) trata WM_MOUSEMOVE (0x200) em 0x4204d7 (lParam →
-/// globais [0x47003c]/[0x470040], a posição do cursor) e
-/// WM_LBUTTONDOWN (0x201) em 0x420565 → 0x41c5e0(wParam, lParam), o
-/// hit-test do menu (0x41db80) com as coordenadas do lParam. Sem injeção
-/// ninguém posta essas mensagens headless, então o menu nunca é clicado.
+/// Formato: `x,y[,n[,after]]` com vários alvos separados por `;`, ex.:
+/// `600,310,25;661,382,1,11600000000`. Cada alvo é uma tupla
+/// `(x, y, limite, after)`:
+/// - `x, y`: coordenadas do clique (lParam = `(y<<16)|x`, saturadas em
+///   0..=65535);
+/// - `n` (opcional): nº máximo de sequências MOVE→DOWN→UP (0 ou ausente
+///   = sem limite);
+/// - `after` (opcional): nº de instruções guest a partir do qual o alvo
+///   passa a disparar (0 ou ausente = desde o início). É o que permite
+///   clicar DENTRO do gameplay: o clique do menu (`600,310,25`) se
+///   esgota na fase do título, e um alvo tardio (`after` ≈ 11,6B)
+///   dispara só quando o jogo já está no quarto.
 ///
-/// Cadência medida no Bob Esponja: ~150 Peeks por 250M insn (~4/frame no
-/// menu) — o ciclo de 256 Peeks do `EMU_AUTOENTER` só dispararia a
-/// primeira vez aos ~335M insn. Por isso o clique usa um ciclo curto de
-/// 32 Peeks (~53M insn, ~10 frames): MOVE no resto 16, DOWN no 17, UP
-/// no 18 — três Peeks consecutivos, como um clique real. O primeiro
-/// disparo cai ainda no carregamento (o WndProc ignora sem o manager do
-/// menu) e os seguintes cobrem a janela em que o menu está pronto
-/// (~150–250M insn). O `n` opcional limita o nº de sequências
-/// MOVE→DOWN→UP (ciclo `n / 32 < n_limite`): sem ele o clique repete
-/// para sempre, como o AUTOENTER; com ele (ex.: `600,310,25`) a injeção
-/// para depois da janela do menu e não atrapalha a cena seguinte — no
-/// Bob Esponja o clique sai do menu por volta de 1,1B insn e os cliques
-/// seguintes cairiam no carregamento do capítulo 1. Lido uma vez
-/// (`OnceLock`); coordenadas fora de 0..=65535 são saturadas (o lParam
-/// carrega x/y como words de 16 bits).
-fn mouse_click_target() -> Option<(u32, u32, u32)> {
+/// Cada alvo tem seu próprio ciclo de 32 Peeks, contado a partir do
+/// primeiro Peek em que o portão `after` já abriu (`BASES`, um por
+/// alvo, no máximo 8 alvos): MOVE no resto 16, DOWN no 17, UP no 18 —
+/// três Peeks consecutivos, como um clique real. O DOWN também marca
+/// o botão esquerdo como pressionado (`MOUSE_LBUTTON_DOWN`), e o UP
+/// o solta — é o que `GetKeyState(VK_LBUTTON)` lê.
+fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64)]> {
     use std::sync::OnceLock;
-    static TARGET: OnceLock<Option<(u32, u32, u32)>> = OnceLock::new();
-    *TARGET.get_or_init(|| {
+    static TARGETS: OnceLock<Option<Vec<(u32, u32, u32, u64)>>> = OnceLock::new();
+    TARGETS.get_or_init(|| {
         let v = std::env::var("EMU_MOUSE_CLICK").ok()?;
-        let mut it = v.split(',');
-        let x: i32 = it.next()?.trim().parse().ok()?;
-        let y: i32 = it.next()?.trim().parse().ok()?;
-        // Terceiro componente opcional: nº máximo de sequências de
-        // clique (0 ou ausente = sem limite).
-        let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        Some((
-            x.clamp(0, 0xFFFF) as u32,
-            y.clamp(0, 0xFFFF) as u32,
-            limit,
-        ))
+        let mut out = Vec::new();
+        for spec in v.split(';') {
+            let spec = spec.trim();
+            if spec.is_empty() {
+                continue;
+            }
+            let mut it = spec.split(',');
+            let x: i32 = it.next()?.trim().parse().ok()?;
+            let y: i32 = it.next()?.trim().parse().ok()?;
+            // Terceiro componente opcional: nº máximo de sequências de
+            // clique (0 ou ausente = sem limite).
+            let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            // Quarto componente opcional: insn a partir do qual dispara.
+            let after: u64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            out.push((
+                x.clamp(0, 0xFFFF) as u32,
+                y.clamp(0, 0xFFFF) as u32,
+                limit,
+                after,
+            ));
+        }
+        if out.is_empty() { None } else { Some(out) }
     })
+    .as_deref()
 }
+
+/// Estado do botão esquerdo do mouse, da injeção de clique
+/// (`EMU_MOUSE_CLICK`): `true` entre o DOWN e o UP postados.
+/// `GetKeyState(VK_LBUTTON)` / `GetAsyncKeyState(VK_LBUTTON)` leem
+/// daqui (o handler existe desde sempre — só faltava o estado).
+static MOUSE_LBUTTON_DOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -2867,21 +2894,53 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.post_msg(ctx.main_hwnd(), 0x0100, 0x0D, 0); // WM_KEYDOWN VK_RETURN
     }
     // Modo de teste: injeta um clique de mouse periódico em (x, y) —
-    // ver `mouse_click_target`. A postagem precede o `pop_msg` abaixo,
+    // ver `mouse_click_targets`. A postagem precede o `pop_msg` abaixo,
     // então a mensagem postada é a devolvida por este mesmo Peek quando
     // a fila estava vazia; se havia outra mensagem na frente (ex.: o
     // ENTER do AUTOENTER), a sequência só desloca um Peek — a ordem
     // MOVE → DOWN → UP é preservada.
-    if let Some((x, y, limit)) = mouse_click_target() {
-        let lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
-        // O ciclo é `n / 32` (ciclo 0: n=16/17/18; ciclo 1: n=48/49/50;
-        // ...); com limite, só os primeiros `limit` ciclos disparam.
-        if limit == 0 || n / 32 < limit {
-            match n % 32 {
-                16 => ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp), // WM_MOUSEMOVE
-                17 => ctx.post_msg(ctx.main_hwnd(), 0x0201, 1, lp), // WM_LBUTTONDOWN
-                18 => ctx.post_msg(ctx.main_hwnd(), 0x0202, 0, lp), // WM_LBUTTONUP
-                _ => {}
+    if let Some(targets) = mouse_click_targets() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // Base do ciclo de cada alvo (o `n` do primeiro Peek em que o
+        // portão `after` já abriu); u32::MAX = portão ainda fechado.
+        // No máximo 8 alvos — o 9º em diante é ignorado.
+        static BASES: [AtomicU32; 8] = [const { AtomicU32::new(u32::MAX) }; 8];
+        let executed = ctx.executed();
+        for (i, &(x, y, limit, after)) in targets.iter().enumerate() {
+            if i >= BASES.len() {
+                break;
+            }
+            if executed < after {
+                continue;
+            }
+            let base = match BASES[i].compare_exchange(
+                u32::MAX,
+                n,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => n,
+                Err(b) => b,
+            };
+            // O ciclo é `rel / 32` (ciclo 0: rel=16/17/18; ciclo 1:
+            // rel=48/49/50; ...); com limite, só os primeiros `limit`
+            // ciclos disparam. Sem portão (`after` = 0) a base é o
+            // primeiro Peek do run — comportamento idêntico ao antigo.
+            let rel = n.wrapping_sub(base);
+            if limit == 0 || rel / 32 < limit {
+                let lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+                match rel % 32 {
+                    16 => ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp), // WM_MOUSEMOVE
+                    17 => {
+                        MOUSE_LBUTTON_DOWN.store(true, Ordering::Relaxed);
+                        ctx.post_msg(ctx.main_hwnd(), 0x0201, 1, lp); // WM_LBUTTONDOWN
+                    }
+                    18 => {
+                        MOUSE_LBUTTON_DOWN.store(false, Ordering::Relaxed);
+                        ctx.post_msg(ctx.main_hwnd(), 0x0202, 0, lp); // WM_LBUTTONUP
+                    }
+                    _ => {}
+                }
             }
         }
     }
