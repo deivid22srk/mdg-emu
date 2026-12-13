@@ -30,10 +30,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mdgemu.NativeBridge
+import com.mdgemu.R
 import com.mdgemu.data.EffectiveSettings
+import com.mdgemu.data.toPixelSize
 import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.delay
 
@@ -93,6 +96,7 @@ fun TouchMouseOverlay(
     // O engine vive enquanto o overlay: recriado quando a configuração muda
     // (troca de modo no drawer, sensibilidade...). A view guarda a última
     // instância e o jogo continua — sem reiniciar nada do núcleo.
+    val spacing = MaterialTheme.spacing
     val engine = remember(settings.touchMouseMode, settings.touchMouseSensitivity,
         settings.touchMouseAcceleration, surfaceWidth, surfaceHeight) {
         TouchMouseEngine(
@@ -103,14 +107,14 @@ fun TouchMouseOverlay(
                 // Limiares de toque: os valores de referência do sistema
                 // (touch slop ~sm, duplo toque ~lg) em px da superfície —
                 // geometria de gesto medida nos tokens de spacing.
-                tapSlopPx = with(density) { MaterialTheme.spacing.sm.toPx() },
-                doubleTapSlopPx = with(density) { MaterialTheme.spacing.lg.toPx() },
+                tapSlopPx = with(density) { spacing.sm.toPx() },
+                doubleTapSlopPx = with(density) { spacing.lg.toPx() },
                 // Toque curto: soltar antes do limiar de longo toque do
                 // sistema; duplo toque: a janela padrão do sistema.
                 tapTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong(),
                 doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong(),
                 // Um entalhe da roda por uma seção de tela em movimento.
-                scrollNotchPx = with(density) { MaterialTheme.spacing.sectionLg.toPx() },
+                scrollNotchPx = with(density) { spacing.sectionLg.toPx() },
                 surfaceWidth = surfaceWidth,
                 surfaceHeight = surfaceHeight,
                 gameWidth = gameWidth,
@@ -269,7 +273,7 @@ internal class TouchMouseView(context: android.content.Context) : View(context) 
 
     init {
         // O overlay é superfície de entrada do jogo, não controle de UI.
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_EXCLUSIVE
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_EXCLUSIVE
         isClickable = false
         isLongClickable = false
         // A sombra do cursor (contraste sobre qualquer frame) só renderiza

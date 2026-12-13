@@ -149,6 +149,9 @@ fun defaultGamepadProfile(): ControlProfile =
 fun defaultProfileFor(mode: ControlMode): ControlProfile = when (mode) {
     ControlMode.KEYBOARD -> defaultKeyboardProfile()
     ControlMode.GAMEPAD -> defaultGamepadProfile()
+    // O modo mouse não usa perfil (opções globais); o contrato do tipo
+    // exige um valor — devolve o padrão do gamepad sem efeito aqui.
+    ControlMode.TOUCH_MOUSE -> defaultGamepadProfile()
     ControlMode.KEYBOARD_AS_GAMEPAD -> defaultKeyboardProfile().copy(
         id = DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID,
         name = "Teclado como gamepad padrão",
@@ -412,6 +415,8 @@ fun migrateLayoutsToProfiles(
         val chosen = when (effectiveMode) {
             ControlMode.KEYBOARD, ControlMode.KEYBOARD_AS_GAMEPAD -> gameKeyboard ?: gameGamepad
             ControlMode.GAMEPAD -> gameGamepad ?: gameKeyboard
+            // Mouse por toque: sem perfil por jogo (nada a resolver).
+            ControlMode.TOUCH_MOUSE -> null
         }
         chosen?.let { perGame[gameKey] = it.id }
     }
