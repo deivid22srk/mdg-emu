@@ -7,13 +7,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -173,17 +171,10 @@ fun ControlEditorScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                // Explícito sem efeito: isto é literalmente o default
-                // do M3 (`TopAppBarDefaults.windowInsets` — status bar
-                // em cima + navegação só na horizontal), mantido só
-                // para deixar visível que a barra já se protege da
-                // navegação lateral por conta própria. Só horizontal
-                // porque a barra está no topo — quando a navegação fica
-                // embaixo ela não alcança a TopAppBar, e um padding
-                // inferior aqui só engordaria a barra e roubaria altura
-                // do canvas.
-                windowInsets = WindowInsets.statusBars +
-                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
+                // Sem `windowInsets` explícito de propósito: o default
+                // do M3 (`TopAppBarDefaults.windowInsets`) já aplica
+                // status bar + navegação só na horizontal — a barra se
+                // protege da navegação lateral por conta própria.
                 title = {
                     Text(
                         text = profile.name,
