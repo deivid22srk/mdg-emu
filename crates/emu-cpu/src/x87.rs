@@ -205,6 +205,25 @@ impl Fpu {
         self.regs[self.phys(i)]
     }
 
+    /// Registradores físicos (`regs[p]`, `p` = índice físico 0..=7).
+    ///
+    /// O `fpu_to_array` do JIT copia nesta ordem: os slots do array são
+    /// indexados pelo físico `p`, e o laço antigo (lógico `i`,
+    /// `p = (top+i) & 7`) visitava cada físico exatamente uma vez — a
+    /// cópia física direta devolve os mesmos valores sem a aritmética de
+    /// índice por elemento. `top` continua dizendo qual físico é `st(0)`.
+    #[inline]
+    pub fn regs_phys(&self) -> &[f64; 8] {
+        &self.regs
+    }
+
+    /// Máscara de registradores vazios por índice físico (`tags[p]`:
+    /// `true` = vazio). Mesma ordem física de `regs_phys`.
+    #[inline]
+    pub fn tags_phys(&self) -> &[bool; 8] {
+        &self.tags
+    }
+
     /// Define `st(i)`.
     #[inline]
     pub fn set_st(&mut self, i: u8, v: f64) {

@@ -313,6 +313,25 @@ const W_DYN_EXIT: usize = 45;
 /// `W_KIND` por todo emissor de flags. 0 = 4 (defesa: nenhum flag-setter
 /// 8/16 bits escreveu ainda).
 const W_FLAG_SIZE: usize = 21;
+/// Slot 10 do array (`W_KIND`, ver `block.rs`): kind do último
+/// flag-setter do despacho (0 = nenhum). O `run_block` só chama
+/// `flags_to_x86` quando é diferente de 0 — tem que começar zerado.
+const W_KIND: usize = 10;
+/// Slot 13 do array (`W_FAULT_INFO`, ver `block.rs`): informação de
+/// fault empacotada (não é mais escrita pelo guarda — o valor vem do
+/// registro de sítios; o `run_block` só o lê como fallback defensivo
+/// quando o PC do fault está antes do primeiro sítio, e 0 é o valor
+/// documentado desse fallback). Tem que começar zerado.
+const W_FAULT_INFO: usize = 13;
+/// Slot 14 do array (`W_COUNT`, ver `block.rs`): contagem de instruções
+/// executadas — o epílogo SOMA a contagem do bloco ao valor que já está
+/// no slot, então tem que começar zerado.
+const W_COUNT: usize = 14;
+/// Slot 46 do array (`W_SAVED_MARK`, ver `block.rs`): ≠0 (0x100) = os
+/// X19–X22 do chamador já foram salvos na pilha neste despacho. O
+/// prólogo do bloco lê o slot e pula o save quando é diferente de 0 —
+/// tem que começar zerado, senão o restore no RET leria lixo da pilha.
+const W_SAVED_MARK: usize = 46;
 
 /// Tamanho do array de estado que o código gerado recebe (`X0`).
 ///
@@ -2406,7 +2425,8 @@ impl Jit {
             self.prof_regs_sync_entry_ns += ns;
         }
         // Staging do sync lazy de XMM/MM (o prólogo do bloco SSE lê daqui;
-        // o slot W_XMM_SYNCED fica 0 pelo zero-init do array).
+        // o slot W_XMM_SYNCED fica 0 pelo zero seletivo em
+        // `regs_to_array`).
         let xmm_ptr = regs.xmm.as_ptr() as usize;
         regarray[W_XMM_PTR_LO] = xmm_ptr as u32;
         regarray[W_XMM_PTR_HI] = (xmm_ptr >> 32) as u32;
@@ -2460,7 +2480,8 @@ impl Jit {
             .unwrap_or(core::ptr::null_mut());
         // Endereço do resolvedor de encadeamento (slots 18..=19, 64 bits):
         // o trampolim de cada chunk o lê daqui (`ldr x9, [x0, #72]`).
-        // `regs_to_array` zera o array, então grava aqui, a cada despacho.
+        // O array não é zerado por inteiro (`regs_to_array` só zera os
+        // slots que precisam — ver lá), então grava aqui, a cada despacho.
         let resolver_addr = chain_resolve as *const () as usize;
         regarray[W_RESOLVER] = resolver_addr as u32;
         regarray[W_RESOLVER + 1] = (resolver_addr >> 32) as u32;
@@ -3011,22 +3032,60 @@ impl Drop for Jit {
 
 /// Converte os registradores x86 no array que o código gerado espera.
 ///
-/// Slots 0..=9 são os registradores x86; 10..=15 são área de trabalho usada pelo
-/// bloco para devolver, ao host, o que precisa para calcular as flags.
-/// Slots 16..=17 (64 bits) guardam o LR (`X30`) salvo pela sequência de
-/// encadeamento (`emit_chain`): o código gerado NÃO pode guardar o LR num
-/// registrador callee-saved (`X19` corrompe o chamador — `run_block` mantém
-/// valores vivos em `X19`..`X28` e o código gerado é um "callee" que deve
-/// preservá-los; o `str`/`ldr` no array é a única forma que sobrevive à
-/// chamada do resolvedor E ao caminho remendado, onde o `b` pula o `ldr` —
-/// mas aí o `b` não toca em `X30`, então nada precisa ser restaurado).
-/// Slots 18..=19 (64 bits) guardam o endereço do resolvedor de
-/// encadeamento (`chain_resolve`): o trampolim de cada chunk o lê daqui
-/// (`ldr x9, [x0, #72]`), porque o endereço do resolvedor (no `.text` do
-/// binário) pode estar a mais de ±128 MiB dos chunks — fora do alcance de
-/// um `bl` direto (ver o trampolim em `alloc_code`/`compile`).
+/// O array NÃO é zerado por inteiro: `[0u32; 120]` custava ~19 insns de
+/// host por despacho (stores Q0 cobrindo os slots 10..=119 — ver
+/// `out/perf3-regsync/codegen/run_block.txt`, base a70105a), e só 10
+/// slots precisam começar em 0. O resto é escrito sempre abaixo, ou
+/// nunca é lido sem escrita prévia — auditado slot a slot
+/// (perf3-regsync; o relatório tem a tabela completa):
+///
+/// * 0..=9, 96, 99..=102, 104..=117: escritos abaixo, todo despacho
+///   (GPRs/eip/eflags, MXCSR, ponteiros de staging XMM/MM, libm).
+/// * 18..=19: escritos pelo `run_block` (endereço do resolvedor).
+/// * 11, 12, 15, 21 (meta de flags): escritos INTEGRALMENTE pelo último
+///   flag-setter sempre que `W_KIND != 0` — auditados os ~20 emissores
+///   de `W_KIND` em `block.rs` (cada um escreve todos os slots que o
+///   seu kind lê em `flags_to_x86`; o DCE só pula a meta quando a
+///   próxima instrução a sobrescreve por inteiro); quando `W_KIND == 0`
+///   o `flags_to_x86` nem roda. 97 (`W_CF_IN`) é escrito
+///   incondicionalmente pelo emissor adc/sbb antes de qualquer leitura.
+/// * 16, 17 (`W_SAVED_LR`): mortos — nenhum código os lê/escreve desde
+///   o layout novo do `emit_chain` (2026-12-10), que salva o LR na
+///   pilha; só restam a constante e um comentário obsoleto.
+/// * 22..=44 (FPU): escritos por `fpu_to_array` quando há FPU; nunca
+///   lidos sem FPU (o tradutor termina o bloco antes de qualquer x87
+///   quando `has_fpu=false`, o resolvedor recusa alvos x87 com
+///   `CHAIN_FPU` nulo, o caminho sem FPU des-remenda as arestas x87
+///   antes de executar, e o `try_run_inner` recusa o bloco de entrada
+///   x87 sem FPU).
+/// * 48..=95 (XMM/MM): só lidos depois de `W_XMM_SYNCED` (slot 98,
+///   zerado aqui) — o prólogo SSE os carrega dos ponteiros de staging
+///   antes de qualquer leitura.
+/// * 103: livre, nunca lido nem escrito.
+///
+/// Como o array é `MaybeUninit`, um slot esquecido aqui leria o valor
+/// obsoleto do despacho anterior (o mesmo quadro de pilha é reutilizado)
+/// — é por isso que a lista acima é exaustiva e qualquer slot novo que
+/// o código gerado leia sem escrever antes PRECISA entrar nela (o
+/// `EMU_JIT_VERIFY` + os testes diferenciais são a rede de segurança).
 fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
-    let mut a = [0u32; REGARRAY_LEN];
+    // SAFETY: `u32` não tem bit pattern inválido, então `assume_init`
+    // sobre o array não-inicializado é válido; cada slot é escrito
+    // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
+    let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+    // Os 10 slots que precisam começar em 0 (o LLVM os empacota em
+    // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98, STR XZR
+    // p/ 118..=119).
+    a[W_KIND] = 0;
+    a[W_FAULT_INFO] = 0;
+    a[W_COUNT] = 0;
+    a[W_CHAIN_WROTE_MEM] = 0;
+    a[W_DYN_EXIT] = 0;
+    a[W_SAVED_MARK] = 0;
+    a[W_CHAIN_X87] = 0;
+    a[W_XMM_SYNCED] = 0;
+    a[W_MEMCNT] = 0;
+    a[W_MEMCNT + 1] = 0;
     a[0] = regs.eax;
     a[1] = regs.ecx;
     a[2] = regs.edx;
@@ -3098,25 +3157,29 @@ fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) 
 
 /// Copia o estado da FPU (`Interpreter.fpu`) para os slots 22..=44 do array.
 ///
-/// Usa só a API pública de `Fpu`: `top`/`control`/`status`/`data_ptr`/`ip`/
-/// `opcode` são campos públicos; os 8 registradores e as tags são lidos via
-/// `st(i)`/`is_empty(i)` (índice lógico `i`, físico `(top+i)&7`).
-/// Um registrador vazio sempre vale 0.0 no interpretador (`pop`/`free`
-/// zeram), então o round-trip preserva o invariante.
+/// Cópia em ordem FÍSICA (`regs_phys`/`tags_phys`): os slots são
+/// indexados pelo físico `p` (22+2p) e o laço antigo — lógico `i` com
+/// `p = (top+i) & 7` — visitava cada físico exatamente uma vez, então o
+/// resultado é idêntico, sem a aritmética de índice por elemento
+/// (perf3-regsync: ~97 -> ~35 insns de host por despacho; o `st(i)` /
+/// `is_empty(i)` com índice dependente de `top` impedia o desenrolar
+/// com offsets constantes). Um registrador vazio sempre vale 0.0 no
+/// interpretador (`pop`/`free` zeram), então o round-trip preserva o
+/// invariante.
 fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
-    let top = fpu.top as usize;
-    let mut tags = 0u32;
-    for i in 0..8usize {
-        let p = (top + i) & 7;
-        let bits = fpu.st(i as u8).to_bits();
+    let regs = fpu.regs_phys();
+    let tags = fpu.tags_phys();
+    let mut tagbits = 0u32;
+    for p in 0..8usize {
+        let bits = regs[p].to_bits();
         a[W_FPU_REGS + 2 * p] = bits as u32;
         a[W_FPU_REGS + 2 * p + 1] = (bits >> 32) as u32;
-        if fpu.is_empty(i as u8) {
-            tags |= 1 << p;
+        if tags[p] {
+            tagbits |= 1 << p;
         }
     }
     a[W_FPU_TOP] = fpu.top as u32;
-    a[W_FPU_TAGS] = tags;
+    a[W_FPU_TAGS] = tagbits;
     a[W_FPU_CONTROL] = fpu.control as u32;
     a[W_FPU_STATUS] = fpu.status as u32;
     a[W_FPU_DATA_PTR] = fpu.data_ptr;

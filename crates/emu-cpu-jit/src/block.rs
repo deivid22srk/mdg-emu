@@ -252,7 +252,8 @@ fn emit_memcnt_add(asm: &mut Asm, packed: u64) {
 
 /// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
 /// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
-/// O `run_block` zera o array a cada despacho, então depois da cadeia o
+/// O `run_block` zera o slot a cada despacho (zero seletivo em
+/// `regs_to_array`), então depois da cadeia o
 /// slot diz se QUALQUER bloco escreveu — é o que o verificador usa como
 /// `skip_cmp`. Não dá para confiar só no `chain_resolve`: um elo já
 /// remendado para `b` salta direto sem passar pelo resolvedor.
