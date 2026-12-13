@@ -291,6 +291,16 @@ const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
 /// (0x152) aparece. (racefix3.)
 const FVF_XYZ_NORMAL_TEX1: u32 = 0x112;
 
+/// FVF XYZRHW + TEX1 (16 + 8 = 24 bytes por vértice) — os quads do
+/// vídeo do Bob Esponja (o player Bink divide o frame 800×600 em 12
+/// tiles 256×256 e desenha cada um como triangle strip com este FVF,
+/// sem difusa). Vértices pré-transformados, como o 0x144: o backend
+/// expande cada vértice para o layout 0x144 em `prepara_vertices`
+/// (posição tela→NDC + difusa branca opaca + UV) e usa o pipeline
+/// 0x144. Sem ele, os draws do vídeo são descartados ("FVF 0x0104 sem
+/// pipeline") e a tela fica preta apesar de draws>0.
+const FVF_XYZRHW_TEX1: u32 = 0x104;
+
 /// Como o backend se apresenta.
 #[derive(Debug, Clone, Copy)]
 pub enum SurfaceKind {
@@ -542,6 +552,16 @@ pub struct VulkanGpu {
     unsupported_tex_logged: HashSet<String>,
     /// Draws enfileirados desde o último `Present`/`readback`.
     pending_draws: Vec<PendingDraw>,
+    /// Anel de texturas temporárias do blit (`BlitToRenderTarget` — o
+    /// `CopyRects` do vídeo do Bob Esponja para o backbuffer): cada slot
+    /// guarda (textura, largura, altura). O upload do próximo blit não
+    /// pode sobrescrever a textura de um draw ainda pendente do mesmo
+    /// frame, então o anel gira (4 slots; o slot antigo, quando
+    /// substituído, vaza no mapa de texturas do backend, sem API de
+    /// destruição — só acontece no primeiro uso e em mudanças de tamanho,
+    /// não por blit).
+    blit_textures: [(Option<GpuResource>, u32, u32); 4],
+    blit_next: usize,
     /// Viewport corrente (`SetViewport`; `None` = alvo inteiro).
     viewport: Option<Viewport>,
     /// Layout atual de `rt_image` (para as barreiras do frame).
@@ -648,7 +668,8 @@ pub struct VulkanGpu {
         ),
         vk::Pipeline,
     >,
-    /// Draws ignorados por FVF não suportado (só 0x144 por enquanto).
+    /// Draws ignorados por FVF não suportado (fora do conjunto
+    /// 0x144/0x102/0x142/0x152/0x112/0x104).
     draws_skipped_fvf: u64,
     skipped_fvf_logged: HashSet<u32>,
     surface_draws_logged: bool,
@@ -1313,6 +1334,8 @@ impl VulkanGpu {
             blend: (false, Blend::One, Blend::Zero),
             unsupported_tex_logged: HashSet::new(),
             pending_draws: Vec::new(),
+            blit_textures: [(None, 0, 0); 4],
+            blit_next: 0,
             viewport: None,
             rt_layout: vk::ImageLayout::UNDEFINED,
             render_pass_clear: None,
@@ -3700,6 +3723,33 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                     o.add(7).write(ww);
                 }
+            } else if (fvf & 0xFFFF) == FVF_XYZRHW_TEX1 {
+                // 0x104 (XYZRHW+TEX1, 24 bytes, sem difusa — os tiles do
+                // vídeo do Bob Esponja): expande cada vértice para o
+                // layout canônico de 28 bytes com difusa branca opaca
+                // (como o 0x102/0x112) e a UV nos floats 4,5 do vértice
+                // de entrada. O ramo genérico abaixo NÃO serve aqui: ele
+                // lê a difusa no float 4 e a UV nos floats 5,6 — no
+                // layout 0x104 o float 4 É o `u` e o float 6 é o `x` do
+                // vértice seguinte, então a cor e a UV sairiam lixo.
+                let count = src_bytes.len() / stride_in;
+                for i in 0..count {
+                    let v = src_ptr.add(i * stride_in) as *const f32;
+                    let x = v.read();
+                    let y = v.add(1).read();
+                    let z = v.add(2).read();
+                    let rhw = v.add(3).read();
+                    let u = v.add(4).read();
+                    let vv = v.add(5).read();
+                    let o = (dst_ptr).add(i * out_stride) as *mut f32;
+                    o.write(x * (2.0 / w) - 1.0);
+                    o.add(1).write(y * (2.0 / h) - 1.0);
+                    o.add(2).write((z * rhw).clamp(0.0, 1.0)); // idem: profundidade fb = z*rhw
+                    o.add(3).write(1.0);
+                    (o as *mut u32).add(4).write(0xffff_ffff);
+                    o.add(5).write(u);
+                    o.add(6).write(vv);
+                }
             } else if stride_in == 28 {
                 std::ptr::copy_nonoverlapping(
                     src_ptr,
@@ -3892,7 +3942,7 @@ impl VulkanGpu {
 
     /// Pipeline para (FVF, topologia, stride, texturizado, blend, kind),
     /// criado sob demanda e cacheado. Só o FVF 0x144 existe por enquanto
-    /// (os 0x102, 0x142, 0x152 e 0x112 são normalizados para 0x144/28 no
+    /// (os 0x102, 0x142, 0x152, 0x112 e 0x104 são normalizados para 0x144/28 no
     /// `record_and_submit_frame`, porque o `prepara_vertices` expande os
     /// vértices); o chamador já filtra outros FVFs no `submit` (ver
     /// `draws_skipped_fvf`). O `kind` decide o VS/FS e o formato do
@@ -4624,8 +4674,8 @@ impl VulkanGpu {
                 world_view: d.world_view,
                 local_viewer: d.local_viewer,
             };
-            // Os FVFs 0x102, 0x142, 0x152 e 0x112 usam o pipeline 0x144
-            // (o `prepara_vertices` expande os vértices para o layout
+            // Os FVFs 0x102, 0x142, 0x152, 0x112 e 0x104 usam o pipeline
+            // 0x144 (o `prepara_vertices` expande os vértices para o layout
             // 0x144): mesma chave de cache, sem pipeline novo. Vale
             // também para o passe MODULATE (que lê o mesmo buffer
             // preparado, já com a difusa real do 0x142/0x152). A
@@ -4683,6 +4733,7 @@ impl VulkanGpu {
                 | FVF_XYZ_DIFFUSE_TEX1
                 | FVF_XYZ_NORMAL_DIFFUSE_TEX1
                 | FVF_XYZ_NORMAL_TEX1
+                | FVF_XYZRHW_TEX1
                 | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
                     _ => (d.fvf, d.stride),
                 }
@@ -4706,13 +4757,15 @@ impl VulkanGpu {
             // branco opaco), então o passe 2 é pulado: o texel do passe 1
             // já é o resultado final. O 0x142 e o 0x152 TÊM difusa real,
             // então o passe 2 roda para eles (como para o 0x144). O 0x112
-            // também não tem difusa (branco opaco) — passe 2 pulado, como
-            // o 0x102.
+            // e o 0x104 também não têm difusa (branco opaco) — passe 2
+            // pulado, como o 0x102.
             // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152/0x112 — o
             // `pipeline_fvf` já foi normalizado para 0x144, então usa o
-            // `d.fvf` original, no FVF base). Os draws 2D 0x144 seguem a
-            // ordem de pintor, como antes.
-            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1;
+            // `d.fvf` original, no FVF base). Os draws 2D 0x144 e 0x104
+            // (ambos XYZRHW, pré-transformados) seguem a ordem de
+            // pintor, como antes.
+            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1
+                && (d.fvf & 0xFFFF) != FVF_XYZRHW_TEX1;
             // Medição do prof_pipeline cobre os dois pipelines do draw
             // (o principal E o do passe MODULATE, quando houver).
             let prof_pipe_t0 = if self.prof {
@@ -5455,7 +5508,7 @@ impl VulkanGpu {
 /// Só o alfabeto do texto "<N> FPS".
 /// MODULATE elegível para um draw texturizado: o FS de 1 passe
 /// (`difusa × texel`, bit 16 da variante) vale sempre que o draw tem
-/// difusa (FVF 0x102/0x112 não têm) e o `no_modulate` não foi pedido.
+/// difusa (FVF 0x102/0x112/0x104 não têm) e o `no_modulate` não foi pedido.
 /// Com blend do jogo ligado, só vale fora do llvmpipe (`use_modulate_fs`
 /// — o FS lá não faz o `OpFMul`); com blend desligado vale em todo
 /// device (no llvmpipe o 1 passe vira o fallback de 2 passes com blend
@@ -5473,6 +5526,7 @@ fn modulate_one_pass_eligible(
         && (!blend_on || use_modulate_fs)
         && fvf_base != FVF_XYZ_TEX1
         && fvf_base != FVF_XYZ_NORMAL_TEX1
+        && fvf_base != FVF_XYZRHW_TEX1
 }
 
 fn fps_glyph(c: char) -> [u8; 7] {
@@ -6279,6 +6333,103 @@ impl GpuBackend for VulkanGpu {
                 self.blend = (enable, src, dst);
                 Ok(())
             }
+            GpuCommand::BlitToRenderTarget {
+                data,
+                row_pitch,
+                extent,
+                dst_rect,
+            } => {
+                // Blit diferido para o render target corrente: vira um quad
+                // texturizado em `pending_draws` (FVF 0x104, blend off —
+                // cópia opaca), na ordem do frame (depois do Clear, antes
+                // dos draws que vierem depois dele). A textura temporária
+                // vem do anel `blit_textures` (o upload não pode
+                // sobrescrever a textura de um blit ainda pendente).
+                // O retângulo de destino é recortado para o extent do RT;
+                // fora dele não há o que pintar.
+                let (rt_w, rt_h) = (self.rt_extent.width, self.rt_extent.height);
+                let (dl, dt, dr, db) = dst_rect;
+                let (dl, dt) = (dl.min(rt_w), dt.min(rt_h));
+                let (dr, db) = (dr.min(rt_w).max(dl), db.min(rt_h).max(dt));
+                if dr <= dl || db <= dt || extent.width == 0 || extent.height == 0 {
+                    return Ok(());
+                }
+                let w = extent.width;
+                let h = extent.height;
+                let slot = self.blit_next;
+                self.blit_next = (slot + 1) % self.blit_textures.len();
+                let tex = match self.blit_textures[slot] {
+                    (Some(t), tw, th) if tw == w && th == h => t,
+                    _ => {
+                        let t = self.create_texture(TextureDesc {
+                            format: TextureFormat::A8R8G8B8,
+                            extent: Extent2D { width: w, height: h },
+                            levels: 1,
+                            usage: emu_api::gpu::TextureUsage::Sampled,
+                            faces: 1,
+                            depth: 1,
+                        })?;
+                        self.blit_textures[slot] = (Some(t), w, h);
+                        t
+                    }
+                };
+                self.update_texture(
+                    tex, 0, (0, 0),
+                    Extent2D { width: w, height: h },
+                    &data, row_pitch, 0, 0, 1,
+                )?;
+                // Quad triangle strip na ordem dos tiles do jogo
+                // (v0 = inferior-esquerdo, v1 = superior-esquerdo,
+                // v2 = inferior-direito, v3 = superior-direito; v=0 no
+                // topo, v=1 embaixo). FVF 0x104 (XYZRHW+TEX1, stride 24).
+                // A UV segue o recorte: se o destino foi cortado pelo RT,
+                // só a parte visível da origem é amostrada.
+                let (dl0, dt0, dr0, db0) = dst_rect;
+                let (x0, y0, x1, y1) = (dl as f32, dt as f32, dr as f32, db as f32);
+                let (u0, u1) = (
+                    (dl - dl0) as f32 / (dr0 - dl0).max(1) as f32,
+                    (dr - dl0) as f32 / (dr0 - dl0).max(1) as f32,
+                );
+                let (v0, v1) = (
+                    (dt - dt0) as f32 / (db0 - dt0).max(1) as f32,
+                    (db - dt0) as f32 / (db0 - dt0).max(1) as f32,
+                );
+                let mut verts = Vec::with_capacity(4 * 6 * 4);
+                for (x, y, u, v) in [
+                    (x0, y1, u0, v1),
+                    (x0, y0, u0, v0),
+                    (x1, y1, u1, v1),
+                    (x1, y0, u1, v0),
+                ] {
+                    verts.extend_from_slice(&x.to_le_bytes());
+                    verts.extend_from_slice(&y.to_le_bytes());
+                    verts.extend_from_slice(&0.0f32.to_le_bytes());
+                    verts.extend_from_slice(&1.0f32.to_le_bytes());
+                    verts.extend_from_slice(&u.to_le_bytes());
+                    verts.extend_from_slice(&v.to_le_bytes());
+                }
+                self.pending_draws.push(PendingDraw {
+                    vb: GpuResource(0),
+                    vb_snapshot: Some(std::rc::Rc::new(verts)),
+                    vb_range: (0, 4 * 6 * 4),
+                    ib: None,
+                    texture: Some(tex),
+                    blend: (false, Blend::One, Blend::Zero),
+                    vertex_count: 4,
+                    first_vertex: 0,
+                    first_index: 0,
+                    vertex_offset: 0,
+                    index_format: 0,
+                    transform: None,
+                    world_view: None,
+                    texcoord_index: 0,
+                    local_viewer: true,
+                    primitive: Primitive::TriangleStrip,
+                    fvf: FVF_XYZRHW_TEX1,
+                    stride: 24,
+                });
+                Ok(())
+            }
             GpuCommand::Draw {
                 vertex_buffer,
                 index_buffer,
@@ -6298,8 +6449,9 @@ impl GpuBackend for VulkanGpu {
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
                 // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1), 0x152
-                // (XYZ+NORMAL+DIFFUSE+TEX1) e 0x112 (XYZ+NORMAL+TEX1,
-                // o mundo do Antz), expandidos para o layout 0x144 em
+                // (XYZ+NORMAL+DIFFUSE+TEX1), 0x112 (XYZ+NORMAL+TEX1)
+                // e 0x104 (XYZRHW+TEX1 — o vídeo do Bob Esponja),
+                // expandidos para o layout 0x144 em
                 // `prepara_vertices`, têm pipeline; outros FVFs são
                 // ignorados com contador (não pintam nada). A comparação
                 // usa o FVF base (`fvf & 0xFFFF`) — as variantes com
@@ -6313,11 +6465,12 @@ impl GpuBackend for VulkanGpu {
                     && fvf_base != FVF_XYZ_DIFFUSE_TEX1
                     && fvf_base != FVF_XYZ_NORMAL_DIFFUSE_TEX1
                     && fvf_base != FVF_XYZ_NORMAL_TEX1
+                    && fvf_base != FVF_XYZRHW_TEX1
                 {
                     self.draws_skipped_fvf += 1;
                     if self.skipped_fvf_logged.insert(fvf) {
                         eprintln!(
-                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152/0x112)"
+                            "[vulkan] draw ignorado: FVF {fvf:#06x} sem pipeline (só 0x144/0x102/0x142/0x152/0x112/0x104)"
                         );
                     }
                     return Ok(());
@@ -7819,6 +7972,196 @@ mod tests {
         );
     }
 
+    /// Quad FVF 0x104 (XYZRHW+TEX1, stride 24, sem difusa) com textura
+    /// 1×1 vermelha: o centro do quad é o texel vermelho. Valida o
+    /// caminho 0x104 de ponta a ponta — expansão 24→28 bytes em
+    /// `prepara_vertices` (posição tela→NDC + difusa branca opaca
+    /// + UV nos floats 4,5) e pipeline 0x144 reutilizado. Regressão
+    /// do Bob Esponja: os 12 tiles do vídeo Bink usam este FVF e eram
+    /// descartados com "FVF 0x0104 sem pipeline", deixando a tela
+    /// preta apesar de draws>0. Ao contrário do 0x102, os vértices
+    /// são pré-transformados (coordenadas de tela, sem matriz).
+    #[test]
+    fn draw_quad_fvf104_texturizado_pinta_texel() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Textura 1×1 vermelha (A8R8G8B8, BGRA8 na memória).
+        let tex = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D { width: 1, height: 1 },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::Sampled,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        gpu.submit(GpuCommand::UpdateTexture {
+            texture: tex,
+            mip: 0,
+            offset: (0, 0),
+            extent: Extent2D { width: 1, height: 1 },
+            data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
+            row_pitch: 4,
+            layer: 0,
+            offset_z: 0,
+            extent_depth: 1,
+        })
+        .unwrap();
+
+        // Quad em coordenadas de tela (XYZRHW, sem matriz): cobre o
+        // centro do alvo 320×200; z=0.5, rhw=1.0; UVs nos cantos.
+        const FVF_104_STRIDE: u32 = 24;
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * FVF_104_STRIDE as u64,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (80.0f32, 50.0f32, 0.0f32, 0.0f32),
+            (240.0, 50.0, 1.0, 0.0),
+            (240.0, 150.0, 1.0, 1.0),
+            (80.0, 150.0, 0.0, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes()); // z
+            data.extend_from_slice(&1.0f32.to_le_bytes()); // rhw
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(tex),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZRHW_TEX1,
+            stride: FVF_104_STRIDE,
+            transform: None,
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        // O centro do quad (160,100) amostra a textura 1×1: vermelho.
+        // Em BGRA8 na memória: [B, G, R, A].
+        let w = 320usize;
+        let i = (100 * w + 160) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert_eq!(
+            (b, g, r, a),
+            (0, 0, 255, 255),
+            "centro do quad 0x104 deveria ser o texel vermelho, saiu BGRA=({b},{g},{r},{a})"
+        );
+        let nonblack = px
+            .chunks_exact(4)
+            .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+            .count();
+        assert!(
+            nonblack > 1000,
+            "quad 0x104 deveria pintar pixels, só {nonblack} não-pretos"
+        );
+    }
+
+    /// `BlitToRenderTarget` com uma textura 2×2 (vermelho, verde, azul,
+    /// branco) no retângulo central: o centro do alvo amostra o texel
+    /// certo e o blit pinta o retângulo. Valida o caminho do blit do
+    /// vídeo do Bob Esponja (`CopyRects` do frame Bink para o
+    /// backbuffer) de ponta a ponta — anel de texturas temporárias,
+    /// upload e quad 0x104 diferido em `pending_draws`.
+    #[test]
+    fn blit_to_render_target_pinta_retangulo() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+
+        // Textura 2×2 via blit: y=0 (topo): vermelho, verde;
+        // y=1: azul, branco. BGRA8 na memória.
+        let tex_data: Vec<u8> = vec![
+            0x00, 0x00, 0xFF, 0xFF, // vermelho (B=0,G=0,R=255)
+            0x00, 0xFF, 0x00, 0xFF, // verde
+            0xFF, 0x00, 0x00, 0xFF, // azul
+            0xFF, 0xFF, 0xFF, 0xFF, // branco
+        ];
+        gpu.submit(GpuCommand::BlitToRenderTarget {
+            data: tex_data,
+            row_pitch: 8,
+            extent: Extent2D {
+                width: 2,
+                height: 2,
+            },
+            dst_rect: (80, 50, 240, 150),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        // O retângulo (80,50)-(240,150) é a textura 2×2 esticada: o
+        // quadrante superior-esquerdo (120,75) é o texel vermelho. O
+        // sampler é LINEAR e o centro do pixel não cai exatamente no
+        // centro do texel, então a amostra mistura ~1% dos vizinhos —
+        // a asserção usa tolerância, não igualdade exata.
+        let i = (75 * w + 120) * 4;
+        let (b, g, r, a) = (px[i], px[i + 1], px[i + 2], px[i + 3]);
+        assert!(
+            r >= 240 && g <= 10 && b <= 10 && a == 255,
+            "blit deveria pintar o texel vermelho em (120,75), saiu BGRA=({b},{g},{r},{a})"
+        );
+        // O quadrante inferior-direito (200,125) é o texel branco.
+        let j = (125 * w + 200) * 4;
+        let (b, g, r, a) = (px[j], px[j + 1], px[j + 2], px[j + 3]);
+        assert!(
+            r >= 240 && g >= 240 && b >= 240 && a == 255,
+            "blit deveria pintar o texel branco em (200,125), saiu BGRA=({b},{g},{r},{a})"
+        );
+        // Fora do retângulo, fica a cor do clear (cinza escuro, não um
+        // texel do blit).
+        let k = (10 * w + 10) * 4;
+        assert!(
+            px[k] < 32 && px[k + 1] < 32 && px[k + 2] < 32,
+            "fora do retângulo do blit não deveria haver texel, saiu RGB=({},{},{})",
+            px[k + 2],
+            px[k + 1],
+            px[k]
+        );
+    }
+
     /// Quad FVF 0x142 (XYZ+DIFFUSE+TEX1, stride 24) com matriz identidade,
     /// textura 1×1 branca e difusa verde: o centro do quad é verde
     /// (difusa × texel). Valida o caminho 0x142 de ponta a ponta —
@@ -8670,6 +9013,7 @@ mod tests {
         assert!(!modulate_one_pass_eligible(true, true, true, true, 0x144));
         assert!(!modulate_one_pass_eligible(true, false, true, true, 0x102));
         assert!(!modulate_one_pass_eligible(true, false, true, true, 0x112));
+        assert!(!modulate_one_pass_eligible(true, false, true, true, 0x104));
     }
 
     /// Pipeline cache persistente: com `pipeline_cache_path`, o `Drop`
@@ -9397,6 +9741,7 @@ mod tests {
         assert_eq!(fvf_texcoord_layout(0x112), (Some(3), None, 6, 2));
         assert_eq!(fvf_texcoord_layout(0x10102), (None, None, 3, 3));
         assert_eq!(fvf_texcoord_layout(0x144), (None, Some(4), 5, 2));
+        assert_eq!(fvf_texcoord_layout(0x104), (None, None, 4, 2));
     }
 
     #[test]

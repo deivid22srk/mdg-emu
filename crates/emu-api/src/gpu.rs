@@ -161,6 +161,20 @@ pub enum GpuCommand {
         offset: u64,
         data: Vec<u8>,
     },
+    /// Blit de pixels do guest para o render target corrente (ex.: o
+    /// `CopyRects` do player de vídeo do Bob Esponja copia o frame Bink
+    /// decodificado direto para o backbuffer). É um draw diferido como os
+    /// outros: o backend vira um quad texturizado em `pending_draws`
+    /// (ordem preservada com o Clear e os draws do frame). `data` são os
+    /// pixels do retângulo de origem (BGRA8, `row_pitch` por linha);
+    /// `extent` é o tamanho do retângulo (e da textura temporária);
+    /// `dst_rect` é o retângulo no render target (coordenadas de tela).
+    BlitToRenderTarget {
+        data: Vec<u8>,
+        row_pitch: u32,
+        extent: Extent2D,
+        dst_rect: (u32, u32, u32, u32),
+    },
     /// Habilita/desabilita estados simples de blending.
     SetBlend {
         enable: bool,

@@ -538,8 +538,18 @@ const FVF_XYZ_NORMAL_DIFFUSE_TEX1: u32 = 0x152;
 /// vb_fvf=0x112 e stride=32.)
 const FVF_XYZ_NORMAL_TEX1: u32 = 0x112;
 
-/// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142, 0x152 e
-/// 0x112 expandidos para o layout 0x144 pelo `prepara_vertices`).
+/// FVF XYZRHW+TEX1 (24 bytes: posição pré-transformada, UV) — os quads
+/// do vídeo do Bob Esponja (o player Bink divide o frame 800×600 em
+/// 12 tiles 256×256 e desenha cada um como triangle strip com este
+/// FVF, sem difusa). O backend expande para o layout 0x144 com difusa
+/// branca opaca, como o 0x102/0x112. Sem ele, os draws do vídeo são
+/// descartados ("FVF 0x0104 sem pipeline") e a tela fica preta apesar
+/// de draws>0 — o Clear preto é o único conteúdo do frame.
+const FVF_XYZRHW_TEX1: u32 = 0x104;
+
+/// FVFs com pipeline no backend (0x144 direto; 0x102, 0x142, 0x152,
+/// 0x112 e 0x104 expandidos para o layout 0x144 pelo
+/// `prepara_vertices`).
 /// A comparação usa o FVF base — as variantes com
 /// `D3DFVF_TEXCOORDSIZE*` (ex.: 0x10102) têm o mesmo layout de
 /// vértice e o mesmo pipeline; só o nº de componentes da UV muda.
@@ -550,6 +560,7 @@ fn fvf_supported(fvf: u32) -> bool {
         || base == FVF_XYZ_DIFFUSE_TEX1
         || base == FVF_XYZ_NORMAL_DIFFUSE_TEX1
         || base == FVF_XYZ_NORMAL_TEX1
+        || base == FVF_XYZRHW_TEX1
 }
 
 /// Resolve o FVF de um draw com buffer (slots 70/71).
@@ -7152,7 +7163,106 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 return Ok((D3DERR_INVALIDCALL, 5));
             }
             let (sbits, dbits) = (m.com_data(src, 5), m.com_data(dst, 5));
-            if sbits == 0 || dbits == 0 {
+            if dbits == 0 {
+                // Destino GPU-only com as dimensões do backbuffer: o blit
+                // direto do vídeo (o player Bink copia o frame
+                // decodificado para o backbuffer) — no hardware real ele
+                // pinta a tela; aqui vira um draw diferido no RT corrente
+                // (`GpuCommand::BlitToRenderTarget`). Outros destinos sem
+                // bits continuam S_OK sem efeito.
+                if sbits != 0 {
+                    let (bw, bh, _) = backbuffer_dims(m, this);
+                    let (dw, dh) = (m.com_data(dst, 0), m.com_data(dst, 1));
+                    let bpp = d3d_fmt_bpp(sfmt).max(1);
+                    if bpp == 4 && dw == bw && dh == bh {
+                        let (sw, sh) = (m.com_data(src, 0), m.com_data(src, 1));
+                        let src_pitch = {
+                            let p = m.com_data(src, 7);
+                            if p != 0 { p } else { sw.saturating_mul(bpp) }
+                        };
+                        let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> =
+                            Vec::new();
+                        if src_rects == 0 || count == 0 {
+                            pairs.push((0, 0, sw, sh, 0, 0));
+                        } else {
+                            for i in 0..count {
+                                let Some((l, t, r, b)) = read_guest_rect(
+                                    m,
+                                    src_rects.wrapping_add(i * 16),
+                                ) else {
+                                    return Ok((D3DERR_INVALIDCALL, 5));
+                                };
+                                let (dx, dy) = if dst_rects == 0 {
+                                    (0, 0)
+                                } else {
+                                    match read_guest_rect(
+                                        m,
+                                        dst_rects.wrapping_add(i * 16),
+                                    ) {
+                                        Some((dl, dt, _, _)) => (dl, dt),
+                                        None => {
+                                            return Ok((D3DERR_INVALIDCALL, 5));
+                                        }
+                                    }
+                                };
+                                pairs.push((l, t, r, b, dx, dy));
+                            }
+                        }
+                        for (l, t, r, b, dx, dy) in pairs {
+                            if l >= r || r > sw || t >= b || b > sh {
+                                return Ok((D3DERR_INVALIDCALL, 5));
+                            }
+                            let w = r - l;
+                            let h = b - t;
+                            if dx.checked_add(w).map_or(true, |x| x > dw)
+                                || dy.checked_add(h).map_or(true, |y| y > dh)
+                            {
+                                return Ok((D3DERR_INVALIDCALL, 5));
+                            }
+                            // Lê o retângulo de origem (BGRA8, 4 B/px) e
+                            // emite o blit para o RT corrente.
+                            let row_bytes = (w as usize).saturating_mul(4);
+                            let mut data =
+                                vec![0u8; row_bytes.saturating_mul(h as usize)];
+                            let mut ok = true;
+                            for y in 0..h as usize {
+                                let s = sbits
+                                    .wrapping_add(
+                                        ((t as usize + y) as u32)
+                                            .saturating_mul(src_pitch),
+                                    )
+                                    .wrapping_add(l.saturating_mul(4));
+                                if m.mem
+                                    .read(
+                                        s,
+                                        &mut data[y * row_bytes..(y + 1) * row_bytes],
+                                    )
+                                    .is_err()
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                if let Some(gpu) = m.gpu.as_mut() {
+                                    let _ = gpu.submit(GpuCommand::BlitToRenderTarget {
+                                        data,
+                                        row_pitch: w.saturating_mul(4),
+                                        extent: Extent2D {
+                                            width: w,
+                                            height: h,
+                                        },
+                                        dst_rect: (dx, dy, dx + w, dy + h),
+                                    });
+                                    m.counters.copyrects_blit += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                return Ok((0, 5));
+            }
+            if sbits == 0 {
                 return Ok((0, 5));
             }
             let bpp = d3d_fmt_bpp(sfmt).max(1);
@@ -11477,6 +11587,13 @@ mod tests {
         // Mundo do Antz: VB criado com fvf=0x112, shader 0x112, stride 32.
         assert_eq!(resolve_draw_fvf(0x112, 0x112, 32), Some(0x112));
         assert_eq!(resolve_draw_fvf(0, 0x112, 32), Some(0x112));
+        // Vídeo do Bob Esponja: VB criado com fvf=0x104, shader 0x104,
+        // stride 24 (XYZRHW+TEX1, sem difusa). O fallback por stride 24
+        // continua sendo o 0x142 — o 0x104 só resolve pelo FVF explícito
+        // (o stride 24 é ambíguo entre 0x142 e 0x104).
+        assert_eq!(resolve_draw_fvf(0x104, 0x104, 24), Some(0x104));
+        assert_eq!(resolve_draw_fvf(0, 0x104, 24), Some(0x104));
+        assert_eq!(fvf_vertex_size(0x104), 24);
         // Fallback por stride quando o shader não é um FVF.
         assert_eq!(resolve_draw_fvf(0, 0, 28), Some(0x144));
         assert_eq!(resolve_draw_fvf(0, 0, 24), Some(0x142));

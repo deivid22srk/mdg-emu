@@ -3312,6 +3312,9 @@ pub struct RenderCounters {
     pub draw_tex_bound: u64,
     /// `GpuCommand::UpdateTexture` submetidos (uploads de `UnlockRect`).
     pub tex_uploads: u64,
+    /// `CopyRects` para o backbuffer emitidos como blit diferido
+    /// (`GpuCommand::BlitToRenderTarget` — o vídeo do Bob Esponja).
+    pub copyrects_blit: u64,
     /// Chamadas a `SetVertexShader` (device, slot 76).
     pub set_vertex_shader: u64,
     /// Draws UP (slots 72/73) submetidos ao backend (via buffer temporário).
