@@ -7,10 +7,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +53,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -115,6 +119,18 @@ internal fun controlElementTypeLabel(type: ControlElementType): String = when (t
  * - Top bar compacta: voltar, nome do perfil, adicionar, grade,
  *   restaurar. "Adicionar controle" é um botão de texto discreto, não
  *   uma barra de largura total.
+ * - Barra de navegação do sistema: o app desenha edge-to-edge
+ *   (`enableEdgeToEdge()` + barra transparente), então a barra de 3
+ *   botões — que em paisagem vai para a lateral ou fica embaixo — é
+ *   desenhada POR CIMA do conteúdo e rouba os toques da área dela. O
+ *   canvas consome os insets dela (ver o Scaffold abaixo): nenhum
+ *   elemento fica sob os botões do sistema, nas duas variantes. A
+ *   TopAppBar já consumia os insets horizontais por default do M3
+ *   (`TopAppBarDefaults.windowInsets` = statusBars +
+ *   navigationBars.only(Horizontal)) — o D1 real era só o canvas, e
+ *   o `windowInsets` explícito abaixo é só explicitude, sem efeito.
+ *   Com navegação por gestos os insets são zero e o layout é o mesmo
+ *   de antes.
  * - O perfil chega pronto e sai por [onProfileChange]; a persistência é
  *   do chamador (repositório da frente 1).
  */
@@ -140,9 +156,34 @@ fun ControlEditorScreen(
 
     Scaffold(
         modifier = modifier,
+        // Zero DE PROPÓSITO: os insets da barra de navegação são
+        // consumidos exatamente onde pertencem — no canvas
+        // (navigationBarsPadding, no conteúdo). A TopAppBar não precisa
+        // de nada aqui: o default do M3 já aplica os insets horizontais
+        // da navegação a ela (`TopAppBarDefaults.windowInsets`), então
+        // voltar e reset nunca ficaram sob a barra lateral. O Scaffold
+        // só repassa o contentWindowInsets ao conteúdo — pedir
+        // `WindowInsets.navigationBars` aqui também bastaria para o
+        // canvas (não há bottomBar, então o inset inferior chegaria ao
+        // conteúdo) — mas o consumo direto no canvas isola o inset no
+        // lugar que usa. O Scaffold exclui do contentWindowInsets os
+        // insets já consumidos por ANCESTRAIS (safeInsets, KDoc do
+        // Scaffold), não por descendentes ou irmãos: o consumo da
+        // TopAppBar, irmã do conteúdo, não afeta os insets do canvas.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                // Explícito sem efeito: isto é literalmente o default
+                // do M3 (`TopAppBarDefaults.windowInsets` — status bar
+                // em cima + navegação só na horizontal), mantido só
+                // para deixar visível que a barra já se protege da
+                // navegação lateral por conta própria. Só horizontal
+                // porque a barra está no topo — quando a navegação fica
+                // embaixo ela não alcança a TopAppBar, e um padding
+                // inferior aqui só engordaria a barra e roubaria altura
+                // do canvas.
+                windowInsets = WindowInsets.statusBars +
+                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
                 title = {
                     Text(
                         text = profile.name,
@@ -239,6 +280,13 @@ fun ControlEditorScreen(
     ) { inner ->
         // O canvas é o conteúdo inteiro: tela cheia abaixo da barra, sem
         // faixa vazia embaixo — a coluna inferior (botão + dica) morreu.
+        // navigationBarsPadding: o canvas termina onde a barra de
+        // navegação começa, na variante que o aparelho usar — lateral
+        // (direita ou esquerda, 48dp) ou embaixo. Sem isto o canvas ia
+        // até a borda da tela e o B/R/L, o A e as pílulas SELECT/START
+        // ficavam sob os botões do sistema, parcialmente sem toque.
+        // É só a reserva da barra: com navegação por gestos os insets
+        // são zero e o canvas volta ao tamanho cheio, sem faixa vazia.
         ControlEditorCanvas(
             profile = profile,
             dragPositions = dragPositions,
@@ -267,7 +315,7 @@ fun ControlEditorScreen(
                     onProfileChange(profile.withElement(element.movedBy(dx, dy)))
                 }
             },
-            modifier = Modifier.fillMaxSize().padding(inner),
+            modifier = Modifier.fillMaxSize().padding(inner).navigationBarsPadding(),
         )
     }
 
@@ -422,16 +470,24 @@ private fun ControlEditorCanvas(
         // Dica numa linha só sobre o topo do canvas, no espaço vazio entre
         // os ombros (o centro do topo é livre no overlay): não come
         // altura do canvas como a coluna inferior fazia. Sem gesto — o
-        // toque atravessa para o elemento abaixo, se houver.
+        // toque atravessa para o elemento abaixo, se houver. A largura é
+        // limitada a 75% do canvas: a dica trunca com elipse, mas sem
+        // limite ela chegaria aos ombros no canvas mais estreito
+        // (1920px, dens 3,0, barra lateral: canvas de 592dp, ombros até
+        // 55dp da borda — a estimativa pessimista de 490dp para a dica
+        // passava por cima deles). Com 75% a caixa fica a 18dp dos
+        // ombros no pior caso, e o texto continua centralizado.
         Text(
             text = stringResource(R.string.control_editor_hint),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = MaterialTheme.spacing.sm),
+                .padding(top = MaterialTheme.spacing.sm)
+                .fillMaxWidth(0.75f),
         )
     }
 }
@@ -468,10 +524,14 @@ private fun elementBaseSize(element: ControlElement): Dp {
  *   como no overlay, para o rótulo caber sem truncar ("SELECT" virava
  *   "S..." no círculo de 22dp do print).
  *
- * Geometria do padrão de gamepad (canvas 914×323dp, 2400×1080px):
- * D-pad 145dp em (110, 239), sticks 105dp em (165/750, 104), face
- * 48dp, ombros 48dp, pílulas 59×38dp — tudo dentro, sem sobreposição
- * (prova em out/creator-report.md; o mesmo vale em 731×323dp).
+ * Geometria do padrão de gamepad (2400×1080px, dens 2,625): o canvas
+ * encolhe com os insets da barra de navegação — 866×323dp com a barra
+ * na lateral (48dp) ou 914×275dp com a barra embaixo. D-pad 145dp em
+ * (104, 239) na variante lateral e 124dp em (110, 204) na variante
+ * embaixo, sticks 105dp / 89dp, face 41–48dp, ombros 41–48dp,
+ * pílulas 59×38dp / 50×32dp — tudo dentro, sem sobreposição (prova em
+ * out/creator-report.md; o mesmo vale em 731×323dp e nas densidades
+ * 2,5/2,75/3,0).
  */
 private fun elementPreviewSize(
     canvasWidth: Dp,
