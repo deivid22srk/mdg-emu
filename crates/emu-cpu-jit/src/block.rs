@@ -400,6 +400,18 @@ const W_XMM_PTR_LO: usize = 99;
 const W_XMM_PTR_HI: usize = 100;
 const W_MM_PTR_LO: usize = 101;
 const W_MM_PTR_HI: usize = 102;
+/// Slot 103 (`W_FPU_SYNCED`, perf4-lazyfpu): flag "FPU já sincronizada
+/// neste despacho" — o prólogo do bloco x87 chama o helper de sync lazy
+/// quando está 0 e o helper o marca (ver `jit.rs`). Deve bater com
+/// `jit.rs`.
+const W_FPU_SYNCED: u32 = 103;
+/// Slots 16..=17 (`W_FPU_HELPER`, perf4-lazyfpu): endereço do helper do
+/// sync lazy da FPU (`fpu_sync_lazy`, 64 bits), gravado pelo `run_block`
+/// a cada despacho — o prólogo do bloco x87 o lê (`ldr x9, [x0, #64]` +
+/// `blr x9`). Eram o LR salvo (`W_SAVED_LR`) no layout antigo do
+/// `emit_chain` (2026-12-10 o LR passou p/ a pilha) e estavam mortos
+/// desde então. Deve bater com `jit.rs`.
+const W_FPU_HELPER: u32 = 16;
 
 /// Registradores NEON de rascunho (Q0..=Q7, caller-saved). São mortos
 /// entre instruções — o estado vivo mora no array —, a mesma regra dos
@@ -416,18 +428,6 @@ const Q_H: u32 = 7;
 /// estado da FPU vive no array, nunca em `D0..D2` através de um salto).
 const D_VAL: u32 = 0;
 const D_VAL2: u32 = 1;
-
-/// Slot do LR salvo (64 bits, slots 16..=17 do array): a sequência de
-/// encadeamento guarda aqui o `X30` (retorno para `run_block`) antes de
-/// chamar o resolvedor, e o restaura depois. NÃO dá para usar um
-/// registrador callee-saved (`X19`..`X28`): o código gerado é um "callee"
-/// do `run_block` e deve preservar todos eles — guardar o LR em `X19`
-/// corrompia o `X19` do `run_block` e segfaultava na volta (bug achado
-/// 2026-12-08: os testes diferenciais segfaultavam até no `mov`/`add`
-/// mais simples). O array é o único lugar que sobrevive à chamada do
-/// resolvedor E ao caminho remendado (onde o `b` pula o `ldr` — mas aí o
-/// `b` não toca em `X30`, então nada precisa ser restaurado).
-const W_SAVED_LR: u32 = 16;
 
 /// Limite de instruções x86 por cadeia de blocos (um `try_run`).
 ///
@@ -521,9 +521,14 @@ const X_VAL2: u32 = X7;
 /// `has_fpu = true` permite traduzir instruções x87 (o chamador garante
 /// que o estado da FPU está no array — via `try_run_fpu`); `false` termina
 /// o bloco antes de qualquer x87, como antes.
-/// `true` se o bloco (até o primeiro terminador) contém SSE ou x87 —
-/// nesses casos o regalloc de GPRs fica desligado (ver `REGALLOC`).
-fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
+/// `(regalloc_ok, has_sse, has_x87)`: `has_sse`/`has_x87` dizem se o bloco
+/// (até o primeiro terminador) contém SSE / x87 — nesses casos o regalloc
+/// de GPRs fica desligado (ver `REGALLOC`) e o prólogo de sync lazy
+/// correspondente é emitido. `has_x87` inclui o `emms` (ele escreve os
+/// slots da FPU e o fim do despacho os devolve — precisa do sync lazy
+/// mesmo sem x87 "de verdade"), mas o `emms` sozinho NÃO desliga o
+/// regalloc: o emissor dele não usa os registradores alocados.
+fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool, bool) {
     // Métricas do bloco (até o primeiro terminador, máx. 64 insns):
     // `total`/`mem_ops`/`has_string` param no primeiro terminador
     // (inclusive `jcc`) — é a régua com que o regalloc seletivo foi
@@ -542,6 +547,7 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
     let mut metrics_done = false;
     let mut has_sse_x87 = false;
     let mut has_sse = false;
+    let mut has_emms = false;
     let mut has_string = false;
     while pos < code.len() && scanned < 64 {
         let (insn, n) = match decode(&code[pos..], regs) {
@@ -554,6 +560,7 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
                 has_sse_x87 = true;
             }
             Insn::X87(_) => has_sse_x87 = true,
+            Insn::Emms => has_emms = true,
             Insn::Movs(..)
             | Insn::Stos(..)
             | Insn::Lods(..)
@@ -589,8 +596,11 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
             break;
         }
     }
+    // `has_x87` inclui o `emms` (ver o doc acima): ele escreve os slots
+    // da FPU e precisa do sync lazy, mas não desliga o regalloc.
+    let has_x87 = has_sse_x87 || has_emms;
     if has_sse_x87 {
-        return (false, has_sse);
+        return (false, has_sse, has_x87);
     }
     // A/B via env (só na compilação do bloco, custo desprezível):
     // EMU_REGALLOC=0 desliga; =1 liga em todo bloco sem SSE/x87;
@@ -607,7 +617,7 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool) {
             !has_string && total >= 8 && mem_ops * 3 <= total
         }
     };
-    (ok, has_sse)
+    (ok, has_sse, has_x87)
 }
 
 pub fn translate(
@@ -669,7 +679,7 @@ pub fn translate(
     // slots do array direto). Pré-varredura barata até o primeiro
     // terminador; na dúvida (termina cedo) é conservador: pode desligar à
     // toa, nunca ligar errado.
-    let (regalloc_ok, has_sse) = pre_scan_regalloc(code, regs);
+    let (regalloc_ok, has_sse, has_x87_pre) = pre_scan_regalloc(code, regs);
     let regalloc = REGALLOC && regalloc_ok;
     let mut alloc_dirty: u32 = 0;
     // Prólogo (só na entrada pelo despachante; a cadeia entra em
@@ -740,6 +750,33 @@ pub fn translate(
         }
         asm.mov_imm_w(X10, 1);
         asm.str_w(X10, X0, (W_XMM_SYNCED * 4) as u32);
+        asm.patch_bcond(done, asm.len());
+    }
+
+    // Sync lazy da FPU x87 no prólogo do bloco x87 (perf4-lazyfpu,
+    // depois do chain_offset como o sync lazy de XMM/MM: roda na entrada
+    // pelo despachante E pela cadeia, inclusive arestas remendadas que
+    // contornam o resolvedor — por isso NÃO depende de mediação do
+    // resolvedor). Uma vez por despacho (flag no slot 103): o helper
+    // (`fpu_sync_lazy`, endereço nos slots 16..=17) copia o estado da
+    // FPU p/ os slots 22..=44. Sem ele, um bloco x87 leria slots
+    // obsoletos — e um bloco `emms` (que escreve os slots) devolveria
+    // lixo no fim do despacho. A chamada preserva X1/X2/X30
+    // (caller-saved vivos no prólogo) na pilha; X0 (array) volta pelo
+    // retorno do helper; X19–X28 e X23 (contador) são callee-saved e o
+    // helper os preserva por ABI.
+    if has_fpu && has_x87_pre {
+        asm.ldr_w(X10, X0, (W_FPU_SYNCED * 4) as u32);
+        let done = asm.len();
+        asm.cbnz_w(X10, 0);
+        asm.sub_imm_x_sp(31, 31, 32);
+        asm.stp_x(X1, X2, 31, 0);
+        asm.str_x(30, 31, 16);
+        asm.ldr_x(X9, X0, (W_FPU_HELPER * 4) as u32);
+        asm.blr_x(X9);
+        asm.ldp_x(X1, X2, 31, 0);
+        asm.ldr_x(30, 31, 16);
+        asm.add_imm_x_sp(31, 31, 32);
         asm.patch_bcond(done, asm.len());
     }
 
@@ -2862,8 +2899,11 @@ fn emit_fault_guard(asm: &mut Asm, delta: u32, count_before: u32, dirty: u32, re
 /// cmp w10, #1024         ; CHAIN_LIMIT
 /// b.hs RET               ; estourou o limite -> volta ao despachante
 /// str x30, [x0, #64]    ; salva o LR (slots 16..=17 do array — ver
-///                        ; `W_SAVED_LR`; NÃO usar X19: é callee-saved e o
-///                        ; código gerado deve preservá-lo)
+///                        ; `W_FPU_HELPER` (layout antigo — hoje os
+///                        ; slots 16..=17 guardam o endereço do helper
+///                        ; do sync lazy da FPU); NÃO usar X19: é
+///                        ; callee-saved e o código gerado deve
+///                        ; preservá-lo)
 /// mov x5, x0             ; salva o array de registradores
 /// mov x6, x1             ; salva a base da memória do guest
 /// mov x4, x2             ; salva a base do FS

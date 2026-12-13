@@ -129,7 +129,9 @@ pub struct Jit {
     /// Acertos do caminho rápido do cache do resolvedor (diagnóstico:
     /// fração fast/slow mede o teto de ganho de um cache maior).
     resolve_fast: core::cell::Cell<u64>,
-    /// Sincronizações `fpu_to_array` de entrada (diagnóstico p/ lazy sync).
+    /// Syncs lazy de FPU executados (o helper `fpu_sync_lazy` rodou —
+    /// diagnóstico: é o `fpusync` do [status]; antes do lazy sync contava
+    /// todo despacho com FPU).
     fpu_sync_calls: core::cell::Cell<u64>,
     /// Despachos cujo bloco de entrada tem x87 (precisam do sync).
     fpu_entry_x87: core::cell::Cell<u64>,
@@ -247,6 +249,8 @@ pub struct Jit {
     prof_native_ns: u64,
     prof_runblock_ns: u64,
     /// Tempo acumulado do `fpu_to_array` de entrada (so com prof ligado).
+    /// Vestígio do sync ansioso: desde o lazy sync (perf4) a cópia roda
+    /// dentro do código gerado e este contador fica em 0.
     prof_fpu_sync_ns: u64,
     /// Tempo amostrado (x1024) de regs_to_array + array_to_regs.
     prof_regs_sync_ns: u64,
@@ -411,6 +415,15 @@ const W_XMM_PTR_LO: usize = 99;
 const W_XMM_PTR_HI: usize = 100;
 const W_MM_PTR_LO: usize = 101;
 const W_MM_PTR_HI: usize = 102;
+/// Slot 103 (`W_FPU_SYNCED`, perf4-lazyfpu): flag "FPU já sincronizada
+/// neste despacho" — o prólogo do bloco x87 chama o helper de sync lazy
+/// quando está 0 e o helper o marca. Deve bater com `block.rs`.
+const W_FPU_SYNCED: usize = 103;
+/// Slots 16..=17 (`W_FPU_HELPER`, perf4-lazyfpu): endereço do helper do
+/// sync lazy da FPU (`fpu_sync_lazy`, 64 bits), gravado pelo `run_block`
+/// a cada despacho. Eram o LR salvo (`W_SAVED_LR`) no layout antigo do
+/// `emit_chain` e estavam mortos desde então. Deve bater com `block.rs`.
+const W_FPU_HELPER: usize = 16;
 /// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
 /// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
 const W_FPU_REGS: usize = 22;
@@ -547,6 +560,27 @@ impl ResolveEntry {
         kind: 0,
         setup: 0,
     };
+}
+
+/// Sync lazy da FPU (perf4-lazyfpu): chamado pelo prólogo de um bloco x87
+/// quando o flag `W_FPU_SYNCED` (slot 103) ainda está 0 — no máximo 1×
+/// por despacho. Copia o estado da FPU do guest (`CHAIN_FPU`) para os
+/// slots 22..=44 do array e marca o flag. Sem FPU (`CHAIN_FPU` nulo) é
+/// um no-op que só marca o flag (o prólogo só existe em blocos compilados
+/// com FPU; o `try_run` sem FPU recusa blocos x87, mas um falso positivo
+/// do pré-scan pode emitir o prólogo num bloco sem x87 — o no-op cobre
+/// esse caso). Devolve o array (o prólogo usa X0 depois da chamada).
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn fpu_sync_lazy(array: *mut u32) -> *mut u32 {
+    // SAFETY: chamado só pelo código gerado durante `run_block`, com o
+    // array do despacho e `CHAIN_FPU` apontando para a FPU viva (ou nulo).
+    unsafe {
+        if !CHAIN_FPU.is_null() {
+            fpu_to_array(&*CHAIN_FPU, &mut *array.cast::<[u32; REGARRAY_LEN]>());
+        }
+        *array.add(W_FPU_SYNCED) = 1;
+        array
+    }
 }
 
 /// Resolve um elo de encadeamento: o código gerado chama com o EIP-alvo já
@@ -2020,8 +2054,8 @@ impl Jit {
         self.translated_insn_total
     }
 
-    /// (syncs de FPU na entrada, despachos com x87 na entrada, despachos
-    /// que entraram em x87 só pela cadeia) — diagnóstico.
+    /// (syncs lazy de FPU executados, despachos com x87 na entrada,
+    /// despachos que entraram em x87 só pela cadeia) — diagnóstico.
     pub fn fpu_sync_stats(&self) -> (u64, u64, u64, u64) {
         (
             self.fpu_sync_calls.get(),
@@ -2493,33 +2527,21 @@ impl Jit {
         let mm_ptr = regs.mm.as_ptr() as usize;
         regarray[W_MM_PTR_LO] = mm_ptr as u32;
         regarray[W_MM_PTR_HI] = (mm_ptr >> 32) as u32;
-        // Estado da FPU: sincroniza SÓ se o bloco de entrada tem x87 (o
-        // código gerado lê/escreve os slots 22..=44). Se um elo posterior
-        // da cadeia tiver x87, o `chain_resolve` sincroniza ao entrar nele
-        // (via `CHAIN_FPU`). Despachos sem x87 nenhum pulam as duas cópias
-        // de 23 slots — era custo por despacho à toa (dezenas de milhões).
+        // Estado da FPU — sync LAZY (perf4-lazyfpu): o `run_block` NÃO
+        // copia mais a FPU em todo despacho com FPU (81% desperdiçado no
+        // Antz 500M, 99,7% no Batman). O prólogo do primeiro bloco x87 da
+        // cadeia chama `fpu_sync_lazy` (endereço nos slots 16..=17, ver
+        // `W_FPU_HELPER`) quando o flag do slot 103 ainda está 0 — vale
+        // p/ a entrada pelo despachante e p/ elos remendados, sem passar
+        // pelo resolvedor. O slot 103 começa 0 (zero seletivo em
+        // `regs_to_array`) e o helper o marca; o contador `fpusync` é
+        // lido dele depois da cadeia (abaixo). O caminho sem FPU continua
+        // envenenando os remendos x87 como antes.
         let entry_has_x87 = block_has_x87 && fpu.is_some();
-        if fpu.is_some() {
-            // Sync da FPU em TODO despacho com FPU: permite remendar arestas
-            // para blocos x87 no meio da cadeia (os slots já estão atuais
-            // ao entrar neles). O custo (8 registradores) é menor que o
-            // resolvedor por salto x87 (~12M no Antz).
-            self.fpu_sync_calls.set(self.fpu_sync_calls.get() + 1);
-            if entry_has_x87 {
-                self.fpu_entry_x87.set(self.fpu_entry_x87.get() + 1);
-            }
-            if let Some(f) = fpu.as_deref_mut() {
-                let prof_t0 = if self.prof {
-                    Some(std::time::Instant::now())
-                } else {
-                    None
-                };
-                fpu_to_array(f, &mut regarray);
-                if let Some(t) = prof_t0 {
-                    self.prof_fpu_sync_ns += t.elapsed().as_nanos() as u64;
-                }
-            }
-        } else {
+        if entry_has_x87 {
+            self.fpu_entry_x87.set(self.fpu_entry_x87.get() + 1);
+        }
+        if fpu.is_none() {
             // Despacho sem FPU: desfaz remendos x87 (um elo remendado leria
             // slots zerados) e impede novos remendos x87 neste Jit.
             self.x87_patch_poisoned.set(true);
@@ -2545,6 +2567,12 @@ impl Jit {
         let resolver_addr = chain_resolve as *const () as usize;
         regarray[W_RESOLVER] = resolver_addr as u32;
         regarray[W_RESOLVER + 1] = (resolver_addr >> 32) as u32;
+        // Endereço do helper do sync lazy da FPU (slots 16..=17, 64 bits):
+        // o prólogo do bloco x87 o lê daqui (`ldr x9, [x0, #64]` +
+        // `blr x9`). Mesmo padrão do resolvedor, a cada despacho.
+        let fpu_helper_addr = fpu_sync_lazy as *const () as usize;
+        regarray[W_FPU_HELPER] = fpu_helper_addr as u32;
+        regarray[W_FPU_HELPER + 1] = (fpu_helper_addr >> 32) as u32;
         // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
         // (endereço da base de memória + `fs_base` do guest).
         let fs_ptr = unsafe { mem_base.add(regs.fs_base as usize) };
@@ -2588,6 +2616,11 @@ impl Jit {
         unsafe {
             CHAIN_JIT = core::ptr::null();
             CHAIN_FPU = core::ptr::null_mut();
+        }
+        // Sync lazy da FPU: o flag do slot 103 diz se o helper rodou
+        // neste despacho (vale no caminho com fault e sem fault).
+        if regarray[W_FPU_SYNCED] != 0 {
+            self.fpu_sync_calls.set(self.fpu_sync_calls.get() + 1);
         }
         if let Some(t) = prof_native_t0 {
             let ns = t.elapsed().as_nanos() as u64;
@@ -3130,9 +3163,10 @@ impl Drop for Jit {
 ///   próxima instrução a sobrescreve por inteiro); quando `W_KIND == 0`
 ///   o `flags_to_x86` nem roda. 97 (`W_CF_IN`) é escrito
 ///   incondicionalmente pelo emissor adc/sbb antes de qualquer leitura.
-/// * 16, 17 (`W_SAVED_LR`): mortos — nenhum código os lê/escreve desde
-///   o layout novo do `emit_chain` (2026-12-10), que salva o LR na
-///   pilha; só restam a constante e um comentário obsoleto.
+/// * 16, 17 (`W_FPU_HELPER`): escritos pelo `run_block` a cada despacho
+///   (endereço do helper do sync lazy da FPU); o prólogo x87 os lê.
+///   Eram o LR salvo (`W_SAVED_LR`), mortos desde o layout novo do
+///   `emit_chain` (2026-12-10), que salva o LR na pilha.
 /// * 22..=44 (FPU): escritos por `fpu_to_array` quando há FPU; nunca
 ///   lidos sem FPU (o tradutor termina o bloco antes de qualquer x87
 ///   quando `has_fpu=false`, o resolvedor recusa alvos x87 com
@@ -3142,7 +3176,10 @@ impl Drop for Jit {
 /// * 48..=95 (XMM/MM): só lidos depois de `W_XMM_SYNCED` (slot 98,
 ///   zerado aqui) — o prólogo SSE os carrega dos ponteiros de staging
 ///   antes de qualquer leitura.
-/// * 103: livre, nunca lido nem escrito.
+/// * 103 (`W_FPU_SYNCED`): zerado aqui — o prólogo x87 o usa como flag
+///   de sync lazy (o helper o marca; sem o zero, um despacho sem x87
+///   herdaria o flag 1 do anterior, pularia o sync e o contador
+///   `fpusync` contaria um sync que não aconteceu).
 /// * 118..=119 (`W_MEMCNT`): zerados aqui — o epílogo/stub SOMA o mix
 ///   empacotado (lê antes de escrever; ver `emit_memcnt_add`).
 /// * 120..=125 (contadores absolutos, perf3 LABS — `W_MEMCNT_ABS`,
@@ -3162,8 +3199,8 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     // sobre o array não-inicializado é válido; cada slot é escrito
     // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
-    // Os 16 slots que precisam começar em 0 (o LLVM os empacota em
-    // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98, STR XZR
+    // Os 17 slots que precisam começar em 0 (o LLVM os empacota em
+    // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98/103, STR XZR
     // p/ 118..=119 — mais os 6 dos contadores absolutos, perf3 LABS,
     // que o epílogo/stub também lê antes de escrever).
     a[W_KIND] = 0;
@@ -3174,6 +3211,7 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     a[W_SAVED_MARK] = 0;
     a[W_CHAIN_X87] = 0;
     a[W_XMM_SYNCED] = 0;
+    a[W_FPU_SYNCED] = 0;
     a[W_MEMCNT] = 0;
     a[W_MEMCNT + 1] = 0;
     a[W_MEMCNT_ABS] = 0;
