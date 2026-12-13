@@ -1128,6 +1128,41 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         }
         Ok(0) // S_OK
     }
+    // SHGetSpecialFolderPathA(hwndOwner, lpszPath, csidl, fCreate)
+    // BOOL, stdcall, 4 args. O Bob Esponja (sb4.exe) chama com
+    // csidl=0x2e (CSIDL_COMMON_DOCUMENTS) para montar o caminho do
+    // save-game (`"%s\last.sb4"` / `"%s\%s.sb4"`, helpers 0x40b4c0 e
+    // 0x40b550) e CHECA o retorno (`test %eax,%eax; je` em 0x40b515 e
+    // 0x40b59c): FALSE pula a concatenação e o save não acontece.
+    // No Windows real o 0x2e seria
+    // "C:\Documents and Settings\All Users\Documents", mas o VFS não
+    // tem essa árvore: todo caminho guest resolve sob a raiz do jogo,
+    // e o diretório do jogo É `C:\` no guest (`GetModuleFileNameA`
+    // devolve `C:\sb4.exe`; o CWD é o diretório do exe). Devolve o
+    // diretório do exe — para qualquer CSIDL, não só o 0x2e — então o
+    // save cai ao lado do jogo (`C:\last.sb4` -> raiz do jogo) e o
+    // load o reencontra pelo mesmo caminho. fCreate=FALSE: não cria
+    // diretório (o diretório do exe já existe).
+    fn sh_get_special_folder_path_a(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
+        let out = ctx.arg32(1)?;
+        let _csidl = ctx.arg32(2)?;
+        let _f_create = ctx.arg32(3)?;
+        let module = ctx.module_path();
+        let mut dir = match module.rfind('\\') {
+            Some(i) if i > 0 => module[..i].to_string(),
+            _ => "C:".to_string(),
+        };
+        if !dir.ends_with('\\') {
+            dir.push('\\');
+        }
+        if out != 0 {
+            ctx.memory_write_buf(out, dir.as_bytes())?;
+            ctx.memory_write_buf(out + dir.len() as u32, &[0])?;
+        }
+        Ok(1) // TRUE
+    }
     fn sh_browse_for_folder_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // SHBrowseForFolderA: sem UI de seleção de pasta headless —
         // NULL (usuário cancelou).
@@ -1166,6 +1201,7 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         dll: "shell32.dll",
         functions: vec![
             f("SHGetFolderPathA", 5, sh_get_folder_path_a),
+            f("SHGetSpecialFolderPathA", 4, sh_get_special_folder_path_a),
             f("SHBrowseForFolderA", 1, sh_browse_for_folder_a),
             f("SHGetMalloc", 1, sh_get_malloc),
             f("SHGetPathFromIDListA", 2, sh_get_path_from_id_list_a),
