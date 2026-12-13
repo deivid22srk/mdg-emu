@@ -141,8 +141,7 @@ pub fn resolve(spec: &str, topo: &Topology) -> Result<Vec<u32>, String> {
                 .collect();
             if cpus.is_empty() {
                 return Err(
-                    "big: nenhum núcleo com cpuinfo_max_freq >= 2,0 GHz (sem cpufreq?)"
-                        .to_string(),
+                    "big: nenhum núcleo com cpuinfo_max_freq >= 2,0 GHz (sem cpufreq?)".to_string(),
                 );
             }
             Ok(cpus)
@@ -201,9 +200,7 @@ fn read_online() -> Vec<u32> {
     }
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     unsafe { libc::CPU_ZERO(&mut set) };
-    if unsafe {
-        libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set)
-    } == 0
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0
     {
         let mut cpus = Vec::new();
         for cpu in 0..CPU_SET_BITS {
@@ -264,9 +261,7 @@ pub fn apply(cpus: &[u32]) -> Result<(Vec<u32>, u32), String> {
     for &cpu in cpus {
         unsafe { libc::CPU_SET(cpu as usize, &mut set) };
     }
-    let rc = unsafe {
-        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set)
-    };
+    let rc = unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
     if rc != 0 {
         return Err(format!(
             "sched_setaffinity falhou: {}",
@@ -275,9 +270,8 @@ pub fn apply(cpus: &[u32]) -> Result<(Vec<u32>, u32), String> {
     }
     let mut cur: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     unsafe { libc::CPU_ZERO(&mut cur) };
-    let rc = unsafe {
-        libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut cur)
-    };
+    let rc =
+        unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut cur) };
     if rc != 0 {
         return Err(format!(
             "sched_getaffinity falhou: {}",
@@ -301,8 +295,7 @@ pub fn apply(_cpus: &[u32]) -> Result<(Vec<u32>, u32), String> {
 fn fmt_cpus(cpus: &[u32]) -> String {
     format!(
         "[{}]",
-        cpus
-            .iter()
+        cpus.iter()
             .map(|c| c.to_string())
             .collect::<Vec<_>>()
             .join(",")
@@ -471,9 +464,7 @@ mod tests {
         // Restaura (mesmo que uma asserção acima falhe, o runner morre
         // com a thread — a máscara é por thread e não vaza).
         assert_eq!(
-            unsafe {
-                libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &orig)
-            },
+            unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &orig) },
             0
         );
     }
