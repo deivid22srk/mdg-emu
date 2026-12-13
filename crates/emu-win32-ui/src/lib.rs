@@ -2804,20 +2804,85 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.call_guest(proc, &[hwnd, msg, wparam, lparam])
 }
 
+/// Alvo do clique de mouse de teste (`EMU_MOUSE_CLICK=x,y[,n]`).
+///
+/// O Bob Esponja (sb4.exe) NÃO usa DirectInput — não importa dinput8.dll
+/// nem GetCursorPos/GetAsyncKeyState. O mouse chega por mensagens: o
+/// WndProc (0x420160) trata WM_MOUSEMOVE (0x200) em 0x4204d7 (lParam →
+/// globais [0x47003c]/[0x470040], a posição do cursor) e
+/// WM_LBUTTONDOWN (0x201) em 0x420565 → 0x41c5e0(wParam, lParam), o
+/// hit-test do menu (0x41db80) com as coordenadas do lParam. Sem injeção
+/// ninguém posta essas mensagens headless, então o menu nunca é clicado.
+///
+/// Cadência medida no Bob Esponja: ~150 Peeks por 250M insn (~4/frame no
+/// menu) — o ciclo de 256 Peeks do `EMU_AUTOENTER` só dispararia a
+/// primeira vez aos ~335M insn. Por isso o clique usa um ciclo curto de
+/// 32 Peeks (~53M insn, ~10 frames): MOVE no resto 16, DOWN no 17, UP
+/// no 18 — três Peeks consecutivos, como um clique real. O primeiro
+/// disparo cai ainda no carregamento (o WndProc ignora sem o manager do
+/// menu) e os seguintes cobrem a janela em que o menu está pronto
+/// (~150–250M insn). O `n` opcional limita o nº de sequências
+/// MOVE→DOWN→UP (ciclo `n / 32 < n_limite`): sem ele o clique repete
+/// para sempre, como o AUTOENTER; com ele (ex.: `600,310,25`) a injeção
+/// para depois da janela do menu e não atrapalha a cena seguinte — no
+/// Bob Esponja o clique sai do menu por volta de 1,1B insn e os cliques
+/// seguintes cairiam no carregamento do capítulo 1. Lido uma vez
+/// (`OnceLock`); coordenadas fora de 0..=65535 são saturadas (o lParam
+/// carrega x/y como words de 16 bits).
+fn mouse_click_target() -> Option<(u32, u32, u32)> {
+    use std::sync::OnceLock;
+    static TARGET: OnceLock<Option<(u32, u32, u32)>> = OnceLock::new();
+    *TARGET.get_or_init(|| {
+        let v = std::env::var("EMU_MOUSE_CLICK").ok()?;
+        let mut it = v.split(',');
+        let x: i32 = it.next()?.trim().parse().ok()?;
+        let y: i32 = it.next()?.trim().parse().ok()?;
+        // Terceiro componente opcional: nº máximo de sequências de
+        // clique (0 ou ausente = sem limite).
+        let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        Some((
+            x.clamp(0, 0xFFFF) as u32,
+            y.clamp(0, 0xFFFF) as u32,
+            limit,
+        ))
+    })
+}
+
 fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     use std::sync::atomic::{AtomicU32, Ordering};
-    static AUTOENTER: AtomicU32 = AtomicU32::new(0);
+    static PEEK_COUNT: AtomicU32 = AtomicU32::new(0);
     // PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg)
     let msg = ctx.arg32(0)?;
     let remove = ctx.arg32(4)?;
+    // Contador de Peeks do processo: serve ao AUTOENTER e ao clique de
+    // mouse (ambos postam na fila; a contagem é por chamada, não por
+    // mensagem entregue — o jogo espia com PM_NOREMOVE e consome com
+    // PM_REMOVE no mesmo loop).
+    let n = PEEK_COUNT.fetch_add(1, Ordering::Relaxed);
     // Modo de teste: injeta ENTER periodicamente para pular a intro/menu.
     // A injeção POSTA na fila (em vez de escrever direto na struct), para
     // sobreviver ao par Peek+Get do RenderWare: o Peek com PM_NOREMOVE
     // espia sem consumir, e o GetMessage devolve a mensagem real.
-    if std::env::var("EMU_AUTOENTER").is_ok() {
-        let n = AUTOENTER.fetch_add(1, Ordering::Relaxed);
-        if n % 256 == 200 {
-            ctx.post_msg(ctx.main_hwnd(), 0x0100, 0x0D, 0); // WM_KEYDOWN VK_RETURN
+    if std::env::var("EMU_AUTOENTER").is_ok() && n % 256 == 200 {
+        ctx.post_msg(ctx.main_hwnd(), 0x0100, 0x0D, 0); // WM_KEYDOWN VK_RETURN
+    }
+    // Modo de teste: injeta um clique de mouse periódico em (x, y) —
+    // ver `mouse_click_target`. A postagem precede o `pop_msg` abaixo,
+    // então a mensagem postada é a devolvida por este mesmo Peek quando
+    // a fila estava vazia; se havia outra mensagem na frente (ex.: o
+    // ENTER do AUTOENTER), a sequência só desloca um Peek — a ordem
+    // MOVE → DOWN → UP é preservada.
+    if let Some((x, y, limit)) = mouse_click_target() {
+        let lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+        // O ciclo é `n / 32` (ciclo 0: n=16/17/18; ciclo 1: n=48/49/50;
+        // ...); com limite, só os primeiros `limit` ciclos disparam.
+        if limit == 0 || n / 32 < limit {
+            match n % 32 {
+                16 => ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp), // WM_MOUSEMOVE
+                17 => ctx.post_msg(ctx.main_hwnd(), 0x0201, 1, lp), // WM_LBUTTONDOWN
+                18 => ctx.post_msg(ctx.main_hwnd(), 0x0202, 0, lp), // WM_LBUTTONUP
+                _ => {}
+            }
         }
     }
     // wRemoveMsg: PM_REMOVE (1) tira da fila, PM_NOREMOVE (0) só espia.
