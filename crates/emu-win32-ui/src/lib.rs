@@ -3263,12 +3263,12 @@ pub fn gdi_module() -> HleModule {
             gf("CreateBrushIndirect", 1, create_gdi_object),
             gf("CreateSolidBrush", 1, create_gdi_object),
             gf("CreateFontIndirectA", 1, create_gdi_object),
-            gf("CreateFontA", 7, create_gdi_object),
+            gf("CreateFontA", 14, create_gdi_object),
             gf("CreateCompatibleDC", 1, create_gdi_object),
-            gf("CreateCompatibleBitmap", 2, create_gdi_object),
+            gf("CreateCompatibleBitmap", 3, create_gdi_object),
             gf("CreateBitmap", 5, create_gdi_object),
             gf("CreateDIBitmap", 6, create_gdi_object),
-            gf("CreateDIBSection", 5, create_dib_section),
+            gf("CreateDIBSection", 6, create_dib_section),
             gf("CreateRectRgn", 4, create_gdi_object),
             gf("CreateRectRgnIndirect", 1, create_gdi_object),
             gf("SelectObject", 2, select_object),
@@ -3276,7 +3276,7 @@ pub fn gdi_module() -> HleModule {
             gf("DeleteDC", 1, delete_gdi_object),
             gf("GetObjectA", 3, get_object_a),
             gf("BitBlt", 9, draw_noop),
-            gf("PatBlt", 4, draw_noop),
+            gf("PatBlt", 6, draw_noop),
             gf("StretchBlt", 11, draw_noop),
             gf("MaskBlt", 12, draw_noop),
             gf("Rectangle", 5, draw_noop),
@@ -3299,7 +3299,7 @@ pub fn gdi_module() -> HleModule {
             gf("EnumFontFamiliesExA", 5, enum_fonts_noop),
             gf("GetDIBColorTable", 4, dib_color_table),
             gf("SetDIBColorTable", 4, dib_color_table),
-            gf("GetTextExtentI", 3, draw_noop),
+            gf("GetTextExtentI", 4, draw_noop),
             gf("RectVisible", 2, ret_one_gdi),
             gf("PtVisible", 3, ret_one_gdi),
             gf("GetClipBox", 2, get_clip_box),
@@ -3318,7 +3318,7 @@ pub fn gdi_module() -> HleModule {
             gf("CombineRgn", 4, ret_region_gdi),
             gf("ExtCreateRegion", 3, create_gdi_object),
             gf("OffsetRgn", 3, ret_region_gdi),
-            gf("StartDocA", 3, ret_one_gdi),
+            gf("StartDocA", 2, ret_one_gdi),
             gf("StartPage", 1, ret_positive_gdi),
             gf("EndPage", 1, ret_positive_gdi),
             gf("EndDoc", 1, ret_positive_gdi),
@@ -3337,8 +3337,8 @@ pub fn gdi_module() -> HleModule {
             gf("SetViewportOrgEx", 4, set_viewport_org_ex),
             gf("SetWindowExtEx", 4, set_window_ext_ex),
             gf("SetViewportExtEx", 4, set_viewport_ext_ex),
-            gf("ScaleWindowExtEx", 5, set_window_ext_ex),
-            gf("ScaleViewportExtEx", 5, set_viewport_ext_ex),
+            gf("ScaleWindowExtEx", 6, scale_window_ext_ex),
+            gf("ScaleViewportExtEx", 6, scale_viewport_ext_ex),
             gf("SetMapMode", 2, ret_positive_gdi),
             gf("GetMapMode", 1, ret_one_gdi),
         ],
@@ -3390,7 +3390,12 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         size_image = rd(ctx, 20);
         if size_image == 0 && w > 0 && h != 0 {
             let row = (((w as u32) * bpp + 31) / 32) * 4;
-            size_image = row * (h as u32);
+            // Altura negativa = DIB top-down: o tamanho usa |h|.
+            // `(h as u32)` estourava (ex.: h=-256 → 0xffffff00) e o
+            // `guest_alloc` devolvia um buffer de poucas páginas — o
+            // Bob Esponja lia bits+3056 além dele e falhava em
+            // 0x20027000 (Run 4). `saturating_mul` nunca embrulha.
+            size_image = row.saturating_mul(h.unsigned_abs());
         }
     }
     let _ = (w, h, bpp);
@@ -3748,6 +3753,38 @@ fn set_viewport_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let y = ctx.arg32(2)? as i32;
     let out = ctx.arg32(3)?;
     let old = dc_org_set(hdc, 3, (x, y));
+    write_point(ctx, out, old);
+    Ok(1)
+}
+
+fn scale_window_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ScaleWindowExtEx(hdc, xn, xd, yn, yd, lpSize): nova extensão =
+    // antiga * num/denom por eixo; devolve a antiga em *lpSize.
+    // NÃO pode reutilizar `set_window_ext_ex`: lá o `lpSize` é o arg 3,
+    // aqui é o arg 5 — o arg 3 é o numerador y (um inteiro, não um
+    // ponteiro; escrever nele corromperia a memória do guest).
+    scale_ext_ex(ctx, 2)
+}
+fn scale_viewport_ext_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ScaleViewportExtEx(hdc, xn, xd, yn, yd, lpSize): idem, slot 3.
+    scale_ext_ex(ctx, 3)
+}
+fn scale_ext_ex(ctx: &mut dyn HleContext, slot: usize) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let xn = ctx.arg32(1)? as i32;
+    let xd = ctx.arg32(2)? as i32;
+    let yn = ctx.arg32(3)? as i32;
+    let yd = ctx.arg32(4)? as i32;
+    let out = ctx.arg32(5)?;
+    if xd == 0 || yd == 0 {
+        return Ok(0);
+    }
+    let old = dc_org_slot(hdc, slot);
+    let new = (
+        ((old.0 as i64 * xn as i64) / xd as i64) as i32,
+        ((old.1 as i64 * yn as i64) / yd as i64) as i32,
+    );
+    let _ = dc_org_set(hdc, slot, new);
     write_point(ctx, out, old);
     Ok(1)
 }
