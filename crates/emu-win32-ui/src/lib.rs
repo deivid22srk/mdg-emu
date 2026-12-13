@@ -71,6 +71,14 @@ impl Default for WindowState {
 static CURSOR_POS: std::sync::LazyLock<std::sync::Mutex<Option<(i32, i32)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
+/// Retângulo de clip do cursor (`ClipCursor`); `None` = sem clip
+/// (nunca confinado, ou liberado com `ClipCursor(NULL)`). Sem cursor
+/// real headless, o retângulo é só estado — um `GetClipCursor` futuro
+/// pode lê-lo.
+static CLIP_RECT: std::sync::LazyLock<
+    std::sync::Mutex<Option<(i32, i32, i32, i32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
 /// Contador de display do cursor (`ShowCursor`): o cursor é visível
 /// quando o contador é >= 0; nasce em 0 (visível).
 static CURSOR_COUNT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -1164,6 +1172,25 @@ fn release_capture(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ReleaseCapture(): limpa a captura; devolve TRUE.
     use std::sync::atomic::Ordering;
     CAPTURE_HWND.store(0, Ordering::SeqCst);
+    Ok(1)
+}
+
+fn clip_cursor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ClipCursor(lpRect): confina o cursor ao retângulo dado; lpRect
+    // NULL libera o clip. Sem cursor real headless, só guardamos o
+    // retângulo em `CLIP_RECT` (um `GetClipCursor` futuro pode lê-lo).
+    // Devolve TRUE sempre — o jogo (sb4.exe, helper 0x421590) ignora o
+    // retorno: a instrução após o `call` é `add $0x10,%esp; ret`.
+    let rect = ctx.arg32(0)?;
+    *CLIP_RECT.lock().unwrap_or_else(|e| e.into_inner()) = if rect == 0 {
+        None
+    } else {
+        let left = ctx.memory_read_u32(rect)? as i32;
+        let top = ctx.memory_read_u32(rect + 4)? as i32;
+        let right = ctx.memory_read_u32(rect + 8)? as i32;
+        let bottom = ctx.memory_read_u32(rect + 12)? as i32;
+        Some((left, top, right, bottom))
+    };
     Ok(1)
 }
 
@@ -2949,6 +2976,7 @@ pub fn module() -> HleModule {
             f("SetWindowLongA", 3, set_window_long_a),
             f("GetCursorPos", 1, get_cursor_pos),
             f("SetCursorPos", 2, set_cursor_pos),
+            f("ClipCursor", 1, clip_cursor),
             f("ClientToScreen", 2, client_to_screen),
             f("MessageBoxA", 4, message_box_a),
             f("ShowCursor", 1, show_cursor),
