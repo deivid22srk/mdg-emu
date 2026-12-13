@@ -11,6 +11,12 @@
 //! ciclo de 32 Peeks — cadência medida: ~150 Peeks por 250M insn no
 //! menu, então o ciclo de 256 do AUTOENTER só dispararia aos ~335M).
 //! O lParam carrega (y << 16) | x, e o DOWN leva wParam=1 (MK_LBUTTON).
+//!
+//! O MOVE injetado também atualiza a posição do cursor do sistema
+//! (`GetCursorPos`): um movimento real do mouse move os dois, e um
+//! jogo que faz polling de `GetCursorPos` para o hover via o cursor
+//! preso no centro do display depois de um clique injetado (F16; o
+//! sb4.exe em si usa o lParam, mas o contrato é do Windows).
 
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
@@ -115,4 +121,10 @@ fn mouse_click_posts_move_down_up_in_order_with_right_lparam() {
     let up = msgs.iter().find(|m| m.0 == 0x0202).expect("sem WM_LBUTTONUP");
     assert_eq!(up.1, 0, "UP com wParam != 0: {up:?}");
     assert_eq!(up.2, lp, "UP com lParam errado: {up:?}");
+    // O MOVE injetado moveu também a posição do cursor do sistema:
+    // GetCursorPos devolve o ponto do clique, não o centro do display.
+    let mut m = new_machine();
+    assert_eq!(call(&mut m, "USER32.dll", "GetCursorPos", &[SCRATCH]), 1);
+    assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), 600);
+    assert_eq!(m.mem.read_u32(SCRATCH + 4).unwrap(), 310);
 }

@@ -251,12 +251,26 @@ struct FillOp {
     color: Option<(u8, u8, u8)>,
 }
 
-/// Estado de um device context (`GetDC`/`BeginPaint`).
+/// Estado de um device context (`GetDC`/`BeginPaint`/`CreateCompatibleDC`).
 struct DcState {
-    /// HWND dono do DC (0 = DC de tela, `GetDC(NULL)`).
+    /// HWND dono do DC (0 = DC de tela, `GetDC(NULL)`; também 0 para o
+    /// DC de memória do `CreateCompatibleDC`).
     hwnd: u32,
     /// Preenchimentos feitos neste DC (`FillRect`).
     fills: Vec<FillOp>,
+    /// Bitmap selecionado (`SelectObject` de um `CreateDIBSection`);
+    /// 0 = nenhum. É o destino da rasterização de texto
+    /// (`ExtTextOutA`/`TextOutA`): o Bob Esponja constrói o atlas de
+    /// fonte desenhando glifos num DIB e copiando os bits para a
+    /// textura D3D — sem rasterizar, o atlas nasce vazio e todo o
+    /// texto do jogo (legendas, rótulos de hotspot) fica invisível.
+    bitmap: u32,
+    /// `SetTextColor` (COLORREF 0x00BBGGRR); padrão do Windows = preto.
+    text_color: u32,
+    /// `SetBkColor` (COLORREF); padrão = branco.
+    bk_color: u32,
+    /// `SetBkMode`: 1 = TRANSPARENT, 2 = OPAQUE (padrão).
+    bk_mode: u32,
 }
 
 /// DCs vivos: handle -> estado.
@@ -269,7 +283,17 @@ static NEXT_DC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 fn alloc_dc(hwnd: u32) -> u32 {
     let hdc = NEXT_DC.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
-    dcs.insert(hdc, DcState { hwnd, fills: Vec::new() });
+    dcs.insert(
+        hdc,
+        DcState {
+            hwnd,
+            fills: Vec::new(),
+            bitmap: 0,
+            text_color: 0,
+            bk_color: 0x00FF_FFFF,
+            bk_mode: 2,
+        },
+    );
     hdc
 }
 
@@ -2983,7 +3007,18 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             if limit == 0 || rel / 32 < limit {
                 let lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
                 match rel % 32 {
-                    16 => ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp), // WM_MOUSEMOVE
+                    16 => {
+                        // Um movimento real do mouse também move a
+                        // posição do sistema: sem isto, um jogo que
+                        // faz polling de `GetCursorPos` para o hover
+                        // (sb4.exe) via o cursor preso no centro do
+                        // display — o clique acertava o Gary pelo
+                        // lParam, mas o rótulo de hover dizia
+                        // "Look at Bed" (o centro da tela).
+                        *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((x as i32, y as i32));
+                        ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp); // WM_MOUSEMOVE
+                    }
                     17 => {
                         MOUSE_LBUTTON_DOWN.store(true, Ordering::Relaxed);
                         ctx.post_msg(ctx.main_hwnd(), 0x0201, 1, lp); // WM_LBUTTONDOWN
@@ -3432,28 +3467,28 @@ pub fn gdi_module() -> HleModule {
                 name: "TextOutA",
                 convention: CallingConvention::Stdcall,
                 stack_args: 5,
-                handler: text_out,
+                handler: text_out_a,
             },
             HleFunction {
                 dll: "gdi32.dll",
                 name: "TextOutW",
                 convention: CallingConvention::Stdcall,
                 stack_args: 5,
-                handler: text_out,
+                handler: text_out_w,
             },
             HleFunction {
                 dll: "gdi32.dll",
                 name: "ExtTextOutA",
                 convention: CallingConvention::Stdcall,
                 stack_args: 8,
-                handler: text_out,
+                handler: ext_text_out_a,
             },
             HleFunction {
                 dll: "gdi32.dll",
                 name: "ExtTextOutW",
                 convention: CallingConvention::Stdcall,
                 stack_args: 8,
-                handler: text_out,
+                handler: ext_text_out_w,
             },
             gf("AddFontResourceA", 1, add_font_resource_a),
             gf("RemoveFontResourceA", 1, remove_font_resource_a),
@@ -3470,7 +3505,7 @@ pub fn gdi_module() -> HleModule {
             gf("CreateSolidBrush", 1, create_gdi_object),
             gf("CreateFontIndirectA", 1, create_gdi_object),
             gf("CreateFontA", 14, create_gdi_object),
-            gf("CreateCompatibleDC", 1, create_gdi_object),
+            gf("CreateCompatibleDC", 1, create_compatible_dc),
             gf("CreateCompatibleBitmap", 3, create_gdi_object),
             gf("CreateBitmap", 5, create_gdi_object),
             gf("CreateDIBitmap", 6, create_gdi_object),
@@ -3567,6 +3602,22 @@ static GDI_PALETTES: std::sync::Mutex<Option<std::collections::HashMap<u32, Vec<
 static GDI_POINTS: std::sync::Mutex<Option<std::collections::HashMap<u32, (i32, i32)>>> =
     std::sync::Mutex::new(None);
 
+/// Um DIB section (`CreateDIBSection`): onde os bits vivem na memória
+/// do guest e a geometria — o destino da rasterização de texto quando
+/// selecionado num DC (`SelectObject`). `h` negativo = top-down (a
+/// linha 0 é a de cima, nos bits); positivo = bottom-up (a linha 0
+/// fica no fim do buffer). É o formato que o Bob Esponja usa para o
+/// atlas de fonte (256×256/512×512, 32bpp, top-down).
+#[derive(Clone, Copy)]
+struct DibSection {
+    bits: u32,
+    w: i32,
+    h: i32,
+    bpp: u32,
+}
+static GDI_DIBS: std::sync::Mutex<Option<std::collections::HashMap<u32, DibSection>>> =
+    std::sync::Mutex::new(None);
+
 fn gdi_handle() -> u32 {
     NEXT_GDI_HANDLE.fetch_add(4, std::sync::atomic::Ordering::Relaxed)
 }
@@ -3580,19 +3631,21 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // aloca os bits (tamanho do BITMAPINFOHEADER em pbmi) e grava o
     // ponteiro em *ppvBits. Sem isso o chamador (o VCL carregando o
     // bitmap do formulário do setup) copiava os dados do bitmap para
-    // um ponteiro de pilha não inicializado.
+    // um ponteiro de pilha não inicializado. A geometria fica guardada
+    // em `GDI_DIBS`: é o destino da rasterização de texto quando o
+    // DIB é selecionado num DC (atlas de fonte do Bob Esponja).
     let pbmi = ctx.arg32(1)?;
     let ppv_bits = ctx.arg32(3)?;
     let mut size_image: u32 = 0;
-    let (mut w, mut h, bpp) = (0i32, 0i32, 0u32);
+    let (mut w, mut h, mut bpp) = (0i32, 0i32, 32u32);
     if pbmi != 0 {
         let rd = |ctx: &mut dyn HleContext, off: u32| ctx.memory_read_u32(pbmi + off).unwrap_or(0);
         w = rd(ctx, 4) as i32;
         h = rd(ctx, 8) as i32;
-        let planes = rd(ctx, 12) & 0xFFFF;
         let bpp_v = (rd(ctx, 12) >> 16) & 0xFFFF;
-        let bpp = if bpp_v != 0 { bpp_v } else { 32 };
-        let _ = (planes, bpp);
+        if bpp_v != 0 {
+            bpp = bpp_v;
+        }
         size_image = rd(ctx, 20);
         if size_image == 0 && w > 0 && h != 0 {
             let row = (((w as u32) * bpp + 31) / 32) * 4;
@@ -3604,7 +3657,6 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             size_image = row.saturating_mul(h.unsigned_abs());
         }
     }
-    let _ = (w, h, bpp);
     let bits = if size_image > 0 {
         ctx.guest_alloc(size_image, 8)
     } else {
@@ -3613,7 +3665,28 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if ppv_bits != 0 && bits != 0 {
         let _ = ctx.memory_write_u32(ppv_bits, bits);
     }
-    Ok(gdi_handle())
+    let handle = gdi_handle();
+    if bits != 0 && w > 0 && h != 0 {
+        let mut map = GDI_DIBS.lock().unwrap_or_else(|e| e.into_inner());
+        map.get_or_insert_with(Default::default).insert(
+            handle,
+            DibSection {
+                bits,
+                w,
+                h,
+                bpp,
+            },
+        );
+    }
+    Ok(handle)
+}
+
+/// `CreateCompatibleDC(hdc)`: DC de memória com estado (`DcState`),
+/// para o `SelectObject` do DIB + `ExtTextOutA` do atlas de fonte
+/// terem onde rasterizar. O handle vem do mesmo espaço dos DCs de
+/// janela (`alloc_dc`); o `DeleteDC` o remove do registro.
+fn create_compatible_dc(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(alloc_dc(0))
 }
 
 fn create_palette(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3694,7 +3767,15 @@ fn realize_palette(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn unrealize_palette(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
-fn delete_gdi_object(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn delete_gdi_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DeleteObject/DeleteDC: tira o handle dos registros (DIB section
+    // e DC). Os espaços de handle não colidem (DCs 0x0002_0000+,
+    // objetos GDI 0x2000_0000+), então remover dos dois é seguro.
+    let h = ctx.arg32(0)?;
+    if let Some(map) = GDI_DIBS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.remove(&h);
+    }
+    DCS.lock().unwrap_or_else(|e| e.into_inner()).remove(&h);
     Ok(1)
 }
 fn ret_one_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
@@ -3706,14 +3787,39 @@ fn draw_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // sem DC real, desenhar é sucesso silencioso.
     Ok(1)
 }
-fn set_bk_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x00FF_FFFF)
+fn set_bk_color(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetBkColor(hdc, color): guarda no DC e devolve a anterior
+    // (padrão branco). DC desconhecido devolve o padrão, como antes.
+    let hdc = ctx.arg32(0)?;
+    let color = ctx.arg32(1)?;
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    match dcs.get_mut(&hdc) {
+        Some(dc) => Ok(std::mem::replace(&mut dc.bk_color, color)),
+        None => Ok(0x00FF_FFFF),
+    }
 }
-fn set_text_color(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0)
+fn set_text_color(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetTextColor(hdc, color): guarda no DC e devolve a anterior
+    // (padrão preto). É a cor dos glifos do atlas de fonte (o Bob
+    // Esponja pede branco sobre fundo preto).
+    let hdc = ctx.arg32(0)?;
+    let color = ctx.arg32(1)?;
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    match dcs.get_mut(&hdc) {
+        Some(dc) => Ok(std::mem::replace(&mut dc.text_color, color)),
+        None => Ok(0),
+    }
 }
-fn set_bk_mode(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(2)
+fn set_bk_mode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetBkMode(hdc, mode): 1 = TRANSPARENT, 2 = OPAQUE. Guarda no
+    // DC e devolve o anterior (padrão OPAQUE).
+    let hdc = ctx.arg32(0)?;
+    let mode = ctx.arg32(1)?;
+    let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+    match dcs.get_mut(&hdc) {
+        Some(dc) => Ok(std::mem::replace(&mut dc.bk_mode, mode)),
+        None => Ok(2),
+    }
 }
 fn set_text_align(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // SetTextAlign(hdc, fMode): devolve o alinhamento anterior. O HLE
@@ -3728,9 +3834,24 @@ fn set_rop2(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(13)
 }
 fn select_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // SelectObject(hdc, h): devolve o objeto anterior anterior
-    // sintético (o VCL guarda e restaura).
-    let _ = ctx.arg32(1)?;
+    // SelectObject(hdc, h): devolve o objeto anterior sintético (o VCL
+    // guarda e restaura). Se `h` é um DIB section e o DC tem estado,
+    // o DIB vira o bitmap selecionado — o destino da rasterização de
+    // texto. Fontes/pens/brushes não são DIBs e não mexem no bitmap
+    // (o DC tem um slot por tipo de objeto).
+    let hdc = ctx.arg32(0)?;
+    let h = ctx.arg32(1)?;
+    let is_dib = GDI_DIBS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|m| m.contains_key(&h));
+    if is_dib {
+        let mut dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dc) = dcs.get_mut(&hdc) {
+            dc.bitmap = h;
+        }
+    }
     Ok(gdi_handle())
 }
 fn get_object_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -4188,20 +4309,299 @@ fn get_text_metrics_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-/// `TextOutA`/`TextOutW`/`ExtTextOutA`/`ExtTextOutW`: headless — não
-/// há onde desenhar texto; devolve TRUE (o desenho "acontece" para o
-/// launcher seguir o layout). 0 com hdc NULL. O handler só lê o hdc
-/// (arg 0), comum às 4 assinaturas (5 args no `TextOut`, 8 no
-/// `ExtTextOut`).
-fn text_out(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+/// Fonte bitmap 8×16 embutida (ASCII imprimível 0x20..=0x7E, 16
+/// bytes por glifo, bit 7 = pixel da esquerda; caixa-alta nas linhas
+/// 1..=12, altura-x 5..=12, descendentes até 15). É a fonte do
+/// rasterizador de `ExtTextOutA`/`TextOutA`: o HLE não carrega as
+/// fontes do jogo (os .ttf/.pfb do `AddFontResourceA`), então os
+/// glifos saem nesta fonte genérica — legível e com as métricas que
+/// o `GetTextExtentPoint32A` reporta (avanço 8, altura 16), para o
+/// atlas que o jogo monta por medição fechar com a rasterização.
+/// Sem rasterizar, o atlas de fonte do Bob Esponja nascia vazio
+/// (DIB zerado) e todo o texto desenhado dele — legendas de diálogo,
+/// rótulos de hotspot ("Open Chest") — ficava invisível.
+const FONT_8X16: [[u8; 16]; 95] = [
+    // 0x20 ' '  !        "        #        $        %        &        '
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x66, 0x66, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x10, 0x3C, 0x76, 0x70, 0x70, 0x70, 0x3C, 0x16, 0x16, 0x16, 0x76, 0x76, 0x3C, 0x10, 0x00, 0x00],
+    [0x00, 0x61, 0x92, 0x92, 0x64, 0x08, 0x08, 0x10, 0x10, 0x26, 0x49, 0x49, 0x86, 0x00, 0x00, 0x00],
+    [0x00, 0x38, 0x44, 0x44, 0x28, 0x10, 0x2A, 0x44, 0x48, 0x50, 0x62, 0x64, 0x3B, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    // (        )        *        +        ,        -        .        /
+    [0x00, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00, 0x00, 0x00],
+    [0x00, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x92, 0x54, 0x38, 0x7C, 0x38, 0x54, 0x92, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x01, 0x01, 0x02, 0x02, 0x04, 0x04, 0x08, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40, 0x00],
+    // 0        1        2        3        4        5        6        7
+    [0x00, 0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x1C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x0C, 0x1C, 0x3C, 0x6C, 0xCC, 0xCC, 0xFE, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x06, 0x06, 0x0C, 0x0C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
+    // 8        9        :        ;        <        =        >        ?
+    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00],
+    // @        A        B        C        D        E        F        G
+    [0x00, 0x3C, 0x66, 0x6E, 0x6A, 0x6A, 0x6E, 0x60, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x24, 0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x00, 0x00, 0x00],
+    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
+    // H        I        J        K        L        M        N        O
+    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x3E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x66, 0x6C, 0x78, 0x70, 0x60, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    // P        Q        R        S        T        U        V        W
+    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x66, 0x3A, 0x00, 0x00, 0x00],
+    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x3C, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x63, 0x63, 0x00, 0x00, 0x00],
+    // X        Y        Z        [        \        ]        ^        _
+    [0x00, 0x66, 0x66, 0x24, 0x24, 0x18, 0x18, 0x18, 0x24, 0x24, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x7E, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x40, 0x40, 0x20, 0x20, 0x10, 0x10, 0x08, 0x08, 0x04, 0x04, 0x02, 0x02, 0x01, 0x01, 0x00],
+    [0x00, 0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x24, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00],
+    // `        a        b        c        d        e        f        g
+    [0x00, 0x30, 0x30, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
+    [0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x06, 0x06, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x1C, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x66, 0x66, 0x3C],
+    // h        i        j        k        l        m        n        o
+    [0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x18, 0x00, 0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x6C, 0x38],
+    [0x00, 0x60, 0x60, 0x60, 0x60, 0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0x7F, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    // p        q        r        s        t        u        v        w
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06, 0x06],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x6C, 0x76, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x3C, 0x06, 0x06, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x1C, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00, 0x00, 0x00],
+    // x        y        z        {        |        }        ~
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x24, 0x18, 0x18, 0x18, 0x24, 0x66, 0x66, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x66, 0x3C],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x7E, 0x00, 0x00, 0x00],
+    [0x00, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x70, 0x18, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x00, 0x00, 0x00],
+    [0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [0x00, 0x70, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x70, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+];
+
+/// Rasteriza `chars` no DIB selecionado no DC, a partir de (x, y),
+/// com a fonte embutida 8×16 e as cores do DC. Sem DC com estado ou
+/// sem DIB selecionado é sucesso silencioso (o comportamento antigo:
+/// o launcher desenha para a janela, que não existe headless). Só
+/// 24/32bpp; o byte alfa do 32bpp NÃO é tocado (o GDI real também
+/// não o escreve — o jogo deriva o alfa do atlas da luminância).
+/// Devolve TRUE; 0 só com hdc NULL (o contrato antigo).
+fn rasterize_text(
+    ctx: &mut dyn HleContext,
+    hdc: u32,
+    x: i32,
+    y: i32,
+    chars: &[u8],
+) -> EmuResult<u32> {
+    if hdc == 0 {
+        return Ok(0);
+    }
+    let (bitmap, text_color, bk_color, bk_mode) = {
+        let dcs = DCS.lock().unwrap_or_else(|e| e.into_inner());
+        match dcs.get(&hdc) {
+            Some(dc) => (dc.bitmap, dc.text_color, dc.bk_color, dc.bk_mode),
+            None => return Ok(1),
+        }
+    };
+    if bitmap == 0 {
+        return Ok(1);
+    }
+    let dib = {
+        let map = GDI_DIBS.lock().unwrap_or_else(|e| e.into_inner());
+        match map.as_ref().and_then(|m| m.get(&bitmap).copied()) {
+            Some(d) => d,
+            None => return Ok(1),
+        }
+    };
+    if dib.bpp != 32 && dib.bpp != 24 {
+        return Ok(1);
+    }
+    let bytes_pp = (dib.bpp / 8) as i32;
+    let row_bytes = (((dib.w as u32) * dib.bpp + 31) / 32) * 4;
+    let height = dib.h.unsigned_abs() as i32;
+    // COLORREF 0x00BBGGRR -> bytes do DIB (B, G, R).
+    let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+    let fg = rgb(text_color);
+    let bg = rgb(bk_color);
+    for (i, &ch) in chars.iter().enumerate() {
+        let glyph = if (0x20..=0x7E).contains(&ch) {
+            &FONT_8X16[(ch - 0x20) as usize]
+        } else {
+            &FONT_8X16[(b'?' - 0x20) as usize]
+        };
+        let cell_x = x + (i as i32) * (TEXT_AVE_CHAR_WIDTH as i32);
+        for (r, &bits_row) in glyph.iter().enumerate() {
+            let py = y + r as i32;
+            if py < 0 || py >= height {
+                continue;
+            }
+            // Top-down (h<0): a linha 0 é a de cima. Bottom-up: a
+            // linha 0 fica no fim do buffer.
+            let row = if dib.h < 0 { py } else { height - 1 - py };
+            for col in 0..8i32 {
+                let px = cell_x + col;
+                if px < 0 || px >= dib.w {
+                    continue;
+                }
+                let on = bits_row & (0x80 >> col) != 0;
+                let color = if on {
+                    Some(fg)
+                } else if bk_mode == 2 {
+                    Some(bg)
+                } else {
+                    None
+                };
+                if let Some(c) = color {
+                    let addr = dib.bits
+                        .wrapping_add((row as u32).wrapping_mul(row_bytes))
+                        .wrapping_add((px * bytes_pp) as u32);
+                    let _ = ctx.memory_write_buf(addr, &c);
+                }
+            }
+        }
+    }
+    Ok(1)
+}
+
+/// Lê a string ANSI de um `TextOut`/`ExtTextOut`: `cb` caracteres
+/// (teto 4096); `cb < 0` lê até o NUL. Ponteiro NULL = vazia.
+fn text_chars_a(ctx: &mut dyn HleContext, s: u32, cb: i32) -> EmuResult<Vec<u8>> {
+    if s == 0 {
+        return Ok(Vec::new());
+    }
+    if cb < 0 {
+        return ctx.memory_read_cstr(s, 4096);
+    }
+    let n = (cb as usize).min(4096);
+    let mut buf = vec![0u8; n];
+    if n > 0 {
+        ctx.memory_read_buf(s, &mut buf)?;
+    }
+    Ok(buf)
+}
+
+/// Idem, UTF-16: unidades fora do ASCII viram '?' na rasterização.
+fn text_chars_w(ctx: &mut dyn HleContext, s: u32, cb: i32) -> EmuResult<Vec<u8>> {
+    if s == 0 {
+        return Ok(Vec::new());
+    }
+    let units = if cb < 0 {
+        ctx.memory_read_wide(s, 4096)?
+    } else {
+        let n = (cb as usize).min(4096);
+        let mut buf = vec![0u8; n * 2];
+        if n > 0 {
+            ctx.memory_read_buf(s, &mut buf)?;
+        }
+        buf.chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect()
+    };
+    Ok(units
+        .iter()
+        .map(|&u| if u < 0x80 { u as u8 } else { b'?' })
+        .collect())
+}
+
+/// `TextOutA(hdc, x, y, lpString, cbString)`.
+fn text_out_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hdc = ctx.arg32(0)?;
-    Ok(if hdc != 0 { 1 } else { 0 })
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let (s, cb) = (ctx.arg32(3)?, ctx.arg32(4)? as i32);
+    let chars = text_chars_a(ctx, s, cb)?;
+    rasterize_text(ctx, hdc, x, y, &chars)
+}
+
+/// `TextOutW(hdc, x, y, lpString, cbString)`.
+fn text_out_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let (s, cb) = (ctx.arg32(3)?, ctx.arg32(4)? as i32);
+    let chars = text_chars_w(ctx, s, cb)?;
+    rasterize_text(ctx, hdc, x, y, &chars)
+}
+
+/// `ExtTextOutA(hdc, x, y, fuOptions, lprc, lpString, cbCount, lpDx)`.
+/// É o call site do atlas de fonte do Bob Esponja (0x407936, um por
+/// glifo). `fuOptions`/`lprc`/`lpDx` são ignorados (sem clipping nem
+/// espaçamento por caractere — o avanço é o da métrica fixa).
+fn ext_text_out_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let (s, cb) = (ctx.arg32(5)?, ctx.arg32(6)? as i32);
+    let chars = text_chars_a(ctx, s, cb)?;
+    rasterize_text(ctx, hdc, x, y, &chars)
+}
+
+/// `ExtTextOutW(hdc, x, y, fuOptions, lprc, lpString, cbCount, lpDx)`.
+fn ext_text_out_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let hdc = ctx.arg32(0)?;
+    let x = ctx.arg32(1)? as i32;
+    let y = ctx.arg32(2)? as i32;
+    let (s, cb) = (ctx.arg32(5)?, ctx.arg32(6)? as i32);
+    let chars = text_chars_w(ctx, s, cb)?;
+    rasterize_text(ctx, hdc, x, y, &chars)
 }
 
 /// `int AddFontResourceA(LPCSTR lpszFilename)`: regista as fontes do
-/// arquivo e devolve o nº de fontes adicionadas. O HLE não tem
-/// rasterizador de fontes, então nada é carregado de verdade — mas o
-/// retorno é o contrato: o Bob Esponja (sb4.exe, call sites 0x40cc45/
+/// arquivo e devolve o nº de fontes adicionadas. O arquivo NÃO é
+/// carregado de verdade — a rasterização de texto usa a fonte bitmap
+/// embutida (`FONT_8X16`), não os .ttf/.pfb do jogo — mas o retorno
+/// é o contrato: o Bob Esponja (sb4.exe, call sites 0x40cc45/
 /// 0x40cc4c / 0x40cc53) CHECA o retorno (`test %eax,%eax`) e vai para
 /// o erro "could not load multiple file font" se for 0. Devolve 1 para
 /// qualquer caminho não-vazio e 0 só com ponteiro NULL ou string vazia.
