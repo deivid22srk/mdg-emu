@@ -206,6 +206,10 @@ pub struct Jit {
     resolve_fast_word_setup: core::cell::Cell<u64>,
     resolve_fast_word_patched: core::cell::Cell<u64>,
     resolve_fast_word_other: core::cell::Cell<u64>,
+    /// Anel (8) com os bl_addr dos últimos fast hits de elo remendado
+    /// (kind RK_OK) — diagnóstico perf3-dispatch (qual elo repete).
+    resolve_fast_bl_ring: core::cell::Cell<[u64; 8]>,
+    resolve_fast_bl_idx: core::cell::Cell<usize>,
     /// Descartes de bloco por época (auto-patch) e elos desfeitos.
     discard_epoch: core::cell::Cell<u64>,
     unpatch_restored: core::cell::Cell<u64>,
@@ -646,7 +650,14 @@ unsafe fn chain_resolve_inner(
                     RK_PATCHED => jit
                         .resolve_fast_patched
                         .set(jit.resolve_fast_patched.get() + 1),
-                    _ => jit.resolve_fast_ok.set(jit.resolve_fast_ok.get() + 1),
+                    _ => {
+                        jit.resolve_fast_ok.set(jit.resolve_fast_ok.get() + 1);
+                        let mut ring = jit.resolve_fast_bl_ring.get();
+                        ring[jit.resolve_fast_bl_idx.get() % 8] = bl_addr;
+                        jit.resolve_fast_bl_ring.set(ring);
+                        jit.resolve_fast_bl_idx
+                            .set(jit.resolve_fast_bl_idx.get() + 1);
+                    }
                 }
                 // Diagnóstico: o `b` em memória ainda aponta p/ o SETUP
                 // (o remendo não aconteceu/não valeu) ou já foi remendado
@@ -1790,6 +1801,8 @@ impl Jit {
             resolve_fast_word_setup: core::cell::Cell::new(0),
             resolve_fast_word_patched: core::cell::Cell::new(0),
             resolve_fast_word_other: core::cell::Cell::new(0),
+            resolve_fast_bl_ring: core::cell::Cell::new([0; 8]),
+            resolve_fast_bl_idx: core::cell::Cell::new(0),
             discard_epoch: core::cell::Cell::new(0),
             unpatch_restored: core::cell::Cell::new(0),
             dispatch_regalloc: core::cell::Cell::new(0),
@@ -2002,6 +2015,12 @@ impl Jit {
         )
     }
 
+    /// Anel com os bl_addr dos últimos fast hits de elo remendado —
+    /// diagnóstico (qual elo repete).
+    pub fn resolve_fast_bl_ring(&self) -> [u64; 8] {
+        self.resolve_fast_bl_ring.get()
+    }
+
     /// Descartes de bloco por época e elos desfeitos — diagnóstico.
     pub fn discard_stats(&self) -> (u64, u64) {
         (self.discard_epoch.get(), self.unpatch_restored.get())
@@ -2010,6 +2029,22 @@ impl Jit {
     /// Split amostrado (x1024) do regsync: (entrada, saída) em ns.
     pub fn regsync_split(&self) -> (u64, u64) {
         (self.prof_regs_sync_entry_ns, self.prof_regs_sync_exit_ns)
+    }
+
+    /// Diagnóstico perf3-dispatch: (eip, ptr, chain_ptr, chain_links) de
+    /// cada bloco compilado.
+    pub fn debug_blocks(&self) -> Vec<(u32, usize, usize, Vec<(usize, usize, usize, usize)>)> {
+        self.blocks
+            .iter()
+            .map(|b| {
+                (
+                    b.eip,
+                    b.ptr as usize,
+                    b.chain_ptr as usize,
+                    b.chain_links.clone(),
+                )
+            })
+            .collect()
     }
 
     /// Número de chunks de código (estatística; deve ficar pequeno).

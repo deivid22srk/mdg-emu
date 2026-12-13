@@ -2897,6 +2897,38 @@ fn emit_chain(
     asm.adr_x(X3, ((early_pos as i32) - (adr3_pos as i32)) * 4);
     let adr7_pos = asm.len();
     asm.adr_x(X7, ((setup_pos as i32) - (adr7_pos as i32)) * 4);
+    // Desvio inline p/ elo ja remendado (perf3-dispatch): o `b` antecipado
+    // pode estar remendado em memoria mas o TB do QEMU ainda executar o
+    // `b` velho -> o SETUP e alcancado mesmo com o elo remendado (26,4M
+    // chamadas/500M no Antz; o `ic ivau` do remendo nao invalida o TB em
+    // todos os casos — provado pelo log de TBs). Em vez de chamar o
+    // resolvedor, le o `b` em memoria (X3): se ja aponta p/ outro lugar
+    // que nao o SETUP, salta direto p/ o alvo — o mesmo alvo que o caminho
+    // rapido do resolvedor devolveria. Replica os efeitos laterais do
+    // caminho rapido: limpa W_DYN_EXIT; o wrote_mem/x87 do alvo vem do
+    // epilogo do proprio bloco (slots 20/47 — ver jit.rs, que ja cobre
+    // elos remendados que nao passam pelo resolvedor). Elos p/ alvo x87
+    // nunca sao remendados (veneno x87), entao o alvo aqui nunca tem x87.
+    // Se o `b` nao e um `b` ou ainda aponta p/ o SETUP, cai no resolvedor
+    // como antes. X8 e scratch (sem constante — ver aarch64.rs).
+    asm.ldr_w(8, X3, 0);
+    asm.lsr_imm_w(X9, 8, 26);
+    asm.cmp_imm_w(X9, 5);
+    let bne_pos = asm.len();
+    asm.b_cond(cond::NE, 0);
+    asm.sbfm_x(8, 8, 0, 25);
+    asm.cmp_imm_x(8, (setup_pos as i32 - early_pos as i32) as u32);
+    let beq_pos = asm.len();
+    asm.b_cond(cond::EQ, 0);
+    asm.lsl_imm_x(8, 8, 2);
+    asm.add_reg_x64(8, X3, 8);
+    asm.str_w(31, X0, W_DYN_EXIT * 4);
+    asm.ldr_x(X0, 31, 0);
+    asm.ldr_x(X1, 31, 8);
+    asm.ldr_x(X2, 31, 16);
+    asm.ldr_x(30, 31, 24);
+    asm.add_imm_x_sp(31, 31, 32);
+    asm.br_x(8);
     let bl_pos = asm.len();
     asm.bl(0); // placeholder; `compile` preenche com o TRAMPOLIM do chunk
     asm.mov_reg_x(X7, X0); // alvo -> X7
@@ -2911,6 +2943,8 @@ fn emit_chain(
     asm.patch_branch(early_pos, setup_pos);
     asm.patch_bcond(bhs_pos, ret_pos);
     asm.patch_bcond(cbz_pos, ret_pos);
+    asm.patch_bcond(bne_pos, bl_pos);
+    asm.patch_bcond(beq_pos, bl_pos);
     links.push((early_pos, setup_pos, bl_pos, ret_pos));
 }
 
