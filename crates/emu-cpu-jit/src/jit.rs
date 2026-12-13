@@ -289,7 +289,7 @@ pub struct Jit {
     /// Mix estático agregado de acessos explícitos à memória de TODOS os
     /// blocos traduzidos (ver `Block::mem_mix`): custo zero no caminho
     /// quente (só soma na tradução), despejado como `[memmix]`.
-    mem_mix_total: [u64; 28],
+    mem_mix_total: [u64; 40],
     /// Total de palavras de código gerado (soma de `code.len()` na
     /// tradução): mede o efeito estático de mudanças de codegen.
     code_words_total: u64,
@@ -314,6 +314,18 @@ pub struct Jit {
     /// Contagem dinâmica dos loads absolutos com `disp` > 0xFFFFFF
     /// (faixa R4 — slot 124..=125, `W_MEMCNT_ABS_R4` em `block.rs`).
     memcnt_r4_count: u64,
+    /// Contagem dinâmica LNEG/LPOS_NO DOBRÁVEL (`EMU_MEMCNT`, perf4
+    /// LNEG): [LNEG_FOLD_L, LPOS_FOLD_L, LNEG_FOLD_S, LPOS_FOLD_S] —
+    /// slots 126..=127 (`W_MEMCNT_LNEG_FOLD` em `block.rs`).
+    memcnt_lneg_fold_counts: [u64; 4],
+    /// Contagem dinâmica LNEG/LPOS_NO FORA do alcance do fold
+    /// (`EMU_MEMCNT`, perf4 LNEG): [LNEG_FAR_L, LPOS_FAR_L, LNEG_FAR_S,
+    /// LPOS_FAR_S] — slots 128..=129 (`W_MEMCNT_LNEG_FAR`).
+    memcnt_lneg_far_counts: [u64; 4],
+    /// Contagem dinâmica movzx/movsx LNEG/LPOS_NO (`EMU_MEMCNT`, perf4
+    /// LNEG): [ZX_LNEG_FOLD, ZX_LPOS_FOLD, ZX_LNEG_FAR, ZX_LPOS_FAR] —
+    /// slots 130..=131 (`W_MEMCNT_ZX`).
+    memcnt_zx_counts: [u64; 4],
     /// Histograma estático de endereços guest dos loads absolutos
     /// (sítios por endereço — ver `Block::labs_addrs`): concentração
     /// (poucos endereços quentes repetidos ou muitos?), despejado como
@@ -360,6 +372,13 @@ const W_MEMCNT: usize = 118;
 const W_MEMCNT_ABS: usize = 120;
 const W_MEMCNT_ABS_RNG: usize = 122;
 const W_MEMCNT_ABS_R4: usize = 124;
+/// Slots 126..=131 dos contadores dinâmicos LNEG/LPOS_NO (`EMU_MEMCNT`,
+/// perf4 LNEG — ver `block.rs`): 126..=127 = FOLD loads/stores,
+/// 128..=129 = FAR loads/stores, 130..=131 = movzx/movsx FOLD/FAR.
+/// Devem bater com `block.rs`.
+const W_MEMCNT_LNEG_FOLD: usize = 126;
+const W_MEMCNT_LNEG_FAR: usize = 128;
+const W_MEMCNT_ZX: usize = 130;
 /// Slot 47 (`W_CHAIN_X87`): algum bloco da cadeia executou insn x87
 /// (ver `block.rs`). Deve bater com `block.rs`.
 #[allow(dead_code)]
@@ -419,7 +438,10 @@ const W_SAVED_MARK: usize = 46;
 /// perf3) — fora do layout original, p/ não colidir com nada (ver `W_MEMCNT`).
 /// Slots 120..=125: contadores dinâmicos absolutos (`EMU_MEMCNT`, perf3
 /// LABS — ver `W_MEMCNT_ABS*`): totais por tamanho + faixas de `disp`.
-const REGARRAY_LEN: usize = 126;
+/// Slots 126..=131: contadores dinâmicos LNEG/LPOS_NO (`EMU_MEMCNT`,
+/// perf4 LNEG — ver `W_MEMCNT_LNEG_FOLD`/`W_MEMCNT_LNEG_FAR`/
+/// `W_MEMCNT_ZX`): FOLD/FAR loads/stores + movzx/movsx.
+const REGARRAY_LEN: usize = 132;
 /// Slots 104..=117: endereços das funções libm usadas pelas transcendentais
 /// x87 (`emit_libm_call` em `block.rs`) e pelo `fprem` (`fmod`): sin, cos,
 /// tan, atan2, log2, exp2, fmod — cada uma um `u64` em 2 slots
@@ -2072,7 +2094,7 @@ impl Jit {
             prof_natbk_ns: [0; 5],
             prof_natbk_n: [0; 5],
             prof_natbk_cov: [0; 5],
-            mem_mix_total: [0; 28],
+            mem_mix_total: [0; 40],
             code_words_total: 0,
             translated_insn_total: 0,
             memcnt: false,
@@ -2080,6 +2102,9 @@ impl Jit {
             memcnt_abs_counts: [0; 4],
             memcnt_rng_counts: [0; 4],
             memcnt_r4_count: 0,
+            memcnt_lneg_fold_counts: [0; 4],
+            memcnt_lneg_far_counts: [0; 4],
+            memcnt_zx_counts: [0; 4],
             labs_addr_total: std::collections::HashMap::new(),
             blockhist: false,
             blockhist_counts: Vec::new(),
@@ -2185,6 +2210,27 @@ impl Jit {
         self.memcnt_r4_count
     }
 
+    /// Totais dinâmicos LNEG/LPOS_NO DOBRÁVEIS (`EMU_MEMCNT`, perf4
+    /// LNEG): [LNEG_FOLD_L, LPOS_FOLD_L, LNEG_FOLD_S, LPOS_FOLD_S] —
+    /// loads/stores de `load_op`/`store_op` dentro do alcance do fold
+    /// `ADD`/`SUB` imediato.
+    pub fn memcnt_lneg_fold_stats(&self) -> [u64; 4] {
+        self.memcnt_lneg_fold_counts
+    }
+
+    /// Totais dinâmicos LNEG/LPOS_NO FORA do alcance do fold
+    /// (`EMU_MEMCNT`, perf4 LNEG): [LNEG_FAR_L, LPOS_FAR_L, LNEG_FAR_S,
+    /// LPOS_FAR_S].
+    pub fn memcnt_lneg_far_stats(&self) -> [u64; 4] {
+        self.memcnt_lneg_far_counts
+    }
+
+    /// Totais dinâmicos movzx/movsx LNEG/LPOS_NO (`EMU_MEMCNT`, perf4
+    /// LNEG): [ZX_LNEG_FOLD, ZX_LPOS_FOLD, ZX_LNEG_FAR, ZX_LPOS_FAR].
+    pub fn memcnt_zx_stats(&self) -> [u64; 4] {
+        self.memcnt_zx_counts
+    }
+
     /// Histograma estático de endereços guest dos loads absolutos
     /// (sítios por endereço — ver `Block::labs_addrs`). O chamador
     /// ordena (top 20) p/ o despejo `[labsaddrs]`.
@@ -2256,9 +2302,12 @@ impl Jit {
     /// blocos traduzidos: [L4ok L4no L12ok L12no S4ok S4no S12ok S12no
     /// Lidx Sidx LDR4 LDR2 LDR1 LPOS_NO LNEG LABS
     /// ABS4_NEG ABS4_R1 ABS4_R2 ABS4_R3 ABS4_R4
-    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12]
+    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12
+    /// LNEG_FOLD LNEG_FAR LPOS_FOLD LPOS_FAR
+    /// SLNEG_FOLD SLNEG_FAR SLPOS_FOLD SLPOS_FAR
+    /// ZX_LNEG_FOLD ZX_LNEG_FAR ZX_LPOS_FOLD ZX_LPOS_FAR]
     /// (ver `Block::mem_mix`).
-    pub fn mem_mix_stats(&self) -> [u64; 28] {
+    pub fn mem_mix_stats(&self) -> [u64; 40] {
         self.mem_mix_total
     }
 
@@ -3050,6 +3099,28 @@ impl Jit {
             self.memcnt_rng_counts[2] += (rng >> 32) & 0xFFFF;
             self.memcnt_rng_counts[3] += (rng >> 48) & 0xFFFF;
             self.memcnt_r4_count += regarray[W_MEMCNT_ABS_R4] as u64;
+            // Contadores LNEG/LPOS_NO (perf4 LNEG): FOLD/FAR
+            // loads/stores + movzx/movsx — ver `block.rs`
+            // (`pack_mem_mix_lneg_fold`/`pack_mem_mix_lneg_far`/
+            // `pack_mem_mix_zx`).
+            let lfold = regarray[W_MEMCNT_LNEG_FOLD] as u64
+                | ((regarray[W_MEMCNT_LNEG_FOLD + 1] as u64) << 32);
+            self.memcnt_lneg_fold_counts[0] += lfold & 0xFFFF;
+            self.memcnt_lneg_fold_counts[1] += (lfold >> 16) & 0xFFFF;
+            self.memcnt_lneg_fold_counts[2] += (lfold >> 32) & 0xFFFF;
+            self.memcnt_lneg_fold_counts[3] += (lfold >> 48) & 0xFFFF;
+            let lfar = regarray[W_MEMCNT_LNEG_FAR] as u64
+                | ((regarray[W_MEMCNT_LNEG_FAR + 1] as u64) << 32);
+            self.memcnt_lneg_far_counts[0] += lfar & 0xFFFF;
+            self.memcnt_lneg_far_counts[1] += (lfar >> 16) & 0xFFFF;
+            self.memcnt_lneg_far_counts[2] += (lfar >> 32) & 0xFFFF;
+            self.memcnt_lneg_far_counts[3] += (lfar >> 48) & 0xFFFF;
+            let zx = regarray[W_MEMCNT_ZX] as u64
+                | ((regarray[W_MEMCNT_ZX + 1] as u64) << 32);
+            self.memcnt_zx_counts[0] += zx & 0xFFFF;
+            self.memcnt_zx_counts[1] += (zx >> 16) & 0xFFFF;
+            self.memcnt_zx_counts[2] += (zx >> 32) & 0xFFFF;
+            self.memcnt_zx_counts[3] += (zx >> 48) & 0xFFFF;
         }
         if prof_sample {
             let b = if block_regalloc {
@@ -3314,7 +3385,7 @@ impl Jit {
         chain_offset: u32,
         regalloc: bool,
         chain_links: &[(usize, usize, usize, usize)],
-        mem_mix: [u64; 28],
+        mem_mix: [u64; 40],
         labs_addrs: &[u32],
         blockhist_slot: u32,
     ) -> Result<usize, JitError> {
@@ -3478,6 +3549,10 @@ impl Drop for Jit {
 ///   (`emit_memcnt_add_at`); sem o zero, o contador acumularia o
 ///   valor obsoleto do despacho anterior (o quadro de pilha é
 ///   reutilizado) e os `[memcnt2]`/`[memcnt3]` viriam errados.
+/// * 126..=131 (contadores LNEG/LPOS_NO, perf4 LNEG —
+///   `W_MEMCNT_LNEG_FOLD`, `W_MEMCNT_LNEG_FAR`, `W_MEMCNT_ZX`):
+///   zerados aqui pelo mesmo motivo (os `[memcnt4]`/`[memcnt5]`/
+///   `[memcnt6]` viriam errados).
 ///
 /// Como o array é `MaybeUninit`, um slot esquecido aqui leria o valor
 /// obsoleto do despacho anterior (o mesmo quadro de pilha é reutilizado)
@@ -3489,9 +3564,10 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     // sobre o array não-inicializado é válido; cada slot é escrito
     // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
-    // Os 17 slots que precisam começar em 0 (o LLVM os empacota em
+    // Os 23 slots que precisam começar em 0 (o LLVM os empacota em
     // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98/103, STR XZR
     // p/ 118..=119 — mais os 6 dos contadores absolutos, perf3 LABS,
+    // e os 6 dos contadores LNEG/LPOS_NO, perf4 LNEG,
     // que o epílogo/stub também lê antes de escrever).
     a[W_KIND] = 0;
     a[W_FAULT_INFO] = 0;
@@ -3510,6 +3586,12 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     a[W_MEMCNT_ABS_RNG + 1] = 0;
     a[W_MEMCNT_ABS_R4] = 0;
     a[W_MEMCNT_ABS_R4 + 1] = 0;
+    a[W_MEMCNT_LNEG_FOLD] = 0;
+    a[W_MEMCNT_LNEG_FOLD + 1] = 0;
+    a[W_MEMCNT_LNEG_FAR] = 0;
+    a[W_MEMCNT_LNEG_FAR + 1] = 0;
+    a[W_MEMCNT_ZX] = 0;
+    a[W_MEMCNT_ZX + 1] = 0;
     a[0] = regs.eax;
     a[1] = regs.ecx;
     a[2] = regs.edx;

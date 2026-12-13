@@ -59,7 +59,10 @@ pub mod cond {
 }
 
 /// Buffer de instruções AArch64 (uma palavra de 32 bits cada).
-#[derive(Default)]
+///
+/// `Default` manual (não derivado): `mem_mix` é `[u64; 40]` e o `Default`
+/// derivado de arrays só existe até 32 — `Self::new()` já cobre todos os
+/// campos.
 pub struct Asm {
     pub code: Vec<u32>,
     /// Cache somente-leitura de base/índice de EA (ver `block.rs`):
@@ -74,7 +77,10 @@ pub struct Asm {
     /// LDUR cobre): [L4ok L4no L12ok L12no S4ok S4no S12ok S12no Lidx Sidx
     /// LDR4 LDR2 LDR1 LPOS_NO LNEG LABS
     /// ABS4_NEG ABS4_R1 ABS4_R2 ABS4_R3 ABS4_R4
-    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12]
+    /// ABS12_NEG ABS12_R1 ABS12_R2 ABS12_R3 ABS12_R4 SABS4 SABS12
+    /// LNEG_FOLD LNEG_FAR LPOS_FOLD LPOS_FAR
+    /// SLNEG_FOLD SLNEG_FAR SLPOS_FOLD SLPOS_FAR
+    /// ZX_LNEG_FOLD ZX_LNEG_FAR ZX_LPOS_FOLD ZX_LPOS_FAR]
     /// — `ok` = elegível à forma LDUR/STUR estendida (sem índice, disp em
     /// [-256, 255]); `4`/`12` = tamanho 4 / 1-2 bytes; `idx` = com índice.
     /// Os 6 últimos são só de LOADS (diagnóstico da forma `LDR` com offset
@@ -89,16 +95,30 @@ pub struct Asm {
     /// e `LDR` direto p/ parte dela; R2 (≤0xFFFF) = `MOVZ` (1 insn);
     /// R3 (≤0xFFFFFF) = 2× `ADD` imediato; R4 (>0xFFFFFF) = fora do
     /// imediato (só o `MOVZ`+`MOVK`); NEG = endereço ≥ 0x80000000.
-    /// `SABS4`/`SABS12` = stores absolutos por tamanho. Diagnóstico de
-    /// tradução (custo zero no caminho quente): agregado pelo `Jit` e
-    /// despejado como `[memmix]`/`[ldrmix]`/`[labshist]` sob `EMU_PROF`.
-    pub mem_mix: [u64; 28],
+    /// `SABS4`/`SABS12` = stores absolutos por tamanho. Os 12 últimos
+    /// (diagnóstico perf4 LNEG, ver `MIX_*_FOLD`/`MIX_*_FAR` em
+    /// `block.rs`) detalham LNEG/LPOS_NO por COBERTURA do fold
+    /// `ADD`/`SUB` imediato: `FOLD` = disp em [-0xFFFFFF, -257] (negativo)
+    /// ou (255, 0xFFFFFF] (positivo, fora da forma `LDR` p/ loads — p/
+    /// stores e movzx/movsx não há forma `LDR`, então todo disp > 255
+    /// conta); `FAR` = além de ±0xFFFFFF (o fold de 2 insns não alcança).
+    /// `S*` = stores (`store_op`); `ZX_*` = fontes `Mem` de
+    /// movzx/movsx. Diagnóstico de tradução (custo zero no caminho
+    /// quente): agregado pelo `Jit` e despejado como `[memmix]`/
+    /// `[ldrmix]`/`[labshist]`/`[ldrmix2]` sob `EMU_PROF`.
+    pub mem_mix: [u64; 40],
     /// Endereços guest (`disp` como `u32`) de cada load absoluto deste
     /// bloco, na ordem de tradução (diagnóstico perf3 LABS: concentração
     /// — poucos endereços quentes repetidos ou muitos?). Agregado pelo
     /// `Jit` num histograma e despejado como `[labsaddrs]` (top 20) sob
     /// `EMU_PROF`. Custo zero no caminho quente (só tradução).
     pub labs_addrs: Vec<u32>,
+}
+
+impl Default for Asm {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Asm {
@@ -108,7 +128,7 @@ impl Asm {
             code: Vec::new(),
             ea_base: None,
             ea_index: None,
-            mem_mix: [0; 28],
+            mem_mix: [0; 40],
             labs_addrs: Vec::new(),
         }
     }

@@ -6179,6 +6179,15 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     "[ldrmix] LDR4={} LDR2={} LDR1={} LPOS_NO={} LNEG={} LABS={}",
                     m[10], m[11], m[12], m[13], m[14], m[15]
                 );
+                // Baldes LNEG/LPOS_NO por cobertura do fold (diagnóstico
+                // perf4 LNEG): FOLD = o `ADD`/`SUB` imediato cobre (disp
+                // em [-0xFFFFFF, -257] ou (255, 0xFFFFFF]); FAR = além de
+                // ±0xFFFFFF. `S*` = stores, `ZX_*` = movzx/movsx (ver
+                // `Block::mem_mix`).
+                eprintln!(
+                    "[ldrmix2] LNEG_FOLD={} LNEG_FAR={} LPOS_FOLD={} LPOS_FAR={} SLNEG_FOLD={} SLNEG_FAR={} SLPOS_FOLD={} SLPOS_FAR={} ZX_LNEG_FOLD={} ZX_LNEG_FAR={} ZX_LPOS_FOLD={} ZX_LPOS_FAR={}",
+                    m[28], m[29], m[30], m[31], m[32], m[33], m[34], m[35], m[36], m[37], m[38], m[39]
+                );
                 // Baldes LABS (diagnóstico perf3): loads absolutos por
                 // faixa de `disp` × tamanho + stores absolutos por
                 // tamanho (ver `Block::mem_mix`).
@@ -6305,6 +6314,42 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         .map(|(eip, _, _, _, _)| format!("0x{eip:08x}"))
                         .collect();
                     eprintln!("[blockhist-hot] {}", hot_s.join(" "));
+                }
+                // Contagem dinâmica LNEG/LPOS_NO (`EMU_MEMCNT`, perf4
+                // LNEG): FOLD = dentro do alcance do fold `ADD`/`SUB`
+                // imediato; FAR = além de ±0xFFFFFF; `ZX_*` = movzx/movsx.
+                let lf = j.memcnt_lneg_fold_stats();
+                if lf.iter().any(|&v| v != 0) {
+                    eprintln!(
+                        "[memcnt4] LNEG_FOLD_L={} LPOS_FOLD_L={} LNEG_FOLD_S={} LPOS_FOLD_S={} total_fold={}",
+                        lf[0],
+                        lf[1],
+                        lf[2],
+                        lf[3],
+                        lf.iter().sum::<u64>()
+                    );
+                }
+                let lfar = j.memcnt_lneg_far_stats();
+                if lfar.iter().any(|&v| v != 0) {
+                    eprintln!(
+                        "[memcnt5] LNEG_FAR_L={} LPOS_FAR_L={} LNEG_FAR_S={} LPOS_FAR_S={} total_far={}",
+                        lfar[0],
+                        lfar[1],
+                        lfar[2],
+                        lfar[3],
+                        lfar.iter().sum::<u64>()
+                    );
+                }
+                let zx = j.memcnt_zx_stats();
+                if zx.iter().any(|&v| v != 0) {
+                    eprintln!(
+                        "[memcnt6] ZX_LNEG_FOLD={} ZX_LPOS_FOLD={} ZX_LNEG_FAR={} ZX_LPOS_FAR={} total_zx={}",
+                        zx[0],
+                        zx[1],
+                        zx[2],
+                        zx[3],
+                        zx.iter().sum::<u64>()
+                    );
                 }
             }
         }

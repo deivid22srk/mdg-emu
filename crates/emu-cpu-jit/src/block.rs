@@ -104,7 +104,7 @@ pub struct Block {
     pub regalloc: bool,
     /// Mix estático de acessos explícitos à memória deste bloco
     /// (`load_op`/`store_op` — ver `Asm::mem_mix` em `aarch64.rs`).
-    pub mem_mix: [u64; 28],
+    pub mem_mix: [u64; 40],
     /// Endereços guest de cada load absoluto deste bloco (ver
     /// `Asm::labs_addrs` em `aarch64.rs`).
     pub labs_addrs: Vec<u32>,
@@ -264,7 +264,7 @@ const W_MEMCNT: u32 = 118;
 /// 16 bits: L4 | L12<<16 | S4<<32 | S12<<48 (tamanhos 4 / 1-2 bytes;
 /// L/S = load/store). Saturado em 0xFFFF por pista (um bloco não chega
 /// nem perto: o limite da cadeia é 1024 insn por despacho).
-fn pack_mem_mix(mix: &[u64; 28]) -> u64 {
+fn pack_mem_mix(mix: &[u64; 40]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
     let l4 = sat(mix[MIX_L4_OK] + mix[MIX_L4_NO]);
     let l12 = sat(mix[MIX_L12_OK] + mix[MIX_L12_NO]);
@@ -277,7 +277,7 @@ fn pack_mem_mix(mix: &[u64; 28]) -> u64 {
 /// 16 bits: LABS4 | LABS12<<16 | SABS4<<32 | SABS12<<48 (diagnóstico
 /// perf3 LABS — o volume dinâmico de acessos absolutos por tamanho;
 /// despejado como `[memcnt2]`).
-fn pack_mem_mix_abs(mix: &[u64; 28]) -> u64 {
+fn pack_mem_mix_abs(mix: &[u64; 40]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
     let labs4 = sat(
         mix[MIX_ABS4_NEG]
@@ -304,7 +304,7 @@ fn pack_mem_mix_abs(mix: &[u64; 28]) -> u64 {
 /// às dos baldes estáticos (`MIX_ABS*_R*`): é o que decide qual forma
 /// do fix cobre qual fração do volume executado (não só dos sítios).
 /// Despejado como `[memcnt3]`.
-fn pack_mem_mix_abs_rng(mix: &[u64; 28]) -> u64 {
+fn pack_mem_mix_abs_rng(mix: &[u64; 40]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
     let neg = sat(mix[MIX_ABS4_NEG] + mix[MIX_ABS12_NEG]);
     let r1 = sat(mix[MIX_ABS4_R1] + mix[MIX_ABS12_R1]);
@@ -315,18 +315,57 @@ fn pack_mem_mix_abs_rng(mix: &[u64; 28]) -> u64 {
 
 /// Quinta faixa (R4, `disp` > 0xFFFFFF) dos loads absolutos, numa pista
 /// só (o resto da palavra fica 0 — reserva p/ faixas futuras).
-fn pack_mem_mix_abs_r4(mix: &[u64; 28]) -> u64 {
+fn pack_mem_mix_abs_r4(mix: &[u64; 40]) -> u64 {
     (mix[MIX_ABS4_R4] + mix[MIX_ABS12_R4]).min(0xFFFF)
 }
 
-/// As 4 palavras empacotadas de uma vez (p/ os stubs de `jcc`: o
+/// Empacota o volume LNEG/LPOS_NO DOBRÁVEL de um bloco/prefixo em 4
+/// pistas de 16 bits: LNEG_FOLD_L | LPOS_FOLD_L<<16 | LNEG_FOLD_S<<32 |
+/// LPOS_FOLD_S<<48 (loads/stores de `load_op`/`store_op` dentro do
+/// alcance do fold `ADD`/`SUB` imediato — diagnóstico perf4 LNEG).
+/// Despejado como `[memcnt4]`.
+fn pack_mem_mix_lneg_fold(mix: &[u64; 40]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    sat(mix[MIX_LNEG_FOLD])
+        | (sat(mix[MIX_LPOS_FOLD]) << 16)
+        | (sat(mix[MIX_SLNEG_FOLD]) << 32)
+        | (sat(mix[MIX_SLPOS_FOLD]) << 48)
+}
+
+/// Empacota o volume LNEG/LPOS_NO FORA do alcance do fold em 4 pistas
+/// de 16 bits: LNEG_FAR_L | LPOS_FAR_L<<16 | LNEG_FAR_S<<32 |
+/// LPOS_FAR_S<<48 (o fold de 2 insns não alcança; fica no EA completo).
+/// Despejado como `[memcnt5]`.
+fn pack_mem_mix_lneg_far(mix: &[u64; 40]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    sat(mix[MIX_LNEG_FAR])
+        | (sat(mix[MIX_LPOS_FAR]) << 16)
+        | (sat(mix[MIX_SLNEG_FAR]) << 32)
+        | (sat(mix[MIX_SLPOS_FAR]) << 48)
+}
+
+/// Empacota o volume movzx/movsx LNEG/LPOS_NO em 4 pistas de 16 bits:
+/// ZX_LNEG_FOLD | ZX_LPOS_FOLD<<16 | ZX_LNEG_FAR<<32 | ZX_LPOS_FAR<<48.
+/// Despejado como `[memcnt6]`.
+fn pack_mem_mix_zx(mix: &[u64; 40]) -> u64 {
+    let sat = |v: u64| v.min(0xFFFF);
+    sat(mix[MIX_ZX_LNEG_FOLD])
+        | (sat(mix[MIX_ZX_LPOS_FOLD]) << 16)
+        | (sat(mix[MIX_ZX_LNEG_FAR]) << 32)
+        | (sat(mix[MIX_ZX_LPOS_FAR]) << 48)
+}
+
+/// As 7 palavras empacotadas de uma vez (p/ os stubs de `jcc`: o
 /// snapshot do prefixo até o salto vale p/ todas).
-fn pack_memcnt_all(mix: &[u64; 28]) -> (u64, u64, u64, u64) {
+fn pack_memcnt_all(mix: &[u64; 40]) -> (u64, u64, u64, u64, u64, u64, u64) {
     (
         pack_mem_mix(mix),
         pack_mem_mix_abs(mix),
         pack_mem_mix_abs_rng(mix),
         pack_mem_mix_abs_r4(mix),
+        pack_mem_mix_lneg_fold(mix),
+        pack_mem_mix_lneg_far(mix),
+        pack_mem_mix_zx(mix),
     )
 }
 
@@ -341,7 +380,10 @@ fn emit_memcnt_add(asm: &mut Asm, packed: u64) {
 /// `u32` consecutivos). Mesmas condições que `emit_memcnt_add`.
 /// Slots: 118 = mix geral, 120 = totais absolutos (`W_MEMCNT_ABS`),
 /// 122 = faixas R0..R3 (`W_MEMCNT_ABS_RNG`), 124 = faixa R4
-/// (`W_MEMCNT_ABS_R4`).
+/// (`W_MEMCNT_ABS_R4`), 126 = LNEG/LPOS_NO dobrável
+/// (`W_MEMCNT_LNEG_FOLD`), 128 = LNEG/LPOS_NO fora do alcance
+/// (`W_MEMCNT_LNEG_FAR`), 130 = movzx/movsx LNEG/LPOS_NO
+/// (`W_MEMCNT_ZX`).
 fn emit_memcnt_add_at(asm: &mut Asm, packed: u64, slot: u32) {
     if packed == 0 || !MEMCNT_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -360,6 +402,16 @@ fn emit_memcnt_add_at(asm: &mut Asm, packed: u64, slot: u32) {
 const W_MEMCNT_ABS: u32 = 120;
 const W_MEMCNT_ABS_RNG: u32 = 122;
 const W_MEMCNT_ABS_R4: u32 = 124;
+
+/// Slots dos contadores dinâmicos LNEG/LPOS_NO (`EMU_MEMCNT`, perf4
+/// LNEG): 126..=127 = `[memcnt4]` (FOLD loads/stores),
+/// 128..=129 = `[memcnt5]` (FAR loads/stores), 130..=131 = `[memcnt6]`
+/// (movzx/movsx FOLD/FAR). Fora do layout original (ver `W_MEMCNT`);
+/// `REGARRAY_LEN` sobe p/ 132 (ver `jit.rs`). Custo zero sem a env
+/// (nada é emitido).
+const W_MEMCNT_LNEG_FOLD: u32 = 126;
+const W_MEMCNT_LNEG_FAR: u32 = 128;
+const W_MEMCNT_ZX: u32 = 130;
 
 /// Slot 20 (`W_CHAIN_WROTE_MEM`): flag pegajoso (1) gravado no epílogo /
 /// stub de `jcc` de cada bloco da cadeia que escreve na memória do guest.
@@ -704,7 +756,8 @@ pub fn translate(
     let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
-    let mut jcc_stubs: Vec<(usize, u32, u32, (u64, u64, u64, u64))> = Vec::new();
+    let mut jcc_stubs: Vec<(usize, u32, u32, (u64, u64, u64, u64, u64, u64, u64))> =
+        Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
 
@@ -1642,12 +1695,24 @@ pub fn translate(
     // slot 14 a cada bloco p/ o caminho de fault (`covered`).
     asm.add_imm_w(X_COUNT, X_COUNT, count);
     // Contador dinâmico de acessos (`EMU_MEMCNT`, ver `W_MEMCNT`):
-    // mix geral + totais absolutos + faixas (perf3 LABS).
-    let (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4) = pack_memcnt_all(&asm.mem_mix);
+    // mix geral + totais absolutos + faixas (perf3 LABS) + LNEG/LPOS_NO
+    // FOLD/FAR + movzx/movsx (perf4 LNEG).
+    let (
+        memcnt_packed,
+        memcnt_abs,
+        memcnt_rng,
+        memcnt_r4,
+        memcnt_lneg_fold,
+        memcnt_lneg_far,
+        memcnt_zx,
+    ) = pack_memcnt_all(&asm.mem_mix);
     emit_memcnt_add(&mut asm, memcnt_packed);
     emit_memcnt_add_at(&mut asm, memcnt_abs, W_MEMCNT_ABS);
     emit_memcnt_add_at(&mut asm, memcnt_rng, W_MEMCNT_ABS_RNG);
     emit_memcnt_add_at(&mut asm, memcnt_r4, W_MEMCNT_ABS_R4);
+    emit_memcnt_add_at(&mut asm, memcnt_lneg_fold, W_MEMCNT_LNEG_FOLD);
+    emit_memcnt_add_at(&mut asm, memcnt_lneg_far, W_MEMCNT_LNEG_FAR);
+    emit_memcnt_add_at(&mut asm, memcnt_zx, W_MEMCNT_ZX);
     // Flag pegajoso de escrita na memória (ver `W_CHAIN_WROTE_MEM`): se
     // este bloco escreveu, marca 1 — o próximo bloco da cadeia não limpa.
     if writes_mem {
@@ -1671,8 +1736,12 @@ pub fn translate(
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
-    for (branch_pos, target, executed, (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4)) in
-        jcc_stubs
+    for (
+        branch_pos,
+        target,
+        executed,
+        (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4, memcnt_lneg_fold, memcnt_lneg_far, memcnt_zx),
+    ) in jcc_stubs
     {
         let stub = asm.len();
         // Só as instruções até este `jcc` executaram (soma ao contador
@@ -1684,6 +1753,9 @@ pub fn translate(
         emit_memcnt_add_at(&mut asm, memcnt_abs, W_MEMCNT_ABS);
         emit_memcnt_add_at(&mut asm, memcnt_rng, W_MEMCNT_ABS_RNG);
         emit_memcnt_add_at(&mut asm, memcnt_r4, W_MEMCNT_ABS_R4);
+        emit_memcnt_add_at(&mut asm, memcnt_lneg_fold, W_MEMCNT_LNEG_FOLD);
+        emit_memcnt_add_at(&mut asm, memcnt_lneg_far, W_MEMCNT_LNEG_FAR);
+        emit_memcnt_add_at(&mut asm, memcnt_zx, W_MEMCNT_ZX);
         // Idem ao epílogo: as instruções até o `jcc` podem ter escrito.
         if writes_mem {
             asm.mov_imm_w(X10, 1);
@@ -4582,6 +4654,9 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     }
                 }
                 Operand::Mem(m) => {
+                    // Contagem p/ o diagnóstico perf4 LNEG (baldes
+                    // `ZX_*` — o resto do `[memmix]` não cobre movzx/movsx).
+                    count_mem_zx(asm, m);
                     // Absoluto com disp em [0, 0xFFFFFF]: mesma forma
                     // `ADD` imediato do fix perf3 LABS (ver `load_op`).
                     // Não passa por `count_mem` (fora do escopo do
@@ -6241,6 +6316,51 @@ const MIX_ABS12_R4: usize = 25;
 /// volume de stores decide se a forma simétrica vale a pena).
 const MIX_SABS4: usize = 26;
 const MIX_SABS12: usize = 27;
+/// LNEG/LPOS_NO por cobertura do fold `ADD`/`SUB` imediato (diagnóstico
+/// perf4 LNEG): `FOLD` = o candidato cobre (2 insns no máximo — disp em
+/// [-0xFFFFFF, -257] ou (255, 0xFFFFFF]); `FAR` = além de ±0xFFFFFF (o
+/// fold de 2 insns não alcança; fica no EA completo). Cada família ocupa
+/// 4 baldes seguidos (NEG_FOLD, NEG_FAR, POS_FOLD, POS_FAR): loads
+/// (`L*`, 28..=31), stores (`S*`, 32..=35 — `store_op` não tem forma
+/// `LDR`, então todo disp > 255 conta) e fontes `Mem` de movzx/movsx
+/// (`ZX_*`, 36..=39 — idem sem forma `LDR`/`LDUR`).
+const MIX_LNEG_FOLD: usize = 28;
+const MIX_LNEG_FAR: usize = 29;
+const MIX_LPOS_FOLD: usize = 30;
+const MIX_LPOS_FAR: usize = 31;
+const MIX_SLNEG_FOLD: usize = 32;
+const MIX_SLNEG_FAR: usize = 33;
+const MIX_SLPOS_FOLD: usize = 34;
+const MIX_SLPOS_FAR: usize = 35;
+const MIX_ZX_LNEG_FOLD: usize = 36;
+const MIX_ZX_LNEG_FAR: usize = 37;
+const MIX_ZX_LPOS_FOLD: usize = 38;
+const MIX_ZX_LPOS_FAR: usize = 39;
+/// Alcance do fold `ADD`/`SUB` imediato (2 insns: imm12 + imm12 LSL #12).
+const FOLD_DISP_MAX: i32 = 0xFF_FFFF;
+
+/// Balde FOLD/FAR de um acesso `[base+disp]` sem índice (diagnóstico
+/// perf4 LNEG): `None` se o disp está no alcance do LDUR ([-256, 255])
+/// ou, p/ loads (`family` 0), na forma `LDR` (já rápida). `family`: 0 =
+/// loads (`L*`), 1 = stores (`S*`), 2 = movzx/movsx (`ZX_*`); stores e
+/// movzx/movsx não têm forma `LDR`, então todo disp > 255 conta p/ eles.
+fn lneg_fold_bucket(m: &MemOperand, family: usize) -> Option<usize> {
+    if m.base.is_none() || m.index.is_some() {
+        return None;
+    }
+    if (-256..=255).contains(&m.disp) {
+        return None;
+    }
+    if family == 0 && m.disp > 255 && mem_ldr_form(m).is_some() {
+        return None;
+    }
+    let base = MIX_LNEG_FOLD + family * 4;
+    Some(if m.disp < -256 {
+        base + if m.disp >= -FOLD_DISP_MAX { 0 } else { 1 }
+    } else {
+        base + if m.disp <= FOLD_DISP_MAX { 2 } else { 3 }
+    })
+}
 
 /// Faixa de `disp` de um acesso absoluto (ver `MIX_ABS*_R*`): 0 = NEG,
 /// 1 = R1, 2 = R2, 3 = R3, 4 = R4.
@@ -6307,6 +6427,11 @@ fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
             asm.mem_mix[i] += 1;
         }
     }
+    // Baldes LNEG/LPOS_NO por cobertura do fold (diagnóstico perf4):
+    // loads e stores de `load_op`/`store_op` com base e sem índice.
+    if let Some(i) = lneg_fold_bucket(m, if is_store { 1 } else { 0 }) {
+        asm.mem_mix[i] += 1;
+    }
     // Baldes LABS (diagnóstico perf3): absoluto sem índice, por faixa
     // de `disp` × tamanho (loads) e por tamanho (stores). O `disp`
     // aqui é o endereço guest absoluto (base `None`).
@@ -6319,6 +6444,15 @@ fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
             asm.mem_mix[base_idx + r] += 1;
             asm.labs_addrs.push(m.disp as u32);
         }
+    }
+}
+
+/// Conta UMA fonte `Mem` de movzx/movsx no mix estático (diagnóstico
+/// perf4 LNEG): só os baldes `ZX_*` — o resto do `[memmix]` não cobre
+/// movzx/movsx (ver o braço `Movzx`/`Movsx`).
+fn count_mem_zx(asm: &mut Asm, m: &MemOperand) {
+    if let Some(i) = lneg_fold_bucket(m, 2) {
+        asm.mem_mix[i] += 1;
     }
 }
 
