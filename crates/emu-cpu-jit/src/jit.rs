@@ -102,18 +102,17 @@ pub struct Jit {
     #[cfg(target_arch = "aarch64")]
     chunk_used: usize,
     /// Chunks de código QUENTE (PGO, perf4 icache): blocos cujo `eip`
-    /// está em `hot_eips` são alocados aqui, contíguos, em vez de no
-    /// chunk frio — ver `alloc_code`. Só existe com
-    /// `EMU_BLOCKHIST_HOT` (perfil de um run anterior).
+    /// está em `hot_eips[t]` são alocados no tier `t`, contíguos aos
+    /// outros blocos do mesmo tier — ver `alloc_code` e
+    /// `HOT_TIER1_N`/`HOT_TIER2_N`. Só existe com `EMU_BLOCKHIST_HOT`
+    /// (perfil de um run anterior).
     #[cfg(target_arch = "aarch64")]
-    hot_chunks: Vec<ExecChunk>,
-    /// Offset livre dentro do chunk quente atual.
+    hot_chunks: [HotTier; 3],
+    /// EIPs do conjunto quente por tier (`EMU_BLOCKHIST_HOT`, perf4
+    /// icache): lido do arquivo de perfil no `Jit::new` (ordem de
+    /// execuções — ver `load_hot_eips`). Vazio = sem PGO.
     #[cfg(target_arch = "aarch64")]
-    hot_chunk_used: usize,
-    /// EIPs do conjunto quente (`EMU_BLOCKHIST_HOT`, perf4 icache):
-    /// lido do arquivo de perfil no `Jit::new`. Vazio = sem PGO.
-    #[cfg(target_arch = "aarch64")]
-    hot_eips: std::collections::HashSet<u32>,
+    hot_eips: [std::collections::HashSet<u32>; 3],
     enabled: bool,
     /// Tabela de épocas de escrita por página do guest (`write_epoch` do
     /// `GuestArena`): ponteiro para o array + tamanho. O resolvedor de
@@ -1627,30 +1626,75 @@ struct ExecChunk {
     fd: libc::c_int,
 }
 
-/// Lê o perfil de blocos quentes (`EMU_BLOCKHIST_HOT`, perf4 icache):
-/// um eip hexadecimal por linha (formato da linha `[blockhist-hot]` do
-/// dump — ver `mkprofile.py`). Arquivo ausente, ilegível ou com
-/// variável não setada = conjunto vazio (sem PGO, sem erro): o
-/// placement guiado é opt-in e nunca quebra o run. Lido uma vez no
-/// `Jit::new`; vale p/ toda a vida do `Machine`.
+/// Tiers do placement PGO (perf4 icache): o perfil é ordenado por
+/// execuções; os 20 primeiros eips vão p/ o tier 1, os 80 seguintes
+/// (ranks 21..=100) p/ o tier 2 e o resto p/ o tier 3. Cada tier tem
+/// seus próprios chunks: com tier único os 20 mais quentes ficavam
+/// espalhados entre os 500 do perfil (medido: 13–16 páginas p/ o
+/// top-20 com tier único vs ~6 com tiers — o top-20 é 54–90% das
+/// execuções e cabe no L1i, 16–23 KiB). Os limites são ranks, não
+/// bytes: o tier 1 cobre o conjunto que cabe no L1i e o tier 2 o
+/// conjunto quente do L2.
 #[cfg(target_arch = "aarch64")]
-fn load_hot_eips() -> std::collections::HashSet<u32> {
-    let mut set = std::collections::HashSet::new();
+const HOT_TIER1_N: usize = 20;
+#[cfg(target_arch = "aarch64")]
+const HOT_TIER2_N: usize = 100;
+
+/// Um tier de chunks quentes (PGO, perf4 icache): mesma estrutura do
+/// par `chunks`/`chunk_used` frio, só que por tier.
+#[cfg(target_arch = "aarch64")]
+struct HotTier {
+    chunks: Vec<ExecChunk>,
+    used: usize,
+}
+
+/// Lê o perfil de blocos quentes (`EMU_BLOCKHIST_HOT`, perf4 icache):
+/// um eip hexadecimal por linha, EM ORDEM DE EXECUÇÕES (formato da
+/// linha `[blockhist-hot]` do dump — ver `mkprofile.py`). Devolve os
+/// 3 conjuntos por tier (ver `HOT_TIER1_N`/`HOT_TIER2_N`); eips
+/// repetidos (re-tradução do mesmo eip) contam uma vez. Arquivo
+/// ausente, ilegível ou variável não setada = 3 conjuntos vazios
+/// (sem PGO, sem erro): o placement guiado é opt-in e nunca quebra o
+/// run. Lido uma vez no `Jit::new`; vale p/ toda a vida do `Machine`.
+#[cfg(target_arch = "aarch64")]
+fn load_hot_eips() -> [std::collections::HashSet<u32>; 3] {
+    let mut sets: [std::collections::HashSet<u32>; 3] =
+        std::array::from_fn(|_| std::collections::HashSet::new());
     let Ok(path) = std::env::var("EMU_BLOCKHIST_HOT") else {
-        return set;
+        return sets;
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
         eprintln!("[jit] hot profile: não consegui ler {path} (sem PGO)");
-        return set;
+        return sets;
     };
+    let mut seen = std::collections::HashSet::new();
+    let mut rank = 0usize;
     for tok in text.split_whitespace() {
         let t = tok.strip_prefix("0x").unwrap_or(tok);
-        if let Ok(eip) = u32::from_str_radix(t, 16) {
-            set.insert(eip);
+        let Ok(eip) = u32::from_str_radix(t, 16) else {
+            continue;
+        };
+        if !seen.insert(eip) {
+            continue;
         }
+        let tier = if rank < HOT_TIER1_N {
+            0
+        } else if rank < HOT_TIER2_N {
+            1
+        } else {
+            2
+        };
+        sets[tier].insert(eip);
+        rank += 1;
     }
-    eprintln!("[jit] hot profile: {} eips de {path}", set.len());
-    set
+    eprintln!(
+        "[jit] hot profile: {} eips de {path} (tiers {}/{}/{})",
+        rank,
+        sets[0].len(),
+        sets[1].len(),
+        sets[2].len()
+    );
+    sets
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1879,6 +1923,40 @@ fn map_exec_chunk_rwx(len: usize) -> Result<ExecChunk, MapFail> {
     }
 }
 
+/// Bump-allocator de blocos num conjunto de chunks (`alloc_code`):
+/// aloca `bytes` (alinhado p/ `BLOCK_ALIGN`) no último chunk, ou num
+/// chunk novo (com trampolim nos primeiros 16 bytes) quando não cabe.
+/// O chamador escolhe o conjunto (frio ou um tier quente) — ver
+/// `Jit::alloc_code`. Devolve (execução, escrita) do trecho.
+#[cfg(target_arch = "aarch64")]
+fn alloc_in(
+    chunks: &mut Vec<ExecChunk>,
+    used: &mut usize,
+    bytes: usize,
+) -> Result<(*mut u8, *mut u8), JitError> {
+    let need = (bytes + BLOCK_ALIGN - 1) & !(BLOCK_ALIGN - 1);
+    if *used + need > CHUNK_SIZE {
+        // Novo chunk (mapeamento duplo: RW para escrever, RX para executar).
+        let chunk = map_exec_chunk(CHUNK_SIZE).ok_or(JitError::Alloc)?;
+        // Trampolim de encadeamento nos primeiros 16 bytes do chunk
+        // (ver `TRAMPOLINE_*`): `ldr x9, [x0, #72]` + `br x9`. Nenhum
+        // bloco é alocado ali (`used` começa em 16). Escreve via o
+        // mapeamento RW; o flush é sobre o endereço de execução.
+        unsafe {
+            core::ptr::write_unaligned(chunk.write_base as *mut u32, TRAMPOLINE_LDR);
+            core::ptr::write_unaligned((chunk.write_base as *mut u32).add(1), TRAMPOLINE_BR);
+            flush_icache(chunk.exec_base, TRAMPOLINE_SIZE);
+        }
+        chunks.push(chunk);
+        *used = TRAMPOLINE_SIZE;
+    }
+    let c = chunks.last().unwrap();
+    let exec = unsafe { c.exec_base.add(*used) };
+    let write = unsafe { c.write_base.add(*used) };
+    *used += need;
+    Ok((exec, write))
+}
+
 impl Jit {
     /// Cria o JIT desabilitado (ligado com [`Jit::enable`]).
     pub fn new() -> Self {
@@ -1891,9 +1969,10 @@ impl Jit {
             #[cfg(target_arch = "aarch64")]
             chunk_used: CHUNK_SIZE,
             #[cfg(target_arch = "aarch64")]
-            hot_chunks: Vec::new(),
-            #[cfg(target_arch = "aarch64")]
-            hot_chunk_used: CHUNK_SIZE,
+            hot_chunks: std::array::from_fn(|_| HotTier {
+                chunks: Vec::new(),
+                used: CHUNK_SIZE,
+            }),
             #[cfg(target_arch = "aarch64")]
             hot_eips: load_hot_eips(),
             enabled: false,
@@ -2273,7 +2352,12 @@ impl Jit {
     /// Número de chunks de código (estatística; deve ficar pequeno).
     #[cfg(target_arch = "aarch64")]
     pub fn chunk_count(&self) -> usize {
-        self.chunks.len() + self.hot_chunks.len()
+        self.chunks.len()
+            + self
+                .hot_chunks
+                .iter()
+                .map(|t| t.chunks.len())
+                .sum::<usize>()
     }
 
     /// Stub em outras arquiteturas: sem chunks de código, mas o método precisa
@@ -2359,10 +2443,12 @@ impl Jit {
                 chunk.unmap();
             }
             self.chunk_used = CHUNK_SIZE;
-            for chunk in self.hot_chunks.drain(..) {
-                chunk.unmap();
+            for tier in self.hot_chunks.iter_mut() {
+                for chunk in tier.chunks.drain(..) {
+                    chunk.unmap();
+                }
+                tier.used = CHUNK_SIZE;
             }
-            self.hot_chunk_used = CHUNK_SIZE;
         }
         // (O perfil quente sobrevive ao invalidate: os eips não mudam.)
         // Histograma de blocos (`EMU_BLOCKHIST`): os contadores morrem
@@ -3025,38 +3111,30 @@ impl Jit {
     /// vivos até o `Jit` cair (ou `invalidate`). O `flush_icache` é feito
     /// pelo chamador, por bloco (sobre o endereço de execução).
     ///
-    /// PGO (perf4 icache): com `hot=true` o bloco vai para os chunks
-    /// QUENTES (`hot_chunks`), contíguo aos outros blocos do perfil —
-    /// é o que empacota o conjunto quente em poucas páginas. Com
-    /// `hot=false` (ou sem perfil) o comportamento é o de antes.
+    /// PGO (perf4 icache): `tier` 0 = chunk frio (comportamento de
+    /// antes); 1..=3 = tiers quentes (`hot_chunks`), um por tier — é o
+    /// que empacota cada conjunto quente em poucas páginas. Com o
+    /// perfil vazio todo bloco cai no tier 0.
     #[cfg(target_arch = "aarch64")]
-    fn alloc_code(&mut self, bytes: usize, hot: bool) -> Result<(*mut u8, *mut u8), JitError> {
-        let need = (bytes + BLOCK_ALIGN - 1) & !(BLOCK_ALIGN - 1);
-        let (chunks, used) = if hot {
-            (&mut self.hot_chunks, &mut self.hot_chunk_used)
-        } else {
-            (&mut self.chunks, &mut self.chunk_used)
-        };
-        if *used + need > CHUNK_SIZE {
-            // Novo chunk (mapeamento duplo: RW para escrever, RX para executar).
-            let chunk = map_exec_chunk(CHUNK_SIZE).ok_or(JitError::Alloc)?;
-            // Trampolim de encadeamento nos primeiros 16 bytes do chunk
-            // (ver `TRAMPOLINE_*`): `ldr x9, [x0, #72]` + `br x9`. Nenhum
-            // bloco é alocado ali (`chunk_used` começa em 16). Escreve via o
-            // mapeamento RW; o flush é sobre o endereço de execução.
-            unsafe {
-                core::ptr::write_unaligned(chunk.write_base as *mut u32, TRAMPOLINE_LDR);
-                core::ptr::write_unaligned((chunk.write_base as *mut u32).add(1), TRAMPOLINE_BR);
-                flush_icache(chunk.exec_base, TRAMPOLINE_SIZE);
-            }
-            chunks.push(chunk);
-            *used = TRAMPOLINE_SIZE;
+    fn alloc_code(&mut self, bytes: usize, tier: u8) -> Result<(*mut u8, *mut u8), JitError> {
+        match tier {
+            0 => alloc_in(&mut self.chunks, &mut self.chunk_used, bytes),
+            1 => alloc_in(
+                &mut self.hot_chunks[0].chunks,
+                &mut self.hot_chunks[0].used,
+                bytes,
+            ),
+            2 => alloc_in(
+                &mut self.hot_chunks[1].chunks,
+                &mut self.hot_chunks[1].used,
+                bytes,
+            ),
+            _ => alloc_in(
+                &mut self.hot_chunks[2].chunks,
+                &mut self.hot_chunks[2].used,
+                bytes,
+            ),
         }
-        let c = chunks.last().unwrap();
-        let exec = unsafe { c.exec_base.add(*used) };
-        let write = unsafe { c.write_base.add(*used) };
-        *used += need;
-        Ok((exec, write))
     }
 
     /// Trampolim de encadeamento do chunk que contém `addr` (a base do
@@ -3065,7 +3143,11 @@ impl Jit {
     #[cfg(target_arch = "aarch64")]
     fn trampoline_for(&self, addr: *mut u8) -> *mut u8 {
         let a = addr as usize;
-        for c in self.chunks.iter().chain(self.hot_chunks.iter()) {
+        let all = self
+            .chunks
+            .iter()
+            .chain(self.hot_chunks.iter().flat_map(|t| t.chunks.iter()));
+        for c in all {
             let b = c.exec_base as usize;
             if a >= b && a < b + c.len {
                 return c.exec_base;
@@ -3074,7 +3156,12 @@ impl Jit {
         // Não achou (não deveria acontecer): usa o último chunk.
         self.chunks
             .last()
-            .or_else(|| self.hot_chunks.last())
+            .or_else(|| {
+                self.hot_chunks
+                    .iter()
+                    .rev()
+                    .find_map(|t| t.chunks.last())
+            })
             .map(|c| c.exec_base)
             .unwrap_or(addr)
     }
@@ -3085,7 +3172,11 @@ impl Jit {
     #[cfg(target_arch = "aarch64")]
     fn write_ptr(&self, exec: *mut u8) -> *mut u8 {
         let a = exec as usize;
-        for c in self.chunks.iter().chain(self.hot_chunks.iter()) {
+        let all = self
+            .chunks
+            .iter()
+            .chain(self.hot_chunks.iter().flat_map(|t| t.chunks.iter()));
+        for c in all {
             let b = c.exec_base as usize;
             if a >= b && a < b + c.len {
                 // SAFETY: mesmo chunk, mesmo offset.
@@ -3209,10 +3300,18 @@ impl Jit {
         // (poucos chunks) mesmo com centenas de milhares de blocos.
         // `ptr` é o endereço de EXECUÇÃO (vai para `Compiled.ptr`);
         // `dst` é o endereço de ESCRITA do mesmo trecho (mapeamento RW).
-        // PGO (perf4 icache): blocos do perfil quente vão para os chunks
-        // quentes, contíguos — o resto segue no caminho de antes.
-        let hot = self.hot_eips.contains(&eip);
-        let (ptr, write_ptr) = self.alloc_code(bytes, hot)?;
+        // PGO (perf4 icache): blocos do perfil quente vão para o tier
+        // do seu rank, contíguos — o resto segue no chunk frio.
+        let tier = if self.hot_eips[0].contains(&eip) {
+            1
+        } else if self.hot_eips[1].contains(&eip) {
+            2
+        } else if self.hot_eips[2].contains(&eip) {
+            3
+        } else {
+            0
+        };
+        let (ptr, write_ptr) = self.alloc_code(bytes, tier)?;
         let dst = write_ptr as *mut u32;
         for (i, w) in code.iter().enumerate() {
             // SAFETY: dentro do chunk recém-alocado.
