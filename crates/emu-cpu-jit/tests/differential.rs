@@ -908,6 +908,47 @@ fn diferencial_movq_mmx() {
 }
 
 #[test]
+fn diferencial_mmx_blitter_bink() {
+    // Uma iteração do corpo do blitter do Bink (`binkw32.dll`,
+    // 0x100f3d31–0x100f3e0e, trecho 0x100f3d31–0x100f3dcf): a sequência
+    // exata de ops MMX do loop, com os operandos-memória apontando para
+    // a região de dados do teste. `mm7` é a constante de saturação do
+    // blitter; `mm0` começa zerado (`pxor mm0,mm0` no loop).
+    let code = [
+        0x0Fu8, 0x6E, 0x25, 0x00, 0x11, 0x00, 0x00, // movd mm4,[0x1100]
+        0x0F, 0xEF, 0xC0, // pxor mm0,mm0
+        0x0F, 0x60, 0xE0, // punpcklbw mm4,mm0
+        0x0F, 0xD9, 0x25, 0x08, 0x11, 0x00, 0x00, // psubusw mm4,[0x1108]
+        0x0F, 0x71, 0xF4, 0x02, // psllw mm4,2
+        0x0F, 0xE5, 0x25, 0x10, 0x11, 0x00, 0x00, // pmulhw mm4,[0x1110]
+        0x0F, 0xFD, 0xCC, // paddw mm1,mm4
+        0x0F, 0xED, 0xCF, // paddsw mm1,mm7
+        0x0F, 0xD9, 0xCF, // psubusw mm1,mm7
+        0x0F, 0x61, 0xC8, // punpcklwd mm1,mm0
+        0x0F, 0x72, 0xF1, 0x08, // pslld mm1,8
+        0x0F, 0xEB, 0xCA, // por mm1,mm2
+        0x0F, 0x7F, 0x0D, 0x18, 0x11, 0x00, 0x00, // movq [0x1118],mm1
+    ];
+    let mut regs = Registers::default();
+    regs.mm[1] = 0x0102_0304_0506_0708;
+    regs.mm[2] = 0x1000_2000_3000_4000;
+    regs.mm[7] = 0x00FF_00FF_00FF_00FF;
+    compare_mm_mem(
+        &code,
+        13,
+        &[
+            (0x1100, 0x4433_2211),
+            (0x1108, 0x0010_0020),
+            (0x110C, 0x0030_0040),
+            (0x1110, 0x4000_4000),
+            (0x1114, 0x4000_4000),
+        ],
+        &[0x1118, 0x111C],
+        regs,
+    );
+}
+
+#[test]
 fn diferencial_xchg_mem() {
     // `xchg [0x1100],eax`: o valor da memória vai para eax e o de eax
     // para a memória (ordem load/load/store/store do interpretador).
@@ -2529,6 +2570,14 @@ fn diferencial_alu8_mem() {
     if !emu_cpu_jit::jit::probe_exec_support() {
         return;
     }
+    // Handler de fault (sem ele, um SIGSEGV do código gerado mata o
+    // processo — o teste não o instalava, e rodado sozinho sob QEMU
+    // morria com signal 11; na suíte completa falhava com "recusou"
+    // porque um teste anterior já o tinha instalado) e buffer fatiado
+    // no tamanho do programa (o buffer cheio de 64 bytes fazia o
+    // tradutor cobrir os zeros depois do programa e falhar no
+    // endereço 0 — mesmo bug do `run_jit` de `sse.rs`).
+    emu_cpu_jit::Jit::install_fault_handler();
     let ja = mk_arena();
     let mut jr = Registers {
         eip: 0x1000,
@@ -2539,10 +2588,11 @@ fn diferencial_alu8_mem() {
     let base = ja.base() as *mut u8;
     let mut buf = [0u8; 64];
     ja.read(0x1000, &mut buf).unwrap();
+    let bytes = &buf[..code.len()];
     let mut cov = 0u32;
     let mut bo = false;
     let ran =
-        unsafe { jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+        unsafe { jit.try_run(&mut jr, base, bytes, &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco alu8/mem");
     assert_eq!(cov, 5, "o bloco deveria cobrir 5 instruções");
     assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);

@@ -47,6 +47,12 @@ fn run_interp(code: &[u8], data: &[(u32, &[u8])], n: usize, regs: Registers) -> 
 /// recusar algum bloco (a variante tem que compilar).
 #[allow(unused_unsafe)] // `try_run` é `unsafe` só no aarch64 (stub seguro)
 fn run_jit(code: &[u8], data: &[(u32, &[u8])], target_eip: u32, regs: Registers) -> (Registers, Vec<u8>) {
+    // O handler de fault é obrigatório p/ executar código gerado: um
+    // acesso do guest fora do espaço mapeado vira SIGSEGV no host e o
+    // handler volta p/ o `try_run` (sem ele, o processo morre — era o
+    // que derrubava estes testes sob QEMU; `differential.rs` já o
+    // instala nos seus helpers).
+    emu_cpu_jit::Jit::install_fault_handler();
     let arena = mk_arena(code, data);
     let mut r = regs;
     r.eip = CODE_AT;
@@ -59,8 +65,14 @@ fn run_jit(code: &[u8], data: &[(u32, &[u8])], target_eip: u32, regs: Registers)
         let mut covered = 0u32;
         let base = arena.base() as *mut u8;
         let mut bo = false;
+        // Só os bytes até o alvo (como o `compare` de
+        // `differential.rs`): passar o buffer cheio faria o tradutor
+        // cobrir os zeros depois do programa (`add [eax],al`) e o
+        // bloco falharia no acesso ao endereço 0.
+        let remaining = (target_eip.wrapping_sub(r.eip)).min(64) as usize;
+        let bytes = &buf[..remaining];
         let ran =
-            unsafe { jit.try_run(&mut r, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+            unsafe { jit.try_run(&mut r, base, bytes, &mut covered, &mut bo, 0) }.unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", r.eip);
         assert!(covered > 0, "JIT cobriu 0 instruções em {:#x}", r.eip);
         steps += 1;
@@ -628,22 +640,17 @@ fn sse_movmsk_pextrw_pinsrw() {
 }
 
 #[test]
-fn sse_pinsrw_mmx_cai_no_interpretador() {
-    // `pinsrw mm0, eax, 2` (0F C4 sem 66): forma MMX — o JIT NÃO pode
-    // compilá-la como SSE2 (bug M1 da revisão: o gate não testava `mmx`
-    // e o `emit_sse` escrevia no xmm0 sem tocar o mm0). O bloco termina
-    // antes dela e o interpretador assume.
+fn sse_pinsrw_mmx_agora_traduzido() {
+    // `pinsrw mm0, eax, 2` (0F C4 sem 66): forma MMX — antes da frente
+    // `Mmx` o JIT recusava (o gate não testava `mmx` e o `emit_sse`
+    // escreveria no xmm0 sem tocar o mm0 — bug M1 da revisão). Agora
+    // traduz: escreve a word no mm0, xmm intacto.
     let code = [0x0F, 0xC4, 0xC0, 0x02];
     let (insn, n) = decode(&code, &Registers::default()).unwrap();
     assert_eq!(n, 4, "pinsrw MMX não decodificou em 4 bytes");
     assert!(
         matches!(insn, Insn::Sse(Sse::Pinsrw { mmx: true, .. })),
         "pinsrw sem 66 decodificou como {insn:?}, esperado Pinsrw mmx=true"
-    );
-    let blk = emu_cpu_jit::block::translate(&code, CODE_AT, &Registers::default(), false);
-    assert!(
-        matches!(blk, Err(emu_cpu_jit::block::BlockError::Empty)),
-        "JIT aceitou o pinsrw MMX (bug M1: compilaria como SSE2)"
     );
     // Semântica correta (interpretador): escreve a word no mm0, xmm intacto.
     // mm0 = 0x1111222233334444, imm 2 → word 2 (bits 32..48, 0x2222) = 0xABCD.
@@ -657,24 +664,8 @@ fn sse_pinsrw_mmx_cai_no_interpretador() {
         "pinsrw MMX não escreveu a word 2 do mm0"
     );
     assert_eq!(ir.xmm[0], xmm0, "pinsrw MMX tocou o xmm0");
-    // Sob QEMU, o caminho real também recusa: `try_run` devolve false.
-    if exec_enabled() {
-        let arena = mk_arena(&code, &[]);
-        let mut r = regs_int();
-        r.eax = 0x0000_ABCD;
-        r.mm[0] = 0x1111_2222_3333_4444;
-        r.eip = CODE_AT;
-        let mut jit = emu_cpu_jit::Jit::new();
-        jit.set_enabled_raw(true);
-        let mut buf = [0u8; 64];
-        let _ = arena.read(r.eip, &mut buf);
-        let mut covered = 0u32;
-        let base = arena.base() as *mut u8;
-        let mut bo = false;
-        let ran =
-            unsafe { jit.try_run(&mut r, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
-        assert!(!ran, "try_run aceitou o bloco com pinsrw MMX");
-    }
+    // JIT traduz e (com MDG_JIT_EXEC=1) executa igual.
+    compare_sse(&code, r, &[]);
 }
 
 /// Regressão (Antz 0x4c20cb): o pré-scan parava no primeiro terminador
@@ -715,4 +706,251 @@ fn prescan_atravessa_jcc_e_sincroniza_xmm_vivo() {
     let (jr, _) = run_jit(code, &[], 0x1012, r);
     assert_eq!(jr.xmm, ir.xmm, "JIT zerou XMM vivo na entrada (prescan/jcc)");
     assert_eq!(jr.eax, ir.eax);
+}
+
+// -- MMX (frente Mmx: blitter do Bink do Bob Esponja) -----------------
+//
+// O loop do blitter (`binkw32.dll`, 0x100f3d31–0x100f3e0e) roda ~60
+// instruções MMX por iteração, 60.000 iterações por frame (1,92 MB) —
+// antes desta frente, cada uma terminava o bloco JIT e caía no
+// interpretador. Cada teste abaixo é 1 instrução (`compare_sse`): a
+// tradução é validada sempre; a execução, só com `MDG_JIT_EXEC=1`.
+
+/// MM com padrões adversos: bytes 0x00/0x01/0x7F/0x80/0xFF, words no
+/// limite de saturação (0x7FFF/0x8000), dwords com sinal.
+fn regs_mm() -> Registers {
+    let mut r = Registers::default();
+    r.mm[0] = 0x7FFF_8000_0001_FFFF;
+    r.mm[1] = 0x0001_7FFF_FFFF_8000;
+    r.mm[2] = 0xFF00_8001_7F00_00FF;
+    r.mm[3] = 0x0102_0304_0506_0708;
+    r.mm[4] = 0x8000_8000_8000_8000;
+    r.mm[5] = 0x7FFF_7FFF_7FFF_7FFF;
+    r.mm[6] = 0x0000_0000_0000_0000;
+    r.mm[7] = 0xFFFF_FFFF_FFFF_FFFF;
+    r
+}
+
+/// 8 bytes de dados em `0x1100` (qword p/ operandos-memória MMX).
+fn data_mm() -> Vec<(u32, Vec<u8>)> {
+    vec![(
+        DATA_AT,
+        vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+    )]
+}
+
+fn data_mm_ref(data: &[(u32, Vec<u8>)]) -> Vec<(u32, &[u8])> {
+    data.iter().map(|(a, b)| (*a, b.as_slice())).collect()
+}
+
+#[test]
+fn mmx_decode_loop_ops() {
+    // As 8 ops do loop do blitter decodificam p/ as variantes MMX.
+    assert_decodes_as(&[0x0F, 0x6E, 0x22], "MmxMovd");
+    assert_decodes_as(&[0x0F, 0xEF, 0xC0], "Pxor");
+    assert_decodes_as(&[0x0F, 0x60, 0xE0], "Punpck");
+    assert_decodes_as(&[0x0F, 0xD9, 0x25, 0x48, 0xE0, 0x04, 0x30], "Psat");
+    assert_decodes_as(&[0x0F, 0x71, 0xF4, 0x02], "Pshift");
+    assert_decodes_as(&[0x0F, 0xE5, 0x25, 0x50, 0xE0, 0x04, 0x30], "Pmul");
+    assert_decodes_as(&[0x0F, 0xFD, 0xD5], "Padd");
+    assert_decodes_as(&[0x0F, 0xED, 0xCF], "Psat");
+    assert_decodes_as(&[0x0F, 0x72, 0xF2, 0x08], "Pshift");
+    assert_decodes_as(&[0x0F, 0xEB, 0xCA], "Por");
+    assert_decodes_as(&[0x0F, 0x6F, 0x05, 0x00, 0x11, 0x00, 0x00], "Movq");
+    assert_decodes_as(&[0x0F, 0x7F, 0x0F], "MovqStore");
+}
+
+#[test]
+fn mmx_movd() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // movd mm0, [0x1100] (low = 0x44332211, altos zerados)
+    compare_sse(&[0x0F, 0x6E, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    // movd mm1, eax
+    let mut r = regs_mm();
+    r.eax = 0x1234_5678;
+    compare_sse(&[0x0F, 0x6E, 0xC8], r, &[]);
+    // movd [0x1108], mm0 (só os 32 bits baixos)
+    compare_sse(&[0x0F, 0x7E, 0x05, 0x08, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    // movd ecx, mm1
+    compare_sse(&[0x0F, 0x7E, 0xCB], regs_mm(), &[]);
+}
+
+#[test]
+fn mmx_logicas() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // pxor mm0, mm1
+    compare_sse(&[0x0F, 0xEF, 0xC1], regs_mm(), &[]);
+    // pand mm2, mm3
+    compare_sse(&[0x0F, 0xDB, 0xD3], regs_mm(), &[]);
+    // por mm4, mm5
+    compare_sse(&[0x0F, 0xEB, 0xE5], regs_mm(), &[]);
+    // pandn mm6, mm7
+    compare_sse(&[0x0F, 0xDF, 0xF7], regs_mm(), &[]);
+    // pxor mm0, [0x1100]
+    compare_sse(&[0x0F, 0xEF, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    // pand mm2, [0x1100]
+    compare_sse(&[0x0F, 0xDB, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+}
+
+#[test]
+fn mmx_padd_psub() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // paddb/paddw/paddd/paddq mm0, mm1 (wrap)
+    compare_sse(&[0x0F, 0xFC, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xFD, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xFE, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xD4, 0xC1], regs_mm(), &[]);
+    // psubb/psubw/psubd mm2, mm3 (wrap)
+    compare_sse(&[0x0F, 0xF8, 0xD3], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xF9, 0xD3], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xFA, 0xD3], regs_mm(), &[]);
+    // paddw mm0, [0x1100]
+    compare_sse(&[0x0F, 0xFD, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+}
+
+#[test]
+fn mmx_psat() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // paddsw mm0, mm1 (0x7FFF satura; 0x8000+0x8000 = 0x8000)
+    compare_sse(&[0x0F, 0xED, 0xC1], regs_mm(), &[]);
+    // psubusw mm2, mm3 (0 - 1 = 0)
+    compare_sse(&[0x0F, 0xD9, 0xD3], regs_mm(), &[]);
+    // paddsb mm4, mm5
+    compare_sse(&[0x0F, 0xEC, 0xE5], regs_mm(), &[]);
+    // psubusb mm6, mm7
+    compare_sse(&[0x0F, 0xD8, 0xF7], regs_mm(), &[]);
+    // paddusw mm0, [0x1100]
+    compare_sse(&[0x0F, 0xDD, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+}
+
+#[test]
+fn mmx_punpck() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // punpcklbw/lwd/ldq
+    compare_sse(&[0x0F, 0x60, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x61, 0xD3], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x62, 0xE5], regs_mm(), &[]);
+    // punpckhbw/hwd/hdq (metades altas — o caso que o ZIP2 erra)
+    compare_sse(&[0x0F, 0x68, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x69, 0xD3], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x6A, 0xE5], regs_mm(), &[]);
+    // punpcklbw mm0, [0x1100]
+    compare_sse(&[0x0F, 0x60, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    // punpckhwd mm2, [0x1100]
+    compare_sse(&[0x0F, 0x69, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+}
+
+#[test]
+fn mmx_pmul() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // pmullw mm0, mm1
+    compare_sse(&[0x0F, 0xD5, 0xC1], regs_mm(), &[]);
+    // pmulhw mm2, mm3 (com sinal; -32768 * -32768 = 0x4000)
+    compare_sse(&[0x0F, 0xE5, 0xD3], regs_mm(), &[]);
+    // pmulhuw mm4, mm5 (sem sinal)
+    compare_sse(&[0x0F, 0xE4, 0xE5], regs_mm(), &[]);
+    // pmaddwd mm6, mm7
+    compare_sse(&[0x0F, 0xF5, 0xF7], regs_mm(), &[]);
+    // pmuludq mm0, mm1
+    compare_sse(&[0x0F, 0xF4, 0xC1], regs_mm(), &[]);
+    // pmulhw mm2, [0x1100]
+    compare_sse(&[0x0F, 0xE5, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+}
+
+#[test]
+fn mmx_pshift() {
+    // psllw mm0, 2
+    compare_sse(&[0x0F, 0x71, 0xF0, 0x02], regs_mm(), &[]);
+    // pslld mm1, 8
+    compare_sse(&[0x0F, 0x72, 0xF1, 0x08], regs_mm(), &[]);
+    // pslld mm2, 16
+    compare_sse(&[0x0F, 0x72, 0xF2, 0x10], regs_mm(), &[]);
+    // psrlw mm3, 4
+    compare_sse(&[0x0F, 0x71, 0xD3, 0x04], regs_mm(), &[]);
+    // psraw mm4, 7 (aritmético — preenche com o sinal)
+    compare_sse(&[0x0F, 0x71, 0xE4, 0x07], regs_mm(), &[]);
+    // psrlq mm5, 20
+    compare_sse(&[0x0F, 0x73, 0xD5, 0x14], regs_mm(), &[]);
+    // psllq mm6, 0 (no-op)
+    compare_sse(&[0x0F, 0x73, 0xF6, 0x00], regs_mm(), &[]);
+    // psllw mm7, 16 (count >= bits -> 0)
+    compare_sse(&[0x0F, 0x71, 0xF7, 0x10], regs_mm(), &[]);
+    // psraw mm4, 16 (count >= bits -> tudo 0 ou tudo 1)
+    compare_sse(&[0x0F, 0x71, 0xE4, 0x10], regs_mm(), &[]);
+}
+
+#[test]
+fn mmx_pshiftreg_pavg() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // psllw mm0, mm1 (count = low64 de mm1)
+    compare_sse(&[0x0F, 0xF1, 0xC1], regs_mm(), &[]);
+    // psrlw mm2, mm3
+    compare_sse(&[0x0F, 0xD1, 0xD3], regs_mm(), &[]);
+    // pslld mm4, mm5
+    compare_sse(&[0x0F, 0xF2, 0xE5], regs_mm(), &[]);
+    // psraw mm6, mm7
+    compare_sse(&[0x0F, 0xE1, 0xF7], regs_mm(), &[]);
+    // psllw mm0, [0x1100] (count da memória)
+    compare_sse(&[0x0F, 0xF1, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    // pavgb mm0, mm1
+    compare_sse(&[0x0F, 0xE0, 0xC1], regs_mm(), &[]);
+    // pavgw mm2, mm3
+    compare_sse(&[0x0F, 0xE3, 0xD3], regs_mm(), &[]);
+}
+
+#[test]
+fn mmx_pack_pminmax_psadbw() {
+    // packsswb mm0, mm1
+    compare_sse(&[0x0F, 0x63, 0xC1], regs_mm(), &[]);
+    // packssdw mm2, mm3
+    compare_sse(&[0x0F, 0x6B, 0xD3], regs_mm(), &[]);
+    // packuswb mm4, mm5
+    compare_sse(&[0x0F, 0x67, 0xE5], regs_mm(), &[]);
+    // pminub/pmaxub mm0/mm2, mm1/mm3
+    compare_sse(&[0x0F, 0xDA, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xDE, 0xD3], regs_mm(), &[]);
+    // pminsw/pmaxsw mm4/mm6, mm5/mm7
+    compare_sse(&[0x0F, 0xEA, 0xE5], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0xEE, 0xF7], regs_mm(), &[]);
+    // psadbw mm0, mm1
+    compare_sse(&[0x0F, 0xF6, 0xC1], regs_mm(), &[]);
+}
+
+#[test]
+fn mmx_pcmpeq_pcmpgt() {
+    // pcmpeqb/w/d
+    compare_sse(&[0x0F, 0x74, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x75, 0xD3], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x76, 0xE5], regs_mm(), &[]);
+    // pcmpgtb/w/d
+    compare_sse(&[0x0F, 0x64, 0xF7], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x65, 0xC1], regs_mm(), &[]);
+    compare_sse(&[0x0F, 0x66, 0xD3], regs_mm(), &[]);
+}
+
+#[test]
+fn mmx_movmsk_pextrw_pinsrw_pshufw() {
+    let data = data_mm();
+    let dref = data_mm_ref(&data);
+    // pmovmskb eax, mm1
+    compare_sse(&[0x0F, 0xD7, 0xC1], regs_mm(), &[]);
+    // pextrw ecx, mm2, 3
+    compare_sse(&[0x0F, 0xC5, 0xCA, 0x03], regs_mm(), &[]);
+    // pinsrw mm3, eax, 2
+    let mut r = regs_mm();
+    r.eax = 0x0000_ABCD;
+    compare_sse(&[0x0F, 0xC4, 0xD8, 0x02], r, &[]);
+    // pinsrw mm4, [0x1100], 1
+    compare_sse(&[0x0F, 0xC4, 0x25, 0x00, 0x11, 0x00, 0x00, 0x01], regs_mm(), &dref);
+    // pshufw mm5, mm6, 0x1B
+    compare_sse(&[0x0F, 0x70, 0xEE, 0x1B], regs_mm(), &[]);
+    // pshufw mm7, [0x1100], 0x39
+    compare_sse(&[0x0F, 0x70, 0x3D, 0x00, 0x11, 0x00, 0x00, 0x39], regs_mm(), &dref);
 }
