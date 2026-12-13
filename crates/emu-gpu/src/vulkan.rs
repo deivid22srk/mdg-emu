@@ -1756,9 +1756,18 @@ impl VulkanGpu {
     /// tela ficava branca sem nenhum vestígio — foi o que aconteceu no
     /// celular com o Vulkan inicializado.
     ///
-    /// `OUT_OF_DATE`/`SUBOPTIMAL` (a superfície mudou de tamanho — ex. a
-    /// primeira Surface em retrato e a definitiva em paisagem) recriam o
-    /// swapchain: sem isto o Present falhava para sempre e nada aparecia.
+    /// `OUT_OF_DATE` (a superfície mudou de tamanho — ex. a primeira
+    /// Surface em retrato e a definitiva em paisagem) recria o swapchain:
+    /// sem isto o Present falhava para sempre e nada aparecia.
+    /// `SUBOPTIMAL` NÃO recria: a spec (VK_KHR_swapchain) diz que a
+    /// apresentação ainda funciona ("Presentation will still succeed") e
+    /// que o app deve recriar "at the next convenient opportunity" —
+    /// e no celular essa oportunidade nunca chega, porque o SUBOPTIMAL
+    /// é estrutural (preTransform IDENTITY vs currentTransform
+    /// ROTATE_90): recriar produz um swapchain idêntico, que volta
+    /// SUBOPTIMAL no present seguinte. Antes deste fix o código recriava
+    /// a cada present SUBOPTIMAL — um `device_wait_idle` + destroy/create
+    /// do swapchain por frame, com o gralloc realocado junto.
     fn present_surface(&mut self, color: ClearColor, depth: f32, stencil: u32) -> EmuResult<()> {
         // `merged`: o frame foi gravado SEM submeter (cmd aberto) — o blit
         // entra no mesmo command buffer e sai num submit só (1 espera de
@@ -1867,13 +1876,23 @@ impl VulkanGpu {
                 // persistente do celular (o present real já aconteceu).
                 let present_suboptimal = present_suboptimal || self.force_suboptimal;
                 if suboptimal || present_suboptimal {
-                    // O frame foi apresentado; o swapchain está subótimo
-                    // (no acquire ou no present) — recria para o próximo
-                    // frame.
+                    // SUBOPTIMAL: a apresentação FUNCIONOU (spec
+                    // VK_KHR_swapchain: "Presentation will still succeed");
+                    // só conta — NÃO recria. No celular o SUBOPTIMAL é
+                    // persistente e estrutural: preTransform IDENTITY vs
+                    // currentTransform ROTATE_90; recriar re-consulta as
+                    // mesmas caps, escolhe IDENTITY de novo e devolve um
+                    // swapchain idêntico, que volta SUBOPTIMAL no próximo
+                    // present — um recreate por frame para nada (ver
+                    // `recreate_us_avg` no status). A imagem NÃO sai
+                    // rotada: com preTransform IDENTITY o presentation
+                    // engine apresenta o frame como foi escrito (é o que
+                    // já acontece hoje em todo frame — o recreate era
+                    // DEPOIS do present); o engine só faz ele mesmo a
+                    // rotação, sem quebrar a imagem. Só uma mudança real
+                    // de superfície (tamanho/formato) exige recreate — e
+                    // essa chega como OUT_OF_DATE, tratada abaixo.
                     self.present_suboptimal += 1;
-                    self.present_recreated += 1;
-                    self.set_present_err("queue_present: SUBOPTIMAL (swapchain recriado)".into());
-                    let _ = self.recreate_swapchain();
                 }
                 Ok(())
             }
@@ -1934,9 +1953,11 @@ impl VulkanGpu {
         ))
     }
 
-    /// Recria o swapchain (superfície mudou de tamanho ou ficou subótima).
-    /// Mede o custo: o tempo dentro do recreate (device_wait_idle +
-    /// destroy/create do swapchain + views) acumula em
+    /// Recria o swapchain (superfície mudou de tamanho — OUT_OF_DATE).
+    /// SUBOPTIMAL não chega aqui: apresentar num swapchain subótimo
+    /// funciona, e recriá-lo produziria um swapchain idêntico (ver
+    /// `present_surface`). Mede o custo: o tempo dentro do recreate
+    /// (device_wait_idle + destroy/create do swapchain + views) acumula em
     /// `present_recreate_ns` — é o custo por recreate que o SUBOPTIMAL
     /// persistente paga a cada frame no celular.
     fn recreate_swapchain(&mut self) -> EmuResult<()> {
