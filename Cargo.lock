@@ -104,6 +104,7 @@ dependencies = [
  "emu-vfs",
  "emu-win32-core",
  "emu-win32-ui",
+ "libc",
 ]
 
 [[package]]

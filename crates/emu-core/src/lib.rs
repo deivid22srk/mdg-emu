@@ -32,6 +32,7 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
         })
 }
 
+pub mod affinity;
 pub mod com;
 pub mod d3d8;
 pub mod ddraw;

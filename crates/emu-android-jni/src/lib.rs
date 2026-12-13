@@ -80,6 +80,12 @@ struct EmuState {
     /// `None`/vazio = nenhum. É o mesmo `EMU_CMDLINE` do `emu run`:
     /// vai para `Machine::cmdline_args` antes do `load_pe`.
     cmdline_args: Mutex<Option<String>>,
+    /// Afinidade pedida pelo app (`nativeSetAffinity`, ex.: `"prime"` ou
+    /// `"7"`); `None` = vale `EMU_AFFINITY`. No Android não há variável
+    /// de ambiente no processo do app, então o spec chega por aqui.
+    /// Aplica no próximo início (o `nativeStart` roda na thread do
+    /// emulador, que é a thread que fica presa).
+    affinity_spec: Mutex<Option<String>>,
     /// Base do diretório de trabalho para escritas quando o jogo roda de
     /// um ISO (o ISO é somente leitura); `None` = `EMU_ISO_WORK_DIR` ou o
     /// temp do sistema. O app define com `nativeSetIsoWorkDir` (o
@@ -99,6 +105,10 @@ struct EmuState {
     /// deixava nenhum dado de CPU no log). Exposto por
     /// `nativeCpuStatus()` e logado pelo app no stop.
     cpu_status: Mutex<Option<String>>,
+    /// Resultado da afinidade pedida (`EMU_AFFINITY` / `nativeSetAffinity`):
+    /// qual núcleo foi pedido e se a pinagem pegou. Anexado ao resumo de
+    /// CPU para o log do celular provar onde a thread ficou.
+    affinity_status: Mutex<Option<String>>,
 }
 
 /// Amostragem de núcleo/frequência da thread do emulador (perf3).
@@ -166,11 +176,13 @@ static STATE: EmuState = EmuState {
     present_status: Mutex::new(None),
     jit_status: Mutex::new(None),
     cmdline_args: Mutex::new(None),
+    affinity_spec: Mutex::new(None),
     iso_work_dir: Mutex::new(None),
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
     cpu_stat: Mutex::new(CpuStat::new()),
     cpu_status: Mutex::new(None),
+    affinity_status: Mutex::new(None),
 };
 
 /// Amostra o núcleo e (a cada 20 fatias) a frequência da thread do
@@ -237,7 +249,7 @@ fn sample_cpu() {}
 /// (A78, 2,42 GHz); `little` = < 2,0 GHz com freq conhecida (A55, 1,8 GHz);
 /// `?` = freq máxima desconhecida (sem cpufreq). Classificar por
 /// frequência evita depender do nº do núcleo, que varia por SoC.
-fn format_cpu_summary(st: &CpuStat) -> String {
+fn format_cpu_summary(st: &CpuStat, affinity: Option<&str>) -> String {
     if st.slices == 0 {
         return String::new();
     }
@@ -314,6 +326,11 @@ fn format_cpu_summary(st: &CpuStat) -> String {
     if st.max_freq_khz[dom_cpu] > 0 {
         s.push_str(&format!(" max{}={:.1}GHz", dom_cpu, st.max_freq_khz[dom_cpu] as f64 / 1e6));
     }
+    if let Some(aff) = affinity {
+        if !aff.is_empty() {
+            s.push_str(&format!(" {aff}"));
+        }
+    }
     s
 }
 
@@ -323,7 +340,11 @@ fn cpu_summary() -> String {
         Ok(g) => g,
         Err(e) => e.into_inner(),
     };
-    format_cpu_summary(&st)
+    let aff = match STATE.affinity_status.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    format_cpu_summary(&st, aff.as_deref())
 }
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
@@ -899,6 +920,21 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
     // Áudio: instala o sink global antes do loop do jogo (AAudio no
     // Android via dlopen; no host, o sink de `EMU_AUDIO_WAV`).
     install_audio_sink();
+    // Afinidade opt-in: o spec do app (`nativeSetAffinity`) vence; sem
+    // ele, vale `EMU_AFFINITY`. O relatório vai para o resumo de CPU
+    // (logado pelo app no stop) — é a prova de onde a thread ficou.
+    // Sem spec e sem variável, nada acontece.
+    let aff = {
+        let jni_spec = STATE.affinity_spec.lock().unwrap().clone();
+        match jni_spec {
+            Some(s) => emu_core::affinity::apply_spec(&s),
+            None => emu_core::affinity::apply_from_env(),
+        }
+    };
+    if let Some(rep) = aff {
+        eprintln!("[mdg-emu] {rep}");
+        *STATE.affinity_status.lock().unwrap() = Some(rep.detail.clone());
+    }
 
     // `path` pode ser: a pasta do jogo (diretório), um `.exe` absoluto, ou um
     // caminho relativo à pasta escolhida. Resolvemos para um `.exe` real.
@@ -1562,6 +1598,31 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs(
     *STATE.cmdline_args.lock().unwrap() = stored;
 }
 
+/// `nativeSetAffinity(spec)` — afinidade da thread do emulador
+/// (`"prime"`, `"big"`, `"little"`, `"7"`, `"4-7"`, `"4,5,6,7"`; vazio =
+/// vale `EMU_AFFINITY`). No Android não há variável de ambiente no
+/// processo do app, então o spec chega por aqui. Aplica no próximo
+/// início (`nativeStart`, na thread do emulador). Opt-in e seguro:
+/// núcleo inexistente ou spec inválido = segue sem afinidade, com o
+/// motivo no relatório de CPU (ver `emu_core::affinity`).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetAffinity(
+    mut env: JNIEnv,
+    _this: JClass,
+    spec: JString,
+) {
+    let value: String = env
+        .get_string(&spec)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let stored = normalize_cmdline_args(&value);
+    eprintln!(
+        "[mdg-emu] afinidade pedida: {}",
+        stored.as_deref().unwrap_or("(EMU_AFFINITY)")
+    );
+    *STATE.affinity_spec.lock().unwrap() = stored;
+}
+
 /// `nativeGetConfig() -> int[6]`:
 /// `[cpuPedido, cpuEfetivo, width, height, fps, jitSuportado]`.
 ///
@@ -1806,7 +1867,7 @@ mod tests {
 
     #[test]
     fn cpu_summary_sem_amostras_e_vazio() {
-        assert_eq!(format_cpu_summary(&CpuStat::new()), "");
+        assert_eq!(format_cpu_summary(&CpuStat::new(), None), "");
     }
 
     #[test]
@@ -1818,7 +1879,7 @@ mod tests {
             3,
         );
         assert_eq!(
-            format_cpu_summary(&st),
+            format_cpu_summary(&st, None),
             "cpu=7:58% 4:22% 0:20% prime:58% big:22% little:20% migr:3 max7=3.0GHz"
         );
     }
@@ -1826,7 +1887,14 @@ mod tests {
     #[test]
     fn cpu_summary_sem_freq_conhecida_nao_classifica_cluster() {
         let st = stat_with(&[(3, 10)], &[], 0);
-        assert_eq!(format_cpu_summary(&st), "cpu=3:100% ?:100%");
+        assert_eq!(format_cpu_summary(&st, None), "cpu=3:100% ?:100%");
+    }
+
+    #[test]
+    fn cpu_summary_anexa_afinidade_quando_ha() {
+        let st = stat_with(&[(7, 5)], &[(7, 2_995_000)], 0);
+        let s = format_cpu_summary(&st, Some("affinity prime: cpus=[7] ok"));
+        assert!(s.ends_with("affinity prime: cpus=[7] ok"), "{s}");
     }
 
     #[test]
@@ -1836,7 +1904,7 @@ mod tests {
         st.freq_min_khz[7] = 1_200_000;
         st.freq_max_khz[7] = 2_800_000;
         assert_eq!(
-            format_cpu_summary(&st),
+            format_cpu_summary(&st, None),
             "cpu=7:100% prime:100% f7=1.2-2.8GHz max7=3.0GHz"
         );
     }

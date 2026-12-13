@@ -194,6 +194,12 @@ fn is_disc_image(path: &str) -> bool {
 }
 
 fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
+    // Afinidade opt-in (`EMU_AFFINITY`, ver `emu_core::affinity`): fixa a
+    // thread do emulador nos núcleos pedidos e loga onde ela ficou.
+    // Sem a variável, nada acontece (custo zero, comportamento idêntico).
+    if let Some(rep) = emu_core::affinity::apply_from_env() {
+        eprintln!("[mdg-emu] {rep}");
+    }
     // Se o caminho é um `.iso`/`.cue`/`.bin`, monta o disco, localiza o
     // `.exe` dentro dele e lê os bytes do exe do disco (sem extrair).
     // Senão, lê o `.exe` do disco como antes.
