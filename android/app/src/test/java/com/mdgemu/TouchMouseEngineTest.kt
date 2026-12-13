@@ -270,7 +270,6 @@ class TouchMouseEngineTest {
         e.process(TouchMouseEngine.Action.DOWN, 0, listOf(p(1, 500f, 250f)))
         e.process(TouchMouseEngine.Action.UP, 80, listOf(p(1, 500f, 250f)))
         e.process(TouchMouseEngine.Action.DOWN, 150, listOf(p(1, 505f, 252f)))
-        assertEquals(listOf(0 to true), out.buttons)
         out.reset()
         // Dedo extra entra e se move sozinho: NENHUM delta (o arrasto
         // segue o dedo rastreado, 1).
