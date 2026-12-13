@@ -324,7 +324,11 @@ fn format_cpu_summary(st: &CpuStat, affinity: Option<&str>) -> String {
         ));
     }
     if st.max_freq_khz[dom_cpu] > 0 {
-        s.push_str(&format!(" max{}={:.1}GHz", dom_cpu, st.max_freq_khz[dom_cpu] as f64 / 1e6));
+        s.push_str(&format!(
+            " max{}={:.1}GHz",
+            dom_cpu,
+            st.max_freq_khz[dom_cpu] as f64 / 1e6
+        ));
     }
     if let Some(aff) = affinity {
         if !aff.is_empty() {
