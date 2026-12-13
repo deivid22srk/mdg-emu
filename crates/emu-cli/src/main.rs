@@ -82,6 +82,9 @@ fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
     }
     gpu.flush()?;
     println!("{steps} frames apresentados em {:?}", start.elapsed());
+    if let Some(status) = gpu.present_status() {
+        println!("present_status: {status}");
+    }
     // Destrói a GPU antes do display X (a superfície depende dele).
     drop(gpu);
     plat.shutdown()?;

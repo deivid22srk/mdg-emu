@@ -661,6 +661,21 @@ pub struct VulkanGpu {
     /// lost") e escondem a causa — o primeiro é o que importa.
     present_ok: u64,
     present_recreated: u64,
+    /// Presents em que o acquire ou o present reportou SUBOPTIMAL (a
+    /// apresentação funcionou — SUBOPTIMAL não é erro, ver
+    /// `present_surface`). É a prova on-device do fix: depois dele,
+    /// `recreated` fica ~0 enquanto este contador cresce com `ok`.
+    present_suboptimal: u64,
+    /// ns acumulados dentro de `recreate_swapchain` (ver o wrapper):
+    /// custo medido de um recreate; `recreate_us_avg` no status é
+    /// `present_recreate_ns / present_recreated`.
+    present_recreate_ns: u64,
+    /// Hook de teste (`EMU_VULKAN_FORCE_SUBOPTIMAL=1`): simula o
+    /// SUBOPTIMAL persistente do celular (preTransform IDENTITY vs
+    /// currentTransform ROTATE_90) num driver que nunca o devolve
+    /// (llvmpipe/X11 reporta IDENTITY) — o `queue_present` real ainda
+    /// acontece, só o ramo subótimo é forçado. Custo zero desligado.
+    force_suboptimal: bool,
     present_err_acquire: u64,
     present_err_blit: u64,
     present_err_submit: u64,
@@ -1341,6 +1356,9 @@ impl VulkanGpu {
             surface_draws_logged: false,
             present_ok: 0,
             present_recreated: 0,
+            present_suboptimal: 0,
+            present_recreate_ns: 0,
+            force_suboptimal: std::env::var_os("EMU_VULKAN_FORCE_SUBOPTIMAL").is_some(),
             present_err_acquire: 0,
             present_err_blit: 0,
             present_err_submit: 0,
@@ -1845,10 +1863,14 @@ impl VulkanGpu {
         match res {
             Ok(present_suboptimal) => {
                 self.present_ok += 1;
+                // `EMU_VULKAN_FORCE_SUBOPTIMAL=1` simula o SUBOPTIMAL
+                // persistente do celular (o present real já aconteceu).
+                let present_suboptimal = present_suboptimal || self.force_suboptimal;
                 if suboptimal || present_suboptimal {
                     // O frame foi apresentado; o swapchain está subótimo
                     // (no acquire ou no present) — recria para o próximo
                     // frame.
+                    self.present_suboptimal += 1;
                     self.present_recreated += 1;
                     self.set_present_err("queue_present: SUBOPTIMAL (swapchain recriado)".into());
                     let _ = self.recreate_swapchain();
@@ -1913,11 +1935,22 @@ impl VulkanGpu {
     }
 
     /// Recria o swapchain (superfície mudou de tamanho ou ficou subótima).
+    /// Mede o custo: o tempo dentro do recreate (device_wait_idle +
+    /// destroy/create do swapchain + views) acumula em
+    /// `present_recreate_ns` — é o custo por recreate que o SUBOPTIMAL
+    /// persistente paga a cada frame no celular.
+    fn recreate_swapchain(&mut self) -> EmuResult<()> {
+        let t0 = std::time::Instant::now();
+        let r = self.recreate_swapchain_inner();
+        self.present_recreate_ns += t0.elapsed().as_nanos() as u64;
+        r
+    }
+
     /// Reconsulta caps/formatos/modos, cria o novo com o antigo como
     /// `old_swapchain` e só então destrói o antigo. Atualiza `swap_extent`,
     /// `swap_blit` e `format`. O `device_wait_idle` é seguro aqui: todo o
     /// trabalho anterior já foi esperado pelas fences.
-    fn recreate_swapchain(&mut self) -> EmuResult<()> {
+    fn recreate_swapchain_inner(&mut self) -> EmuResult<()> {
         let sl = self
             .surface_loader
             .clone()
@@ -6386,9 +6419,15 @@ impl GpuBackend for VulkanGpu {
             return None;
         }
         Some(format!(
-            "present ok={} recreated={} acquire_err={} blit_err={} submit_err={} present_err={} xform={}->{} first={} last={}",
+            "present ok={} recreated={} suboptimal={} recreate_us_avg={} acquire_err={} blit_err={} submit_err={} present_err={} xform={}->{} first={} last={}",
             self.present_ok,
             self.present_recreated,
+            self.present_suboptimal,
+            if self.present_recreated > 0 {
+                self.present_recreate_ns / self.present_recreated / 1000
+            } else {
+                0
+            },
             self.present_err_acquire,
             self.present_err_blit,
             self.present_err_submit,
