@@ -31,7 +31,7 @@ object ControlKeyMetrics {
 
     /**
      * Largura da pílula (SELECT/START) em múltiplos da altura — o mesmo
-     * fator do overlay ([GamepadOverlay.HoldControl]) e da prévia do
+     * fator do overlay (HoldControl, em GamepadOverlay.kt) e da prévia do
      * editor, para a pílula caber o rótulo sem truncar ("SELECT").
      */
     const val gamepadPillWidthFactor: Float = 1.55f

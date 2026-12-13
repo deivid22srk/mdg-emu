@@ -95,8 +95,9 @@ const val DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID = "default-keyboard-as-gamepad"
 
 /**
  * Âncora de um cluster do overlay do gamepad, em fração da tela — os
- * centros reais dos clusters no overlay ([GamepadOverlay]) na tela de
- * referência 800×360dp, arredondados para a grade de 2% do editor:
+ * centros reais dos clusters no overlay (GamepadOverlay, em
+ * ui/components) na tela de referência 800×360dp, arredondados para a
+ * grade de 2% do editor:
  *
  * - D-pad (101, 267)dp e face (699, 267)dp: caixa de 162dp (3 botões)
  *   alinhada embaixo, com margem de 20dp nas laterais e 12dp embaixo;
