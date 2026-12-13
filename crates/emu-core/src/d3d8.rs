@@ -2734,6 +2734,17 @@ fn di_collect_from_state(
     let ts = m.tick_count();
     let mut new_events = 0usize;
     for &(event_ofs, live_ofs, is_button, is_rel) in objects {
+        // Botões e RODA do MOUSE: ficam de fora do diff de estado — quem
+        // entrega é a fila de bordas (`emu_input::drain_mouse_edges`,
+        // drenada por `di_collect_buffered`). O diff só vê o estado ATUAL:
+        // um toque rápido (down+up entre duas leituras) não deixa rastro
+        // e o clique desapareceria; a roda viraria evento DUPLICADO (o
+        // delta ±120 aparece no diff do eixo Z relativo E na borda).
+        if kind == INPUT_DEV_MOUSE
+            && (is_button || (is_rel && live_ofs == 8))
+        {
+            continue;
+        }
         // Eixo relativo: o valor lido É o delta (a baseline é sempre 0).
         let old = if is_rel {
             0
@@ -2850,6 +2861,88 @@ fn di_collect_buffered(m: &mut Machine, this: Address) {
         m.apply_fake_keys(&mut state);
     }
     di_collect_buffered_from_state(m, this, &state);
+    if m.com_data(this, 0) == INPUT_DEV_MOUSE {
+        di_deliver_mouse_edges(m, this);
+    }
+}
+
+/// Entrega as bordas do mouse (`emu_input::drain_mouse_edges`) como
+/// eventos de buffer do device (`DIDEVICEOBJECTDATA`): botões e roda
+/// na ORDEM em que aconteceram. É o que impede a perda de cliques
+/// rápidos — um down+up entre duas leituras não muda o estado final, e
+/// o diff de estado (`di_collect_from_state`, que para botões de mouse
+/// é desligado) não veria nada. Offsets pela ordem: o i-ésimo objeto
+/// botão do formato é o botão i (o `c_dfDIMMouse2` lista os botões em
+/// ordem de offset); a roda é o objeto eixo relativo no offset vivo 8
+/// (`DIMOFS_Z`). Sem formato (ou sem o objeto) o evento não tem para
+/// onde ir e é descartado — o jogo não declarou o objeto, não o leria.
+/// Com `DIPROP_BUFFERSIZE == 0` o device não é buffered: não drena (os
+/// eventos ficam para o caminho de mensagens do Win32).
+///
+/// Limitação conhecida: dois devices de mouse buffered no MESMO jogo
+/// competem pela fila (quem drena primeiro leva). O Windows entrega a
+/// entrada a todos os devices adquiridos; nos nossos jogos só existe
+/// um device de mouse por vez (Antz, Madagascar, Batman, sb4).
+fn di_deliver_mouse_edges(m: &mut Machine, this: Address) {
+    let bufsize = di_prop_dword(this, DIPROP_BUFFERSIZE, 0) as usize;
+    if bufsize == 0 {
+        return;
+    }
+    // Objetos do formato corrente (remap de ações ou o formato guardado):
+    // `(offset do evento, offset vivo, é botão, é eixo relativo)`.
+    let objects: Vec<(u32, u32, bool, bool)> =
+        if let Some(remap) = DI_ACTION_REMAP.lock().unwrap().get(&this) {
+            remap.clone()
+        } else {
+            match DI_DATA_FORMATS.lock().unwrap().get(&this) {
+                Some((_, objs)) => objs
+                    .iter()
+                    .map(|&(ofs, b, r)| (ofs, ofs, b, r))
+                    .collect(),
+                None => return,
+            }
+        };
+    let buttons: Vec<u32> = objects
+        .iter()
+        .filter(|&&(_, _, is_button, _)| is_button)
+        .map(|&(ofs, ..)| ofs)
+        .collect();
+    let wheel_ofs = objects
+        .iter()
+        .find(|&&(_, live_ofs, is_button, _)| !is_button && live_ofs == 8)
+        .map(|&(ofs, ..)| ofs);
+    let ts = m.tick_count();
+    let mut bufs = DI_BUFFERS.lock().unwrap();
+    let st = bufs.entry(this).or_insert_with(|| DiBufferState {
+        queue: std::collections::VecDeque::new(),
+        last: Vec::new(),
+        overflowed: false,
+    });
+    for edge in emu_input::drain_mouse_edges() {
+        let (ofs, data) = match edge {
+            emu_input::MouseEdge::ButtonDown(i) => (buttons.get(i).copied(), 0x80u32),
+            emu_input::MouseEdge::ButtonUp(i) => (buttons.get(i).copied(), 0u32),
+            emu_input::MouseEdge::Wheel(notches) => (
+                wheel_ofs,
+                // Delta direto: ±120 (`WHEEL_DELTA`) por entalhe.
+                notches.wrapping_mul(emu_input::WHEEL_DELTA) as u32,
+            ),
+        };
+        let Some(ofs) = ofs else {
+            continue; // o formato não declara este botão/roda
+        };
+        let seq = DI_EVENT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        st.queue.push_back(DiBufferedEvent {
+            ofs,
+            data,
+            timestamp: ts,
+            sequence: seq,
+        });
+        while st.queue.len() > bufsize {
+            st.queue.pop_front();
+            st.overflowed = true;
+        }
+    }
 }
 
 /// Poll periódico (loop principal do Machine): coleta eventos dos

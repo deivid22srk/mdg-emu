@@ -1075,11 +1075,17 @@ fn set_window_long_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // GetCursorPos(lpPoint): devolve a posição guardada pelo SetCursorPos;
-    // nunca movido, devolve o centro do display (comportamento antigo).
+    // GetCursorPos(lpPoint): posição do mouse real (host/toque) se houver;
+    // senão a guardada pelo SetCursorPos do guest; nunca movida, o centro
+    // do display. A preferência pela posição do host é o que faz o menu
+    // seguir o dedo no Android (o poll do núcleo posta WM_MOUSEMOVE da
+    // MESMA fonte — os dois nunca divergem).
     let pt = ctx.arg32(0)?;
     if pt != 0 {
-        let (x, y) = match *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) {
+        let (x, y) = match ctx
+            .cursor_pos()
+            .or_else(|| *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()))
+        {
             Some((x, y)) => (x, y),
             None => {
                 let (w, h) = ctx.display_size();
@@ -1093,12 +1099,36 @@ fn get_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn set_cursor_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // SetCursorPos(x, y): guarda a posição (o GetCursorPos passa a
-    // devolvê-la). Sem cursor real na tela, a posição é só estado.
+    // SetCursorPos(x, y): o guest reposiciona o cursor (ex.: centralizar
+    // na câmera FPS). No Windows real a API não gera entrada de mouse —
+    // vai para o estado SEM delta relativo (`set_cursor_pos_guest`; o
+    // caminho do host, com delta, é `set_mouse_pos`).
     let x = ctx.arg32(0)? as i32;
     let y = ctx.arg32(1)? as i32;
     *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+    emu_input::set_cursor_pos_guest(x, y);
     Ok(1)
+}
+
+/// Retângulo de clip corrente (`ClipCursor`), para o poll do núcleo
+/// prender o cursor do host ao confinamento que o jogo pediu.
+pub fn clip_rect() -> Option<(i32, i32, i32, i32)> {
+    *CLIP_RECT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Contador de display do cursor (`ShowCursor`): `true` quando o cursor
+/// do sistema está visível (contador >= 0). O app usa isto para desenhar
+/// o cursor por software SÓ quando o jogo não escondeu o próprio (e não
+/// desenhar por cima do sprite do jogo — não duplicar cursor).
+pub fn cursor_visible() -> bool {
+    CURSOR_COUNT.load(std::sync::atomic::Ordering::SeqCst) >= 0
+}
+
+/// `GetDoubleClickTime()`: intervalo máximo entre duas batidas de um duplo
+/// clique, em ms. O poll de mouse do núcleo usa o MESMO valor
+/// (`MOUSE_DBLCLICK_TIME_MS` em `emu-core`) para gerar `WM_LBUTTONDBLCLK`.
+fn get_double_click_time(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(500)
 }
 
 fn client_to_screen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2117,11 +2147,34 @@ fn bring_window_to_top(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(auto_key_state(ctx.arg32(0)?))
+    let vk = ctx.arg32(0)?;
+    // Botões do mouse real (host/toque): VK_LBUTTON=0x01, VK_RBUTTON=0x02,
+    // VK_MBUTTON=0x04 — bit 0x8000 = pressionado agora. O OR com
+    // `MOUSE_LBUTTON_DOWN` mantém a injeção de teste `EMU_MOUSE_CLICK`
+    // funcionando (o clique tardio do Bob Esponja depende dela).
+    let btn = match vk {
+        0x01 => Some(0),
+        0x02 => Some(1),
+        0x04 => Some(2),
+        _ => None,
+    };
+    if let Some(i) = btn {
+        if ctx.mouse_button(i)
+            || (i == 0 && MOUSE_LBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Ok(0x8000);
+        }
+        return Ok(0);
+    }
+    Ok(auto_key_state(vk))
 }
 
 fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(auto_key_state(ctx.arg32(0)?))
+    // Mesmo tratamento do GetKeyState: botões do mouse real por cima do
+    // pulso de diagnóstico (o bit 0x1 de "pressionada desde a última
+    // leitura" não é rastreado aqui; o 0x8000 de "pressionada agora" é o
+    // que os jogos consultam para o mouse).
+    get_key_state(ctx)
 }
 
 // ---- Teclado/clipboard/menu/janela: stubs para a UI do instalador ----
@@ -3134,6 +3187,7 @@ pub fn module() -> HleModule {
             f("SetForegroundWindow", 1, set_foreground_window),
             f("BringWindowToTop", 1, bring_window_to_top),
             f("GetKeyState", 1, get_key_state),
+            f("GetDoubleClickTime", 0, get_double_click_time),
             f("GetKeyboardType", 1, get_keyboard_type),
             f("LoadStringA", 4, load_string_a),
             f("GetAsyncKeyState", 1, get_async_key_state),

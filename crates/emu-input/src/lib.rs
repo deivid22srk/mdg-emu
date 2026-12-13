@@ -10,7 +10,8 @@
 /// enquanto o crate é um esqueleto).
 pub use emu_api as api;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// Analógico esquerdo — espelha `EmuInput.STICK_LEFT`.
@@ -119,6 +120,46 @@ static MOUSE_DX: AtomicU32 = AtomicU32::new(0);
 static MOUSE_DY: AtomicU32 = AtomicU32::new(0);
 static MOUSE_DZ: AtomicU32 = AtomicU32::new(0);
 static MOUSE_BUTTONS: Mutex<[bool; 8]> = Mutex::new([false; 8]);
+
+/// Tamanho do display do guest (janela do jogo), para prender o cursor
+/// aos limites da tela como o Windows faz. `(0, 0)` = ainda desconhecido
+/// (o núcleo informa a cada poll; sem isso não há clamp).
+static DISPLAY_W: AtomicU32 = AtomicU32::new(0);
+static DISPLAY_H: AtomicU32 = AtomicU32::new(0);
+
+/// Posição absoluta do cursor (coords de tela/cliente do guest), definida
+/// pelo host (JNI/toque no Android) ou pelo `SetCursorPos` do guest.
+/// `MOUSE_POS_SET` distingue "nunca posicionado" de `(0,0)` real.
+static MOUSE_X: AtomicU32 = AtomicU32::new(0);
+static MOUSE_Y: AtomicU32 = AtomicU32::new(0);
+static MOUSE_POS_SET: AtomicBool = AtomicBool::new(false);
+
+/// Um evento de borda do mouse: transição de botão ou entalhe da roda, na
+/// ordem em que aconteceu. A fila existe porque o estado atual não basta:
+/// um toque rápido (down+up entre duas leituras/polls do guest) não deixa
+/// rastro no estado, e o clique desapareceria. Quem entrega ao guest
+/// (poll de mensagens do núcleo, `GetDeviceData`) drena a fila na ordem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseEdge {
+    /// Botão `index` pressionado (0 = esquerdo, 1 = direito, 2 = meio).
+    ButtonDown(usize),
+    /// Botão `index` liberado.
+    ButtonUp(usize),
+    /// Roda: `notches` entalhes (positivo = para frente). O delta Win32
+    /// (±`WHEEL_DELTA`=120) é escala do consumidor.
+    Wheel(i32),
+}
+
+/// Fila ordenada dos eventos de borda desde a última drenagem. Teto de
+/// 4096: mais que isso só acontece com o guest parado por muitos segundos
+/// (o mais antigo é descartado — a alternativa, fila infinita, é um
+/// estouro de memória; eventos de 1 toque seguem na frente).
+static MOUSE_EDGES: Mutex<VecDeque<MouseEdge>> = Mutex::new(VecDeque::new());
+const MOUSE_EDGES_CAP: usize = 4096;
+
+/// Delta do Win32 por entalhe da roda (`WHEEL_DELTA`, `winuser.h`): o
+/// `WM_MOUSEWHEEL` e o `DIMOFS_Z` carregam ±120 por entalhe.
+pub const WHEEL_DELTA: i32 = 120;
 
 /// Teclas seguradas via `EMU_KEYS` (lista de códigos DIK em hexadecimal,
 /// separados por vírgula — ex. `EMU_KEYS=1c,39` segura Enter e Espaço).
@@ -311,14 +352,8 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     // `DIJOYSTATE2`. Histerese recalculada a cada leitura; precedência
     // de eixo igual à do joy (EMU_PAD lx/ly em /1000 vence o JNI).
     let left = axis(STICK_LEFT);
-    let ax = pad
-        .lx
-        .map(|v| v as f32 / JOY_AXIS_RANGE)
-        .unwrap_or(left.x);
-    let ay = pad
-        .ly
-        .map(|v| v as f32 / JOY_AXIS_RANGE)
-        .unwrap_or(left.y);
+    let ax = pad.lx.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.x);
+    let ay = pad.ly.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.y);
     {
         let mut arrows = STICK_ARROWS.lock().unwrap();
         let deflect = [-ay, ay, -ax, ax]; // UP, DOWN, LEFT, RIGHT
@@ -338,18 +373,177 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     out
 }
 
-/// Acumula movimento relativo do mouse (em "micks", como o DirectInput).
+/// Informa o tamanho do display do guest (janela do jogo), usado para
+/// prender o cursor aos limites da tela. Idempotente; o núcleo informa a
+/// cada poll (barato: duas escritas atômicas).
+pub fn set_display_size(w: u32, h: u32) {
+    DISPLAY_W.store(w, Ordering::Relaxed);
+    DISPLAY_H.store(h, Ordering::Relaxed);
+}
+
+/// Tamanho do display informado (`(0, 0)` = desconhecido — sem clamp).
+pub fn display_size() -> (u32, u32) {
+    (
+        DISPLAY_W.load(Ordering::Relaxed),
+        DISPLAY_H.load(Ordering::Relaxed),
+    )
+}
+
+/// Prende `(x, y)` aos limites do display informado. Sem display
+/// conhecido, devolve o ponto como veio.
+fn clamp_to_display(x: i32, y: i32) -> (i32, i32) {
+    let (w, h) = display_size();
+    if w == 0 || h == 0 {
+        return (x, y);
+    }
+    (x.clamp(0, w as i32 - 1), y.clamp(0, h as i32 - 1))
+}
+
+/// Guarda a posição absoluta do cursor sem gerar movimento relativo.
+/// É o caminho do `SetCursorPos` do guest: no Windows real, reposicionar
+/// o cursor por API não gera entrada de mouse (não é hardware) — jogos
+/// que centralizam o cursor a cada quadro (câmera FPS) não podem injetar
+/// deltas falsos no DirectInput. Host (toque) usa [`set_mouse_pos`].
+pub fn set_cursor_pos_guest(x: i32, y: i32) {
+    let (x, y) = clamp_to_display(x, y);
+    MOUSE_X.store(x as u32, Ordering::Relaxed);
+    MOUSE_Y.store(y as u32, Ordering::Relaxed);
+    MOUSE_POS_SET.store(true, Ordering::Relaxed);
+}
+
+/// Define a posição absoluta do cursor a partir do HOST (toque no
+/// Android, modo absoluto). O delta desde a última posição acumula no
+/// movimento relativo (`MOUSE_DX/DY`) para jogos DirectInput lerem o
+/// arrasto pelo caminho relativo de sempre — para o guest, o dedo é um
+/// mouse de verdade, que só produz movimento relativo.
+pub fn set_mouse_pos(x: i32, y: i32) {
+    let (x, y) = clamp_to_display(x, y);
+    if MOUSE_POS_SET.load(Ordering::Relaxed) {
+        let dx = x.wrapping_sub(MOUSE_X.load(Ordering::Relaxed) as i32);
+        let dy = y.wrapping_sub(MOUSE_Y.load(Ordering::Relaxed) as i32);
+        move_mouse(dx, dy, 0);
+    }
+    MOUSE_X.store(x as u32, Ordering::Relaxed);
+    MOUSE_Y.store(y as u32, Ordering::Relaxed);
+    MOUSE_POS_SET.store(true, Ordering::Relaxed);
+}
+
+/// Posição absoluta atual do cursor, se já foi posicionada alguma vez
+/// (host, `SetCursorPos` do guest ou o primeiro movimento relativo).
+pub fn mouse_pos() -> Option<(i32, i32)> {
+    if MOUSE_POS_SET.load(Ordering::Relaxed) {
+        Some((
+            MOUSE_X.load(Ordering::Relaxed) as i32,
+            MOUSE_Y.load(Ordering::Relaxed) as i32,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Acumula movimento relativo do mouse (em "micks", como o DirectInput) e
+/// move o cursor absoluto junto: os dois consumidores (estado 20B do
+/// DirectInput e `WM_MOUSEMOVE`/`GetCursorPos` do Win32) vêm da mesma
+/// entrada. Antes de qualquer posicionamento, o cursor nasce no centro do
+/// display informado (o comportamento do Windows para o cursor inicial).
 pub fn move_mouse(dx: i32, dy: i32, dz: i32) {
     MOUSE_DX.fetch_add(dx as u32, Ordering::Relaxed);
     MOUSE_DY.fetch_add(dy as u32, Ordering::Relaxed);
     MOUSE_DZ.fetch_add(dz as u32, Ordering::Relaxed);
+    if dx != 0 || dy != 0 {
+        let (x, y) = match mouse_pos() {
+            Some((x, y)) => (x, y),
+            None => {
+                let (w, h) = display_size();
+                if w == 0 || h == 0 {
+                    return; // sem display conhecido ainda: só o relativo
+                }
+                (w as i32 / 2, h as i32 / 2)
+            }
+        };
+        let (nx, ny) = clamp_to_display(x.wrapping_add(dx), y.wrapping_add(dy));
+        MOUSE_X.store(nx as u32, Ordering::Relaxed);
+        MOUSE_Y.store(ny as u32, Ordering::Relaxed);
+        MOUSE_POS_SET.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Gira a roda `notches` entalhes (positivo = para frente). O entalhe
+/// acumula `WHEEL_DELTA` no eixo Z do estado 20B (o `GetDeviceState`
+/// lê o total acumulado) e enfileira um [`MouseEdge::Wheel`] (o
+/// `GetDeviceData` e o `WM_MOUSEWHEEL` entregam entalhe a entalhe).
+pub fn mouse_wheel(notches: i32) {
+    if notches == 0 {
+        return;
+    }
+    MOUSE_DZ.fetch_add(notches.wrapping_mul(WHEEL_DELTA) as u32, Ordering::Relaxed);
+    push_mouse_edge(MouseEdge::Wheel(notches));
+}
+
+/// Botão do mouse pressionado agora (sem consumir nada — índices como
+/// os de `set_mouse_button`).
+pub fn mouse_button_pressed(index: usize) -> bool {
+    index < 8 && MOUSE_BUTTONS.lock().unwrap()[index]
+}
+
+/// Enfileira um evento de borda, descartando o mais antigo no teto.
+fn push_mouse_edge(edge: MouseEdge) {
+    let mut q = MOUSE_EDGES.lock().unwrap();
+    while q.len() >= MOUSE_EDGES_CAP {
+        q.pop_front();
+    }
+    q.push_back(edge);
+}
+
+/// Drena a fila de eventos de borda, na ordem em que aconteceram.
+pub fn drain_mouse_edges() -> Vec<MouseEdge> {
+    MOUSE_EDGES.lock().unwrap().drain(..).collect()
+}
+
+/// Enfileira os eventos de borda dos botões segurados via `EMU_MOUSE`
+/// (desktop): o env é estado ("b0,b1" segurados), e as transições dele
+/// entre duas drenagens viram eventos — sem isso um clique por env nunca
+/// apareceria na fila nem no `GetDeviceData`. Lida a cada chamada (sem
+/// cache, como o `EMU_PAD`); no Android o env está ausente e a função
+/// não faz nada após a primeira leitura.
+pub fn sync_env_mouse_edges() {
+    use std::sync::OnceLock;
+    static LAST_BUTTONS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+    let last = LAST_BUTTONS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut cur: Vec<usize> = emu_mouse().buttons;
+    cur.sort_unstable();
+    cur.dedup();
+    let mut prev = last.lock().unwrap();
+    for i in 0..8usize {
+        let was = prev.contains(&i);
+        let is = cur.contains(&i);
+        if is && !was {
+            push_mouse_edge(MouseEdge::ButtonDown(i));
+        } else if !is && was {
+            push_mouse_edge(MouseEdge::ButtonUp(i));
+        }
+    }
+    *prev = cur;
 }
 
 /// Registra um botão do mouse pressionado (`true`) ou liberado (`false`).
 /// Índices 0..8 (0 = esquerdo, 1 = direito, 2 = meio, resto = extras).
+/// Enfileira um [`MouseEdge`] quando o botão MUDA (chamadas repetidas com
+/// o mesmo valor não geram evento duplicado) — é o que entrega o clique
+/// ao `WM_*BUTTONDOWN|UP` e ao `GetDeviceData` mesmo quando down+up
+/// acontecem entre duas leituras do guest.
 pub fn set_mouse_button(index: usize, pressed: bool) {
     if index < 8 {
-        MOUSE_BUTTONS.lock().unwrap()[index] = pressed;
+        let mut buttons = MOUSE_BUTTONS.lock().unwrap();
+        if buttons[index] != pressed {
+            buttons[index] = pressed;
+            drop(buttons);
+            push_mouse_edge(if pressed {
+                MouseEdge::ButtonDown(index)
+            } else {
+                MouseEdge::ButtonUp(index)
+            });
+        }
     }
 }
 
@@ -407,9 +601,9 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
     put_i32(12, pad.rx.unwrap_or_else(|| joy_axis(right.x))); // lRx
     put_i32(16, pad.ry.unwrap_or_else(|| joy_axis(right.y))); // lRy
     put_i32(20, 0); // lRz
-    // rglSlider[2] (24, 28) fica zero.
-    // rgdwPOV[4] (32, 36, 40, 44): segue o D-pad (ângulos em centésimos
-    // de grau, clockwise a partir de cima); nenhum ou opostos -> centrado.
+                    // rglSlider[2] (24, 28) fica zero.
+                    // rgdwPOV[4] (32, 36, 40, 44): segue o D-pad (ângulos em centésimos
+                    // de grau, clockwise a partir de cima); nenhum ou opostos -> centrado.
     let pov = {
         let any = |id: u32| buttons[id as usize] || pad.buttons.contains(&id);
         match (
@@ -444,7 +638,9 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
 }
 
 /// Zera todo o estado de entrada (teclas, mouse, botões e eixos).
-/// Para testes e para a camada JNI (ex.: ao trocar de jogo).
+/// Para testes e para a camada JNI (ex.: ao trocar de jogo). O cursor
+/// absoluto e a fila de bordas também: um clique de uma sessão morta não
+/// pode "despertar" na próxima (o `nativePause`/`nativeStop` chamam isto).
 pub fn reset_all() {
     *KEYS.lock().unwrap() = [false; KEYBOARD_STATE_SIZE];
     *STICK_ARROWS.lock().unwrap() = [false; 4];
@@ -452,6 +648,12 @@ pub fn reset_all() {
     MOUSE_DY.store(0, Ordering::Relaxed);
     MOUSE_DZ.store(0, Ordering::Relaxed);
     *MOUSE_BUTTONS.lock().unwrap() = [false; 8];
+    MOUSE_X.store(0, Ordering::Relaxed);
+    MOUSE_Y.store(0, Ordering::Relaxed);
+    MOUSE_POS_SET.store(false, Ordering::Relaxed);
+    DISPLAY_W.store(0, Ordering::Relaxed);
+    DISPLAY_H.store(0, Ordering::Relaxed);
+    MOUSE_EDGES.lock().unwrap().clear();
     *BUTTONS.lock().unwrap() = [false; BUTTON_COUNT];
     LEFT_X.store(0, Ordering::Relaxed);
     LEFT_Y.store(0, Ordering::Relaxed);
@@ -608,7 +810,7 @@ mod tests {
         assert_eq!(i32::from_le_bytes(state[8..12].try_into().unwrap()), 0); // lZ
         assert_eq!(i32::from_le_bytes(state[12..16].try_into().unwrap()), -250); // lRx
         assert_eq!(i32::from_le_bytes(state[16..20].try_into().unwrap()), 0); // lRy
-        // POVs centralizados.
+                                                                              // POVs centralizados.
         for i in 0..4 {
             assert_eq!(
                 u32::from_le_bytes(state[32 + i * 4..36 + i * 4].try_into().unwrap()),
@@ -631,7 +833,7 @@ mod tests {
         // Abaixo do limiar de ligar (0.5): nada acende.
         set_axis(STICK_LEFT, 0.45, 0.0);
         assert_eq!(keyboard_state_bytes()[0xCD], 0); // DIK_RIGHT
-        // Cruza 0.5: acende.
+                                                     // Cruza 0.5: acende.
         set_axis(STICK_LEFT, 0.6, 0.0);
         assert_eq!(keyboard_state_bytes()[0xCD], 0x80);
         // Entre 0.35 e 0.5: continua acesa (histerese).
@@ -651,9 +853,7 @@ mod tests {
     #[test]
     fn pov_follows_dpad() {
         reset_all();
-        let pov0 = |s: &[u8; JOY_STATE_SIZE]| {
-            u32::from_le_bytes(s[32..36].try_into().unwrap())
-        };
+        let pov0 = |s: &[u8; JOY_STATE_SIZE]| u32::from_le_bytes(s[32..36].try_into().unwrap());
         assert_eq!(pov0(&joy_state_bytes()), 0xFFFF_FFFF);
         set_button(DPAD_UP, true);
         set_button(DPAD_RIGHT, true);
@@ -716,5 +916,101 @@ mod tests {
 
         assert_eq!(parse_pad_env("").lx, None);
         assert!(parse_pad_env("").buttons.is_empty());
+    }
+
+    #[test]
+    fn cursor_moves_with_relative_deltas_and_stops_at_display_edge() {
+        reset_all();
+        set_display_size(800, 600);
+        // Sem posição ainda: o primeiro movimento nasce no centro do display.
+        move_mouse(10, 0, 0);
+        assert_eq!(mouse_pos(), Some((410, 300)));
+        // Movimento relativo adicional aplica sobre a posição corrente.
+        move_mouse(-20, 15, 0);
+        assert_eq!(mouse_pos(), Some((390, 315)));
+        // O cursor não passa dos limites da tela (como no Windows).
+        move_mouse(-100_000, 0, 0);
+        assert_eq!(mouse_pos(), Some((0, 315)));
+        move_mouse(0, 200_000, 0);
+        assert_eq!(mouse_pos(), Some((0, 599)));
+        reset_all();
+        // Sem display informado: posição segue desconhecida.
+        move_mouse(10, 10, 0);
+        assert_eq!(mouse_pos(), None);
+        reset_all();
+    }
+
+    #[test]
+    fn set_mouse_pos_accumulates_di_delta_and_clamps() {
+        reset_all();
+        set_display_size(800, 600);
+        set_mouse_pos(100, 50);
+        assert_eq!(mouse_pos(), Some((100, 50)));
+        // O delta absoluto vira movimento relativo para o DirectInput.
+        set_mouse_pos(140, 35);
+        assert_eq!(mouse_pos(), Some((140, 35)));
+        let state = mouse_state_bytes();
+        assert_eq!(i32::from_le_bytes(state[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(state[4..8].try_into().unwrap()), -15);
+        // O `SetCursorPos` do guest NÃO gera delta relativo (API não é
+        // hardware): reposicionar o cursor não deve mover o mouse virtual.
+        let before = mouse_state_bytes();
+        set_cursor_pos_guest(300, 200);
+        assert_eq!(mouse_pos(), Some((300, 200)));
+        let after = mouse_state_bytes();
+        assert_eq!(i32::from_le_bytes(after[0..4].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(after[4..8].try_into().unwrap()), 0);
+        let _ = before;
+        // Clamp aos limites do display.
+        set_mouse_pos(900, -5);
+        assert_eq!(mouse_pos(), Some((799, 0)));
+        reset_all();
+    }
+
+    #[test]
+    fn mouse_edges_keep_order_and_survive_rapid_click() {
+        reset_all();
+        // Toque rápido: down e up ANTES de qualquer leitura do guest.
+        set_mouse_button(0, true);
+        set_mouse_button(0, false);
+        // Repetir o mesmo valor não gera evento duplicado.
+        set_mouse_button(0, false);
+        set_mouse_button(1, true);
+        mouse_wheel(1);
+        let edges = drain_mouse_edges();
+        assert_eq!(
+            edges,
+            vec![
+                MouseEdge::ButtonDown(0),
+                MouseEdge::ButtonUp(0),
+                MouseEdge::ButtonDown(1),
+                MouseEdge::Wheel(1),
+            ]
+        );
+        // A drenagem esvazia a fila (estado dos botões persiste: o 1 segue
+        // pressionado — borda e estado são coisas distintas).
+        assert!(drain_mouse_edges().is_empty());
+        assert!(mouse_button_pressed(1));
+        assert!(!mouse_button_pressed(0));
+        // A roda acumula WHEEL_DELTA por entalhe no eixo Z do estado 20B.
+        let state = mouse_state_bytes();
+        assert_eq!(
+            i32::from_le_bytes(state[8..12].try_into().unwrap()),
+            WHEEL_DELTA
+        );
+        reset_all();
+    }
+
+    #[test]
+    fn env_buttons_become_edges_on_transition() {
+        // Sem env: nada a sincronizar e a fila segue vazia.
+        reset_all();
+        std::env::remove_var("EMU_MOUSE");
+        sync_env_mouse_edges();
+        assert!(drain_mouse_edges().is_empty());
+        // (O caminho com `EMU_MOUSE=left` é coberto nos testes de entrega
+        // do emu-core — aqui o env do processo é compartilhado e não pode
+        // ser fixado sem condição de corrida com outros testes paralelos.)
+        reset_all();
     }
 }

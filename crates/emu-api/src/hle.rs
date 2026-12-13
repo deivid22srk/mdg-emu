@@ -168,6 +168,19 @@ pub trait HleContext {
 
     /// Enfileira uma mensagem sintética `(hwnd, msg, wparam, lparam)`.
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32);
+
+    /// Posição absoluta do cursor do host (toque no Android via
+    /// `emu-input`), se já posicionada alguma vez. O `GetCursorPos` do
+    /// user32 HLE prefere-a à guardada por `SetCursorPos`.
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Botão do mouse real pressionado agora (0 = esquerdo, 1 = direito,
+    /// 2 = meio). Padrão: nenhum. Alimenta `GetKeyState`/`GetAsyncKeyState`.
+    fn mouse_button(&self, _index: usize) -> bool {
+        false
+    }
     /// Retira a próxima mensagem da fila.
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)>;
 

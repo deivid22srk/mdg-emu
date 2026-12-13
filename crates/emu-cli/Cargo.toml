@@ -21,5 +21,6 @@ emu-gpu = { path = "../emu-gpu" }
 emu-platform = { path = "../emu-platform" }
 emu-mem = { path = "../emu-mem" }
 emu-core = { path = "../emu-core" }
+emu-input = { path = "../emu-input" }
 emu-pe = { path = "../emu-pe" }
 emu-vfs = { path = "../emu-vfs" }

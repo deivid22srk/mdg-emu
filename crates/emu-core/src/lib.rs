@@ -18,8 +18,24 @@ use emu_api::hle::{CallingConvention, HandleTag, HleContext, HleRegistry};
 use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
 use emu_cpu::Interpreter;
+use emu_input::MouseEdge;
 use emu_mem::GuestArena;
 use emu_vfs::FileTable;
+
+/// Janela de duplo clique do poll de mouse, em ms virtual do
+/// `tick_count` (o padrão do Windows para `GetDoubleClickTime`).
+const MOUSE_DBLCLICK_TIME_MS: u32 = 500;
+/// Lado do retângulo de duplo clique (`SM_CXDOUBLECLK` padrão = 4 px;
+/// o teste usa a metade, retângulo centrado na primeira batida).
+const MOUSE_DBLCLICK_PX: i32 = 4;
+
+/// `true` com `EMU_MOUSE_TRACE` definido: loga cada mensagem de mouse
+/// postada ao guest pelo poll (diagnóstico sem telefone).
+fn mouse_trace_enabled() -> bool {
+    use std::sync::OnceLock;
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("EMU_MOUSE_TRACE").is_ok())
+}
 
 /// Compara o estado observável da FPU (o `Fpu` não tem `PartialEq`).
 /// Usado pelo `EMU_JIT_VERIFY` para detectar divergências do JIT x87.
@@ -3122,6 +3138,13 @@ pub struct Machine {
     /// menus em capturas/testes — sem isto não há caminho de teclado no
     /// desktop (ver README § Input mapping).
     pub fake_keys: Vec<(u64, u64, u8)>,
+    /// Última posição do cursor já postada ao guest pelo poll de mouse
+    /// (diff → `WM_MOUSEMOVE`); `None` até o primeiro poll com posição.
+    mouse_prev_pos: Option<(i32, i32)>,
+    /// Último `ButtonDown(0)` do poll (tick, x, y), para a detecção de
+    /// duplo clique (janela de `GetDoubleClickTime` e retângulo de
+    /// `SM_CXDOUBLECLK` — o segundo down vira `WM_LBUTTONDBLCLK`).
+    mouse_last_down: Option<(u32, i32, i32)>,
     /// Quadros apresentados (estatística).
     pub frames: u64,
     /// JIT x86→AArch64 (opcional; desligado por padrão).
@@ -3496,6 +3519,165 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
     }
 
+    /// Poll do mouse real (host → guest): entrega o cursor do toque como
+    /// mensagens de janela na fila do `PeekMessageA`/`GetMessageA`. É o
+    /// caminho dos jogos que dirigem o menu por mouse (sb4.exe, Antz) —
+    /// o WndProc guarda a posição do `WM_MOUSEMOVE` e o clique lê o
+    /// `wParam`/`lParam`. Chamado do throttle de 65536 instruções junto
+    /// com o poll do DirectInput buffered.
+    ///
+    /// Três fontes, na ordem:
+    /// 1. Movimento: `mouse_pos()` mudou desde o último poll →
+    ///    `WM_MOUSEMOVE` (`wParam` = MK_* dos botões/modificadores,
+    ///    `lParam` = `(y<<16)|x` cliente).
+    /// 2. Fila de bordas (`emu_input::drain_mouse_edges`): down/up de
+    ///    botão e roda, NA ORDEM — um toque rápido (down+up entre dois
+    ///    polls) não deixa rastro no estado, e sem a fila o clique
+    ///    desapareceria. Duplo clique: dois `ButtonDown(0)` dentro de
+    ///    500 ms (`GetDoubleClickTime` padrão) e de 2 px de distância
+    ///    (`SM_CXDOUBLECLK`=4, retângulo centrado) → `WM_LBUTTONDBLCLK`
+    ///    no lugar do segundo down (sequência real: DOWN, UP, DBLCLK, UP).
+    /// 3. Limites: o cursor é preso ao retângulo de `ClipCursor` e aos
+    ///    limites do display antes de qualquer entrega (o estado converge
+    ///    aqui; o `emu-input` já prende aos limites da tela ao escrever).
+    pub fn poll_mouse_messages(&mut self) {
+        let (dw, dh) = self.display;
+        emu_input::set_display_size(dw, dh);
+        emu_input::sync_env_mouse_edges();
+        // Clip (`ClipCursor` do guest) — o retângulo vive no user32 HLE.
+        if let Some((l, t, r, b)) = emu_win32_ui::clip_rect() {
+            if let Some((x, y)) = emu_input::mouse_pos() {
+                let nx = x.clamp(l, r.saturating_sub(1).max(l));
+                let ny = y.clamp(t, b.saturating_sub(1).max(t));
+                if nx != x || ny != y {
+                    emu_input::set_cursor_pos_guest(nx, ny);
+                }
+            }
+        }
+        let Some(hwnd) = (self.main_hwnd != 0).then_some(self.main_hwnd) else {
+            emu_input::drain_mouse_edges(); // sem janela: não acumula
+            return;
+        };
+        let trace = mouse_trace_enabled();
+        // Movimento (estado): só quando a posição mudou desde o último
+        // poll — múltiplos polls dentro do mesmo quadro não inundam a fila.
+        if let Some((x, y)) = emu_input::mouse_pos() {
+            if self.mouse_prev_pos != Some((x, y)) {
+                self.mouse_prev_pos = Some((x, y));
+                let wp = Self::mouse_mk_flags();
+                let lp = (y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF);
+                self.mouse_post(trace, 0x0200, wp, lp); // WM_MOUSEMOVE
+            }
+        }
+        // Bordas (eventos): botões e roda, na ordem em que aconteceram.
+        for edge in emu_input::drain_mouse_edges() {
+            let pos = emu_input::mouse_pos().unwrap_or((0, 0));
+            let (px, py) = pos;
+            let lp = (py as u32 & 0xFFFF) << 16 | (px as u32 & 0xFFFF);
+            match edge {
+                MouseEdge::ButtonDown(i) => {
+                    // Duplo clique só no botão esquerdo (e dentro da janela
+                    // de tempo/área); o segundo down vira DBLCLK.
+                    let (msg, wp) = match i {
+                        0 => {
+                            let tick = self.tick_count();
+                            let dbl = match self.mouse_last_down {
+                                Some((t0, x0, y0)) => {
+                                    let dt = tick.wrapping_sub(t0);
+                                    dt <= MOUSE_DBLCLICK_TIME_MS
+                                        && (px - x0).abs() * 2 <= MOUSE_DBLCLICK_PX
+                                        && (py - y0).abs() * 2 <= MOUSE_DBLCLICK_PX
+                                }
+                                None => false,
+                            };
+                            self.mouse_last_down = if dbl { None } else { Some((tick, px, py)) };
+                            if dbl {
+                                (0x0203, 0x0001) // WM_LBUTTONDBLCLK, MK_LBUTTON
+                            } else {
+                                (0x0201, 0x0001) // WM_LBUTTONDOWN
+                            }
+                        }
+                        1 => (0x0204, 0x0002), // WM_RBUTTONDOWN, MK_RBUTTON
+                        2 => (0x0207, 0x0010), // WM_MBUTTONDOWN, MK_MBUTTON
+                        3 | 4 => (
+                            0x020B, // WM_XBUTTONDOWN
+                            (if i == 3 { 0x0001 } else { 0x0002 }) << 16, // XBUTTON1/2
+                        ),
+                        _ => continue,
+                    };
+                    let wp = wp | Self::mouse_mk_flags();
+                    self.mouse_post(trace, msg, wp, lp);
+                }
+                MouseEdge::ButtonUp(i) => {
+                    let msg = match i {
+                        0 => 0x0202,     // WM_LBUTTONUP
+                        1 => 0x0205,     // WM_RBUTTONUP
+                        2 => 0x0208,     // WM_MBUTTONUP
+                        3 | 4 => 0x020C, // WM_XBUTTONUP
+                        _ => continue,
+                    };
+                    let wp = if i >= 3 {
+                        (if i == 3 { 0x0001 } else { 0x0002 }) << 16
+                    } else {
+                        0
+                    };
+                    self.mouse_post(trace, msg, wp, lp);
+                }
+                MouseEdge::Wheel(notches) => {
+                    // WM_MOUSEWHEEL: delta em 120 (WHEEL_DELTA) nos bits
+                    // altos do wParam, MK_* nos baixos; coords de TELA no
+                    // lParam (diferente dos demais, que são cliente — no
+                    // nosso HLE tela e cliente coincidem na janela cheia).
+                    let delta = notches.wrapping_mul(emu_input::WHEEL_DELTA) as u32;
+                    let wp = delta << 16 | Self::mouse_mk_flags();
+                    self.mouse_post(trace, 0x020A, wp, lp);
+                }
+            }
+        }
+    }
+
+    /// Posta uma mensagem de mouse na fila; com o rastreio
+    /// (`EMU_MOUSE_TRACE`), loga o que o guest vai receber — é a prova
+    /// nos logs do que o jogo leu, sem depender de telefone.
+    fn mouse_post(&mut self, trace: bool, msg: u32, wp: u32, lp: u32) {
+        if trace {
+            eprintln!(
+                "[mouse] insn={} msg={msg:#06x} wParam={wp:#010x} lParam={lp:#010x}",
+                self.instructions
+            );
+        }
+        let hwnd = self.main_hwnd;
+        self.msg_queue.push_back((hwnd, msg, wp, lp));
+    }
+
+    /// Flags `MK_*` do `wParam` das mensagens de mouse: botões pressionados
+    /// agora + Shift/Ctrl do teclado virtual (`MK_SHIFT`/`MK_CONTROL`).
+    fn mouse_mk_flags() -> u32 {
+        let mut wp = 0u32;
+        if emu_input::mouse_button_pressed(0) {
+            wp |= 0x0001; // MK_LBUTTON
+        }
+        if emu_input::mouse_button_pressed(1) {
+            wp |= 0x0002; // MK_RBUTTON
+        }
+        if emu_input::mouse_button_pressed(2) {
+            wp |= 0x0010; // MK_MBUTTON
+        }
+        if emu_input::mouse_button_pressed(3) {
+            wp |= 0x0020; // MK_XBUTTON1
+        }
+        if emu_input::mouse_button_pressed(4) {
+            wp |= 0x0040; // MK_XBUTTON2
+        }
+        if emu_input::key(0x2A) || emu_input::key(0x36) {
+            wp |= 0x0004; // MK_SHIFT (DIK_LSHIFT/DIK_RSHIFT)
+        }
+        if emu_input::key(0x1D) || emu_input::key(0x9D) {
+            wp |= 0x0008; // MK_CONTROL (DIK_LCONTROL/DIK_RCONTROL)
+        }
+        wp
+    }
+
     pub fn new() -> EmuResult<Self> {
         // Áudio: instala o sink de `EMU_AUDIO_WAV` (WavFileSink) quando
         // pedido — idempotente e sem efeito sem a env/sem sink anterior
@@ -3671,6 +3853,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             instructions: 0,
             guest_insn: 0,
             fake_keys: Self::parse_fake_keys(),
+            mouse_prev_pos: None,
+            mouse_last_down: None,
             frames: 0,
             jit: None,
             gpu: None,
@@ -4576,6 +4760,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let mut slice = 0u64;
         let mut last_status = 0u64;
         let mut last_di_poll = 0u64;
+        let mut last_mouse_poll = 0u64;
         let mut fake_prev: Vec<u8> = Vec::new();
         while executed < budget {
             // Dreno das instruções executadas dentro de `call_guest` (F8):
@@ -4761,6 +4946,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         }
                     }
                 }
+            }
+            // Mouse real (host → guest): move/botões/roda → mensagens de
+            // janela. FORA do gate de frames: o jogo bombeia mensagens
+            // durante o load (antes do 1º Present) e os menus por mouse
+            // precisam receber entrada desde que a janela existe. Mesmo
+            // throttle do DI buffered: ~30 Hz no interpretador, ~140 Hz
+            // no JIT, e custo zero quando nada mudou.
+            if executed.wrapping_sub(last_mouse_poll) >= 65536 {
+                last_mouse_poll = executed;
+                self.poll_mouse_messages();
             }
             if let Some(t0) = seg_t0 {
                 self.prof_pre_sched_ns += t0.elapsed().as_nanos() as u64 * 1024;
@@ -7293,6 +7488,14 @@ impl HleContext for Machine {
 
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
         self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        emu_input::mouse_pos()
+    }
+
+    fn mouse_button(&self, index: usize) -> bool {
+        emu_input::mouse_button_pressed(index)
     }
 
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {

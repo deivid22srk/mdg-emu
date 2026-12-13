@@ -37,6 +37,80 @@ fn usage() {
     println!("  emu mem-info                  reserva 4 GB do guest");
     println!("  emu run ARQUIVO.exe           executa um PE (M3)");
     println!("  emu run DISCO.iso|.cue|.bin   monta o disco; EMU_SETUP=1 roda o instalador, EMU_EXE=<exe no disco> roda um exe exato");
+    println!("  EMU_MOUSE_SCRIPT=arquivo      roteiro de mouse cronometrado (ms op args: move/abs/down/up/wheel)");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mouse_script_ordena_e_ignora_lixo() {
+        let text = "\
+# roteiro de teste
+100 move 5 -3
+200 abs 320 240
+300 down 0
+350 up 0
+400 wheel -1
+# comentário no fim
+500  down 1
+600 abs abc 10
+999 teleport 1 2
+xxx move 1 1
+";
+        let evs = parse_mouse_script(text);
+        // 5 válidos (move, abs, down 0, up 0, wheel, down 1) — 6 eventos;
+        // as linhas inválidas (600/999/xxx) não contam.
+        assert_eq!(evs.len(), 6);
+        assert_eq!(
+            evs[0],
+            MouseScriptEvent {
+                at_ms: 100,
+                op: MouseScriptOp::Move(5, -3)
+            }
+        );
+        assert_eq!(
+            evs[1],
+            MouseScriptEvent {
+                at_ms: 200,
+                op: MouseScriptOp::Abs(320, 240)
+            }
+        );
+        assert_eq!(
+            evs[2],
+            MouseScriptEvent {
+                at_ms: 300,
+                op: MouseScriptOp::Button(0, true)
+            }
+        );
+        assert_eq!(
+            evs[3],
+            MouseScriptEvent {
+                at_ms: 350,
+                op: MouseScriptOp::Button(0, false)
+            }
+        );
+        assert_eq!(
+            evs[4],
+            MouseScriptEvent {
+                at_ms: 400,
+                op: MouseScriptOp::Wheel(-1)
+            }
+        );
+        assert_eq!(
+            evs[5],
+            MouseScriptEvent {
+                at_ms: 500,
+                op: MouseScriptOp::Button(1, true)
+            }
+        );
+        // Ordenação por tempo mesmo fora de ordem no arquivo.
+        let text2 = "300 up 0\n100 down 0\n";
+        let evs2 = parse_mouse_script(text2);
+        assert_eq!(evs2[0].at_ms, 100);
+        assert_eq!(evs2[1].at_ms, 300);
+    }
 }
 
 fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
@@ -154,6 +228,25 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
         .stack_size(256 * 1024 * 1024)
         .spawn(move || run_pe(&path))
         .map_err(|e| emu_api::EmuError::Internal(format!("thread: {e}")))?;
+    // Roteiro de mouse (`EMU_MOUSE_SCRIPT=arquivo`): thread paralela que
+    // injeta os eventos cronometrados no `emu-input` — o MESMO caminho do
+    // toque no Android (JNI → `emu-input` → poll do núcleo). Valida de
+    // ponta a ponta, sem telefone: movimento/botões/roda chegam ao guest
+    // por `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/`WM_MOUSEWHEEL` e pelo
+    // DirectInput (`GetDeviceState`/`GetDeviceData`).
+    if let Ok(script) = std::env::var("EMU_MOUSE_SCRIPT") {
+        match std::fs::read_to_string(&script) {
+            Ok(text) => {
+                let events = parse_mouse_script(&text);
+                eprintln!("[mouse-script] {}: {} eventos", script, events.len());
+                std::thread::Builder::new()
+                    .name("mouse-script".into())
+                    .spawn(move || run_mouse_script(events))
+                    .map_err(|e| emu_api::EmuError::Internal(format!("thread: {e}")))?;
+            }
+            Err(e) => eprintln!("[mouse-script] falha ao ler {script}: {e}"),
+        }
+    }
     match child.join() {
         Ok(r) => r,
         Err(_) => {
@@ -161,6 +254,115 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
             std::process::exit(6);
         }
     }
+}
+
+/// Um evento do roteiro de mouse: tempo (ms desde o início) e operação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MouseScriptEvent {
+    /// Momento do disparo, em ms desde o início do run.
+    pub at_ms: u64,
+    pub op: MouseScriptOp,
+}
+
+/// Operação do roteiro; espelha as chamadas JNI do toque no Android.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MouseScriptOp {
+    /// Movimento relativo (`nativeMouseMove`).
+    Move(i32, i32),
+    /// Posição absoluta (`nativeMouse` sem botão — o abs do app).
+    Abs(i32, i32),
+    /// Botão (0 = esquerdo, 1 = direito, 2 = meio) pressionado/solto
+    /// (`nativeMouse` com máscara).
+    Button(usize, bool),
+    /// Roda em entalhes (`nativeMouseWheel`).
+    Wheel(i32),
+}
+
+/// Parseia o roteiro: uma linha `<ms> <op> [args...]` por evento, `#` ou
+/// `//` comentam. `move <dx> <dy>`, `abs <x> <y>`, `down <n>`, `up <n>`,
+/// `wheel <n>` (n admite negativo). Linhas inválidas são ignoradas com
+/// aviso no stderr — um roteiro de diagnóstico não pode abortar o run.
+pub fn parse_mouse_script(text: &str) -> Vec<MouseScriptEvent> {
+    let mut out = Vec::new();
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let at_ms: u64 = match it.next().and_then(|s| s.parse().ok()) {
+            Some(v) => v,
+            None => {
+                eprintln!("[mouse-script] linha {}: ms inválido: {raw:?}", lineno + 1);
+                continue;
+            }
+        };
+        let op = match it.next() {
+            Some("move") => match (it.next(), it.next()) {
+                (Some(dx), Some(dy)) => match (dx.parse(), dy.parse()) {
+                    (Ok(dx), Ok(dy)) => Some(MouseScriptOp::Move(dx, dy)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            Some("abs") => match (it.next(), it.next()) {
+                (Some(x), Some(y)) => match (x.parse(), y.parse()) {
+                    (Ok(x), Ok(y)) => Some(MouseScriptOp::Abs(x, y)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            Some("down") | Some("up") => {
+                let op_tok = line.split_whitespace().nth(1).unwrap_or("");
+                let pressed = op_tok == "down";
+                match it.next().and_then(|s| s.parse::<usize>().ok()) {
+                    Some(b) if b < 8 => Some(MouseScriptOp::Button(b, pressed)),
+                    _ => None,
+                }
+            }
+            Some("wheel") => match it.next().and_then(|s| s.parse::<i32>().ok()) {
+                Some(n) => Some(MouseScriptOp::Wheel(n)),
+                None => None,
+            },
+            other => {
+                eprintln!(
+                    "[mouse-script] linha {}: op desconhecida {other:?}",
+                    lineno + 1
+                );
+                None
+            }
+        };
+        match op {
+            Some(op) => out.push(MouseScriptEvent { at_ms, op }),
+            None => eprintln!("[mouse-script] linha {}: ignorada: {raw:?}", lineno + 1),
+        }
+    }
+    out.sort_by_key(|e| e.at_ms);
+    out
+}
+
+/// Executa o roteiro: dorme o tempo real entre eventos e injeta via
+/// `emu_input` (o mesmo estado que o JNI alimenta). Não é determinístico
+/// em tempo VIRTUAL do guest (o run headless anda mais rápido que o
+/// relógio), mas os eventos chegam em ordem — que é o que a validação
+/// precisa (cliques rápidos nunca podem se perder).
+fn run_mouse_script(events: Vec<MouseScriptEvent>) {
+    let start = std::time::Instant::now();
+    for ev in events {
+        let due = start + std::time::Duration::from_millis(ev.at_ms);
+        if let Some(wait) = due.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        match ev.op {
+            MouseScriptOp::Move(dx, dy) => emu_input::move_mouse(dx, dy, 0),
+            MouseScriptOp::Abs(x, y) => {
+                emu_input::set_mouse_pos(x, y);
+            }
+            MouseScriptOp::Button(i, pressed) => emu_input::set_mouse_button(i, pressed),
+            MouseScriptOp::Wheel(n) => emu_input::mouse_wheel(n),
+        }
+    }
+    eprintln!("[mouse-script] roteiro concluído");
 }
 
 /// Diretório de trabalho para escritas quando o jogo roda de um ISO
@@ -575,8 +777,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     // eips separados por vírgula, em hexadecimal.
     if let Ok(v) = std::env::var("EMU_JIT_VERIFY_NOSKIP_SKIP") {
         for one in v.split(',') {
-            if let Ok(eip) = u32::from_str_radix(one.trim().trim_start_matches("0x"), 16)
-            {
+            if let Ok(eip) = u32::from_str_radix(one.trim().trim_start_matches("0x"), 16) {
                 machine.verify_noskip_skip_eips.push(eip);
             }
         }
@@ -589,7 +790,10 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if std::env::var("EMU_WINDOW").is_ok() {
         let (w, h) = machine.display;
         let mut plat = X11Platform::new();
-        match plat.init().and_then(|()| plat.create_window("MDG Emu", w, h)) {
+        match plat
+            .init()
+            .and_then(|()| plat.create_window("MDG Emu", w, h))
+        {
             Ok(win) => {
                 let desc = plat.surface_desc(win);
                 let (display, window) = match desc {
@@ -685,7 +889,8 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             // com saída limpa ou erro real. Sem isto o run em janela
             // executava só a primeira fatia de 2M e saía — o jogo nunca
             // chegava a apresentar nada.
-            let budget_done = matches!(&last, Err(emu_api::EmuError::Internal(msg)) if msg.contains("orçamento"));
+            let budget_done =
+                matches!(&last, Err(emu_api::EmuError::Internal(msg)) if msg.contains("orçamento"));
             if !matches!(last, Ok(emu_api::cpu::StepResult::Continue)) && !budget_done {
                 break;
             }

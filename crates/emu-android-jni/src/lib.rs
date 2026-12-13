@@ -1700,6 +1700,86 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
     emu_input::set_key(dik as u8, pressed == JNI_TRUE);
 }
 
+/// `nativeMouse(x, y, buttons)`: posição ABSOLUTA do cursor (coords do
+/// guest — o Kotlin mapeia o toque pelos limites do jogo na tela) +
+/// máscara de botões (bit 0 = esquerdo, bit 1 = direito, bit 2 = meio).
+/// A posição vai para `emu_input::set_mouse_pos` (o delta relativo ao
+/// anterior entra no DirectInput) e os botões para `set_mouse_button`
+/// (transições viram eventos na fila de bordas). O poll do núcleo posta
+/// `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/`WM_LBUTTONDBLCLK` ao guest.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouse(
+    _env: JNIEnv,
+    _this: JClass,
+    x: jint,
+    y: jint,
+    buttons: jint,
+) {
+    emu_input::set_mouse_pos(x, y);
+    emu_input::set_mouse_button(0, buttons & 1 != 0);
+    emu_input::set_mouse_button(1, buttons & 2 != 0);
+    emu_input::set_mouse_button(2, buttons & 4 != 0);
+}
+
+/// `nativeMouseMove(dx, dy)`: movimento RELATIVO do mouse (modo
+/// trackpad), em micks do guest — o Kotlin já aplica sensibilidade,
+/// aceleração e a escala tela-do-celular → tela-do-jogo. Vai para
+/// `emu_input::move_mouse` (delta DI + avanço do cursor absoluto).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseMove(
+    _env: JNIEnv,
+    _this: JClass,
+    dx: jint,
+    dy: jint,
+) {
+    emu_input::move_mouse(dx, dy, 0);
+}
+
+/// `nativeMouseButton(index, pressed)`: botão do mouse do toque
+/// (0 = esquerdo, 1 = direito, 2 = meio) SEM tocar na posição — a
+/// transição vira evento na fila de bordas (clique rápido nunca se
+/// perde) e o estado segue para `GetKeyState`/`GetDeviceData`.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseButton(
+    _env: JNIEnv,
+    _this: JClass,
+    index: jint,
+    pressed: jboolean,
+) {
+    emu_input::set_mouse_button(index as usize, pressed == JNI_TRUE);
+}
+
+/// `nativeMouseWheel(notches)`: roda do mouse, `notches` entalhes
+/// (positivo = para frente). Cada entalhe vale `WHEEL_DELTA` (±120): o
+/// `WM_MOUSEWHEEL` e o `DIMOFS_Z` recebem o delta, pela fila de bordas.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseWheel(
+    _env: JNIEnv,
+    _this: JClass,
+    notches: jint,
+) {
+    emu_input::mouse_wheel(notches);
+}
+
+/// `nativeMouseStatus() -> int[2]`: `[cursorSistemaVisível, 0]`. O
+/// `cursorSistemaVisível` é o contador de `ShowCursor` do HLE (>= 0 =
+/// visível): o app desenha o cursor por software SÓ quando o jogo não
+/// escondeu o cursor do sistema (senão o cursor do jogo duplicaria).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jintArray {
+    let values = [if emu_win32_ui::cursor_visible() { 1 } else { 0 }, 0];
+    match env.new_int_array(2) {
+        Ok(a) => {
+            let _ = env.set_int_array_region(&a, 0, &values);
+            a.into_raw()
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// `nativeLastError() -> String`: motivo da última falha de início ("" se
 /// nenhuma). O diálogo de erro mostra esse texto como detalhe.
 #[no_mangle]
