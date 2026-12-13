@@ -110,6 +110,7 @@ registered entry points; several are stubs that return a fixed value.
 | Library / onboarding / settings | ✅ | Game scan, real name + icon extracted from `Game.exe`, folder management |
 | Virtual gamepad | ✅ | Two analog sticks (12% dead zone, quantized axes), D-pad, face buttons, triggers; left-handed mode, opacity, scale, vibration |
 | Physical gamepad | ✅ | Axes `X`/`Y`/`Z`/`RZ` + hat + triggers |
+| Touch mouse | ✅ | Trackpad/absolute movement, tap clicks, double-tap drag, two-finger scroll, sensitivity/acceleration, optional on-screen buttons; cursor by software only while the guest cursor is visible (`ShowCursor`) |
 | Analog sticks → game | 🟡 | Axes leave Kotlin and land in shared Rust state (`emu-input`), but do **not** reach the game yet — guest delivery (M14) is pending: there is no injection API yet and the game never polled DirectInput in observed runs |
 | Turnip / AdrenoTools driver | ✅ | Zip selection + validation in Settings → Video; opt-in, system driver by default |
 | All-files permission | ✅ | Requests access on launch when a folder is configured without it |
@@ -134,12 +135,21 @@ registered entry points; several are stubs that return a fixed value.
   Stick axes are quantized and sent only when the value changes.
 - **Physical gamepad:** axes `X`/`Y` (left stick) and `Z`/`RZ` (right stick),
   hat, triggers; same dead zone/quantization as the virtual sticks.
-- **Keyboard/mouse:** no injection path yet. The game loads DirectInput but
-  never polls it in observed runs, and it does not import
-  `GetAsyncKeyState`/`GetKeyState`/`GetKeyboardState` — so there is currently
-  no way to send keyboard input to the game. Analog axes reach shared Rust
-  state (`emu-input`) but not the guest (M14, pending).
-- **Touch:** the game screen is a touch surface for the virtual gamepad only.
+- **Keyboard/mouse:** both reach the guest now. Mouse (touch mouse on
+  Android, `EMU_MOUSE`/`EMU_MOUSE_SCRIPT` on desktop) is delivered as
+  `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/`WM_LBUTTONDBLCLK`/`WM_MOUSEWHEEL` by
+  the core poll, as `GetCursorPos`/`GetAsyncKeyState` state and as
+  DirectInput (`DIMOUSESTATE2` deltas + buffered `GetDeviceData` events
+  from an ordered edge queue — a fast tap can never be lost). Keyboard
+  arrives via DirectInput state (256 bytes) plus `WM_KEYDOWN`/`WM_CHAR`
+  for injected keys. `EMU_MOUSE_SCRIPT=<file>` replays a timed mouse
+  script (`<ms> move/abs/down/up/wheel`) on `emu-cli`; `EMU_MOUSE_TRACE=1`
+  logs every mouse message the guest receives.
+- **Touch:** the game screen is a touch surface for the virtual gamepad,
+  the virtual keyboard or the touch mouse (a `ControlMode` — the touch
+  mouse replaces the gamepad overlay and offers trackpad/absolute
+  movement, tap/two-finger clicks, double-tap drag, two-finger scroll,
+  sensitivity/acceleration and optional on-screen mouse buttons).
 
 ## Build
 
@@ -163,7 +173,8 @@ to save a screenshot with `EMU_SCREENSHOT`, and prints a verdict (`RENDERED` /
 runs there), `EMU_JIT_VERIFY=1` (differential JIT verification),
 `EMU_POKE_AT=800000000:0x62a2f8:0x10` (mode poke: the game does not advance
 from title mode `0xf` on its own, so the poke moves it to mode `0` at 800M
-instructions), `EMU_BUDGET`, `EMU_TRAP`, `EMU_WATCH`.
+instructions), `EMU_BUDGET`, `EMU_TRAP`, `EMU_WATCH`, `EMU_MOUSE_SCRIPT`,
+`EMU_MOUSE_TRACE`.
 
 CI (GitHub Actions, `work/first-render`):
 

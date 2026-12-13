@@ -405,3 +405,63 @@ guest; densidade maior = emissão por frame (headless sem cap
 de FPS). Céu/nitidez/cor do vídeo do celular eram o bug de
 perspectiva do caminho CPU (já corrigido em cb5b444: clip
 não-dividido + w) — esse APK novo é o que estava no ar.
+
+## Sessão 2026-12-13: mouse por toque até o guest (feature/touch-mouse)
+
+Caminho completo de entrada do mouse, de ponta a ponta, com prova por
+testes do núcleo (sem regressão nas 124 suites):
+
+- **emu-input**: cursor absoluto (`set_mouse_pos` acumula delta DI;
+  `set_cursor_pos_guest` não injeta delta — API não é hardware), fila
+  ORDENADA de bordas (ButtonDown/Up/Wheel) — um toque rápido (down+up
+  entre duas leituras do guest) nunca se perde, o que o diff de estado
+  não garante; roda em entalhes de `WHEEL_DELTA` (±120); cursor preso
+  aos limites do display; `reset_all` limpa fila e botões.
+- **Win32**: poll do `Machine` posta `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/
+  `WM_LBUTTONDBLCLK` (janela de 500 ms, `SM_CXDOUBLECLK`)/
+  `WM_MOUSEWHEEL` com `MK_*` no `wParam`, preso ao `ClipCursor`; o poll
+  roda FORA do gate de frames (o jogo bombeia mensagens no load).
+  `GetCursorPos` prefere o host; `GetKeyState`/`GetAsyncKeyState`
+  seguem os botões reais; `GetDoubleClickTime` implementado.
+  `EMU_MOUSE_TRACE=1` loga cada mensagem entregue ao guest.
+- **DirectInput**: `GetDeviceData` recebe botões/roda pela fila de
+  bordas (botões de mouse fora do diff de estado; roda também, senão
+  viria duplicada pelo eixo Z relativo); `GetDeviceState` (20B) segue
+  o estado vivo de sempre.
+- **JNI/app**: `nativeMouse`/`nativeMouseMove`/`nativeMouseButton`/
+  `nativeMouseWheel`/`nativeMouseStatus`; modo `ControlMode.TOUCH_MOUSE`
+  no app (trackpad/absoluto, sensibilidade/aceleração, cliques,
+  arrasto por duplo toque, scroll natural, botões opcionais 48dp,
+  cursor por software só com o cursor do sistema visível via
+  `ShowCursor`). Configurado em Controles/drawer (vale ao vivo, salvo
+  entre sessões). `EMU_MOUSE_SCRIPT=<arquivo>` no `emu-cli` injeta um
+  roteiro cronometrado pelo MESMO estado do JNI.
+- **Testes**: `emu-core/tests/touch_mouse.rs` (mensagens: ordem, duplo
+  clique, roda, clip, `GetKeyState`, reset) e
+  `emu-core/tests/dinput_mouse_edges.rs` (down+up entre leituras
+  entrega os DOIS eventos; roda ±120; delta relativo pelo diff);
+  `TouchMouseEngineTest` (14 casos JVM: sub-pixel, sensibilidade,
+  aceleração, cliques, dois dedos, retarget sem salto, letterbox).
+  `cargo check --workspace` e as 124 suites sem regressão.
+
+**Análise do jogo de teste (Antz Extreme Racing, CD de varejo, BIN/CUE
+MODE2/2352 extraído; instalador InstallShield aberto com libunshield):**
+`antzextremeracing.exe` importa `d3d8.dll` (`Direct3DCreate8`),
+`dinput8.dll` (`DirectInput8Create`) e, no user32 (41 imports), o
+conjunto de mouse é mensagens + estado: `GetMessageA`/`PeekMessageA`/
+`ShowCursor`/`GetAsyncKeyState`/`LoadCursorA` — sem `GetCursorPos`,
+`mouse_event`, SendInput ou raw input. Ou seja: o caminho implementado
+(poll → mensagens de janela + `GetAsyncKeyState` + DI) é exatamente o
+que o jogo lê.
+
+**Não pôde ser verificado no jogo real (headless, desktop):** o Antz
+crasheia no boot deste ambiente em `0x4c5f6b` (escrita em `0xc`,
+"Creating BmpFont") — REPRODUZIDO NO MASTER PURO (mesmo eip), antes de
+qualquer evento de mouse (0 linhas de trace; o primeiro do roteiro era
+aos 30 s). São os arquivos de raiz do CD (`BACKGR~1.AW`, `OHOH.AW`,
+`BUTTON.WAV`) + `controller.ini` de topo (Video=1) que levam o boot
+até ali; o crash seguinte é bloqueio de compatibilidade do master,
+fora do escopo desta frente. A entrega do mouse ao guest está provada
+pelos testes de integração (Machine real + `PeekMessageA` + DirectInput)
+e pelo roteiro do `emu-cli`; a resposta VISUAL do jogo ao mouse exige o
+aparelho (ou o desbloqueio do crash acima).

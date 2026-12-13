@@ -19,6 +19,11 @@
 | Vibração ao tocar | Configurações → Controles | `haptics` | — (UI) | Na hora | `LocalHapticFeedback.performHapticFeedback` condicionado ao switch. |
 | Mostrar FPS/estatísticas | Configurações → Controles; pausa | `show_fps` | leitura de `NativeBridge.nativeStats()` | Na hora | Chip de estatísticas aparece/some; valores reais do JNI (instruções/quadros/modo). |
 | Controles touch ligados | Configurações → Controles; pausa | `touch_controls` | — (UI) | Na hora | Overlay visível/some. **Limitação**: `nativeInput` no JNI ainda é no-op; o mapeamento para o guest está em desenvolvimento. A opção é de UI e não promete chegar ao guest. |
+| Modo de controle (gamepad/teclado/teclado→pad/mouse por toque) | Controles; drawer do jogo; por jogo | `control_mode` + override | — (UI escolhe o overlay) + `nativeMouse*` no modo mouse | Na hora (troca no drawer vale ao vivo, sem reiniciar) | O overlay troca com o jogo aberto; no modo mouse a tela inteira é a superfície (nenhuma view invisiva). Entrega ao guest provada por `emu-core/tests/touch_mouse.rs` e `EMU_MOUSE_TRACE`. |
+| Mouse por toque: modo (trackpad/absoluto) | Controles; drawer | `touch_mouse_mode` | `nativeMouseMove` (relativo) / `nativeMouse` (absoluto) | Na hora | O engine troca o caminho; mapeamento letterbox testado em `TouchMouseEngineTest`. |
+| Mouse por toque: sensibilidade | Controles; drawer | `touch_mouse_sensitivity` | multiplicador no Kotlin antes do `nativeMouseMove` | Na hora | `TouchMouseEngineTest.sensibilidade_multiplica_o_delta`. |
+| Mouse por toque: aceleração | Controles; drawer | `touch_mouse_acceleration` | ganho por velocidade do próprio evento (sem suavização) | Na hora | `TouchMouseEngineTest.aceleracao_ganha_velocidade_sem_atraso`. |
+| Mouse por toque: botões na tela | Controles; drawer | `touch_mouse_buttons` | `nativeMouseButton` (0/1) | Na hora | Botões 48dp aparecem/somem; segurar/soltar chega ao guest como botão DI + `GetKeyState`. |
 | Pasta do jogo | Onboarding; Biblioteca; Pastas | `game_folder_uri` (migra de `SharedPreferences`) | `GameScanner`/SAF (biblioteca) | Ao escolher | Lista varrida; URI persistida com permissão durável. A pasta atual e as recentes aparecem em Pastas. |
 | Pastas recentes | Pastas | `recent_folders` | — (UI) | Ao escolher | Lista atualizada e persistida; “Em uso” na pasta atual. |
 | Favoritos | Biblioteca; Detalhes | `favorites` | — (UI) | Na hora | Filtro “Favoritos”, coração no detalhe e selo no card; persistido. |
@@ -38,11 +43,13 @@
    (ou backend de arquivos), o `nativeStart` retorna falha e a UI mostra o
    estado de erro — não é um crash. O backend Android de arquivos/GPU/input é
    trabalho do núcleo, registrado em `00-reconhecimento.md`.
-3. **Input**: `nativeInput` no JNI é no-op; os controles touch e o gamepad são
-   UI real, mas ainda não movem o guest. A tela “Controles” e esta matriz
-   registram isso. O switch de gamepad foi removido para não simular uma
-   configuração que não tem efeito; os controles touch continuam porque o
-   overlay, a escala, a opacidade e a vibração são reais.
+3. **Input**: mouse por toque chega ao guest de verdade (mensagens de
+   janela + DirectInput, provado por testes de integração do núcleo e por
+   roteiro no `emu-cli`); botões/eixos de gamepad chegam ao estado
+   compartilhado (`emu-input`) e são lidos pelo DirectInput do guest — o
+   que ainda falta é o mapeamento joystick↔ação de cada jogo (M14).
+   A entrega do mouse no aparelho depende da sessão de jogo estar viva;
+   os testes cobrem o caminho até o guest, não a tela do celular.
 4. **Save states**: `emu-state` é esqueleto; a tela “Estados salvos” é um
    estado vazio honesto, sem botão que finge salvar.
 5. **Áudio**: DirectSound HLE existe, mas os buffers são mudos; não há opção
