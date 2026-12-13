@@ -1884,7 +1884,7 @@ mod tests {
         );
         assert_eq!(
             format_cpu_summary(&st, None),
-            "cpu=7:58% 4:22% 0:20% prime:58% big:22% little:20% migr:3 max7=3.0GHz"
+            "cpu=0:20% 4:22% 7:58% prime:58% big:22% little:20% migr:3 max7=3.0GHz"
         );
     }
 
