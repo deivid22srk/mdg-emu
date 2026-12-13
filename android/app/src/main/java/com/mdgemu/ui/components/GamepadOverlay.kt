@@ -421,7 +421,9 @@ private fun HoldControl(
     val shape = if (pill) RoundedCornerShape(50) else CircleShape
     Box(
         modifier = modifier
-            .size(if (pill) size * 1.55f else size)
+            .size(
+                if (pill) size * ControlKeyMetrics.gamepadPillWidthFactor else size,
+            )
             .alpha(alpha)
             .clip(shape)
             .background(pad)

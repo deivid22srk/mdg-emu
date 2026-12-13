@@ -29,6 +29,13 @@ object ControlKeyMetrics {
     /** Lado do botão extra do gamepad — o mesmo do overlay do gamepad. */
     val gamepadExtraSize: Dp = 54.dp
 
+    /**
+     * Largura da pílula (SELECT/START) em múltiplos da altura — o mesmo
+     * fator do overlay ([GamepadOverlay.HoldControl]) e da prévia do
+     * editor, para a pílula caber o rótulo sem truncar ("SELECT").
+     */
+    const val gamepadPillWidthFactor: Float = 1.55f
+
     /** Escala do touch com os limites do slider do app (0,75..1,5). */
     fun clampTouchScale(touchScale: Float): Float = touchScale.coerceIn(0.75f, 1.5f)
 

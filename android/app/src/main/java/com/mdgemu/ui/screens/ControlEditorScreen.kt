@@ -4,19 +4,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,7 +25,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import com.mdgemu.R
+import com.mdgemu.data.BindingTarget
 import com.mdgemu.data.ControlElement
 import com.mdgemu.data.ControlElementShape
 import com.mdgemu.data.ControlElementType
@@ -101,17 +97,24 @@ internal fun controlElementTypeLabel(type: ControlElementType): String = when (t
 }
 
 /**
- * Editor de perfil de controles em tela cheia (frente 3; reimplementação
- * do editor embutido no drawer, apagado na consolidação junto com
- * ControlEditor.kt).
+ * Editor de perfil de controles em paisagem e tela cheia (frente 3;
+ * reimplementação do editor embutido no drawer, apagado na consolidação
+ * junto com ControlEditor.kt).
  *
- * - Canvas 16:9 limpo, grade sutil e desligável, snap à grade (passo
+ * A rota trava a orientação em paisagem (ver App.kt): o overlay do jogo
+ * é paisagem e o editor espelha ele — o canvas ocupa toda a tela abaixo
+ * da barra superior, sem faixa preta vazia embaixo e sem ficar cortado
+ * em retrato, como no print do usuário (D-pad cortado e gigante, sticks
+ * sobrepostos, "S..." truncado).
+ *
+ * - Canvas em tela cheia, grade sutil e desligável, snap à grade (passo
  *   2%), arrastar move (persiste ao soltar), tocar abre a tela dedicada
  *   do controle. Sem painel lateral, sem catálogo de chips, sem
- *   linhas-guia.
- * - Top bar limpa: voltar, nome do perfil, grade, restaurar.
- * - Adicionar: menu simples (botão / analógico / D-pad) no centro; o
- *   elemento novo já abre na tela dedicada para receber a ligação.
+ *   linhas-guia. A dica vive numa linha só sobre o topo do canvas, no
+ *   espaço vazio entre os ombros.
+ * - Top bar compacta: voltar, nome do perfil, adicionar, grade,
+ *   restaurar. "Adicionar controle" é um botão de texto discreto, não
+ *   uma barra de largura total.
  * - O perfil chega pronto e sai por [onProfileChange]; a persistência é
  *   do chamador (repositório da frente 1).
  */
@@ -157,6 +160,56 @@ fun ControlEditorScreen(
                     }
                 },
                 actions = {
+                    // Adicionar é um botão de texto discreto na barra — a
+                    // barra de largura total comia o canvas em retrato.
+                    // O menu abre o elemento novo direto na tela dedicada
+                    // para receber a ligação.
+                    Box {
+                        TextButton(onClick = { addMenuOpen = true }) {
+                            Text(stringResource(R.string.control_editor_add))
+                        }
+                        DropdownMenu(
+                            expanded = addMenuOpen,
+                            onDismissRequest = { addMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(typeButtonLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.BUTTON,
+                                        typeButtonLabel,
+                                    )
+                                    onProfileChange(profile.withAddedElement(element))
+                                    onOpenElement(element.id)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(typeStickLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.STICK,
+                                        typeStickLabel,
+                                    )
+                                    onProfileChange(profile.withAddedElement(element))
+                                    onOpenElement(element.id)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(typeDpadLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.D_PAD,
+                                        typeDpadLabel,
+                                    )
+                                    onProfileChange(profile.withAddedElement(element))
+                                    onOpenElement(element.id)
+                                },
+                            )
+                        }
+                    }
                     IconButton(onClick = { gridOn = !gridOn }) {
                         Icon(
                             Icons.Filled.GridView,
@@ -184,99 +237,38 @@ fun ControlEditorScreen(
             )
         },
     ) { inner ->
-        Column(modifier = Modifier.fillMaxSize().padding(inner)) {
-            ControlEditorCanvas(
-                profile = profile,
-                dragPositions = dragPositions,
-                gridOn = gridOn,
-                onOpenElement = onOpenElement,
-                onDragElement = { id, dx, dy ->
-                    val current = dragPositions[id] ?: Offset.Zero
-                    dragPositions = dragPositions + (id to (current + Offset(dx, dy)))
-                },
-                onDragElementEnd = { id ->
-                    val drag = dragPositions[id]
-                    dragPositions = dragPositions - id
-                    val element = profile.elements.firstOrNull { it.id == id }
-                    if (drag != null && element != null) {
-                        onProfileChange(
-                            profile.withElement(element.movedBy(drag.x, drag.y).snapped()),
-                        )
-                    }
-                },
-                onDragElementCancel = { id ->
-                    dragPositions = dragPositions - id
-                },
-                onNudgeElement = { id, dx, dy ->
-                    val element = profile.elements.firstOrNull { it.id == id }
-                    if (element != null) {
-                        onProfileChange(profile.withElement(element.movedBy(dx, dy)))
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-            )
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.xl),
-                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
-            ) {
-                Box {
-                    OutlinedButton(
-                        onClick = { addMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth().sizeIn(
-                            minHeight = MaterialTheme.spacing.touchTarget,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.control_editor_add))
-                    }
-                    DropdownMenu(
-                        expanded = addMenuOpen,
-                        onDismissRequest = { addMenuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(typeButtonLabel) },
-                            onClick = {
-                                addMenuOpen = false
-                                val element = newControlElement(
-                                    ControlElementType.BUTTON,
-                                    typeButtonLabel,
-                                )
-                                onProfileChange(profile.withAddedElement(element))
-                                onOpenElement(element.id)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(typeStickLabel) },
-                            onClick = {
-                                addMenuOpen = false
-                                val element = newControlElement(
-                                    ControlElementType.STICK,
-                                    typeStickLabel,
-                                )
-                                onProfileChange(profile.withAddedElement(element))
-                                onOpenElement(element.id)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(typeDpadLabel) },
-                            onClick = {
-                                addMenuOpen = false
-                                val element = newControlElement(
-                                    ControlElementType.D_PAD,
-                                    typeDpadLabel,
-                                )
-                                onProfileChange(profile.withAddedElement(element))
-                                onOpenElement(element.id)
-                            },
-                        )
-                    }
+        // O canvas é o conteúdo inteiro: tela cheia abaixo da barra, sem
+        // faixa vazia embaixo — a coluna inferior (botão + dica) morreu.
+        ControlEditorCanvas(
+            profile = profile,
+            dragPositions = dragPositions,
+            gridOn = gridOn,
+            onOpenElement = onOpenElement,
+            onDragElement = { id, dx, dy ->
+                val current = dragPositions[id] ?: Offset.Zero
+                dragPositions = dragPositions + (id to (current + Offset(dx, dy)))
+            },
+            onDragElementEnd = { id ->
+                val drag = dragPositions[id]
+                dragPositions = dragPositions - id
+                val element = profile.elements.firstOrNull { it.id == id }
+                if (drag != null && element != null) {
+                    onProfileChange(
+                        profile.withElement(element.movedBy(drag.x, drag.y).snapped()),
+                    )
                 }
-                Text(
-                    text = stringResource(R.string.control_editor_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+            },
+            onDragElementCancel = { id ->
+                dragPositions = dragPositions - id
+            },
+            onNudgeElement = { id, dx, dy ->
+                val element = profile.elements.firstOrNull { it.id == id }
+                if (element != null) {
+                    onProfileChange(profile.withElement(element.movedBy(dx, dy)))
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(inner),
+        )
     }
 
     if (resetDialogOpen) {
@@ -385,14 +377,15 @@ private fun ControlEditorCanvas(
             val drag = dragPositions[element.id] ?: Offset.Zero
             val cx = (element.x + drag.x).coerceIn(0f, 1f)
             val cy = (element.y + drag.y).coerceIn(0f, 1f)
-            val size = ControlKeyMetrics.previewKeySize(
+            val (previewWidth, previewHeight) = elementPreviewSize(
                 maxWidth,
                 maxHeight,
-                elementBaseSize(element.type),
-            ) * element.scale
+                element,
+            )
             CanvasElement(
                 element = element,
-                size = size,
+                width = previewWidth,
+                height = previewHeight,
                 description = canvasElementDescription(element, cx, cy, hiddenLabel),
                 moveActions = moveActions { dx, dy ->
                     onNudgeElement(element.id, dx, dy)
@@ -401,8 +394,8 @@ private fun ControlEditorCanvas(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            (cx * widthPx - size.toPx() / 2f).roundToInt(),
-                            (cy * heightPx - size.toPx() / 2f).roundToInt(),
+                            (cx * widthPx - previewWidth.toPx() / 2f).roundToInt(),
+                            (cy * heightPx - previewHeight.toPx() / 2f).roundToInt(),
                         )
                     }
                     .pointerInput(element.id) {
@@ -425,25 +418,98 @@ private fun ControlEditorCanvas(
                     },
             )
         }
+
+        // Dica numa linha só sobre o topo do canvas, no espaço vazio entre
+        // os ombros (o centro do topo é livre no overlay): não come
+        // altura do canvas como a coluna inferior fazia. Sem gesto — o
+        // toque atravessa para o elemento abaixo, se houver.
+        Text(
+            text = stringResource(R.string.control_editor_hint),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = MaterialTheme.spacing.sm),
+        )
     }
 }
 
 /**
- * Lado-base da prévia por tipo, antes da escala do elemento: as mesmas
- * bases do overlay ([ControlKeyMetrics]) — botão 54dp, analógico 2× o
- * botão, D-pad 3× a tecla — em proporção ao canvas, como a prévia do
- * editor antigo. Sem literais novos: tudo deriva das bases existentes.
+ * Lado-base da prévia por elemento, antes da escala: a base UNITÁRIA do
+ * overlay — botão de gamepad 54dp, tecla 48dp ([ControlKeyMetrics]). O
+ * `scale` do elemento já carrega o multiplicador do cluster (D-pad 3×,
+ * analógico 2,16×, botão 1×, sistema 0,78×), então a base não pode
+ * multiplicar de novo: a prévia antiga usava 54×2dp de base para o stick
+ * e 48×3dp para o D-pad e multiplicava pela escala outra vez — o D-pad
+ * saía com 222dp num canvas de 231dp, cortado e gigante (o print do
+ * usuário). A base é da ligação do elemento: tecla ligada ao teclado é
+ * 48dp, o resto é 54dp; elemento novo, sem ligação ainda, usa 54dp.
  */
-private fun elementBaseSize(type: ControlElementType): Dp = when (type) {
-    ControlElementType.BUTTON -> ControlKeyMetrics.gamepadExtraSize
-    ControlElementType.STICK -> ControlKeyMetrics.gamepadExtraSize * 2f
-    ControlElementType.D_PAD -> ControlKeyMetrics.keyboardKeySize * 3f
+private fun elementBaseSize(element: ControlElement): Dp {
+    val keyboardBound = element.bindings.any { it.target == BindingTarget.KEYBOARD }
+    return if (keyboardBound) {
+        ControlKeyMetrics.keyboardKeySize
+    } else {
+        ControlKeyMetrics.gamepadExtraSize
+    }
+}
+
+/**
+ * Largura × altura da prévia de um elemento no canvas, em dp — as mesmas
+ * regras do overlay, em proporção ao canvas (ver [ControlKeyMetrics]):
+ *
+ * - D-pad/analógico: quadrado, unidade × escala;
+ * - botão de teclado: altura = tecla, largura = tecla × vão (`scale` é
+ *   o multiplicador de largura — BKSP/SPACE/ENTER no overlay);
+ * - botão de gamepad: quadrado, unidade × escala — salvo a pílula
+ *   (SELECT/START: ROUND_RECT com escala < 1), que é 1,55× mais larga,
+ *   como no overlay, para o rótulo caber sem truncar ("SELECT" virava
+ *   "S..." no círculo de 22dp do print).
+ *
+ * Geometria do padrão de gamepad (canvas 914×323dp, 2400×1080px):
+ * D-pad 145dp em (110, 239), sticks 105dp em (165/750, 104), face
+ * 48dp, ombros 48dp, pílulas 59×38dp — tudo dentro, sem sobreposição
+ * (prova em out/creator-report.md; o mesmo vale em 731×323dp).
+ */
+private fun elementPreviewSize(
+    canvasWidth: Dp,
+    canvasHeight: Dp,
+    element: ControlElement,
+): Pair<Dp, Dp> {
+    val unit = ControlKeyMetrics.previewKeySize(
+        canvasWidth,
+        canvasHeight,
+        elementBaseSize(element),
+    )
+    return when (element.type) {
+        ControlElementType.STICK, ControlElementType.D_PAD -> {
+            val side = unit * element.scale
+            side to side
+        }
+        ControlElementType.BUTTON -> {
+            val keyboardBound = element.bindings.any { it.target == BindingTarget.KEYBOARD }
+            if (keyboardBound) {
+                unit * element.scale to unit
+            } else if (element.shape == ControlElementShape.ROUND_RECT &&
+                element.scale < 1f
+            ) {
+                val height = unit * element.scale
+                height * ControlKeyMetrics.gamepadPillWidthFactor to height
+            } else {
+                val side = unit * element.scale
+                side to side
+            }
+        }
+    }
 }
 
 @Composable
 private fun CanvasElement(
     element: ControlElement,
-    size: Dp,
+    width: Dp,
+    height: Dp,
     description: String,
     moveActions: List<CustomAccessibilityAction>,
     onOpen: () -> Unit,
@@ -455,7 +521,7 @@ private fun CanvasElement(
     }
     Box(
         modifier = modifier
-            .size(size)
+            .size(width, height)
             .alpha(if (element.visible) element.opacity else element.opacity * HIDDEN_ALPHA)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
