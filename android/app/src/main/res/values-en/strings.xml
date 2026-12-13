@@ -142,6 +142,18 @@
     <string name="drawer_control_gamepad">Gamepad</string>
     <string name="drawer_control_keyboard">Keyboard</string>
     <string name="drawer_control_keyboard_as_gamepad">Keyboard→Pad</string>
+    <string name="drawer_control_touch_mouse">Mouse</string>
+    <string name="touch_mouse_section_summary">Touch mouse: moving a finger moves the cursor; a quick tap left-clicks, a two-finger tap right-clicks, double-tap and hold drags, a two-finger drag scrolls.</string>
+    <string name="touch_mouse_mode_trackpad">Trackpad</string>
+    <string name="touch_mouse_mode_absolute">Absolute</string>
+    <string name="touch_mouse_sensitivity">Sensitivity</string>
+    <string name="touch_mouse_acceleration">Acceleration</string>
+    <string name="touch_mouse_acceleration_off">Off</string>
+    <string name="touch_mouse_buttons">On-screen buttons</string>
+    <string name="touch_mouse_buttons_summary">Left/right buttons on the bottom corners to hold (dragging with a button down, menus that need a held button).</string>
+    <string name="touch_mouse_drawer_note">The gamepad overlay hides in this mode — the whole screen is the mouse surface. The physical gamepad keeps working.</string>
+    <string name="touch_mouse_left_button">L</string>
+    <string name="touch_mouse_right_button">R</string>
     <string name="drawer_keyboard_as_gamepad_note">Keyboard keys work as gamepad buttons (for games that only read a gamepad): WASD = left stick, arrows = D-pad, I/J/K/L = Y/X/A/B, Q/E = LB/RB, ENTER = Start, ESC = Select. The stick is digital (key pressed = full tilt).</string>
     <string name="drawer_control_mode_summary">Applies live: the overlay switches without restarting the game.</string>
     <string name="drawer_stick_keys">Left stick</string>

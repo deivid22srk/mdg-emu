@@ -131,6 +131,43 @@ object NativeBridge {
     /** Tecla do teclado virtual (scan-code DirectInput, 0..255); ver o contrato no KDoc da classe. */
     external fun nativeKey(dik: Int, pressed: Boolean)
 
+    /**
+     * Mouse por toque — posição ABSOLUTA (coords do guest; o Kotlin mapeia
+     * o toque pelos limites do jogo na tela) + máscara de botões (bit 0 =
+     * esquerdo, bit 1 = direito, bit 2 = meio). Vai para o estado
+     * compartilhado de `emu-input` (`set_mouse_pos` + `set_mouse_button`);
+     * o poll do núcleo posta `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/
+     * `WM_LBUTTONDBLCLK` ao guest e o DirectInput vê o delta relativo.
+     */
+    external fun nativeMouse(x: Int, y: Int, buttons: Int)
+
+    /**
+     * Mouse por toque — movimento RELATIVO (modo trackpad), em micks do
+     * guest (o Kotlin já aplica sensibilidade/aceleração e a escala
+     * tela-do-celular → tela-do-jogo). Vai para `emu_input::move_mouse`
+     * (delta do DirectInput + avanço do cursor absoluto).
+     */
+    external fun nativeMouseMove(dx: Int, dy: Int)
+
+    /**
+     * Mouse por toque — botão (0 = esquerdo, 1 = direito, 2 = meio)
+     * pressionado/solto, SEM tocar na posição do cursor (a transição
+     * vira evento na fila de bordas do `emu-input`; as mensagens do
+     * Win32 usam a posição corrente do cursor).
+     */
+    external fun nativeMouseButton(index: Int, pressed: Boolean)
+
+    /** Roda do mouse em entalhes (positivo = para frente; ±120 = `WHEEL_DELTA`). */
+    external fun nativeMouseWheel(notches: Int)
+
+    /**
+     * `[cursorSistemaVisível, 0]` — o contador de `ShowCursor` do HLE
+     * (>= 0 = visível). O overlay do mouse desenha o cursor por software
+     * SÓ quando o jogo não escondeu o cursor do sistema (senão o sprite
+     * do jogo duplicaria o cursor).
+     */
+    external fun nativeMouseStatus(): IntArray
+
     // --- Áudio ---------------------------------------------------------------
 
     /** Pede áudio para a sessão (o Rust também instala sozinho no `nativeStart`). */

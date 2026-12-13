@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
@@ -394,13 +395,15 @@ private fun ControlsDrawerPage(
                 val gamepadLabel = stringResource(R.string.drawer_control_gamepad)
                 val keyboardLabel = stringResource(R.string.drawer_control_keyboard)
                 val keyboardPadLabel = stringResource(R.string.drawer_control_keyboard_as_gamepad)
+                val mouseLabel = stringResource(R.string.drawer_control_touch_mouse)
                 // Pílulas que quebram em linhas: o ButtonGroup com peso
                 // igual espremia "Gamepad"/"Teclado" com ícone em 1/3 da
                 // largura do drawer; aqui nada trunca nem some.
-                val modeOptions = listOf(globalLabel, gamepadLabel, keyboardLabel, keyboardPadLabel)
+                val modeOptions =
+                    listOf(globalLabel, gamepadLabel, keyboardLabel, keyboardPadLabel, mouseLabel)
                 val modeValues = listOf<ControlMode?>(
                     null, ControlMode.GAMEPAD, ControlMode.KEYBOARD,
-                    ControlMode.KEYBOARD_AS_GAMEPAD,
+                    ControlMode.KEYBOARD_AS_GAMEPAD, ControlMode.TOUCH_MOUSE,
                 )
                 OptionPillRow(
                     options = modeOptions,
@@ -413,7 +416,7 @@ private fun ControlsDrawerPage(
                     },
                     icons = listOf(
                         null, Icons.Filled.Gamepad, Icons.Filled.Keyboard,
-                        Icons.Filled.Keyboard,
+                        Icons.Filled.Keyboard, Icons.Filled.Mouse,
                     ),
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))
@@ -439,6 +442,11 @@ private fun ControlsDrawerPage(
                 game = game,
                 currentOverride = currentOverride,
                 viewModel = viewModel,
+            )
+        } else if (effective.controlMode == ControlMode.TOUCH_MOUSE) {
+            TouchMouseControlsSections(
+                viewModel = viewModel,
+                settings = settings,
             )
         } else {
             KeyboardControlsSections(
@@ -717,6 +725,30 @@ private fun KeyboardAsGamepadControlsSections(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+/** Seções de controles do modo mouse por toque (drawer do jogo). */
+@Composable
+private fun TouchMouseControlsSections(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
+        SectionCard(title = stringResource(R.string.settings_controls)) {
+            TouchEnabledAndOpacity(settings, viewModel)
+        }
+        SectionCard(title = stringResource(R.string.drawer_control_touch_mouse)) {
+            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
+                Text(
+                    text = stringResource(R.string.touch_mouse_drawer_note),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsDivider()
+                TouchMouseRows(settings, viewModel)
             }
         }
     }

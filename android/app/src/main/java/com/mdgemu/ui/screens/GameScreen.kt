@@ -76,6 +76,7 @@ import com.mdgemu.ui.components.AnalogKeyMapper
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.KeyboardAsGamepadMapper
 import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
+import com.mdgemu.ui.components.TouchMouseOverlay
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
@@ -354,6 +355,21 @@ fun GameScreen(
                         layout = effective.keyboardLayout,
                         settings = effective,
                         onKey = viewModel::sendKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                } else if (effective.controlMode == ControlMode.TOUCH_MOUSE) {
+                    // Mouse por toque: a tela inteira é a superfície de
+                    // mouse (trackpad/absoluto + cliques + roda). Nenhum
+                    // overlay de gamepad existe neste modo — nenhuma view
+                    // invisível captura toque; o gamepad físico segue pelo
+                    // caminho do MainActivity (não passa por overlays).
+                    TouchMouseOverlay(
+                        settings = effective,
+                        surfaceWidth = surfaceWidth,
+                        surfaceHeight = surfaceHeight,
+                        onInput = viewModel::sendTouchMouseButton,
                         modifier = Modifier
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.displayCutout),
@@ -673,6 +689,7 @@ internal fun gamepadOverlayVisible(
     physicalGamepadConnected: Boolean,
     gamepadEnabled: Boolean,
 ): Boolean = touchControlsEnabled && controlMode != ControlMode.KEYBOARD &&
+    controlMode != ControlMode.TOUCH_MOUSE &&
     !(physicalGamepadConnected && gamepadEnabled)
 
 /**

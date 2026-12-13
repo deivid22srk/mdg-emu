@@ -12,7 +12,9 @@ import androidx.compose.ui.res.stringResource
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
+import com.mdgemu.data.TouchMouseMode
 import com.mdgemu.ui.components.LabeledSlider
+import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 
@@ -80,4 +82,69 @@ fun TouchBasicRows(
         onCheckedChange = viewModel::setHaptics,
     )
     SettingsDivider()
+}
+
+/**
+ * Fileiras do **mouse por toque** (`ControlMode.TOUCH_MOUSE`), também
+ * compartilhadas pela tela de Controles e pelo drawer do jogo: modo do
+ * movimento (trackpad/absoluto), sensibilidade, aceleração e os botões
+ * esquerdo/direito opcionais na tela. Global (sem override por jogo, como
+ * opacidade/vibração).
+ */
+@Composable
+fun TouchMouseRows(
+    settings: AppSettings,
+    viewModel: AppViewModel,
+) {
+    val trackpadLabel = stringResource(R.string.touch_mouse_mode_trackpad)
+    val absoluteLabel = stringResource(R.string.touch_mouse_mode_absolute)
+    OptionPillRow(
+        options = listOf(trackpadLabel, absoluteLabel),
+        selectedIndex = if (settings.touchMouseMode == TouchMouseMode.ABSOLUTE) 1 else 0,
+        onSelected = { index ->
+            viewModel.setTouchMouseMode(
+                if (index == 1) TouchMouseMode.ABSOLUTE else TouchMouseMode.TRACKPAD,
+            )
+        },
+    )
+    var sensitivity by remember(settings.touchMouseSensitivity) {
+        mutableFloatStateOf(settings.touchMouseSensitivity)
+    }
+    LabeledSlider(
+        label = stringResource(R.string.touch_mouse_sensitivity),
+        valueLabel = "×%.2f".format(sensitivity),
+    ) {
+        Slider(
+            value = sensitivity,
+            onValueChange = { sensitivity = it },
+            onValueChangeFinished = { viewModel.setTouchMouseSensitivity(sensitivity) },
+            valueRange = 0.25f..4f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    var acceleration by remember(settings.touchMouseAcceleration) {
+        mutableFloatStateOf(settings.touchMouseAcceleration)
+    }
+    LabeledSlider(
+        label = stringResource(R.string.touch_mouse_acceleration),
+        valueLabel = if (acceleration <= 0f) {
+            stringResource(R.string.touch_mouse_acceleration_off)
+        } else {
+            "×%.2f".format(acceleration)
+        },
+    ) {
+        Slider(
+            value = acceleration,
+            onValueChange = { acceleration = it },
+            onValueChangeFinished = { viewModel.setTouchMouseAcceleration(acceleration) },
+            valueRange = 0f..2f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    SwitchRow(
+        title = stringResource(R.string.touch_mouse_buttons),
+        summary = stringResource(R.string.touch_mouse_buttons_summary),
+        checked = settings.touchMouseButtons,
+        onCheckedChange = viewModel::setTouchMouseButtons,
+    )
 }

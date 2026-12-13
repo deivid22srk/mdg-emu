@@ -21,6 +21,7 @@ import com.mdgemu.data.GamepadLayout
 import com.mdgemu.data.KeyboardLayout
 import com.mdgemu.data.LibraryState
 import com.mdgemu.data.LogStore
+import com.mdgemu.data.TouchMouseMode
 import com.mdgemu.data.PhysicalGamepadMapping
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
@@ -796,6 +797,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Modo do overlay de controles (gamepad ou teclado virtual), global. */
     fun setControlMode(mode: ControlMode) {
         viewModelScope.launch { settingsRepo.setControlMode(mode) }
+    }
+
+    /** Como o toque move o cursor no modo mouse por toque, global. */
+    fun setTouchMouseMode(mode: TouchMouseMode) {
+        viewModelScope.launch { settingsRepo.setTouchMouseMode(mode) }
+    }
+
+    /** Sensibilidade do mouse por toque (multiplicador do delta), global. */
+    fun setTouchMouseSensitivity(value: Float) {
+        viewModelScope.launch { settingsRepo.setTouchMouseSensitivity(value) }
+    }
+
+    /** Aceleração do mouse por toque (0 = desligada), global. */
+    fun setTouchMouseAcceleration(value: Float) {
+        viewModelScope.launch { settingsRepo.setTouchMouseAcceleration(value) }
+    }
+
+    /** Botões esquerdo/direito na tela no modo mouse, global. */
+    fun setTouchMouseButtons(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setTouchMouseButtons(enabled) }
+    }
+
+    /**
+     * Mouse por toque (JNI): movimento RELATIVO do trackpad, já em micks
+     * do guest (o engine aplicou sensibilidade/aceleração/escala).
+     */
+    fun sendTouchMouseMove(dx: Int, dy: Int) {
+        runCatching { NativeBridge.nativeMouseMove(dx, dy) }
+    }
+
+    /** Mouse por toque (JNI): posição ABSOLUTA em coords do guest. */
+    fun sendTouchMouseAbs(x: Int, y: Int) {
+        runCatching { NativeBridge.nativeMouse(x, y, 0) }
+    }
+
+    /** Mouse por toque (JNI): botão (0 = esquerdo, 1 = direito) pressionado/solto. */
+    fun sendTouchMouseButton(index: Int, pressed: Boolean) {
+        runCatching { NativeBridge.nativeMouseButton(index, pressed) }
+    }
+
+    /** Mouse por toque (JNI): roda em entalhes (positivo = para frente). */
+    fun sendTouchMouseWheel(notches: Int) {
+        runCatching { NativeBridge.nativeMouseWheel(notches) }
     }
 
     /** Mapeamento do analógico esquerdo para teclas, global. */

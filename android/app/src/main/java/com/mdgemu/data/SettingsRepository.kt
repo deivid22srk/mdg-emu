@@ -101,6 +101,20 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setControlMode(mode: ControlMode) = edit { it[KEY_CONTROL_MODE] = mode.id }
 
+    suspend fun setTouchMouseMode(mode: TouchMouseMode) =
+        edit { it[KEY_TOUCH_MOUSE_MODE] = mode.id }
+
+    suspend fun setTouchMouseSensitivity(value: Float) = edit {
+        it[KEY_TOUCH_MOUSE_SENSITIVITY] = value.coerceIn(0.25f, 4f)
+    }
+
+    suspend fun setTouchMouseAcceleration(value: Float) = edit {
+        it[KEY_TOUCH_MOUSE_ACCELERATION] = value.coerceIn(0f, 2f)
+    }
+
+    suspend fun setTouchMouseButtons(enabled: Boolean) =
+        edit { it[KEY_TOUCH_MOUSE_BUTTONS] = enabled }
+
     suspend fun setLeftStickKeys(map: StickKeyMap) = edit { it[KEY_LEFT_STICK_KEYS] = map.id }
 
     /** `null` = voltar ao layout padrão do teclado ([defaultKeyboardLayout]). */
@@ -318,6 +332,10 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_ANALOG_STICKS)
         prefs.remove(KEY_GAMEPAD)
         prefs.remove(KEY_CONTROL_MODE)
+        prefs.remove(KEY_TOUCH_MOUSE_MODE)
+        prefs.remove(KEY_TOUCH_MOUSE_SENSITIVITY)
+        prefs.remove(KEY_TOUCH_MOUSE_ACCELERATION)
+        prefs.remove(KEY_TOUCH_MOUSE_BUTTONS)
         prefs.remove(KEY_LEFT_STICK_KEYS)
         prefs.remove(KEY_KEYBOARD_LAYOUT)
         prefs.remove(KEY_GAMEPAD_LAYOUT)
@@ -353,6 +371,14 @@ class SettingsRepository(private val context: Context) {
         analogSticksEnabled = prefs[KEY_ANALOG_STICKS] ?: true,
         gamepadEnabled = prefs[KEY_GAMEPAD] ?: true,
         controlMode = ControlMode.fromId(prefs[KEY_CONTROL_MODE]),
+        touchMouseMode = TouchMouseMode.fromId(prefs[KEY_TOUCH_MOUSE_MODE]),
+        touchMouseSensitivity =
+            prefs[KEY_TOUCH_MOUSE_SENSITIVITY]
+                ?: AppSettings.DEFAULT_TOUCH_MOUSE_SENSITIVITY,
+        touchMouseAcceleration =
+            prefs[KEY_TOUCH_MOUSE_ACCELERATION]
+                ?: AppSettings.DEFAULT_TOUCH_MOUSE_ACCELERATION,
+        touchMouseButtons = prefs[KEY_TOUCH_MOUSE_BUTTONS] ?: false,
         leftStickKeys = StickKeyMap.fromId(prefs[KEY_LEFT_STICK_KEYS]),
         keyboardLayout = prefs[KEY_KEYBOARD_LAYOUT]?.let(::decodeKeyboardLayout)
             ?.takeIf { it.buttons != defaultKeyboardLayout() },
@@ -401,6 +427,12 @@ class SettingsRepository(private val context: Context) {
         private val KEY_ANALOG_STICKS = booleanPreferencesKey("analog_sticks")
         private val KEY_GAMEPAD = booleanPreferencesKey("gamepad_enabled")
         private val KEY_CONTROL_MODE = stringPreferencesKey("control_mode")
+        private val KEY_TOUCH_MOUSE_MODE = stringPreferencesKey("touch_mouse_mode")
+        private val KEY_TOUCH_MOUSE_SENSITIVITY =
+            floatPreferencesKey("touch_mouse_sensitivity")
+        private val KEY_TOUCH_MOUSE_ACCELERATION =
+            floatPreferencesKey("touch_mouse_acceleration")
+        private val KEY_TOUCH_MOUSE_BUTTONS = booleanPreferencesKey("touch_mouse_buttons")
         private val KEY_LEFT_STICK_KEYS = stringPreferencesKey("left_stick_keys")
         private val KEY_KEYBOARD_LAYOUT = stringPreferencesKey("keyboard_layout")
         private val KEY_GAMEPAD_LAYOUT = stringPreferencesKey("gamepad_layout")

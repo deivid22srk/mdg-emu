@@ -5,20 +5,38 @@ import org.json.JSONObject
 
 /**
  * Modo do overlay de controles na tela do jogo: o gamepad virtual atual, o
- * teclado virtual (teclas DirectInput) ou o teclado virtual como gamepad
+ * teclado virtual (teclas DirectInput), o teclado virtual como gamepad
  * ([KEYBOARD_AS_GAMEPAD]: as teclas disparam botões/eixos do gamepad pelo
  * mesmo caminho dos botões do overlay de gamepad — ver o keymap em
- * `com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS`). Global, com override por jogo —
- * o mesmo padrão dos outros settings ([AppSettings.effectiveFor]).
+ * `com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS`) ou o **mouse por toque**
+ * ([TOUCH_MOUSE]: a tela inteira é um touchpad/absoluto que move o cursor
+ * do guest — ver `com.mdgemu.ui.components.TouchMouseOverlay`). Global,
+ * com override por jogo — o mesmo padrão dos outros settings
+ * ([AppSettings.effectiveFor]).
  */
 enum class ControlMode(val id: String) {
     GAMEPAD("gamepad"),
     KEYBOARD("keyboard"),
-    KEYBOARD_AS_GAMEPAD("keyboard_as_gamepad");
+    KEYBOARD_AS_GAMEPAD("keyboard_as_gamepad"),
+    TOUCH_MOUSE("touch_mouse");
 
     companion object {
         fun fromId(id: String?): ControlMode =
             entries.firstOrNull { it.id == id } ?: GAMEPAD
+    }
+}
+
+/** Como o toque move o cursor no modo mouse ([ControlMode.TOUCH_MOUSE]). */
+enum class TouchMouseMode(val id: String) {
+    /** Trackpad: mover o dedo move o cursor relativo (padrão). */
+    TRACKPAD("trackpad"),
+
+    /** Absoluto: o cursor vai para onde o dedo toca (mapeado ao jogo). */
+    ABSOLUTE("absolute");
+
+    companion object {
+        fun fromId(id: String?): TouchMouseMode =
+            entries.firstOrNull { it.id == id } ?: TRACKPAD
     }
 }
 

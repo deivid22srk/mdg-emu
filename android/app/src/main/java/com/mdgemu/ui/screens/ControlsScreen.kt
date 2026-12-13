@@ -215,6 +215,15 @@ private fun ControlsSettings(
                 onCheckedChange = viewModel::setAnalogSticksEnabled,
             )
         }
+        SectionCard(title = stringResource(R.string.drawer_control_touch_mouse)) {
+            Text(
+                text = stringResource(R.string.touch_mouse_section_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(MaterialTheme.spacing.lg),
+            )
+            TouchMouseRows(settings, viewModel)
+        }
         SectionCard(title = stringResource(R.string.settings_gamepad)) {
             if (gamepads.isEmpty()) {
                 Row(

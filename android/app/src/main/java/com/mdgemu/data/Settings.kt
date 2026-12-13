@@ -35,8 +35,20 @@ data class AppSettings(
     val favorites: Set<String> = emptySet(),
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),
-    /** Modo do overlay de controles (gamepad, teclado virtual ou teclado como gamepad). */
+    /** Modo do overlay de controles (gamepad, teclado virtual, teclado como gamepad ou mouse por toque). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /** Como o toque move o cursor no modo mouse por toque. */
+    val touchMouseMode: TouchMouseMode = TouchMouseMode.TRACKPAD,
+    /**
+     * Sensibilidade do mouse por toque (multiplier do delta de tela →
+     * delta do guest). 1.0 = 1 px de dedo percorre o mesmo fração da tela
+     * do jogo; valores maiores aceleram o cursor.
+     */
+    val touchMouseSensitivity: Float = DEFAULT_TOUCH_MOUSE_SENSITIVITY,
+    /** Aceleração do mouse por toque (0 = desligada; ganho por velocidade). */
+    val touchMouseAcceleration: Float = DEFAULT_TOUCH_MOUSE_ACCELERATION,
+    /** Botões esquerdo/direito opcionais na tela no modo mouse por toque. */
+    val touchMouseButtons: Boolean = false,
     /** Como o analógico esquerdo do gamepad dispara teclas (off = eixo normal). */
     val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
     /** Layout editado do teclado virtual; `null` = padrão ([defaultKeyboardLayout]). */
@@ -98,6 +110,10 @@ data class AppSettings(
             cmdlineArgs = gameOverride?.cmdlineArgs?.takeIf { it.isNotBlank() }
                 ?: defaultCmdlineArgs(gameKey),
             controlMode = gameOverride?.controlMode ?: controlMode,
+            touchMouseMode = touchMouseMode,
+            touchMouseSensitivity = touchMouseSensitivity,
+            touchMouseAcceleration = touchMouseAcceleration,
+            touchMouseButtons = touchMouseButtons,
             leftStickKeys = gameOverride?.leftStickKeys ?: leftStickKeys,
             keyboardLayout = gameOverride?.keyboardLayout ?: keyboardLayout
                 ?: KeyboardLayout(),
@@ -124,6 +140,12 @@ data class AppSettings(
         const val DEFAULT_FPS = 60
         const val DEFAULT_TOUCH_OPACITY = 0.55f
         val FPS_OPTIONS = listOf(30, 45, 60, 90, 120, 0)
+
+        /** Sensibilidade padrão do mouse por toque (sem ganho). */
+        const val DEFAULT_TOUCH_MOUSE_SENSITIVITY = 1f
+
+        /** Aceleração padrão do mouse por toque (desligada). */
+        const val DEFAULT_TOUCH_MOUSE_ACCELERATION = 0f
 
         /**
          * Args padrão para jogos conhecidos (quando o usuário não definiu
@@ -248,8 +270,16 @@ data class EffectiveSettings(
     val customDriverPath: String? = null,
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `""` = nenhum. */
     val cmdlineArgs: String = "",
-    /** Modo de controles efetivo (gamepad, teclado virtual ou teclado como gamepad). */
+    /** Modo de controles efetivo (gamepad, teclado virtual, teclado como gamepad ou mouse por toque). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /** Como o toque move o cursor (trackpad relativo ou absoluto). */
+    val touchMouseMode: TouchMouseMode = TouchMouseMode.TRACKPAD,
+    /** Sensibilidade do mouse por toque (multiplicador do delta). */
+    val touchMouseSensitivity: Float = AppSettings.DEFAULT_TOUCH_MOUSE_SENSITIVITY,
+    /** Aceleração do mouse por toque (0 = desligada). */
+    val touchMouseAcceleration: Float = AppSettings.DEFAULT_TOUCH_MOUSE_ACCELERATION,
+    /** Botões esquerdo/direito opcionais na tela. */
+    val touchMouseButtons: Boolean = false,
     /** Mapeamento do analógico esquerdo para teclas (off = eixo normal). */
     val leftStickKeys: StickKeyMap = StickKeyMap.OFF,
     /** Layout efetivo do teclado virtual (o padrão se ninguém editou). */
