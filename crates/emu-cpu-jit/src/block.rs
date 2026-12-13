@@ -104,7 +104,7 @@ pub struct Block {
     pub regalloc: bool,
     /// Mix estático de acessos explícitos à memória deste bloco
     /// (`load_op`/`store_op` — ver `Asm::mem_mix` em `aarch64.rs`).
-    pub mem_mix: [u64; 10],
+    pub mem_mix: [u64; 16],
     /// `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento
     /// (epílogo + stubs de `jcc`), em palavras. O `bl` é um placeholder
     /// (offset 0) que `compile` (em `jit.rs`) preenche com o endereço do
@@ -228,7 +228,7 @@ const W_MEMCNT: u32 = 118;
 /// 16 bits: L4 | L12<<16 | S4<<32 | S12<<48 (tamanhos 4 / 1-2 bytes;
 /// L/S = load/store). Saturado em 0xFFFF por pista (um bloco não chega
 /// nem perto: o limite da cadeia é 1024 insn por despacho).
-fn pack_mem_mix(mix: &[u64; 10]) -> u64 {
+fn pack_mem_mix(mix: &[u64; 16]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
     let l4 = sat(mix[MIX_L4_OK] + mix[MIX_L4_NO]);
     let l12 = sat(mix[MIX_L12_OK] + mix[MIX_L12_NO]);
@@ -5865,6 +5865,46 @@ fn mem_ldur_form(m: &MemOperand) -> Option<(u8, i32)> {
     }
 }
 
+/// Alcance máximo do imediato sem sinal do `LDR`/`LDRB`/`LDRH` por
+/// tamanho (ARM ARM, "Load/store (unsigned immediate)": campo de 12 bits
+/// escalado pelo tamanho — 4 bytes: 0..=16380; 2 bytes: 0..=8190;
+/// 1 byte: 0..=4095).
+fn ldr_imm_max(size: u8) -> i32 {
+    match size {
+        1 => 4095,
+        2 => 8190,
+        _ => 16380,
+    }
+}
+
+/// `Some((base, disp))` se `m` é `[reg+disp]` de 32 bits com disp positivo
+/// que cabe no imediato sem sinal do `LDR` (forma com offset imediato) e
+/// está alinhado ao tamanho — o complemento do LDUR ([-256, 255]) para
+/// deslocamentos grandes. Disp em [0, 255] NÃO entra aqui: o LDUR já o
+/// cobre com 1 instrução e igual custo (qualquer alinhamento). Sem índice
+/// e sem base `None` (endereço absoluto não tem registrador-base p/ o
+/// imediato). Usado pelo `load_op` (fix perf3 LDR) e pelo diagnóstico
+/// (`count_mem`, baldes `LDR4`/`LDR2`/`LDR1`).
+fn mem_ldr_form(m: &MemOperand) -> Option<(u8, i32)> {
+    if m.index.is_some() {
+        return None;
+    }
+    let base = m.base?;
+    let d = m.disp;
+    if d <= 255 || d > ldr_imm_max(m.size) {
+        return None;
+    }
+    let align = match m.size {
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    if d % align != 0 {
+        return None;
+    }
+    Some((base, d))
+}
+
 /// Calcula o ponteiro do host para `[reg+disp]` (caminho rápido LDUR) em
 /// `X_EA`: `segbase + reg`. Destrói `W3`.
 impl Asm {
@@ -5886,7 +5926,10 @@ impl Asm {
     }
 }
 
-fn emit_ea_ldur(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
+/// Calcula o ponteiro do host para `[reg+disp]` em `X_EA` (`segbase +
+/// reg`): base do caminho rápido LDUR/LDR com offset imediato. Destrói
+/// `W3` (e usa o cache de base em X15, como o `emit_ea_raw`).
+fn emit_ea_base(asm: &mut Asm, m: &MemOperand, base: u8, regalloc: bool) {
     let segbase = if m.seg == 0x64 { X2 } else { X1 };
     if regalloc {
         if let Some(hr) = alloc_reg32(base as u32) {
@@ -5917,12 +5960,22 @@ const MIX_S12_OK: usize = 6;
 const MIX_S12_NO: usize = 7;
 const MIX_LIDX: usize = 8;
 const MIX_SIDX: usize = 9;
+/// Baldes de diagnóstico da forma `LDR` com offset imediato (só LOADS,
+/// ver `Asm::mem_mix` em `aarch64.rs`): disp positivo > 255 elegível por
+/// tamanho, disp positivo > 255 não elegível, disp < -256, sem base.
+const MIX_LDR4: usize = 10;
+const MIX_LDR2: usize = 11;
+const MIX_LDR1: usize = 12;
+const MIX_LPOS_NO: usize = 13;
+const MIX_LNEG: usize = 14;
+const MIX_LABS: usize = 15;
 
 /// Conta UM acesso explícito à memória (`load_op`/`store_op`) no mix
 /// estático do bloco. `ok` = elegível à forma LDUR/STUR (sem índice,
 /// disp em [-256, 255]) — a regra atual só aceita tamanho 4, então os
 /// contadores `12ok` medem exatamente o que a extensão LDUR 1/2 bytes
-/// alcançaria.
+/// alcançaria. Para loads, classifica ainda o deslocamento positivo
+/// grande nos baldes `LDR*` (ver `mem_ldr_form`).
 fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
     let ok = m.index.is_none() && (-256..=255).contains(&m.disp);
     let idx = match (is_store, m.size == 4, ok) {
@@ -5938,6 +5991,33 @@ fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
     asm.mem_mix[idx] += 1;
     if m.index.is_some() {
         asm.mem_mix[if is_store { MIX_SIDX } else { MIX_LIDX }] += 1;
+    }
+    // Baldes LDR (só loads): onde mora o deslocamento que o LDUR não
+    // alcança. `LDR4/2/1` = o que o fix converte; `LPOS_NO` = positivo
+    // grande mas desalinhado/acima do alcance (segue pagando o EA
+    // completo); `LNEG`/`LABS` = fora do alcance do imediato sem sinal.
+    if !is_store {
+        let ldr_idx = if m.index.is_some() {
+            None
+        } else if m.base.is_none() {
+            Some(MIX_LABS)
+        } else if m.disp < -256 {
+            Some(MIX_LNEG)
+        } else if m.disp > 255 {
+            match mem_ldr_form(m) {
+                Some(_) => Some(match m.size {
+                    4 => MIX_LDR4,
+                    2 => MIX_LDR2,
+                    _ => MIX_LDR1,
+                }),
+                None => Some(MIX_LPOS_NO),
+            }
+        } else {
+            None
+        };
+        if let Some(i) = ldr_idx {
+            asm.mem_mix[i] += 1;
+        }
     }
 }
 
@@ -5993,11 +6073,31 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
             let size = m.size;
             count_mem(asm, m, false);
             if let Some((base, disp)) = mem_ldur_form(m) {
-                emit_ea_ldur(asm, m, base, regalloc);
+                emit_ea_base(asm, m, base, regalloc);
                 match size {
                     1 => asm.ldur_b(dst, X_EA, disp),
                     2 => asm.ldur_h(dst, X_EA, disp),
                     _ => asm.ldur_w(dst, X_EA, disp),
+                }
+                return dst;
+            }
+            // Forma `LDR` com offset imediato (fix perf3): disp positivo
+            // grande que cabe no imediato sem sinal e está alinhado —
+            // `X_EA = segbase + base` (1–2 insns, base cacheada em X15)
+            // + `LDR [X_EA, #disp]` (1), em vez do EA completo
+            // (`mov_imm` + `add` + `add` + `ldr`, 2–3 insns a mais).
+            // Semântica idêntica ao caminho antigo: mesmo endereço
+            // (`segbase + base + disp`), mesmo tamanho, mesma extensão
+            // (zero — `ldrb`/`ldrh`/`ldr` já estendem como antes). Os
+            // emissores `ldr_w`/`ldrb_w`/`ldrh_w` já codificavam a forma
+            // com imediato (usada com imm 0 no EA completo); os encodings
+            // foram conferidos com `aarch64-linux-gnu-as` (ver REPORT.md).
+            if let Some((base, disp)) = mem_ldr_form(m) {
+                emit_ea_base(asm, m, base, regalloc);
+                match size {
+                    1 => asm.ldrb_w(dst, X_EA, disp as u32),
+                    2 => asm.ldrh_w(dst, X_EA, disp as u32),
+                    _ => asm.ldr_w(dst, X_EA, disp as u32),
                 }
                 return dst;
             }
@@ -6109,7 +6209,7 @@ fn store_op(asm: &mut Asm, op: &Operand, src: u32, regalloc: bool) {
             let size = m.size;
             count_mem(asm, m, true);
             if let Some((base, disp)) = mem_ldur_form(m) {
-                emit_ea_ldur(asm, m, base, regalloc);
+                emit_ea_base(asm, m, base, regalloc);
                 match size {
                     1 => asm.stur_b(src, X_EA, disp),
                     2 => asm.stur_h(src, X_EA, disp),

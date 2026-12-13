@@ -71,12 +71,20 @@ pub struct Asm {
     pub ea_index: Option<u8>,
     /// Mix estático de acessos à memória emitidos neste bloco (só
     /// `load_op`/`store_op` — a família ALU/`mov`, que é o que a forma
-    /// LDUR cobre): [L4ok L4no L12ok L12no S4ok S4no S12ok S12no Lidx Sidx]
+    /// LDUR cobre): [L4ok L4no L12ok L12no S4ok S4no S12ok S12no Lidx Sidx
+    /// LDR4 LDR2 LDR1 LPOS_NO LNEG LABS]
     /// — `ok` = elegível à forma LDUR/STUR estendida (sem índice, disp em
     /// [-256, 255]); `4`/`12` = tamanho 4 / 1-2 bytes; `idx` = com índice.
-    /// Diagnóstico de tradução (custo zero no caminho quente): agregado
-    /// pelo `Jit` e despejado como `[memmix]` sob `EMU_PROF`.
-    pub mem_mix: [u64; 10],
+    /// Os 6 últimos são só de LOADS (diagnóstico da forma `LDR` com offset
+    /// imediato, perf3): `LDR4`/`LDR2`/`LDR1` = disp positivo > 255 dentro
+    /// do alcance do imediato sem sinal e alinhado ao tamanho (4: ≤16380
+    /// %4==0; 2: ≤8190 %2==0; 1: ≤4095); `LPOS_NO` = disp positivo > 255
+    /// sem índice mas NÃO elegível (desalinhado ou acima do alcance);
+    /// `LNEG` = disp < -256 sem índice; `LABS` = sem base (endereço
+    /// absoluto). Diagnóstico de tradução (custo zero no caminho quente):
+    /// agregado pelo `Jit` e despejado como `[memmix]`/`[ldrmix]` sob
+    /// `EMU_PROF`.
+    pub mem_mix: [u64; 16],
 }
 
 impl Asm {
@@ -86,7 +94,7 @@ impl Asm {
             code: Vec::new(),
             ea_base: None,
             ea_index: None,
-            mem_mix: [0; 10],
+            mem_mix: [0; 16],
         }
     }
 

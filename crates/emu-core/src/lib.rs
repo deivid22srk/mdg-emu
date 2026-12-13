@@ -6159,6 +6159,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     j.code_words_total(),
                     j.translated_insn_total()
                 );
+                // Baldes LDR (só loads, diagnóstico perf3): disp positivo
+                // grande por tamanho, e o que fica fora do imediato.
+                eprintln!(
+                    "[ldrmix] LDR4={} LDR2={} LDR1={} LPOS_NO={} LNEG={} LABS={}",
+                    m[10], m[11], m[12], m[13], m[14], m[15]
+                );
             }
             // `mmioOpenA`: achou o arquivo vs sintetizou WAV silencioso.
             let (mhit, msyn) = crate::mmio_open_stats();

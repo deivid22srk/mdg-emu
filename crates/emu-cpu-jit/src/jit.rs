@@ -232,7 +232,7 @@ pub struct Jit {
     /// Mix estático agregado de acessos explícitos à memória de TODOS os
     /// blocos traduzidos (ver `Block::mem_mix`): custo zero no caminho
     /// quente (só soma na tradução), despejado como `[memmix]`.
-    mem_mix_total: [u64; 10],
+    mem_mix_total: [u64; 16],
     /// Total de palavras de código gerado (soma de `code.len()` na
     /// tradução): mede o efeito estático de mudanças de codegen.
     code_words_total: u64,
@@ -1655,7 +1655,7 @@ impl Jit {
             prof_natbk_ns: [0; 5],
             prof_natbk_n: [0; 5],
             prof_natbk_cov: [0; 5],
-            mem_mix_total: [0; 10],
+            mem_mix_total: [0; 16],
             code_words_total: 0,
             translated_insn_total: 0,
             memcnt: false,
@@ -1759,8 +1759,8 @@ impl Jit {
 
     /// Mix estático agregado de acessos explícitos à memória de todos os
     /// blocos traduzidos: [L4ok L4no L12ok L12no S4ok S4no S12ok S12no
-    /// Lidx Sidx] (ver `Block::mem_mix`).
-    pub fn mem_mix_stats(&self) -> [u64; 10] {
+    /// Lidx Sidx LDR4 LDR2 LDR1 LPOS_NO LNEG LABS] (ver `Block::mem_mix`).
+    pub fn mem_mix_stats(&self) -> [u64; 16] {
         self.mem_mix_total
     }
 
@@ -2656,7 +2656,7 @@ impl Jit {
         chain_offset: u32,
         regalloc: bool,
         chain_links: &[(usize, usize, usize, usize)],
-        mem_mix: [u64; 10],
+        mem_mix: [u64; 16],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         self.code_words_total += code.len() as u64;
