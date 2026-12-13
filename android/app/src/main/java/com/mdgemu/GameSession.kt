@@ -291,8 +291,16 @@ class GameSession(private val appContext: android.content.Context) {
         if (wasActive) {
             // Status final do Present (totais da sessão): fecha o diagnóstico
             // da tela branca mesmo que o primeiro log não tenha aparecido.
+            // O resumo de CPU vai anexado a ele quando há Present.
             val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
             if (present.isNotBlank()) LogStore.log("native", present)
+            // Sem Present (sem GPU), o resumo de CPU não tem onde ir: loga
+            // sozinho — é o diagnóstico de onde o JIT rodou (núcleo,
+            // cluster, migrações, afinidade) na sessão sem apresentação.
+            if (present.isBlank()) {
+                val cpu = runCatching { NativeBridge.nativeCpuStatus() }.getOrDefault("")
+                if (cpu.isNotBlank()) LogStore.log("native", "cpu: $cpu")
+            }
             LogStore.log("game", "sessão encerrada")
         }
     }

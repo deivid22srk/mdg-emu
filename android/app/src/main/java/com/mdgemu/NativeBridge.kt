@@ -25,6 +25,14 @@ import android.view.Surface
  *   (ex.: `"-C2"` para o Antz, que exige `-C<n>` e sai com 123 sem ele);
  *   `null`/vazio = nenhum. Deve ser chamada antes de `nativeStart`; vale
  *   no próximo início (vira `Machine::cmdline_args`, como o `EMU_CMDLINE`).
+ * - `nativeSetAffinity(spec)`: afinidade da thread do emulador (`"prime"`,
+ *   `"big"`, `"little"`, `"7"`, `"4-7"`); `null`/vazio = vale `EMU_AFFINITY`.
+ *   Deve ser chamada antes de `nativeStart`; vale no próximo início.
+ *   Opt-in: sem spec e sem variável, a thread roda sem afinidade.
+ * - `nativeCpuStatus() -> String`: resumo da amostragem de CPU da thread
+ *   do emulador (`"cpu=7:58% … prime:58% … migr:3 …"` + o relatório de
+ *   afinidade, quando há); "" sem amostras. É o diagnóstico de onde o JIT
+ *   roda — o `eprintln` do Rust não chega ao logcat.
  * - `nativeGetConfig() -> IntArray`: `[cpuPedido, cpuEfetivo, w, h, fps,
  *   jitSuportado]`. É a leitura de volta que comprova o que o núcleo aceitou.
  * - `nativeInput(control, pressed)`: entrada — o estado vai para o estado
@@ -104,6 +112,9 @@ object NativeBridge {
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `null` = nenhum. */
     external fun nativeSetCmdlineArgs(args: String?)
 
+    /** Afinidade da thread do emulador (`"prime"`, `"big"`, `"7"`, `"4-7"`); `null` = vale `EMU_AFFINITY`. */
+    external fun nativeSetAffinity(spec: String?)
+
     /** Base do diretório de trabalho para escritas de jogos que rodam de um ISO (o `filesDir`); `null` = padrão. */
     external fun nativeSetIsoWorkDir(path: String?)
 
@@ -163,6 +174,9 @@ object NativeBridge {
 
     /** Contadores do Present com superfície ("" sem superfície ou antes do primeiro Present). */
     external fun nativePresentStatus(): String
+
+    /** Resumo da amostragem de CPU da thread do emulador ("" sem amostras): núcleo, cluster, migrações e afinidade. */
+    external fun nativeCpuStatus(): String
 
     /** Resultado da sondagem do JIT ("" se o JIT não foi pedido): qual método de mapeamento funcionou ou o errno de cada método. */
     external fun nativeJitStatus(): String
