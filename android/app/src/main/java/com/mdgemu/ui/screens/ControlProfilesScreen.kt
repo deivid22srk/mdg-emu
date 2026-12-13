@@ -201,6 +201,7 @@ internal fun controlModeLabel(mode: ControlMode): String = when (mode) {
     ControlMode.GAMEPAD -> stringResource(R.string.profiles_mode_gamepad)
     ControlMode.KEYBOARD -> stringResource(R.string.profiles_mode_keyboard)
     ControlMode.KEYBOARD_AS_GAMEPAD -> stringResource(R.string.profiles_mode_keyboard_as_gamepad)
+    ControlMode.TOUCH_MOUSE -> stringResource(R.string.drawer_control_touch_mouse)
 }
 
 /**

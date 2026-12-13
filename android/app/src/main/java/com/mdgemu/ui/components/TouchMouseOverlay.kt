@@ -273,7 +273,10 @@ internal class TouchMouseView(context: android.content.Context) : View(context) 
 
     init {
         // O overlay é superfície de entrada do jogo, não controle de UI.
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_EXCLUSIVE
+        // IMPORTANT_FOR_ACCESSIBILITY_NO_EXCLUSIVE (0x04): a view é a
+        // superfície de entrada do jogo, não um controle de UI para o
+        // TalkBack (mesma decisão do overlay de gamepad).
+        importantForAccessibility = 0x00000004
         isClickable = false
         isLongClickable = false
         // A sombra do cursor (contraste sobre qualquer frame) só renderiza
