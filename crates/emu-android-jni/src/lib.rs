@@ -93,6 +93,12 @@ struct EmuState {
     /// Android): em qual núcleo ela roda e a que frequência — p/ separar
     /// afinidade/DVFS de custo de emulação. Ver `sample_cpu()`.
     cpu_stat: Mutex<CpuStat>,
+    /// Resumo atual da amostragem de CPU (atualizado a cada fatia, mesmo
+    /// sem GPU/Present — o `cpu_summary` antigo só era guardado quando
+    /// havia `gpu_present_status`, então uma sessão sem Present nunca
+    /// deixava nenhum dado de CPU no log). Exposto por
+    /// `nativeCpuStatus()` e logado pelo app no stop.
+    cpu_status: Mutex<Option<String>>,
 }
 
 /// Amostragem de núcleo/frequência da thread do emulador (perf3).
@@ -104,7 +110,8 @@ struct EmuState {
 /// identifica o cluster sem mapa fixo por SoC. Amostrado 1× por fatia
 /// de 5M instruções (`sched_getcpu`, ~100 ns) + 1 leitura sysfs a cada
 /// 20 fatias: custo zero no caminho quente. O resumo vai anexado ao
-/// `present_status` (logado pelo app no stop, sem mudança em Kotlin).
+/// `present_status` e guardado sozinho em `cpu_status` (logado pelo app
+/// no stop, mesmo sem Present — ver `format_cpu_summary`).
 #[derive(Default)]
 struct CpuStat {
     /// Fatias amostradas por núcleo (índice = nº do núcleo, até 16).
@@ -119,6 +126,12 @@ struct CpuStat {
     max_freq_khz: [u64; 16],
     /// Total de fatias amostradas.
     slices: u64,
+    /// Trocas de núcleo entre amostras consecutivas (migração do
+    /// escalonador). O histograma por si só não distingue 1 migração de
+    /// 1000 — este contador é a evidência direta de migração.
+    migrations: u64,
+    /// Último núcleo amostrado (-1 = nenhuma amostra ainda).
+    prev_cpu: i32,
 }
 
 impl CpuStat {
@@ -132,6 +145,8 @@ impl CpuStat {
             freq_n: [0; 16],
             max_freq_khz: [0; 16],
             slices: 0,
+            migrations: 0,
+            prev_cpu: -1,
         }
     }
 }
@@ -155,6 +170,7 @@ static STATE: EmuState = EmuState {
     instructions: std::sync::atomic::AtomicU64::new(0),
     frames: std::sync::atomic::AtomicU64::new(0),
     cpu_stat: Mutex::new(CpuStat::new()),
+    cpu_status: Mutex::new(None),
 };
 
 /// Amostra o núcleo e (a cada 20 fatias) a frequência da thread do
@@ -174,6 +190,11 @@ fn sample_cpu() {
     };
     st.slices += 1;
     st.hist[cpu] += 1;
+    // Migração: o núcleo mudou desde a amostra anterior.
+    if st.prev_cpu >= 0 && st.prev_cpu as usize != cpu {
+        st.migrations += 1;
+    }
+    st.prev_cpu = cpu as i32;
     // Frequência máxima do núcleo (1×, p/ identificar o cluster) e a
     // corrente (1× a cada 20 fatias). Leituras sysfs falham sem cpufreq
     // (ex.: núcleos sem governor exposto) — ignora silenciosamente.
@@ -207,13 +228,16 @@ fn sample_cpu() {
 fn sample_cpu() {}
 
 /// Resumo compacto da amostragem de CPU p/ anexar ao `present_status`:
-/// `cpu=7:58% 4:22% f7=1.2-2.8GHz` (núcleo: % de fatias; faixa de
-/// frequência observada do núcleo dominante). `""` sem amostras.
-fn cpu_summary() -> String {
-    let st = match STATE.cpu_stat.lock() {
-        Ok(g) => g,
-        Err(e) => e.into_inner(),
-    };
+/// `cpu=7:58% 4:22% prime:58% big:22% migr:3 f7=1.2-2.8GHz max7=3.0GHz`
+/// (núcleo: % de fatias; % por cluster; migrações; faixa de frequência
+/// observada do núcleo dominante). `""` sem amostras.
+///
+/// Cluster por `cpuinfo_max_freq` (lido 1× por núcleo): `prime` = o núcleo
+/// de maior frequência máxima (X1 no 888+, 2,995 GHz); `big` = ≥ 2,0 GHz
+/// (A78, 2,42 GHz); `little` = < 2,0 GHz com freq conhecida (A55, 1,8 GHz);
+/// `?` = freq máxima desconhecida (sem cpufreq). Classificar por
+/// frequência evita depender do nº do núcleo, que varia por SoC.
+fn format_cpu_summary(st: &CpuStat) -> String {
     if st.slices == 0 {
         return String::new();
     }
@@ -234,6 +258,51 @@ fn cpu_summary() -> String {
         }
     }
     let mut s = format!("cpu={}", parts.join(" "));
+    // % por cluster (soma das fatias de cada classe).
+    let prime_cpu = st
+        .max_freq_khz
+        .iter()
+        .enumerate()
+        .filter(|(_, &f)| f > 0)
+        .max_by_key(|(_, &f)| f)
+        .map(|(cpu, _)| cpu);
+    let mut prime_n = 0u64;
+    let mut big_n = 0u64;
+    let mut little_n = 0u64;
+    let mut unknown_n = 0u64;
+    for (cpu, &n) in st.hist.iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let f = st.max_freq_khz[cpu];
+        if Some(cpu) == prime_cpu {
+            prime_n += n;
+        } else if f >= 2_000_000 {
+            big_n += n;
+        } else if f > 0 {
+            little_n += n;
+        } else {
+            unknown_n += n;
+        }
+    }
+    let mut clusters: Vec<String> = Vec::new();
+    for (label, n) in [
+        ("prime", prime_n),
+        ("big", big_n),
+        ("little", little_n),
+        ("?", unknown_n),
+    ] {
+        let pct = n * 100 / st.slices;
+        if pct > 0 {
+            clusters.push(format!("{label}:{pct}%"));
+        }
+    }
+    if !clusters.is_empty() {
+        s.push_str(&format!(" {}", clusters.join(" ")));
+    }
+    if st.migrations > 0 {
+        s.push_str(&format!(" migr:{}", st.migrations));
+    }
     if st.freq_n[dom_cpu] > 0 {
         s.push_str(&format!(
             " f{}={:.1}-{:.1}GHz",
@@ -246,6 +315,15 @@ fn cpu_summary() -> String {
         s.push_str(&format!(" max{}={:.1}GHz", dom_cpu, st.max_freq_khz[dom_cpu] as f64 / 1e6));
     }
     s
+}
+
+/// Resumo atual da amostragem de CPU (lê o `STATE`).
+fn cpu_summary() -> String {
+    let st = match STATE.cpu_stat.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    format_cpu_summary(&st)
 }
 
 /// Extrai o `ANativeWindow*` de um `android.view.Surface` (só no Android).
@@ -1154,12 +1232,15 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         }
         // Status do Present (diagnóstico da tela branca): atualizado a cada
         // fatia para o app logar via `nativePresentStatus()`.
-        // Amostragem de CPU (perf3): em qual núcleo a thread do emulador
-        // roda e a que frequência — o resumo vai junto (o app loga o
-        // `present_status` no stop, sem mudança em Kotlin).
+        // Amostragem de CPU (perf3/perf4): em qual núcleo a thread do
+        // emulador roda e a que frequência — o resumo vai junto ao
+        // `present_status` (o app loga no stop) E fica guardado sozinho
+        // em `cpu_status` (exposto por `nativeCpuStatus()`): sem GPU ou
+        // sem Present, o dado de CPU não se perde mais.
         sample_cpu();
+        let cpu = cpu_summary();
+        *STATE.cpu_status.lock().unwrap() = Some(cpu.clone());
         if let Some(s) = machine.gpu_present_status() {
-            let cpu = cpu_summary();
             let full = if cpu.is_empty() {
                 s
             } else {
@@ -1617,6 +1698,29 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
     }
 }
 
+/// `nativeCpuStatus() -> String`: resumo da amostragem de CPU da thread
+/// do emulador (ex.: `"cpu=7:58% 4:22% prime:58% big:22% migr:3
+/// f7=1.2-2.8GHz max7=3.0GHz"`; "" sem amostras). É o mesmo resumo que vai
+/// anexado ao `present_status`, mas guardado sozinho: uma sessão sem
+/// Present também deixa o dado de CPU no log do app (o `present_status`
+/// fica vazio sem GPU). O app loga no stop.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeCpuStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    let msg = STATE
+        .cpu_status
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    match env.new_string(msg) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// `nativeJitStatus() -> String`: resultado detalhado da sondagem do JIT
 /// (ex.: `"jit probe: OK — memfd: OK (mapeado e executado)"` ou
 /// `"jit probe: FALHOU — memfd: mmap-RX falhou errno 13 (EACCES); ashmem:
@@ -1685,6 +1789,57 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv
 #[cfg(test)]
 mod tests {
     use super::normalize_cmdline_args;
+    use super::{format_cpu_summary, CpuStat};
+
+    fn stat_with(hist: &[(usize, u64)], max_freq: &[(usize, u64)], migrations: u64) -> CpuStat {
+        let mut st = CpuStat::new();
+        for &(cpu, n) in hist {
+            st.hist[cpu] = n;
+            st.slices += n;
+        }
+        for &(cpu, f) in max_freq {
+            st.max_freq_khz[cpu] = f;
+        }
+        st.migrations = migrations;
+        st
+    }
+
+    #[test]
+    fn cpu_summary_sem_amostras_e_vazio() {
+        assert_eq!(format_cpu_summary(&CpuStat::new()), "");
+    }
+
+    #[test]
+    fn cpu_summary_classifica_prime_big_little_por_freq() {
+        // 888+: cpu7 X1 2,995 GHz, cpu4 A78 2,42 GHz, cpu0 A55 1,8 GHz.
+        let st = stat_with(
+            &[(7, 58), (4, 22), (0, 20)],
+            &[(7, 2_995_000), (4, 2_420_000), (0, 1_800_000)],
+            3,
+        );
+        assert_eq!(
+            format_cpu_summary(&st),
+            "cpu=7:58% 4:22% 0:20% prime:58% big:22% little:20% migr:3 max7=3.0GHz"
+        );
+    }
+
+    #[test]
+    fn cpu_summary_sem_freq_conhecida_nao_classifica_cluster() {
+        let st = stat_with(&[(3, 10)], &[], 0);
+        assert_eq!(format_cpu_summary(&st), "cpu=3:100% ?:100%");
+    }
+
+    #[test]
+    fn cpu_summary_mostra_faixa_de_freq_do_dominante() {
+        let mut st = stat_with(&[(7, 10)], &[(7, 2_995_000)], 0);
+        st.freq_n[7] = 2;
+        st.freq_min_khz[7] = 1_200_000;
+        st.freq_max_khz[7] = 2_800_000;
+        assert_eq!(
+            format_cpu_summary(&st),
+            "cpu=7:100% prime:100% f7=1.2-2.8GHz max7=3.0GHz"
+        );
+    }
 
     #[test]
     fn cmdline_args_vazio_vira_nenhum() {
