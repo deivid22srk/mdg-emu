@@ -85,3 +85,35 @@ e deps em `opt-level=3`; `fastdev` intermediário; `release` com `lto="fat"`,
 
 **Por quê:** equilibrar velocidade de compilação (celular) e de execução.
 Medir o tamanho do binário a cada marco.
+
+## ADR-100 — Interface em Flutter, domínio Kotlin, ponte Pigeon
+
+**Decisão:** substituir a UI Compose por Flutter (`lib/`) mantendo o domínio
+(scanner, instalador, conversor, driver, sessão JNI) em Kotlin no host
+Android, comunicados por Pigeon (`pigeon/api.dart`, código gerado nos dois
+lados). A superfície do jogo é PlatformView (SurfaceView nativa, hybrid
+composition); entrada física fica no Kotlin (sem round-trip pelo Dart);
+overlay de controles e mouse por toque são Dart (multitoque por `Listener`).
+
+**Por quê:** substituir a interface sem reescrever a lógica que funciona
+(SAF/PE/ISO/CAB têm muitos casos); Pigeon dá contrato tipado versionado;
+a entrada física precisa da menor latência possível e captura `KeyEvent`
+antes do engine; PlatformView preserva o caminho de vídeo do Compose (o
+núcleo Vulkan continua desenhando na mesma `SurfaceView`).
+
+**Consequência:** dois lados sincronizados por contrato (regenerar com
+`dart run pigeon --input pigeon/api.dart`); preferências continuam no
+DataStore `mdg_settings` escritas só pelo Kotlin (usuário não perde nada).
+
+## ADR-101 — Sem Material You na interface nova
+
+**Decisão:** `WidgetsApp` + componentes próprios; nenhum `import material.dart`
+em `lib/`; cor dinâmica removida (tema escuro #171A1F / claro / AMOLED);
+Instrument Sans embutida (OFL); tokens únicos em `lib/core/design/tokens.dart`.
+
+**Por quê:** o briefing da migração exige fugir do Material You (sem ripple,
+FAB, NavigationBar, cor dinâmica); tokens centralizados evitam valores soltos.
+
+**Consequência:** textos do onboarding mencionando "Material 3 Expressive"
+saíram do l10n; `settings_dynamic_color` não é mais lida pela UI (chave
+permanece no DataStore, inofensiva).

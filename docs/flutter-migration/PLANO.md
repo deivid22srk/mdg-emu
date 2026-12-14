@@ -93,9 +93,9 @@ mouse por toque, mapeamentos) — tudo testável em JVM/Dart sem aparelho.
 | Etapa | Estado |
 |---|---|
 | E0 base | ✅ |
-| E1 entender + inventário | 🚧 |
-| E2 design | ⏳ |
-| E3 implementação | ⏳ |
-| E4 testes | ⏳ |
-| E5 CI + PR | ⏳ |
+| E1 entender + inventário | ✅ |
+| E2 design | ✅ |
+| E3 implementação | ✅ (analyze 0 problemas) |
+| E4 testes | ✅ (60 testes Dart verdes; cobertura das camadas de estado/domínio) |
+| E5 CI + PR | 🚧 (branch enviado; acompanhar run) |
 | E6 emulador | ⏳ |

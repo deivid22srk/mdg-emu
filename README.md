@@ -151,6 +151,17 @@ registered entry points; several are stubs that return a fixed value.
   movement, tap/two-finger clicks, double-tap drag, two-finger scroll,
   sensitivity/acceleration and optional on-screen mouse buttons).
 
+## Interface (Flutter)
+
+A interface Android foi migrada de Jetpack Compose para **Flutter**
+(branch `redesign/flutter-minimal`): `lib/` (Dart: apresentação, Riverpod,
+tokens de design próprios, l10n pt/en) + host Kotlin (`android/`) que mantém
+o domínio original — scanner SAF, PE/ícones, instalador, conversor,
+driver Turnip, sessão JNI — exposto por uma ponte Pigeon tipada
+(`pigeon/api.dart`). A superfície do jogo é uma PlatformView
+(`SurfaceView` nativa, hybrid composition). Detalhes, inventário e
+roteiro de teste no aparelho: `docs/flutter-migration/`.
+
 ## Build
 
 Prerequisites: Rust 1.100.1 via rustup. There is no JDK, Kotlin compiler,
