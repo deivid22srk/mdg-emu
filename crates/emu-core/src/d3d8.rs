@@ -6526,6 +6526,10 @@ fn idirect3d8(
 /// (swap chain), o frame handler chama `swapchain->Present` em vez de
 /// `dev->Present`, e o contador de frames/presents tem que andar do mesmo jeito.
 fn do_present(m: &mut Machine) {
+    // Pacing (item 7.4): no modo parede, segura o Present até o grid do
+    // refresh antes de contar/submeter — o swapchain MAILBOX não ritma
+    // o produtor. No determinístico é no-op.
+    m.pace_present();
     m.present_pending = true;
     m.frames += 1;
     m.counters.present += 1;

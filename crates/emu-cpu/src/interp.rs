@@ -188,10 +188,11 @@ use emu_api::memory::GuestMemory;
 use emu_api::{Address, EmuError, EmuResult};
 
 /// Frequência do TSC (`rdtsc`) em Hz. O TSC avança com o relógio de
-/// parede (3 GHz), como o hardware real — consistente com `timeGetTime`
-/// (que também usa o relógio de parede), então a calibração que o jogo
-/// faz (delta de rdtsc sobre um intervalo de `timeGetTime`) devolve
-/// ~3 GHz.
+/// parede (3 GHz), como o hardware real. No modo parede (Android) o
+/// `timeGetTime` também é de parede, então a calibração que o jogo faz
+/// (delta de rdtsc sobre um intervalo de `timeGetTime`) devolve
+/// ~3 GHz; no headless determinístico o `timeGetTime` é virtual por
+/// instrução e o rdtsc segue de parede (não-bit-exato por natureza).
 const TSC_FREQ_HZ: u64 = 3_000_000_000;
 
 /// Interpretador x86-32.

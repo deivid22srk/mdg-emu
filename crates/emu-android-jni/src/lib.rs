@@ -1115,6 +1115,11 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             return false;
         }
     };
+    // Pacing (item 7.4): no celular o relógio do guest é o relógio de
+    // parede — sem isto os jogos rodam ~19x acelerados (o relógio
+    // virtual avança a ~3B insn/s e o aparelho executa 20–30M/s).
+    // Headless/CLI continua determinístico para os controles exatos.
+    machine.set_wallclock(true);
     // Caminho guest do módulo (`GetModuleFileNameA`/argv[0]): a pasta
     // do exe vira `C:\` — instaladores releem o próprio exe por este
     // caminho (o Inno lê o overlay de dados dele mesmo).

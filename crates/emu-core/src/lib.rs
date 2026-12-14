@@ -2856,6 +2856,36 @@ pub struct Machine {
     pub tls: Vec<u32>,
     /// Relógio virtual em microssegundos.
     pub clock_micros: u64,
+    /// Relógio ancorado no relógio de parede (modo tempo-real, Android):
+    /// `now_micros` devolve o tempo real decorrido em vez do virtual por
+    /// instrução. Sem isto os jogos rodam ~19x acelerados no celular —
+    /// o virtual avança a ~3B insn/s e o celular executa 20–30M/s, então
+    /// cada frame real carrega ~476 ms virtuais (vídeos de 2026-12-13).
+    /// Headless fica determinístico (controles de regressão exatos);
+    /// `EMU_WALLCLOCK=1` liga no CLI para medir, o JNI liga no Android.
+    wallclock: bool,
+    /// Âncora do modo parede: (instante do host, micros do guest nele).
+    /// `now_micros` = base + decorrido: monotônico e contínuo na troca
+    /// de modo (sem salto de tempo para o guest). `Some` sse `wallclock`.
+    wall_anchor: Option<(std::time::Instant, u64)>,
+    /// Ritmo do Present no modo parede (micros entre presents; 0 = sem
+    /// ritmo, o padrão). O swapchain é MAILBOX (não ritma o produtor):
+    /// jogo de passo fixo por frame apresentaria acima do refresh
+    /// mesmo com o relógio certo. Opt-in via `EMU_PRESENT_HZ` (ex.:
+    /// 120) — desligado por padrão porque segurar presents empurrou o
+    /// Antz (delta-time) para um equilíbrio ruim de substeps.
+    present_interval_micros: u64,
+    /// Próxima deadline de Present (modo parede).
+    present_next: Option<std::time::Instant>,
+    /// Média móvel do trabalho do jogo entre presents (micros): o ritmo
+    /// só atua se o jogo apresenta sustentadamente mais rápido que o
+    /// refresh. Jogo mais lento que o refresh nunca é segurado — segurar
+    /// infla o delta que ele lê do relógio e ele faz mais substeps por
+    /// frame (medido no Antz: pace fixo derrubou 45,8 para 10,8 FPS
+    /// neste host, com o mesmo insn/s).
+    present_work_ema_micros: u64,
+    /// Fim do último Present (pós-espera), para medir o trabalho.
+    present_last_end: Option<std::time::Instant>,
     /// Caminho do módulo principal.
     pub module_path: String,
     /// Módulos carregados dinamicamente (handle → nome).
@@ -3683,6 +3713,19 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // pedido — idempotente e sem efeito sem a env/sem sink anterior
         // (no Android quem instala é o `nativeStart`, via AAudio).
         let _ = emu_audio::install_from_env();
+        // Pacing (item 7.4): relógio de parede opcional no CLI/headless
+        // para medir; no Android o JNI liga via `set_wallclock(true)`.
+        let wallclock = std::env::var("EMU_WALLCLOCK").map_or(false, |v| v != "0");
+        // Ritmo de Present desligado por padrão: com o relógio de
+        // parede, jogo delta-time já fica em tempo real sem ele, e
+        // segurar presents empurrou o Antz para um equilíbrio ruim de
+        // substeps neste host (45,8 -> 10,5 FPS, guest/parede 1,00x nos
+        // dois casos). `EMU_PRESENT_HZ=120` liga para jogo de passo
+        // fixo por frame confirmado.
+        let present_hz: u64 = std::env::var("EMU_PRESENT_HZ")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         Ok(Self {
             mem: GuestArena::reserve()?,
             regs: Registers::default(),
@@ -3762,6 +3805,20 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             heap_limit: 0x4000_0000,
             tls: Vec::new(),
             clock_micros: 0,
+            wallclock,
+            wall_anchor: if wallclock {
+                Some((std::time::Instant::now(), 0))
+            } else {
+                None
+            },
+            present_interval_micros: if present_hz == 0 {
+                0
+            } else {
+                1_000_000 / present_hz
+            },
+            present_next: None,
+            present_work_ema_micros: 0,
+            present_last_end: None,
             module_path: "C:\\game\\game.exe".to_string(),
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
@@ -4493,6 +4550,88 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
     }
 
+    /// Handle sentinela de quem bloqueou via `Sleep`/`select` no modo
+    /// parede: nenhum objeto de sincronização real o usa (handles reais
+    /// sobem de 0x100 de 4 em 4; std handles são 0xF000_0010+), então
+    /// nada o sinaliza — só a deadline acorda a thread.
+    const SLEEP_WAIT_HANDLE: u32 = 0xF000_00F0;
+
+    /// Liga/desliga o relógio de parede mantendo continuidade: ao ligar,
+    /// ancora no `now_micros` atual; ao desligar, dobra o tempo real
+    /// decorrido no relógio virtual. O guest nunca vê o tempo saltar.
+    pub fn set_wallclock(&mut self, on: bool) {
+        if on == self.wallclock {
+            return;
+        }
+        let now = self.now_micros();
+        if on {
+            self.wall_anchor = Some((std::time::Instant::now(), now));
+            self.wallclock = true;
+        } else {
+            self.clock_micros = self.clock_micros.max(now);
+            self.wall_anchor = None;
+            self.wallclock = false;
+            self.present_next = None;
+            self.present_work_ema_micros = 0;
+            self.present_last_end = None;
+        }
+    }
+
+    /// O relógio está ancorado no relógio de parede?
+    pub fn wallclock(&self) -> bool {
+        self.wallclock
+    }
+
+    /// Ritma o Present no modo parede, só para quem apresenta mais
+    /// rápido que o refresh: segura a apresentação até a próxima
+    /// deadline do grid (padrão 120 Hz), sem rajada de catch-up se o
+    /// frame atrasou. No modo determinístico é no-op — os contadores
+    /// headless não mudam.
+    ///
+    /// O ritmo é adaptativo pela média móvel do trabalho entre
+    /// presents: jogo de passo fixo apresentando acima do refresh
+    /// (Bob Esponja a 146–174 FPS no vídeo) é segurado no refresh,
+    /// como num Windows com vsync; jogo mais lento que o refresh
+    /// nunca espera — segurar inflaria o delta que ele lê do relógio
+    /// e ele faria mais substeps por frame (Antz medido: pace fixo
+    /// derrubou 45,8 para 10,8 FPS neste host, mesmo insn/s; com o
+    /// adaptativo ele fica nos 45,8, guest/parede = 1,00x).
+    pub fn pace_present(&mut self) {
+        if !self.wallclock || self.present_interval_micros == 0 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(last_end) = self.present_last_end {
+            let work = (now.duration_since(last_end).as_micros() as u64).max(1);
+            self.present_work_ema_micros = if self.present_work_ema_micros == 0 {
+                work
+            } else {
+                (self.present_work_ema_micros * 7 + work) / 8
+            };
+        }
+        let faster_than_refresh = self.present_work_ema_micros > 0
+            && self.present_work_ema_micros < self.present_interval_micros;
+        if !faster_than_refresh {
+            // Mais lento que o refresh (ou ainda sem amostra): não
+            // segurar; o grid reancora quando ele acelerar.
+            self.present_next = None;
+            self.present_last_end = Some(now);
+            return;
+        }
+        let interval = std::time::Duration::from_micros(self.present_interval_micros);
+        if let Some(next) = self.present_next {
+            if now < next {
+                std::thread::sleep(next - now);
+            }
+        }
+        let after = std::time::Instant::now();
+        self.present_next = Some(match self.present_next {
+            Some(next) if next + interval > after => next + interval,
+            _ => after + interval,
+        });
+        self.present_last_end = Some(after);
+    }
+
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
     fn schedule_threads(&mut self) {
         // Caminho rápido (thread única, sem deadline, sem sentinela, sem
@@ -4513,6 +4652,41 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // antes do early return de `thread_yield`, para o timeout expirar
         // perto da deadline (e não só no fim da fatia de 20k instruções).
         self.expire_due_deadlines();
+        // Modo parede: ninguém pronta mas há deadline futura — espera o
+        // tempo real chegar nela dormindo o host (fatias com teto total
+        // de 250 ms por chamada, para o pause responder), em vez de
+        // acordar a thread à força antes da hora. Sem deadline (espera
+        // infinita de verdade) não espera: o anti-deadlock abaixo segue
+        // valendo, como no modo determinístico.
+        if self.wallclock {
+            let wait_start = std::time::Instant::now();
+            loop {
+                let any_ready = self
+                    .threads
+                    .iter()
+                    .any(|t| t.state == 0 && t.suspend_count == 0);
+                if any_ready {
+                    break;
+                }
+                let now = self.now_micros();
+                let earliest = self
+                    .threads
+                    .iter()
+                    .filter(|t| t.state == 1 && t.wait_deadline_micros > now)
+                    .map(|t| t.wait_deadline_micros)
+                    .min();
+                let Some(deadline) = earliest else { break };
+                let budget_left =
+                    250_000u64.saturating_sub(wait_start.elapsed().as_micros() as u64);
+                if budget_left == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(
+                    (deadline - now).min(budget_left),
+                ));
+                self.expire_due_deadlines();
+            }
+        }
         // Salva o contexto da thread atual — só quando ele pode ser lido:
         // havendo mais de uma thread (troca de contexto/contextos de outras
         // threads) ou ao terminar (retorno ao sentinela). Com uma thread só,
@@ -4587,11 +4761,26 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
         }
         for i in wake {
+            // Quem bloqueou via `Sleep`/`select` (modo parede) mantém o
+            // eax que o handler preparou (Sleep é void, SleepEx já
+            // devolve 258, select devolve 0): WAIT_TIMEOUT é só para
+            // waits de verdade (WaitForSingleObject e afins).
+            let sleep_wait = self.threads[i].wait_handle == Self::SLEEP_WAIT_HANDLE;
             let t = &mut self.threads[i];
             t.state = 0;
             t.wait_handle = 0;
             t.wait_deadline_micros = 0;
-            t.regs.eax = 0x102; // WAIT_TIMEOUT
+            if !sleep_wait {
+                t.regs.eax = 0x102; // WAIT_TIMEOUT
+                // Thread única: os regs vivos são `self.regs`, não os
+                // salvos — sem isto o WFSO com timeout devolveria
+                // WAIT_OBJECT_0 mesmo tendo esperado o tempo todo.
+                // Só no modo parede: no determinístico o comportamento
+                // atual é o que os controles de regressão conhecem.
+                if self.wallclock && i == self.cur_thread && self.threads.len() <= 1 {
+                    self.regs.eax = 0x102;
+                }
+            }
         }
     }
 
@@ -7620,7 +7809,40 @@ impl HleContext for Machine {
     }
 
     fn advance_clock(&mut self, micros: u64) {
-        self.clock_micros = self.clock_micros.saturating_add(micros);
+        if !self.wallclock {
+            self.clock_micros = self.clock_micros.saturating_add(micros);
+            return;
+        }
+        // Modo parede: `Sleep`/`select` não adiantam o relógio — o tempo
+        // real passa sozinho. Quem dorme espera de verdade: se outra
+        // thread pode rodar, esta bloqueia até a deadline (o escalonador
+        // dorme o host quando ninguém está pronta); sozinha, dorme o
+        // host direto, com teto de 250 ms por chamada para o pause do
+        // Android responder (sleeps de ritmo de frame são 1–33 ms, bem
+        // abaixo do teto; um sleep longo acorda cedo e o jogo relê o
+        // relógio, como faria com um sinal no Windows real).
+        if micros == 0 {
+            return;
+        }
+        let capped = micros.min(60_000_000);
+        let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
+            i != self.cur_thread && t.state == 0 && t.suspend_count == 0
+        });
+        let cur_runnable = self
+            .threads
+            .get(self.cur_thread)
+            .map_or(false, |t| t.state == 0);
+        if other_ready && cur_runnable {
+            let deadline = self.now_micros().saturating_add(capped);
+            if let Some(t) = self.threads.get_mut(self.cur_thread) {
+                t.state = 1;
+                t.wait_handle = Self::SLEEP_WAIT_HANDLE;
+                t.wait_deadline_micros = deadline;
+                t.wait_blocked_at_switch = self.sched_switches;
+            }
+        } else {
+            std::thread::sleep(std::time::Duration::from_micros(micros.min(250_000)));
+        }
     }
 
     fn thread_state(&self, handle: u32) -> Option<u8> {
@@ -8385,9 +8607,17 @@ impl HleContext for Machine {
     }
 
     fn now_micros(&self) -> u64 {
-        // O relógio virtual avança com as instruções executadas: ~3000
-        // instruções por microssegundo (ordem de grandeza de um x86 rápido).
-        // Isso destrava waits por timeout (`Sleep`, `timeGetTime`).
+        // Modo parede (Android/tempo-real): tempo real decorrido desde a
+        // âncora. GetTickCount, timeGetTime e QueryPerformanceCounter
+        // leem daqui, e o `rdtsc` já era de parede (3 GHz) — os quatro
+        // ficam consistentes entre si, como no hardware real.
+        if let Some((anchor, base)) = self.wall_anchor {
+            return base + anchor.elapsed().as_micros() as u64;
+        }
+        // Modo determinístico (headless): o relógio virtual avança com as
+        // instruções executadas: ~3000 instruções por microssegundo
+        // (ordem de grandeza de um x86 rápido). Isso destrava waits por
+        // timeout (`Sleep`, `timeGetTime`) sem depender do relógio real.
         self.clock_micros.max(self.instructions / 3)
     }
 
@@ -8751,5 +8981,111 @@ mod wsock_oleaut_tests {
 
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]), 0);
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayDestroy", &[psa]), 0);
+    }
+}
+
+#[cfg(test)]
+mod wallclock_tests {
+    use super::*;
+    use emu_api::hle::HleContext;
+
+    /// Modo determinístico (padrão headless): fórmula intacta —
+    /// `max(clock_micros, instructions/3)` — e `advance_clock` soma.
+    #[test]
+    fn deterministico_formula_intacta() {
+        let mut m = Machine::new().unwrap();
+        assert!(!m.wallclock());
+        assert_eq!(m.now_micros(), 0);
+        m.instructions = 3_000_000;
+        assert_eq!(m.now_micros(), 1_000_000);
+        // advance_clock soma no clock_micros; now é o max dos dois.
+        m.advance_clock(2_000_000);
+        assert_eq!(m.now_micros(), 2_000_000);
+        assert_eq!(m.tick_count(), 2000);
+    }
+
+    /// Modo parede: `now_micros` acompanha o tempo real e `Sleep`
+    /// (advance_clock) espera de verdade sem adiantar o relógio além
+    /// do tempo que passou.
+    #[test]
+    fn parede_acompanha_tempo_real_e_sleep_espera() {
+        let mut m = Machine::new().unwrap();
+        m.set_wallclock(true);
+        assert!(m.wallclock());
+        let t0 = m.now_micros();
+        let host0 = std::time::Instant::now();
+        m.advance_clock(30_000); // Sleep(30) sem outra thread pronta
+        let host_ms = host0.elapsed().as_millis() as u64;
+        let guest_ms = (m.now_micros() - t0) / 1000;
+        assert!(host_ms >= 25, "host dormiu só {host_ms} ms");
+        assert!(
+            (25..2000).contains(&guest_ms),
+            "guest avançou {guest_ms} ms num sleep de 30 ms"
+        );
+        // tick_count consistente com now_micros.
+        assert_eq!(m.tick_count() as u64, m.now_micros() / 1000);
+    }
+
+    /// Trocar de modo não faz o tempo saltar para o guest.
+    #[test]
+    fn troca_de_modo_sem_salto() {
+        let mut m = Machine::new().unwrap();
+        m.advance_clock(5_000_000); // 5 s virtuais
+        assert_eq!(m.now_micros(), 5_000_000);
+        m.set_wallclock(true);
+        let on = m.now_micros();
+        assert!(
+            (5_000_000..5_100_000).contains(&on),
+            "ao ligar o modo parede: {on}"
+        );
+        m.set_wallclock(false);
+        let off = m.now_micros();
+        assert!(
+            (5_000_000..5_100_000).contains(&off),
+            "ao desligar o modo parede: {off}"
+        );
+        // Determinístico de novo: advance_clock volta a somar.
+        m.advance_clock(1_000_000);
+        assert!(m.now_micros() >= 6_000_000);
+    }
+
+    /// Ritmo do Present: no modo parede, presents seguidos respeitam o
+    /// intervalo; no determinístico, pace_present é no-op.
+    #[test]
+    fn pace_present_ritma_no_modo_parede() {
+        let mut m = Machine::new().unwrap();
+        // Determinístico: sem espera mesmo com intervalo armado.
+        m.present_interval_micros = 8_333;
+        let t0 = std::time::Instant::now();
+        for _ in 0..4 {
+            m.pace_present();
+        }
+        assert!(t0.elapsed().as_millis() < 20, "determinístico esperou");
+
+        m.set_wallclock(true);
+        m.present_interval_micros = 8_333; // 120 Hz
+        m.present_next = None;
+        let t0 = std::time::Instant::now();
+        for _ in 0..6 {
+            m.pace_present();
+        }
+        let ms = t0.elapsed().as_millis() as u64;
+        // 1ª chamada sem amostra e 2ª ancora o grid; da 3ª em diante
+        // cada present espera um intervalo: 4 x 8,3 ms ~ 33 ms.
+        assert!((25..1000).contains(&ms), "6 presents levaram {ms} ms");
+
+        // Jogo mais lento que o refresh (trabalho médio de 22 ms >
+        // intervalo de 8,3 ms): o ritmo adaptativo não segura nada.
+        m.present_work_ema_micros = 22_000;
+        m.present_next = None;
+        m.present_last_end = None;
+        let t0 = std::time::Instant::now();
+        for _ in 0..4 {
+            m.pace_present();
+        }
+        assert!(
+            t0.elapsed().as_millis() < 20,
+            "jogo lento foi segurado pelo ritmo"
+        );
     }
 }
