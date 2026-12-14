@@ -1,17 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Manifesto do MDG Emu.
+  Manifesto do MDG Emu (host Flutter).
 
-  - Uma Activity (MainActivity), hospedando Jetpack Compose.
-  - O app abre em retrato em telefones. A Activity do jogo alterna para
-    paisagem por código e volta a retrato ao sair (ver MainActivity).
-  - targetSdk 36: em telas grandes (>= 600dp) o Android 16 ignora a restrição
-    de orientação; a UI é adaptativa e funciona em qualquer orientação.
-  - `configChanges` evita recriar a Activity durante a rotação do jogo,
-    preservando a sessão nativa (que vive fora da composição).
-  - A pasta do jogo é escolhida pelo SAF (ACTION_OPEN_DOCUMENT_TREE), que não
-    exige permissão. As permissões de armazenamento ficam declaradas como
-    conveniência para um modo de caminho bruto legado (API <= 28).
+  - Uma Activity (MainActivity, FlutterActivity) hospeda toda a interface
+    Flutter; o host Kotlin mantém a ponte JNI, o scanner SAF e a sessão nativa.
+  - O app abre em retrato em telefones; o jogo e o editor de controles
+    alternam para paisagem por código (ver MainActivity.applyGameMode).
+  - `configChanges` evita recriar a Activity na rotação do jogo — a sessão
+    nativa vive no MdgHost/GameSession, fora do widget tree.
+  - A pasta do jogo é escolhida pelo SAF (ACTION_OPEN_DOCUMENT_TREE); o núcleo
+    abre o .exe por caminho POSIX, então o app pede acesso a todos os arquivos.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
@@ -40,7 +38,6 @@
         android:name=".MdgApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -49,22 +46,38 @@
         android:resizeableActivity="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MdgEmu"
         tools:targetApi="36">
 
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|layoutDirection|fontScale"
             android:exported="true"
+            android:hardwareAccelerated="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
+            android:theme="@style/LaunchTheme"
             android:windowSoftInputMode="adjustResize"
             tools:ignore="DiscouragedApi,LockedOrientationActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Tema aplicado enquanto o engine Flutter inicializa. -->
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <meta-data
+                android:name="flutterEmbedding"
+                android:value="2" />
         </activity>
     </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
 
 </manifest>

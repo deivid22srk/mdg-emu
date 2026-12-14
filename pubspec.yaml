@@ -1,0 +1,35 @@
+name: mdg_emu
+description: "Emulador de Direct3D 8 para Android — interface Flutter."
+publish_to: 'none'
+version: 0.3.0+3
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: 3.5.0
+
+  meta: any
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+  pigeon: 30.0.4
+  integration_test:
+    sdk: flutter
+
+flutter:
+  generate: true
+  uses-material-design: false
+
+  assets:
+    - assets/fonts/OFL.txt
+
+  fonts:
+    - family: InstrumentSans
+      fonts:
+        - asset: assets/fonts/InstrumentSans-Regular.ttf
+        - asset: assets/fonts/InstrumentSans-SemiBold.ttf
+          weight: 600

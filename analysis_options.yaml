@@ -1,0 +1,57 @@
+# Lint estrito: o CI falha em qualquer aviso (android.yml roda `flutter analyze --fatal-infos`).
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-raw-types: true
+  exclude:
+    - build/**
+    - android/**
+    - lib/l10n/app_localizations*.dart
+
+linter:
+  rules:
+    - always_declare_return_types
+    - annotate_overrides
+    - avoid_empty_else
+    - avoid_print
+    - avoid_relative_lib_imports
+    - avoid_redundant_argument_values
+    - avoid_slow_async_io
+    - avoid_type_to_string
+    - avoid_types_as_parameter_names
+    - avoid_unnecessary_containers
+    - cancel_subscriptions
+    # close_sinks: os controllers da ponte vivem a vida do app (singleton).
+    - directives_ordering
+    - eol_at_end_of_file
+    - exhaustive_cases
+    - no_adjacent_strings_in_list
+    - no_duplicate_case_values
+    - noop_primitive_operations
+    - omit_local_variable_types
+    - only_throw_errors
+    - prefer_const_constructors
+    - prefer_const_declarations
+    - prefer_final_locals
+    - prefer_if_null_operators
+    - prefer_initializing_formals
+    - prefer_int_literals
+    - prefer_single_quotes
+    - prefer_expression_function_bodies
+    - require_trailing_commas
+    - sort_child_properties_last
+    - test_types_in_equals
+    - throw_in_finally
+    - tighten_type_of_initializing_formals
+    - unawaited_futures
+    - unnecessary_lambdas
+    - unnecessary_late
+    - unnecessary_parenthesis
+    - unnecessary_statements
+    - use_colored_box
+    - use_enums
+    - use_is_even_rather_than_modulo
+    - use_string_in_part_of_directives
+    - use_super_parameters

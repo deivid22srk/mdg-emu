@@ -1,20 +1,14 @@
-# Artefatos de build do Gradle (o APK é produzido fora do Termux).
-.gradle/
-build/
-app/build/
-captures/
-.externalNativeBuild/
+gradle-wrapper.jar
+/.gradle
+/captures/
+/gradlew
+/gradlew.bat
+/local.properties
+GeneratedPluginRegistrant.java
 .cxx/
 
-# Configuração local de máquina.
-local.properties
-
-# Assinatura fixa do projeto (versionada de propósito; ver keystore.properties).
-!keystore.properties
-!keystore/*.jks
-# Outras chaves pessoais continuam ignoradas.
-*.keystore
-
-# Saída do cargo-ndk: as .so são copiadas para jniLibs no CI, não no repo.
-# Mantém as pastas (com .gitkeep) mas ignora as bibliotecas.
-app/src/main/jniLibs/**/*.so
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks

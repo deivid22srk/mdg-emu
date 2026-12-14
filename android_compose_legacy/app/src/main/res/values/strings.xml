@@ -1,0 +1,519 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Textos padrão (pt-BR). O inglês fica em values-en/strings.xml.
+  Regras: toda string visível mora aqui; nada de texto hardcoded na UI.
+-->
+<resources>
+    <string name="app_name">MDG Emu</string>
+    <string name="app_tagline">Emulador de Direct3D 8 para Android</string>
+
+    <!-- Navegação -->
+    <string name="nav_library">Biblioteca</string>
+    <string name="nav_folders">Pastas</string>
+    <string name="nav_controls">Controles</string>
+    <string name="nav_settings">Configurações</string>
+
+    <!-- Ações -->
+    <string name="action_back">Voltar</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_change_folder">Trocar pasta</string>
+    <string name="action_choose_folder">Escolher pasta</string>
+    <string name="action_clear">Limpar</string>
+    <string name="action_close">Fechar</string>
+    <string name="action_continue">Continuar</string>
+    <string name="action_delete">Excluir</string>
+    <string name="action_discard">Descartar</string>
+    <string name="action_done">Concluir</string>
+    <string name="action_more">Mais ações</string>
+    <string name="action_quit_game">Sair</string>
+    <string name="action_rescan">Reanalisar</string>
+    <string name="action_reset">Restaurar</string>
+    <string name="action_resume">Retomar</string>
+    <string name="action_retry">Tentar de novo</string>
+    <string name="action_save">Salvar</string>
+    <string name="action_skip">Pular</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_welcome_title">Seu jogo, no seu ritmo</string>
+    <string name="onboarding_page_indicator">Página %1$d de %2$d</string>
+    <string name="onboarding_welcome_body">Uma biblioteca pensada para o celular, com ajustes que realmente chegam ao núcleo de emulação.</string>
+    <string name="onboarding_feature_library">Biblioteca de verdade</string>
+    <string name="onboarding_feature_library_body">Varre a pasta escolhida, encontra os .exe e usa capas locais quando existem.</string>
+    <string name="onboarding_feature_expressive">Material 3 Expressive</string>
+    <string name="onboarding_feature_expressive_body">Cor dinâmica, formas que morfam e movimento com mola em retrato.</string>
+    <string name="onboarding_feature_real">Sem configuração placebo</string>
+    <string name="onboarding_feature_real_body">Só aparece o que o núcleo suporta; o que ainda não existe é dito com clareza.</string>
+    <string name="onboarding_folder_title">Onde estão os jogos?</string>
+    <string name="onboarding_folder_body">Escolha a pasta que contém o .exe do jogo e os arquivos de dados. O acesso é feito pelo seletor de pastas do Android.</string>
+    <string name="onboarding_folder_selected_label">Pasta escolhida</string>
+    <string name="onboarding_no_folder">Nenhuma pasta escolhida ainda</string>
+    <string name="onboarding_folder_hint">A permissão é durável: o app continua lendo a pasta depois de reiniciar.</string>
+    <string name="onboarding_permission_all_files">Para jogar, o app precisa de acesso a todos os arquivos — ele pede essa permissão ao escolher a pasta.</string>
+    <string name="onboarding_theme_title">Do seu jeito</string>
+    <string name="onboarding_theme_body">Escolha o tema agora; você pode mudar quando quiser nas configurações.</string>
+    <string name="onboarding_theme_footer">No Android 12+ a cor dinâmica acompanha o papel de parede. Abaixo disso, usamos a cor-semente do app.</string>
+    <string name="onboarding_finish">Começar a usar</string>
+
+    <!-- Biblioteca -->
+    <string name="library_title">Meus jogos</string>
+    <string name="library_subtitle">Toque num jogo para ver os detalhes.</string>
+    <string name="library_scanning">Procurando jogos…</string>
+    <string name="library_scanning_hint">Varrendo a pasta escolhida em segundo plano.</string>
+    <string name="library_search_hint">Buscar jogos</string>
+    <string name="library_search_hint_long">Buscar por nome do jogo ou caminho do .exe.</string>
+    <string name="library_recent">Jogados recentemente</string>
+    <string name="library_empty_title">Sua biblioteca está vazia</string>
+    <string name="library_empty_body">Escolha a pasta que contém o .exe do jogo para começar.</string>
+    <string name="library_empty_folder">Nenhum .exe encontrado em %1$s.</string>
+    <string name="library_no_results_title">Nada encontrado</string>
+    <string name="library_no_results_body">Tente outro nome, limpe os filtros ou reanalise a pasta.</string>
+    <string name="library_error_title">Não foi possível ler a pasta</string>
+    <string name="library_error_body">A permissão pode ter sido revogada. Escolha a pasta outra vez.</string>
+    <string name="library_fab_add_folder">Adicionar pasta</string>
+    <string name="filter_all">Todos</string>
+
+    <!-- Instalação de jogos -->
+    <string name="install_section_title">Para instalar</string>
+    <string name="install_button">Instalar</string>
+    <string name="install_kind_zip">Arquivo ZIP</string>
+    <string name="install_kind_cd">Imagem de CD (BIN/CUE)</string>
+    <string name="install_kind_iso">Imagem ISO</string>
+    <string name="install_calculating_title">Preparando %1$s…</string>
+    <string name="install_calculating">Calculando o tamanho do jogo e o espaço necessário…</string>
+    <string name="install_confirm_title">Instalar %1$s?</string>
+    <string name="install_confirm_body">Vai extrair %1$s para a pasta de jogos (pasta “%4$s”). Precisa de %2$s livres no celular (tem %3$s).</string>
+    <string name="install_keep_source">Manter o arquivo original</string>
+    <string name="install_progress_title">Instalando %1$s</string>
+    <string name="install_phase_zip">Extraindo o arquivo ZIP…</string>
+    <string name="install_phase_cd">Extraindo a imagem de CD…</string>
+    <string name="install_phase_cab">Extraindo os arquivos do jogo…</string>
+    <string name="install_phase_finishing">Finalizando…</string>
+    <string name="install_progress_bytes">%1$s de %2$s</string>
+    <string name="install_progress_files">arquivos</string>
+    <string name="install_done">%1$s instalado</string>
+    <string name="install_failed_title">A instalação falhou</string>
+
+    <!-- Conversão CUE/BIN para ISO -->
+    <string name="convert_title">Converter para ISO</string>
+    <string name="convert_button">Converter para ISO</string>
+    <string name="convert_source_detected">Detectado: %1$s</string>
+    <string name="convert_name_label">Nome do jogo</string>
+    <string name="convert_name_hint">O nome vai dentro do ISO e aparece na biblioteca.</string>
+    <string name="convert_cover_label">Capa</string>
+    <string name="convert_cover_choose">Escolher capa</string>
+    <string name="convert_cover_remove">Remover capa</string>
+    <string name="convert_cover_resizing">Preparando a capa…</string>
+    <string name="convert_cover_hint">A capa vai dentro do ISO e aparece na biblioteca mesmo depois de limpar os dados do app.</string>
+    <string name="convert_output_label">Arquivo de saída</string>
+    <string name="convert_running_title">Convertendo %1$s</string>
+    <string name="convert_phase_reading">Lendo a imagem de CD…</string>
+    <string name="convert_phase_writing">Escrevendo o ISO…</string>
+    <string name="convert_done">%1$s convertido</string>
+    <string name="convert_failed_title">A conversão falhou</string>
+    <string name="convert_back_to_library">Voltar para a biblioteca</string>
+    <string name="convert_cancel_confirm_title">Cancelar a conversão?</string>
+    <string name="convert_cancel_confirm_body">O arquivo parcial será apagado e a conversão terá que recomeçar do início.</string>
+    <string name="convert_cancel_action">Cancelar conversão</string>
+    <string name="convert_discard_confirm_title">Descartar as alterações?</string>
+    <string name="convert_discard_confirm_body">O nome e a capa escolhidos serão perdidos.</string>
+    <string name="filter_favorites">Favoritos</string>
+    <string name="sort_name">Nome</string>
+    <string name="sort_recent">Recentes</string>
+
+    <!-- Detalhes -->
+    <string name="details_title">Detalhes</string>
+    <string name="details_no_game_body">Nenhum jogo foi selecionado. Volte para a biblioteca e toque num jogo.</string>
+    <string name="details_subtitle">Informações e configurações do jogo</string>
+    <string name="details_quick_settings">Configuração efetiva</string>
+    <string name="details_per_game">Configurações por jogo</string>
+    <string name="details_about_game">Sobre o jogo</string>
+    <string name="details_file">Arquivo</string>
+    <string name="details_folder">Pasta</string>
+    <string name="details_folder_summary">Gerenciar pastas</string>
+    <string name="details_apply_hint">CPU e resolução valem no próximo início. O limite do laço pode ser alterado na hora.</string>
+    <string name="game_play">Jogar</string>
+    <string name="game_favorite">Favoritar</string>
+    <string name="game_unfavorite">Remover dos favoritos</string>
+    <string name="game_settings">Configurações do jogo</string>
+    <string name="game_folder">Pasta do jogo</string>
+    <string name="game_save_states">Estados salvos</string>
+    <string name="game_global">Padrão global</string>
+    <string name="game_override_active">Override ativo</string>
+    <string name="drawer_open_menu">Abrir menu do jogo</string>
+    <string name="drawer_category_game">Jogo</string>
+    <string name="drawer_restart_game">Reiniciar</string>
+    <string name="drawer_category_performance">Desempenho</string>
+    <string name="drawer_category_controls">Controles</string>
+    <string name="drawer_category_video">Vídeo</string>
+    <string name="drawer_category_system">Sistema</string>
+    <string name="drawer_control_mode">Modo de controle</string>
+    <string name="drawer_control_gamepad">Gamepad</string>
+    <string name="drawer_control_keyboard">Teclado</string>
+    <string name="drawer_control_keyboard_as_gamepad">Teclado→Pad</string>
+    <string name="drawer_control_touch_mouse">Mouse</string>
+    <string name="touch_mouse_section_summary">Mouse por toque: mover o dedo move o cursor; toque curto clica, dois dedos clicam com o direito, toque duplo e segurar arrasta, dois dedos arrastando rola a página.</string>
+    <string name="touch_mouse_mode_trackpad">Trackpad</string>
+    <string name="touch_mouse_mode_absolute">Absoluto</string>
+    <string name="touch_mouse_sensitivity">Sensibilidade</string>
+    <string name="touch_mouse_acceleration">Aceleração</string>
+    <string name="touch_mouse_acceleration_off">Desligada</string>
+    <string name="touch_mouse_buttons">Botões na tela</string>
+    <string name="touch_mouse_buttons_summary">Botões esquerdo/direito nos cantos inferiores para segurar (arrastar com botão, menus que exigem botão solto).</string>
+    <string name="touch_mouse_drawer_note">O overlay de gamepad some neste modo — a tela inteira é a superfície do mouse. O gamepad físico continua funcionando.</string>
+    <string name="touch_mouse_left_button">Esq</string>
+    <string name="touch_mouse_right_button">Dir</string>
+    <string name="drawer_keyboard_as_gamepad_note">As teclas do teclado funcionam como botões do gamepad (para jogos que só leem gamepad): WASD = analógico esquerdo, setas = D-pad, I/J/K/L = Y/X/A/B, Q/E = LB/RB, ENTER = Start, ESC = Select. O analógico é digital (tecla apertada = tudo ou nada).</string>
+    <string name="drawer_control_mode_summary">Vale ao vivo: o overlay troca sem reiniciar o jogo.</string>
+    <string name="drawer_stick_keys">Analógico esquerdo</string>
+    <string name="drawer_stick_keys_summary">Quando mapeado, o analógico esquerdo dispara teclas em vez de mandar o eixo. Diagonais pressionam duas teclas.</string>
+    <string name="drawer_stick_off">Desligado</string>
+    <string name="drawer_stick_wasd">WASD</string>
+    <string name="drawer_stick_arrows">Setas</string>
+    <string name="drawer_keyboard_note">As teclas vão para o teclado DirectInput do jogo — funcionam nos jogos que leem o teclado (WASD, setas, atalhos).</string>
+    <string name="drawer_video_resolution_note">A resolução fica em Desempenho.</string>
+    <string name="drawer_move_label">Mover</string>
+    <string name="drawer_move_up">Mover para cima</string>
+    <string name="drawer_move_down">Mover para baixo</string>
+    <string name="drawer_move_left">Mover para a esquerda</string>
+    <string name="drawer_move_right">Mover para a direita</string>
+    <string name="drawer_position">Posição: %1$d%% horizontal, %2$d%% vertical</string>
+
+    <!-- Editor de perfil de controles -->
+    <string name="control_editor_add">Adicionar controle</string>
+    <string name="control_editor_hint">Arraste para mover (encaixa na grade); toque num controle para editar.</string>
+    <string name="control_editor_grid_show">Mostrar grade</string>
+    <string name="control_editor_grid_hide">Ocultar grade</string>
+    <string name="control_editor_reset_title">Restaurar padrão?</string>
+    <string name="control_editor_reset_text">Os controles deste perfil voltam ao padrão.</string>
+    <string name="control_type_button">Botão</string>
+    <string name="control_type_stick">Analógico</string>
+    <string name="control_type_dpad">D-pad</string>
+    <string name="control_element_appearance">Aparência</string>
+    <string name="control_element_type">Tipo</string>
+    <string name="control_element_type_locked">O tipo não muda depois de criado.</string>
+    <string name="control_element_shape">Forma</string>
+    <string name="control_shape_circle">Círculo</string>
+    <string name="control_shape_round_rect">Retângulo arredondado</string>
+    <string name="control_element_scale">Escala</string>
+    <string name="control_element_scale_value">Escala: %1$d%%</string>
+    <string name="control_element_opacity">Opacidade</string>
+    <string name="control_element_opacity_value">Opacidade: %1$d%%</string>
+    <string name="control_element_behavior">Comportamento</string>
+    <string name="control_element_label">Rótulo</string>
+    <string name="control_element_toggle">Alternar</string>
+    <string name="control_element_toggle_summary">Ligado, tocar alterna o estado. Desligado, o botão só vale enquanto segurado.</string>
+    <string name="control_element_visible">Visível</string>
+    <string name="control_element_visible_summary">Desligado, o controle some do overlay.</string>
+    <string name="control_element_position">Posição</string>
+    <string name="control_element_bindings">Ligações</string>
+    <string name="control_element_no_bindings">Nenhuma ligação — capture uma tecla ou um botão do gamepad.</string>
+    <string name="control_element_capture">Capturar ligação</string>
+    <string name="control_element_listening">Pressione uma tecla ou um botão do gamepad…</string>
+    <string name="control_element_binding_unknown">Tecla não reconhecida — tente outra.</string>
+    <string name="control_element_binding_keyboard">Teclado</string>
+    <string name="control_element_binding_gamepad">Gamepad</string>
+    <string name="control_element_binding_clear">Remover ligação %1$s</string>
+    <string name="control_element_delete">Excluir controle</string>
+    <string name="control_element_delete_title">Excluir este controle?</string>
+    <string name="control_element_delete_text">O controle %1$s será removido do perfil.</string>
+    <string name="control_element_discard_title">Descartar alterações?</string>
+    <string name="control_element_discard_text">As alterações não salvas serão perdidas.</string>
+    <string name="control_element_hidden">Oculto</string>
+
+    <!-- Configurações -->
+    <string name="settings_title">Configurações</string>
+    <string name="settings_subtitle">Ajustes globais do app e do núcleo</string>
+    <string name="settings_appearance">Aparência</string>
+    <string name="settings_appearance_summary">Tema e cor dinâmica.</string>
+    <string name="settings_theme">Tema</string>
+    <string name="settings_theme_system">Sistema</string>
+    <string name="settings_theme_light">Claro</string>
+    <string name="settings_theme_dark">Escuro</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Cor dinâmica</string>
+    <string name="settings_dynamic_color_summary">Extrai as cores do papel de parede no Android 12+.</string>
+    <string name="settings_dynamic_color_unavailable">Disponível no Android 12+. Abaixo disso usamos a cor-semente do app.</string>
+    <string name="settings_performance">Desempenho</string>
+    <string name="settings_performance_summary">Modo de CPU e limite do laço.</string>
+    <string name="settings_cpu_mode">Modo de CPU</string>
+    <string name="settings_cpu_summary">Recompilador JIT x86→AArch64 ou interpretador.</string>
+    <string name="settings_cpu_summary_short">Recompilador ou interpretador.</string>
+    <string name="settings_cpu_jit">Recompilador JIT</string>
+    <string name="settings_cpu_interp">Interpretador</string>
+    <string name="settings_cpu_not_measured">O modo efetivo aparece depois do primeiro início do jogo.</string>
+    <string name="settings_cpu_effective">No último início o núcleo aceitou: %1$s.</string>
+    <string name="settings_cpu_jit_unsupported">Este aparelho não permite executar memória gerada; o JIT cai no interpretador automaticamente.</string>
+    <string name="settings_cpu_live_hint">Trocar com o jogo aberto vale para o próximo início; o modo efetivo aparece no overlay.</string>
+    <string name="settings_fps_limit">Limite do laço</string>
+    <string name="settings_fps_summary">Controla a taxa do laço de emulação. Não é FPS de vídeo: a apresentação Android ainda não existe.</string>
+    <string name="settings_fps_summary_short">Taxa do laço de emulação.</string>
+    <string name="settings_fps_note">0 = sem limite. O núcleo lê o valor de volta e o aplica no loop.</string>
+    <string name="settings_fps_unlimited">Ilimitado</string>
+    <string name="settings_fps_unlimited_short">∞</string>
+    <string name="settings_fps_value">%1$d fps</string>
+    <string name="settings_video">Vídeo</string>
+    <string name="settings_video_summary">Resolução interna do Direct3D 8.</string>
+    <string name="settings_resolution">Resolução interna</string>
+    <string name="settings_resolution_summary">Backbuffer entregue ao Direct3D 8.</string>
+    <string name="settings_resolution_summary_short">Backbuffer interno do D3D8.</string>
+    <string name="settings_resolution_native">Nativa</string>
+    <string name="settings_resolution_720">720p</string>
+    <string name="settings_resolution_540">540p</string>
+    <string name="settings_resolution_480">480p</string>
+    <string name="settings_resolution_note">Aplica ao reiniciar. “Nativa” usa o tamanho real da superfície.</string>
+    <string name="settings_driver">Driver Vulkan (Turnip)</string>
+    <string name="settings_driver_summary">Driver Mesa Turnip personalizado, no formato de pacote AdrenoTools (.zip).</string>
+    <string name="settings_driver_system">Driver do sistema</string>
+    <string name="settings_driver_choose">Escolher driver (.zip)</string>
+    <string name="settings_driver_remove">Remover</string>
+    <string name="settings_driver_note">O driver é extraído para o armazenamento do app e passa a valer no próximo início do jogo. Se o carregamento falhar, o jogo volta ao driver do sistema e o motivo aparece no Log (linha "gpu android: ... driver=FALLBACK sistema (...)").</string>
+    <string name="settings_driver_missing">O arquivo do driver selecionado não foi encontrado (foi apagado?). Escolha o pacote novamente.</string>
+    <string name="settings_driver_error">Falha ao instalar o driver: %1$s</string>
+    <string name="settings_controls">Controles</string>
+    <string name="settings_controls_enabled">Controles na tela</string>
+    <string name="settings_controls_enabled_summary">Mostra D-pad e botões durante o jogo.</string>
+    <string name="settings_touch_opacity">Opacidade dos controles</string>
+    <string name="settings_touch_scale">Tamanho dos controles</string>
+    <string name="settings_left_handed">Layout canhoto</string>
+    <string name="settings_left_handed_summary">Troca o D-pad e os botões de face de lado.</string>
+    <string name="settings_haptics">Vibração ao tocar</string>
+    <string name="settings_haptics_summary">Feedback tátil nos controles touch.</string>
+    <string name="settings_analog_sticks">Analógicos</string>
+    <string name="settings_analog_sticks_summary">Mostra os dois analógicos virtuais durante o jogo.</string>
+    <string name="settings_gamepad">Gamepad físico</string>
+    <string name="settings_show_fps">Mostrar FPS e estatísticas</string>
+    <string name="settings_show_fps_summary">Chip com FPS, instruções e modo de CPU durante o jogo.</string>
+    <string name="settings_system">Sistema</string>
+    <string name="settings_system_summary">Pasta, idioma e sobre o app.</string>
+    <string name="settings_language">Idioma do app</string>
+    <string name="settings_language_summary">Idioma só deste app (Android 13+).</string>
+    <string name="settings_language_unavailable">Disponível no Android 13+. Abaixo disso o app segue o sistema.</string>
+    <string name="settings_language_system">Sistema</string>
+    <string name="settings_advanced">Avançado</string>
+    <string name="settings_advanced_summary">Restaurar padrões, logs e diagnóstico.</string>
+    <string name="settings_apply_restart_hint">CPU e resolução são aplicadas quando o jogo iniciar de novo.</string>
+    <string name="settings_restore_defaults">Restaurar preferências</string>
+    <string name="settings_restore_summary">Volta tema, CPU, vídeo, controles e overrides aos padrões. Mantém pasta, favoritos e recentes.</string>
+    <string name="settings_restore_confirm_title">Restaurar padrões?</string>
+    <string name="settings_restore_confirm_body">As preferências de comportamento voltam ao padrão. A pasta, os favoritos e os jogos recentes são preservados.</string>
+    <string name="chip_restart_required">Reiniciar</string>
+
+    <!-- Configurações por jogo -->
+    <string name="game_settings_title">Configurações do jogo</string>
+    <string name="game_settings_subtitle">Sobrescreve o global só para este jogo.</string>
+    <string name="game_settings_global">Global</string>
+    <string name="game_settings_override_touch">Escala só deste jogo</string>
+    <string name="game_settings_override_touch_summary">Quando desligado, usa a escala global.</string>
+    <string name="game_settings_effective">Efetivo: CPU %1$s · %2$s · %3$s</string>
+    <string name="game_settings_reset">Usar só o global</string>
+    <string name="game_settings_reset_confirm_title">Redefinir os ajustes deste jogo?</string>
+    <string name="game_settings_reset_confirm_body">Os ajustes deste jogo voltam a seguir o global. Os ajustes globais não mudam.</string>
+    <string name="game_settings_autosave">Salvo automaticamente.</string>
+    <string name="game_settings_cmdline">Linha de comando</string>
+    <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
+    <string name="game_settings_cmdline_label">Argumentos</string>
+    <string name="game_settings_cmdline_hint">-C2</string>
+    <string name="game_settings_executable">Executável</string>
+    <string name="game_settings_executable_summary">Qual .exe deste jogo vai rodar. A pasta tem mais de um executável — o padrão é o principal; toque para trocar.</string>
+
+    <!-- Pastas -->
+    <string name="folders_title">Pastas</string>
+    <string name="folders_subtitle">A biblioteca lê a pasta escolhida via SAF, sem permissões amplas.</string>
+    <string name="folders_current">Pasta atual</string>
+    <string name="folders_none">Nenhuma pasta escolhida</string>
+    <string name="folders_unknown">pasta desconhecida</string>
+    <string name="folders_root">raiz</string>
+    <string name="folders_recent">Pastas recentes</string>
+    <string name="folders_in_use">Em uso</string>
+    <string name="folders_use">Usar</string>
+    <string name="folders_howto">Como funciona</string>
+    <string name="folders_howto_body">O seletor de pastas do Android entrega uma árvore de documentos. O app guarda a URI e a permissão; nada é copiado nem enviado para fora do aparelho.</string>
+    <string name="folders_permission_note">Se a permissão for revogada pelo sistema, escolha a pasta novamente.</string>
+    <string name="folders_permission_title">Acesso à pasta perdido</string>
+    <string name="folders_permission_body">O Android revogou a permissão da pasta. Escolha outra vez para reanalisar a biblioteca.</string>
+
+    <!-- Controles -->
+    <string name="controls_title">Controles</string>
+    <string name="controls_subtitle">Aparência e mapeamento dos controles na tela e do gamepad.</string>
+    <string name="controls_preview">Prévia</string>
+    <string name="controls_layout">Layout e toque</string>
+    <string name="controls_gamepad_none">Nenhum gamepad conectado.</string>
+    <string name="controls_gamepad_connected">Conectado: %1$s</string>
+    <string name="controls_gamepad_id">ID %1$d</string>
+    <string name="controls_gamepad_open">Configurar controle físico</string>
+    <string name="controls_gamepad_open_summary">Detecção, controle ativo, mapeamento e teste de entrada.</string>
+
+    <!-- Controle físico -->
+    <string name="physical_gamepad_title">Controle físico</string>
+    <string name="physical_gamepad_devices">Controles detectados</string>
+    <string name="physical_gamepad_auto">Automático (primeiro conectado)</string>
+    <string name="physical_gamepad_active">Ativo</string>
+    <string name="physical_gamepad_buttons">Botões</string>
+    <string name="physical_gamepad_axes">Eixos</string>
+    <string name="physical_gamepad_unbound">Não vinculado</string>
+    <string name="physical_gamepad_listening">Aperte um botão do controle…</string>
+    <string name="physical_gamepad_listening_axis">Mova um eixo do controle…</string>
+    <string name="physical_gamepad_cancel">Cancelar</string>
+    <string name="physical_gamepad_reset">Restaurar padrão</string>
+    <string name="physical_gamepad_test">Teste de entrada</string>
+    <string name="physical_gamepad_test_hint">Aperte um botão ou mova um eixo para ver aqui.</string>
+    <string name="physical_gamepad_test_last">Última entrada: %1$s</string>
+    <string name="physical_gamepad_triggers_note">Os gatilhos analógicos (L2/R2) sempre vão para L/R; os botões de clique dos analógicos (L3/R3) não têm ação no jogo.</string>
+    <string name="physical_button_dpad_up">D-pad para cima</string>
+    <string name="physical_button_dpad_down">D-pad para baixo</string>
+    <string name="physical_button_dpad_left">D-pad para esquerda</string>
+    <string name="physical_button_dpad_right">D-pad para direita</string>
+    <string name="physical_button_a">Botão A</string>
+    <string name="physical_button_b">Botão B</string>
+    <string name="physical_button_x">Botão X</string>
+    <string name="physical_button_y">Botão Y</string>
+    <string name="physical_button_shoulder_l">Ombro esquerdo (L1)</string>
+    <string name="physical_button_shoulder_r">Ombro direito (R1)</string>
+    <string name="physical_button_start">Start</string>
+    <string name="physical_button_select">Select</string>
+    <string name="physical_stick_left">Analógico esquerdo</string>
+    <string name="physical_stick_right">Analógico direito</string>
+    <string name="physical_stick_axis">%1$s — eixo %2$s</string>
+    <string name="controls_note_input">A prévia é interativa e as preferências são reais.</string>
+    <string name="controls_input_limitation">Limitação atual: o backend Android de entrada ainda não encaminha os controles ao guest. O JNI recebe os eventos, mas o mapeamento para o jogo ainda está em desenvolvimento.</string>
+
+    <!-- Perfis de controles -->
+    <string name="profiles_title">Perfis de controles</string>
+    <string name="profiles_subtitle">Um perfil por jogo, como no Winlator. Toque num perfil para editar o layout.</string>
+    <string name="profiles_for_game">Para o jogo: %1$s</string>
+    <string name="profiles_global_scope">Sem jogo selecionado: a escolha vale como global.</string>
+    <string name="profiles_create">Criar perfil</string>
+    <string name="profiles_create_title">Novo perfil</string>
+    <string name="profiles_name_label">Nome</string>
+    <string name="profiles_name_hint">Ex.: Antz — corrida</string>
+    <string name="profiles_mode_label">Modo</string>
+    <string name="profiles_from_label">A partir de</string>
+    <string name="profiles_from_default">Padrão (overlay como hoje)</string>
+    <string name="profiles_empty_title">Só o perfil Padrão por enquanto</string>
+    <string name="profiles_empty_body">Crie um perfil para este jogo — ou duplique o Padrão e ajuste o layout sem perder o original.</string>
+    <plurals name="profiles_elements">
+        <item quantity="one">%1$d elemento</item>
+        <item quantity="other">%1$d elementos</item>
+    </plurals>
+    <string name="profiles_active_game">Ativo neste jogo</string>
+    <string name="profiles_active_global">Ativo (global)</string>
+    <string name="profiles_default_badge">Padrão</string>
+    <string name="profiles_use_for_game">Usar neste jogo</string>
+    <string name="profiles_use_global_for_mode">Usar como global (%1$s)</string>
+    <string name="profiles_clear_game">Voltar ao global neste jogo</string>
+    <string name="profiles_edit">Editar layout</string>
+    <string name="profiles_duplicate">Duplicar</string>
+    <string name="profiles_rename">Renomear</string>
+    <string name="profiles_rename_title">Renomear perfil</string>
+    <string name="profiles_delete">Apagar</string>
+    <string name="profiles_delete_title">Apagar perfil?</string>
+    <string name="profiles_delete_body">O perfil %1$s será apagado. Se ele era o ativo, o Padrão volta a valer.</string>
+    <string name="profiles_import">Importar</string>
+    <string name="profiles_export">Exportar</string>
+    <string name="profiles_imported">Perfil importado.</string>
+    <string name="profiles_import_error">Não consegui ler esse arquivo como perfil.</string>
+    <string name="profiles_exported">Perfil exportado.</string>
+    <string name="profiles_export_error">Não consegui escrever o arquivo.</string>
+    <string name="profiles_mode_gamepad">Gamepad</string>
+    <string name="profiles_mode_keyboard">Teclado</string>
+    <string name="profiles_mode_keyboard_as_gamepad">Teclado→Pad</string>
+
+    <!-- Estados salvos -->
+    <string name="saves_title">Estados salvos</string>
+    <string name="saves_unavailable_title">Ainda não disponível neste núcleo</string>
+    <string name="saves_unavailable_short">Indisponível</string>
+    <string name="saves_unavailable_body">O crate emu-state é um esqueleto e o Machine ainda não serializa. Não existe botão de salvar que funcione hoje.</string>
+    <string name="saves_why_title">Por que não tem um botão?</string>
+    <string name="saves_why_body">Um botão que finge salvar seria pior do que a ausência. Quando o núcleo expuser snapshots, esta tela ganha a lista de estados e as ações de importar/exportar.</string>
+
+    <!-- Jogo / overlay -->
+    <string name="game_preparing">Preparando o jogo</string>
+    <string name="game_preparing_body">Entregando a superfície ao núcleo nativo e aplicando a configuração.</string>
+    <string name="game_paused">Pausado</string>
+    <string name="name_entry_open">Digitar nome no teclado</string>
+    <string name="name_entry_title">Digitar no jogo</string>
+    <string name="name_entry_label">Nome</string>
+    <string name="name_entry_confirm_enter">Confirmar com ENTER no final</string>
+    <string name="name_entry_send">Digitar</string>
+    <string name="name_entry_cancel">Cancelar</string>
+    <string name="name_entry_unsupported_chars">Sem tecla correspondente — não serão digitados: %1$s</string>
+    <string name="game_finished_title">Jogo encerrado</string>
+    <string name="game_finished_body">O núcleo retornou. Volte para a biblioteca quando quiser.</string>
+    <string name="game_native_missing_title">Núcleo nativo ausente</string>
+    <string name="game_native_missing_body">Este APK não tem libemu.so. Compile pelo workflow android.yml, que empacota a biblioteca Rust.</string>
+    <string name="overlay_pause">Pausar</string>
+    <string name="overlay_stats">Estatísticas</string>
+    <string name="overlay_fps_format">FPS %1$d</string>
+    <string name="overlay_detail_format">inst %1$s · %2$s</string>
+    <string name="pause_quick_settings">Ajustes rápidos</string>
+    <string name="stats_mode_jit">JIT</string>
+    <string name="stats_mode_interp">Interp</string>
+
+    <!-- Erros -->
+    <string name="error_generic_title">Algo deu errado</string>
+    <string name="error_start_title">Falha ao iniciar o jogo</string>
+    <string name="error_start_body">O núcleo não conseguiu carregar o .exe. Confira se a pasta contém o jogo e se o APK tem a biblioteca nativa.</string>
+    <string name="error_folder_lost_title">Pasta inacessível</string>
+    <string name="error_folder_lost_body">A permissão da pasta foi perdida. Escolha a pasta novamente.</string>
+
+    <!-- Sobre -->
+    <string name="about_title">Sobre</string>
+    <string name="about_subtitle">Versão, núcleo, licenças e logs</string>
+    <string name="about_open">Abrir</string>
+    <string name="about_build">Build</string>
+    <string name="about_version">Versão %1$s</string>
+    <string name="about_native">Núcleo nativo</string>
+    <string name="about_native_missing">Ausente neste APK</string>
+    <string name="about_native_summary">libemu.so (Rust) via JNI</string>
+    <string name="about_abis">ABIs do aparelho</string>
+    <string name="about_device">%1$s %2$s</string>
+    <string name="about_android">Android</string>
+    <string name="about_core_caps">O que o núcleo faz hoje</string>
+    <string name="about_core_caps_body">JIT/interpretador, resolução interna, contador de instruções e limitação do laço. O backend Android de GPU e input ainda está em desenvolvimento.</string>
+    <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, sem save states, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
+    <string name="about_licenses">Licenças</string>
+    <string name="about_licenses_body">Material 3 Expressive e Jetpack Compose: Apache-2.0. Kotlin: Apache-2.0. Rust e crates: MIT/Apache-2.0. O jogo do usuário não é incluído nem distribuído.</string>
+    <string name="about_logs">Logs da sessão</string>
+    <string name="about_logs_summary">Exporte ou copie o diário desta sessão.</string>
+    <string name="about_logs_empty">Nenhum evento registrado ainda.</string>
+    <string name="about_export_logs">Exportar</string>
+    <string name="about_copy_logs">Copiar</string>
+    <string name="about_export_success">Log exportado.</string>
+    <string name="about_export_error">Não foi possível exportar o log.</string>
+    <string name="about_copy_success">Log copiado.</string>
+    <string name="about_copy_error">Não foi possível copiar o log.</string>
+    <string name="about_source">Código-fonte</string>
+    <string name="about_source_body">O projeto é desenvolvido em Rust (núcleo) e Kotlin/Compose (app).</string>
+    <string name="about_open_source">Abrir no GitHub</string>
+    <string name="about_privacy_title">Privacidade</string>
+    <string name="about_privacy_body">A pasta do jogo é lida localmente via SAF. O app não envia arquivos do jogo nem logs para servidores.</string>
+
+    <!-- Controles touch (rótulos e descrições) -->
+    <string name="control_dpad_up">Direcional para cima</string>
+    <string name="control_dpad_down">Direcional para baixo</string>
+    <string name="control_dpad_left">Direcional para a esquerda</string>
+    <string name="control_dpad_right">Direcional para a direita</string>
+    <string name="control_button_a">Botão A</string>
+    <string name="control_button_b">Botão B</string>
+    <string name="control_button_x">Botão X</string>
+    <string name="control_button_y">Botão Y</string>
+    <string name="control_shoulder_l">Gatilho L</string>
+    <string name="control_shoulder_r">Gatilho R</string>
+    <string name="control_start">Iniciar</string>
+    <string name="control_select">Selecionar</string>
+    <string name="control_key_button">Tecla %1$s</string>
+    <string name="control_stick_left">Analógico esquerdo</string>
+    <string name="control_stick_right">Analógico direito</string>
+    <plurals name="library_count">
+        <item quantity="one">%1$d jogo</item>
+        <item quantity="other">%1$d jogos</item>
+    </plurals>
+    <string name="settings_diagnostic">Diagnóstico do núcleo</string>
+    <string name="settings_diagnostic_summary">Lê de volta as configurações que o JNI aceitou.</string>
+    <string name="settings_diagnostic_title">Ponte JNI</string>
+    <string name="settings_diagnostic_unavailable">libemu.so não está carregada neste APK.</string>
+    <string name="settings_diagnostic_result">versão: %1$s\ncpu pedido: %2$d\ncpu efetivo: %3$d\ndisplay: %4$d x %5$d\nfps: %6$d\nJIT suportado: %7$s</string>
+    <string name="action_test">Testar</string>
+    <string name="settings_diagnostic_error">Falha ao ler o núcleo: %1$s</string>
+    <string name="folders_grant_access">Conceder acesso aos arquivos</string>
+</resources>
