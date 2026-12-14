@@ -147,8 +147,12 @@ void main() {
   });
 
   // --- goldens -----------------------------------------------------------
-
-  const goldensOn = bool.fromEnvironment('GOLDEN', defaultValue: true);
+  //
+  // Comparação pixel a pixel depende do rasterizador/fontes do host: roda
+  // só quando pedido explicitamente (geração local:
+  // `flutter test -DGOLDEN=true --update-goldens test/widget_golden_test.dart`).
+  // O CI executa `flutter test` sem a flag — os testes pulam os goldens.
+  const goldensOn = bool.fromEnvironment('GOLDEN', defaultValue: false);
 
   testWidgets('golden: boot screen', (tester) async {
     if (!goldensOn) return;
