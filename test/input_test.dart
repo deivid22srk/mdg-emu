@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mdg_emu/core/input/dik.dart';
 import 'package:mdg_emu/core/input/analog_key_mapper.dart';
+import 'package:mdg_emu/core/input/dik.dart';
 import 'package:mdg_emu/core/input/emu_input.dart';
 import 'package:mdg_emu/core/input/keyboard_as_gamepad.dart';
 
@@ -83,7 +83,7 @@ void main() {
       final inputs = <(int, bool)>[];
       final mapper = KeyboardAsGamepadMapper(
         onInput: (control, pressed) => inputs.add((control, pressed)),
-        onAxis: (_, __, ___) {},
+        onAxis: (_, _, _) {},
       );
       mapper.onKey(Dik.i, true);
       expect(inputs.single, (EmuInput.buttonY, true));

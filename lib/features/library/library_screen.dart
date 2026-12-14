@@ -283,9 +283,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   ) {
     final query = _query.trim().toLowerCase();
     final games = library.games.where((game) {
-      if (_favoritesOnly && !settings.favorites.contains(game.key))
+      if (_favoritesOnly && !settings.favorites.contains(game.key)) {
         return false;
-      if (query.isEmpty) return true;
+      }
+      if (query.isEmpty) {
+        return true;
+      }
       return game.name.toLowerCase().contains(query) ||
           game.relativeExe.toLowerCase().contains(query);
     }).toList();
@@ -294,8 +297,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       games.sort((a, b) {
         final ai = order(a.key);
         final bi = order(b.key);
-        if (ai == bi)
+        if (ai == bi) {
           return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        }
         if (ai == -1) return 1;
         if (bi == -1) return -1;
         return ai.compareTo(bi);

@@ -159,7 +159,7 @@ void main() {
       );
       final json = jsonEncode(override.toJson());
       final roundTrip = GameOverridesData.fromJson(
-        (jsonDecode(json) as Map<String, dynamic>),
+        jsonDecode(json) as Map<String, dynamic>,
       );
       expect(roundTrip.cpuMode, 'interpreter');
       expect(roundTrip.cmdlineArgs, '-C2');

@@ -255,8 +255,9 @@ class TouchMouseEngine {
   }
 
   void _endGesture({required bool releaseDrag}) {
-    if (releaseDrag && _gesture == _Gesture.drag)
+    if (releaseDrag && _gesture == _Gesture.drag) {
       output.onMouseButton(0, false);
+    }
     _gesture = _Gesture.none;
     _trackedId = -1;
     _pointersDown = 0;

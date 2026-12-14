@@ -1,12 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
-import 'package:mdg_emu/l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-
 import 'package:mdg_emu/core/design/tokens.dart';
 import 'package:mdg_emu/features/settings/settings_models.dart';
 import 'package:mdg_emu/features/settings/settings_providers.dart';
+import 'package:mdg_emu/l10n/app_localizations.dart';
 
 /// Notifier fake com estado carregado (sem tocar na ponte).
 class FakeSettingsNotifier extends SettingsNotifier {
@@ -54,27 +53,22 @@ AppSettingsState loadedSettings({
 }
 
 /// ProviderScope com as preferências fake e viewport de teste.
-Widget wrapInScope(Widget child, AppSettingsState settings) {
-  return ProviderScope(
-    overrides: [
-      settingsProvider.overrideWith(() => FakeSettingsNotifier(settings)),
-    ],
-    child: Directionality(
-      textDirection: TextDirection.ltr,
-      child: Localizations(
-        locale: const Locale('pt'),
-        delegates: const [
-          AppLoc.delegate,
-          DefaultWidgetsLocalizations.delegate,
-        ],
-        child: MediaQuery(
-          data: const MediaQueryData(size: Size(800, 360)),
-          child: MdgTheme.scope(
-            theme: MdgTheme.build(settings.themeMode, Brightness.dark),
-            child: child,
-          ),
+Widget wrapInScope(Widget child, AppSettingsState settings) => ProviderScope(
+  overrides: [
+    settingsProvider.overrideWith(() => FakeSettingsNotifier(settings)),
+  ],
+  child: Directionality(
+    textDirection: TextDirection.ltr,
+    child: Localizations(
+      locale: const Locale('pt'),
+      delegates: const [AppLoc.delegate, DefaultWidgetsLocalizations.delegate],
+      child: MediaQuery(
+        data: const MediaQueryData(size: Size(800, 360)),
+        child: MdgTheme.scope(
+          theme: MdgTheme.build(settings.themeMode, Brightness.dark),
+          child: child,
         ),
       ),
     ),
-  );
-}
+  ),
+);

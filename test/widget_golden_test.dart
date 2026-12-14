@@ -1,13 +1,9 @@
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:mdg_emu/core/design/components.dart';
-import 'package:mdg_emu/core/design/tokens.dart';
 import 'package:mdg_emu/core/router.dart';
 import 'package:mdg_emu/features/onboarding/onboarding_screen.dart';
-import 'package:mdg_emu/features/settings/settings_screen.dart';
-import 'package:mdg_emu/features/settings/settings_providers.dart';
 import 'package:mdg_emu/features/shell/boot_screen.dart';
 import 'package:mdg_emu/features/shell/nav_shell.dart';
 

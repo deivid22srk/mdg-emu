@@ -1,4 +1,3 @@
-import 'package:flutter/widgets.dart' show Offset;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdg_emu/core/input/emu_input.dart';
 import 'package:mdg_emu/core/input/touch_mouse_engine.dart';
@@ -327,14 +326,7 @@ void main() {
 
     test('modo absoluto mapeia pelo letterbox e prende na borda', () {
       final out = _RecordingOutput();
-      final e = _engine(
-        out,
-        mode: TouchMouseModeData.absolute,
-        surfaceW: 1000,
-        surfaceH: 1000,
-        gameW: 640,
-        gameH: 480,
-      );
+      final e = _engine(out, mode: TouchMouseModeData.absolute, surfaceH: 1000);
       // Escala = 1.5625 → área 1000×750 centrada: y de 125..875.
       final (gx, gy) = e.mapToGuest(const Offset(0, 125));
       expect(gx, closeTo(0, 0.01));
