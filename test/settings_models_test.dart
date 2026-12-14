@@ -71,9 +71,17 @@ void main() {
     },
     'activeGamepadId': -1,
     'gameOverrides': {
-      'Cfn Antz': {'cpuMode': 'interpreter', 'fpsLimit': null, 'resolution': '480p',
-          'touchScale': null, 'cmdlineArgs': '-C2', 'controlMode': null,
-          'leftStickKeys': null, 'keyboardLayout': null, 'gamepadLayout': null},
+      'Cfn Antz': {
+        'cpuMode': 'interpreter',
+        'fpsLimit': null,
+        'resolution': '480p',
+        'touchScale': null,
+        'cmdlineArgs': '-C2',
+        'controlMode': null,
+        'leftStickKeys': null,
+        'keyboardLayout': null,
+        'gamepadLayout': null,
+      },
     },
     'exeOverrides': {'Cfn Antz': 'Cfn Antz/antz.exe'},
   });
@@ -130,10 +138,7 @@ void main() {
     });
 
     test('args padrão do Antz sem override explícito', () {
-      expect(
-        EffectiveSettings.defaultCmdlineArgs('Cfn Antz/antz.exe'),
-        '-C2',
-      );
+      expect(EffectiveSettings.defaultCmdlineArgs('Cfn Antz/antz.exe'), '-C2');
       expect(EffectiveSettings.defaultCmdlineArgs('Madagascar'), '');
       expect(EffectiveSettings.defaultCmdlineArgs(null), '');
     });

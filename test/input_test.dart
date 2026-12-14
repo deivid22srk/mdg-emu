@@ -34,13 +34,19 @@ void main() {
     });
 
     test('diagonal é normalizada para módulo 1', () {
-      final (x, y) = keyboardAsGamepadAxis({StickDirection.up, StickDirection.right});
+      final (x, y) = keyboardAsGamepadAxis({
+        StickDirection.up,
+        StickDirection.right,
+      });
       expect(x, closeTo(0.7071, 0.001));
       expect(y, closeTo(-0.7071, 0.001));
     });
 
     test('opostas se anulam', () {
-      final (x, y) = keyboardAsGamepadAxis({StickDirection.left, StickDirection.right});
+      final (x, y) = keyboardAsGamepadAxis({
+        StickDirection.left,
+        StickDirection.right,
+      });
       expect(x, 0);
       expect(y, 0);
     });
@@ -101,7 +107,9 @@ void main() {
   group('AnalogKeyMapper', () {
     test('diagonais pressionam duas teclas; centro solta', () {
       final events = <(int, bool)>[];
-      final mapper = AnalogKeyMapper((dik, pressed) => events.add((dik, pressed)));
+      final mapper = AnalogKeyMapper(
+        (dik, pressed) => events.add((dik, pressed)),
+      );
       mapper.setMap(StickKeyMapData.wasd);
 
       mapper.onAxis(0.8, -0.8); // cima + direita (ordem do set: up, right)
@@ -116,7 +124,9 @@ void main() {
 
     test('trocar o mapeamento solta as teclas do anterior', () {
       final events = <(int, bool)>[];
-      final mapper = AnalogKeyMapper((dik, pressed) => events.add((dik, pressed)));
+      final mapper = AnalogKeyMapper(
+        (dik, pressed) => events.add((dik, pressed)),
+      );
       mapper.setMap(StickKeyMapData.wasd);
       mapper.onAxis(0, -1); // W
       events.clear();
@@ -126,7 +136,9 @@ void main() {
 
     test('off não envia nada', () {
       final events = <(int, bool)>[];
-      final mapper = AnalogKeyMapper((dik, pressed) => events.add((dik, pressed)));
+      final mapper = AnalogKeyMapper(
+        (dik, pressed) => events.add((dik, pressed)),
+      );
       mapper.setMap(StickKeyMapData.off);
       mapper.onAxis(1, 1);
       expect(events, isEmpty);
@@ -136,7 +148,10 @@ void main() {
   group('keyCatalog', () {
     test('letras/dígitos/F1-F12/setas/modificadores/sistema presentes', () {
       final labels = keyCatalog.map((d) => d.label).toSet();
-      expect(labels, containsAll(['Q', '1', 'F12', '↑', 'Shift', 'ESC', 'SPACE']));
+      expect(
+        labels,
+        containsAll(['Q', '1', 'F12', '↑', 'Shift', 'ESC', 'SPACE']),
+      );
       expect(keyCatalog.length, 70);
     });
   });

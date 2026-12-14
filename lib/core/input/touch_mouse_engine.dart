@@ -42,9 +42,12 @@ class TouchMouseEngine {
 
   /// Ações: os casos de ponteiro que o gesto usa. Em DOWN/UP o ponteiro
   /// que entrou/saiu é o ÚLTIMO da lista (convenção do MotionEvent).
-  void process(TouchMouseAction action, int timeMs, List<TouchPointer> pointers) {
-    final primary =
-        pointers.where((p) => p.id == _trackedId).firstOrNull;
+  void process(
+    TouchMouseAction action,
+    int timeMs,
+    List<TouchPointer> pointers,
+  ) {
+    final primary = pointers.where((p) => p.id == _trackedId).firstOrNull;
     switch (action) {
       case TouchMouseAction.down:
         _pointersDown = pointers.length;
@@ -126,7 +129,8 @@ class TouchMouseEngine {
   }
 
   void _startGesture(TouchPointer pointer, int timeMs) {
-    final doubleTap = _lastTapUpTime > 0 &&
+    final doubleTap =
+        _lastTapUpTime > 0 &&
         timeMs - _lastTapUpTime <= config.doubleTapTimeoutMs &&
         _distance(pointer.x, pointer.y, _lastTapX, _lastTapY) <=
             config.doubleTapSlopPx;
@@ -167,9 +171,9 @@ class TouchMouseEngine {
     }
     final gain = config.acceleration > 0
         ? 1.0 +
-            config.acceleration *
-                ((math.sqrt(dx * dx + dy * dy) / dtMs) / speedReference)
-                    .clamp(0.0, 1.0)
+              config.acceleration *
+                  ((math.sqrt(dx * dx + dy * dy) / dtMs) / speedReference)
+                      .clamp(0.0, 1.0)
         : 1.0;
     final scale = _guestScaleX();
     _accumX += dx * scale * config.sensitivity * gain;
@@ -180,10 +184,26 @@ class TouchMouseEngine {
       _accumX -= emitX;
       _accumY -= emitY;
       output.onMouseMove(emitX, emitY);
-      _cursorGuestX = _cursorGuestX.clamp(0.0, math.max(config.gameWidth - 1, 0).toDouble()) + emitX;
-      _cursorGuestY = _cursorGuestY.clamp(0.0, math.max(config.gameHeight - 1, 0).toDouble()) + emitY;
-      _cursorGuestX = _cursorGuestX.clamp(0.0, math.max(config.gameWidth - 1, 0).toDouble());
-      _cursorGuestY = _cursorGuestY.clamp(0.0, math.max(config.gameHeight - 1, 0).toDouble());
+      _cursorGuestX =
+          _cursorGuestX.clamp(
+            0.0,
+            math.max(config.gameWidth - 1, 0).toDouble(),
+          ) +
+          emitX;
+      _cursorGuestY =
+          _cursorGuestY.clamp(
+            0.0,
+            math.max(config.gameHeight - 1, 0).toDouble(),
+          ) +
+          emitY;
+      _cursorGuestX = _cursorGuestX.clamp(
+        0.0,
+        math.max(config.gameWidth - 1, 0).toDouble(),
+      );
+      _cursorGuestY = _cursorGuestY.clamp(
+        0.0,
+        math.max(config.gameHeight - 1, 0).toDouble(),
+      );
     }
   }
 
@@ -206,7 +226,8 @@ class TouchMouseEngine {
   }
 
   void _endSingleTap(int timeMs) {
-    final quick = _totalMovement <= config.tapSlopPx &&
+    final quick =
+        _totalMovement <= config.tapSlopPx &&
         (timeMs - _downTimeMs) < config.tapTimeoutMs;
     if (quick) {
       output.onMouseButton(0, true);
@@ -221,7 +242,8 @@ class TouchMouseEngine {
   }
 
   void _endTwoFingerGesture(int timeMs) {
-    final quick = !_scrolled &&
+    final quick =
+        !_scrolled &&
         _totalMovement <= config.tapSlopPx &&
         (timeMs - _downTimeMs) < config.tapTimeoutMs;
     if (quick && _twoFingerGesture) {
@@ -233,7 +255,8 @@ class TouchMouseEngine {
   }
 
   void _endGesture({required bool releaseDrag}) {
-    if (releaseDrag && _gesture == _Gesture.drag) output.onMouseButton(0, false);
+    if (releaseDrag && _gesture == _Gesture.drag)
+      output.onMouseButton(0, false);
     _gesture = _Gesture.none;
     _trackedId = -1;
     _pointersDown = 0;
@@ -248,10 +271,9 @@ class TouchMouseEngine {
     _scrollAccum = 0;
   }
 
-  double _guestScaleX() =>
-      (config.surfaceWidth > 0 && config.gameWidth > 0)
-          ? config.gameWidth / config.surfaceWidth
-          : 1.0;
+  double _guestScaleX() => (config.surfaceWidth > 0 && config.gameWidth > 0)
+      ? config.gameWidth / config.surfaceWidth
+      : 1.0;
 
   /// Mapeia o toque para coords do guest pela área do jogo na superfície
   /// (letterbox: caber por inteiro, centrado — mesma fórmula do backend).
@@ -266,10 +288,14 @@ class TouchMouseEngine {
     final lbH = gh * scale;
     final lbX = (sw - lbW) / 2;
     final lbY = (sh - lbH) / 2;
-    final gx = (((touch.dx - lbX) / lbW) * gw)
-        .clamp(0.0, math.max(gw - 1, 0).toDouble());
-    final gy = (((touch.dy - lbY) / lbH) * gh)
-        .clamp(0.0, math.max(gh - 1, 0).toDouble());
+    final gx = (((touch.dx - lbX) / lbW) * gw).clamp(
+      0.0,
+      math.max(gw - 1, 0).toDouble(),
+    );
+    final gy = (((touch.dy - lbY) / lbH) * gh).clamp(
+      0.0,
+      math.max(gh - 1, 0).toDouble(),
+    );
     return (gx, gy);
   }
 

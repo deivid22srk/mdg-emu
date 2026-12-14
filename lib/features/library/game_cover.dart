@@ -31,13 +31,13 @@ class GameCover extends StatelessWidget {
   }
 
   Widget _placeholder(MdgTheme theme) => Container(
-      color: Color(0xFF000000 | entry.coverSeed),
-      alignment: Alignment.center,
-      child: Text(
-        entry.initials,
-        style: theme.text.display.copyWith(
-          color: Colors2.onAccent.withValues(alpha: 0.92),
-        ),
+    color: Color(0xFF000000 | entry.coverSeed),
+    alignment: Alignment.center,
+    child: Text(
+      entry.initials,
+      style: theme.text.display.copyWith(
+        color: Colors2.onAccent.withValues(alpha: 0.92),
       ),
-    );
+    ),
+  );
 }

@@ -15,15 +15,15 @@ class SessionData {
   });
 
   const SessionData.initial()
-      : state = 'idle',
-        requestedCpu = 1,
-        effectiveCpu = 0,
-        width = 0,
-        height = 0,
-        fpsLimit = 0,
-        jitSupported = false,
-        errorKind = null,
-        detail = null;
+    : state = 'idle',
+      requestedCpu = 1,
+      effectiveCpu = 0,
+      width = 0,
+      height = 0,
+      fpsLimit = 0,
+      jitSupported = false,
+      errorKind = null,
+      detail = null;
 
   final String state;
   final int requestedCpu;
@@ -36,16 +36,16 @@ class SessionData {
   final String? detail;
 
   factory SessionData.fromDto(SessionDto dto) => SessionData(
-        state: dto.state,
-        requestedCpu: dto.requestedCpu,
-        effectiveCpu: dto.effectiveCpu,
-        width: dto.width,
-        height: dto.height,
-        fpsLimit: dto.fpsLimit,
-        jitSupported: dto.jitSupported,
-        errorKind: dto.errorKind,
-        detail: dto.detail,
-      );
+    state: dto.state,
+    requestedCpu: dto.requestedCpu,
+    effectiveCpu: dto.effectiveCpu,
+    width: dto.width,
+    height: dto.height,
+    fpsLimit: dto.fpsLimit,
+    jitSupported: dto.jitSupported,
+    errorKind: dto.errorKind,
+    detail: dto.detail,
+  );
 
   bool get isLive => state == 'running' || state == 'paused';
 }

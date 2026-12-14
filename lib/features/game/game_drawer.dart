@@ -12,15 +12,16 @@ import '../settings/settings_providers.dart';
 
 /// Menu do jogo (drawer lateral direito): Retomar/Reiniciar/Sair +
 /// categorias (fps, modo de controle, resolução, args, logs).
-Future<void> showGameDrawer(BuildContext context, WidgetRef ref) => Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: false,
-      transitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (context, _, _) => const _GameDrawer(),
-      transitionsBuilder: (context, animation, _, child) =>
-          FadeTransition(opacity: animation, child: child),
-    ),
-  );
+Future<void> showGameDrawer(BuildContext context, WidgetRef ref) =>
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        transitionDuration: const Duration(milliseconds: 140),
+        pageBuilder: (context, _, _) => const _GameDrawer(),
+        transitionsBuilder: (context, animation, _, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
+    );
 
 class _GameDrawer extends ConsumerWidget {
   const _GameDrawer();
@@ -31,7 +32,8 @@ class _GameDrawer extends ConsumerWidget {
     final loc = AppLoc.of(context);
     final settings = ref.watch(settingsProvider);
     final notifier = ref.read(settingsProvider.notifier);
-    final session = ref.watch(sessionProvider).value ?? const SessionData.initial();
+    final session =
+        ref.watch(sessionProvider).value ?? const SessionData.initial();
 
     return ScaffoldBackground(
       theme: theme,
@@ -97,7 +99,10 @@ class _GameDrawer extends ConsumerWidget {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MdgSpacing.l,
+                        vertical: MdgSpacing.s,
+                      ),
                       child: Text(
                         '${loc.settingsFpsSummaryShort} ${loc.drawerVideoResolutionNote}',
                         style: theme.text.bodyDim.copyWith(fontSize: 12),
@@ -110,7 +115,12 @@ class _GameDrawer extends ConsumerWidget {
                         spacing: MdgSpacing.s,
                         runSpacing: MdgSpacing.s,
                         children: [
-                          for (final mode in const ['gamepad', 'keyboard', 'keyboard_as_gamepad', 'touch_mouse'])
+                          for (final mode in const [
+                            'gamepad',
+                            'keyboard',
+                            'keyboard_as_gamepad',
+                            'touch_mouse',
+                          ])
                             MdgChip(
                               label: _modeLabel(loc, mode),
                               selected: settings.controlMode == mode,
@@ -120,8 +130,14 @@ class _GameDrawer extends ConsumerWidget {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-                      child: Text(loc.drawerControlModeSummary, style: theme.text.bodyDim.copyWith(fontSize: 12)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MdgSpacing.l,
+                        vertical: MdgSpacing.s,
+                      ),
+                      child: Text(
+                        loc.drawerControlModeSummary,
+                        style: theme.text.bodyDim.copyWith(fontSize: 12),
+                      ),
                     ),
                     MdgSectionTitle(loc.drawerCategorySystem),
                     MdgSurface(
@@ -144,7 +160,9 @@ class _GameDrawer extends ConsumerWidget {
                         padding: const EdgeInsets.only(top: MdgSpacing.l),
                         child: Text(
                           loc.gamePaused,
-                          style: theme.text.label.copyWith(color: theme.colors.warning),
+                          style: theme.text.label.copyWith(
+                            color: theme.colors.warning,
+                          ),
                           textAlign: TextAlign.center,
                         ),
                       ),
@@ -159,24 +177,26 @@ class _GameDrawer extends ConsumerWidget {
   }
 
   String _modeLabel(AppLoc loc, String mode) => switch (mode) {
-        'gamepad' => loc.drawerControlGamepad,
-        'keyboard' => loc.drawerControlKeyboard,
-        'keyboard_as_gamepad' => loc.drawerControlKeyboardAsGamepad,
-        'touch_mouse' => loc.drawerControlTouchMouse,
-        _ => mode,
-      };
+    'gamepad' => loc.drawerControlGamepad,
+    'keyboard' => loc.drawerControlKeyboard,
+    'keyboard_as_gamepad' => loc.drawerControlKeyboardAsGamepad,
+    'touch_mouse' => loc.drawerControlTouchMouse,
+    _ => mode,
+  };
 }
 
 /// Fundo do painel (scrim) — helper local.
 class ScaffoldBackground extends StatelessWidget {
-  const ScaffoldBackground({required this.theme, required this.child, super.key});
+  const ScaffoldBackground({
+    required this.theme,
+    required this.child,
+    super.key,
+  });
 
   final MdgTheme theme;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-      color: Colors2.black.withValues(alpha: 0.4),
-      child: child,
-    );
+  Widget build(BuildContext context) =>
+      ColoredBox(color: Colors2.black.withValues(alpha: 0.4), child: child);
 }

@@ -32,8 +32,11 @@ abstract final class EmuInput {
 
   /// Aplica a zona morta a um par de eixos e reescala para [0, 1],
   /// mantendo a direção (espelho de `EmuInput.axisWithDeadZone`).
-  static (double, double) axisWithDeadZone(double x, double y,
-      {double deadZone = axisDeadZone}) {
+  static (double, double) axisWithDeadZone(
+    double x,
+    double y, {
+    double deadZone = axisDeadZone,
+  }) {
     final magnitude = math.sqrt(x * x + y * y);
     if (magnitude < deadZone) return (0, 0);
     final scale =
@@ -54,32 +57,32 @@ enum StickKeyMapData { off, wasd, arrows }
 
 extension StickKeyMapDataX on StickKeyMapData {
   String get id => switch (this) {
-        StickKeyMapData.off => 'off',
-        StickKeyMapData.wasd => 'wasd',
-        StickKeyMapData.arrows => 'arrows',
-      };
+    StickKeyMapData.off => 'off',
+    StickKeyMapData.wasd => 'wasd',
+    StickKeyMapData.arrows => 'arrows',
+  };
 
   int? dikFor(StickDirection direction) => switch (this) {
-        StickKeyMapData.off => null,
-        StickKeyMapData.wasd => switch (direction) {
-            StickDirection.up => Dik.w,
-            StickDirection.left => Dik.a,
-            StickDirection.down => Dik.s,
-            StickDirection.right => Dik.d,
-          },
-        StickKeyMapData.arrows => switch (direction) {
-            StickDirection.up => Dik.up,
-            StickDirection.left => Dik.left,
-            StickDirection.down => Dik.down,
-            StickDirection.right => Dik.right,
-          },
-      };
+    StickKeyMapData.off => null,
+    StickKeyMapData.wasd => switch (direction) {
+      StickDirection.up => Dik.w,
+      StickDirection.left => Dik.a,
+      StickDirection.down => Dik.s,
+      StickDirection.right => Dik.d,
+    },
+    StickKeyMapData.arrows => switch (direction) {
+      StickDirection.up => Dik.up,
+      StickDirection.left => Dik.left,
+      StickDirection.down => Dik.down,
+      StickDirection.right => Dik.right,
+    },
+  };
 
   static StickKeyMapData fromId(String id) => switch (id) {
-        'wasd' => StickKeyMapData.wasd,
-        'arrows' => StickKeyMapData.arrows,
-        _ => StickKeyMapData.off,
-      };
+    'wasd' => StickKeyMapData.wasd,
+    'arrows' => StickKeyMapData.arrows,
+    _ => StickKeyMapData.off,
+  };
 }
 
 /// Modos do overlay de controles (espelho de ControlMode).
@@ -87,18 +90,18 @@ enum ControlModeData { gamepad, keyboard, keyboardAsGamepad, touchMouse }
 
 extension ControlModeDataX on ControlModeData {
   String get id => switch (this) {
-        ControlModeData.gamepad => 'gamepad',
-        ControlModeData.keyboard => 'keyboard',
-        ControlModeData.keyboardAsGamepad => 'keyboard_as_gamepad',
-        ControlModeData.touchMouse => 'touch_mouse',
-      };
+    ControlModeData.gamepad => 'gamepad',
+    ControlModeData.keyboard => 'keyboard',
+    ControlModeData.keyboardAsGamepad => 'keyboard_as_gamepad',
+    ControlModeData.touchMouse => 'touch_mouse',
+  };
 
   static ControlModeData fromId(String id) => switch (id) {
-        'keyboard' => ControlModeData.keyboard,
-        'keyboard_as_gamepad' => ControlModeData.keyboardAsGamepad,
-        'touch_mouse' => ControlModeData.touchMouse,
-        _ => ControlModeData.gamepad,
-      };
+    'keyboard' => ControlModeData.keyboard,
+    'keyboard_as_gamepad' => ControlModeData.keyboardAsGamepad,
+    'touch_mouse' => ControlModeData.touchMouse,
+    _ => ControlModeData.gamepad,
+  };
 }
 
 /// Como o toque move o cursor no modo mouse (espelho de TouchMouseMode).
@@ -106,10 +109,11 @@ enum TouchMouseModeData { trackpad, absolute }
 
 extension TouchMouseModeDataX on TouchMouseModeData {
   String get id => switch (this) {
-        TouchMouseModeData.trackpad => 'trackpad',
-        TouchMouseModeData.absolute => 'absolute',
-      };
+    TouchMouseModeData.trackpad => 'trackpad',
+    TouchMouseModeData.absolute => 'absolute',
+  };
 
-  static TouchMouseModeData fromId(String id) =>
-      id == 'absolute' ? TouchMouseModeData.absolute : TouchMouseModeData.trackpad;
+  static TouchMouseModeData fromId(String id) => id == 'absolute'
+      ? TouchMouseModeData.absolute
+      : TouchMouseModeData.trackpad;
 }

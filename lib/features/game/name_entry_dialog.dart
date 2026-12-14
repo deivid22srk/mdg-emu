@@ -11,11 +11,12 @@ import '../../l10n/app_localizations.dart';
 
 /// Digitar nome no jogo: diálogo com aviso de caracteres sem tecla,
 /// ENTER opcional, hold 180ms/gap 60ms (mesmos timings medidos no app antigo).
-Future<void> showNameEntryDialog(BuildContext context, WidgetRef ref) => showMdgDialog(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => const _NameEntryDialog(),
-  );
+Future<void> showNameEntryDialog(BuildContext context, WidgetRef ref) =>
+    showMdgDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _NameEntryDialog(),
+    );
 
 class _NameEntryDialog extends ConsumerStatefulWidget {
   const _NameEntryDialog();

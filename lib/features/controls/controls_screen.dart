@@ -31,7 +31,12 @@ class ControlsScreen extends ConsumerWidget {
             MdgTopBar(title: loc.controlsTitle, subtitle: loc.controlsSubtitle),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSectionTitle(loc.controlsPreview),
                   MdgSurface(
@@ -49,8 +54,14 @@ class ControlsScreen extends ConsumerWidget {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-                    child: Text(loc.controlsNoteInput, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MdgSpacing.l,
+                      vertical: MdgSpacing.s,
+                    ),
+                    child: Text(
+                      loc.controlsNoteInput,
+                      style: theme.text.bodyDim.copyWith(fontSize: 13),
+                    ),
                   ),
                   MdgSectionTitle(loc.controlsLayout),
                   MdgSurface(
@@ -86,7 +97,10 @@ class ControlsScreen extends ConsumerWidget {
                         MdgRowItem(
                           label: loc.settingsHaptics,
                           description: loc.settingsHapticsSummary,
-                          trailing: MdgSwitch(value: settings.haptics, onChanged: notifier.setHaptics),
+                          trailing: MdgSwitch(
+                            value: settings.haptics,
+                            onChanged: notifier.setHaptics,
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         MdgRowItem(
@@ -133,7 +147,8 @@ class ControlsScreen extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  if (settings.controlMode == ControlModeData.touchMouse.id) ...[
+                  if (settings.controlMode ==
+                      ControlModeData.touchMouse.id) ...[
                     MdgSectionTitle(loc.touchMouseModeTrackpad),
                     MdgSurface(
                       child: Column(
@@ -192,8 +207,14 @@ class ControlsScreen extends ConsumerWidget {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-                      child: Text(loc.touchMouseSectionSummary, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MdgSpacing.l,
+                        vertical: MdgSpacing.s,
+                      ),
+                      child: Text(
+                        loc.touchMouseSectionSummary,
+                        style: theme.text.bodyDim.copyWith(fontSize: 13),
+                      ),
                     ),
                   ],
                   MdgSectionTitle(loc.drawerStickKeys),
@@ -217,15 +238,23 @@ class ControlsScreen extends ConsumerWidget {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-                    child: Text(loc.drawerStickKeysSummary, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MdgSpacing.l,
+                      vertical: MdgSpacing.s,
+                    ),
+                    child: Text(
+                      loc.drawerStickKeysSummary,
+                      style: theme.text.bodyDim.copyWith(fontSize: 13),
+                    ),
                   ),
                   MdgSectionTitle(loc.profilesTitle),
                   MdgSurface(
                     child: MdgRowItem(
                       label: loc.profilesEdit,
                       description: loc.profilesSubtitle,
-                      onTap: () => Navigator.of(context).pushNamed(Routes.controlProfiles),
+                      onTap: () =>
+                          Navigator.of(context)
+                              .pushNamed(Routes.controlProfiles),
                       trailing: MdgIcon(
                         MdgIconKind.chevronRight,
                         size: 16,
@@ -248,7 +277,9 @@ class ControlsScreen extends ConsumerWidget {
                         MdgRowItem(
                           label: loc.controlsGamepadOpen,
                           description: loc.controlsGamepadOpenSummary,
-                          onTap: () => Navigator.of(context).pushNamed(Routes.physicalGamepad),
+                          onTap: () =>
+                              Navigator.of(context)
+                                  .pushNamed(Routes.physicalGamepad),
                           trailing: MdgIcon(
                             MdgIconKind.chevronRight,
                             size: 16,
@@ -268,9 +299,9 @@ class ControlsScreen extends ConsumerWidget {
   }
 
   String _modeLabel(AppLoc loc, ControlModeData mode) => switch (mode) {
-        ControlModeData.gamepad => loc.drawerControlGamepad,
-        ControlModeData.keyboard => loc.drawerControlKeyboard,
-        ControlModeData.keyboardAsGamepad => loc.drawerControlKeyboardAsGamepad,
-        ControlModeData.touchMouse => loc.drawerControlTouchMouse,
-      };
+    ControlModeData.gamepad => loc.drawerControlGamepad,
+    ControlModeData.keyboard => loc.drawerControlKeyboard,
+    ControlModeData.keyboardAsGamepad => loc.drawerControlKeyboardAsGamepad,
+    ControlModeData.touchMouse => loc.drawerControlTouchMouse,
+  };
 }

@@ -58,7 +58,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
         final raw = (map['elements'] as List?) ?? const [];
         return [
           for (final item in raw)
-            if (ControlElementData.fromJson(item).visible) ControlElementData.fromJson(item),
+            if (ControlElementData.fromJson(item).visible)
+              ControlElementData.fromJson(item),
         ];
       }
     } on FormatException {
@@ -87,7 +88,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
   Widget build(BuildContext context) {
     final loc = AppLoc.of(context);
     final settings = ref.watch(settingsProvider);
-    final session = ref.watch(sessionProvider).value ?? const SessionData.initial();
+    final session =
+        ref.watch(sessionProvider).value ?? const SessionData.initial();
     final stats = ref.watch(statsProvider).value;
     final gamepads = ref.watch(gamepadsProvider).value ?? const [];
     final game = ref.watch(librarySelectionProvider);
@@ -111,17 +113,16 @@ class _GameScreenState extends ConsumerState<GameScreen>
         child: Stack(
           children: [
             // Superfície nativa (PlatformView, hybrid composition).
-            const Positioned.fill(
-              child: ClipRect(
-                child: GameSurfaceWidget(),
-              ),
-            ),
+            const Positioned.fill(child: ClipRect(child: GameSurfaceWidget())),
 
             if (settings.showFps && (session.isLive))
               Positioned(
                 left: MdgSpacing.l,
                 top: MdgSpacing.m,
-                child: StatsPill(stats: stats, paused: session.state == 'paused'),
+                child: StatsPill(
+                  stats: stats,
+                  paused: session.state == 'paused',
+                ),
               ),
 
             if (session.isLive)
@@ -232,13 +233,18 @@ class _GameScreenState extends ConsumerState<GameScreen>
     if (raw == null) return const [];
     return [
       for (final item in raw)
-        if (ControlElementData.fromJson(item).visible) ControlElementData.fromJson(item),
+        if (ControlElementData.fromJson(item).visible)
+          ControlElementData.fromJson(item),
     ];
   }
 
   /// O overlay virtual aparece? Some com qualquer gamepad físico conectado
   /// (e volta ao desconectar) — exceto teclado e mouse, que ficam.
-  bool _overlayVisible(AppSettingsState settings, bool physicalConnected, String? gameKey) {
+  bool _overlayVisible(
+    AppSettingsState settings,
+    bool physicalConnected,
+    String? gameKey,
+  ) {
     final mode = settings.effectiveFor(gameKey).controlMode;
     if (mode == 'keyboard' || mode == 'touch_mouse') return true;
     return !(physicalConnected && settings.gamepadEnabled);
@@ -251,9 +257,9 @@ class GameSurfaceWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const AndroidView(
-      viewType: 'mdg/game_surface',
-      layoutDirection: TextDirection.ltr,
-    );
+    viewType: 'mdg/game_surface',
+    layoutDirection: TextDirection.ltr,
+  );
 }
 
 /// Pílula de estatísticas sobre o jogo (α 0.55; "Pausado" em âmbar).
@@ -269,7 +275,10 @@ class StatsPill extends StatelessWidget {
     final loc = AppLoc.of(context);
     final value = stats;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.m, vertical: MdgSpacing.s),
+      padding: const EdgeInsets.symmetric(
+        horizontal: MdgSpacing.m,
+        vertical: MdgSpacing.s,
+      ),
       decoration: BoxDecoration(
         color: Colors2.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(MdgRadii.m),
@@ -339,13 +348,24 @@ class GameOverlayMessage extends StatelessWidget {
               if (showSpinner)
                 const MdgProgressLine()
               else ...[
-                Text(title, style: theme.text.title, textAlign: TextAlign.center),
+                Text(
+                  title,
+                  style: theme.text.title,
+                  textAlign: TextAlign.center,
+                ),
                 const SizedBox(height: MdgSpacing.s),
-                Text(body, style: theme.text.bodyDim, textAlign: TextAlign.center),
+                Text(
+                  body,
+                  style: theme.text.bodyDim,
+                  textAlign: TextAlign.center,
+                ),
               ],
               if (actionLabel != null && onAction != null) ...[
                 const SizedBox(height: MdgSpacing.l),
-                MdgPrimaryButton(onPressed: onAction, child: Text(actionLabel!)),
+                MdgPrimaryButton(
+                  onPressed: onAction,
+                  child: Text(actionLabel!),
+                ),
               ],
             ],
           ),
@@ -377,7 +397,10 @@ class GameErrorOverlay extends StatelessWidget {
     final theme = MdgTheme.of(context);
     final loc = AppLoc.of(context);
     final (title, body) = switch (kind) {
-      'native_missing' => (loc.gameNativeMissingTitle, loc.gameNativeMissingBody),
+      'native_missing' => (
+        loc.gameNativeMissingTitle,
+        loc.gameNativeMissingBody,
+      ),
       'folder_lost' => (loc.errorFolderLostTitle, loc.errorFolderLostBody),
       _ => (loc.errorStartTitle, loc.errorStartBody),
     };
@@ -397,26 +420,43 @@ class GameErrorOverlay extends StatelessWidget {
               const SizedBox(height: MdgSpacing.s),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 420),
-                child: Text(body, style: theme.text.bodyDim, textAlign: TextAlign.center),
+                child: Text(
+                  body,
+                  style: theme.text.bodyDim,
+                  textAlign: TextAlign.center,
+                ),
               ),
               if (detail != null && detail!.isNotEmpty) ...[
                 const SizedBox(height: MdgSpacing.s),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
-                  child: Text(detail!, style: theme.text.mono.copyWith(fontSize: 11), textAlign: TextAlign.center),
+                  child: Text(
+                    detail!,
+                    style: theme.text.mono.copyWith(fontSize: 11),
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ],
               const SizedBox(height: MdgSpacing.xl),
               if (kind == 'folder_lost') ...[
-                MdgPrimaryButton(onPressed: onOpenAllFiles, child: Text(loc.foldersGrantAccess)),
+                MdgPrimaryButton(
+                  onPressed: onOpenAllFiles,
+                  child: Text(loc.foldersGrantAccess),
+                ),
                 const SizedBox(height: MdgSpacing.m),
               ],
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  MdgSecondaryButton(onPressed: onRetry, child: Text(loc.actionRetry)),
+                  MdgSecondaryButton(
+                    onPressed: onRetry,
+                    child: Text(loc.actionRetry),
+                  ),
                   const SizedBox(width: MdgSpacing.m),
-                  MdgSecondaryButton(onPressed: onExit, child: Text(loc.actionBack)),
+                  MdgSecondaryButton(
+                    onPressed: onExit,
+                    child: Text(loc.actionBack),
+                  ),
                 ],
               ),
             ],

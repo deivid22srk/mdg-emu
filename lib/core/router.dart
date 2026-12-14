@@ -40,50 +40,50 @@ PageRouteBuilder<T> mdgRoute<T>(
   bool fullscreenDialog = false,
   MdgTransition transition = MdgTransition.slide,
 }) => PageRouteBuilder<T>(
-    fullscreenDialog: fullscreenDialog,
-    transitionDuration: const Duration(milliseconds: 200),
-    reverseTransitionDuration: const Duration(milliseconds: 200),
-    pageBuilder: (context, _, _) => builder(context),
-    transitionsBuilder: (context, animation, reverse, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeOutCubic.flipped,
-      );
-      final curvedOut = CurvedAnimation(
-        parent: reverse,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeOutCubic.flipped,
-      );
-      switch (transition) {
-        case MdgTransition.slide:
-          return FadeTransition(
-            opacity: curved,
+  fullscreenDialog: fullscreenDialog,
+  transitionDuration: const Duration(milliseconds: 200),
+  reverseTransitionDuration: const Duration(milliseconds: 200),
+  pageBuilder: (context, _, _) => builder(context),
+  transitionsBuilder: (context, animation, reverse, child) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeOutCubic.flipped,
+    );
+    final curvedOut = CurvedAnimation(
+      parent: reverse,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeOutCubic.flipped,
+    );
+    switch (transition) {
+      case MdgTransition.slide:
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.02),
+              end: Offset.zero,
+            ).animate(curved),
             child: SlideTransition(
               position: Tween<Offset>(
-                begin: const Offset(0, 0.02),
-                end: Offset.zero,
-              ).animate(curved),
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: Offset.zero,
-                  end: const Offset(-0.04, 0),
-                ).animate(curvedOut),
-                child: child,
-              ),
-            ),
-          );
-        case MdgTransition.scale:
-          return FadeTransition(
-            opacity: curved,
-            child: ScaleTransition(
-              scale: Tween<double>(begin: 0.9, end: 1).animate(curved),
+                begin: Offset.zero,
+                end: const Offset(-0.04, 0),
+              ).animate(curvedOut),
               child: child,
             ),
-          );
-      }
-    },
-  );
+          ),
+        );
+      case MdgTransition.scale:
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.9, end: 1).animate(curved),
+            child: child,
+          ),
+        );
+    }
+  },
+);
 
 enum MdgTransition { slide, scale }
 
@@ -114,8 +114,9 @@ Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     );
   }
   if (name.startsWith('${Routes.settings}/')) {
-    final category =
-        SettingsCategory.fromName(name.substring(Routes.settings.length + 1));
+    final category = SettingsCategory.fromName(
+      name.substring(Routes.settings.length + 1),
+    );
     if (category != null) {
       return mdgRoute((context) => SettingsCategoryScreen(category: category));
     }

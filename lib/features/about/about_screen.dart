@@ -50,7 +50,12 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
             MdgTopBar(title: loc.aboutTitle, subtitle: loc.aboutSubtitle),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSectionTitle(loc.aboutNative),
                   MdgSurface(
@@ -69,14 +74,20 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
                       children: [
                         Text(loc.aboutCoreCapsBody, style: theme.text.bodyDim),
                         const SizedBox(height: MdgSpacing.m),
-                        Text(loc.aboutLimitationsBody, style: theme.text.bodyDim),
+                        Text(
+                          loc.aboutLimitationsBody,
+                          style: theme.text.bodyDim,
+                        ),
                       ],
                     ),
                   ),
                   MdgSectionTitle(loc.aboutLicenses),
                   MdgSurface(
                     padding: const EdgeInsets.all(MdgSpacing.l),
-                    child: Text(loc.aboutLicensesBody, style: theme.text.bodyDim),
+                    child: Text(
+                      loc.aboutLicensesBody,
+                      style: theme.text.bodyDim,
+                    ),
                   ),
                   MdgSectionTitle(loc.aboutSource),
                   MdgSurface(
@@ -89,7 +100,9 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
                         MdgTextButton(
                           onPressed: () async {
                             await Clipboard.setData(
-                              const ClipboardData(text: 'https://github.com/deivid22srk/mdg-emu'),
+                              const ClipboardData(
+                                text: 'https://github.com/deivid22srk/mdg-emu',
+                              ),
                             );
                           },
                           child: Text(loc.aboutOpen),
@@ -100,7 +113,10 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
                   MdgSectionTitle(loc.aboutPrivacyTitle),
                   MdgSurface(
                     padding: const EdgeInsets.all(MdgSpacing.l),
-                    child: Text(loc.aboutPrivacyBody, style: theme.text.bodyDim),
+                    child: Text(
+                      loc.aboutPrivacyBody,
+                      style: theme.text.bodyDim,
+                    ),
                   ),
                   MdgSectionTitle(loc.aboutLogs),
                   MdgSurface(
@@ -114,7 +130,9 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
                             Builder(
                               builder: (buttonContext) => MdgTextButton(
                                 onPressed: () async {
-                                  await Clipboard.setData(ClipboardData(text: _log));
+                                  await Clipboard.setData(
+                                    ClipboardData(text: _log),
+                                  );
                                   if (buttonContext.mounted) {
                                     ScaffoldMessengerShim.show(
                                       buttonContext,

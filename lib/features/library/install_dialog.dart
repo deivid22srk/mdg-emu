@@ -10,11 +10,12 @@ import 'library_models.dart';
 
 /// Diálogo de instalação: estimativa → confirmação → progresso → resultado.
 /// Estado vem da ponte ([installProvider]); cancelar apaga a pasta parcial.
-Future<void> showInstallDialog(BuildContext context, InstallableData item) => showMdgDialog(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => const _InstallDialogBody(),
-  );
+Future<void> showInstallDialog(BuildContext context, InstallableData item) =>
+    showMdgDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _InstallDialogBody(),
+    );
 
 class _InstallDialogBody extends ConsumerStatefulWidget {
   const _InstallDialogBody();
@@ -53,16 +54,18 @@ class _InstallDialogBodyState extends ConsumerState<_InstallDialogBody> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: switch (install.state) {
                   'estimating' => [
-                      const MdgProgressLine(),
-                      const SizedBox(height: MdgSpacing.m),
-                      Text(loc.installCalculating, style: theme.text.bodyDim),
-                    ],
+                    const MdgProgressLine(),
+                    const SizedBox(height: MdgSpacing.m),
+                    Text(loc.installCalculating, style: theme.text.bodyDim),
+                  ],
                   'confirming' => _confirming(theme, loc, install),
                   'running' => _running(theme, loc, install),
                   'failed' => [
-                      Text(install.error ?? '', style: theme.text.bodyDim),
-                    ],
-                  _ => [Text(loc.installCalculating, style: theme.text.bodyDim)],
+                    Text(install.error ?? '', style: theme.text.bodyDim),
+                  ],
+                  _ => [
+                    Text(loc.installCalculating, style: theme.text.bodyDim),
+                  ],
                 },
               ),
             ),
@@ -72,42 +75,42 @@ class _InstallDialogBodyState extends ConsumerState<_InstallDialogBody> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: switch (install.state) {
               'confirming' => [
-                  MdgTextButton(
-                    onPressed: () {
-                      bridge.dismissInstall();
-                      Navigator.of(context).pop();
-                    },
-                    child: Text(loc.actionCancel),
-                  ),
-                  MdgTextButton(
-                    onPressed: bridge.confirmInstall,
-                    child: Text(loc.installButton),
-                  ),
-                ],
+                MdgTextButton(
+                  onPressed: () {
+                    bridge.dismissInstall();
+                    Navigator.of(context).pop();
+                  },
+                  child: Text(loc.actionCancel),
+                ),
+                MdgTextButton(
+                  onPressed: bridge.confirmInstall,
+                  child: Text(loc.installButton),
+                ),
+              ],
               'running' => [
-                  MdgTextButton(
-                    onPressed: bridge.cancelInstall,
-                    child: Text(loc.convertCancelAction),
-                  ),
-                ],
+                MdgTextButton(
+                  onPressed: bridge.cancelInstall,
+                  child: Text(loc.convertCancelAction),
+                ),
+              ],
               'failed' => [
-                  MdgTextButton(
-                    onPressed: () {
-                      bridge.dismissInstall();
-                      Navigator.of(context).pop();
-                    },
-                    child: Text(loc.actionClose),
-                  ),
-                ],
+                MdgTextButton(
+                  onPressed: () {
+                    bridge.dismissInstall();
+                    Navigator.of(context).pop();
+                  },
+                  child: Text(loc.actionClose),
+                ),
+              ],
               _ => [
-                  MdgTextButton(
-                    onPressed: () {
-                      bridge.dismissInstall();
-                      Navigator.of(context).pop();
-                    },
-                    child: Text(loc.actionCancel),
-                  ),
-                ],
+                MdgTextButton(
+                  onPressed: () {
+                    bridge.dismissInstall();
+                    Navigator.of(context).pop();
+                  },
+                  child: Text(loc.actionCancel),
+                ),
+              ],
             },
           ),
         ],
@@ -131,17 +134,16 @@ class _InstallDialogBodyState extends ConsumerState<_InstallDialogBody> {
     }
   }
 
-  List<Widget> _confirming(MdgTheme theme, AppLoc loc, InstallStateData install) {
+  List<Widget> _confirming(
+    MdgTheme theme,
+    AppLoc loc,
+    InstallStateData install,
+  ) {
     final needs = _formatBytes(install.estimateNeedsBytes);
     final free = _formatBytes(install.estimateFreeBytes);
     return [
       Text(
-        loc.installConfirmBody(
-          install.itemName,
-          needs,
-          free,
-          '',
-        ),
+        loc.installConfirmBody(install.itemName, needs, free, ''),
         style: theme.text.bodyDim,
       ),
       const SizedBox(height: MdgSpacing.m),
@@ -159,10 +161,7 @@ class _InstallDialogBodyState extends ConsumerState<_InstallDialogBody> {
     final total = install.bytesTotal ?? 0;
     final done = install.bytesDone ?? 0;
     return [
-      Text(
-        _phaseLabel(loc, install.phase),
-        style: theme.text.bodyDim,
-      ),
+      Text(_phaseLabel(loc, install.phase), style: theme.text.bodyDim),
       const SizedBox(height: MdgSpacing.m),
       MdgProgressLine(
         value: total > 0 ? done / total : null,
@@ -178,12 +177,12 @@ class _InstallDialogBodyState extends ConsumerState<_InstallDialogBody> {
   }
 
   String _phaseLabel(AppLoc loc, String? phase) => switch (phase) {
-        'zip' => loc.installPhaseZip,
-        'cd' => loc.installPhaseCd,
-        'cab' => loc.installPhaseCab,
-        'finishing' => loc.installPhaseFinishing,
-        _ => loc.installPhaseFinishing,
-      };
+    'zip' => loc.installPhaseZip,
+    'cd' => loc.installPhaseCd,
+    'cab' => loc.installPhaseCab,
+    'finishing' => loc.installPhaseFinishing,
+    _ => loc.installPhaseFinishing,
+  };
 
   String _formatBytes(int? bytes) {
     final value = bytes ?? 0;

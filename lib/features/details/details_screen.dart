@@ -44,11 +44,7 @@ class DetailsScreen extends ConsumerWidget {
     final header = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 120,
-          height: 168,
-          child: GameCover(entry: game),
-        ),
+        SizedBox(width: 120, height: 168, child: GameCover(entry: game)),
         const SizedBox(width: MdgSpacing.l),
         Expanded(
           child: Column(
@@ -78,7 +74,10 @@ class DetailsScreen extends ConsumerWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconTheme.merge(
-                        data: const IconThemeData(color: Colors2.onAccent, size: 18),
+                        data: const IconThemeData(
+                          color: Colors2.onAccent,
+                          size: 18,
+                        ),
                         child: const MdgIcon(MdgIconKind.play, size: 18),
                       ),
                       const SizedBox(width: MdgSpacing.s),
@@ -95,8 +94,9 @@ class DetailsScreen extends ConsumerWidget {
               ),
               const SizedBox(height: MdgSpacing.m),
               MdgTextButton(
-                onPressed: () =>
-                    ref.read(settingsProvider.notifier).toggleFavorite(game.key),
+                onPressed: () => ref
+                    .read(settingsProvider.notifier)
+                    .toggleFavorite(game.key),
                 child: Text(favorite ? loc.gameUnfavorite : loc.gameFavorite),
               ),
             ],
@@ -145,8 +145,13 @@ class DetailsScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: MdgSpacing.xs),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l),
-                    child: Text(loc.detailsApplyHint, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MdgSpacing.l,
+                    ),
+                    child: Text(
+                      loc.detailsApplyHint,
+                      style: theme.text.bodyDim.copyWith(fontSize: 13),
+                    ),
                   ),
                   const SizedBox(height: MdgSpacing.xl),
                   Text(loc.detailsPerGame, style: theme.text.label),
@@ -159,7 +164,9 @@ class DetailsScreen extends ConsumerWidget {
                           value: override == null || override.isEmpty
                               ? loc.gameGlobal
                               : loc.gameOverrideActive,
-                          onTap: () => Navigator.of(context).pushNamed(Routes.gameSettings),
+                          onTap: () =>
+                              Navigator.of(context)
+                                  .pushNamed(Routes.gameSettings),
                           trailing: MdgIcon(
                             MdgIconKind.chevronRight,
                             size: 16,
@@ -178,7 +185,8 @@ class DetailsScreen extends ConsumerWidget {
                         MdgRowItem(
                           label: loc.gameSaveStates,
                           value: loc.savesUnavailableShort,
-                          onTap: () => Navigator.of(context).pushNamed(Routes.saves),
+                          onTap: () =>
+                              Navigator.of(context).pushNamed(Routes.saves),
                           trailing: MdgIcon(
                             MdgIconKind.chevronRight,
                             size: 16,
@@ -196,13 +204,16 @@ class DetailsScreen extends ConsumerWidget {
                       children: [
                         MdgRowItem(
                           label: loc.detailsFile,
-                          value: game.folderLabel.isEmpty ? null : game.folderLabel,
+                          value: game.folderLabel.isEmpty
+                              ? null
+                              : game.folderLabel,
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         MdgRowItem(
                           label: loc.detailsFolder,
                           value: loc.detailsFolderSummary,
-                          onTap: () => Navigator.of(context).pushNamed(Routes.folders),
+                          onTap: () =>
+                              Navigator.of(context).pushNamed(Routes.folders),
                         ),
                       ],
                     ),
@@ -233,7 +244,10 @@ class DetailsScreen extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(AppLoc.of(context).gameSettingsExecutable, style: theme.text.title),
+              Text(
+                AppLoc.of(context).gameSettingsExecutable,
+                style: theme.text.title,
+              ),
               const SizedBox(height: MdgSpacing.m),
               Flexible(
                 child: SingleChildScrollView(
@@ -254,7 +268,9 @@ class DetailsScreen extends ConsumerWidget {
       },
     );
     if (picked != null) {
-      await ref.read(settingsProvider.notifier).setExecutableOverride(game.key, picked);
+      await ref
+          .read(settingsProvider.notifier)
+          .setExecutableOverride(game.key, picked);
     }
   }
 }

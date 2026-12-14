@@ -17,21 +17,21 @@ class LibraryData {
   final String? errorDetail;
 
   factory LibraryData.fromDto(LibraryDto dto) => LibraryData(
-        status: dto.status,
-        games: dto.games.map(GameEntryData.fromDto).toList(growable: false),
-        installables: dto.installables
-            .map(
-              (i) => InstallableData(
-                name: i.name,
-                relativePath: i.relativePath,
-                kind: i.kind,
-                sizeBytes: i.sizeBytes,
-              ),
-            )
-            .toList(growable: false),
-        folderLabel: dto.folderLabel,
-        errorDetail: dto.errorDetail,
-      );
+    status: dto.status,
+    games: dto.games.map(GameEntryData.fromDto).toList(growable: false),
+    installables: dto.installables
+        .map(
+          (i) => InstallableData(
+            name: i.name,
+            relativePath: i.relativePath,
+            kind: i.kind,
+            sizeBytes: i.sizeBytes,
+          ),
+        )
+        .toList(growable: false),
+    folderLabel: dto.folderLabel,
+    errorDetail: dto.errorDetail,
+  );
 }
 
 /// Um jogo da biblioteca.
@@ -55,24 +55,24 @@ class GameEntryData {
   final String? iconPath;
 
   factory GameEntryData.fromDto(GameEntryDto dto) => GameEntryData(
-        name: dto.name,
-        relativeExe: dto.relativeExe,
-        key: dto.key,
-        folderLabel: dto.folderLabel,
-        executables: List<String>.from(dto.executables),
-        coverPath: dto.coverPath,
-        iconPath: dto.iconPath,
-      );
+    name: dto.name,
+    relativeExe: dto.relativeExe,
+    key: dto.key,
+    folderLabel: dto.folderLabel,
+    executables: List<String>.from(dto.executables),
+    coverPath: dto.coverPath,
+    iconPath: dto.iconPath,
+  );
 
   GameEntryData withExecutable(String exe) => GameEntryData(
-        name: name,
-        relativeExe: exe,
-        key: key,
-        folderLabel: folderLabel,
-        executables: executables,
-        coverPath: coverPath,
-        iconPath: iconPath,
-      );
+    name: name,
+    relativeExe: exe,
+    key: key,
+    folderLabel: folderLabel,
+    executables: executables,
+    coverPath: coverPath,
+    iconPath: iconPath,
+  );
 
   /// Iniciais para a capa gerada quando não há imagem.
   String get initials {

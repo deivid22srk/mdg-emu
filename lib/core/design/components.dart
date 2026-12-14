@@ -31,7 +31,9 @@ class MdgPrimaryButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.xl),
         decoration: BoxDecoration(
           color: enabled
-              ? (pressed ? theme.colors.accent.withValues(alpha: 0.85) : theme.colors.accent)
+              ? (pressed
+                    ? theme.colors.accent.withValues(alpha: 0.85)
+                    : theme.colors.accent)
               : theme.colors.surfaceHigh,
           borderRadius: BorderRadius.circular(MdgRadii.m),
         ),
@@ -74,7 +76,9 @@ class MdgSecondaryButton extends StatelessWidget {
           color: pressed ? theme.colors.surfaceHigh : Colors2.transparent,
           borderRadius: BorderRadius.circular(MdgRadii.m),
           border: Border.all(
-            color: enabled ? theme.colors.border : theme.colors.border.withValues(alpha: 0.5),
+            color: enabled
+                ? theme.colors.border
+                : theme.colors.border.withValues(alpha: 0.5),
           ),
         ),
         child: DefaultTextStyle.merge(
@@ -91,7 +95,11 @@ class MdgSecondaryButton extends StatelessWidget {
 
 /// Botão de texto (ações de diálogo).
 class MdgTextButton extends StatelessWidget {
-  const MdgTextButton({required this.onPressed, required this.child, super.key});
+  const MdgTextButton({
+    required this.onPressed,
+    required this.child,
+    super.key,
+  });
 
   final VoidCallback? onPressed;
   final Widget child;
@@ -102,10 +110,15 @@ class MdgTextButton extends StatelessWidget {
     return MdgTap(
       onTap: onPressed,
       builder: (pressed) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.m, vertical: MdgSpacing.s),
+        padding: const EdgeInsets.symmetric(
+          horizontal: MdgSpacing.m,
+          vertical: MdgSpacing.s,
+        ),
         child: DefaultTextStyle.merge(
           style: theme.text.body.copyWith(
-            color: onPressed == null ? theme.colors.textDim : theme.colors.accent,
+            color: onPressed == null
+                ? theme.colors.textDim
+                : theme.colors.accent,
             fontWeight: FontWeight.w600,
           ),
           child: child,
@@ -262,15 +275,19 @@ class MdgSlider extends StatelessWidget {
       onHorizontalDragUpdate: (details) {
         final box = context.findRenderObject() as RenderBox?;
         if (box == null) return;
-        final fraction = (details.localPosition.dx / box.size.width)
-            .clamp(0.0, 1.0);
+        final fraction = (details.localPosition.dx / box.size.width).clamp(
+          0.0,
+          1.0,
+        );
         onChanged(min + fraction * (max - min));
       },
       onTapUp: (details) {
         final box = context.findRenderObject() as RenderBox?;
         if (box == null) return;
-        final fraction = (details.localPosition.dx / box.size.width)
-            .clamp(0.0, 1.0);
+        final fraction = (details.localPosition.dx / box.size.width).clamp(
+          0.0,
+          1.0,
+        );
         onChanged(min + fraction * (max - min));
       },
       child: Container(
@@ -298,7 +315,12 @@ class MdgSlider extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  left: (constraints.maxWidth * fraction).clamp(9.0, constraints.maxWidth - 9.0) - 9,
+                  left:
+                      (constraints.maxWidth * fraction).clamp(
+                        9.0,
+                        constraints.maxWidth - 9.0,
+                      ) -
+                      9,
                   child: Container(
                     width: 18,
                     height: 18,
@@ -342,7 +364,9 @@ class MdgRowItem extends StatelessWidget {
     return MdgTap(
       onTap: onTap,
       builder: (pressed) => Container(
-        color: pressed ? theme.colors.surfaceHigh.withValues(alpha: 0.5) : Colors2.transparent,
+        color: pressed
+            ? theme.colors.surfaceHigh.withValues(alpha: 0.5)
+            : Colors2.transparent,
         constraints: const BoxConstraints(minHeight: 56),
         padding: const EdgeInsets.symmetric(
           horizontal: MdgSpacing.l,
@@ -363,7 +387,10 @@ class MdgRowItem extends StatelessWidget {
                   ),
                   if (description != null && description!.isNotEmpty) ...[
                     const SizedBox(height: 2),
-                    Text(description!, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                    Text(
+                      description!,
+                      style: theme.text.bodyDim.copyWith(fontSize: 13),
+                    ),
                   ],
                 ],
               ),
@@ -505,14 +532,17 @@ class _MdgTextFieldState extends State<MdgTextField> {
           color: widget.error != null
               ? theme.colors.error
               : focused
-                  ? theme.colors.accent
-                  : theme.colors.border,
+              ? theme.colors.accent
+              : theme.colors.border,
         ),
         if (widget.error != null && widget.error!.isNotEmpty) ...[
           const SizedBox(height: MdgSpacing.xs),
           Text(
             widget.error!,
-            style: theme.text.bodyDim.copyWith(color: theme.colors.error, fontSize: 13),
+            style: theme.text.bodyDim.copyWith(
+              color: theme.colors.error,
+              fontSize: 13,
+            ),
           ),
         ],
         if (widget.hint != null && focused && widget.error == null) ...[
@@ -550,13 +580,23 @@ class MdgEmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(glifo, style: theme.text.display.copyWith(color: theme.colors.textDim, fontSize: 36)),
+            Text(
+              glifo,
+              style: theme.text.display.copyWith(
+                color: theme.colors.textDim,
+                fontSize: 36,
+              ),
+            ),
             const SizedBox(height: MdgSpacing.l),
             Text(title, style: theme.text.title, textAlign: TextAlign.center),
             const SizedBox(height: MdgSpacing.s),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
-              child: Text(body, style: theme.text.bodyDim, textAlign: TextAlign.center),
+              child: Text(
+                body,
+                style: theme.text.bodyDim,
+                textAlign: TextAlign.center,
+              ),
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: MdgSpacing.xl),
@@ -575,24 +615,24 @@ Future<T?> showMdgDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) => showGeneralDialog<T>(
-    context: context,
-    barrierDismissible: barrierDismissible,
-    barrierLabel: 'dialog',
-    barrierColor: Colors2.barrier,
-    transitionDuration: const Duration(milliseconds: 140),
-    pageBuilder: (context, _, _) => Center(
-      child: Padding(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  barrierLabel: 'dialog',
+  barrierColor: Colors2.barrier,
+  transitionDuration: const Duration(milliseconds: 140),
+  pageBuilder: (context, _, _) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(MdgSpacing.xl),
+      child: MdgSurface(
+        borderRadius: BorderRadius.circular(MdgRadii.l),
         padding: const EdgeInsets.all(MdgSpacing.xl),
-        child: MdgSurface(
-          borderRadius: BorderRadius.circular(MdgRadii.l),
-          padding: const EdgeInsets.all(MdgSpacing.xl),
-          child: builder(context),
-        ),
+        child: builder(context),
       ),
     ),
-    transitionBuilder: (context, animation, _, child) =>
-        FadeTransition(opacity: animation, child: child),
-  );
+  ),
+  transitionBuilder: (context, animation, _, child) =>
+      FadeTransition(opacity: animation, child: child),
+);
 
 /// Título de seção tipográfico.
 class MdgSectionTitle extends StatelessWidget {
@@ -631,18 +671,22 @@ class _MdgTapState extends State<MdgTap> {
 
   @override
   Widget build(BuildContext context) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: widget.onTap != null
-          ? (_) {
-              setState(() => _pressed = true);
-              widget.onTapDown?.call();
-            }
-          : null,
-      onTapUp: widget.onTap != null ? (_) => setState(() => _pressed = false) : null,
-      onTapCancel: widget.onTap != null ? () => setState(() => _pressed = false) : null,
-      onTap: widget.onTap,
-      child: widget.builder(_pressed),
-    );
+    behavior: HitTestBehavior.opaque,
+    onTapDown: widget.onTap != null
+        ? (_) {
+            setState(() => _pressed = true);
+            widget.onTapDown?.call();
+          }
+        : null,
+    onTapUp: widget.onTap != null
+        ? (_) => setState(() => _pressed = false)
+        : null,
+    onTapCancel: widget.onTap != null
+        ? () => setState(() => _pressed = false)
+        : null,
+    onTap: widget.onTap,
+    child: widget.builder(_pressed),
+  );
 }
 
 /// Cores utilitárias (não são tokens — constantes de plataforma).
@@ -788,7 +832,27 @@ class MdgIcon extends StatelessWidget {
   }
 }
 
-enum MdgIconKind { library, settings, back, close, plus, heart, heartFilled, search, folder, gamepad, play, error, keyboard, menu, refresh, trash, info, chevronRight, check }
+enum MdgIconKind {
+  library,
+  settings,
+  back,
+  close,
+  plus,
+  heart,
+  heartFilled,
+  search,
+  folder,
+  gamepad,
+  play,
+  error,
+  keyboard,
+  menu,
+  refresh,
+  trash,
+  info,
+  chevronRight,
+  check,
+}
 
 class _IconPainter extends CustomPainter {
   _IconPainter(this.kind, this.color);
@@ -818,11 +882,7 @@ class _IconPainter extends CustomPainter {
           ),
           paint,
         );
-        canvas.drawCircle(
-          Offset(w * 0.5, h * 0.42),
-          w * 0.12,
-          paint,
-        );
+        canvas.drawCircle(Offset(w * 0.5, h * 0.42), w * 0.12, paint);
       case MdgIconKind.settings:
         // três sliders
         for (final (i, y) in const [(0, 0.25), (1, 0.5), (2, 0.75)]) {
@@ -832,33 +892,51 @@ class _IconPainter extends CustomPainter {
             Offset(w * 0.85, h * y),
             paint,
           );
-          canvas.drawCircle(
-            Offset(w * (0.4 + offset), h * y),
-            w * 0.09,
-            paint,
-          );
+          canvas.drawCircle(Offset(w * (0.4 + offset), h * y), w * 0.09, paint);
         }
       case MdgIconKind.back:
         canvas.drawPoints(
           PointMode.lines,
-          const [Offset(14, 4), Offset(6, 12), Offset(14, 20)]
-              .map((o) => Offset(o.dx * w / 24, o.dy * h / 24))
-              .toList(),
+          const [
+            Offset(14, 4),
+            Offset(6, 12),
+            Offset(14, 20),
+          ].map((o) => Offset(o.dx * w / 24, o.dy * h / 24)).toList(),
           paint,
         );
       case MdgIconKind.close:
-        canvas.drawLine(Offset(w * 0.25, h * 0.25), Offset(w * 0.75, h * 0.75), paint);
-        canvas.drawLine(Offset(w * 0.75, h * 0.25), Offset(w * 0.25, h * 0.75), paint);
+        canvas.drawLine(
+          Offset(w * 0.25, h * 0.25),
+          Offset(w * 0.75, h * 0.75),
+          paint,
+        );
+        canvas.drawLine(
+          Offset(w * 0.75, h * 0.25),
+          Offset(w * 0.25, h * 0.75),
+          paint,
+        );
       case MdgIconKind.plus:
-        canvas.drawLine(Offset(w * 0.5, h * 0.2), Offset(w * 0.5, h * 0.8), paint);
-        canvas.drawLine(Offset(w * 0.2, h * 0.5), Offset(w * 0.8, h * 0.5), paint);
+        canvas.drawLine(
+          Offset(w * 0.5, h * 0.2),
+          Offset(w * 0.5, h * 0.8),
+          paint,
+        );
+        canvas.drawLine(
+          Offset(w * 0.2, h * 0.5),
+          Offset(w * 0.8, h * 0.5),
+          paint,
+        );
       case MdgIconKind.heart:
         _heart(canvas, size, paint);
       case MdgIconKind.heartFilled:
         _heart(canvas, size, paint..style = PaintingStyle.fill);
       case MdgIconKind.search:
         canvas.drawCircle(Offset(w * 0.42, h * 0.42), w * 0.24, paint);
-        canvas.drawLine(Offset(w * 0.6, h * 0.6), Offset(w * 0.85, h * 0.85), paint);
+        canvas.drawLine(
+          Offset(w * 0.6, h * 0.6),
+          Offset(w * 0.85, h * 0.85),
+          paint,
+        );
       case MdgIconKind.folder:
         final path = Path()
           ..moveTo(w * 0.1, h * 0.25)
@@ -891,8 +969,16 @@ class _IconPainter extends CustomPainter {
         canvas.drawPath(path, paint);
       case MdgIconKind.error:
         canvas.drawCircle(Offset(w * 0.5, h * 0.5), w * 0.36, paint);
-        canvas.drawLine(Offset(w * 0.5, h * 0.3), Offset(w * 0.5, h * 0.55), paint);
-        canvas.drawCircle(Offset(w * 0.5, h * 0.68), 1.2, paint..style = PaintingStyle.fill);
+        canvas.drawLine(
+          Offset(w * 0.5, h * 0.3),
+          Offset(w * 0.5, h * 0.55),
+          paint,
+        );
+        canvas.drawCircle(
+          Offset(w * 0.5, h * 0.68),
+          1.2,
+          paint..style = PaintingStyle.fill,
+        );
       case MdgIconKind.keyboard:
         canvas.drawRRect(
           RRect.fromRectAndRadius(
@@ -912,8 +998,16 @@ class _IconPainter extends CustomPainter {
           );
         }
       case MdgIconKind.menu:
-        canvas.drawLine(Offset(w * 0.2, h * 0.4), Offset(w * 0.8, h * 0.4), paint);
-        canvas.drawLine(Offset(w * 0.2, h * 0.6), Offset(w * 0.8, h * 0.6), paint);
+        canvas.drawLine(
+          Offset(w * 0.2, h * 0.4),
+          Offset(w * 0.8, h * 0.4),
+          paint,
+        );
+        canvas.drawLine(
+          Offset(w * 0.2, h * 0.6),
+          Offset(w * 0.8, h * 0.6),
+          paint,
+        );
       case MdgIconKind.refresh:
         canvas.drawArc(
           Rect.fromLTWH(w * 0.2, h * 0.2, w * 0.6, h * 0.6),
@@ -924,9 +1018,11 @@ class _IconPainter extends CustomPainter {
         );
         canvas.drawPoints(
           PointMode.lines,
-          [Offset(w * 0.78, h * 0.12), Offset(w * 0.82, h * 0.35), Offset(w * 0.6, h * 0.3)]
-              .map((o) => Offset(o.dx, o.dy))
-              .toList(),
+          [
+            Offset(w * 0.78, h * 0.12),
+            Offset(w * 0.82, h * 0.35),
+            Offset(w * 0.6, h * 0.3),
+          ].map((o) => Offset(o.dx, o.dy)).toList(),
           paint,
         );
       case MdgIconKind.trash:
@@ -937,26 +1033,46 @@ class _IconPainter extends CustomPainter {
           ),
           paint,
         );
-        canvas.drawLine(Offset(w * 0.15, h * 0.3), Offset(w * 0.85, h * 0.3), paint);
-        canvas.drawLine(Offset(w * 0.4, h * 0.22), Offset(w * 0.6, h * 0.22), paint);
+        canvas.drawLine(
+          Offset(w * 0.15, h * 0.3),
+          Offset(w * 0.85, h * 0.3),
+          paint,
+        );
+        canvas.drawLine(
+          Offset(w * 0.4, h * 0.22),
+          Offset(w * 0.6, h * 0.22),
+          paint,
+        );
       case MdgIconKind.info:
         canvas.drawCircle(Offset(w * 0.5, h * 0.5), w * 0.36, paint);
-        canvas.drawCircle(Offset(w * 0.5, h * 0.35), 1.2, paint..style = PaintingStyle.fill);
-        canvas.drawLine(Offset(w * 0.5, h * 0.48), Offset(w * 0.5, h * 0.66), paint);
+        canvas.drawCircle(
+          Offset(w * 0.5, h * 0.35),
+          1.2,
+          paint..style = PaintingStyle.fill,
+        );
+        canvas.drawLine(
+          Offset(w * 0.5, h * 0.48),
+          Offset(w * 0.5, h * 0.66),
+          paint,
+        );
       case MdgIconKind.chevronRight:
         canvas.drawPoints(
           PointMode.lines,
-          [const Offset(10, 6), const Offset(16, 12), const Offset(10, 18)]
-              .map((o) => Offset(o.dx * w / 22, o.dy * h / 22))
-              .toList(),
+          [
+            const Offset(10, 6),
+            const Offset(16, 12),
+            const Offset(10, 18),
+          ].map((o) => Offset(o.dx * w / 22, o.dy * h / 22)).toList(),
           paint,
         );
       case MdgIconKind.check:
         canvas.drawPoints(
           PointMode.lines,
-          [const Offset(4, 12), const Offset(10, 18), const Offset(20, 6)]
-              .map((o) => Offset(o.dx * w / 24, o.dy * h / 24))
-              .toList(),
+          [
+            const Offset(4, 12),
+            const Offset(10, 18),
+            const Offset(20, 6),
+          ].map((o) => Offset(o.dx * w / 24, o.dy * h / 24)).toList(),
           paint,
         );
     }
@@ -982,7 +1098,12 @@ class _IconPainter extends CustomPainter {
 
 /// Barra superior da tela: voltar + título + subtítulo (sem AppBar).
 class MdgTopBar extends StatelessWidget {
-  const MdgTopBar({required this.title, this.subtitle, this.actions = const [], super.key});
+  const MdgTopBar({
+    required this.title,
+    this.subtitle,
+    this.actions = const [],
+    super.key,
+  });
 
   final String title;
   final String? subtitle;
@@ -992,7 +1113,12 @@ class MdgTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = MdgTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(MdgSpacing.l, MdgSpacing.l, MdgSpacing.xl, MdgSpacing.m),
+      padding: const EdgeInsets.fromLTRB(
+        MdgSpacing.l,
+        MdgSpacing.l,
+        MdgSpacing.xl,
+        MdgSpacing.m,
+      ),
       child: Row(
         children: [
           MdgIconButton(
@@ -1007,7 +1133,10 @@ class MdgTopBar extends StatelessWidget {
               children: [
                 Text(title, style: theme.text.title),
                 if (subtitle != null)
-                  Text(subtitle!, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                  Text(
+                    subtitle!,
+                    style: theme.text.bodyDim.copyWith(fontSize: 13),
+                  ),
               ],
             ),
           ),
@@ -1029,7 +1158,10 @@ class ScaffoldMessengerShim {
         right: 0,
         child: Center(
           child: MdgSurface(
-            padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.m),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MdgSpacing.l,
+              vertical: MdgSpacing.m,
+            ),
             child: Text(message, style: MdgTheme.of(context).text.body),
           ),
         ),

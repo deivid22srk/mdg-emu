@@ -20,8 +20,12 @@ void main() {
   installFakeBridge();
 
   Future<void> loadFonts() async {
-    final regular = await rootBundle.load('assets/fonts/InstrumentSans-Regular.ttf');
-    final semibold = await rootBundle.load('assets/fonts/InstrumentSans-SemiBold.ttf');
+    final regular = await rootBundle.load(
+      'assets/fonts/InstrumentSans-Regular.ttf',
+    );
+    final semibold = await rootBundle.load(
+      'assets/fonts/InstrumentSans-SemiBold.ttf',
+    );
     final loader = FontLoader('InstrumentSans')
       ..addFont(Future.value(regular))
       ..addFont(Future.value(semibold));
@@ -92,10 +96,7 @@ void main() {
     var tapped = false;
     await tester.pumpWidget(
       wrapInScope(
-        MdgRowItem(
-          label: 'linha',
-          onTap: () => tapped = true,
-        ),
+        MdgRowItem(label: 'linha', onTap: () => tapped = true),
         loadedSettings(),
       ),
     );
@@ -124,12 +125,7 @@ void main() {
     var last = 0.0;
     await tester.pumpWidget(
       wrapInScope(
-        MdgSlider(
-          value: 0.5,
-          min: 0,
-          max: 1,
-          onChanged: (v) => last = v,
-        ),
+        MdgSlider(value: 0.5, min: 0, max: 1, onChanged: (v) => last = v),
         loadedSettings(),
       ),
     );

@@ -10,8 +10,9 @@ import '../library/library_models.dart';
 import 'settings_models.dart';
 
 /// Preferências decodificadas — fonte única para toda a UI.
-final settingsProvider =
-    NotifierProvider<SettingsNotifier, AppSettingsState>(SettingsNotifier.new);
+final settingsProvider = NotifierProvider<SettingsNotifier, AppSettingsState>(
+  SettingsNotifier.new,
+);
 
 class SettingsNotifier extends Notifier<AppSettingsState> {
   @override
@@ -50,7 +51,8 @@ class SettingsNotifier extends Notifier<AppSettingsState> {
   Future<void> setTouchControlsEnabled(bool v) =>
       MdgBridge.instance.setTouchControlsEnabled(v);
 
-  Future<void> setTouchOpacity(double v) => MdgBridge.instance.setTouchOpacity(v);
+  Future<void> setTouchOpacity(double v) =>
+      MdgBridge.instance.setTouchOpacity(v);
 
   Future<void> setTouchScale(double v) => MdgBridge.instance.setTouchScale(v);
 
@@ -82,7 +84,9 @@ class SettingsNotifier extends Notifier<AppSettingsState> {
   Future<void> setGameOverride(String key, GameOverridesData? override) =>
       MdgBridge.instance.setGameOverrideJson(
         key,
-        override == null || override.isEmpty ? null : jsonEncode(override.toJson()),
+        override == null || override.isEmpty
+            ? null
+            : jsonEncode(override.toJson()),
       );
 
   Future<void> toggleFavorite(String key) =>
@@ -112,22 +116,24 @@ final statsProvider = StreamProvider<StatsData>(
 );
 
 StatsData _toStats(StatsDto dto) => StatsData(
-      fps: dto.fps,
-      instructions: dto.instructions,
-      frames: dto.frames,
-      jit: dto.jit,
-    );
+  fps: dto.fps,
+  instructions: dto.instructions,
+  frames: dto.frames,
+  jit: dto.jit,
+);
 
 /// Gamepads físicos conectados.
 final gamepadsProvider = StreamProvider<List<GamepadDevice>>(
-  (ref) => MdgBridge.instance.gamepadsStream
-      .map((devices) => devices.map(GamepadDevice.fromDto).toList(growable: false)),
+  (ref) => MdgBridge.instance.gamepadsStream.map(
+    (devices) => devices.map(GamepadDevice.fromDto).toList(growable: false),
+  ),
 );
 
 /// Sonda do controle físico.
 final probeProvider = StreamProvider<ProbeEvent>(
-  (ref) => MdgBridge.instance.probeStream
-      .map((dto) => ProbeEvent(label: dto.label, detail: dto.detail)),
+  (ref) => MdgBridge.instance.probeStream.map(
+    (dto) => ProbeEvent(label: dto.label, detail: dto.detail),
+  ),
 );
 
 /// Estado da instalação de jogos.
@@ -136,20 +142,20 @@ final installProvider = StreamProvider<InstallStateData>(
 );
 
 InstallStateData _toInstall(InstallProgressDto dto) => InstallStateData(
-      state: dto.state,
-      itemName: dto.itemName,
-      estimateGameBytes: dto.estimateGameBytes,
-      estimateNeedsBytes: dto.estimateNeedsBytes,
-      estimateFreeBytes: dto.estimateFreeBytes,
-      phase: dto.phase,
-      bytesDone: dto.bytesDone,
-      bytesTotal: dto.bytesTotal,
-      filesDone: dto.filesDone,
-      filesTotal: dto.filesTotal,
-      keepSource: dto.keepSource,
-      resultDir: dto.resultDir,
-      error: dto.error,
-    );
+  state: dto.state,
+  itemName: dto.itemName,
+  estimateGameBytes: dto.estimateGameBytes,
+  estimateNeedsBytes: dto.estimateNeedsBytes,
+  estimateFreeBytes: dto.estimateFreeBytes,
+  phase: dto.phase,
+  bytesDone: dto.bytesDone,
+  bytesTotal: dto.bytesTotal,
+  filesDone: dto.filesDone,
+  filesTotal: dto.filesTotal,
+  keepSource: dto.keepSource,
+  resultDir: dto.resultDir,
+  error: dto.error,
+);
 
 /// Estado da conversão CUE/BIN → ISO.
 final convertProvider = StreamProvider<ConvertStateData>(
@@ -157,18 +163,18 @@ final convertProvider = StreamProvider<ConvertStateData>(
 );
 
 ConvertStateData _toConvert(ConvertStateDto dto) => ConvertStateData(
-      state: dto.state,
-      sourceName: dto.sourceName,
-      detectedName: dto.detectedName,
-      gameName: dto.gameName,
-      outputName: dto.outputName,
-      hasCover: dto.hasCover,
-      coverResizing: dto.coverResizing,
-      phase: dto.phase,
-      bytesDone: dto.bytesDone,
-      bytesTotal: dto.bytesTotal,
-      error: dto.error,
-    );
+  state: dto.state,
+  sourceName: dto.sourceName,
+  detectedName: dto.detectedName,
+  gameName: dto.gameName,
+  outputName: dto.outputName,
+  hasCover: dto.hasCover,
+  coverResizing: dto.coverResizing,
+  phase: dto.phase,
+  bytesDone: dto.bytesDone,
+  bytesTotal: dto.bytesTotal,
+  error: dto.error,
+);
 
 /// Erro do driver Turnip.
 final driverErrorProvider = StreamProvider<String?>(

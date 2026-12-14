@@ -89,45 +89,45 @@ class AppSettingsState {
   final Map<String, String> exeOverrides;
 
   static AppSettingsState initial() => const AppSettingsState(
-        loaded: false,
-        onboardingDone: false,
-        themeMode: ThemeModeData.system,
-        languageTag: null,
-        cpuMode: 'jit',
-        fpsLimit: 60,
-        resolution: 'native',
-        showFps: true,
-        touchControls: true,
-        touchOpacity: 0.55,
-        touchScale: 1,
-        leftHanded: false,
-        haptics: true,
-        analogSticks: true,
-        gamepadEnabled: true,
-        gameFolderUri: null,
-        lastExe: null,
-        customDriverPath: null,
-        customDriverName: null,
-        favorites: {},
-        recentGames: [],
-        recentFolders: [],
-        controlMode: 'gamepad',
-        touchMouseMode: 'trackpad',
-        touchMouseSensitivity: 1,
-        touchMouseAcceleration: 0,
-        touchMouseButtons: false,
-        leftStickKeys: 'off',
-        keyboardLayoutJson: null,
-        gamepadLayoutJson: null,
-        profiles: [],
-        activeByMode: {},
-        activeByGame: {},
-        physicalButtons: {},
-        physicalSticks: {},
-        activeGamepadId: -1,
-        gameOverrides: {},
-        exeOverrides: {},
-      );
+    loaded: false,
+    onboardingDone: false,
+    themeMode: ThemeModeData.system,
+    languageTag: null,
+    cpuMode: 'jit',
+    fpsLimit: 60,
+    resolution: 'native',
+    showFps: true,
+    touchControls: true,
+    touchOpacity: 0.55,
+    touchScale: 1,
+    leftHanded: false,
+    haptics: true,
+    analogSticks: true,
+    gamepadEnabled: true,
+    gameFolderUri: null,
+    lastExe: null,
+    customDriverPath: null,
+    customDriverName: null,
+    favorites: {},
+    recentGames: [],
+    recentFolders: [],
+    controlMode: 'gamepad',
+    touchMouseMode: 'trackpad',
+    touchMouseSensitivity: 1,
+    touchMouseAcceleration: 0,
+    touchMouseButtons: false,
+    leftStickKeys: 'off',
+    keyboardLayoutJson: null,
+    gamepadLayoutJson: null,
+    profiles: [],
+    activeByMode: {},
+    activeByGame: {},
+    physicalButtons: {},
+    physicalSticks: {},
+    activeGamepadId: -1,
+    gameOverrides: {},
+    exeOverrides: {},
+  );
 
   factory AppSettingsState.fromJson(String raw) {
     final map = jsonDecode(raw) as Map<String, dynamic>;
@@ -146,7 +146,9 @@ class AppSettingsState {
       loaded: true,
       onboardingDone: boolOf('onboardingDone', false),
       themeMode: ThemeModeDataX.fromId(strOf('themeMode', 'system')),
-      languageTag: map['languageTag'] is String ? map['languageTag'] as String : null,
+      languageTag: map['languageTag'] is String
+          ? map['languageTag'] as String
+          : null,
       cpuMode: strOf('cpuMode', 'jit'),
       fpsLimit: intOf('fpsLimit', 60),
       resolution: strOf('resolution', 'native'),
@@ -158,10 +160,16 @@ class AppSettingsState {
       haptics: boolOf('haptics', true),
       analogSticks: boolOf('analogSticks', true),
       gamepadEnabled: boolOf('gamepadEnabled', true),
-      gameFolderUri: map['gameFolderUri'] is String ? map['gameFolderUri'] as String : null,
+      gameFolderUri: map['gameFolderUri'] is String
+          ? map['gameFolderUri'] as String
+          : null,
       lastExe: map['lastExe'] is String ? map['lastExe'] as String : null,
-      customDriverPath: map['customDriverPath'] is String ? map['customDriverPath'] as String : null,
-      customDriverName: map['customDriverName'] is String ? map['customDriverName'] as String : null,
+      customDriverPath: map['customDriverPath'] is String
+          ? map['customDriverPath'] as String
+          : null,
+      customDriverName: map['customDriverName'] is String
+          ? map['customDriverName'] as String
+          : null,
       favorites: listOf('favorites').toSet(),
       recentGames: listOf('recentGames'),
       recentFolders: listOf('recentFolders'),
@@ -171,8 +179,12 @@ class AppSettingsState {
       touchMouseAcceleration: doubleOf('touchMouseAcceleration', 0),
       touchMouseButtons: boolOf('touchMouseButtons', false),
       leftStickKeys: strOf('leftStickKeys', 'off'),
-      keyboardLayoutJson: map['keyboardLayout'] is String ? map['keyboardLayout'] as String : null,
-      gamepadLayoutJson: map['gamepadLayout'] is String ? map['gamepadLayout'] as String : null,
+      keyboardLayoutJson: map['keyboardLayout'] is String
+          ? map['keyboardLayout'] as String
+          : null,
+      gamepadLayoutJson: map['gamepadLayout'] is String
+          ? map['gamepadLayout'] as String
+          : null,
       profiles: (map['profiles'] as List<dynamic>? ?? const [])
           .map(ControlProfileData.fromJson)
           .toList(growable: false),
@@ -180,13 +192,22 @@ class AppSettingsState {
           .cast<String, String>(),
       activeByGame: (map['activeByGame'] as Map<String, dynamic>? ?? const {})
           .cast<String, String>(),
-      physicalButtons: (map['physicalMapping']?['buttons'] as Map<String, dynamic>? ?? const {})
-          .map((k, v) => MapEntry(int.parse(k), v is num ? v.toInt() : -1)),
-      physicalSticks: (map['physicalMapping']?['sticks'] as Map<String, dynamic>? ?? const {})
-          .map((k, v) => MapEntry(k, v is num ? v.toInt() : -1)),
+      physicalButtons:
+          (map['physicalMapping']?['buttons'] as Map<String, dynamic>? ??
+                  const {})
+              .map((k, v) => MapEntry(int.parse(k), v is num ? v.toInt() : -1)),
+      physicalSticks:
+          (map['physicalMapping']?['sticks'] as Map<String, dynamic>? ??
+                  const {})
+              .map((k, v) => MapEntry(k, v is num ? v.toInt() : -1)),
       activeGamepadId: intOf('activeGamepadId', -1),
       gameOverrides: (map['gameOverrides'] as Map<String, dynamic>? ?? const {})
-          .map((k, v) => MapEntry(k, GameOverridesData.fromJson(v as Map<String, dynamic>))),
+          .map(
+            (k, v) => MapEntry(
+              k,
+              GameOverridesData.fromJson(v as Map<String, dynamic>),
+            ),
+          ),
       exeOverrides: (map['exeOverrides'] as Map<String, dynamic>? ?? const {})
           .cast<String, String>(),
     );
@@ -211,7 +232,8 @@ class AppSettingsState {
       touchMouseAcceleration: touchMouseAcceleration,
       touchMouseButtons: touchMouseButtons,
       leftStickKeys: override?.leftStickKeys ?? leftStickKeys,
-      cmdlineArgs: (override?.cmdlineArgs != null &&
+      cmdlineArgs:
+          (override?.cmdlineArgs != null &&
               override!.cmdlineArgs!.trim().isNotEmpty)
           ? override.cmdlineArgs!
           : EffectiveSettings.defaultCmdlineArgs(gameKey),
@@ -248,12 +270,17 @@ class GameOverridesData {
   final String? gamepadLayoutJson;
 
   factory GameOverridesData.fromJson(Map<String, dynamic> map) {
-    String? strOrNull(String key) => map[key] is String ? map[key] as String : null;
+    String? strOrNull(String key) =>
+        map[key] is String ? map[key] as String : null;
     return GameOverridesData(
       cpuMode: strOrNull('cpuMode'),
-      fpsLimit: map['fpsLimit'] is num ? (map['fpsLimit'] as num).toInt() : null,
+      fpsLimit: map['fpsLimit'] is num
+          ? (map['fpsLimit'] as num).toInt()
+          : null,
       resolution: strOrNull('resolution'),
-      touchScale: map['touchScale'] is num ? (map['touchScale'] as num).toDouble() : null,
+      touchScale: map['touchScale'] is num
+          ? (map['touchScale'] as num).toDouble()
+          : null,
       cmdlineArgs: strOrNull('cmdlineArgs'),
       controlMode: strOrNull('controlMode'),
       leftStickKeys: strOrNull('leftStickKeys'),
@@ -283,31 +310,30 @@ class GameOverridesData {
     String? leftStickKeys,
     String? keyboardLayoutJson,
     String? gamepadLayoutJson,
-  }) =>
-      GameOverridesData(
-        cpuMode: cpuMode ?? this.cpuMode,
-        fpsLimit: fpsLimit ?? this.fpsLimit,
-        resolution: resolution ?? this.resolution,
-        touchScale: touchScale ?? this.touchScale,
-        cmdlineArgs: cmdlineArgs ?? this.cmdlineArgs,
-        controlMode: controlMode ?? this.controlMode,
-        leftStickKeys: leftStickKeys ?? this.leftStickKeys,
-        keyboardLayoutJson: keyboardLayoutJson ?? this.keyboardLayoutJson,
-        gamepadLayoutJson: gamepadLayoutJson ?? this.gamepadLayoutJson,
-      );
+  }) => GameOverridesData(
+    cpuMode: cpuMode ?? this.cpuMode,
+    fpsLimit: fpsLimit ?? this.fpsLimit,
+    resolution: resolution ?? this.resolution,
+    touchScale: touchScale ?? this.touchScale,
+    cmdlineArgs: cmdlineArgs ?? this.cmdlineArgs,
+    controlMode: controlMode ?? this.controlMode,
+    leftStickKeys: leftStickKeys ?? this.leftStickKeys,
+    keyboardLayoutJson: keyboardLayoutJson ?? this.keyboardLayoutJson,
+    gamepadLayoutJson: gamepadLayoutJson ?? this.gamepadLayoutJson,
+  );
 
   /// Serializa de volta para o host (`setGameOverrideJson`).
   Map<String, dynamic> toJson() => {
-        'cpuMode': cpuMode,
-        'fpsLimit': fpsLimit,
-        'resolution': resolution,
-        'touchScale': touchScale,
-        'cmdlineArgs': cmdlineArgs,
-        'controlMode': controlMode,
-        'leftStickKeys': leftStickKeys,
-        'keyboardLayout': keyboardLayoutJson,
-        'gamepadLayout': gamepadLayoutJson,
-      };
+    'cpuMode': cpuMode,
+    'fpsLimit': fpsLimit,
+    'resolution': resolution,
+    'touchScale': touchScale,
+    'cmdlineArgs': cmdlineArgs,
+    'controlMode': controlMode,
+    'leftStickKeys': leftStickKeys,
+    'keyboardLayout': keyboardLayoutJson,
+    'gamepadLayout': gamepadLayoutJson,
+  };
 }
 
 /// Configuração efetiva já resolvida (espelho de EffectiveSettings).
@@ -381,7 +407,9 @@ class ControlProfileData {
       id: map['id'] as String,
       name: map['name'] as String,
       mode: map['mode'] as String,
-      cursorSpeed: map['cursorSpeed'] is num ? (map['cursorSpeed'] as num).toDouble() : 1,
+      cursorSpeed: map['cursorSpeed'] is num
+          ? (map['cursorSpeed'] as num).toDouble()
+          : 1,
       elements: (map['elements'] as List<dynamic>? ?? const [])
           .map(ControlElementData.fromJson)
           .toList(growable: false),
@@ -439,18 +467,18 @@ class ControlElementData {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'type': type,
-        'shape': shape,
-        'x': x,
-        'y': y,
-        'scale': scale,
-        'opacity': opacity,
-        'label': label,
-        'toggle': toggle,
-        'visible': visible,
-        'bindings': bindings.map((b) => b.toJson()).toList(),
-      };
+    'id': id,
+    'type': type,
+    'shape': shape,
+    'x': x,
+    'y': y,
+    'scale': scale,
+    'opacity': opacity,
+    'label': label,
+    'toggle': toggle,
+    'visible': visible,
+    'bindings': bindings.map((b) => b.toJson()).toList(),
+  };
 
   ControlElementData copyWith({
     double? x,
@@ -462,20 +490,19 @@ class ControlElementData {
     bool? visible,
     String? shape,
     List<ControlBindingData>? bindings,
-  }) =>
-      ControlElementData(
-        id: id,
-        type: type,
-        shape: shape ?? this.shape,
-        x: x ?? this.x,
-        y: y ?? this.y,
-        scale: scale ?? this.scale,
-        opacity: opacity ?? this.opacity,
-        label: label ?? this.label,
-        toggle: toggle ?? this.toggle,
-        visible: visible ?? this.visible,
-        bindings: bindings ?? this.bindings,
-      );
+  }) => ControlElementData(
+    id: id,
+    type: type,
+    shape: shape ?? this.shape,
+    x: x ?? this.x,
+    y: y ?? this.y,
+    scale: scale ?? this.scale,
+    opacity: opacity ?? this.opacity,
+    label: label ?? this.label,
+    toggle: toggle ?? this.toggle,
+    visible: visible ?? this.visible,
+    bindings: bindings ?? this.bindings,
+  );
 }
 
 /// Uma ligação de um elemento (tecla DIK ou ação do gamepad).
@@ -499,5 +526,9 @@ class ControlBindingData {
     );
   }
 
-  Map<String, dynamic> toJson() => {'target': target, 'code': code, 'label': label};
+  Map<String, dynamic> toJson() => {
+    'target': target,
+    'code': code,
+    'label': label,
+  };
 }

@@ -61,7 +61,10 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
             if (game != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.xl),
-                child: Text(loc.profilesForGame(game.name), style: theme.text.bodyDim),
+                child: Text(
+                  loc.profilesForGame(game.name),
+                  style: theme.text.bodyDim,
+                ),
               )
             else
               Padding(
@@ -72,60 +75,67 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
               child: profiles == null && _error == null
                   ? const Center(child: MdgProgressLine())
                   : profiles == null
-                      ? MdgEmptyState(
-                          title: loc.errorGenericTitle,
-                          body: _error ?? '',
-                          actionLabel: loc.actionRetry,
-                          onAction: _reload,
-                        )
-                      : ListView(
-                          padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
-                          children: [
-                            MdgSectionTitle(loc.settingsControls),
-                            MdgSurface(
-                              child: profiles.profiles.isEmpty
-                                  ? MdgRowItem(
-                                      label: loc.profilesEmptyTitle,
-                                      description: loc.profilesEmptyBody,
-                                    )
-                                  : Column(
-                                      children: [
-                                        for (final (i, profile) in profiles.profiles.indexed) ...[
-                                          MdgRowItem(
-                                            label: profile.name,
-                                            description: _subtitle(loc, profile),
-                                            onTap: () => Navigator.of(context).pushNamed(
+                  ? MdgEmptyState(
+                      title: loc.errorGenericTitle,
+                      body: _error ?? '',
+                      actionLabel: loc.actionRetry,
+                      onAction: _reload,
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(
+                        MdgSpacing.xl,
+                        0,
+                        MdgSpacing.xl,
+                        120,
+                      ),
+                      children: [
+                        MdgSectionTitle(loc.settingsControls),
+                        MdgSurface(
+                          child: profiles.profiles.isEmpty
+                              ? MdgRowItem(
+                                  label: loc.profilesEmptyTitle,
+                                  description: loc.profilesEmptyBody,
+                                )
+                              : Column(
+                                  children: [
+                                    for (final (i, profile)
+                                        in profiles.profiles.indexed) ...[
+                                      MdgRowItem(
+                                        label: profile.name,
+                                        description: _subtitle(loc, profile),
+                                        onTap: () => Navigator.of(context)
+                                            .pushNamed(
                                               Routes.controlEditor(profile.id),
                                             ),
-                                            trailing: _ActiveBadge(
-                                              profile: profile,
-                                              profiles: profiles,
-                                              gameKey: gameKey,
-                                              settings: settings,
-                                            ),
-                                          ),
-                                          if (i != profiles.profiles.length - 1)
-                                            const MdgDivider(indent: MdgSpacing.l),
-                                        ],
-                                      ],
-                                    ),
+                                        trailing: _ActiveBadge(
+                                          profile: profile,
+                                          profiles: profiles,
+                                          gameKey: gameKey,
+                                          settings: settings,
+                                        ),
+                                      ),
+                                      if (i != profiles.profiles.length - 1)
+                                        const MdgDivider(indent: MdgSpacing.l),
+                                    ],
+                                  ],
+                                ),
+                        ),
+                        const SizedBox(height: MdgSpacing.l),
+                        Row(
+                          children: [
+                            MdgSecondaryButton(
+                              onPressed: () => _createProfile(context),
+                              child: Text(loc.profilesCreate),
                             ),
-                            const SizedBox(height: MdgSpacing.l),
-                            Row(
-                              children: [
-                                MdgSecondaryButton(
-                                  onPressed: () => _createProfile(context),
-                                  child: Text(loc.profilesCreate),
-                                ),
-                                const SizedBox(width: MdgSpacing.m),
-                                MdgSecondaryButton(
-                                  onPressed: MdgBridge.instance.importProfile,
-                                  child: Text(loc.profilesImport),
-                                ),
-                              ],
+                            const SizedBox(width: MdgSpacing.m),
+                            MdgSecondaryButton(
+                              onPressed: MdgBridge.instance.importProfile,
+                              child: Text(loc.profilesImport),
                             ),
                           ],
                         ),
+                      ],
+                    ),
             ),
           ],
         ),
@@ -139,11 +149,11 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
   }
 
   String _modeLabel(AppLoc loc, String mode) => switch (mode) {
-        'gamepad' => loc.profilesModeGamepad,
-        'keyboard' => loc.profilesModeKeyboard,
-        'keyboard_as_gamepad' => loc.profilesModeKeyboardAsGamepad,
-        _ => mode,
-      };
+    'gamepad' => loc.profilesModeGamepad,
+    'keyboard' => loc.profilesModeKeyboard,
+    'keyboard_as_gamepad' => loc.profilesModeKeyboardAsGamepad,
+    _ => mode,
+  };
 
   Future<void> _createProfile(BuildContext context) async {
     final loc = AppLoc.of(context);
@@ -185,12 +195,12 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
       },
     );
     if (confirmed == true && nameController.text.trim().isNotEmpty) {
-      final profiles = ProfilesData.fromDto(await MdgBridge.instance.getProfiles());
+      final profiles = ProfilesData.fromDto(
+        await MdgBridge.instance.getProfiles(),
+      );
       // Criar = salvar um perfil novo com id gerado no Dart (host valida).
       final id = 'profile-${DateTime.now().millisecondsSinceEpoch}';
-      final source = profiles.profiles.isEmpty
-          ? null
-          : profiles.profiles.first;
+      final source = profiles.profiles.isEmpty ? null : profiles.profiles.first;
       final newProfile = ControlProfileData(
         id: id,
         name: nameController.text.trim(),
@@ -198,7 +208,9 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
         cursorSpeed: 1,
         elements: source?.elements ?? const [],
       );
-      await MdgBridge.instance.saveProfileJson(encodeControlProfile(newProfile));
+      await MdgBridge.instance.saveProfileJson(
+        encodeControlProfile(newProfile),
+      );
       await _reload();
     }
   }
@@ -221,13 +233,14 @@ class _ActiveBadge extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = MdgTheme.of(context);
     final loc = AppLoc.of(context);
-    final activeForGame = gameKey != null && profiles.activeByGame[gameKey] == profile.id;
+    final activeForGame =
+        gameKey != null && profiles.activeByGame[gameKey] == profile.id;
     final activeGlobal = profiles.activeByMode[profile.mode] == profile.id;
     final badge = activeForGame
         ? loc.profilesActiveGame
         : activeGlobal
-            ? loc.profilesActiveGlobal
-            : null;
+        ? loc.profilesActiveGlobal
+        : null;
     if (badge == null) return const SizedBox(width: 48);
     return MdgTap(
       onTap: () async {
@@ -240,15 +253,23 @@ class _ActiveBadge extends ConsumerWidget {
         }
       },
       builder: (pressed) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.m, vertical: MdgSpacing.xs),
+        padding: const EdgeInsets.symmetric(
+          horizontal: MdgSpacing.m,
+          vertical: MdgSpacing.xs,
+        ),
         decoration: BoxDecoration(
           border: Border.all(color: theme.colors.accent),
           borderRadius: BorderRadius.circular(MdgRadii.s),
-          color: pressed ? theme.colors.accent.withValues(alpha: 0.12) : Colors2.transparent,
+          color: pressed
+              ? theme.colors.accent.withValues(alpha: 0.12)
+              : Colors2.transparent,
         ),
         child: Text(
           badge,
-          style: theme.text.body.copyWith(fontSize: 11, color: theme.colors.accent),
+          style: theme.text.body.copyWith(
+            fontSize: 11,
+            color: theme.colors.accent,
+          ),
         ),
       ),
     );
@@ -257,27 +278,27 @@ class _ActiveBadge extends ConsumerWidget {
 
 /// Serializa um perfil no formato do host (`encodeControlProfile`).
 String encodeControlProfile(ControlProfileData profile) => jsonEncode({
-      'id': profile.id,
-      'name': profile.name,
-      'mode': profile.mode,
-      'cursor': profile.cursorSpeed,
-      'elements': [
-        for (final e in profile.elements)
-          {
-            'id': e.id,
-            'type': e.type,
-            'shape': e.shape,
-            'x': e.x,
-            'y': e.y,
-            'scale': e.scale,
-            'opacity': e.opacity,
-            'label': e.label,
-            'toggle': e.toggle,
-            'visible': e.visible,
-            'bindings': [
-              for (final b in e.bindings)
-                {'target': b.target, 'code': b.code, 'label': b.label},
-            ],
-          },
-      ],
-    });
+  'id': profile.id,
+  'name': profile.name,
+  'mode': profile.mode,
+  'cursor': profile.cursorSpeed,
+  'elements': [
+    for (final e in profile.elements)
+      {
+        'id': e.id,
+        'type': e.type,
+        'shape': e.shape,
+        'x': e.x,
+        'y': e.y,
+        'scale': e.scale,
+        'opacity': e.opacity,
+        'label': e.label,
+        'toggle': e.toggle,
+        'visible': e.visible,
+        'bindings': [
+          for (final b in e.bindings)
+            {'target': b.target, 'code': b.code, 'label': b.label},
+        ],
+      },
+  ],
+});

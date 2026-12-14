@@ -73,15 +73,14 @@ List<KeyboardAsGamepadKey> _buildKeys() {
     KeyboardAsGamepadAction action,
     double centerXDp,
     double centerYDp,
-  ) =>
-      KeyboardAsGamepadKey(
-        dik: dik,
-        keyLabel: keyLabel,
-        padLabel: padLabel,
-        action: action,
-        x: centerXDp / layoutReferenceWidth,
-        y: centerYDp / layoutReferenceHeight,
-      );
+  ) => KeyboardAsGamepadKey(
+    dik: dik,
+    keyLabel: keyLabel,
+    padLabel: padLabel,
+    action: action,
+    x: centerXDp / layoutReferenceWidth,
+    y: centerYDp / layoutReferenceHeight,
+  );
 
   return [
     // Ombros nos cantos superiores.
@@ -89,7 +88,14 @@ List<KeyboardAsGamepadKey> _buildKeys() {
     key(Dik.e, 'E', 'RB', const KgButton(EmuInput.shoulderR), 760, 104),
     // Sistema no centro da faixa superior.
     key(Dik.escape, 'ESC', 'SELECT', const KgButton(EmuInput.select), 346, 104),
-    key(Dik.returnKey, 'ENTER', 'START', const KgButton(EmuInput.start), 454, 104),
+    key(
+      Dik.returnKey,
+      'ENTER',
+      'START',
+      const KgButton(EmuInput.start),
+      454,
+      104,
+    ),
     // Analógico esquerdo: cruz W/A/S/D no canto inferior esquerdo.
     key(Dik.w, 'W', 'LS↑', const KgStickLeft(StickDirection.up), 110, 176),
     key(Dik.a, 'A', 'LS←', const KgStickLeft(StickDirection.left), 56, 230),
@@ -116,10 +122,7 @@ final Map<int, KeyboardAsGamepadKey> keyboardAsGamepadKeysByDik = {
 /// Converte teclas do perfil teclado-como-gamepad em chamadas de gamepad.
 /// Espelho de `ui/components/KeyboardAsGamepadMapper.kt`.
 class KeyboardAsGamepadMapper {
-  KeyboardAsGamepadMapper({
-    required this._onInput,
-    required this._onAxis,
-  });
+  KeyboardAsGamepadMapper({required this._onInput, required this._onAxis});
 
   final void Function(int control, bool pressed) _onInput;
   final void Function(int stick, double x, double y) _onAxis;
@@ -133,10 +136,14 @@ class KeyboardAsGamepadMapper {
     final action = entry.action;
     switch (action) {
       case KgButton(:final emuInput):
-        pressed ? _pressedButtons.add(emuInput) : _pressedButtons.remove(emuInput);
+        pressed
+            ? _pressedButtons.add(emuInput)
+            : _pressedButtons.remove(emuInput);
         _onInput(emuInput, pressed);
       case KgStickLeft(:final direction):
-        pressed ? _pressedStick.add(direction) : _pressedStick.remove(direction);
+        pressed
+            ? _pressedStick.add(direction)
+            : _pressedStick.remove(direction);
         final (x, y) = keyboardAsGamepadAxis(_pressedStick);
         _onAxis(EmuInput.stickLeft, x, y);
     }

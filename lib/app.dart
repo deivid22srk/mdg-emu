@@ -72,8 +72,8 @@ class _MdgAppState extends ConsumerState<MdgApp> with WidgetsBindingObserver {
             child: !settings.loaded
                 ? const BootScreen()
                 : !settings.onboardingDone
-                    ? const OnboardingScreen()
-                    : child ?? const SizedBox.shrink(),
+                ? const OnboardingScreen()
+                : child ?? const SizedBox.shrink(),
           ),
         ),
         localizationsDelegates: [

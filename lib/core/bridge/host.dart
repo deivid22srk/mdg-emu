@@ -16,8 +16,7 @@ class MdgBridge {
   bool _eventsRegistered = false;
   bool _bootstrapped = false;
 
-  final _settingsController =
-      StreamController<AppSettingsEvent>.broadcast();
+  final _settingsController = StreamController<AppSettingsEvent>.broadcast();
   final _libraryController = StreamController<LibraryDto>.broadcast();
   final _sessionController = StreamController<SessionDto>.broadcast();
   final _statsController = StreamController<StatsDto>.broadcast();
@@ -129,21 +128,27 @@ class MdgBridge {
   Future<void> setFpsLimit(int fps) => _host.setFpsLimit(fps);
   Future<void> setResolution(String r) => _host.setResolution(r);
   Future<void> setShowFps(bool v) => _host.setShowFps(v);
-  Future<void> setTouchControlsEnabled(bool v) => _host.setTouchControlsEnabled(v);
+  Future<void> setTouchControlsEnabled(bool v) =>
+      _host.setTouchControlsEnabled(v);
   Future<void> setTouchOpacity(double v) => _host.setTouchOpacity(v);
   Future<void> setTouchScale(double v) => _host.setTouchScale(v);
   Future<void> setLeftHanded(bool v) => _host.setLeftHanded(v);
   Future<void> setHaptics(bool v) => _host.setHaptics(v);
-  Future<void> setAnalogSticksEnabled(bool v) => _host.setAnalogSticksEnabled(v);
+  Future<void> setAnalogSticksEnabled(bool v) =>
+      _host.setAnalogSticksEnabled(v);
   Future<void> setGamepadEnabled(bool v) => _host.setGamepadEnabled(v);
   Future<void> setControlMode(String mode) => _host.setControlMode(mode);
   Future<void> setTouchMouseMode(String mode) => _host.setTouchMouseMode(mode);
-  Future<void> setTouchMouseSensitivity(double v) => _host.setTouchMouseSensitivity(v);
-  Future<void> setTouchMouseAcceleration(double v) => _host.setTouchMouseAcceleration(v);
+  Future<void> setTouchMouseSensitivity(double v) =>
+      _host.setTouchMouseSensitivity(v);
+  Future<void> setTouchMouseAcceleration(double v) =>
+      _host.setTouchMouseAcceleration(v);
   Future<void> setTouchMouseButtons(bool v) => _host.setTouchMouseButtons(v);
   Future<void> setLeftStickKeys(String map) => _host.setLeftStickKeys(map);
-  Future<void> setKeyboardLayoutJson(String? json) => _host.setKeyboardLayoutJson(json);
-  Future<void> setGamepadLayoutJson(String? json) => _host.setGamepadLayoutJson(json);
+  Future<void> setKeyboardLayoutJson(String? json) =>
+      _host.setKeyboardLayoutJson(json);
+  Future<void> setGamepadLayoutJson(String? json) =>
+      _host.setGamepadLayoutJson(json);
   Future<void> resetBehavior() => _host.resetBehavior();
 
   Future<void> scanLibrary() => _host.scanLibrary();
@@ -159,13 +164,16 @@ class MdgBridge {
   Future<void> pickDriverZip() => _host.pickDriverZip();
   Future<void> clearCustomDriver() => _host.clearCustomDriver();
 
-  Future<void> requestInstall(String relativePath) => _host.requestInstall(relativePath);
-  Future<void> setInstallKeepSource(bool keep) => _host.setInstallKeepSource(keep);
+  Future<void> requestInstall(String relativePath) =>
+      _host.requestInstall(relativePath);
+  Future<void> setInstallKeepSource(bool keep) =>
+      _host.setInstallKeepSource(keep);
   Future<void> confirmInstall() => _host.confirmInstall();
   Future<void> cancelInstall() => _host.cancelInstall();
   Future<void> dismissInstall() => _host.dismissInstall();
 
-  Future<void> requestConvert(String relativePath) => _host.requestConvert(relativePath);
+  Future<void> requestConvert(String relativePath) =>
+      _host.requestConvert(relativePath);
   Future<void> setConvertName(String name) => _host.setConvertName(name);
   Future<void> pickConvertCover() => _host.pickConvertCover();
   Future<void> removeConvertCover() => _host.removeConvertCover();
@@ -174,16 +182,20 @@ class MdgBridge {
   Future<void> retryConvert() => _host.retryConvert();
   Future<void> dismissConvert() => _host.dismissConvert();
 
-  Future<void> prepareGame(String relativeExe) => _host.prepareGame(relativeExe);
+  Future<void> prepareGame(String relativeExe) =>
+      _host.prepareGame(relativeExe);
   Future<void> pauseGame() => _host.pauseGame();
   Future<void> resumeGame() => _host.resumeGame();
   Future<void> stopGame() => _host.stopGame();
   Future<void> updateFpsLimit(int fps) => _host.updateFpsLimit(fps);
 
-  Future<void> sendInput(int control, bool pressed) => _host.sendInput(control, pressed);
-  Future<void> sendAxis(int stick, double x, double y) => _host.sendAxis(stick, x, y);
+  Future<void> sendInput(int control, bool pressed) =>
+      _host.sendInput(control, pressed);
+  Future<void> sendAxis(int stick, double x, double y) =>
+      _host.sendAxis(stick, x, y);
   Future<void> sendKey(int dik, bool pressed) => _host.sendKey(dik, pressed);
-  Future<void> sendInjectedKey(int dik, bool pressed) => _host.sendInjectedKey(dik, pressed);
+  Future<void> sendInjectedKey(int dik, bool pressed) =>
+      _host.sendInjectedKey(dik, pressed);
   Future<void> sendMouseMove(int dx, int dy) => _host.sendMouseMove(dx, dy);
   Future<void> sendMouseAbs(int x, int y) => _host.sendMouseAbs(x, y);
   Future<void> sendMouseButton(int index, bool pressed) =>
@@ -191,8 +203,10 @@ class MdgBridge {
   Future<void> sendMouseWheel(int notches) => _host.sendMouseWheel(notches);
   Future<void> hapticTick() => _host.hapticTick();
 
-  Future<void> setGamepadUiCapture(bool active) => _host.setGamepadUiCapture(active);
-  Future<void> setGamepadProbeActive(bool active) => _host.setGamepadProbeActive(active);
+  Future<void> setGamepadUiCapture(bool active) =>
+      _host.setGamepadUiCapture(active);
+  Future<void> setGamepadProbeActive(bool active) =>
+      _host.setGamepadProbeActive(active);
   Future<void> setBindingCaptureActive(bool active) =>
       _host.setBindingCaptureActive(active);
   Future<void> startAxisCapture(int stick, int axisIndex) =>
@@ -214,7 +228,8 @@ class MdgBridge {
       _host.setActiveProfile(profileId, gameKey);
   Future<void> clearGameActiveProfile(String gameKey) =>
       _host.clearGameActiveProfile(gameKey);
-  Future<void> exportProfile(String profileId) => _host.exportProfile(profileId);
+  Future<void> exportProfile(String profileId) =>
+      _host.exportProfile(profileId);
   Future<void> importProfile() => _host.importProfile();
   Future<LayoutsDto> getEffectiveLayouts(String gameKey, String mode) =>
       _host.getEffectiveLayouts(gameKey, mode);
@@ -225,6 +240,7 @@ class MdgBridge {
   Future<void> setGameMode(bool active) => _host.setGameMode(active);
   Future<void> setEditorMode(bool active) => _host.setEditorMode(active);
 }
+
 /// Uma entrada física observada pela sonda (tela de controle físico).
 class ProbeEvent {
   const ProbeEvent({required this.label, this.detail});
@@ -265,7 +281,10 @@ class InstallStateData {
   final String? resultDir;
   final String? error;
 
-  static const InstallStateData idle = InstallStateData(state: 'idle', itemName: '');
+  static const InstallStateData idle = InstallStateData(
+    state: 'idle',
+    itemName: '',
+  );
 }
 
 /// Estado da conversão CUE/BIN → ISO (espelho de ConvertStateDto).
@@ -326,13 +345,15 @@ class _MdgFlutterApiImpl implements MdgFlutterApi {
   void onStats(StatsDto stats) => _bridge._onStats(stats);
 
   @override
-  void onGamepadsChanged(List<DeviceDto> devices) => _bridge._onGamepads(devices);
+  void onGamepadsChanged(List<DeviceDto> devices) =>
+      _bridge._onGamepads(devices);
 
   @override
   void onProbe(ProbeDto probe) => _bridge._onProbe(probe);
 
   @override
-  void onInstallChanged(InstallProgressDto install) => _bridge._onInstall(install);
+  void onInstallChanged(InstallProgressDto install) =>
+      _bridge._onInstall(install);
 
   @override
   void onConvertChanged(ConvertStateDto convert) => _bridge._onConvert(convert);
@@ -347,7 +368,8 @@ class _MdgFlutterApiImpl implements MdgFlutterApi {
   void onFolderPicked(String? uri) => _bridge._onFolderPicked(uri);
 
   @override
-  void onDriverPicked(DriverResultDto result) => _bridge._onDriverPicked(result);
+  void onDriverPicked(DriverResultDto result) =>
+      _bridge._onDriverPicked(result);
 
   @override
   void onProfileImported(bool ok) => _bridge._onProfileImported(ok);

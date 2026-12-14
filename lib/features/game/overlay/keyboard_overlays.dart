@@ -20,80 +20,77 @@ class MdgKeyboardOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-      builder: (context, constraints) {
-        final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
-        final children = <Widget>[];
-        for (final element in elements) {
-          if (!element.visible || element.type != 'button') continue;
-          if (element.bindings.isEmpty) continue;
-          final binding = element.bindings.first;
-          if (binding.target != 'key') continue;
-          final size = base * element.scale;
-          children.add(
-            Positioned(
-              left: element.x * constraints.maxWidth - (size * element.scale) / 2,
-              top: element.y * constraints.maxHeight - size / 2,
-              width: size * element.scale,
-              height: size,
-              child: _KeyCap(
-                label: element.label,
-                code: binding.code,
-                opacity: effective.touchOpacity,
-                haptics: effective.haptics,
-                toggle: element.toggle,
-                shape: element.shape,
-              ),
+    builder: (context, constraints) {
+      final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
+      final children = <Widget>[];
+      for (final element in elements) {
+        if (!element.visible || element.type != 'button') continue;
+        if (element.bindings.isEmpty) continue;
+        final binding = element.bindings.first;
+        if (binding.target != 'key') continue;
+        final size = base * element.scale;
+        children.add(
+          Positioned(
+            left: element.x * constraints.maxWidth - (size * element.scale) / 2,
+            top: element.y * constraints.maxHeight - size / 2,
+            width: size * element.scale,
+            height: size,
+            child: _KeyCap(
+              label: element.label,
+              code: binding.code,
+              opacity: effective.touchOpacity,
+              haptics: effective.haptics,
+              toggle: element.toggle,
+              shape: element.shape,
             ),
-          );
-        }
-        return Stack(children: children);
-      },
-    );
+          ),
+        );
+      }
+      return Stack(children: children);
+    },
+  );
 }
 
 /// Teclado-como-gamepad: teclas fixas que disparam botões/eixos do gamepad.
 class MdgKeyboardAsGamepadOverlay extends StatelessWidget {
-  const MdgKeyboardAsGamepadOverlay({
-    required this.effective,
-    super.key,
-  });
+  const MdgKeyboardAsGamepadOverlay({required this.effective, super.key});
 
   final EffectiveSettings effective;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-      builder: (context, constraints) {
-        final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
-        final mapper = KeyboardAsGamepadMapper(
-          onInput: MdgBridge.instance.sendInput,
-          onAxis: MdgBridge.instance.sendAxis,
-        );
-        final children = <Widget>[];
-        for (final key in keyboardAsGamepadKeys) {
-          final size = base * key.size;
-          children.add(
-            Positioned(
-              left: key.x * constraints.maxWidth - size / 2,
-              top: key.y * constraints.maxHeight - size / 2,
-              width: size,
-              height: size,
-              child: _KeyCap(
-                label: key.keyLabel,
-                subLabel: key.padLabel,
-                code: key.dik,
-                opacity: effective.touchOpacity,
-                haptics: effective.haptics,
-                toggle: false,
-                shape: 'circle',
-                onSend: mapper.onKey,
-                dispose: mapper.releaseAll,
-              ),
+    builder: (context, constraints) {
+      final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
+      final mapper = KeyboardAsGamepadMapper(
+        onInput: MdgBridge.instance.sendInput,
+        onAxis: MdgBridge.instance.sendAxis,
+      );
+      final children = <Widget>[];
+      for (final key in keyboardAsGamepadKeys) {
+        final size = base * key.size;
+        children.add(
+          Positioned(
+            left: key.x * constraints.maxWidth - size / 2,
+            top: key.y * constraints.maxHeight - size / 2,
+            width: size,
+            height: size,
+            child: _KeyCap(
+              label: key.keyLabel,
+              subLabel: key.padLabel,
+              code: key.dik,
+              opacity: effective.touchOpacity,
+              haptics: effective.haptics,
+              toggle: false,
+              shape: 'circle',
+              onSend: mapper.onKey,
+              dispose: mapper.releaseAll,
             ),
-          );
-        }
-        return Stack(children: children);
-      },
-    );
+          ),
+        );
+      }
+      return Stack(children: children);
+    },
+  );
 }
 
 /// Uma tecla: press/release com ponteiro bruto; sustenta enquanto segurado.
@@ -161,9 +158,12 @@ class _KeyCapState extends State<_KeyCap> {
           duration: const Duration(milliseconds: 90),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            shape: widget.shape == 'circle' ? BoxShape.circle : BoxShape.rectangle,
-            borderRadius:
-                widget.shape == 'circle' ? null : BorderRadius.circular(MdgRadii.s),
+            shape: widget.shape == 'circle'
+                ? BoxShape.circle
+                : BoxShape.rectangle,
+            borderRadius: widget.shape == 'circle'
+                ? null
+                : BorderRadius.circular(MdgRadii.s),
             border: Border.all(
               color: active
                   ? theme.colors.accent.withValues(alpha: widget.opacity)
@@ -189,7 +189,9 @@ class _KeyCapState extends State<_KeyCap> {
                 Text(
                   widget.subLabel!,
                   style: theme.text.label.copyWith(
-                    color: theme.colors.accent.withValues(alpha: widget.opacity),
+                    color: theme.colors.accent.withValues(
+                      alpha: widget.opacity,
+                    ),
                     fontSize: 9,
                   ),
                 ),

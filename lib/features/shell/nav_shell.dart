@@ -32,7 +32,12 @@ class NavShell extends StatelessWidget {
               child: Column(
                 children: [
                   const SizedBox(height: MdgSpacing.xxl),
-                  Text('MDG', style: theme.text.title.copyWith(color: theme.colors.accent)),
+                  Text(
+                    'MDG',
+                    style: theme.text.title.copyWith(
+                      color: theme.colors.accent,
+                    ),
+                  ),
                   const SizedBox(height: MdgSpacing.xxl),
                   for (final (route, icon) in destinations)
                     _NavItem(
@@ -109,13 +114,13 @@ class _NavItem extends StatelessWidget {
     final color = selected ? theme.colors.accent : theme.colors.textDim;
     return MdgTap(
       onTap: () {
-        Navigator.of(context).pushNamedAndRemoveUntil(
-          route,
-          (route) => route.isFirst,
-        );
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil(route, (route) => route.isFirst);
       },
       builder: (pressed) => Container(
-        color: pressed ? theme.colors.surfaceHigh.withValues(alpha: 0.4) : Colors2.transparent,
+        color: pressed
+            ? theme.colors.surfaceHigh.withValues(alpha: 0.4)
+            : Colors2.transparent,
         padding: EdgeInsets.symmetric(
           vertical: vertical ? MdgSpacing.m : MdgSpacing.s,
           horizontal: MdgSpacing.s,

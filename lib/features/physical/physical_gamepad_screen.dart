@@ -62,10 +62,18 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
       child: SafeArea(
         child: Column(
           children: [
-            MdgTopBar(title: loc.physicalGamepadTitle, subtitle: loc.controlsSubtitle),
+            MdgTopBar(
+              title: loc.physicalGamepadTitle,
+              subtitle: loc.controlsSubtitle,
+            ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSectionTitle(loc.physicalGamepadDevices),
                   MdgSurface(
@@ -74,7 +82,9 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                         MdgRowItem(
                           label: loc.physicalGamepadAuto,
                           onTap: () => setAutoGamepad(-1),
-                          trailing: MdgRadioDot(selected: settings.activeGamepadId == -1),
+                          trailing: MdgRadioDot(
+                            selected: settings.activeGamepadId == -1,
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         if (gamepads.isEmpty)
@@ -84,19 +94,25 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                             MdgRowItem(
                               label: device.name,
                               description: loc.controlsGamepadId(device.id),
-                              onTap: () => MdgBridge.instance.setActiveGamepad(device.id),
+                              onTap: () => MdgBridge.instance.setActiveGamepad(
+                                device.id,
+                              ),
                               trailing: settings.activeGamepadId == device.id
                                   ? Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(loc.physicalGamepadActive, style: theme.text.label),
+                                        Text(
+                                          loc.physicalGamepadActive,
+                                          style: theme.text.label,
+                                        ),
                                         const SizedBox(width: MdgSpacing.s),
                                         const MdgRadioDot(selected: true),
                                       ],
                                     )
                                   : const MdgRadioDot(selected: false),
                             ),
-                            if (i != gamepads.length - 1) const MdgDivider(indent: MdgSpacing.l),
+                            if (i != gamepads.length - 1)
+                              const MdgDivider(indent: MdgSpacing.l),
                           ],
                       ],
                     ),
@@ -111,21 +127,31 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                             value: _keyCodeLabel(settings, control),
                             onTap: () => _captureButton(context, control),
                             trailing: _capturingButtonControl == control
-                                ? Text(loc.physicalGamepadListening, style: theme.text.label)
+                                ? Text(
+                                    loc.physicalGamepadListening,
+                                    style: theme.text.label,
+                                  )
                                 : MdgIcon(
                                     MdgIconKind.chevronRight,
                                     size: 16,
                                     color: theme.colors.textDim,
                                   ),
                           ),
-                          if (i != _buttons.length - 1) const MdgDivider(indent: MdgSpacing.l),
+                          if (i != _buttons.length - 1)
+                            const MdgDivider(indent: MdgSpacing.l),
                         ],
                       ],
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-                    child: Text(loc.physicalGamepadTriggersNote, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MdgSpacing.l,
+                      vertical: MdgSpacing.s,
+                    ),
+                    child: Text(
+                      loc.physicalGamepadTriggersNote,
+                      style: theme.text.bodyDim.copyWith(fontSize: 13),
+                    ),
                   ),
                   MdgSectionTitle(loc.physicalGamepadAxes),
                   MdgSurface(
@@ -145,7 +171,9 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                               ),
                               value: _axisCodeLabel(settings, stick, j),
                               onTap: () => _captureAxis(stick, j),
-                              trailing: (_capturingStick == stick && _capturingAxisIndex == j)
+                              trailing:
+                                  (_capturingStick == stick &&
+                                      _capturingAxisIndex == j)
                                   ? Text(
                                       loc.physicalGamepadListeningAxis,
                                       style: theme.text.label,
@@ -165,8 +193,7 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                   MdgSecondaryButton(
                     onPressed: () => ref
                         .read(settingsProvider.notifier)
-                        .resetBehavior() // restaura também o mapeamento
-                    ,
+                        .resetBehavior(), // restaura também o mapeamento
                     child: Text(loc.physicalGamepadReset),
                   ),
                   MdgSectionTitle(loc.physicalGamepadTest),
@@ -180,7 +207,9 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
                             Expanded(
                               child: Text(
                                 loc.physicalGamepadTestHint,
-                                style: theme.text.bodyDim.copyWith(fontSize: 13),
+                                style: theme.text.bodyDim.copyWith(
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
                             MdgSwitch(
@@ -220,20 +249,20 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
   }
 
   String _buttonLabel(AppLoc loc, int control) => switch (control) {
-        EmuInput.dpadUp => loc.physicalButtonDpadUp,
-        EmuInput.dpadDown => loc.physicalButtonDpadDown,
-        EmuInput.dpadLeft => loc.physicalButtonDpadLeft,
-        EmuInput.dpadRight => loc.physicalButtonDpadRight,
-        EmuInput.buttonA => loc.physicalButtonA,
-        EmuInput.buttonB => loc.physicalButtonB,
-        EmuInput.buttonX => loc.physicalButtonX,
-        EmuInput.buttonY => loc.physicalButtonY,
-        EmuInput.shoulderL => loc.physicalButtonShoulderL,
-        EmuInput.shoulderR => loc.physicalButtonShoulderR,
-        EmuInput.start => loc.physicalButtonStart,
-        EmuInput.select => loc.physicalButtonSelect,
-        _ => '$control',
-      };
+    EmuInput.dpadUp => loc.physicalButtonDpadUp,
+    EmuInput.dpadDown => loc.physicalButtonDpadDown,
+    EmuInput.dpadLeft => loc.physicalButtonDpadLeft,
+    EmuInput.dpadRight => loc.physicalButtonDpadRight,
+    EmuInput.buttonA => loc.physicalButtonA,
+    EmuInput.buttonB => loc.physicalButtonB,
+    EmuInput.buttonX => loc.physicalButtonX,
+    EmuInput.buttonY => loc.physicalButtonY,
+    EmuInput.shoulderL => loc.physicalButtonShoulderL,
+    EmuInput.shoulderR => loc.physicalButtonShoulderR,
+    EmuInput.start => loc.physicalButtonStart,
+    EmuInput.select => loc.physicalButtonSelect,
+    _ => '$control',
+  };
 
   String _keyCodeLabel(AppSettingsState settings, int control) {
     final keyCode = settings.physicalButtons[control] ?? -1;
@@ -248,18 +277,18 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
   }
 
   String _axisName(int axis) => switch (axis) {
-        0 => 'X',
-        1 => 'Y',
-        2 => 'Z',
-        3 => 'RZ',
-        12 => 'X (RX)',
-        13 => 'Y (RY)',
-        15 => 'HAT X',
-        16 => 'HAT Y',
-        17 => 'L trigger',
-        18 => 'R trigger',
-        _ => '$axis',
-      };
+    0 => 'X',
+    1 => 'Y',
+    2 => 'Z',
+    3 => 'RZ',
+    12 => 'X (RX)',
+    13 => 'Y (RY)',
+    15 => 'HAT X',
+    16 => 'HAT Y',
+    17 => 'L trigger',
+    18 => 'R trigger',
+    _ => '$axis',
+  };
 
   /// Captura de botão: liga a sonda; a próxima tecla capturável vincula.
   Future<void> _captureButton(BuildContext context, int control) async {
@@ -298,7 +327,9 @@ class _PhysicalGamepadScreenState extends ConsumerState<PhysicalGamepadScreen> {
     });
     await MdgBridge.instance.startAxisCapture(stick, axisIndex);
     Future<void>.delayed(const Duration(seconds: 8), () {
-      if (mounted && _capturingStick == stick && _capturingAxisIndex == axisIndex) {
+      if (mounted &&
+          _capturingStick == stick &&
+          _capturingAxisIndex == axisIndex) {
         setState(() {
           _capturingStick = null;
           _capturingAxisIndex = null;

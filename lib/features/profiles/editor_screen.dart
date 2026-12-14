@@ -87,9 +87,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     semanticLabel: loc.actionBack,
                   ),
                   const SizedBox(width: MdgSpacing.s),
-                  Expanded(
-                    child: Text(profile.name, style: theme.text.title),
-                  ),
+                  Expanded(child: Text(profile.name, style: theme.text.title)),
                   MdgIconButton(
                     onPressed: () => setState(() => _showGrid = !_showGrid),
                     icon: const MdgIcon(MdgIconKind.settings),
@@ -107,17 +105,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l),
-              child: Text(loc.controlEditorHint, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+              child: Text(
+                loc.controlEditorHint,
+                style: theme.text.bodyDim.copyWith(fontSize: 13),
+              ),
             ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) => Stack(
-                    children: [
-                      if (_showGrid) _grid(theme),
-                      for (final element in profile.elements)
-                        _element(context, theme, profile, element, constraints),
-                    ],
-                  ),
+                  children: [
+                    if (_showGrid) _grid(theme),
+                    for (final element in profile.elements)
+                      _element(context, theme, profile, element, constraints),
+                  ],
+                ),
               ),
             ),
             Padding(
@@ -134,11 +135,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _grid(MdgTheme theme) => IgnorePointer(
-      child: CustomPaint(
-        painter: _GridPainter(theme.colors.border),
-        child: const SizedBox.expand(),
-      ),
-    );
+    child: CustomPaint(
+      painter: _GridPainter(theme.colors.border),
+      child: const SizedBox.expand(),
+    ),
+  );
 
   Widget _element(
     BuildContext context,
@@ -175,10 +176,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ny = (ny / step).roundToDouble() * step;
           setState(() {
             _profile = _profile!.withElement(
-              element.copyWith(
-                x: nx.clamp(0.0, 1.0),
-                y: ny.clamp(0.0, 1.0),
-              ),
+              element.copyWith(x: nx.clamp(0.0, 1.0), y: ny.clamp(0.0, 1.0)),
             );
           });
         },
@@ -188,16 +186,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           if (moved != null) await _save(moved);
         },
         onTap: () {
-          Navigator.of(context).pushNamed(
-            'controlElement/${profile.id}/${element.id}',
-          ).then((_) => _load());
+          Navigator.of(context)
+              .pushNamed('controlElement/${profile.id}/${element.id}')
+              .then((_) => _load());
         },
         child: Container(
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            shape: element.shape == 'circle' ? BoxShape.circle : BoxShape.rectangle,
-            borderRadius:
-                element.shape == 'circle' ? null : BorderRadius.circular(MdgRadii.s),
+            shape: element.shape == 'circle'
+                ? BoxShape.circle
+                : BoxShape.rectangle,
+            borderRadius: element.shape == 'circle'
+                ? null
+                : BorderRadius.circular(MdgRadii.s),
             border: Border.all(
               color: _draggingId == element.id
                   ? theme.colors.accent
@@ -208,7 +209,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
           child: Text(
             element.label.isEmpty ? '?' : element.label,
-            style: theme.text.body.copyWith(fontSize: 12, color: theme.colors.textDim),
+            style: theme.text.body.copyWith(
+              fontSize: 12,
+              color: theme.colors.textDim,
+            ),
           ),
         ),
       ),
@@ -233,7 +237,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
     await _save(profile.withElement(element));
     if (!context.mounted) return;
-    await Navigator.of(context).pushNamed('controlElement/${profile.id}/${element.id}');
+    await Navigator.of(context)
+        .pushNamed('controlElement/${profile.id}/${element.id}');
     await _load();
   }
 
@@ -273,7 +278,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
     if (confirmed == true && _profile != null) {
       // O host resolve o padrão do modo; pedimos o layout efetivo e salvamos.
-      final dto = await MdgBridge.instance.getEffectiveLayouts('', _profile!.mode);
+      final dto = await MdgBridge.instance.getEffectiveLayouts(
+        '',
+        _profile!.mode,
+      );
       final restored = LayoutsData.fromDto(dto).profile;
       final withId = ControlProfileData(
         id: _profile!.id,
@@ -288,7 +296,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 }
 
 extension _ProfileX on ControlProfileData {
-  ControlProfileData withElement(ControlElementData updated) => ControlProfileData(
+  ControlProfileData withElement(ControlElementData updated) =>
+      ControlProfileData(
         id: id,
         name: name,
         mode: mode,

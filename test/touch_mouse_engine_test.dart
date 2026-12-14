@@ -39,24 +39,23 @@ TouchMouseEngine _engine(
   int surfaceH = 500,
   int gameW = 640,
   int gameH = 480,
-}) =>
-    TouchMouseEngine(
-      config: TouchMouseConfig(
-        mode: mode,
-        sensitivity: sensitivity,
-        acceleration: acceleration,
-        tapSlopPx: 8,
-        doubleTapSlopPx: 16,
-        tapTimeoutMs: 400,
-        doubleTapTimeoutMs: 300,
-        scrollNotchPx: 64,
-        surfaceWidth: surfaceW,
-        surfaceHeight: surfaceH,
-        gameWidth: gameW,
-        gameHeight: gameH,
-      ),
-      output: output,
-    );
+}) => TouchMouseEngine(
+  config: TouchMouseConfig(
+    mode: mode,
+    sensitivity: sensitivity,
+    acceleration: acceleration,
+    tapSlopPx: 8,
+    doubleTapSlopPx: 16,
+    tapTimeoutMs: 400,
+    doubleTapTimeoutMs: 300,
+    scrollNotchPx: 64,
+    surfaceWidth: surfaceW,
+    surfaceHeight: surfaceH,
+    gameWidth: gameW,
+    gameHeight: gameH,
+  ),
+  output: output,
+);
 
 TouchPointer _p(int id, double x, double y) => TouchPointer(id: id, x: x, y: y);
 
@@ -65,15 +64,21 @@ void main() {
     test('trackpad move emite delta com a escala do jogo', () {
       final out = _RecordingOutput();
       final e = _engine(out); // escala 640/1000 = 0.64
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 10, [_p(1, 600.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 10, [
+        _p(1, 600.toDouble(), 250.toDouble()),
+      ]);
       expect(out.moves, [(64, 0)]);
     });
 
     test('movimentos lentos acumulam sub-pixel', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       var t = 10;
       for (var i = 1; i <= 5; i++) {
         e.process(TouchMouseAction.move, t, [_p(1, (500 + i).toDouble(), 250)]);
@@ -87,8 +92,12 @@ void main() {
     test('sensibilidade multiplica o delta', () {
       final out = _RecordingOutput();
       final e = _engine(out, sensitivity: 2);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 10, [_p(1, 600.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 10, [
+        _p(1, 600.toDouble(), 250.toDouble()),
+      ]);
       // 100 × 0.64 × 2.0 = 128.
       expect(out.moves.single.$1, 128);
     });
@@ -96,61 +105,101 @@ void main() {
     test('aceleração ganha velocidade sem atraso', () {
       final out = _RecordingOutput();
       final e = _engine(out, acceleration: 1);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       // Rápido: 100 px em 10 ms = 10 px/ms → ganho 2.0 → 128.
-      e.process(TouchMouseAction.move, 10, [_p(1, 600.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.move, 10, [
+        _p(1, 600.toDouble(), 250.toDouble()),
+      ]);
       expect(out.moves.single.$1, 128);
       out.reset();
       final e2 = _engine(out, acceleration: 1);
-      e2.process(TouchMouseAction.down, 0, [_p(2, 500.toDouble(), 250.toDouble())]);
+      e2.process(TouchMouseAction.down, 0, [
+        _p(2, 500.toDouble(), 250.toDouble()),
+      ]);
       // Lento: 10 px em 100 ms = 0.1 px/ms → ganho ~1.033 → 7.
-      e2.process(TouchMouseAction.move, 100, [_p(2, 510.toDouble(), 250.toDouble())]);
+      e2.process(TouchMouseAction.move, 100, [
+        _p(2, 510.toDouble(), 250.toDouble()),
+      ]);
       expect(out.moves.single.$1, 7);
     });
 
     test('cursor não passa dos limites do jogo', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 10, [_p(1, 0.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 20, [_p(1, -10000.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 10, [
+        _p(1, 0.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 20, [
+        _p(1, -10000.toDouble(), 250.toDouble()),
+      ]);
       expect(e.cursorGuestX >= 0, isTrue);
-      e.process(TouchMouseAction.move, 30, [_p(1, 100000.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.move, 30, [
+        _p(1, 100000.toDouble(), 250.toDouble()),
+      ]);
       expect(e.cursorGuestX <= 639, isTrue);
     });
 
     test('toque curto clica esquerdo', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 100, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 100, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
     });
 
     test('movimento acima do slop não clica', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 10, [_p(1, 600.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 200, [_p(1, 600.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 10, [
+        _p(1, 600.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 200, [
+        _p(1, 600.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, isEmpty);
     });
 
     test('soltar depois do timeout não clica', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 500, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 500, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, isEmpty);
     });
 
     test('toque com dois dedos clica direito', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.pointerDown, 30, [_p(1, 500.toDouble(), 250.toDouble()), _p(2, 560.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.pointerUp, 60, [_p(2, 560.toDouble(), 250.toDouble()), _p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 70, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.pointerDown, 30, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+        _p(2, 560.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.pointerUp, 60, [
+        _p(2, 560.toDouble(), 250.toDouble()),
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 70, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, [(1, true), (1, false)]);
       expect(out.wheels, isEmpty);
     });
@@ -158,30 +207,58 @@ void main() {
     test('dois dedos arrastando roda com scroll natural', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.pointerDown, 10, [_p(1, 500.toDouble(), 250.toDouble()), _p(2, 560.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.move, 20, [_p(1, 500.toDouble(), 186.toDouble())]);
-      e.process(TouchMouseAction.move, 30, [_p(1, 500.toDouble(), 122.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.pointerDown, 10, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+        _p(2, 560.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 20, [
+        _p(1, 500.toDouble(), 186.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 30, [
+        _p(1, 500.toDouble(), 122.toDouble()),
+      ]);
       expect(out.wheels, [1, 1]);
-      e.process(TouchMouseAction.move, 40, [_p(1, 500.toDouble(), 54.toDouble())]);
+      e.process(TouchMouseAction.move, 40, [
+        _p(1, 500.toDouble(), 54.toDouble()),
+      ]);
       expect(out.wheels, [1, 1, 1]);
-      e.process(TouchMouseAction.pointerUp, 50, [_p(2, 560.toDouble(), 250.toDouble()), _p(1, 500.toDouble(), 54.toDouble())]);
-      e.process(TouchMouseAction.up, 60, [_p(1, 500.toDouble(), 54.toDouble())]);
+      e.process(TouchMouseAction.pointerUp, 50, [
+        _p(2, 560.toDouble(), 250.toDouble()),
+        _p(1, 500.toDouble(), 54.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 60, [
+        _p(1, 500.toDouble(), 54.toDouble()),
+      ]);
       expect(out.buttons, isEmpty);
     });
 
     test('duplo toque e segurar arrasta e solta', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 80, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 80, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
       out.reset();
-      e.process(TouchMouseAction.down, 150, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.down, 150, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true)]);
-      e.process(TouchMouseAction.move, 200, [_p(1, 550.toDouble(), 252.toDouble())]);
-      e.process(TouchMouseAction.move, 260, [_p(1, 600.toDouble(), 252.toDouble())]);
-      e.process(TouchMouseAction.up, 400, [_p(1, 600.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.move, 200, [
+        _p(1, 550.toDouble(), 252.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 260, [
+        _p(1, 600.toDouble(), 252.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 400, [
+        _p(1, 600.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
       expect(out.moves, isNotEmpty);
     });
@@ -189,33 +266,62 @@ void main() {
     test('cancel solta o botão do arrasto sem clique', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 80, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 80, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       out.reset();
-      e.process(TouchMouseAction.down, 150, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.down, 150, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true)]);
-      e.process(TouchMouseAction.cancel, 200, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.cancel, 200, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
       out.reset();
-      e.process(TouchMouseAction.up, 300, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.up, 300, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, isEmpty);
     });
 
     test('dedo extra não desloca o cursor e retarget sem salto', () {
       final out = _RecordingOutput();
       final e = _engine(out);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 80, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.down, 150, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 80, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.down, 150, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       out.reset();
-      e.process(TouchMouseAction.pointerDown, 160, [_p(1, 505.toDouble(), 252.toDouble()), _p(2, 800.toDouble(), 100.toDouble())]);
-      e.process(TouchMouseAction.move, 170, [_p(1, 505.toDouble(), 252.toDouble()), _p(2, 400.toDouble(), 300.toDouble())]);
+      e.process(TouchMouseAction.pointerDown, 160, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+        _p(2, 800.toDouble(), 100.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 170, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+        _p(2, 400.toDouble(), 300.toDouble()),
+      ]);
       expect(out.moves, isEmpty);
-      e.process(TouchMouseAction.pointerUp, 180, [_p(2, 400.toDouble(), 300.toDouble()), _p(1, 505.toDouble(), 252.toDouble())]);
-      e.process(TouchMouseAction.move, 190, [_p(2, 410.toDouble(), 300.toDouble())]);
+      e.process(TouchMouseAction.pointerUp, 180, [
+        _p(2, 400.toDouble(), 300.toDouble()),
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
+      e.process(TouchMouseAction.move, 190, [
+        _p(2, 410.toDouble(), 300.toDouble()),
+      ]);
       // Delta do dedo 2 a partir da posição dele: 10 px × 0.64 ≈ 6.
       expect(out.moves.single.$1, 6);
-      e.process(TouchMouseAction.up, 300, [_p(2, 410.toDouble(), 300.toDouble())]);
+      e.process(TouchMouseAction.up, 300, [
+        _p(2, 410.toDouble(), 300.toDouble()),
+      ]);
       expect(out.buttons, [(0, false)]);
     });
 
@@ -239,7 +345,9 @@ void main() {
       final (gx3, _) = e.mapToGuest(const Offset(0, 500));
       expect(gx3, closeTo(0, 0.01));
       // DOWN posiciona o cursor no ponto mapeado.
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 500.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 500.toDouble()),
+      ]);
       expect(out.abs.length, 1);
       final (ax, ay) = out.abs.single;
       expect(ax, 320);
@@ -249,15 +357,25 @@ void main() {
     test('modo absoluto também clica e arrasta', () {
       final out = _RecordingOutput();
       final e = _engine(out, mode: TouchMouseModeData.absolute);
-      e.process(TouchMouseAction.down, 0, [_p(1, 500.toDouble(), 250.toDouble())]);
-      e.process(TouchMouseAction.up, 80, [_p(1, 500.toDouble(), 250.toDouble())]);
+      e.process(TouchMouseAction.down, 0, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
+      e.process(TouchMouseAction.up, 80, [
+        _p(1, 500.toDouble(), 250.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
       out.reset();
-      e.process(TouchMouseAction.down, 150, [_p(1, 505.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.down, 150, [
+        _p(1, 505.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true)]);
-      e.process(TouchMouseAction.move, 200, [_p(1, 560.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.move, 200, [
+        _p(1, 560.toDouble(), 252.toDouble()),
+      ]);
       expect(out.abs.length, 1);
-      e.process(TouchMouseAction.up, 400, [_p(1, 560.toDouble(), 252.toDouble())]);
+      e.process(TouchMouseAction.up, 400, [
+        _p(1, 560.toDouble(), 252.toDouble()),
+      ]);
       expect(out.buttons, [(0, true), (0, false)]);
     });
   });

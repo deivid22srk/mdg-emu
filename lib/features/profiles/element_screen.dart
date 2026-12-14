@@ -12,7 +12,11 @@ import 'profiles_screen.dart' show encodeControlProfile;
 /// Tela de um elemento do perfil: aparência, comportamento, posição e
 /// ligações (capturar tecla/botão via sonda do host).
 class ElementScreen extends ConsumerStatefulWidget {
-  const ElementScreen({required this.profileId, required this.elementId, super.key});
+  const ElementScreen({
+    required this.profileId,
+    required this.elementId,
+    super.key,
+  });
 
   final String profileId;
   final String elementId;
@@ -33,7 +37,9 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
   }
 
   Future<void> _load() async {
-    final profiles = ProfilesData.fromDto(await MdgBridge.instance.getProfiles());
+    final profiles = ProfilesData.fromDto(
+      await MdgBridge.instance.getProfiles(),
+    );
     if (!mounted) return;
     ControlProfileData? profile;
     for (final p in profiles.profiles) {
@@ -94,10 +100,18 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
       child: SafeArea(
         child: Column(
           children: [
-            MdgTopBar(title: loc.controlElementAppearance, subtitle: element.id),
+            MdgTopBar(
+              title: loc.controlElementAppearance,
+              subtitle: element.id,
+            ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSectionTitle(loc.controlElementAppearance),
                   MdgSurface(
@@ -112,7 +126,11 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                         MdgRowItem(
                           label: loc.controlElementShape,
                           onTap: () => _saveElement(
-                            element.copyWith(shape: element.shape == 'circle' ? 'round_rect' : 'circle'),
+                            element.copyWith(
+                              shape: element.shape == 'circle'
+                                  ? 'round_rect'
+                                  : 'circle',
+                            ),
                           ),
                           value: element.shape == 'circle'
                               ? loc.controlShapeCircle
@@ -127,7 +145,8 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                               value: element.scale,
                               min: 0.5,
                               max: 4,
-                              onChanged: (v) => _saveElement(element.copyWith(scale: v)),
+                              onChanged: (v) =>
+                                  _saveElement(element.copyWith(scale: v)),
                             ),
                           ),
                         ),
@@ -140,7 +159,8 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                               value: element.opacity,
                               min: 0.15,
                               max: 1,
-                              onChanged: (v) => _saveElement(element.copyWith(opacity: v)),
+                              onChanged: (v) =>
+                                  _saveElement(element.copyWith(opacity: v)),
                             ),
                           ),
                         ),
@@ -162,7 +182,8 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                           description: loc.controlElementToggleSummary,
                           trailing: MdgSwitch(
                             value: element.toggle,
-                            onChanged: (v) => _saveElement(element.copyWith(toggle: v)),
+                            onChanged: (v) =>
+                                _saveElement(element.copyWith(toggle: v)),
                           ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
@@ -171,7 +192,8 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                           description: loc.controlElementVisibleSummary,
                           trailing: MdgSwitch(
                             value: element.visible,
-                            onChanged: (v) => _saveElement(element.copyWith(visible: v)),
+                            onChanged: (v) =>
+                                _saveElement(element.copyWith(visible: v)),
                           ),
                         ),
                       ],
@@ -184,7 +206,8 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
                         if (element.bindings.isEmpty)
                           MdgRowItem(label: loc.controlElementNoBindings)
                         else
-                          for (final (i, binding) in element.bindings.indexed) ...[
+                          for (final (i, binding)
+                              in element.bindings.indexed) ...[
                             MdgRowItem(
                               label: binding.label.isEmpty
                                   ? '${binding.target}:${binding.code}'
@@ -235,13 +258,16 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
   }
 
   String _typeLabel(AppLoc loc, String type) => switch (type) {
-        'button' => loc.controlTypeButton,
-        'stick' => loc.controlTypeStick,
-        'dpad' => loc.controlTypeDpad,
-        _ => type,
-      };
+    'button' => loc.controlTypeButton,
+    'stick' => loc.controlTypeStick,
+    'dpad' => loc.controlTypeDpad,
+    _ => type,
+  };
 
-  Future<void> _editLabel(BuildContext context, ControlElementData element) async {
+  Future<void> _editLabel(
+    BuildContext context,
+    ControlElementData element,
+  ) async {
     final loc = AppLoc.of(context);
     final controller = TextEditingController(text: element.label);
     final saved = await showMdgDialog<bool>(
@@ -256,7 +282,10 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
             children: [
               Text(loc.controlElementLabel, style: theme.text.title),
               const SizedBox(height: MdgSpacing.l),
-              MdgTextField(controller: controller, label: loc.controlElementLabel),
+              MdgTextField(
+                controller: controller,
+                label: loc.controlElementLabel,
+              ),
               const SizedBox(height: MdgSpacing.xl),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -294,7 +323,11 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
         element.copyWith(
           bindings: [
             ...element.bindings,
-            ControlBindingData(target: event.$1, code: event.$2, label: event.$3),
+            ControlBindingData(
+              target: event.$1,
+              code: event.$2,
+              label: event.$3,
+            ),
           ],
         ),
       );
@@ -325,10 +358,16 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
       ),
     );
     if (!mounted) return;
-    ScaffoldMessengerShim.show(context, loc.controlElementBindingClear(binding.label));
+    ScaffoldMessengerShim.show(
+      context,
+      loc.controlElementBindingClear(binding.label),
+    );
   }
 
-  Future<void> _confirmDelete(BuildContext context, ControlElementData element) async {
+  Future<void> _confirmDelete(
+    BuildContext context,
+    ControlElementData element,
+  ) async {
     final loc = AppLoc.of(context);
     final confirmed = await showMdgDialog<bool>(
       context: context,
@@ -342,7 +381,10 @@ class _ElementScreenState extends ConsumerState<ElementScreen> {
             children: [
               Text(loc.controlElementDeleteTitle, style: theme.text.title),
               const SizedBox(height: MdgSpacing.m),
-              Text(loc.controlElementDeleteText(element.label), style: theme.text.bodyDim),
+              Text(
+                loc.controlElementDeleteText(element.label),
+                style: theme.text.bodyDim,
+              ),
               const SizedBox(height: MdgSpacing.xl),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -392,7 +434,10 @@ class ScaffoldMessengerShim {
         right: 0,
         child: Center(
           child: MdgSurface(
-            padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.m),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MdgSpacing.l,
+              vertical: MdgSpacing.m,
+            ),
             child: Text(message, style: MdgTheme.of(context).text.body),
           ),
         ),

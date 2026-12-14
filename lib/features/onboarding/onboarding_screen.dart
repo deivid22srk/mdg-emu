@@ -37,7 +37,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final theme = MdgTheme.of(context);
     final loc = AppLoc.of(context);
     final settings = ref.watch(settingsProvider);
-    if (settings.gameFolderUri != null && _pickedFolder != settings.gameFolderUri) {
+    if (settings.gameFolderUri != null &&
+        _pickedFolder != settings.gameFolderUri) {
       _pickedFolder = settings.gameFolderUri;
     }
     const totalPages = 3;
@@ -79,7 +80,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   MdgPrimaryButton(
                     onPressed: _page == totalPages - 1 ? _finish : _next,
                     child: Text(
-                      _page == totalPages - 1 ? loc.onboardingFinish : loc.actionContinue,
+                      _page == totalPages - 1
+                          ? loc.onboardingFinish
+                          : loc.actionContinue,
                     ),
                   ),
                 ],
@@ -101,7 +104,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Future<void> _finish() async {
     await ref.read(settingsProvider.notifier).setOnboardingDone(true);
     if (!mounted) return;
-    Navigator.of(context).pushNamedAndRemoveUntil(Routes.library, (r) => r.isFirst);
+    Navigator.of(context)
+        .pushNamedAndRemoveUntil(Routes.library, (r) => r.isFirst);
   }
 }
 
@@ -208,7 +212,9 @@ class _FolderPage extends StatelessWidget {
                   folderLabel != null
                       ? loc.onboardingFolderSelectedLabel
                       : loc.onboardingNoFolder,
-                  style: folderLabel != null ? theme.text.body : theme.text.bodyDim,
+                  style: folderLabel != null
+                      ? theme.text.body
+                      : theme.text.bodyDim,
                 ),
                 if (folderLabel != null) ...[
                   const SizedBox(height: MdgSpacing.xs),
@@ -220,9 +226,15 @@ class _FolderPage extends StatelessWidget {
                   child: Text(loc.actionChooseFolder),
                 ),
                 const SizedBox(height: MdgSpacing.m),
-                Text(loc.onboardingFolderHint, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                Text(
+                  loc.onboardingFolderHint,
+                  style: theme.text.bodyDim.copyWith(fontSize: 13),
+                ),
                 const SizedBox(height: MdgSpacing.m),
-                Text(loc.onboardingPermissionAllFiles, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                Text(
+                  loc.onboardingPermissionAllFiles,
+                  style: theme.text.bodyDim.copyWith(fontSize: 13),
+                ),
               ],
             ),
           ),

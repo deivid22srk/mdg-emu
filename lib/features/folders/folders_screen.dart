@@ -25,7 +25,12 @@ class FoldersScreen extends ConsumerWidget {
             MdgTopBar(title: loc.foldersTitle, subtitle: loc.foldersSubtitle),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSectionTitle(loc.foldersCurrent),
                   MdgSurface(
@@ -54,7 +59,8 @@ class FoldersScreen extends ConsumerWidget {
                     MdgSurface(
                       child: Column(
                         children: [
-                          for (final (i, uri) in settings.recentFolders.indexed) ...[
+                          for (final (i, uri)
+                              in settings.recentFolders.indexed) ...[
                             MdgRowItem(
                               label: _prettyUri(uri),
                               value: i == 0 ? loc.foldersInUse : loc.foldersUse,
@@ -75,7 +81,10 @@ class FoldersScreen extends ConsumerWidget {
                       children: [
                         Text(loc.foldersHowtoBody, style: theme.text.bodyDim),
                         const SizedBox(height: MdgSpacing.m),
-                        Text(loc.foldersPermissionNote, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                        Text(
+                          loc.foldersPermissionNote,
+                          style: theme.text.bodyDim.copyWith(fontSize: 13),
+                        ),
                       ],
                     ),
                   ),

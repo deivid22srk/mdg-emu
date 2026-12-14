@@ -17,8 +17,16 @@ class SettingsScreen extends StatelessWidget {
     final theme = MdgTheme.of(context);
     final loc = AppLoc.of(context);
     final categories = (
-      (MdgIconKind.settings, loc.settingsAppearance, loc.settingsAppearanceSummary),
-      (MdgIconKind.gamepad, loc.settingsPerformance, loc.settingsPerformanceSummary),
+      (
+        MdgIconKind.settings,
+        loc.settingsAppearance,
+        loc.settingsAppearanceSummary,
+      ),
+      (
+        MdgIconKind.gamepad,
+        loc.settingsPerformance,
+        loc.settingsPerformanceSummary,
+      ),
       (MdgIconKind.library, loc.settingsVideo, loc.settingsVideoSummary),
       (MdgIconKind.gamepad, loc.settingsControls, loc.controlsSubtitle),
       (MdgIconKind.folder, loc.settingsSystem, loc.settingsSystemSummary),
@@ -31,7 +39,12 @@ class SettingsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, MdgSpacing.xl, MdgSpacing.xl, MdgSpacing.m),
+              padding: const EdgeInsets.fromLTRB(
+                MdgSpacing.xl,
+                MdgSpacing.xl,
+                MdgSpacing.xl,
+                MdgSpacing.m,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -43,7 +56,12 @@ class SettingsScreen extends StatelessWidget {
             ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   const SizedBox(height: MdgSpacing.m),
                   MdgSurface(
@@ -53,42 +71,52 @@ class SettingsScreen extends StatelessWidget {
                           icon: categories.$1.$1,
                           label: categories.$1.$2,
                           summary: categories.$1.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.appearance),
+                          onTap: () => _openCategory(
+                            context,
+                            SettingsCategory.appearance,
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         _CategoryRow(
                           icon: categories.$2.$1,
                           label: categories.$2.$2,
                           summary: categories.$2.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.performance),
+                          onTap: () => _openCategory(
+                            context,
+                            SettingsCategory.performance,
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         _CategoryRow(
                           icon: categories.$3.$1,
                           label: categories.$3.$2,
                           summary: categories.$3.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.video),
+                          onTap: () =>
+                              _openCategory(context, SettingsCategory.video),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         _CategoryRow(
                           icon: categories.$4.$1,
                           label: categories.$4.$2,
                           summary: categories.$4.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.controls),
+                          onTap: () =>
+                              _openCategory(context, SettingsCategory.controls),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         _CategoryRow(
                           icon: categories.$5.$1,
                           label: categories.$5.$2,
                           summary: categories.$5.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.system),
+                          onTap: () =>
+                              _openCategory(context, SettingsCategory.system),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         _CategoryRow(
                           icon: categories.$6.$1,
                           label: categories.$6.$2,
                           summary: categories.$6.$3,
-                          onTap: () => _openCategory(context, SettingsCategory.advanced),
+                          onTap: () =>
+                              _openCategory(context, SettingsCategory.advanced),
                         ),
                       ],
                     ),
@@ -117,14 +145,14 @@ enum SettingsCategory {
   advanced;
 
   static SettingsCategory? fromName(String name) => switch (name) {
-        'appearance' => appearance,
-        'performance' => performance,
-        'video' => video,
-        'controls' => controls,
-        'system' => system,
-        'advanced' => advanced,
-        _ => null,
-      };
+    'appearance' => appearance,
+    'performance' => performance,
+    'video' => video,
+    'controls' => controls,
+    'system' => system,
+    'advanced' => advanced,
+    _ => null,
+  };
 }
 
 class _CategoryRow extends StatelessWidget {
@@ -147,7 +175,11 @@ class _CategoryRow extends StatelessWidget {
       label: label,
       description: summary,
       onTap: onTap,
-      trailing: MdgIcon(MdgIconKind.chevronRight, size: 16, color: theme.colors.textDim),
+      trailing: MdgIcon(
+        MdgIconKind.chevronRight,
+        size: 16,
+        color: theme.colors.textDim,
+      ),
     );
   }
 }
@@ -177,10 +209,19 @@ class SettingsCategoryScreen extends ConsumerWidget {
             MdgTopBar(title: title, subtitle: loc.settingsSubtitle),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: switch (category) {
                   SettingsCategory.appearance => _appearance(context, ref, loc),
-                  SettingsCategory.performance => _performance(context, ref, loc),
+                  SettingsCategory.performance => _performance(
+                    context,
+                    ref,
+                    loc,
+                  ),
                   SettingsCategory.video => _video(context, ref, loc),
                   SettingsCategory.controls => _controls(context, ref, loc),
                   SettingsCategory.system => _system(context, ref, loc),
@@ -214,7 +255,8 @@ class SettingsCategoryScreen extends ConsumerWidget {
                 onTap: () => notifier.setThemeMode(mode),
                 trailing: MdgRadioDot(selected: settings.themeMode == mode),
               ),
-              if (mode != themes.last.$1) const MdgDivider(indent: MdgSpacing.l),
+              if (mode != themes.last.$1)
+                const MdgDivider(indent: MdgSpacing.l),
             ],
           ],
         ),
@@ -266,14 +308,22 @@ class SettingsCategoryScreen extends ConsumerWidget {
             MdgRowItem(
               label: loc.settingsCpuInterp,
               onTap: () => notifier.setCpuMode('interpreter'),
-              trailing: MdgRadioDot(selected: settings.cpuMode == 'interpreter'),
+              trailing: MdgRadioDot(
+                selected: settings.cpuMode == 'interpreter',
+              ),
             ),
           ],
         ),
       ),
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-        child: Text(loc.settingsCpuLiveHint, style: themeBodyDim(context).copyWith(fontSize: 13)),
+        padding: const EdgeInsets.symmetric(
+          horizontal: MdgSpacing.l,
+          vertical: MdgSpacing.s,
+        ),
+        child: Text(
+          loc.settingsCpuLiveHint,
+          style: themeBodyDim(context).copyWith(fontSize: 13),
+        ),
       ),
       MdgSectionTitle(loc.settingsFpsLimit),
       MdgSurface(
@@ -296,7 +346,10 @@ class SettingsCategoryScreen extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: MdgSpacing.m),
-            Text(loc.settingsFpsSummary, style: themeBodyDim(context).copyWith(fontSize: 13)),
+            Text(
+              loc.settingsFpsSummary,
+              style: themeBodyDim(context).copyWith(fontSize: 13),
+            ),
           ],
         ),
       ),
@@ -322,18 +375,27 @@ class SettingsCategoryScreen extends ConsumerWidget {
             for (final (id, label) in resolutions) ...[
               MdgRowItem(
                 label: label,
-                description: id == 'native' ? loc.settingsResolutionSummary : null,
+                description: id == 'native'
+                    ? loc.settingsResolutionSummary
+                    : null,
                 onTap: () => notifier.setResolution(id),
                 trailing: MdgRadioDot(selected: settings.resolution == id),
               ),
-              if (id != resolutions.last.$1) const MdgDivider(indent: MdgSpacing.l),
+              if (id != resolutions.last.$1)
+                const MdgDivider(indent: MdgSpacing.l),
             ],
           ],
         ),
       ),
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-        child: Text(loc.settingsResolutionNote, style: themeBodyDim(context).copyWith(fontSize: 13)),
+        padding: const EdgeInsets.symmetric(
+          horizontal: MdgSpacing.l,
+          vertical: MdgSpacing.s,
+        ),
+        child: Text(
+          loc.settingsResolutionNote,
+          style: themeBodyDim(context).copyWith(fontSize: 13),
+        ),
       ),
       const SizedBox(height: MdgSpacing.xl),
       const _DriverCard(),
@@ -360,7 +422,10 @@ class SettingsCategoryScreen extends ConsumerWidget {
             MdgRowItem(
               label: loc.settingsShowFps,
               description: loc.settingsShowFpsSummary,
-              trailing: MdgSwitch(value: settings.showFps, onChanged: notifier.setShowFps),
+              trailing: MdgSwitch(
+                value: settings.showFps,
+                onChanged: notifier.setShowFps,
+              ),
             ),
           ],
         ),
@@ -392,13 +457,19 @@ class SettingsCategoryScreen extends ConsumerWidget {
             MdgRowItem(
               label: loc.settingsLeftHanded,
               description: loc.settingsLeftHandedSummary,
-              trailing: MdgSwitch(value: settings.leftHanded, onChanged: notifier.setLeftHanded),
+              trailing: MdgSwitch(
+                value: settings.leftHanded,
+                onChanged: notifier.setLeftHanded,
+              ),
             ),
             const MdgDivider(indent: MdgSpacing.l),
             MdgRowItem(
               label: loc.settingsHaptics,
               description: loc.settingsHapticsSummary,
-              trailing: MdgSwitch(value: settings.haptics, onChanged: notifier.setHaptics),
+              trailing: MdgSwitch(
+                value: settings.haptics,
+                onChanged: notifier.setHaptics,
+              ),
             ),
             const MdgDivider(indent: MdgSpacing.l),
             MdgRowItem(
@@ -438,59 +509,66 @@ class SettingsCategoryScreen extends ConsumerWidget {
       const SizedBox(height: MdgSpacing.l),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l),
-        child: Text(loc.controlsInputLimitation, style: themeBodyDim(context).copyWith(fontSize: 13)),
+        child: Text(
+          loc.controlsInputLimitation,
+          style: themeBodyDim(context).copyWith(fontSize: 13),
+        ),
       ),
     ];
   }
 
   List<Widget> _system(BuildContext context, WidgetRef ref, AppLoc loc) => [
-      MdgSectionTitle(loc.settingsSystem),
-      MdgSurface(
-        child: Column(
-          children: [
-            MdgRowItem(
-              label: loc.gameFolder,
-              value: loc.detailsFolderSummary,
-              onTap: () => Navigator.of(context).pushNamed(Routes.folders),
-              trailing: Builder(
-                builder: (context) => MdgIcon(
-                  MdgIconKind.chevronRight,
-                  size: 16,
-                  color: MdgTheme.of(context).colors.textDim,
-                ),
+    MdgSectionTitle(loc.settingsSystem),
+    MdgSurface(
+      child: Column(
+        children: [
+          MdgRowItem(
+            label: loc.gameFolder,
+            value: loc.detailsFolderSummary,
+            onTap: () => Navigator.of(context).pushNamed(Routes.folders),
+            trailing: Builder(
+              builder: (context) => MdgIcon(
+                MdgIconKind.chevronRight,
+                size: 16,
+                color: MdgTheme.of(context).colors.textDim,
               ),
             ),
-            const MdgDivider(indent: MdgSpacing.l),
-            MdgRowItem(
-              label: loc.aboutTitle,
-              description: loc.aboutSubtitle,
-              onTap: () => Navigator.of(context).pushNamed(Routes.about),
-              trailing: Builder(
-                builder: (context) => MdgIcon(
-                  MdgIconKind.chevronRight,
-                  size: 16,
-                  color: MdgTheme.of(context).colors.textDim,
-                ),
+          ),
+          const MdgDivider(indent: MdgSpacing.l),
+          MdgRowItem(
+            label: loc.aboutTitle,
+            description: loc.aboutSubtitle,
+            onTap: () => Navigator.of(context).pushNamed(Routes.about),
+            trailing: Builder(
+              builder: (context) => MdgIcon(
+                MdgIconKind.chevronRight,
+                size: 16,
+                color: MdgTheme.of(context).colors.textDim,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
-    ];
+    ),
+  ];
 
   List<Widget> _advanced(BuildContext context, WidgetRef ref, AppLoc loc) => [
-      MdgSectionTitle(loc.settingsAdvanced),
-      MdgSurface(
-        child: MdgRowItem(
-          label: loc.settingsRestoreDefaults,
-          description: loc.settingsRestoreSummary,
-          danger: true,
-          onTap: () => _confirmRestore(context, ref, loc),
-        ),
+    MdgSectionTitle(loc.settingsAdvanced),
+    MdgSurface(
+      child: MdgRowItem(
+        label: loc.settingsRestoreDefaults,
+        description: loc.settingsRestoreSummary,
+        danger: true,
+        onTap: () => _confirmRestore(context, ref, loc),
       ),
-    ];
+    ),
+  ];
 
-  Future<void> _confirmRestore(BuildContext context, WidgetRef ref, AppLoc loc) async {
+  Future<void> _confirmRestore(
+    BuildContext context,
+    WidgetRef ref,
+    AppLoc loc,
+  ) async {
     final confirmed = await showMdgDialog<bool>(
       context: context,
       builder: (context) {
@@ -529,7 +607,8 @@ class SettingsCategoryScreen extends ConsumerWidget {
   }
 }
 
-TextStyle themeBodyDim(BuildContext context) => MdgTheme.of(context).text.bodyDim;
+TextStyle themeBodyDim(BuildContext context) =>
+    MdgTheme.of(context).text.bodyDim;
 
 /// Card do driver Turnip: escolher zip, validar, remover.
 class _DriverCard extends ConsumerWidget {
@@ -562,11 +641,18 @@ class _DriverCard extends ConsumerWidget {
                           driverName ?? loc.settingsDriverSystem,
                           style: theme.text.body,
                         ),
-                        Text(loc.settingsDriverSummary, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+                        Text(
+                          loc.settingsDriverSummary,
+                          style: theme.text.bodyDim.copyWith(fontSize: 13),
+                        ),
                       ],
                     ),
                   ),
-                  MdgIcon(MdgIconKind.gamepad, size: 20, color: theme.colors.textDim),
+                  MdgIcon(
+                    MdgIconKind.gamepad,
+                    size: 20,
+                    color: theme.colors.textDim,
+                  ),
                 ],
               ),
               const SizedBox(height: MdgSpacing.m),
@@ -589,11 +675,17 @@ class _DriverCard extends ConsumerWidget {
                 const SizedBox(height: MdgSpacing.m),
                 Text(
                   loc.settingsDriverError(driverError),
-                  style: theme.text.bodyDim.copyWith(color: theme.colors.error, fontSize: 13),
+                  style: theme.text.bodyDim.copyWith(
+                    color: theme.colors.error,
+                    fontSize: 13,
+                  ),
                 ),
               ],
               const SizedBox(height: MdgSpacing.m),
-              Text(loc.settingsDriverNote, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+              Text(
+                loc.settingsDriverNote,
+                style: theme.text.bodyDim.copyWith(fontSize: 13),
+              ),
             ],
           ),
         ),
@@ -668,14 +760,23 @@ class _DiagnosticCardState extends ConsumerState<_DiagnosticCard> {
                   MdgTextButton(onPressed: _test, child: Text(loc.actionTest)),
                 ],
               ),
-              Text(loc.settingsDiagnosticSummary, style: theme.text.bodyDim.copyWith(fontSize: 13)),
+              Text(
+                loc.settingsDiagnosticSummary,
+                style: theme.text.bodyDim.copyWith(fontSize: 13),
+              ),
               if (_result != null) ...[
                 const SizedBox(height: MdgSpacing.m),
                 Text(_result!, style: theme.text.mono.copyWith(fontSize: 12)),
               ],
               if (_error != null) ...[
                 const SizedBox(height: MdgSpacing.m),
-                Text(_error!, style: theme.text.bodyDim.copyWith(color: theme.colors.error, fontSize: 13)),
+                Text(
+                  _error!,
+                  style: theme.text.bodyDim.copyWith(
+                    color: theme.colors.error,
+                    fontSize: 13,
+                  ),
+                ),
               ],
             ],
           ),

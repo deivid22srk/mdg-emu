@@ -49,7 +49,10 @@ class _ConvertScreenState extends ConsumerState<ConvertScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              MdgTopBar(title: loc.convertTitle, subtitle: convert.sourceName ?? ''),
+              MdgTopBar(
+                title: loc.convertTitle,
+                subtitle: convert.sourceName ?? '',
+              ),
               Expanded(
                 child: switch (convert.state) {
                   'running' => _running(theme, loc, convert, bridge),
@@ -72,82 +75,103 @@ class _ConvertScreenState extends ConsumerState<ConvertScreen> {
     ConvertStateData convert,
     MdgBridge bridge,
   ) => ListView(
-      padding: const EdgeInsets.all(MdgSpacing.xl),
-      children: [
-        Text(
-          loc.convertSourceDetected(convert.sourceName ?? ''),
-          style: theme.text.bodyDim,
+    padding: const EdgeInsets.all(MdgSpacing.xl),
+    children: [
+      Text(
+        loc.convertSourceDetected(convert.sourceName ?? ''),
+        style: theme.text.bodyDim,
+      ),
+      const SizedBox(height: MdgSpacing.xl),
+      MdgTextField(
+        controller: _nameController,
+        label: loc.convertNameLabel,
+        hint: convert.detectedName,
+        onChanged: bridge.setConvertName,
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: MdgSpacing.l,
+          vertical: MdgSpacing.s,
         ),
-        const SizedBox(height: MdgSpacing.xl),
-        MdgTextField(
-          controller: _nameController,
-          label: loc.convertNameLabel,
-          hint: convert.detectedName,
-          onChanged: bridge.setConvertName,
+        child: Text(
+          loc.convertNameHint,
+          style: theme.text.bodyDim.copyWith(fontSize: 13),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l, vertical: MdgSpacing.s),
-          child: Text(loc.convertNameHint, style: theme.text.bodyDim.copyWith(fontSize: 13)),
-        ),
-        const SizedBox(height: MdgSpacing.l),
-        MdgSectionTitle(loc.convertCoverLabel),
-        MdgSurface(
-          padding: const EdgeInsets.all(MdgSpacing.l),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+      ),
+      const SizedBox(height: MdgSpacing.l),
+      MdgSectionTitle(loc.convertCoverLabel),
+      MdgSurface(
+        padding: const EdgeInsets.all(MdgSpacing.l),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                MdgSecondaryButton(
+                  onPressed: bridge.pickConvertCover,
+                  child: Text(loc.convertCoverChoose),
+                ),
+                if (convert.hasCover ?? false) ...[
+                  const SizedBox(width: MdgSpacing.m),
+                  MdgTextButton(
+                    onPressed: bridge.removeConvertCover,
+                    child: Text(loc.convertCoverRemove),
+                  ),
+                ],
+              ],
+            ),
+            if (convert.coverResizing ?? false) ...[
+              const SizedBox(height: MdgSpacing.m),
               Row(
                 children: [
-                  MdgSecondaryButton(
-                    onPressed: bridge.pickConvertCover,
-                    child: Text(loc.convertCoverChoose),
+                  const MdgProgressLine(width: 120),
+                  const SizedBox(width: MdgSpacing.m),
+                  Text(
+                    loc.convertCoverResizing,
+                    style: theme.text.bodyDim.copyWith(fontSize: 13),
                   ),
-                  if (convert.hasCover ?? false) ...[
-                    const SizedBox(width: MdgSpacing.m),
-                    MdgTextButton(
-                      onPressed: bridge.removeConvertCover,
-                      child: Text(loc.convertCoverRemove),
-                    ),
-                  ],
                 ],
               ),
-              if (convert.coverResizing ?? false) ...[
-                const SizedBox(height: MdgSpacing.m),
-                Row(
-                  children: [
-                    const MdgProgressLine(width: 120),
-                    const SizedBox(width: MdgSpacing.m),
-                    Text(loc.convertCoverResizing, style: theme.text.bodyDim.copyWith(fontSize: 13)),
-                  ],
-                ),
-              ],
-              const SizedBox(height: MdgSpacing.m),
-              Text(loc.convertCoverHint, style: theme.text.bodyDim.copyWith(fontSize: 13)),
             ],
+            const SizedBox(height: MdgSpacing.m),
+            Text(
+              loc.convertCoverHint,
+              style: theme.text.bodyDim.copyWith(fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: MdgSpacing.l),
+      MdgSectionTitle(loc.convertOutputLabel),
+      MdgSurface(
+        padding: const EdgeInsets.all(MdgSpacing.l),
+        child: Text(
+          convert.outputName ?? '',
+          style: theme.text.mono.copyWith(fontSize: 12),
+        ),
+      ),
+      if (convert.error != null && convert.error!.isNotEmpty) ...[
+        const SizedBox(height: MdgSpacing.m),
+        Text(
+          convert.error!,
+          style: theme.text.bodyDim.copyWith(
+            color: theme.colors.error,
+            fontSize: 13,
           ),
         ),
-        const SizedBox(height: MdgSpacing.l),
-        MdgSectionTitle(loc.convertOutputLabel),
-        MdgSurface(
-          padding: const EdgeInsets.all(MdgSpacing.l),
-          child: Text(convert.outputName ?? '', style: theme.text.mono.copyWith(fontSize: 12)),
-        ),
-        if (convert.error != null && convert.error!.isNotEmpty) ...[
-          const SizedBox(height: MdgSpacing.m),
-          Text(convert.error!, style: theme.text.bodyDim.copyWith(color: theme.colors.error, fontSize: 13)),
-        ],
-        const SizedBox(height: MdgSpacing.xxl),
-        MdgPrimaryButton(
-          onPressed: bridge.confirmConvert,
-          child: Text(loc.convertButton),
-        ),
-        const SizedBox(height: MdgSpacing.m),
-        MdgSecondaryButton(
-          onPressed: () => _confirmDiscard(context, bridge, loc),
-          child: Text(loc.actionBack),
-        ),
       ],
-    );
+      const SizedBox(height: MdgSpacing.xxl),
+      MdgPrimaryButton(
+        onPressed: bridge.confirmConvert,
+        child: Text(loc.convertButton),
+      ),
+      const SizedBox(height: MdgSpacing.m),
+      MdgSecondaryButton(
+        onPressed: () => _confirmDiscard(context, bridge, loc),
+        child: Text(loc.actionBack),
+      ),
+    ],
+  );
 
   Widget _running(
     MdgTheme theme,
@@ -174,7 +198,9 @@ class _ConvertScreenState extends ConsumerState<ConvertScreen> {
           ),
           const SizedBox(height: MdgSpacing.s),
           Text(
-            convert.phase == 'reading' ? loc.convertPhaseReading : loc.convertPhaseWriting,
+            convert.phase == 'reading'
+                ? loc.convertPhaseReading
+                : loc.convertPhaseWriting,
             style: theme.text.bodyDim,
           ),
           const SizedBox(height: MdgSpacing.xxl),
@@ -187,54 +213,75 @@ class _ConvertScreenState extends ConsumerState<ConvertScreen> {
     );
   }
 
-  Widget _done(MdgTheme theme, AppLoc loc, ConvertStateData convert, MdgBridge bridge) => Padding(
-      padding: const EdgeInsets.all(MdgSpacing.xxl),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          MdgIcon(MdgIconKind.check, size: 40, color: theme.colors.accent),
-          const SizedBox(height: MdgSpacing.xl),
-          Text(loc.convertDone(convert.gameName ?? ''), style: theme.text.title, textAlign: TextAlign.center),
-          const SizedBox(height: MdgSpacing.s),
-          Text(convert.outputName ?? '', style: theme.text.mono.copyWith(fontSize: 12)),
-          const SizedBox(height: MdgSpacing.xxl),
-          MdgPrimaryButton(
-            onPressed: () {
-              bridge.dismissConvert();
-              Navigator.of(context).pop();
-            },
-            child: Text(loc.convertBackToLibrary),
-          ),
-        ],
-      ),
-    );
+  Widget _done(
+    MdgTheme theme,
+    AppLoc loc,
+    ConvertStateData convert,
+    MdgBridge bridge,
+  ) => Padding(
+    padding: const EdgeInsets.all(MdgSpacing.xxl),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        MdgIcon(MdgIconKind.check, size: 40, color: theme.colors.accent),
+        const SizedBox(height: MdgSpacing.xl),
+        Text(
+          loc.convertDone(convert.gameName ?? ''),
+          style: theme.text.title,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: MdgSpacing.s),
+        Text(
+          convert.outputName ?? '',
+          style: theme.text.mono.copyWith(fontSize: 12),
+        ),
+        const SizedBox(height: MdgSpacing.xxl),
+        MdgPrimaryButton(
+          onPressed: () {
+            bridge.dismissConvert();
+            Navigator.of(context).pop();
+          },
+          child: Text(loc.convertBackToLibrary),
+        ),
+      ],
+    ),
+  );
 
-  Widget _failed(MdgTheme theme, AppLoc loc, ConvertStateData convert, MdgBridge bridge) => Padding(
-      padding: const EdgeInsets.all(MdgSpacing.xxl),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          MdgIcon(MdgIconKind.error, size: 40, color: theme.colors.error),
-          const SizedBox(height: MdgSpacing.xl),
-          Text(loc.convertFailedTitle, style: theme.text.title),
-          const SizedBox(height: MdgSpacing.s),
-          Text(convert.error ?? '', style: theme.text.bodyDim, textAlign: TextAlign.center),
-          const SizedBox(height: MdgSpacing.xxl),
-          MdgPrimaryButton(
-            onPressed: bridge.retryConvert,
-            child: Text(loc.actionRetry),
-          ),
-          const SizedBox(height: MdgSpacing.m),
-          MdgSecondaryButton(
-            onPressed: () {
-              bridge.dismissConvert();
-              Navigator.of(context).pop();
-            },
-            child: Text(loc.convertBackToLibrary),
-          ),
-        ],
-      ),
-    );
+  Widget _failed(
+    MdgTheme theme,
+    AppLoc loc,
+    ConvertStateData convert,
+    MdgBridge bridge,
+  ) => Padding(
+    padding: const EdgeInsets.all(MdgSpacing.xxl),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        MdgIcon(MdgIconKind.error, size: 40, color: theme.colors.error),
+        const SizedBox(height: MdgSpacing.xl),
+        Text(loc.convertFailedTitle, style: theme.text.title),
+        const SizedBox(height: MdgSpacing.s),
+        Text(
+          convert.error ?? '',
+          style: theme.text.bodyDim,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: MdgSpacing.xxl),
+        MdgPrimaryButton(
+          onPressed: bridge.retryConvert,
+          child: Text(loc.actionRetry),
+        ),
+        const SizedBox(height: MdgSpacing.m),
+        MdgSecondaryButton(
+          onPressed: () {
+            bridge.dismissConvert();
+            Navigator.of(context).pop();
+          },
+          child: Text(loc.convertBackToLibrary),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _confirmCancel(
     BuildContext context,

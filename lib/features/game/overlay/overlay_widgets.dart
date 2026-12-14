@@ -50,7 +50,11 @@ class OverlayPreview extends StatelessWidget {
       keyboardLayoutJson: null,
       gamepadLayoutJson: null,
     );
-    return MdgGamepadOverlay(profile: elements, effective: effective, gameKey: null);
+    return MdgGamepadOverlay(
+      profile: elements,
+      effective: effective,
+      gameKey: null,
+    );
   }
 }
 
@@ -69,20 +73,25 @@ List<ControlElementData> defaultGamepadElements({
 
   final dpadX = leftHanded ? x(699) : x(101);
   final faceX = leftHanded ? x(101) : x(699);
-  ControlElementData button(String id, int code, String label, double bx, double by) =>
-      ControlElementData(
-        id: id,
-        type: 'button',
-        shape: 'circle',
-        x: bx,
-        y: by,
-        scale: 1,
-        opacity: 1,
-        label: label,
-        toggle: false,
-        visible: true,
-        bindings: [ControlBindingData(target: 'pad', code: code, label: label)],
-      );
+  ControlElementData button(
+    String id,
+    int code,
+    String label,
+    double bx,
+    double by,
+  ) => ControlElementData(
+    id: id,
+    type: 'button',
+    shape: 'circle',
+    x: bx,
+    y: by,
+    scale: 1,
+    opacity: 1,
+    label: label,
+    toggle: false,
+    visible: true,
+    bindings: [ControlBindingData(target: 'pad', code: code, label: label)],
+  );
 
   return [
     ControlElementData(
@@ -97,10 +106,26 @@ List<ControlElementData> defaultGamepadElements({
       toggle: false,
       visible: true,
       bindings: [
-        const ControlBindingData(target: 'pad', code: EmuInput.dpadUp, label: '↑'),
-        const ControlBindingData(target: 'pad', code: EmuInput.dpadDown, label: '↓'),
-        const ControlBindingData(target: 'pad', code: EmuInput.dpadLeft, label: '←'),
-        const ControlBindingData(target: 'pad', code: EmuInput.dpadRight, label: '→'),
+        const ControlBindingData(
+          target: 'pad',
+          code: EmuInput.dpadUp,
+          label: '↑',
+        ),
+        const ControlBindingData(
+          target: 'pad',
+          code: EmuInput.dpadDown,
+          label: '↓',
+        ),
+        const ControlBindingData(
+          target: 'pad',
+          code: EmuInput.dpadLeft,
+          label: '←',
+        ),
+        const ControlBindingData(
+          target: 'pad',
+          code: EmuInput.dpadRight,
+          label: '→',
+        ),
       ],
     ),
     button('pad-y', EmuInput.buttonY, 'Y', faceX, y(267 - 54)),
@@ -123,7 +148,13 @@ List<ControlElementData> defaultGamepadElements({
         label: '',
         toggle: false,
         visible: true,
-        bindings: [const ControlBindingData(target: 'pad', code: EmuInput.stickLeft, label: 'L')],
+        bindings: [
+          const ControlBindingData(
+            target: 'pad',
+            code: EmuInput.stickLeft,
+            label: 'L',
+          ),
+        ],
       ),
       ControlElementData(
         id: 'stick-right',
@@ -136,7 +167,13 @@ List<ControlElementData> defaultGamepadElements({
         label: '',
         toggle: false,
         visible: true,
-        bindings: [const ControlBindingData(target: 'pad', code: EmuInput.stickRight, label: 'R')],
+        bindings: [
+          const ControlBindingData(
+            target: 'pad',
+            code: EmuInput.stickRight,
+            label: 'R',
+          ),
+        ],
       ),
     ],
   ];

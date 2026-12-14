@@ -53,7 +53,9 @@ class _MdgTouchMouseOverlayState extends ConsumerState<MdgTouchMouseOverlay>
         surfaceWidth: size.width.round(),
         surfaceHeight: size.height.round(),
         gameWidth: widget.gameWidth > 0 ? widget.gameWidth : size.width.round(),
-        gameHeight: widget.gameHeight > 0 ? widget.gameHeight : size.height.round(),
+        gameHeight: widget.gameHeight > 0
+            ? widget.gameHeight
+            : size.height.round(),
       ),
       output: this,
     );
@@ -64,7 +66,11 @@ class _MdgTouchMouseOverlayState extends ConsumerState<MdgTouchMouseOverlay>
 
   /// Contrato do engine: a lista tem TODOS os ponteiros, o último é o que
   /// entrou/saiu (convenção do MotionEvent com actionIndex).
-  void _pointer(PointerEvent event, TouchMouseAction action, {bool lifted = false}) {
+  void _pointer(
+    PointerEvent event,
+    TouchMouseAction action, {
+    bool lifted = false,
+  }) {
     final box = context.findRenderObject() as RenderBox?;
     final engine = _engineFor(box?.size ?? Size.zero);
     if (!lifted) {
@@ -82,43 +88,42 @@ class _MdgTouchMouseOverlayState extends ConsumerState<MdgTouchMouseOverlay>
 
   @override
   Widget build(BuildContext context) => Stack(
-      children: [
-        Positioned.fill(
-          child: Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: (event) => _pointer(
-              event,
-              _active.isEmpty ? TouchMouseAction.down : TouchMouseAction.pointerDown,
-            ),
-            onPointerMove: (event) => _pointer(event, TouchMouseAction.move),
-            onPointerUp: (event) => _pointer(
-              event,
-              _active.length > 1
-                  ? TouchMouseAction.pointerUp
-                  : TouchMouseAction.up,
-              lifted: true,
-            ),
-            onPointerCancel: (event) => _pointer(
-              event,
-              TouchMouseAction.cancel,
-              lifted: true,
-            ),
+    children: [
+      Positioned.fill(
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) => _pointer(
+            event,
+            _active.isEmpty
+                ? TouchMouseAction.down
+                : TouchMouseAction.pointerDown,
           ),
+          onPointerMove: (event) => _pointer(event, TouchMouseAction.move),
+          onPointerUp: (event) => _pointer(
+            event,
+            _active.length > 1
+                ? TouchMouseAction.pointerUp
+                : TouchMouseAction.up,
+            lifted: true,
+          ),
+          onPointerCancel: (event) =>
+              _pointer(event, TouchMouseAction.cancel, lifted: true),
         ),
-        if (widget.effective.touchMouseButtons)
-          const Positioned(
-            left: MdgSpacing.xl,
-            bottom: MdgSpacing.l,
-            child: _MouseButton(index: 0, label: 'L'),
-          ),
-        if (widget.effective.touchMouseButtons)
-          const Positioned(
-            right: MdgSpacing.xl,
-            bottom: MdgSpacing.l,
-            child: _MouseButton(index: 1, label: 'R'),
-          ),
-      ],
-    );
+      ),
+      if (widget.effective.touchMouseButtons)
+        const Positioned(
+          left: MdgSpacing.xl,
+          bottom: MdgSpacing.l,
+          child: _MouseButton(index: 0, label: 'L'),
+        ),
+      if (widget.effective.touchMouseButtons)
+        const Positioned(
+          right: MdgSpacing.xl,
+          bottom: MdgSpacing.l,
+          child: _MouseButton(index: 1, label: 'R'),
+        ),
+    ],
+  );
 
   @override
   void onMouseMove(int dx, int dy) => MdgBridge.instance.sendMouseMove(dx, dy);
@@ -178,7 +183,9 @@ class _MouseButtonState extends ConsumerState<_MouseButton> {
                 : Colors2.onAccent.withValues(alpha: 0.65),
             width: 1.5,
           ),
-          color: _down ? theme.colors.accent.withValues(alpha: 0.25) : Colors2.transparent,
+          color: _down
+              ? theme.colors.accent.withValues(alpha: 0.25)
+              : Colors2.transparent,
         ),
         child: Text(
           widget.label,
@@ -202,15 +209,15 @@ class TouchMouseCursor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Positioned(
-      left: position.dx - 9,
-      top: position.dy - 3,
-      child: IgnorePointer(
-        child: CustomPaint(
-          size: const Size(18, 22),
-          painter: _CursorPainter(MdgTheme.of(context).colors.accent),
-        ),
+    left: position.dx - 9,
+    top: position.dy - 3,
+    child: IgnorePointer(
+      child: CustomPaint(
+        size: const Size(18, 22),
+        painter: _CursorPainter(MdgTheme.of(context).colors.accent),
       ),
-    );
+    ),
+  );
 }
 
 class _CursorPainter extends CustomPainter {

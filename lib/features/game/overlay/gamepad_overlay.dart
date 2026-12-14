@@ -32,79 +32,83 @@ class MdgGamepadOverlay extends ConsumerStatefulWidget {
 class _MdgGamepadOverlayState extends ConsumerState<MdgGamepadOverlay> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final height = constraints.maxHeight;
-        final effective = widget.effective;
-        final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
-        final children = <Widget>[];
-        for (final element in widget.profile) {
-          if (!element.visible) continue;
-          final size = base * element.scale;
-          final cx = element.x * width;
-          final cy = element.y * height;
-          final opacity =
-              (element.opacity.clamp(0.1, 1.0)) * effective.touchOpacity;
-          switch (element.type) {
-            case 'stick':
-              final stick = element.bindings.isEmpty
-                  ? EmuInput.stickLeft
-                  : element.bindings.first.code;
-              children.add(
-                Positioned(
-                  left: cx - size / 2,
-                  top: cy - size / 2,
-                  width: size,
-                  height: size,
-                  child: _StickPad(
-                    stick: stick,
-                    size: size,
-                    opacity: opacity,
-                    haptics: effective.haptics,
-                    leftStickKeys: StickKeyMapDataX.fromId(effective.leftStickKeys),
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final height = constraints.maxHeight;
+      final effective = widget.effective;
+      final base = (54.0 * effective.touchScale).clamp(48.0, double.infinity);
+      final children = <Widget>[];
+      for (final element in widget.profile) {
+        if (!element.visible) continue;
+        final size = base * element.scale;
+        final cx = element.x * width;
+        final cy = element.y * height;
+        final opacity =
+            (element.opacity.clamp(0.1, 1.0)) * effective.touchOpacity;
+        switch (element.type) {
+          case 'stick':
+            final stick = element.bindings.isEmpty
+                ? EmuInput.stickLeft
+                : element.bindings.first.code;
+            children.add(
+              Positioned(
+                left: cx - size / 2,
+                top: cy - size / 2,
+                width: size,
+                height: size,
+                child: _StickPad(
+                  stick: stick,
+                  size: size,
+                  opacity: opacity,
+                  haptics: effective.haptics,
+                  leftStickKeys: StickKeyMapDataX.fromId(
+                    effective.leftStickKeys,
                   ),
                 ),
-              );
-            case 'dpad':
-              children.add(
-                Positioned(
-                  left: cx - size / 2,
-                  top: cy - size / 2,
-                  width: size,
-                  height: size,
-                  child: _DPadPad(
-                    bindings: element.bindings,
-                    size: size,
-                    opacity: opacity,
-                    haptics: effective.haptics,
-                  ),
+              ),
+            );
+          case 'dpad':
+            children.add(
+              Positioned(
+                left: cx - size / 2,
+                top: cy - size / 2,
+                width: size,
+                height: size,
+                child: _DPadPad(
+                  bindings: element.bindings,
+                  size: size,
+                  opacity: opacity,
+                  haptics: effective.haptics,
                 ),
-              );
-            case 'button':
-              if (element.bindings.isEmpty) continue;
-              final binding = element.bindings.first;
-              children.add(
-                Positioned(
-                  left: cx - (size * _buttonWidthFactor(element.shape, binding)) / 2,
-                  top: cy - size / 2,
-                  width: size * _buttonWidthFactor(element.shape, binding),
-                  height: size,
-                  child: _HoldButton(
-                    label: element.label,
-                    target: binding.target,
-                    code: binding.code,
-                    shape: element.shape,
-                    opacity: opacity,
-                    haptics: effective.haptics,
-                    toggle: element.toggle,
-                  ),
+              ),
+            );
+          case 'button':
+            if (element.bindings.isEmpty) continue;
+            final binding = element.bindings.first;
+            children.add(
+              Positioned(
+                left:
+                    cx -
+                    (size * _buttonWidthFactor(element.shape, binding)) / 2,
+                top: cy - size / 2,
+                width: size * _buttonWidthFactor(element.shape, binding),
+                height: size,
+                child: _HoldButton(
+                  label: element.label,
+                  target: binding.target,
+                  code: binding.code,
+                  shape: element.shape,
+                  opacity: opacity,
+                  haptics: effective.haptics,
+                  toggle: element.toggle,
                 ),
-              );
-          }
+              ),
+            );
         }
-        return Stack(children: children);
-      },
-    );
+      }
+      return Stack(children: children);
+    },
+  );
 
   double _buttonWidthFactor(String shape, ControlBindingData binding) {
     // Pílulas (SELECT/START) do app antigo: 1,42× a largura do botão.
@@ -162,7 +166,9 @@ class _HoldButtonState extends ConsumerState<_HoldButton> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 90),
             decoration: BoxDecoration(
-              shape: widget.shape == 'circle' ? BoxShape.circle : BoxShape.rectangle,
+              shape: widget.shape == 'circle'
+                  ? BoxShape.circle
+                  : BoxShape.rectangle,
               borderRadius: widget.shape == 'circle'
                   ? null
                   : BorderRadius.circular(MdgRadii.s),
@@ -242,8 +248,9 @@ class _StickPadState extends ConsumerState<_StickPad> {
   Offset _knob = Offset.zero;
   int? _trackedPointer;
   (double, double) _lastEmitted = (0, 0);
-  late final AnalogKeyMapper _keyMapper =
-      AnalogKeyMapper(MdgBridge.instance.sendKey);
+  late final AnalogKeyMapper _keyMapper = AnalogKeyMapper(
+    MdgBridge.instance.sendKey,
+  );
 
   double get _travel => widget.size * 0.28;
 
@@ -269,7 +276,9 @@ class _StickPadState extends ConsumerState<_StickPad> {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: Colors2.onAccent.withValues(alpha: widget.opacity * 0.65),
+                  color: Colors2.onAccent.withValues(
+                    alpha: widget.opacity * 0.65,
+                  ),
                   width: 1.5,
                 ),
               ),
@@ -281,9 +290,13 @@ class _StickPadState extends ConsumerState<_StickPad> {
                 height: widget.size * 0.44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Colors2.onAccent.withValues(alpha: 0.28 * widget.opacity),
+                  color: Colors2.onAccent.withValues(
+                    alpha: 0.28 * widget.opacity,
+                  ),
                   border: Border.all(
-                    color: Colors2.onAccent.withValues(alpha: widget.opacity * 0.65),
+                    color: Colors2.onAccent.withValues(
+                      alpha: widget.opacity * 0.65,
+                    ),
                   ),
                 ),
               ),
@@ -328,8 +341,9 @@ class _StickPadState extends ConsumerState<_StickPad> {
     final center = Offset(widget.size / 2, widget.size / 2);
     final target = local - center;
     final length = target.distance;
-    final clamped =
-        (length <= _travel || length == 0) ? target : target * (_travel / length);
+    final clamped = (length <= _travel || length == 0)
+        ? target
+        : target * (_travel / length);
     setState(() => _knob = clamped);
     _emit(clamped);
   }
@@ -344,10 +358,7 @@ class _StickPadState extends ConsumerState<_StickPad> {
       return;
     }
     final (x, y) = EmuInput.axisWithDeadZone(rawX, rawY);
-    final quantized = (
-      EmuInput.quantizeAxis(x),
-      EmuInput.quantizeAxis(y),
-    );
+    final quantized = (EmuInput.quantizeAxis(x), EmuInput.quantizeAxis(y));
     if (quantized != _lastEmitted) {
       _lastEmitted = quantized;
       MdgBridge.instance.sendAxis(widget.stick, quantized.$1, quantized.$2);
@@ -374,7 +385,6 @@ class _DPadPad extends ConsumerStatefulWidget {
 }
 
 class _DPadPadState extends ConsumerState<_DPadPad> {
-
   @override
   Widget build(BuildContext context) {
     final arm = widget.size / 3;
@@ -386,10 +396,14 @@ class _DPadPadState extends ConsumerState<_DPadPad> {
       if (widget.bindings.length > 3) widget.bindings[3].code: '→',
     };
     final positions = <int, Alignment>{
-      if (widget.bindings.isNotEmpty) widget.bindings[0].code: Alignment.topCenter,
-      if (widget.bindings.length > 1) widget.bindings[1].code: Alignment.bottomCenter,
-      if (widget.bindings.length > 2) widget.bindings[2].code: Alignment.centerLeft,
-      if (widget.bindings.length > 3) widget.bindings[3].code: Alignment.centerRight,
+      if (widget.bindings.isNotEmpty)
+        widget.bindings[0].code: Alignment.topCenter,
+      if (widget.bindings.length > 1)
+        widget.bindings[1].code: Alignment.bottomCenter,
+      if (widget.bindings.length > 2)
+        widget.bindings[2].code: Alignment.centerLeft,
+      if (widget.bindings.length > 3)
+        widget.bindings[3].code: Alignment.centerRight,
     };
     return Stack(
       children: [

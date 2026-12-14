@@ -72,7 +72,10 @@ abstract final class MdgSpacing {
   static const double xxl = 32;
   static const double xxxl = 48;
 
-  static const EdgeInsets page = EdgeInsets.symmetric(horizontal: xl, vertical: xl);
+  static const EdgeInsets page = EdgeInsets.symmetric(
+    horizontal: xl,
+    vertical: xl,
+  );
 }
 
 /// Raios.
@@ -98,8 +101,7 @@ class MdgTheme {
 
   static MdgTheme of(BuildContext context) {
     final inherited = context.getInheritedWidgetOfExactType<_MdgThemeScope>();
-    return inherited?.theme ??
-        _resolve(ThemeModeData.dark, Brightness.dark);
+    return inherited?.theme ?? _resolve(ThemeModeData.dark, Brightness.dark);
   }
 
   static MdgTheme _resolve(ThemeModeData mode, Brightness platform) {
@@ -107,13 +109,14 @@ class MdgTheme {
       ThemeModeData.light => MdgColors.light,
       ThemeModeData.dark => MdgColors.dark,
       ThemeModeData.amoled => MdgColors.amoled,
-      ThemeModeData.system => platform == Brightness.light
-          ? MdgColors.light
-          : MdgColors.dark,
+      ThemeModeData.system =>
+        platform == Brightness.light ? MdgColors.light : MdgColors.dark,
     };
     return MdgTheme(
       colors: colors,
-      brightness: colors == MdgColors.light ? Brightness.light : Brightness.dark,
+      brightness: colors == MdgColors.light
+          ? Brightness.light
+          : Brightness.dark,
       text: MdgTextTheme(colors),
     );
   }
@@ -139,52 +142,52 @@ class _MdgThemeScope extends InheritedWidget {
 /// Escala tipográfica (Instrument Sans, dois pesos) já resolvida por tema.
 class MdgTextTheme {
   factory MdgTextTheme(MdgColors c) => MdgTextTheme._(
-        display: TextStyle(
-          fontFamily: family,
-          fontSize: 28,
-          height: 34 / 28,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.4,
-          color: c.text,
-        ),
-        title: TextStyle(
-          fontFamily: family,
-          fontSize: 18,
-          height: 24 / 18,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.2,
-          color: c.text,
-        ),
-        body: TextStyle(
-          fontFamily: family,
-          fontSize: 15,
-          height: 22 / 15,
-          fontWeight: FontWeight.w400,
-          color: c.text,
-        ),
-        bodyDim: TextStyle(
-          fontFamily: family,
-          fontSize: 15,
-          height: 22 / 15,
-          fontWeight: FontWeight.w400,
-          color: c.textDim,
-        ),
-        label: TextStyle(
-          fontFamily: family,
-          fontSize: 13,
-          height: 18 / 13,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.4,
-          color: c.textDim,
-        ),
-        mono: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: 13,
-          height: 18 / 13,
-          fontWeight: FontWeight.w400,
-          color: c.text,
-        ),
-      );
+    display: TextStyle(
+      fontFamily: family,
+      fontSize: 28,
+      height: 34 / 28,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.4,
+      color: c.text,
+    ),
+    title: TextStyle(
+      fontFamily: family,
+      fontSize: 18,
+      height: 24 / 18,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2,
+      color: c.text,
+    ),
+    body: TextStyle(
+      fontFamily: family,
+      fontSize: 15,
+      height: 22 / 15,
+      fontWeight: FontWeight.w400,
+      color: c.text,
+    ),
+    bodyDim: TextStyle(
+      fontFamily: family,
+      fontSize: 15,
+      height: 22 / 15,
+      fontWeight: FontWeight.w400,
+      color: c.textDim,
+    ),
+    label: TextStyle(
+      fontFamily: family,
+      fontSize: 13,
+      height: 18 / 13,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.4,
+      color: c.textDim,
+    ),
+    mono: TextStyle(
+      fontFamily: 'monospace',
+      fontSize: 13,
+      height: 18 / 13,
+      fontWeight: FontWeight.w400,
+      color: c.text,
+    ),
+  );
 
   const MdgTextTheme._({
     required this.display,
@@ -210,16 +213,16 @@ enum ThemeModeData { system, light, dark, amoled }
 
 extension ThemeModeDataX on ThemeModeData {
   String get id => switch (this) {
-        ThemeModeData.system => 'system',
-        ThemeModeData.light => 'light',
-        ThemeModeData.dark => 'dark',
-        ThemeModeData.amoled => 'amoled',
-      };
+    ThemeModeData.system => 'system',
+    ThemeModeData.light => 'light',
+    ThemeModeData.dark => 'dark',
+    ThemeModeData.amoled => 'amoled',
+  };
 
   static ThemeModeData fromId(String id) => switch (id) {
-        'light' => ThemeModeData.light,
-        'dark' => ThemeModeData.dark,
-        'amoled' => ThemeModeData.amoled,
-        _ => ThemeModeData.system,
-      };
+    'light' => ThemeModeData.light,
+    'dark' => ThemeModeData.dark,
+    'amoled' => ThemeModeData.amoled,
+    _ => ThemeModeData.system,
+  };
 }

@@ -57,10 +57,18 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
       child: SafeArea(
         child: Column(
           children: [
-            MdgTopBar(title: loc.gameSettingsTitle, subtitle: loc.gameSettingsSubtitle),
+            MdgTopBar(
+              title: loc.gameSettingsTitle,
+              subtitle: loc.gameSettingsSubtitle,
+            ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MdgSpacing.xl, 0, MdgSpacing.xl, 120),
+                padding: const EdgeInsets.fromLTRB(
+                  MdgSpacing.xl,
+                  0,
+                  MdgSpacing.xl,
+                  120,
+                ),
                 children: [
                   MdgSurface(
                     child: MdgRowItem(
@@ -75,21 +83,31 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                       children: [
                         MdgRowItem(
                           label: loc.gameSettingsGlobal,
-                          onTap: () => _update(game, (o) => _copy(o, cpuMode: null)),
-                          trailing: MdgRadioDot(selected: override?.cpuMode == null),
+                          onTap: () =>
+                              _update(game, (o) => _copy(o, cpuMode: null)),
+                          trailing: MdgRadioDot(
+                            selected: override?.cpuMode == null,
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         MdgRowItem(
                           label: loc.settingsCpuJit,
-                          onTap: () => _update(game, (o) => _copy(o, cpuMode: 'jit')),
-                          trailing: MdgRadioDot(selected: override?.cpuMode == 'jit'),
+                          onTap: () =>
+                              _update(game, (o) => _copy(o, cpuMode: 'jit')),
+                          trailing: MdgRadioDot(
+                            selected: override?.cpuMode == 'jit',
+                          ),
                         ),
                         const MdgDivider(indent: MdgSpacing.l),
                         MdgRowItem(
                           label: loc.settingsCpuInterp,
-                          onTap: () =>
-                              _update(game, (o) => _copy(o, cpuMode: 'interpreter')),
-                          trailing: MdgRadioDot(selected: override?.cpuMode == 'interpreter'),
+                          onTap: () => _update(
+                            game,
+                            (o) => _copy(o, cpuMode: 'interpreter'),
+                          ),
+                          trailing: MdgRadioDot(
+                            selected: override?.cpuMode == 'interpreter',
+                          ),
                         ),
                       ],
                     ),
@@ -107,7 +125,8 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                                 ? loc.settingsFpsUnlimited
                                 : loc.settingsFpsValue(fps),
                             selected: override?.fpsLimit == fps,
-                            onSelected: () => _update(game, (o) => _copy(o, fpsLimit: fps)),
+                            onSelected: () =>
+                                _update(game, (o) => _copy(o, fpsLimit: fps)),
                           ),
                       ],
                     ),
@@ -119,7 +138,12 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                       spacing: MdgSpacing.s,
                       runSpacing: MdgSpacing.s,
                       children: [
-                        for (final r in const ['native', '720p', '540p', '480p'])
+                        for (final r in const [
+                          'native',
+                          '720p',
+                          '540p',
+                          '480p',
+                        ])
                           MdgChip(
                             label: r,
                             selected: override?.resolution == r,
@@ -142,7 +166,10 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                               game,
                               (o) => _copy(
                                 o,
-                                touchScale: on ? (override?.touchScale ?? settings.touchScale) : null,
+                                touchScale: on
+                                    ? (override?.touchScale ??
+                                          settings.touchScale)
+                                    : null,
                               ),
                             ),
                           ),
@@ -157,8 +184,10 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                                 value: override!.touchScale!,
                                 min: 0.75,
                                 max: 1.5,
-                                onChanged: (v) =>
-                                    _update(game, (o) => _copy(o, touchScale: v)),
+                                onChanged: (v) => _update(
+                                  game,
+                                  (o) => _copy(o, touchScale: v),
+                                ),
                               ),
                             ),
                           ),
@@ -175,7 +204,8 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                       hint: loc.gameSettingsCmdlineHint,
                       onChanged: (value) => _update(
                         game,
-                        (o) => _copy(o, cmdlineArgs: value.isEmpty ? null : value),
+                        (o) =>
+                            _copy(o, cmdlineArgs: value.isEmpty ? null : value),
                       ),
                     ),
                   ),
@@ -200,7 +230,9 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                               onTap: () => ref
                                   .read(settingsProvider.notifier)
                                   .setExecutableOverride(game.key, exe),
-                              trailing: MdgRadioDot(selected: game.relativeExe == exe),
+                              trailing: MdgRadioDot(
+                                selected: game.relativeExe == exe,
+                              ),
                             ),
                             if (i != game.executables.length - 1)
                               const MdgDivider(indent: MdgSpacing.l),
@@ -220,15 +252,11 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
                   ),
                   const SizedBox(height: MdgSpacing.m),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: MdgSpacing.l),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MdgSpacing.l,
+                    ),
                     child: Text(
-                      '${loc.gameSettingsEffective(
-                        effective.cpuMode == 'jit' ? loc.settingsCpuJit : loc.settingsCpuInterp,
-                        effective.fpsLimit == 0
-                            ? loc.settingsFpsUnlimited
-                            : loc.settingsFpsValue(effective.fpsLimit),
-                        effective.resolution,
-                      )} · ${loc.gameSettingsAutosave}',
+                      '${loc.gameSettingsEffective(effective.cpuMode == 'jit' ? loc.settingsCpuJit : loc.settingsCpuInterp, effective.fpsLimit == 0 ? loc.settingsFpsUnlimited : loc.settingsFpsValue(effective.fpsLimit), effective.resolution)} · ${loc.gameSettingsAutosave}',
                       style: theme.text.bodyDim.copyWith(fontSize: 13),
                     ),
                   ),
@@ -241,13 +269,11 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
     );
   }
 
-  TextEditingController _cmdlineController(GameEntryData game) => _cmdlineControllers.putIfAbsent(
-      game.key,
-      () {
+  TextEditingController _cmdlineController(GameEntryData game) =>
+      _cmdlineControllers.putIfAbsent(game.key, () {
         final override = ref.read(settingsProvider).gameOverrides[game.key];
         return TextEditingController(text: override?.cmdlineArgs ?? '');
-      },
-    );
+      });
 
   /// Constrói um override novo com campos explicitamente definidos;
   /// `null` = voltar a herdar o global (o copyWith do modelo não distingue).
@@ -259,16 +285,16 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
     Object? touchScale = _inherit,
     Object? cmdlineArgs = _inherit,
   }) => GameOverridesData(
-      cpuMode: _asOrNull<String>(cpuMode, o.cpuMode),
-      fpsLimit: _asOrNull<int>(fpsLimit, o.fpsLimit),
-      resolution: _asOrNull<String>(resolution, o.resolution),
-      touchScale: _asOrNull<double>(touchScale, o.touchScale),
-      cmdlineArgs: _asOrNull<String>(cmdlineArgs, o.cmdlineArgs),
-      controlMode: o.controlMode,
-      leftStickKeys: o.leftStickKeys,
-      keyboardLayoutJson: o.keyboardLayoutJson,
-      gamepadLayoutJson: o.gamepadLayoutJson,
-    );
+    cpuMode: _asOrNull<String>(cpuMode, o.cpuMode),
+    fpsLimit: _asOrNull<int>(fpsLimit, o.fpsLimit),
+    resolution: _asOrNull<String>(resolution, o.resolution),
+    touchScale: _asOrNull<double>(touchScale, o.touchScale),
+    cmdlineArgs: _asOrNull<String>(cmdlineArgs, o.cmdlineArgs),
+    controlMode: o.controlMode,
+    leftStickKeys: o.leftStickKeys,
+    keyboardLayoutJson: o.keyboardLayoutJson,
+    gamepadLayoutJson: o.gamepadLayoutJson,
+  );
 
   static const Object _inherit = Object();
 
@@ -284,17 +310,17 @@ class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
   ) async {
     final current =
         ref.read(settingsProvider).gameOverrides[game.key] ??
-            const GameOverridesData(
-              cpuMode: null,
-              fpsLimit: null,
-              resolution: null,
-              touchScale: null,
-              cmdlineArgs: null,
-              controlMode: null,
-              leftStickKeys: null,
-              keyboardLayoutJson: null,
-              gamepadLayoutJson: null,
-            );
+        const GameOverridesData(
+          cpuMode: null,
+          fpsLimit: null,
+          resolution: null,
+          touchScale: null,
+          cmdlineArgs: null,
+          controlMode: null,
+          leftStickKeys: null,
+          keyboardLayoutJson: null,
+          gamepadLayoutJson: null,
+        );
     await ref
         .read(settingsProvider.notifier)
         .setGameOverride(game.key, transform(current));
