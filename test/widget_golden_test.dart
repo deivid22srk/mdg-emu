@@ -152,7 +152,7 @@ void main() {
   // só quando pedido explicitamente (geração local:
   // `flutter test -DGOLDEN=true --update-goldens test/widget_golden_test.dart`).
   // O CI executa `flutter test` sem a flag — os testes pulam os goldens.
-  const goldensOn = bool.fromEnvironment('GOLDEN', defaultValue: false);
+  const goldensOn = bool.fromEnvironment('GOLDEN');
 
   testWidgets('golden: boot screen', (tester) async {
     if (!goldensOn) return;
