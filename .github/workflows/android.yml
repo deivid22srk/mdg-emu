@@ -182,14 +182,17 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon --stacktrace assembleRelease
 
+      # O settings.gradle.kts redireciona o buildDir para <repo>/build.
       - name: Localizar e verificar APKs
         id: apk
         run: |
           set -euo pipefail
-          apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
-          ls -lh "$apk"
-          if unzip -l "$apk" | grep -q "lib/arm64-v8a/libemu.so"; then
+          release_apk=$(find build/app/outputs/apk/release android/app/build/outputs/apk/release -name '*.apk' 2>/dev/null | head -n1)
+          debug_apk=$(find build/app/outputs/apk/debug android/app/build/outputs/apk/debug -name '*.apk' 2>/dev/null | head -n1)
+          echo "path=$release_apk" >> "$GITHUB_OUTPUT"
+          echo "debug_path=$debug_apk" >> "$GITHUB_OUTPUT"
+          ls -lh "$release_apk" "$debug_apk"
+          if unzip -l "$release_apk" | grep -q "lib/arm64-v8a/libemu.so"; then
             echo "APK contém lib/arm64-v8a/libemu.so OK"
           elif [ "${{ github.event.inputs.skip_rust }}" = "true" ]; then
             echo "AVISO: APK sem libemu.so (skip_rust=true)"
@@ -202,7 +205,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mdg-emu-apk-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.apk.outputs.debug_path }}
           if-no-files-found: error
 
       - name: Publicar artefato mdg-emu-apk-release
@@ -222,4 +225,4 @@ jobs:
           set -euo pipefail
           gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "APK mais recente" --notes "Build automático do mdg-emu (interface Flutter). Baixe o app-release.apk para testar no celular." --prerelease
           gh release upload apk-latest "${{ steps.apk.outputs.path }}" --clobber
-          gh release upload apk-latest android/app/build/outputs/apk/debug/app-debug.apk --clobber
+          gh release upload apk-latest "${{ steps.apk.outputs.debug_path }}" --clobber
