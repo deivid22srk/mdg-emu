@@ -61,12 +61,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlin {
-        compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        }
-    }
-
     defaultConfig {
         // Mesmo applicationId do app Compose: quem já tinha o app instalado
         // recebe a interface Flutter como atualização.
@@ -131,7 +125,16 @@ flutter {
     source = "../.."
 }
 
+// jvmTarget do Kotlin: fora do bloco android (extensão de projeto).
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
-    // kotlinx-coroutines (o domínio Kotlin usa coroutines desde o app Compose).
+    // Domínio Kotlin (herdado do app Compose): coroutines, DataStore e SAF.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }
