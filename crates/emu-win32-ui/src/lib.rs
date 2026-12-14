@@ -2185,6 +2185,7 @@ fn get_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if let Some(i) = btn {
         if ctx.mouse_button(i)
             || (i == 0 && MOUSE_LBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed))
+            || (i == 1 && MOUSE_RBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed))
         {
             return Ok(0x8000);
         }
@@ -2659,6 +2660,14 @@ fn auto_key_state(vk: u32) -> u32 {
             0
         };
     }
+    if vk == 0x02 {
+        use std::sync::atomic::Ordering;
+        return if MOUSE_RBUTTON_DOWN.load(Ordering::Relaxed) {
+            0x8000
+        } else {
+            0
+        };
+    }
     if std::env::var("EMU_AUTOENTER").is_err() || vk != 0x0D {
         return 0;
     }
@@ -2895,7 +2904,7 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 /// Alvos do clique de mouse de teste (`EMU_MOUSE_CLICK`).
 ///
-/// Formato: `x,y[,n[,after]]` com vários alvos separados por `;`, ex.:
+/// Formato: `x,y[,n[,after[,button[,destx,desty]]]]` com vários alvos separados por `;`, ex.:
 /// `600,310,25;661,382,1,11600000000`. Cada alvo é uma tupla
 /// `(x, y, limite, after)`:
 /// - `x, y`: coordenadas do clique (lParam = `(y<<16)|x`, saturadas em
@@ -2908,6 +2917,19 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 ///   esgota na fase do título, e um alvo tardio (`after` ≈ 11,6B)
 ///   dispara só quando o jogo já está no quarto.
 ///
+/// - `button` (opcional): botão do mouse — 0 = esquerdo (padrão),
+///   1 = direito, 2 = meio. O inventário do Bob Esponja abre com o
+///   botão DIREITO (readme do jogo: "Right Button: Inventory"); sem
+///   isto a cadeia até Conch Street não seleciona item nenhum.
+/// - `destx, desty` (opcional): destino de ARRASTO. Com destino, a
+///   sequência vira MOVE origem → DOWN origem → MOVE destino (com o
+///   MK_* do botão no wParam) → UP destino. Usar item no Bob Esponja
+///   é arrasto, não clique: o DOWN no slot marca o item como segurado
+///   (tipo 4 em 0x4101d0) e o UP fora do inventário dispara o `use`
+///   (0x40fef0/0x40e2a0); soltar no próprio slot cancela (tipo 3) e o
+///   hover fora do slot limpa a seleção (0x410360) — clique simples
+///   no slot + clique no baú nunca usa a espátula.
+///
 /// Cada alvo tem seu próprio ciclo de 32 Peeks, contado a partir do
 /// primeiro Peek em que o portão `after` já abriu (`BASES`, um por
 /// alvo, no máximo 32 alvos — o roteiro do capítulo 1 do Bob Esponja
@@ -2916,9 +2938,9 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// três Peeks consecutivos, como um clique real. O DOWN também marca
 /// o botão esquerdo como pressionado (`MOUSE_LBUTTON_DOWN`), e o UP
 /// o solta — é o que `GetKeyState(VK_LBUTTON)` lê.
-fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64)]> {
+fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64, u32, u32, u32)]> {
     use std::sync::OnceLock;
-    static TARGETS: OnceLock<Option<Vec<(u32, u32, u32, u64)>>> = OnceLock::new();
+    static TARGETS: OnceLock<Option<Vec<(u32, u32, u32, u64, u32, u32, u32)>>> = OnceLock::new();
     TARGETS.get_or_init(|| {
         let v = std::env::var("EMU_MOUSE_CLICK").ok()?;
         let mut out = Vec::new();
@@ -2935,11 +2957,29 @@ fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64)]> {
             let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
             // Quarto componente opcional: insn a partir do qual dispara.
             let after: u64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            // Quinto componente opcional: botão (0=esquerdo, 1=direito,
+            // 2=meio; qualquer outro valor cai para o esquerdo).
+            let button: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            // Sexto/sétimo componentes opcionais: destino do arrasto
+            // (u32::MAX = sem arrasto, clique simples).
+            let destx: u32 = it
+                .next()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .map(|v| v.clamp(0, 0xFFFF) as u32)
+                .unwrap_or(u32::MAX);
+            let desty: u32 = it
+                .next()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .map(|v| v.clamp(0, 0xFFFF) as u32)
+                .unwrap_or(u32::MAX);
             out.push((
                 x.clamp(0, 0xFFFF) as u32,
                 y.clamp(0, 0xFFFF) as u32,
                 limit,
                 after,
+                if button <= 2 { button } else { 0 },
+                destx,
+                desty,
             ));
         }
         if out.is_empty() { None } else { Some(out) }
@@ -2952,6 +2992,11 @@ fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64)]> {
 /// `GetKeyState(VK_LBUTTON)` / `GetAsyncKeyState(VK_LBUTTON)` leem
 /// daqui (o handler existe desde sempre — só faltava o estado).
 static MOUSE_LBUTTON_DOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Idem para o botão direito (`button=1` no `EMU_MOUSE_CLICK`):
+/// `GetKeyState(VK_RBUTTON)` lê daqui entre o DOWN e o UP postados.
+static MOUSE_RBUTTON_DOWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2985,7 +3030,7 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         // No máximo 32 alvos — o 33º em diante é ignorado.
         static BASES: [AtomicU32; 32] = [const { AtomicU32::new(u32::MAX) }; 32];
         let executed = ctx.executed();
-        for (i, &(x, y, limit, after)) in targets.iter().enumerate() {
+        for (i, &(x, y, limit, after, button, destx, desty)) in targets.iter().enumerate() {
             if i >= BASES.len() {
                 break;
             }
@@ -3022,12 +3067,58 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                         ctx.post_msg(ctx.main_hwnd(), 0x0200, 0, lp); // WM_MOUSEMOVE
                     }
                     17 => {
-                        MOUSE_LBUTTON_DOWN.store(true, Ordering::Relaxed);
-                        ctx.post_msg(ctx.main_hwnd(), 0x0201, 1, lp); // WM_LBUTTONDOWN
+                        // DOWN do botão do alvo: esquerdo/direito/meio
+                        // com o MK_* correspondente no wParam, como um
+                        // clique real (o inventário do sb4 abre no
+                        // WM_RBUTTONDOWN).
+                        let (msg, mk) = match button {
+                            1 => (0x0204, 0x0002), // WM_RBUTTONDOWN, MK_RBUTTON
+                            2 => (0x0207, 0x0010), // WM_MBUTTONDOWN, MK_MBUTTON
+                            _ => (0x0201, 0x0001), // WM_LBUTTONDOWN, MK_LBUTTON
+                        };
+                        match button {
+                            1 => MOUSE_RBUTTON_DOWN.store(true, Ordering::Relaxed),
+                            2 => {}
+                            _ => MOUSE_LBUTTON_DOWN.store(true, Ordering::Relaxed),
+                        }
+                        ctx.post_msg(ctx.main_hwnd(), msg, mk, lp);
                     }
-                    18 => {
-                        MOUSE_LBUTTON_DOWN.store(false, Ordering::Relaxed);
-                        ctx.post_msg(ctx.main_hwnd(), 0x0202, 0, lp); // WM_LBUTTONUP
+                    18 if destx != u32::MAX && desty != u32::MAX => {
+                        // Arrastou: MOVE no destino com o MK_* do
+                        // botão (botão segue pressionado), cursor do
+                        // sistema acompanha; o UP sai no resto 19.
+                        let mk = match button {
+                            1 => 0x0002,
+                            2 => 0x0010,
+                            _ => 0x0001,
+                        };
+                        *CURSOR_POS.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((destx as i32, desty as i32));
+                        let dlp = ((desty & 0xFFFF) << 16) | (destx & 0xFFFF);
+                        ctx.post_msg(ctx.main_hwnd(), 0x0200, mk, dlp); // WM_MOUSEMOVE
+                    }
+                    18 | 19 => {
+                        // Clique simples solta no 18 na origem;
+                        // arrasto solta no 19 no destino.
+                        let lp = if rel % 32 == 19 {
+                            if destx == u32::MAX || desty == u32::MAX {
+                                continue;
+                            }
+                            ((desty & 0xFFFF) << 16) | (destx & 0xFFFF)
+                        } else {
+                            lp
+                        };
+                        let msg = match button {
+                            1 => 0x0205, // WM_RBUTTONUP
+                            2 => 0x0208, // WM_MBUTTONUP
+                            _ => 0x0202, // WM_LBUTTONUP
+                        };
+                        match button {
+                            1 => MOUSE_RBUTTON_DOWN.store(false, Ordering::Relaxed),
+                            2 => {}
+                            _ => MOUSE_LBUTTON_DOWN.store(false, Ordering::Relaxed),
+                        }
+                        ctx.post_msg(ctx.main_hwnd(), msg, 0, lp);
                     }
                     _ => {}
                 }
