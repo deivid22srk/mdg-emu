@@ -198,6 +198,10 @@ jobs:
             echo "AVISO: APK sem libemu.so (skip_rust=true)"
           else
             echo "ERRO: APK de release saiu sem lib/arm64-v8a/libemu.so"
+            echo "--- jniLibs no checkout:"
+            find android/app/src/main/jniLibs -type f 2>/dev/null || true
+            echo "--- entradas lib/ dentro do APK:"
+            unzip -l "$release_apk" | grep -E "lib/" || echo "(nenhuma)"
             exit 1
           fi
 
