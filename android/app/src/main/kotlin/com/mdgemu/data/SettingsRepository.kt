@@ -99,6 +99,8 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAnalogSticksEnabled(enabled: Boolean) = edit { it[KEY_ANALOG_STICKS] = enabled }
 
+    suspend fun setGamepadEnabled(enabled: Boolean) = edit { it[KEY_GAMEPAD] = enabled }
+
     suspend fun setControlMode(mode: ControlMode) = edit { it[KEY_CONTROL_MODE] = mode.id }
 
     suspend fun setTouchMouseMode(mode: TouchMouseMode) =

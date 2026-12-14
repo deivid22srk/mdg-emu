@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mdgemu.install.InstallTest" tests="37" skipped="0" failures="0" errors="0" timestamp="2026-12-14T20:36:57.084Z" hostname="c-6b2028c2-1463cd94-289c86b9e7dc" time="0.19">
+  <properties/>
+  <testcase name="patchControllerVideoMode1 troca Video 6 por 1 e valida o layout" classname="com.mdgemu.install.InstallTest" time="0.009"/>
+  <testcase name="zip sem pasta comum nao remove nada" classname="com.mdgemu.install.InstallTest" time="0.045"/>
+  <testcase name="cue do Antz tem uma trilha de dados MODE2" classname="com.mdgemu.install.InstallTest" time="0.005"/>
+  <testcase name="zip com Zip Slip falha" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="cue multi-trilha ignora o audio e usa a trilha de dados" classname="com.mdgemu.install.InstallTest" time="0.004"/>
+  <testcase name="zip extrai e remove a pasta de nivel superior" classname="com.mdgemu.install.InstallTest" time="0.007"/>
+  <testcase name="deobfuscate recupera o original (inclusive alem do wrap do seed)" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="sanitizeGroup troca espacos e colchetes por underline" classname="com.mdgemu.install.InstallTest" time="0.0"/>
+  <testcase name="instala ISO solto e o jogo aparece na pasta" classname="com.mdgemu.install.InstallTest" time="0.006"/>
+  <testcase name="instala jogo sem antz nao cria controller ini no topo" classname="com.mdgemu.install.InstallTest" time="0.002"/>
+  <testcase name="iso solto abre direto" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="detect casa BIN com CUE e ignora BIN solto" classname="com.mdgemu.install.InstallTest" time="0.004"/>
+  <testcase name="nome diferente da pasta instalada nao esconde o instalavel" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="bin MODE2 com cue le o mesmo ISO" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="decodeBase64 decodifica e o controller embutido do Antz e valido" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="cancelamento apaga a pasta parcial" classname="com.mdgemu.install.InstallTest" time="0.021"/>
+  <testcase name="instala Antz com controller ini no topo Video=6 patcha para 1" classname="com.mdgemu.install.InstallTest" time="0.022"/>
+  <testcase name="cue sem trilha falha" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="installPath hoista o grupo principal para a raiz" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="prettyName normaliza o nome do arquivo" classname="com.mdgemu.install.InstallTest" time="0.003"/>
+  <testcase name="instala ZIP com BIN-CUE dentro (o caso do Antz)" classname="com.mdgemu.install.InstallTest" time="0.006"/>
+  <testcase name="instala BIN-CUE (cadeia MODE2 para ISO)" classname="com.mdgemu.install.InstallTest" time="0.004"/>
+  <testcase name="pasta com sufixo de reinstalacao tambem esconde o instalavel" classname="com.mdgemu.install.InstallTest" time="0.004"/>
+  <testcase name="instala ZIP com ISO dentro (cadeia ZIP para CD)" classname="com.mdgemu.install.InstallTest" time="0.002"/>
+  <testcase name="sanitizeDirName remove caracteres invalidos" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="baseDirName tira o sufixo de reinstalacao" classname="com.mdgemu.install.InstallTest" time="0.0"/>
+  <testcase name="zip lista os tamanhos antes de extrair" classname="com.mdgemu.install.InstallTest" time="0.0"/>
+  <testcase name="jogo nao instalado continua aparecendo" classname="com.mdgemu.install.InstallTest" time="0.0"/>
+  <testcase name="jogo instalado nao aparece como instalavel" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="instalar esconde o instalavel na proxima varredura" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="instala Antz sem controller ini no topo grava o embutido com Video=1" classname="com.mdgemu.install.InstallTest" time="0.002"/>
+  <testcase name="formatBytes formata em pt-BR" classname="com.mdgemu.install.InstallTest" time="0.003"/>
+  <testcase name="detect casa BIN com CUE de caixa diferente" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="iso sintetico lista e extrai os arquivos" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="comparacao de pasta instalada ignora caixa" classname="com.mdgemu.install.InstallTest" time="0.001"/>
+  <testcase name="instala ZIP direto (o ZIP ja e o jogo)" classname="com.mdgemu.install.InstallTest" time="0.002"/>
+  <testcase name="jogo instalado some e reaparece se a pasta instalada for apagada" classname="com.mdgemu.install.InstallTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

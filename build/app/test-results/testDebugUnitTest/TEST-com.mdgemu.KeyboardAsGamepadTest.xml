@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mdgemu.KeyboardAsGamepadTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-14T20:36:56.887Z" hostname="c-6b2028c2-1463cd94-289c86b9e7dc" time="0.013">
+  <properties/>
+  <testcase name="mode id round-trips" classname="com.mdgemu.KeyboardAsGamepadTest" time="0.001"/>
+  <testcase name="axis is digital per direction" classname="com.mdgemu.KeyboardAsGamepadTest" time="0.005"/>
+  <testcase name="keys have unique DIKs inside the screen" classname="com.mdgemu.KeyboardAsGamepadTest" time="0.001"/>
+  <testcase name="axis diagonals are normalized and opposites cancel" classname="com.mdgemu.KeyboardAsGamepadTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

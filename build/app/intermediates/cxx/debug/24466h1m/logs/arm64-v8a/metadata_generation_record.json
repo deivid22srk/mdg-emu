@@ -1,0 +1,42 @@
+[
+{
+  "message": "Start JSON generation. Platform version: 22 min SDK version: arm64-v8a",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "rebuilding JSON /home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a/android_gradle_build.json due to:",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "- no fingerprint file, will remove stale configuration folder",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "removing stale contents from \u0027/home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a\u0027",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "created folder \u0027/home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a\u0027",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "executing cmake #!/bin/sh\n\u0027/home/z/android-sdk/cmake/3.22.1/bin/cmake\u0027 \\\n  \u0027-H/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts\u0027 \\\n  \u0027-DCMAKE_SYSTEM_NAME\u003dAndroid\u0027 \\\n  \u0027-DCMAKE_EXPORT_COMPILE_COMMANDS\u003dON\u0027 \\\n  \u0027-DCMAKE_SYSTEM_VERSION\u003d22\u0027 \\\n  \u0027-DANDROID_PLATFORM\u003dandroid-22\u0027 \\\n  \u0027-DANDROID_ABI\u003darm64-v8a\u0027 \\\n  \u0027-DCMAKE_ANDROID_ARCH_ABI\u003darm64-v8a\u0027 \\\n  \u0027-DANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n  \u0027-DCMAKE_ANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n  \u0027-DCMAKE_TOOLCHAIN_FILE\u003d/home/z/android-sdk/ndk/27.0.12077973/build/cmake/android.toolchain.cmake\u0027 \\\n  \u0027-DCMAKE_MAKE_PROGRAM\u003d/home/z/android-sdk/cmake/3.22.1/bin/ninja\u0027 \\\n  \u0027-DCMAKE_LIBRARY_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n  \u0027-DCMAKE_RUNTIME_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n  \u0027-B/home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a\u0027 \\\n  \u0027-GNinja\u0027 \\\n  \u0027-Wno-dev\u0027 \\\n  \u0027--no-warn-unused-cli\u0027 \\\n  \u0027-DCMAKE_BUILD_TYPE\u003ddebug\u0027\n",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "#!/bin/sh\n\u0027/home/z/android-sdk/cmake/3.22.1/bin/cmake\u0027 \\\n  \u0027-H/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts\u0027 \\\n  \u0027-DCMAKE_SYSTEM_NAME\u003dAndroid\u0027 \\\n  \u0027-DCMAKE_EXPORT_COMPILE_COMMANDS\u003dON\u0027 \\\n  \u0027-DCMAKE_SYSTEM_VERSION\u003d22\u0027 \\\n  \u0027-DANDROID_PLATFORM\u003dandroid-22\u0027 \\\n  \u0027-DANDROID_ABI\u003darm64-v8a\u0027 \\\n  \u0027-DCMAKE_ANDROID_ARCH_ABI\u003darm64-v8a\u0027 \\\n  \u0027-DANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n  \u0027-DCMAKE_ANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n  \u0027-DCMAKE_TOOLCHAIN_FILE\u003d/home/z/android-sdk/ndk/27.0.12077973/build/cmake/android.toolchain.cmake\u0027 \\\n  \u0027-DCMAKE_MAKE_PROGRAM\u003d/home/z/android-sdk/cmake/3.22.1/bin/ninja\u0027 \\\n  \u0027-DCMAKE_LIBRARY_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n  \u0027-DCMAKE_RUNTIME_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n  \u0027-B/home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a\u0027 \\\n  \u0027-GNinja\u0027 \\\n  \u0027-Wno-dev\u0027 \\\n  \u0027--no-warn-unused-cli\u0027 \\\n  \u0027-DCMAKE_BUILD_TYPE\u003ddebug\u0027\n",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+},
+{
+  "message": "JSON generation completed with problem. Exception: com.android.ide.common.process.ProcessException: Not searching for unused variables given on the command line.\n-- Configuring incomplete, errors occurred!\n\nC++ build system [configure] failed while executing:\n    #!/bin/sh\n    \u0027/home/z/android-sdk/cmake/3.22.1/bin/cmake\u0027 \\\n      \u0027-H/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts\u0027 \\\n      \u0027-DCMAKE_SYSTEM_NAME\u003dAndroid\u0027 \\\n      \u0027-DCMAKE_EXPORT_COMPILE_COMMANDS\u003dON\u0027 \\\n      \u0027-DCMAKE_SYSTEM_VERSION\u003d22\u0027 \\\n      \u0027-DANDROID_PLATFORM\u003dandroid-22\u0027 \\\n      \u0027-DANDROID_ABI\u003darm64-v8a\u0027 \\\n      \u0027-DCMAKE_ANDROID_ARCH_ABI\u003darm64-v8a\u0027 \\\n      \u0027-DANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n      \u0027-DCMAKE_ANDROID_NDK\u003d/home/z/android-sdk/ndk/27.0.12077973\u0027 \\\n      \u0027-DCMAKE_TOOLCHAIN_FILE\u003d/home/z/android-sdk/ndk/27.0.12077973/build/cmake/android.toolchain.cmake\u0027 \\\n      \u0027-DCMAKE_MAKE_PROGRAM\u003d/home/z/android-sdk/cmake/3.22.1/bin/ninja\u0027 \\\n      \u0027-DCMAKE_LIBRARY_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n      \u0027-DCMAKE_RUNTIME_OUTPUT_DIRECTORY\u003d/home/z/my-project/mdg-emu/build/app/intermediates/cxx/debug/24466h1m/obj/arm64-v8a\u0027 \\\n      \u0027-B/home/z/my-project/mdg-emu/build/.cxx/debug/24466h1m/arm64-v8a\u0027 \\\n      \u0027-GNinja\u0027 \\\n      \u0027-Wno-dev\u0027 \\\n      \u0027--no-warn-unused-cli\u0027 \\\n      \u0027-DCMAKE_BUILD_TYPE\u003ddebug\u0027\n  from /home/z/my-project/mdg-emu/android/app\nCMake Error at /home/z/android-sdk/cmake/3.22.1/share/cmake-3.22/Modules/CMakeDetermineSystem.cmake:130 (message):\n  Could not find toolchain file:\n  /home/z/android-sdk/ndk/27.0.12077973/build/cmake/android.toolchain.cmake\nCall Stack (most recent call first):\n  CMakeLists.txt\n\n\nCMake Error: CMAKE_C_COMPILER not set, after EnableLanguage\nCMake Error: CMAKE_CXX_COMPILER not set, after EnableLanguage",
+  "file": "/home/z/tools/flutter/packages/flutter_tools/gradle/src/main/scripts/CMakeLists.txt",
+  "tag": "debug|arm64-v8a"
+}
+]

@@ -77,7 +77,7 @@ fun AppSettings.toSettingsJson(): String {
                 "buttons",
                 JSONObject().apply {
                     PhysicalGamepadMapping.MAPPABLE_BUTTONS.forEach { control ->
-                        put(control, physicalGamepadMapping.keyCodeFor(control) ?: -1)
+                        put(control.toString(), physicalGamepadMapping.keyCodeFor(control) ?: -1)
                     }
                 },
             )
@@ -166,7 +166,7 @@ fun gameOverridesFromJson(json: String?): GameOverrides {
     if (json.isNullOrBlank()) return GameOverrides()
     return runCatching {
         val root = JSONObject(json)
-        fun String?.toIdOrNull(): String? = takeIf { !it.isNull && it.isNotBlank() }
+        fun String?.toIdOrNull(): String? = this?.takeIf { s -> s.isNotBlank() }
         GameOverrides(
             cpuMode = root.optString("cpuMode").toIdOrNull()?.let(CpuMode::fromId),
             fpsLimit = if (root.isNull("fpsLimit")) null else root.optInt("fpsLimit").coerceIn(0, 240),

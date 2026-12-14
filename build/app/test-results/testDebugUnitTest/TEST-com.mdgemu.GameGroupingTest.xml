@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mdgemu.GameGroupingTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-14T20:36:56.852Z" hostname="c-6b2028c2-1463cd94-289c86b9e7dc" time="0.024">
+  <properties/>
+  <testcase name="groupKeyOf usa a pasta do jogo" classname="com.mdgemu.GameGroupingTest" time="0.001"/>
+  <testcase name="GameEntry without executables list has just the selected exe" classname="com.mdgemu.GameGroupingTest" time="0.001"/>
+  <testcase name="isExcludedExe esconde instaladores por nome" classname="com.mdgemu.GameGroupingTest" time="0.001"/>
+  <testcase name="selectDefaultExe casa com a pasta imediata (Madagascar)" classname="com.mdgemu.GameGroupingTest" time="0.005"/>
+  <testcase name="selectDefaultExe desempata por nome (deterministico)" classname="com.mdgemu.GameGroupingTest" time="0.001"/>
+  <testcase name="selectDefaultExe sem nome igual usa o maior exe" classname="com.mdgemu.GameGroupingTest" time="0.0"/>
+  <testcase name="selectDefaultExe prefere o exe com o nome da pasta" classname="com.mdgemu.GameGroupingTest" time="0.0"/>
+  <testcase name="groupExecutables agrupa a pasta BATMAN em um jogo" classname="com.mdgemu.GameGroupingTest" time="0.001"/>
+  <testcase name="GameEntry key is the group key and survives exe switches" classname="com.mdgemu.GameGroupingTest" time="0.0"/>
+  <testcase name="isExcludedExe esconde exes em subpastas de instalador" classname="com.mdgemu.GameGroupingTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

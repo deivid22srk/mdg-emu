@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mdgemu.FpsEstimatorTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-14T20:36:56.761Z" hostname="c-6b2028c2-1463cd94-289c86b9e7dc" time="0.042">
+  <properties/>
+  <testcase name="mudanca de 5 para 30 fps converge" classname="com.mdgemu.FpsEstimatorTest" time="0.02"/>
+  <testcase name="sem quadros por 3s vira 0" classname="com.mdgemu.FpsEstimatorTest" time="0.0"/>
+  <testcase name="5 fps estavel mostra 5 sem cair para 0" classname="com.mdgemu.FpsEstimatorTest" time="0.005"/>
+  <testcase name="formula antiga marcava 0 no stall (reproducao do bug)" classname="com.mdgemu.FpsEstimatorTest" time="0.002"/>
+  <testcase name="5 fps com stall de 700ms nao cai para 0" classname="com.mdgemu.FpsEstimatorTest" time="0.001"/>
+  <testcase name="polls quase juntos apos reset nao explodem a conta" classname="com.mdgemu.FpsEstimatorTest" time="0.001"/>
+  <testcase name="contador zerado re-semeia" classname="com.mdgemu.FpsEstimatorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

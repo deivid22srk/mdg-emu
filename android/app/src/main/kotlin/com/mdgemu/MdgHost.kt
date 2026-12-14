@@ -2,31 +2,11 @@ package com.mdgemu
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import com.mdgemu.PigeonApi.DeviceDto
-import com.mdgemu.PigeonApi.InstallProgressDto
-import com.mdgemu.PigeonApi.LayoutsDto
-import com.mdgemu.PigeonApi.LibraryDto
-import com.mdgemu.PigeonApi.MdgFlutterApi
-import com.mdgemu.PigeonApi.MdgHostApi
-import com.mdgemu.PigeonApi.NativeConfigDto
-import com.mdgemu.PigeonApi.ProfilesDto
-import com.mdgemu.PigeonApi.ProbeDto
-import com.mdgemu.PigeonApi.ProfileDto
-import com.mdgemu.PigeonApi.DriverResultDto
-import com.mdgemu.PigeonApi.ConvertStateDto
-import com.mdgemu.PigeonApi.GameEntryDto
-import com.mdgemu.PigeonApi.InstallableDto
-import com.mdgemu.PigeonApi.SessionDto
-import com.mdgemu.PigeonApi.StatsDto
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
-import com.mdgemu.data.EffectiveSettings
-import com.mdgemu.data.GameOverrides
+import com.mdgemu.data.GameLibraryRepository
 import com.mdgemu.data.LibraryError
 import com.mdgemu.data.LibraryState
 import com.mdgemu.data.LogStore
@@ -37,13 +17,15 @@ import com.mdgemu.data.StickKeyMap
 import com.mdgemu.data.ThemeMode
 import com.mdgemu.data.TouchMouseMode
 import com.mdgemu.data.decodeControlProfile
-import com.mdgemu.data.defaultCmdlineArgs
 import com.mdgemu.data.encodeControlProfile
 import com.mdgemu.data.encodeGamepadLayout
 import com.mdgemu.data.encodeKeyboardLayout
 import com.mdgemu.data.gameOverridesFromJson
-import com.mdgemu.install.InstallKind
 import com.mdgemu.data.toSettingsJson
+import com.mdgemu.install.GameInstaller
+import com.mdgemu.install.InstallKind
+import com.mdgemu.install.InstallPhase
+import com.mdgemu.install.IsoConverter
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -54,13 +36,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 /** Ações que exigem uma Activity (pickers SAF, permissão, orientação). */
 interface MdgHostActivity {
@@ -79,8 +59,12 @@ interface MdgHostActivity {
  * Implementação Kotlin da ponte Pigeon: a UI Flutter fala só com esta classe;
  * o domínio (scanner, instalador, conversor, driver, sessão, entrada) fica
  * nas classes originais do app, agora sem dependência de Compose.
+ *
+ * Assinaturas vêm do código gerado (`PigeonApi.g.kt`): inteiros do Dart são
+ * `Long` e os eventos Kotlin→Dart são `suspend` — sempre chamados de uma
+ * coroutine no escopo do host ([sendEvent]).
  */
-class MdgHost(private val context: Context) : MdgHostApi() {
+class MdgHost(private val context: Context) : MdgHostApi {
 
     /** API de eventos para o Dart (injetada quando o engine sobe). */
     var flutterApi: MdgFlutterApi? = null
@@ -102,18 +86,16 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     private val _connectedGamepads = MutableStateFlow(PhysicalGamepad.scanDevices())
     val connectedGamepads: StateFlow<List<PhysicalGamepad.Info>> = _connectedGamepads.asStateFlow()
 
-    private val _gamepadUiCapture = MutableStateFlow(false)
-    private val _gamepadProbeActive = MutableStateFlow(false)
-    private val _lastProbeEvent = MutableStateFlow<ProbeDto?>(null)
-    private val _axisCaptureTarget = MutableStateFlow<Pair<Int, Int>?>(null)
+    private val gamepadUiCapture = MutableStateFlow(false)
+    private val gamepadProbeActive = MutableStateFlow(false)
+    private val axisCaptureTarget = MutableStateFlow<Pair<Int, Int>?>(null)
 
     private var pendingExportProfileId: String? = null
     private val installCancelled = AtomicBoolean(false)
     private val convertCancelled = AtomicBoolean(false)
     private var installState: InstallProgressDto = idleInstall()
-    private var convertState: ConvertStateDto = idleConvert()
-    private var convertEditing: ConvertEditingState? = null
     private var convertCoverJpeg: ByteArray? = null
+    private var convertEditing: ConvertEditingState? = null
     private var lastConvertEditing: ConvertEditingState? = null
 
     /** Estado interno da edição de conversão (nome/capa/saída). */
@@ -133,10 +115,10 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             runCatching { NativeBridge.nativeVersion() }
                 .onSuccess { LogStore.log("native", it) }
         }
-        gameSession.onState = { state -> postMain { pushSession(state) } }
+        gameSession.onState = { state -> postMain { sendSessionEvent(state) } }
         gameSession.onStats = { stats ->
-            postMain {
-                flutterApi?.onStats(
+            sendEvent { api ->
+                api.onStats(
                     StatsDto(
                         fps = stats.fps.toLong(),
                         instructions = stats.instructions,
@@ -152,15 +134,13 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             settingsRepo.migrateControlProfilesIfNeeded()
             settingsRepo.settings.collect { settings ->
                 settingsCache.value = settings
-                postMain {
-                    flutterApi?.onSettingsChanged(settings.toSettingsJson())
-                }
+                sendEvent { api -> api.onSettingsChanged(settings.toSettingsJson()) }
             }
         }
         scope.launch {
             libraryRepo.state.collect { state ->
                 libraryState = state
-                postMain { flutterApi?.onLibraryChanged(state.toDto(context)) }
+                sendEvent { api -> api.onLibraryChanged(state.toDto(context)) }
             }
         }
         scope.launch {
@@ -179,6 +159,67 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         scope.launch { block() }
     }
 
+    /** Evento Kotlin→Dart: sempre numa coroutine (a API gerada é suspend). */
+    private fun sendEvent(block: suspend (MdgFlutterApi) -> Unit) {
+        scope.launch {
+            flutterApi?.let { runCatching { block(it) } }
+        }
+    }
+
+    private fun sendSessionEvent(state: GameRuntimeState) {
+        sendEvent { api ->
+            val config = gameSession.nativeConfig
+            val (kind, detail) = when (val s = state) {
+                is GameRuntimeState.Error -> errorKind(s.kind) to s.detail
+                else -> null to null
+            }
+            api.onSessionChanged(
+                SessionDto(
+                    state = when (state) {
+                        is GameRuntimeState.Idle -> "idle"
+                        is GameRuntimeState.Preparing -> "preparing"
+                        is GameRuntimeState.Running -> "running"
+                        is GameRuntimeState.Paused -> "paused"
+                        is GameRuntimeState.Finished -> "finished"
+                        is GameRuntimeState.Error -> "error"
+                    },
+                    requestedCpu = config.requestedCpu.wire.toLong(),
+                    effectiveCpu = config.effectiveCpu.wire.toLong(),
+                    width = config.width.toLong(),
+                    height = config.height.toLong(),
+                    fpsLimit = config.fpsLimit.toLong(),
+                    jitSupported = config.jitSupported,
+                    errorKind = kind,
+                    detail = detail,
+                ),
+            )
+        }
+        startStatsLoopIfNeeded()
+    }
+
+    private fun errorKind(kind: GameErrorKind): String = when (kind) {
+        GameErrorKind.NATIVE_MISSING -> "native_missing"
+        GameErrorKind.FOLDER_LOST -> "folder_lost"
+        GameErrorKind.START_FAILED -> "start_failed"
+    }
+
+    private var statsLoop: Job? = null
+
+    private fun startStatsLoopIfNeeded() {
+        if (stateIsLive() && statsLoop == null) {
+            statsLoop = scope.launch {
+                while (isActive && stateIsLive()) {
+                    runCatching { gameSession.refreshStats() }
+                    delay(500)
+                }
+                statsLoop = null
+            }
+        }
+    }
+
+    private fun stateIsLive(): Boolean =
+        gameSession.state is GameRuntimeState.Running || gameSession.state is GameRuntimeState.Paused
+
     fun dispose() {
         gameSession.stop()
         scope.cancel()
@@ -195,32 +236,51 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     }
 
     override fun setOnboardingDone(done: Boolean) = editSettings { it.setOnboardingDone(done) }
+
     override fun setThemeMode(mode: String) = editSettings { it.setThemeMode(ThemeMode.fromId(mode)) }
+
     override fun setLanguageTag(tag: String?) = editSettings { it.setLanguageTag(tag) }
+
     override fun setCpuMode(mode: String) = editSettings { it.setCpuMode(CpuMode.fromId(mode)) }
-    override fun setFpsLimit(fps: Int) = editSettings { it.setFpsLimit(fps) }
+
+    override fun setFpsLimit(fps: Long) = editSettings { it.setFpsLimit(fps.toInt()) }
+
     override fun setResolution(resolution: String) = editSettings { it.setResolution(Resolution.fromId(resolution)) }
+
     override fun setShowFps(value: Boolean) = editSettings { it.setShowFps(value) }
+
     override fun setTouchControlsEnabled(value: Boolean) = editSettings { it.setTouchControlsEnabled(value) }
+
     override fun setTouchOpacity(value: Double) = editSettings { it.setTouchOpacity(value.toFloat()) }
+
     override fun setTouchScale(value: Double) = editSettings { it.setTouchScale(value.toFloat()) }
+
     override fun setLeftHanded(value: Boolean) = editSettings { it.setLeftHanded(value) }
+
     override fun setHaptics(value: Boolean) = editSettings { it.setHaptics(value) }
+
     override fun setAnalogSticksEnabled(value: Boolean) = editSettings { it.setAnalogSticksEnabled(value) }
 
     override fun setGamepadEnabled(value: Boolean) = editSettings { it.setGamepadEnabled(value) }
+
     override fun setControlMode(mode: String) = editSettings { it.setControlMode(ControlMode.fromId(mode)) }
+
     override fun setTouchMouseMode(mode: String) = editSettings { it.setTouchMouseMode(TouchMouseMode.fromId(mode)) }
+
     override fun setTouchMouseSensitivity(value: Double) = editSettings { it.setTouchMouseSensitivity(value.toFloat()) }
+
     override fun setTouchMouseAcceleration(value: Double) = editSettings { it.setTouchMouseAcceleration(value.toFloat()) }
+
     override fun setTouchMouseButtons(value: Boolean) = editSettings { it.setTouchMouseButtons(value) }
+
     override fun setLeftStickKeys(map: String) = editSettings { it.setLeftStickKeys(StickKeyMap.fromId(map)) }
+
     override fun setKeyboardLayoutJson(json: String?) = editSettings {
-        it.setKeyboardLayout(json?.let { raw -> com.mdgemu.data.decodeKeyboardLayout(raw).takeIf { l -> raw.isNotBlank() } })
+        it.setKeyboardLayout(json?.takeIf(String::isNotBlank)?.let { raw -> com.mdgemu.data.decodeKeyboardLayout(raw) })
     }
 
     override fun setGamepadLayoutJson(json: String?) = editSettings {
-        it.setGamepadLayout(json?.let { raw -> com.mdgemu.data.decodeGamepadLayout(raw).takeIf { l -> raw.isNotBlank() } })
+        it.setGamepadLayout(json?.takeIf(String::isNotBlank)?.let { raw -> com.mdgemu.data.decodeGamepadLayout(raw) })
     }
 
     override fun resetBehavior() {
@@ -270,14 +330,14 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     /** Resultado do picker SAF (MainActivity). */
     fun onFolderPicked(uri: Uri?) {
         if (uri == null) {
-            flutterApi?.onFolderPicked(null)
+            sendEvent { it.onFolderPicked(null) }
             return
         }
         hostActivity?.openAllFilesAccess()
         scope.launch {
             settingsRepo.setFolder(uri.toString())
             LogStore.log("library", "pasta escolhida: ${uri.lastPathSegment}")
-            flutterApi?.onFolderPicked(uri.toString())
+            sendEvent { it.onFolderPicked(uri.toString()) }
             libraryRepo.refresh(uri, settingsCache.value.exeOverrides)
         }
     }
@@ -296,7 +356,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
 
     /** MainActivity relata a checagem ao voltar da tela de permissão. */
     fun pushAllFilesAccess(granted: Boolean) {
-        flutterApi?.onAllFilesAccessChanged(granted)
+        sendEvent { it.onAllFilesAccessChanged(granted) }
     }
 
     // ------------------------------------------------------------------
@@ -304,13 +364,14 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     // ------------------------------------------------------------------
 
     override fun pickDriverZip() {
-        hostActivity?.openDriverPicker() ?: flutterApi?.onDriverPicked(DriverResultDto(ok = false, error = "sem activity"))
+        hostActivity?.openDriverPicker()
+            ?: sendEvent { it.onDriverPicked(DriverResultDto(ok = false, error = "sem activity")) }
     }
 
     /** Resultado do picker de zip (MainActivity). */
     fun onDriverZipPicked(uri: Uri?) {
         if (uri == null) {
-            flutterApi?.onDriverPicked(DriverResultDto(ok = false))
+            sendEvent { it.onDriverPicked(DriverResultDto(ok = false)) }
             return
         }
         scope.launch(Dispatchers.IO) {
@@ -318,16 +379,16 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             result.onSuccess { installed ->
                 settingsRepo.setCustomDriver(installed.soPath, installed.displayName)
                 LogStore.log("driver", "Turnip instalado: ${installed.displayName}")
-                postMain {
-                    flutterApi?.onDriverPicked(DriverResultDto(ok = true, name = installed.displayName))
-                    flutterApi?.onDriverError(null)
+                sendEvent { api ->
+                    api.onDriverPicked(DriverResultDto(ok = true, name = installed.displayName))
+                    api.onDriverError(null)
                 }
             }.onFailure { error ->
                 val message = error.message ?: "falha desconhecida"
                 LogStore.log("driver", "instalação falhou: $message")
-                postMain {
-                    flutterApi?.onDriverPicked(DriverResultDto(ok = false, error = message))
-                    flutterApi?.onDriverError(message)
+                sendEvent { api ->
+                    api.onDriverPicked(DriverResultDto(ok = false, error = message))
+                    api.onDriverError(message)
                 }
             }
         }
@@ -338,7 +399,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             TurnipDriver.clear(context)
             settingsRepo.clearCustomDriver()
             LogStore.log("driver", "driver personalizado removido; driver do sistema")
-            postMain { flutterApi?.onDriverError(null) }
+            sendEvent { it.onDriverError(null) }
         }
     }
 
@@ -357,7 +418,13 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     override fun requestInstall(relativePath: String) {
         val item = installableByPath(relativePath)
         if (item == null) {
-            pushInstall(InstallProgressDto(state = "failed", itemName = relativePath, error = "arquivo não está mais na pasta"))
+            pushInstall(
+                InstallProgressDto(
+                    state = "failed",
+                    itemName = relativePath,
+                    error = "arquivo não está mais na pasta",
+                ),
+            )
             return
         }
         installCancelled.set(false)
@@ -374,7 +441,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
                 )
                 return@launch
             }
-            runCatching { com.mdgemu.install.GameInstaller(root).estimate(item) }
+            runCatching { GameInstaller(root).estimate(item) }
                 .onSuccess { estimate ->
                     LogStore.log(
                         "install",
@@ -412,11 +479,15 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             val root = libraryRootFile()
             if (root == null) {
                 pushInstall(
-                    InstallProgressDto(state = "failed", itemName = item.name, error = "a pasta da biblioteca não mapeia para um caminho de arquivo."),
+                    InstallProgressDto(
+                        state = "failed",
+                        itemName = item.name,
+                        error = "a pasta da biblioteca não mapeia para um caminho de arquivo.",
+                    ),
                 )
                 return@launch
             }
-            val installer = com.mdgemu.install.GameInstaller(root)
+            val installer = GameInstaller(root)
             runCatching {
                 installer.install(
                     item,
@@ -463,7 +534,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
 
     private fun pushInstall(dto: InstallProgressDto) {
         installState = dto
-        postMain { flutterApi?.onInstallChanged(dto) }
+        sendEvent { it.onInstallChanged(dto) }
     }
 
     private fun idleInstall() = InstallProgressDto(state = "idle", itemName = "")
@@ -497,14 +568,14 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             return
         }
         val cueFile = if (item.kind == InstallKind.BIN_CUE) {
-            runCatching { com.mdgemu.install.IsoConverter.cueFileFor(source) }.getOrElse { error ->
+            runCatching { IsoConverter.cueFileFor(source) }.getOrElse { error ->
                 pushConvert(ConvertStateDto(state = "failed", error = error.message))
                 return
             }
         } else {
             null
         }
-        val outputIso = com.mdgemu.install.IsoConverter.uniqueOutputFile(source.parentFile ?: root, item.name)
+        val outputIso = IsoConverter.uniqueOutputFile(source.parentFile ?: root, item.name)
         convertEditing = ConvertEditingState(
             item = item,
             sourceFile = source,
@@ -518,7 +589,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     }
 
     private fun editingConvertDto(): ConvertStateDto {
-        val editing = convertEditing ?: return idleConvert()
+        val editing = convertEditing ?: return ConvertStateDto(state = "idle")
         return ConvertStateDto(
             state = "editing",
             sourceName = editing.sourceFile.name,
@@ -527,7 +598,6 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             outputName = editing.outputIso.name,
             hasCover = editing.hasCover,
             coverResizing = false,
-            error = null,
         )
     }
 
@@ -535,7 +605,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         val editing = convertEditing ?: return
         val dir = editing.outputIso.parentFile
         val output = if (dir != null && name.isNotBlank()) {
-            com.mdgemu.install.IsoConverter.uniqueOutputFile(dir, name)
+            IsoConverter.uniqueOutputFile(dir, name)
         } else {
             editing.outputIso
         }
@@ -563,7 +633,9 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             if (jpeg == null) {
                 convertCoverJpeg = null
                 LogStore.log("convert", "capa inválida: $uri")
-                pushConvert(editingConvertDto().copy(hasCover = false, error = "não consegui ler essa imagem como capa."))
+                pushConvert(
+                    editingConvertDto().copy(hasCover = false, error = "não consegui ler essa imagem como capa."),
+                )
             } else {
                 convertCoverJpeg = jpeg
                 LogStore.log("convert", "capa pronta: ${jpeg.size} bytes")
@@ -584,7 +656,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             pushConvert(editingConvertDto().copy(error = "o nome do jogo não pode ficar vazio."))
             return
         }
-        val request = com.mdgemu.install.IsoConverter.ConvertRequest(
+        val request = IsoConverter.ConvertRequest(
             sourceFile = editing.sourceFile,
             cueFile = editing.cueFile,
             gameName = editing.gameName.trim(),
@@ -603,9 +675,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             ),
         )
         scope.launch(Dispatchers.IO) {
-            val converter = com.mdgemu.install.IsoConverter(
-                editing.outputIso.parentFile ?: context.cacheDir,
-            )
+            val converter = IsoConverter(editing.outputIso.parentFile ?: context.cacheDir)
             runCatching {
                 converter.convert(
                     request,
@@ -617,7 +687,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
                                 outputName = editing.outputIso.name,
                                 hasCover = editing.hasCover,
                                 phase = when (progress.phase) {
-                                    com.mdgemu.install.InstallPhase.CD -> "reading"
+                                    IsoConverter.ConvertPhase.READING -> "reading"
                                     else -> "writing"
                                 },
                                 bytesDone = progress.writtenBytes,
@@ -640,7 +710,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             }.onFailure { error ->
                 if (convertCancelled.get()) {
                     lastConvertEditing = null
-                    pushConvert(idleConvert())
+                    pushConvert(ConvertStateDto(state = "idle"))
                     LogStore.log("convert", "conversão cancelada pelo usuário")
                 } else {
                     LogStore.log("convert", "conversão falhou: ${error.message}")
@@ -666,20 +736,16 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         convertEditing = null
         convertCoverJpeg = null
         lastConvertEditing = null
-        pushConvert(idleConvert())
+        pushConvert(ConvertStateDto(state = "idle"))
     }
 
     private fun pushConvert(dto: ConvertStateDto) {
-        convertState = dto
-        postMain { flutterApi?.onConvertChanged(dto) }
+        sendEvent { it.onConvertChanged(dto) }
     }
-
-    private fun idleConvert() = ConvertStateDto(state = "idle")
 
     /**
      * Redimensiona a imagem da [uri] para JPEG ≤512px (lado maior),
-     * qualidade 85 — o formato da capa embutida no ISO (mesma regra do app
-     * Compose). `null` se a imagem não decodificar.
+     * qualidade 85 — o formato da capa embutida no ISO.
      */
     private fun resizeCoverToJpeg(uri: Uri): ByteArray? {
         val resolver = context.contentResolver
@@ -738,102 +804,61 @@ class MdgHost(private val context: Context) : MdgHostApi() {
 
     override fun stopGame() = gameSession.stop()
 
-    override fun updateFpsLimit(fps: Int) {
+    override fun updateFpsLimit(fps: Long) {
         val effective = settingsCache.value.effectiveFor(selectedGame?.key)
         gameSession.updateFpsLimit(effective.fpsLimit)
     }
-
-    private fun pushSession(state: GameRuntimeState) {
-        val config = gameSession.nativeConfig
-        val (kind, detail) = when (val s = state) {
-            is GameRuntimeState.Error -> errorKind(s.kind) to s.detail
-            else -> null to null
-        }
-        flutterApi?.onSessionChanged(
-            SessionDto(
-                state = when (state) {
-                    is GameRuntimeState.Idle -> "idle"
-                    is GameRuntimeState.Preparing -> "preparing"
-                    is GameRuntimeState.Running -> "running"
-                    is GameRuntimeState.Paused -> "paused"
-                    is GameRuntimeState.Finished -> "finished"
-                    is GameRuntimeState.Error -> "error"
-                },
-                requestedCpu = config.requestedCpu.wire.toLong(),
-                effectiveCpu = config.effectiveCpu.wire.toLong(),
-                width = config.width.toLong(),
-                height = config.height.toLong(),
-                fpsLimit = config.fpsLimit.toLong(),
-                jitSupported = config.jitSupported,
-                errorKind = kind,
-                detail = detail,
-            ),
-        )
-        startStatsLoopIfNeeded()
-    }
-
-    private fun errorKind(kind: GameErrorKind): String = when (kind) {
-        GameErrorKind.NATIVE_MISSING -> "native_missing"
-        GameErrorKind.FOLDER_LOST -> "folder_lost"
-        GameErrorKind.START_FAILED -> "start_failed"
-    }
-
-    private var statsLoop: Job? = null
-
-    private fun startStatsLoopIfNeeded() {
-        if (stateIsLive() && statsLoop == null) {
-            statsLoop = scope.launch {
-                while (isActive && stateIsLive()) {
-                    runCatching { gameSession.refreshStats() }
-                    delay(500)
-                }
-                statsLoop = null
-            }
-        }
-    }
-
-    private fun stateIsLive(): Boolean =
-        gameSession.state is GameRuntimeState.Running || gameSession.state is GameRuntimeState.Paused
 
     // ------------------------------------------------------------------
     // Entrada virtual (overlay Dart → JNI)
     // ------------------------------------------------------------------
 
-    override fun sendInput(control: Int, pressed: Boolean) {
+    override fun sendInput(control: Long, pressed: Boolean) {
         val settings = settingsCache.value
         // Release sempre atravessa o portão (botão nunca fica preso).
         if (!settings.touchControlsEnabled && pressed) return
-        runCatching { NativeBridge.nativeInput(control, pressed) }
+        runCatching { NativeBridge.nativeInput(control.toInt(), pressed) }
     }
 
-    override fun sendAxis(stick: Int, x: Double, y: Double) {
+    override fun sendAxis(stick: Long, x: Double, y: Double) {
         val settings = settingsCache.value
         if (!settings.touchControlsEnabled) {
-            runCatching { NativeBridge.nativeAxis(stick, 0f, 0f) }
+            runCatching { NativeBridge.nativeAxis(stick.toInt(), 0f, 0f) }
             return
         }
-        runCatching { NativeBridge.nativeAxis(stick, x.toFloat(), y.toFloat()) }
+        runCatching { NativeBridge.nativeAxis(stick.toInt(), x.toFloat(), y.toFloat()) }
     }
 
-    override fun sendKey(dik: Int, pressed: Boolean) {
+    override fun sendKey(dik: Long, pressed: Boolean) {
         val settings = settingsCache.value
         if (!settings.touchControlsEnabled && pressed) return
-        if (dik !in 0..255) return
-        runCatching { NativeBridge.nativeKey(dik, pressed) }
+        val code = dik.toInt()
+        if (code !in 0..255) return
+        runCatching { NativeBridge.nativeKey(code, pressed) }
     }
 
     /** Tecla sintética da digitação de nome: ignora o portão de propósito. */
-    override fun sendInjectedKey(dik: Int, pressed: Boolean) {
-        if (dik !in 0..255) return
-        runCatching { NativeBridge.nativeKey(dik, pressed) }
+    override fun sendInjectedKey(dik: Long, pressed: Boolean) {
+        val code = dik.toInt()
+        if (code !in 0..255) return
+        runCatching { NativeBridge.nativeKey(code, pressed) }
     }
 
-    override fun sendMouseMove(dx: Int, dy: Int) = runCatching { NativeBridge.nativeMouseMove(dx, dy) }
-    override fun sendMouseAbs(x: Int, y: Int) = runCatching { NativeBridge.nativeMouse(x, y, 0) }
-    override fun sendMouseButton(index: Int, pressed: Boolean) =
-        runCatching { NativeBridge.nativeMouseButton(index, pressed) }
+    override fun sendMouseMove(dx: Long, dy: Long) {
+        runCatching { NativeBridge.nativeMouseMove(dx.toInt(), dy.toInt())
+    } }
 
-    override fun sendMouseWheel(notches: Int) = runCatching { NativeBridge.nativeMouseWheel(notches) }
+    override fun sendMouseAbs(x: Long, y: Long) {
+        runCatching { NativeBridge.nativeMouse(x.toInt(), y.toInt(), 0)
+    } }
+
+    override fun sendMouseButton(index: Long, pressed: Boolean) {
+        runCatching { NativeBridge.nativeMouseButton(index.toInt(), pressed)
+    } }
+
+    override fun sendMouseWheel(notches: Long) {
+        runCatching { NativeBridge.nativeMouseWheel(notches.toInt())
+    } }
 
     override fun hapticTick() {
         hostActivity?.hapticTick()
@@ -844,49 +869,13 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     // ------------------------------------------------------------------
 
     override fun setGamepadUiCapture(active: Boolean) {
-        _gamepadUiCapture.value = active
-    }
-
-    /** Snapshot das preferências para o MainActivity (roteamento de entrada). */
-    fun settingsSnapshot(): AppSettings = settingsCache.value
-
-    /** Mapeamento corrente do controle físico. */
-    fun currentPhysicalMapping(): PhysicalGamepadMapping = settingsCache.value.physicalGamepadMapping
-
-    private val bindingCaptureActive = AtomicBoolean(false)
-
-    /** Liga/desliga a captura de ligação do editor de controles. */
-    fun setBindingCaptureActive(active: Boolean) {
-        bindingCaptureActive.set(active)
-    }
-
-    fun isCapturingBinding(): Boolean = bindingCaptureActive.get()
-
-    /** MainActivity relata um evento físico durante a captura. */
-    fun reportCaptureKeyEvent(keyCode: Int, source: Int, unicodeChar: Int) {
-        if (!bindingCaptureActive.get()) return
-        val binding = ControlBindingCapture.capture(keyCode, source, unicodeChar)
-        if (binding != null) {
-            bindingCaptureActive.set(false)
-            postMain {
-                flutterApi?.onCaptureComplete(
-                    if (binding.target == com.mdgemu.data.BindingTarget.GAMEPAD) "pad" else "key",
-                    binding.code.toLong(),
-                    binding.label,
-                )
-            }
-        }
-    }
-
-    /** Falha de leitura do arquivo de importação de perfil. */
-    fun notifyProfileImportFailed() {
-        postMain { flutterApi?.onProfileImported(false) }
+        gamepadUiCapture.value = active
     }
 
     fun routeToGuest(deviceId: Int): Boolean = GamepadInput.routeToGuest(
         gamepadEnabled = settingsCache.value.gamepadEnabled,
         gameRunning = gameSession.state is GameRuntimeState.Running,
-        uiCapture = _gamepadUiCapture.value,
+        uiCapture = gamepadUiCapture.value,
         deviceId = deviceId,
         activeDeviceId = settingsCache.value.physicalGamepadActiveId,
     )
@@ -925,40 +914,41 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         if (active != -1 && next.none { it.id == active }) {
             editSettings { it.setActiveGamepadId(-1) }
         }
-        postMain {
-            flutterApi?.onGamepadsChanged(next.map { DeviceDto(id = it.id.toLong(), name = it.name) })
+        sendEvent { api ->
+            api.onGamepadsChanged(next.map { DeviceDto(id = it.id.toLong(), name = it.name) })
         }
     }
 
     override fun getConnectedGamepads(): List<DeviceDto> =
         _connectedGamepads.value.map { DeviceDto(id = it.id.toLong(), name = it.name) }
 
-    override fun setActiveGamepad(deviceId: Int) {
-        if (deviceId == settingsCache.value.physicalGamepadActiveId) return
-        if (deviceId != -1 && _connectedGamepads.value.none { it.id == deviceId }) return
+    override fun setActiveGamepad(deviceId: Long) {
+        val id = deviceId.toInt()
+        if (id == settingsCache.value.physicalGamepadActiveId) return
+        if (id != -1 && _connectedGamepads.value.none { it.id == id }) return
         if (gameSession.state is GameRuntimeState.Running) releaseGamepadInputs()
-        editSettings { it.setActiveGamepadId(deviceId) }
+        editSettings { it.setActiveGamepadId(id) }
     }
 
     override fun setGamepadProbeActive(active: Boolean) {
-        _gamepadProbeActive.value = active
-        if (!active) _axisCaptureTarget.value = null
+        gamepadProbeActive.value = active
+        if (!active) axisCaptureTarget.value = null
     }
 
-    override fun startAxisCapture(stick: Int, axisIndex: Int) {
-        _axisCaptureTarget.value = stick to axisIndex
+    override fun startAxisCapture(stick: Long, axisIndex: Long) {
+        axisCaptureTarget.value = stick.toInt() to axisIndex.toInt()
     }
 
     override fun cancelAxisCapture() {
-        _axisCaptureTarget.value = null
+        axisCaptureTarget.value = null
     }
 
-    fun axisCaptureTarget(): Pair<Int, Int>? = _axisCaptureTarget.value
+    fun axisCaptureTarget(): Pair<Int, Int>? = axisCaptureTarget.value
 
     /** MainActivity completa a captura de eixo com o eixo movido. */
     fun completeAxisCapture(axis: Int) {
-        val target = _axisCaptureTarget.value ?: return
-        _axisCaptureTarget.value = null
+        val target = axisCaptureTarget.value ?: return
+        axisCaptureTarget.value = null
         scope.launch {
             settingsRepo.setPhysicalGamepadMapping(
                 settingsCache.value.physicalGamepadMapping.withStickAxis(target.first, target.second, axis),
@@ -966,27 +956,51 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         }
     }
 
-    /** Sonda de entrada (tecla/eixo observado na tela de controle físico). */
-    fun reportProbe(label: String, detail: String?) {
-        if (_gamepadProbeActive.value) {
-            val dto = ProbeDto(label = label, detail = detail)
-            _lastProbeEvent.value = dto
-            postMain { flutterApi?.onProbe(dto) }
+    private val bindingCaptureActive = AtomicBoolean(false)
+
+    /** Contrato Pigeon: liga/desliga a captura de ligação do editor. */
+    override fun setBindingCaptureActive(active: Boolean) {
+        bindingCaptureActive.set(active)
+    }
+
+    fun isCapturingBinding(): Boolean = bindingCaptureActive.get()
+
+    /** MainActivity relata um evento físico durante a captura. */
+    fun reportCaptureKeyEvent(keyCode: Int, source: Int, unicodeChar: Int) {
+        if (!bindingCaptureActive.get()) return
+        val binding = ControlBindingCapture.capture(keyCode, source, unicodeChar)
+        if (binding != null) {
+            bindingCaptureActive.set(false)
+            sendEvent { api ->
+                api.onCaptureComplete(
+                    if (binding.target == com.mdgemu.data.BindingTarget.GAMEPAD) "pad" else "key",
+                    binding.code.toLong(),
+                    binding.label,
+                )
+            }
         }
     }
 
-    override fun setPhysicalButtonBinding(control: Int, keyCode: Int) {
+    /** Sonda de entrada (tecla/eixo observado na tela de controle físico). */
+    fun reportProbe(label: String, detail: String?) {
+        if (gamepadProbeActive.value) {
+            sendEvent { it.onProbe(ProbeDto(label = label, detail = detail)) }
+        }
+    }
+
+    override fun setPhysicalButtonBinding(control: Long, keyCode: Long) {
         scope.launch {
             settingsRepo.setPhysicalGamepadMapping(
-                settingsCache.value.physicalGamepadMapping.withButton(control, keyCode),
+                settingsCache.value.physicalGamepadMapping.withButton(control.toInt(), keyCode.toInt()),
             )
         }
     }
 
-    override fun setPhysicalStickAxis(stick: Int, axisIndex: Int, axis: Int) {
+    override fun setPhysicalStickAxis(stick: Long, axisIndex: Long, axis: Long) {
         scope.launch {
             settingsRepo.setPhysicalGamepadMapping(
-                settingsCache.value.physicalGamepadMapping.withStickAxis(stick, axisIndex, axis),
+                settingsCache.value.physicalGamepadMapping
+                    .withStickAxis(stick.toInt(), axisIndex.toInt(), axis.toInt()),
             )
         }
     }
@@ -1061,7 +1075,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     }
 
     fun onProfileExportResult(ok: Boolean) {
-        postMain { flutterApi?.onProfileExported(ok) }
+        sendEvent { it.onProfileExported(ok) }
     }
 
     override fun importProfile() {
@@ -1071,7 +1085,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     fun importProfileFrom(json: String): Boolean {
         val imported = decodeControlProfile(json)
         if (imported == null) {
-            postMain { flutterApi?.onProfileImported(false) }
+            sendEvent { it.onProfileImported(false) }
             return false
         }
         scope.launch {
@@ -1079,7 +1093,7 @@ class MdgHost(private val context: Context) : MdgHostApi() {
             val updated = com.mdgemu.data.importProfileInto(current, imported)
             updated.lastOrNull()?.let { settingsRepo.saveControlProfile(it) }
             LogStore.log("profiles", "importado ${imported.name}")
-            postMain { flutterApi?.onProfileImported(true) }
+            sendEvent { it.onProfileImported(true) }
         }
         return true
     }
@@ -1102,8 +1116,6 @@ class MdgHost(private val context: Context) : MdgHostApi() {
     fun selectControlProfile(profile: ControlProfile?) {
         selectedProfile = profile
     }
-
-    fun selectedControlProfile(): ControlProfile? = selectedProfile
 
     // ------------------------------------------------------------------
     // Sistema
@@ -1138,6 +1150,17 @@ class MdgHost(private val context: Context) : MdgHostApi() {
         hostActivity?.applyEditorMode(active)
     }
 
+    /** Snapshot das preferências para o MainActivity (roteamento de entrada). */
+    fun settingsSnapshot(): AppSettings = settingsCache.value
+
+    /** Mapeamento corrente do controle físico. */
+    fun currentPhysicalMapping(): PhysicalGamepadMapping = settingsCache.value.physicalGamepadMapping
+
+    /** Falha de leitura do arquivo de importação de perfil. */
+    fun notifyProfileImportFailed() {
+        sendEvent { it.onProfileImported(false) }
+    }
+
     companion object {
         private const val MAX_COVER_SIDE = 512
 
@@ -1163,9 +1186,13 @@ private fun LibraryState.toDto(context: Context): LibraryDto = when (this) {
                 sizeBytes = installable.sizeBytes,
             )
         },
-        folderLabel = null,
     )
-    is LibraryState.Empty -> LibraryDto(status = "empty", games = emptyList(), installables = emptyList(), folderLabel = folderLabel)
+    is LibraryState.Empty -> LibraryDto(
+        status = "empty",
+        games = emptyList(),
+        installables = emptyList(),
+        folderLabel = folderLabel,
+    )
     is LibraryState.Error -> LibraryDto(
         status = "error",
         games = emptyList(),
@@ -1178,6 +1205,7 @@ private fun LibraryState.toDto(context: Context): LibraryDto = when (this) {
         },
     )
     LibraryState.Idle -> LibraryDto(status = "idle", games = emptyList(), installables = emptyList())
+    LibraryState.Loading -> LibraryDto(status = "idle", games = emptyList(), installables = emptyList())
 }
 
 /** Copia capas de `content://` para o cache do app (o Dart lê arquivo). */
@@ -1187,7 +1215,7 @@ private fun GameEntry.toDto(context: Context): GameEntryDto {
         if (uri.scheme == "file") return uri.path
         return runCatching {
             val dir = File(context.cacheDir, "library-art").apply { mkdirs() }
-            val target = File(dir, key.replace('/', '_').substringBefore('.') + ".${uri.hashCode().toUInt()}.img")
+            val target = File(dir, "${key.replace('/', '_')}-${uri.hashCode()}.img")
             if (!target.exists() || target.length() == 0L) {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }

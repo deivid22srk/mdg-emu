@@ -28,15 +28,6 @@ class GameSurfacePlatformView(context: Context, private val host: MdgHost) : Pla
 
     val surfaceView: SurfaceView = SurfaceView(context)
 
-    init {
-        surfaceView.holder.addCallback(holderCallback)
-        surfaceView.setZOrderOnTop(false)
-        surfaceView.holder.setFormat(PixelFormat.RGBA_8888)
-        // O toque passa reto: a superfície é só vídeo; quem decide é o Flutter.
-        surfaceView.isFocusable = false
-        surfaceView.isFocusableInTouchMode = false
-    }
-
     private val holderCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             val frame = holder.surfaceFrame
@@ -52,6 +43,15 @@ class GameSurfacePlatformView(context: Context, private val host: MdgHost) : Pla
         override fun surfaceDestroyed(holder: SurfaceHolder) {
             host.gameSession.detachSurface()
         }
+    }
+
+    init {
+        surfaceView.holder.addCallback(holderCallback)
+        surfaceView.setZOrderOnTop(false)
+        surfaceView.holder.setFormat(PixelFormat.RGBA_8888)
+        // O toque passa reto: a superfície é só vídeo; quem decide é o Flutter.
+        surfaceView.isFocusable = false
+        surfaceView.isFocusableInTouchMode = false
     }
 
     override fun getView(): SurfaceView = surfaceView

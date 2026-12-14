@@ -1,0 +1,12 @@
+com.mdgemu
+drawable ic_launcher_background
+drawable ic_launcher_foreground
+drawable launch_background
+mipmap ic_launcher
+mipmap ic_launcher_round
+string app_name
+style LaunchTheme
+style NormalTheme
+xml backup_rules
+xml data_extraction_rules
+xml locales_config

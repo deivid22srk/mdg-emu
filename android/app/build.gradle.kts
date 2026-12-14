@@ -51,10 +51,9 @@ android {
     namespace = "com.mdgemu"
     compileSdk = 37
 
-    // O NDK só é exigido quando há uma .so para empacotar.
-    if (nativeAbis.isNotEmpty()) {
-        ndkVersion = "27.0.12077973"
-    }
+    // Fixa o NDK (mesmo do workflow): o plugin do Flutter injetaria o padrão
+    // dele (28.x), que não é o que o CI instala. A .so continua opcional.
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -137,4 +136,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
+
+    // Testes JVM do domínio Kotlin (herdados do app Compose).
+    testImplementation("junit:junit:4.13.2")
+    // org.json real nos testes: o android.jar só tem stubs que lançam "Stub!".
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlin:kotlin-test")
 }

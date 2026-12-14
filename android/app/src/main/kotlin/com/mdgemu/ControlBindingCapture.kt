@@ -1,4 +1,4 @@
-package com.mdgemu.ui.screens
+package com.mdgemu
 
 import android.view.InputDevice
 import android.view.KeyEvent

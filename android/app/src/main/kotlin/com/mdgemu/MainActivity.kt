@@ -43,8 +43,8 @@ class MainActivity : FlutterActivity(), MdgHostActivity {
         if (engineConfigured) return
         engineConfigured = true
         val messenger = flutterEngine.dartExecutor.binaryMessenger
-        PigeonApi.MdgHostApi.setUp(messenger, host)
-        host.flutterApi = PigeonApi.MdgFlutterApi(messenger)
+        MdgHostApi.setUp(messenger, host)
+        host.flutterApi = MdgFlutterApi(messenger)
         host.hostActivity = this
         flutterEngine.platformViewsController.registry
             .registerViewFactory("mdg/game_surface", GameSurfaceFactory(host))
@@ -173,9 +173,9 @@ class MainActivity : FlutterActivity(), MdgHostActivity {
                 if (active) {
                     controller.systemBarsBehavior =
                         WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                    controller.hide(android.view.WindowInsets.Type.systemBars())
                 } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars())
+                    controller.show(android.view.WindowInsets.Type.systemBars())
                 }
             }
         } else {
