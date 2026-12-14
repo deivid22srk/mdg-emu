@@ -1,1 +1,0 @@
- /home/z/my-project/mdg-emu/lib/l10n/app_localizations_en.dart /home/z/my-project/mdg-emu/lib/l10n/app_localizations_pt.dart /home/z/my-project/mdg-emu/lib/l10n/app_localizations.dart:  /home/z/my-project/mdg-emu/l10n.yaml /home/z/my-project/mdg-emu/lib/l10n/app_en.arb /home/z/my-project/mdg-emu/lib/l10n/app_pt.arb

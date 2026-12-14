@@ -9,3 +9,9 @@ _emu/
 !android/app/src/main/res/mipmap-*/ic_launcher_round.png
 !android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
 /out
+
+# Artefatos de build do Flutter/Gradle (raiz do projeto Flutter na raiz do repo)
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies

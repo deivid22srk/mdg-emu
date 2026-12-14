@@ -1,8 +1,0 @@
-com.mdgemu.app-debug-0 /home/z/my-project/mdg-emu/android/app/src/debug/res
-com.mdgemu.app-main-1 /home/z/my-project/mdg-emu/android/app/src/main/res
-com.mdgemu.app-pngs-2 /home/z/my-project/mdg-emu/build/app/generated/res/pngs/debug
-com.mdgemu.app-updated_navigation_xml-3 /home/z/my-project/mdg-emu/build/app/generated/updated_navigation_xml/debug
-com.mdgemu.app-packageDebugResources-4 /home/z/my-project/mdg-emu/build/app/intermediates/incremental/debug/packageDebugResources/merged.dir
-com.mdgemu.app-packageDebugResources-5 /home/z/my-project/mdg-emu/build/app/intermediates/incremental/debug/packageDebugResources/stripped.dir
-com.mdgemu.app-debug-6 /home/z/my-project/mdg-emu/build/app/intermediates/merged_res/debug/mergeDebugResources
-gradleHome-0 /home/z/.gradle
