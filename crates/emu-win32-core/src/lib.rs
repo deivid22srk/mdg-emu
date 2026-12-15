@@ -3294,6 +3294,16 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                 if ev != 0 {
                     ctx.release_sync(ev, 1);
                 }
+                // ReadFile overlapped retorna FALSE + ERROR_IO_PENDING
+                // mesmo completando na hora (o evento já está sinalizado
+                // e GetOverlappedResult devolve os bytes). É o contrato
+                // que o engine do Madagascar espera: ele testa 997
+                // (0x3e5) e processa a conclusão fora do semáforo do
+                // job; retornar TRUE faz a conclusão reentrar no
+                // executor e esperar o semáforo que a própria thread
+                // segura — deadlock permanente em 0x50e1d5 a ~1,6B.
+                ctx.set_last_error(997); // ERROR_IO_PENDING
+                return Ok(0);
             }
             Ok(1)
         }
