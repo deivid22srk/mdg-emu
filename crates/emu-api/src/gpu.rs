@@ -119,6 +119,10 @@ pub struct Viewport {
     pub max_depth: f32,
 }
 
+/// `sampler_state` padrão do D3D8: MAG/MIN = D3DTEXF_POINT (1),
+/// ADDRESSU/V = D3DTADDRESS_WRAP (1).
+pub const SAMPLER_STATE_DEFAULT: u32 = 1 | (1 << 8) | (1 << 16) | (1 << 24);
+
 /// Um comando de desenho/estado no fluxo independente de API.
 #[derive(Debug, Clone)]
 pub enum GpuCommand {
@@ -223,6 +227,10 @@ pub enum GpuCommand {
         world_view: Option<[f32; 16]>,
         texcoord_index: u32,
         local_viewer: bool,
+        /// Estado do sampler do stage 0 empacotado: MAGFILTER (bits 0-7),
+        /// MINFILTER (8-15), ADDRESSU (16-23), ADDRESSV (24-31) — valores
+        /// D3DTEXF_*/D3DTADDRESS_* crus do `SetTextureStageState`.
+        sampler_state: u32,
     },
     /// Apresenta o resultado no swapchain.
     Present,

@@ -9544,6 +9544,13 @@ fn emit_draw_resolved(
     } else {
         (None, true)
     };
+    // Sampler do stage 0 (MAG/MIN/ADDRESSU/V): o backend honra o
+    // filtro pedido — POINT nos fundos 2D evita a costura de tile que
+    // o LINEAR fixo produzia (bleeding com WRAP na borda).
+    let sampler_state = with_dev_state(m, device, |st| {
+        let g = |ty: u32| st.tss.get(&(0, ty)).copied().unwrap_or_else(|| tss_default(ty));
+        (g(16) & 0xFF) | ((g(17) & 0xFF) << 8) | ((g(13) & 0xFF) << 16) | ((g(14) & 0xFF) << 24)
+    });
     let cmd = GpuCommand::Draw {
         vertex_buffer,
         index_buffer,
@@ -9569,6 +9576,7 @@ fn emit_draw_resolved(
         world_view,
         texcoord_index,
         local_viewer,
+        sampler_state,
     };
     // Amostra das primeiras draws com textura ligada no stage 0: qual
     // textura o draw que pinta usa (formato/dimensões). Calculada antes

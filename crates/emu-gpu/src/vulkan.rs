@@ -14,6 +14,7 @@ use ash::{vk, Entry, Instance};
 use emu_api::gpu::{
     Blend, BufferDesc, BufferUsage, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline,
     GpuResource, PipelineKey, Primitive, TextureDesc, TextureFormat, Viewport,
+    SAMPLER_STATE_DEFAULT,
 };
 use emu_api::{EmuError, EmuResult};
 
@@ -172,6 +173,11 @@ struct VkTexture {
     /// Pool dono do `descriptor_set` (liberado no destroy via
     /// `free_descriptor_sets`; pools têm `FREE_DESCRIPTOR_SET`).
     descriptor_pool: vk::DescriptorPool,
+    /// Variantes do descriptor set por `sampler_state` (o set principal
+    /// é o do estado padrão): o sampler combinado vive no set, então
+    /// cada estado MAG/MIN/ADDRESS pedido pelo jogo ganha um set próprio
+    /// sobre a mesma view, criado sob demanda no primeiro draw.
+    descriptor_variants: HashMap<u32, (vk::DescriptorSet, vk::DescriptorPool)>,
     /// Formato D3D original (para a conversão na CPU em `update_texture`).
     format: TextureFormat,
     /// Formato Vulkan da imagem (o da conversão, se houver).
@@ -250,6 +256,7 @@ struct PendingDraw {
     texcoord_index: u32,
     /// `D3DRS_LOCALVIEWER` (só importa para o vetor de reflexão).
     local_viewer: bool,
+    sampler_state: u32,
     primitive: Primitive,
     fvf: u32,
     stride: u32,
@@ -544,7 +551,7 @@ pub struct VulkanGpu {
     /// Pool dos descriptor sets das texturas (1024 sets).
     descriptor_pools: Vec<vk::DescriptorPool>,
     /// Sampler compartilhado (LINEAR, WRAP, só mip 0 — as texturas têm 1 mip).
-    sampler: Option<vk::Sampler>,
+    samplers: HashMap<u32, vk::Sampler>,
     /// Estado de blend corrente (`SetBlend`; fotografado por draw).
     blend: (bool, Blend, Blend),
     /// Formatos de textura sem equivalente Vulkan (placeholder branco),
@@ -1330,7 +1337,7 @@ impl VulkanGpu {
             ubo_align,
             retired_ubos: Vec::new(),
             descriptor_pools: Vec::new(),
-            sampler: None,
+            samplers: HashMap::new(),
             blend: (false, Blend::One, Blend::Zero),
             unsupported_tex_logged: HashSet::new(),
             pending_draws: Vec::new(),
@@ -2662,19 +2669,37 @@ impl VulkanGpu {
         self.descriptor_pool_new()
     }
 
-    /// Sampler compartilhado das texturas: LINEAR, WRAP, só o mip 0 (as
-    /// imagens têm 1 nível — ver `create_texture`).
-    fn sampler(&mut self) -> EmuResult<vk::Sampler> {
-        if let Some(s) = self.sampler {
-            return Ok(s);
+    /// Sampler para um `sampler_state` do stage 0 (MAG/MIN/ADDRESSU/V
+    /// D3D8 empacotados), cacheado por estado. Antes era um sampler
+    /// LINEAR/WRAP fixo: jogos que pedem D3DTEXF_POINT (o Bob Esponja
+    /// nos fundos 2D em tiles 256×256) ganhavam bleeding linear na
+    /// borda dos tiles — com WRAP, a borda mistura o texel do lado
+    /// oposto e aparece a costura fina de 1px entre tiles.
+    fn sampler(&mut self, state: u32) -> EmuResult<vk::Sampler> {
+        if let Some(s) = self.samplers.get(&state) {
+            return Ok(*s);
         }
+        // D3DTEXF: NONE=0, POINT=1, LINEAR=2, ANISOTROPIC=3 (sem
+        // anisotropia real aqui: LINEAR), PYRAMIDALQUAD/GAUSSIANQUAD=6/7.
+        let filter = |v: u32| match v {
+            2 | 3 | 6 | 7 => vk::Filter::LINEAR,
+            _ => vk::Filter::NEAREST,
+        };
+        // D3DTADDRESS: WRAP=1, MIRROR=2, CLAMP=3, BORDER=4, MIRRORONCE=5.
+        let address = |v: u32| match v {
+            2 => vk::SamplerAddressMode::MIRRORED_REPEAT,
+            3 => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+            4 => vk::SamplerAddressMode::CLAMP_TO_BORDER,
+            5 => vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
+            _ => vk::SamplerAddressMode::REPEAT,
+        };
         let ci = vk::SamplerCreateInfo::default()
-            .mag_filter(vk::Filter::LINEAR)
-            .min_filter(vk::Filter::LINEAR)
+            .mag_filter(filter(state & 0xFF))
+            .min_filter(filter((state >> 8) & 0xFF))
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-            .address_mode_u(vk::SamplerAddressMode::REPEAT)
-            .address_mode_v(vk::SamplerAddressMode::REPEAT)
-            .address_mode_w(vk::SamplerAddressMode::REPEAT)
+            .address_mode_u(address((state >> 16) & 0xFF))
+            .address_mode_v(address((state >> 24) & 0xFF))
+            .address_mode_w(address((state >> 16) & 0xFF))
             .mip_lod_bias(0.0)
             .anisotropy_enable(false)
             .min_lod(0.0)
@@ -2682,7 +2707,7 @@ impl VulkanGpu {
         // SAFETY: create_info válido.
         let sampler = unsafe { self.device.create_sampler(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_sampler: {e}")))?;
-        self.sampler = Some(sampler);
+        self.samplers.insert(state, sampler);
         Ok(sampler)
     }
 
@@ -2694,9 +2719,10 @@ impl VulkanGpu {
     fn texture_descriptor_set(
         &mut self,
         view: vk::ImageView,
+        sampler_state: u32,
     ) -> EmuResult<(vk::DescriptorSet, vk::DescriptorPool)> {
         let layout = self.descriptor_set_layout()?;
-        let sampler = self.sampler()?;
+        let sampler = self.sampler(sampler_state)?;
         for attempt in 0..2 {
             let pool = self.descriptor_pool_current()?;
             let ai = vk::DescriptorSetAllocateInfo::default()
@@ -4658,9 +4684,39 @@ impl VulkanGpu {
             } else {
                 None
             };
-            let descriptor_set = d
-                .texture
-                .and_then(|t| self.textures.get(&t).map(|tex| tex.descriptor_set));
+            let descriptor_set = match d.texture {
+                Some(t) if d.sampler_state == SAMPLER_STATE_DEFAULT => {
+                    self.textures.get(&t).map(|tex| tex.descriptor_set)
+                }
+                Some(t) => {
+                    // Variante por sampler_state: cria o set sob demanda
+                    // sobre a mesma view (o sampler combinado vive no set).
+                    let existing = self
+                        .textures
+                        .get(&t)
+                        .and_then(|tex| tex.descriptor_variants.get(&d.sampler_state))
+                        .map(|(set, _)| *set);
+                    match existing {
+                        Some(set) => Some(set),
+                        None => {
+                            let view = self.textures.get(&t).map(|tex| tex.view);
+                            match view.and_then(|v| {
+                                self.texture_descriptor_set(v, d.sampler_state).ok()
+                            }) {
+                                Some((set, pool)) => {
+                                    if let Some(tex) = self.textures.get_mut(&t) {
+                                        tex.descriptor_variants
+                                            .insert(d.sampler_state, (set, pool));
+                                    }
+                                    Some(set)
+                                }
+                                None => self.textures.get(&t).map(|tex| tex.descriptor_set),
+                            }
+                        }
+                    }
+                }
+                None => None,
+            };
             let textured = descriptor_set.is_some();
             // Tipo da textura do stage 0 (decide o FS e o formato do
             // atributo de texcoord): sem textura (ou destruída), 2D.
@@ -6109,7 +6165,7 @@ impl GpuBackend for VulkanGpu {
                 return Err(e);
             }
         };
-        let (descriptor_set, descriptor_pool) = match self.texture_descriptor_set(view) {
+        let (descriptor_set, descriptor_pool) = match self.texture_descriptor_set(view, SAMPLER_STATE_DEFAULT) {
             Ok(x) => x,
             Err(e) => {
                 // Sem leak (o vazamento original: pool cheio propagava Err
@@ -6211,6 +6267,7 @@ impl GpuBackend for VulkanGpu {
                 view,
                 descriptor_set,
                 descriptor_pool,
+                descriptor_variants: HashMap::new(),
                 format: desc.format,
                 vk_format,
                 extent: desc.extent,
@@ -6424,6 +6481,7 @@ impl GpuBackend for VulkanGpu {
                     world_view: None,
                     texcoord_index: 0,
                     local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
                     primitive: Primitive::TriangleStrip,
                     fvf: FVF_XYZRHW_TEX1,
                     stride: 24,
@@ -6446,6 +6504,7 @@ impl GpuBackend for VulkanGpu {
                 world_view,
                 texcoord_index,
                 local_viewer,
+                sampler_state,
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
                 // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1), 0x152
@@ -6549,6 +6608,7 @@ impl GpuBackend for VulkanGpu {
                     world_view,
                     texcoord_index,
                     local_viewer,
+                    sampler_state,
                 });
                 Ok(())
             }
@@ -6842,6 +6902,9 @@ impl GpuBackend for VulkanGpu {
                 let _ = self
                     .device
                     .free_descriptor_sets(tex.descriptor_pool, &[tex.descriptor_set]);
+                for (set, pool) in tex.descriptor_variants.values() {
+                    let _ = self.device.free_descriptor_sets(*pool, &[*set]);
+                }
                 self.device.destroy_image_view(tex.view, None);
                 self.device.destroy_image(tex.image, None);
                 self.device.free_memory(tex.memory, None);
@@ -6988,7 +7051,7 @@ impl Drop for VulkanGpu {
             if let Some(l) = self.descriptor_set_layout.take() {
                 self.device.destroy_descriptor_set_layout(l, None);
             }
-            if let Some(s) = self.sampler.take() {
+            for (_, s) in self.samplers.drain() {
                 self.device.destroy_sampler(s, None);
             }
             if let Some(fb) = self.framebuffer.take() {
@@ -7559,6 +7622,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -7634,6 +7698,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -7707,6 +7772,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -7825,6 +7891,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -7948,6 +8015,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8066,6 +8134,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8263,6 +8332,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8377,6 +8447,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -8485,6 +8556,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8583,6 +8655,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8678,6 +8751,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8775,6 +8849,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8879,6 +8954,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8982,6 +9058,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9081,6 +9158,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -9170,6 +9248,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         // O jogo sobrescreve o VB dinâmico DEPOIS do Draw e ANTES do
@@ -9328,6 +9407,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9430,6 +9510,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9564,6 +9645,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         };
         let black = ClearColor {
             r: 0.0,
@@ -9927,6 +10009,7 @@ mod tests {
             ]),
             texcoord_index: 0x0003_0000, // CAMERASPACEREFLECTIONVECTOR | 0
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -10066,6 +10149,7 @@ mod tests {
             ]),
             texcoord_index: 0x0004_0000, // SPHEREMAP | 0
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -10182,6 +10266,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -10418,6 +10503,7 @@ mod tests {
             world_view: None,
             texcoord_index: 0,
             local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();

@@ -400,6 +400,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 world_view,
                 texcoord_index,
                 local_viewer,
+                sampler_state,
             } => Some((
                 *vertex_buffer,
                 *index_buffer,
@@ -416,6 +417,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 *world_view,
                 *texcoord_index,
                 *local_viewer,
+                *sampler_state,
             )),
             _ => None,
         })
@@ -437,6 +439,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
         world_view,
         texcoord_index,
         local_viewer,
+        sampler_state,
     ) = draws[0];
     assert_eq!(v, GpuResource(gpu_id));
     assert_eq!(idx, None);
@@ -463,6 +466,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
     assert_eq!(world_view, None);
     assert_eq!(texcoord_index, 0);
     assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
+    assert_eq!(sampler_state, emu_api::gpu::SAMPLER_STATE_DEFAULT, "MAG/MIN POINT + WRAP default");
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -528,6 +532,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             world_view,
             texcoord_index,
             local_viewer,
+            sampler_state,
         } => Some((
             *vertex_buffer,
             *index_buffer,
@@ -544,6 +549,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             *world_view,
             *texcoord_index,
             *local_viewer,
+            *sampler_state,
         )),
         _ => None,
     });
@@ -563,6 +569,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
         world_view,
         texcoord_index,
         local_viewer,
+        sampler_state,
     ) = draw.expect("deve emitir Draw");
     assert_eq!(v, GpuResource(vb_gpu));
     assert_eq!(idx, Some(GpuResource(ib_gpu)));
@@ -589,6 +596,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
     assert_eq!(world_view, None);
     assert_eq!(texcoord_index, 0);
     assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
+    assert_eq!(sampler_state, emu_api::gpu::SAMPLER_STATE_DEFAULT);
 }
 
 #[test]
