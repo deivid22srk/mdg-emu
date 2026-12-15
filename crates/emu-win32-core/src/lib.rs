@@ -705,7 +705,8 @@ fn get_version_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.memory_write_u32(ptr + 4, 5)?; // major
         ctx.memory_write_u32(ptr + 8, 1)?; // minor
         ctx.memory_write_u32(ptr + 12, 2600)?; // build
-        ctx.memory_write_u32(ptr + 16, 2)?; // platform = VER_PLATFORM_WIN32_NT
+        let platform: u32 = std::env::var("EMU_VER_PLATFORM").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        ctx.memory_write_u32(ptr + 16, platform)?; // platform = VER_PLATFORM_WIN32_NT
         ctx.memory_write_buf(ptr + 20, b"Service Pack 3\0")?;
     }
     Ok(1)
@@ -3021,6 +3022,7 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if std::env::var("EMU_TRACE").is_ok() {
         eprintln!("[CreateThread] start={start:#010x} param={param:#010x}");
     }
+    ev_trace(ctx, "CreateThread", start, param);
     if tid_ptr != 0 {
         ctx.memory_write_u32(tid_ptr, 0x1238)?;
     }
@@ -3028,9 +3030,20 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.spawn_thread(start, param))
 }
 
+
+fn ev_trace(ctx: &mut dyn HleContext, what: &str, handle: u32, extra: u32) {
+    if std::env::var("EMU_EV_TRACE").is_ok() {
+        let esp = ctx.regs().esp;
+        let ret = ctx.memory_read_u32(esp).unwrap_or(0);
+        let ret2 = ctx.memory_read_u32(ctx.regs().ebp.wrapping_add(4)).unwrap_or(0);
+        eprintln!("[ev] {what} h={handle:#x} extra={extra:#x} ret={ret:#x} ebpret={ret2:#x} esp={esp:#x}");
+    }
+}
+
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     let timeout = ctx.arg32(1)?;
+    ev_trace(ctx, "Wait", handle, timeout);
     // Handle NULL (0) é inválido no Windows: `WAIT_FAILED` imediato, sem bloquear.
     // (Sem isto a thread principal — registrada com handle 0 — esperava por si
     // mesma e travava o jogo.)
@@ -3158,12 +3171,14 @@ fn get_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn set_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
+    ev_trace(ctx, "SetEvent", handle, 0);
     ctx.release_sync(handle, 1);
     Ok(1)
 }
 
 fn reset_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
+    ev_trace(ctx, "ResetEvent", handle, 0);
     if ctx.reset_sync(handle) {
         Ok(1)
     } else {
@@ -3212,6 +3227,9 @@ fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_FILE_TRACE").is_ok() {
         eprintln!("[CreateFileA] {name}");
     }
+    if std::env::var("EMU_EV_TRACE").is_ok() {
+        eprintln!("[ev] CreateFileA {name} access={access:#x} flags={:#x}", ctx.arg32(6).unwrap_or(0));
+    }
     let want_write = access & GENERIC_WRITE != 0;
     let create = matches!(creation, CREATE_ALWAYS | CREATE_NEW | OPEN_ALWAYS) || want_write;
     let truncate = matches!(creation, CREATE_ALWAYS | TRUNCATE_EXISTING);
@@ -3229,8 +3247,12 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // 0x10/0x14, little-endian 64-bit). O engine do RenderWare usa isso para
     // ler os `.stream`.
     if overlapped != 0 {
-        let lo = ctx.memory_read_u32(overlapped + 0x10).unwrap_or(0) as u64;
-        let hi = ctx.memory_read_u32(overlapped + 0x14).unwrap_or(0) as u64;
+        if std::env::var("EMU_EV_TRACE").is_ok() {
+            let f: Vec<u32> = (0..5).map(|i| ctx.memory_read_u32(overlapped + i * 4).unwrap_or(0)).collect();
+            eprintln!("[ev] ReadFile-ov h={handle:#x} want={want} ov={overlapped:#x} fields={f:08x?}");
+        }
+        let lo = ctx.memory_read_u32(overlapped + 0x8).unwrap_or(0) as u64;
+        let hi = ctx.memory_read_u32(overlapped + 0xc).unwrap_or(0) as u64;
         let off = (hi << 32) | lo;
         // Semântica do Windows: com `lpOverlapped`, Offset/OffsetHigh definem
         // SEMPRE a posição da leitura — inclusive 0 (reler o início). Antes um
@@ -3266,9 +3288,9 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             // InternalHigh=bytes, sinaliza o evento (loaders assíncronos
             // do Batman esperam esse evento depois do save/loading).
             if overlapped != 0 {
-                let _ = ctx.memory_write_u32(overlapped + 4, 0);
-                let _ = ctx.memory_write_u32(overlapped + 8, data.len() as u32);
-                let ev = ctx.memory_read_u32(overlapped).unwrap_or(0);
+                let _ = ctx.memory_write_u32(overlapped, 0);
+                let _ = ctx.memory_write_u32(overlapped + 4, data.len() as u32);
+                let ev = ctx.memory_read_u32(overlapped + 0x10).unwrap_or(0);
                 if ev != 0 {
                     ctx.release_sync(ev, 1);
                 }
@@ -3286,18 +3308,18 @@ fn overlapped_write_begin(ctx: &mut dyn HleContext, handle: u32, ov: u32) -> u32
     if ov == 0 {
         return 0;
     }
-    let lo = ctx.memory_read_u32(ov + 0x10).unwrap_or(0) as u64;
-    let hi = ctx.memory_read_u32(ov + 0x14).unwrap_or(0) as u64;
+    let lo = ctx.memory_read_u32(ov + 0x8).unwrap_or(0) as u64;
+    let hi = ctx.memory_read_u32(ov + 0xc).unwrap_or(0) as u64;
     let _ = ctx.file_seek(handle, ((hi << 32) | lo) as i64, 0);
-    ctx.memory_read_u32(ov).unwrap_or(0)
+    ctx.memory_read_u32(ov + 0x10).unwrap_or(0)
 }
 
 fn overlapped_write_done(ctx: &mut dyn HleContext, ov: u32, ev: u32, n: u32) {
     if ov == 0 {
         return;
     }
-    let _ = ctx.memory_write_u32(ov + 4, 0); // Internal = STATUS_SUCCESS
-    let _ = ctx.memory_write_u32(ov + 8, n); // InternalHigh = bytes
+    let _ = ctx.memory_write_u32(ov, 0); // Internal = STATUS_SUCCESS
+    let _ = ctx.memory_write_u32(ov + 4, n); // InternalHigh = bytes
     if ev != 0 {
         ctx.release_sync(ev, 1);
     }
@@ -3413,21 +3435,31 @@ fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let count = ctx.arg32(2)? as usize;
     let ov = ctx.arg32(3)?;
     let routine = ctx.arg32(4)?;
+    ev_trace(ctx, "ReadFileEx", handle, count as u32);
+    if ov != 0 && std::env::var("EMU_EV_TRACE").is_ok() {
+        let f: Vec<u32> = (0..5).map(|i| ctx.memory_read_u32(ov + i * 4).unwrap_or(0)).collect();
+        eprintln!("[ev]   ov={ov:#x} fields={f:08x?} routine={routine:#x}");
+    }
+    if ov != 0 {
+        let lo = ctx.memory_read_u32(ov + 0x8).unwrap_or(0) as u64;
+        let hi = ctx.memory_read_u32(ov + 0xc).unwrap_or(0) as u64;
+        let _ = ctx.file_seek(handle, ((hi << 32) | lo) as i64, 0);
+    }
     let n = match ctx.file_read(handle, count) {
         Some(data) => {
             ctx.memory_write_buf(buf, &data)?;
             let n = data.len() as u32;
             if ov != 0 {
                 // OVERLAPPED: Internal (0 = STATUS_SUCCESS), InternalHigh = bytes.
-                ctx.memory_write_u32(ov + 4, 0)?;
-                ctx.memory_write_u32(ov + 8, n)?;
+                ctx.memory_write_u32(ov, 0)?;
+                ctx.memory_write_u32(ov + 4, n)?;
             }
             n
         }
         None => {
             if ov != 0 {
-                ctx.memory_write_u32(ov + 4, 0xC000_0000)?; // erro genérico
-                ctx.memory_write_u32(ov + 8, 0)?;
+                ctx.memory_write_u32(ov, 0xC000_0000)?; // erro genérico
+                ctx.memory_write_u32(ov + 4, 0)?;
             }
             0
         }
@@ -3441,10 +3473,12 @@ fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 /// `GetOverlappedResult`: como o IO completa na hora, devolve os bytes lidos.
 fn get_overlapped_result(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let (gh, gw) = (ctx.arg32(0)?, ctx.arg32(3)?);
+    ev_trace(ctx, "GetOverlappedResult", gh, gw);
     let ov = ctx.arg32(1)?;
     let out = ctx.arg32(2)?;
     if ov != 0 && out != 0 {
-        let n = ctx.memory_read_u32(ov + 8)?;
+        let n = ctx.memory_read_u32(ov + 4)?;
         ctx.memory_write_u32(out, n)?;
     }
     Ok(1)
@@ -6994,6 +7028,7 @@ fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name = sync_create_name(ctx, 3)?;
     let h = ctx.create_sync(0, initial, max);
     register_named_sync(&name, h);
+    ev_trace(ctx, "CreateSemaphore", h, initial as u32);
     Ok(h)
 }
 
@@ -7009,16 +7044,20 @@ fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name = sync_create_name(ctx, 3)?;
     let h = ctx.create_event(manual_reset, initial);
     register_named_sync(&name, h);
+    ev_trace(ctx, "CreateEvent", h, (manual_reset as u32) | ((initial as u32) << 8));
     Ok(h)
 }
 
 fn release_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
+    ev_trace(ctx, "ReleaseMutex", handle, 0);
     ctx.release_sync(handle, 1);
     Ok(1)
 }
 
 fn release_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let (rh, rn) = (ctx.arg32(0)?, ctx.arg32(1)?);
+    ev_trace(ctx, "ReleaseSemaphore", rh, rn);
     // ReleaseSemaphore(handle, releaseCount, lpPreviousCount).
     let handle = ctx.arg32(0)?;
     let n = ctx.arg32(1)? as i32;
@@ -7043,7 +7082,9 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     };
     if name.is_empty() {
         ctx.set_last_error(0);
-        return Ok(ctx.create_sync(2, 1, 1));
+        let h = ctx.create_sync(2, 1, 1);
+        ev_trace(ctx, "CreateMutex", h, 1);
+        return Ok(h);
     }
     let already = ctx.named_object_exists(&name);
     ctx.register_named_object(&name);
@@ -7054,6 +7095,7 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
     let h = ctx.create_sync(2, 1, 1);
     register_named_sync(&name, h);
+    ev_trace(ctx, "CreateMutex", h, 0);
     Ok(h)
 }
 

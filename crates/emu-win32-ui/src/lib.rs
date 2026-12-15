@@ -2543,6 +2543,9 @@ static NEXT_TIMER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 fn set_timer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc): id sintético.
     let id = ctx.arg32(1)?;
+    if std::env::var("EMU_EV_TRACE").is_ok() {
+        eprintln!("[ev] SetTimer hwnd={:#x} id={id} elapse={} func={:#x}", ctx.arg32(0).unwrap_or(0), ctx.arg32(2).unwrap_or(0), ctx.arg32(3).unwrap_or(0));
+    }
     if id != 0 {
         return Ok(id);
     }
