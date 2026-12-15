@@ -79,7 +79,17 @@ pub const GUEST_CALL_SENTINEL: Address = 0xDEAD_0000;
 /// Quantas instruções cada thread roda antes de o escalonador trocar (simula o
 /// quantum do Windows). Pequeno o bastante para alternar rapidamente entre o
 /// `main` e as threads do engine.
-pub const THREAD_SLICE: u64 = 20_000;
+/// Fatia do escalonador cooperativo (instruções do guest por thread).
+///
+/// Era 20_000: no JIT isso é ~0,2 ms de host — umas 75x mais fino que o
+/// quantum do Windows (~15 ms). Fatia fina demais expõe corridas que o
+/// guest não sincroniza (ex.: o Nightfire chama `vorbis_synthesis_init`
+/// nas threads principal e de áudio sobre o mesmo estado; com 20k a
+/// troca caía deterministicamente no meio do init e corrompia o
+/// `floor_look`). 2_000_000 aproxima o quantum do Windows na velocidade
+/// do JIT (~100M insn/s → ~20 ms) sem famintos: quem espera trabalho de
+/// outra thread continua sendo trocado a cada fatia.
+pub const THREAD_SLICE: u64 = 2_000_000;
 
 /// Tamanho da pilha de cada thread de guest (256 KiB).
 pub const THREAD_STACK_SIZE: u32 = 256 * 1024;
@@ -2923,6 +2933,11 @@ pub struct Machine {
     pub heap_limit: Address,
     /// Valores TLS alocados.
     pub tls: Vec<u32>,
+    /// Seções críticas do guest (`EnterCriticalSection`): posse e recursão
+    /// por thread, com bloqueio cooperativo do contendiente. Sem isto as
+    /// travas do guest (kernel32) eram no-op e o escalonador preemptava
+    /// uma thread no meio da seção crítica da outra.
+    pub critical_sections: std::collections::HashMap<Address, CriticalSectionState>,
     /// Relógio virtual em microssegundos.
     pub clock_micros: u64,
     /// Relógio ancorado no relógio de parede (modo tempo-real, Android):
@@ -2968,6 +2983,11 @@ pub struct Machine {
     /// Endereços monitorados (watchpoints): imprime `eip` quando algum
     /// deles muda. Vários separados por vírgula em `EMU_WATCH`.
     pub watch_addrs: Vec<u32>,
+    /// Com `EMU_WATCH_THUNK=1`, o watchpoint só imprime quando o novo valor
+    /// cai na faixa de thunks HLE (`THUNK_BASE..THUNK_END`) — pega corrupção
+    /// em que um slot do guest recebe endereço de thunk (ex.: `vi+0x20` do
+    /// Vorbis do Nightfire preenchido com `0x70002e50...`).
+    pub watch_thunk_only: bool,
     /// Poke de diagnóstico com atraso: `(instruções, endereço, valor)` —
     /// escreve `valor` em `endereço` quando o contador de instruções
     /// desta chamada a `run()` atinge `instruções` (uma vez por entrada;
@@ -3472,7 +3492,17 @@ pub struct RenderCounters {
     pub get_viewport: u64,
 }
 
-/// Contexto de uma thread cooperativa.
+/// Estado no host de uma seção crítica do guest.
+#[derive(Debug, Clone)]
+pub struct CriticalSectionState {
+    /// Índice da thread dona em `Machine::threads` (`None` = livre).
+    pub owner: Option<usize>,
+    /// Nível de recursão da dona.
+    pub recursion: u32,
+    /// Handle de sincronização para bloquear contendentes (0 = nunca criado).
+    pub sync_handle: u32,
+}
+
 /// Contexto de uma thread cooperativa do guest.
 #[derive(Clone)]
 pub struct ThreadCtx {
@@ -3887,6 +3917,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             heap_cursor: 0x2000_0000,
             heap_limit: 0x4000_0000,
             tls: Vec::new(),
+            critical_sections: std::collections::HashMap::new(),
             clock_micros: 0,
             wallclock,
             wall_anchor: if wallclock {
@@ -3908,6 +3939,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             recent_eips: vec![(0, 0); 8192],
             recent_pos: 0,
             watch_addrs: Vec::new(),
+            watch_thunk_only: false,
             poke_at: Vec::new(),
             trap_entry: None,
             trap_start_insn: 0,
@@ -4550,6 +4582,70 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// `TlsSetValue` do HLE gravou. Sem isto ele lia `[0+idx*4]` e
     /// tomava fault de leitura em 0x0. Espelha no TEB principal e no
     /// `fs_base` corrente (threads do guest têm TEB próprio).
+    /// Compara os watchpoints com os valores de antes do passo/bloco e
+    /// imprime mudanças (com contexto quando o novo valor é um thunk HLE).
+    /// Chamado no fim de cada passo do interpretador E nos caminhos JIT
+    /// (que fazem `continue` antes do trecho do interpretador).
+    fn report_watch(&self, before: &[(u32, Option<u32>)], ctx: Option<&str>) {
+        for &(a, before_v) in before {
+            if let Ok(after) = self.mem.read_u32(a) {
+                // Thunk *registrado* (alinhado e dentro da tabela densa),
+                // não apenas a faixa: dados comprimidos com bytes
+                // 0x70..0x7f não são thunks.
+                let thunk_name = self.thunks.lookup(after);
+                let in_thunks = thunk_name.is_some();
+                let changed = before_v != Some(after);
+                if changed && (!self.watch_thunk_only || in_thunks) {
+                    eprintln!(
+                        "WATCH {a:#010x}: {before_v:08x?} -> {after:#010x} (eip={:#010x} insn={}{})",
+                        self.regs.eip,
+                        self.instructions,
+                        ctx.map(|c| format!(" via {c}")).unwrap_or_default()
+                    );
+                    if in_thunks {
+                        let r = self.regs;
+                        eprintln!(
+                            "  regs eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x} esp={:#010x} thread={}",
+                            r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp,
+                            self.cur_thread
+                        );
+                        let mut st = String::new();
+                        for i in 0..10 {
+                            match self.mem.read_u32(r.esp.wrapping_add(i * 4)) {
+                                Ok(v) => st.push_str(&format!("{v:08x} ")),
+                                Err(_) => st.push_str("-------- "),
+                            }
+                        }
+                        eprintln!("  stack[esp]: {st}");
+                        if let Some((d, f)) = &thunk_name {
+                            eprintln!("  thunk: {d}!{f}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Escreve os campos visíveis da `CRITICAL_SECTION` do guest
+    /// (layout XP+: LockCount+4, RecursionCount+8, OwningThread+12) para
+    /// código que lê a struct direto do guest enxergar o mesmo estado.
+    fn cs_write_fields(&mut self, cs: Address, owner: Option<usize>, recursion: u32) {
+        let (lock, own) = match owner {
+            Some(t) => {
+                let h = self
+                    .threads
+                    .get(t)
+                    .map(|th| th.handle)
+                    .unwrap_or(0);
+                (0xFFFF_FFFFu32, if h == 0 { 0x1238 } else { h })
+            }
+            None => (0, 0),
+        };
+        let _ = self.mem.write_u32(cs.wrapping_add(4), lock);
+        let _ = self.mem.write_u32(cs.wrapping_add(8), recursion);
+        let _ = self.mem.write_u32(cs.wrapping_add(12), own);
+    }
+
     fn tls_mirror(&mut self, index: u32, value: u32) {
         if index >= 1024 {
             return;
@@ -4999,7 +5095,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             match t.kind {
                 TimerKind::Function => {
                     // TimeProc(uTimerID, uMsg=0, dwUser, dw1=0, dw2=0).
-                    let _ = self.call_guest(t.callback, &[t.id, 0, t.user, 0, 0]);
+                    if std::env::var("EMU_TIMER_TRACE").is_ok() {
+                    eprintln!(
+                        "[timer] fire id={} user={:#x} cb={:#010x} insn={} thread={}",
+                        t.id, t.user, t.callback, self.instructions, self.cur_thread
+                    );
+                }
+                let _ = self.call_guest(t.callback, &[t.id, 0, t.user, 0, 0]);
                 }
                 TimerKind::EventSet => {
                     let _ = self.release_sync(t.callback, 1);
@@ -5490,6 +5592,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         self.trace_count, self.regs.eip, self.regs.eax, self.regs.esp
                     );
                 }
+                let watch_before_hle: Vec<(u32, Option<u32>)> = if self.watch_addrs.is_empty() {
+                    Vec::new()
+                } else {
+                    self.watch_addrs
+                        .iter()
+                        .map(|a| (*a, self.mem.read_u32(*a).ok()))
+                        .collect()
+                };
                 {
                     let prof_t0 = if self.prof_enabled {
                         Some(std::time::Instant::now())
@@ -5515,6 +5625,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         self.regs.eax, self.regs.esp
                     );
                 }
+                self.report_watch(&watch_before_hle, Some(&format!("{dll}!{func}")));
                 executed += 1;
                 continue;
             }
@@ -5536,12 +5647,15 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     return Err(EmuError::Internal("trace limit atingido".into()));
                 }
             }
-            let watch_before: Vec<(u32, u32)> = if self.watch_addrs.is_empty() {
+            let watch_before: Vec<(u32, Option<u32>)> = if self.watch_addrs.is_empty() {
                 Vec::new()
             } else {
+                // `None` = página ainda não mapeada neste passo: se no passo
+                // seguinte o valor já for um thunk, a escrita aconteceu no
+                // mesmo passo do mapeamento (alocação) e deve disparar.
                 self.watch_addrs
                     .iter()
-                    .filter_map(|a| self.mem.read_u32(*a).ok().map(|v| (*a, v)))
+                    .map(|a| (*a, self.mem.read_u32(*a).ok()))
                     .collect()
             };
             if let Some(t0) = seg_t0 {
@@ -5843,6 +5957,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                             self.interp.fpu = jit_fpu_after;
                             executed += covered as u64;
                             self.instructions += covered as u64;
+                            self.report_watch(&watch_before, None);
                             continue;
                         }
                     } else {
@@ -5882,6 +5997,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 self.prof_post_ns_raw += t0.elapsed().as_nanos() as u64;
                                 self.prof_post_samples += 1;
                             }
+                            self.report_watch(&watch_before, None);
                             continue;
                         }
                     }
@@ -6194,16 +6310,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         self.dbg_recent_writes += 1;
                     }
                     self.recent_pos = (self.recent_pos + 1) % self.recent_eips.len();
-                    for (a, before) in watch_before {
-                        if let Ok(after) = self.mem.read_u32(a) {
-                            if after != before {
-                                eprintln!(
-                                    "WATCH {a:#010x}: {before:#010x} -> {after:#010x} (eip={:#010x} insn={})",
-                                    self.regs.eip, self.instructions
-                                );
-                            }
-                        }
-                    }
+                    self.report_watch(&watch_before, None);
                     executed += 1;
                     self.instructions += 1;
                     // Amostragem de EIP (EMU_EIP_SAMPLE=N): localiza loops
@@ -8308,6 +8415,16 @@ impl HleContext for Machine {
                 if self.regs.eip == GUEST_CALL_SENTINEL {
                     break;
                 }
+                // Watchpoints também no loop aninhado (timers SEH/callbacks
+                // rodam aqui; sem isto a escrita some do relatório).
+                let watch_before: Vec<(u32, Option<u32>)> = if self.watch_addrs.is_empty() {
+                    Vec::new()
+                } else {
+                    self.watch_addrs
+                        .iter()
+                        .map(|a| (*a, self.mem.read_u32(*a).ok()))
+                        .collect()
+                };
                 if let Some(t) = self.trap_entry {
                     if self.regs.eip == t {
                         eprintln!(
@@ -8356,6 +8473,7 @@ impl HleContext for Machine {
                     }
                     r?;
                 }
+                    self.report_watch(&watch_before, None);
                     continue;
                 }
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
@@ -8414,6 +8532,7 @@ impl HleContext for Machine {
                             let n = covered as u64;
                             self.instructions += n;
                             self.guest_insn += n;
+                            self.report_watch(&watch_before, None);
                             continue;
                         }
                     }
@@ -8469,6 +8588,7 @@ impl HleContext for Machine {
                         return Err(e);
                     }
                 }
+                self.report_watch(&watch_before, None);
             }
             let r = self.regs.eax;
             // A rotina pode limpar os argumentos (stdcall `ret imm`) ou não;
@@ -8853,6 +8973,127 @@ impl HleContext for Machine {
             }
         }
         self.tls_mirror(index, value);
+    }
+
+    fn enter_critical_section(&mut self, cs: Address) {
+        let cur = self.cur_thread;
+        // Handle de bloqueio sob demanda (criar sync exige &mut fora do
+        // empréstimo do mapa).
+        let needs_handle = matches!(
+            self.critical_sections.get(&cs),
+            Some(st) if st.owner.is_some() && st.owner != Some(cur) && st.sync_handle == 0
+        );
+        if needs_handle {
+            let h = self.create_sync(2, 0, 1);
+            if let Some(st) = self.critical_sections.get_mut(&cs) {
+                st.sync_handle = h;
+            }
+        }
+        let mut block_on: Option<u32> = None;
+        let mut acquired: Option<u32> = None;
+        {
+            let st = self.critical_sections.entry(cs).or_insert(CriticalSectionState {
+                owner: None,
+                recursion: 0,
+                sync_handle: 0,
+            });
+            match st.owner {
+                None => {
+                    st.owner = Some(cur);
+                    st.recursion = 1;
+                    acquired = Some(1);
+                }
+                Some(o) if o == cur => {
+                    st.recursion = st.recursion.saturating_add(1);
+                    acquired = Some(st.recursion);
+                }
+                Some(_) => {
+                    block_on = Some(st.sync_handle);
+                }
+            }
+        }
+        if let Some(h) = block_on {
+            if h != 0 {
+                // Como no Wait bloqueado: o handler retorna e a thread só
+                // volta quando o Leave transferir a posse para ela.
+                self.block_current_thread(h);
+                return;
+            }
+            // Sem handle (não deveria acontecer): adquire à força.
+            if let Some(st) = self.critical_sections.get_mut(&cs) {
+                st.owner = Some(cur);
+                st.recursion = 1;
+            }
+            self.cs_write_fields(cs, Some(cur), 1);
+            return;
+        }
+        if let Some(rec) = acquired {
+            self.cs_write_fields(cs, Some(cur), rec);
+        }
+    }
+
+    fn leave_critical_section(&mut self, cs: Address) {
+        let cur = self.cur_thread;
+        let mut wake: Option<usize> = None;
+        let mut final_owner: Option<usize> = None;
+        let mut final_rec: u32 = 0;
+        let mut known = false;
+        if let Some(st) = self.critical_sections.get_mut(&cs) {
+            known = true;
+            if st.owner != Some(cur) {
+                // Liberar sem possuir: no-op tolerante (como antes).
+                return;
+            }
+            if st.recursion > 1 {
+                st.recursion -= 1;
+                final_owner = Some(cur);
+                final_rec = st.recursion;
+            } else {
+                st.recursion = 0;
+                let sh = st.sync_handle;
+                let waiter = if sh != 0 {
+                    self.threads
+                        .iter()
+                        .position(|t| t.state == 1 && t.wait_handle == sh)
+                } else {
+                    None
+                };
+                match waiter {
+                    Some(w) => {
+                        st.owner = Some(w);
+                        st.recursion = 1;
+                        wake = Some(w);
+                        final_owner = Some(w);
+                        final_rec = 1;
+                    }
+                    None => {
+                        st.owner = None;
+                    }
+                }
+                let _ = sh;
+            }
+        }
+        if !known {
+            return;
+        }
+        self.cs_write_fields(cs, final_owner, final_rec);
+        if let Some(w) = wake {
+            if let Some(t) = self.threads.get_mut(w) {
+                t.state = 0;
+                t.wait_handle = 0;
+                t.wait_deadline_micros = 0;
+                t.last_ran_at_switch = self.sched_switches;
+            }
+            self.thread_yield = true;
+        }
+    }
+
+    fn critical_section_init(&mut self, cs: Address) {
+        self.critical_sections.remove(&cs);
+    }
+
+    fn critical_section_delete(&mut self, cs: Address) {
+        self.critical_sections.remove(&cs);
     }
 
     fn tls_free(&mut self, index: u32) {

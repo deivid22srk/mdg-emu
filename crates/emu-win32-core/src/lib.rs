@@ -1648,18 +1648,29 @@ fn initialize_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     for i in 0..6 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
+    ctx.critical_section_init(ptr);
     Ok(0)
 }
 
-fn delete_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn delete_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.critical_section_delete(ptr);
     Ok(0)
 }
 
-fn enter_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn enter_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Exclusão mútua real no host (posse/recursão/bloqueio cooperativo):
+    // sem isto o escalonador preemptava uma thread dentro da seção
+    // crítica da outra e o guest corria junto (estado do Vorbis do
+    // Nightfire corrompido entre a thread principal e a de áudio).
+    let ptr = ctx.arg32(0)?;
+    ctx.enter_critical_section(ptr);
     Ok(0)
 }
 
-fn leave_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn leave_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.leave_critical_section(ptr);
     Ok(0)
 }
 
@@ -3938,6 +3949,7 @@ fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     for i in 0..6 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
+    ctx.critical_section_init(ptr);
     Ok(1)
 }
 
@@ -6041,6 +6053,7 @@ fn crt_malloc_size(ctx: &mut dyn HleContext, size: u32) -> EmuResult<u32> {
     let total = size.wrapping_add(8);
     let p = ctx.guest_alloc(total, 8);
     if p == 0 {
+        eprintln!("[crt-malloc] FALHA size={size} total={total}");
         return Ok(0);
     }
     ctx.memory_write_u32(p, size)?;
@@ -6079,6 +6092,16 @@ fn crt_calloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let size = ctx.arg32(1)?;
     let total = num.saturating_mul(size);
     let p = crt_malloc_size(ctx, total)?;
+    if std::env::var("EMU_CALLOC_TRACE").is_ok() {
+        let esp = ctx.regs().esp;
+        let ret = ctx.memory_read_u32(esp).unwrap_or(0);
+        eprintln!("[calloc] ret={ret:#010x} esp={esp:#010x} num={num} size={size} total={total} -> {p:#010x}");
+    }
+    if p == 0 {
+        // Falha de alocação no CRT: logar ajuda a distinguir "calloc
+        // gigante" (args enormes) de heap esgotado/fragmentado.
+        eprintln!("[calloc] FALHA num={num} size={size} total={total}");
+    }
     if p != 0 && total > 0 {
         ctx.memory_write_buf(p, &vec![0u8; total as usize])?;
     }

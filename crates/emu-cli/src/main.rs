@@ -568,6 +568,9 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
     }
+    if std::env::var("EMU_WATCH_THUNK").is_ok() {
+        machine.watch_thunk_only = true;
+    }
     if let Ok(v) = std::env::var("EMU_WATCH") {
         machine.watch_addrs = v
             .split(',')

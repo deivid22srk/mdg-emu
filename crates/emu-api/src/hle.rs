@@ -248,6 +248,23 @@ pub trait HleContext {
         self.block_current_thread(handle);
     }
 
+    /// `EnterCriticalSection(cs)`: adquire a seção crítica do guest.
+    /// Implementação padrão: no-op (sem exclusão). O `Machine` implementa
+    /// posse/recursão por thread e bloqueia a thread atual quando outra é
+    /// a dona — sem isso, o escalonador cooperativo preempta uma thread no
+    /// meio da seção crítica da outra e o código do guest corre junto
+    /// (o Nightfire corrompia o estado do Vorbis assim).
+    fn enter_critical_section(&mut self, _cs: Address) {}
+
+    /// `LeaveCriticalSection(cs)`: libera um nível da seção crítica.
+    fn leave_critical_section(&mut self, _cs: Address) {}
+
+    /// `InitializeCriticalSection(cs)`: zera o estado da seção no host.
+    fn critical_section_init(&mut self, _cs: Address) {}
+
+    /// `DeleteCriticalSection(cs)`: descarta o estado da seção no host.
+    fn critical_section_delete(&mut self, _cs: Address) {}
+
     /// Avança o relógio virtual em `micros` (usado por `Sleep`/timeouts).
     fn advance_clock(&mut self, micros: u64);
 
