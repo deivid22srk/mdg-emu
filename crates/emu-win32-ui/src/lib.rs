@@ -3223,6 +3223,17 @@ fn post_quit_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+fn post_thread_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `PostThreadMessageA(idThread, msg, wparam, lparam)`: mensagem de thread
+    // (hwnd=0) enfileirada na fila global, que é uma só no emulador.
+    let _id = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    ctx.post_msg(0, msg, wparam, lparam);
+    Ok(1)
+}
+
 fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // `PostMessageA(hwnd, msg, wparam, lparam)`: enfileira a mensagem para o
     // loop de mensagens entregar via `PeekMessageA` e `DispatchMessageA`. Antes
@@ -3451,6 +3462,7 @@ pub fn module() -> HleModule {
             f("TranslateMessage", 1, translate_message),
             f("PostQuitMessage", 1, post_quit_message),
             f("PostMessageA", 4, post_message_a),
+            f("PostThreadMessageA", 4, post_thread_message_a),
             f("SendMessageA", 4, send_message_a),
             f("GetMessageW", 4, get_message_a),
             f("PeekMessageW", 5, peek_message_a),

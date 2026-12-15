@@ -1126,25 +1126,48 @@ pub fn dsound_module() -> emu_api::hle::HleModule {
 /// Módulo HLE mínimo de `shell32.dll`.
 ///
 /// O engine usa `SHGetFolderPathA` para achar a pasta de documentos/saves.
+// SHGetFolderPathA(hwndOwner, nFolder, hToken, dwFlags, pszPath)
+fn sh_get_folder_path_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    let folder = ctx.arg32(1)?;
+    let out = ctx.arg32(4)?;
+    // CSIDL_PERSONAL(0x0005) / CSIDL_APPDATA(0x001a) etc. mapeiam para
+    // `C:\Documents and Settings\...`; simplificamos para uma pasta real.
+    let path = match folder & 0xFFFF {
+        0x001a => "C:\\WINDOWS\\Application Data",
+        0x0023 => "C:\\WINDOWS\\Application Data",
+        _ => "C:\\Documents and Settings\\User\\My Documents",
+    };
+    if out != 0 {
+        ctx.memory_write_buf(out, path.as_bytes())?;
+        ctx.memory_write_buf(out + path.len() as u32, &[0])?;
+    }
+    Ok(0) // S_OK
+}
+
+/// Módulo HLE de `shfolder.dll`.
+///
+/// Antes do Windows 2000 o `SHGetFolderPathA` morava em `shfolder.dll`; a
+/// `engine.dll` do Nightfire importa de lá (não de shell32). É a mesma
+/// função: redireciona para a implementação de shell32.
+pub fn shfolder_module() -> emu_api::hle::HleModule {
+    use emu_api::hle::{CallingConvention, HleFunction, HleModule};
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+        HleFunction {
+            dll: "shfolder.dll",
+            name,
+            convention: CallingConvention::Stdcall,
+            stack_args,
+            handler,
+        }
+    }
+    HleModule {
+        dll: "shfolder.dll",
+        functions: vec![f("SHGetFolderPathA", 5, sh_get_folder_path_a)],
+    }
+}
+
 pub fn shell32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // SHGetFolderPathA(hwndOwner, nFolder, hToken, dwFlags, pszPath)
-    fn sh_get_folder_path_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
-        let folder = ctx.arg32(1)?;
-        let out = ctx.arg32(4)?;
-        // CSIDL_PERSONAL(0x0005) / CSIDL_APPDATA(0x001a) etc. mapeiam para
-        // `C:\Documents and Settings\...`; simplificamos para uma pasta real.
-        let path = match folder & 0xFFFF {
-            0x001a => "C:\\WINDOWS\\Application Data",
-            0x0023 => "C:\\WINDOWS\\Application Data",
-            _ => "C:\\Documents and Settings\\User\\My Documents",
-        };
-        if out != 0 {
-            ctx.memory_write_buf(out, path.as_bytes())?;
-            ctx.memory_write_buf(out + path.len() as u32, &[0])?;
-        }
-        Ok(0) // S_OK
-    }
     // SHGetSpecialFolderPathA(hwndOwner, lpszPath, csidl, fCreate)
     // BOOL, stdcall, 4 args. O Bob Esponja (sb4.exe) chama com
     // csidl=0x2e (CSIDL_COMMON_DOCUMENTS) para montar o caminho do
@@ -1808,6 +1831,10 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
         dll: "wsock32.dll",
         functions: vec![
             f("WSAStartup", 2, wsa_startup),
+            // O `wsock32.dll` real exporta WSAStartup no ordinal 115 (Wine:
+            // `wsock32.spec`); a engine.dll do Nightfire importa TODA a
+            // Winsock por ordinal, inclusive o #115.
+            f("ord#115", 2, wsa_startup),
             f("WSACleanup", 0, wsa_cleanup),
             // ord#116 do Wine/MS == WSACleanup (ver doc do módulo).
             f("ord#116", 0, wsa_cleanup),
@@ -3751,6 +3778,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 r.add_module(dinput8_module());
                 r.add_module(opengl32_module());
                 r.add_module(shell32_module());
+                r.add_module(shfolder_module());
                 r.add_module(version_module());
                 r.add_module(wsock32_module());
                 r.add_module(oleaut32_module());
@@ -3985,14 +4013,27 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 "ciclo/profundidade ao carregar {short}"
             )));
         }
-        // Localiza o arquivo (na raiz do jogo ou em subpastas comuns).
+        // Localiza o arquivo (na raiz do jogo ou em subpastas comuns). Passa
+        // o nome ORIGINAL: `LoadLibraryA("C:\\bond\\cl_dlls\\client.dll")`
+        // e `LoadLibraryA("dll/cinDLL_vf.dll")` trazem diretório, e só o
+        // basename perdia a pasta (o Nightfire não achava o client.dll).
         let bytes = self
-            .read_guest_dll_bytes(&short)
+            .read_guest_dll_bytes(win_name)
             .ok_or_else(|| EmuError::Pe(format!("DLL do guest não encontrada: {win_name}")))?;
         let pe = emu_pe::parse(&bytes).map_err(|e| EmuError::Pe(e.to_string()))?;
         let loader = emu_pe::PeLoader::new();
-        // Escolhe base livre (usa a preferida, senão uma alta).
-        let base = if pe.has_relocations {
+        // Escolhe a base: no Windows a DLL vai para a base PREFERIDA se ela
+        // estiver livre; só reloca quando a preferida está ocupada. Antes
+        // relocávamos sempre que a DLL tinha relocações, e isso quebra
+        // binários que usam endereços absolutos da própria imagem que não
+        // passam pela tabela de relocação (stubs/proteções e código que lê
+        // blobs do próprio .text por VA fixo): a engine.dll do Nightfire
+        // (base preferida 0x43000000) caía em 0x11cb0000 e o DllMain dela
+        // morria lendo 0x430d42f3 (Read) — endereço da imagem ORIGINAL.
+        let size = pe.size_of_image as usize;
+        let base = if self.range_is_free(pe.image_base, size) {
+            pe.image_base
+        } else if pe.has_relocations {
             self.pick_free_base(pe.size_of_image)
         } else {
             pe.image_base
@@ -4072,12 +4113,29 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         if let Err(e) = self.call_guest(entry, &[base, 1, 0]) {
             if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_DLL_TRACE").is_ok() {
-                eprintln!("[dll] DllMain {base:#010x} falhou: {e}");
+                let r = &self.regs;
+                eprintln!(
+                    "[dll] DllMain {base:#010x} falhou: {e} (eip={:#010x} esp={:#010x} eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x})",
+                    r.eip, r.esp, r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp
+                );
             }
         }
     }
 
-    fn read_guest_dll_bytes(&mut self, short: &str) -> Option<Vec<u8>> {
+    fn read_guest_dll_bytes(&mut self, win_name: &str) -> Option<Vec<u8>> {
+        let short = win_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(win_name)
+            .to_string();
+        // Caminho relativo à raiz do jogo: tira o drive (`C:`) e a barra
+        // inicial. `C:\\bond\\cl_dlls\\client.dll` vira
+        // `bond\\cl_dlls\\client.dll`, que é um caminho válido no VFS.
+        let mut rel = win_name.replace('/', "\\");
+        if rel.len() >= 2 && rel.as_bytes()[1] == b':' {
+            rel = rel[2..].to_string();
+        }
+        let rel = rel.trim_start_matches('\\').to_string();
         // Procura na raiz do jogo (o diretório do exe), em `dll/`, em
         // `Data/` e em `Data/dll/`/`Data/bin/`.
         //
@@ -4095,13 +4153,20 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // sistema (`msvcrt.dll`, `dsetup.dll`) que o HLE já fornece e que
         // não pode ser carregada (a `msvcrt.dll` do disco importa
         // `GetCommandLineW`, que o HLE não implementa).
-        for cand in [
-            short.to_string(),
+        let mut cands: Vec<String> = Vec::new();
+        if !rel.is_empty() {
+            cands.push(rel.clone());
+        }
+        for c in [
+            short.clone(),
             format!("dll\\{short}"),
             format!("Data\\{short}"),
             format!("Data\\dll\\{short}"),
             format!("Data\\bin\\{short}"),
         ] {
+            cands.push(c);
+        }
+        for cand in cands {
             if let Some(b) = self.files.read_file_bytes_exe_dir(&cand) {
                 return Some(b);
             }
@@ -4168,8 +4233,23 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             .ok_or_else(|| EmuError::Pe(format!("exportação ausente: {dll}!{func}")))
     }
 
-    fn pick_free_base(&mut self, size: u32) -> Address {
-        // Usa a faixa de DLLs (0x10000000+) e sobe até achar espaço livre.
+    /// A faixa `[base, base+size)` está inteiramente livre? Verifica página a
+    /// página: `is_mapped(base, size)` só devolve true quando TODAS as páginas
+    /// estão mapeadas, então não serve para detectar sobreposição parcial.
+    fn range_is_free(&mut self, base: Address, size: usize) -> bool {
+        if size == 0 {
+            return true;
+        }
+        let pages = (size + 0xFFF) / 0x1000;
+        for i in 0..pages {
+            if self.mem.is_mapped(base.wrapping_add((i * 0x1000) as u32), 1) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn pick_free_base(&mut self, size: u32) -> Address {        // Usa a faixa de DLLs (0x10000000+) e sobe até achar espaço livre.
         // ATENÇÃO: `is_mapped(base, size)` retorna true só se TODAS as páginas
         // da faixa estão mapeadas — NÃO serve para detectar sobreposição
         // parcial. Com ele, uma DLL grande (enginecore, 0x80000) fazia a
@@ -8431,11 +8511,10 @@ impl HleContext for Machine {
     }
 
     fn load_guest_module(&mut self, name: &str) -> Option<u32> {
-        // Só tenta carregar se o arquivo existir no diretório do jogo.
-        // (basename por '/' e '\\' — ver `load_guest_dll`.)
-        let short = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
-        self.read_guest_dll_bytes(&short)?;
-        self.load_guest_dll(&short).ok()
+        // Só tenta carregar se o arquivo existir no diretório do jogo (a
+        // busca respeita o diretório do nome — ver `read_guest_dll_bytes`).
+        self.read_guest_dll_bytes(name)?;
+        self.load_guest_dll(name).ok()
     }
 
     fn resolve_import(&mut self, dll: &str, func: &str) -> Address {

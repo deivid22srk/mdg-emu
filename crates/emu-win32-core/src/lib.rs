@@ -3953,6 +3953,195 @@ fn get_local_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     get_system_time(ctx)
 }
 
+// ---- funções usadas pela engine.dll do Nightfire (e pelo launcher) ----
+
+/// `FileTimeToSystemTime(lpFileTime, lpSystemTime)`: FILETIME (100 ns desde
+/// 1601-01-01 UTC) -> SYSTEMTIME. O `GetSystemTimeAsFileTime` já existia;
+/// este é o inverso, que a engine usa para carimbar logs/saves.
+fn file_time_to_system_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ft_ptr = ctx.arg32(0)?;
+    let st_ptr = ctx.arg32(1)?;
+    if ft_ptr == 0 || st_ptr == 0 {
+        return Ok(0);
+    }
+    let lo = ctx.memory_read_u32(ft_ptr)? as u64;
+    let hi = ctx.memory_read_u32(ft_ptr + 4)? as u64;
+    let ft = lo | (hi << 32);
+    let unix_100ns = ft.saturating_sub(11_644_473_600 * 10_000_000);
+    let secs = unix_100ns / 10_000_000;
+    let nanos = ((unix_100ns % 10_000_000) * 100) as u32;
+    let st = unix_to_systemtime(secs, nanos);
+    write_systemtime(ctx, st_ptr, &st)?;
+    Ok(1)
+}
+
+/// `SetConsoleCtrlHandler(handler, add)`: não há console; sucesso.
+fn set_console_ctrl_handler(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `FatalAppExitA(uAction, lpMessage)`: no Windows mostra a mensagem e
+/// encerra o processo. Loga e encerra com código 1.
+fn fatal_app_exit_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _ = ctx.arg32(0)?;
+    let msg_ptr = ctx.arg32(1)?;
+    let msg = if msg_ptr != 0 {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(msg_ptr, 512)?).into_owned()
+    } else {
+        String::new()
+    };
+    eprintln!("[FatalAppExitA] {msg}");
+    ctx.request_exit(1);
+    Ok(0)
+}
+
+/// `SetStdHandle(nStdHandle, hHandle)`: os handles padrão são sintéticos.
+fn set_std_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `FreeConsole()`: não há console no guest.
+fn free_console(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
+/// `EnumSystemLocalesA(callback, flags)`: sem catálogo de locales — devolve
+/// 0 (nenhum enumerado). A engine só usa isso para montar um menu de idioma.
+fn enum_system_locales_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+/// `IsValidLocale(lcid, flags)`: só en-US (0x0409) e o locale do usuário.
+fn is_valid_locale(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let lcid = ctx.arg32(0)?;
+    Ok(u32::from(matches!(lcid, 0x0409 | 0x0407 | 0x040C | 0x0C0A | 0x0416 | 0x400)))
+}
+
+/// `GetLocaleInfoW(lcid, LCType, lpBuffer, cchData)`.
+///
+/// O HLE trabalha com um único locale (en-US): devolvemos os valores fixos
+/// para os `LCType` que a engine pede e `0` (falha) para o resto — o
+/// chamador trata como "não configurado".
+fn get_locale_info_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let type_ = ctx.arg32(1)?;
+    let buf = ctx.arg32(2)?;
+    let cch = ctx.arg32(3)?;
+    let value: Option<&str> = match type_ & 0xFFFF {
+        0x0059 => Some("en"),        // LOCALE_SISO639LANGNAME
+        0x005A => Some("US"),        // LOCALE_SISO3166CTRYNAME
+        0x0002 => Some("English"),   // LOCALE_SLANGUAGE
+        0x1004 => Some("1252"),      // LOCALE_IDEFAULTANSICODEPAGE
+        0x000E => Some("."),         // LOCALE_SDECIMAL
+        0x000F => Some(","),         // LOCALE_STHOUSAND
+        0x001D | 0x001F => Some("/"), // LOCALE_SDATE / LOCALE_SSHORTDATE
+        0x001E | 0x0020 => Some(":"), // LOCALE_STIME / LOCALE_SLONGDATE
+        0x1001 => Some("0"),         // LOCALE_IDIGITS
+        _ => None,
+    };
+    let Some(text) = value else { return Ok(0) };
+    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    if cch == 0 {
+        // Só consulta o tamanho necessário.
+        return Ok(units.len() as u32);
+    }
+    if buf == 0 {
+        return Ok(0);
+    }
+    let n = (cch as usize).min(units.len());
+    for (i, u) in units.iter().take(n).enumerate() {
+        ctx.memory_write_buf(buf + (i as u32) * 2, &u.to_le_bytes())?;
+    }
+    Ok(n as u32)
+}
+
+/// `GetDateFormatA(lcid, dwFlags, lpDate, lpFormat, lpDateStr, cchDate)`.
+///
+/// Sem tabela de locale: formata em `M/d/yyyy` (o formato default en-US).
+/// Devolve o número de caracteres escritos, incluindo o terminador.
+fn get_date_format_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    if ctx.arg32(5)? == 0 {
+        return Ok(0);
+    }
+    let out = ctx.arg32(4)?;
+    let date_ptr = ctx.arg32(2)?;
+    let st = if date_ptr != 0 {
+        let mut v = [0u16; 8];
+        for (i, slot) in v.iter_mut().enumerate() {
+            let b0 = ctx.memory_read_u8(date_ptr + (i as u32) * 2)? as u16;
+            let b1 = ctx.memory_read_u8(date_ptr + (i as u32) * 2 + 1)? as u16;
+            *slot = b0 | (b1 << 8);
+        }
+        v
+    } else {
+        let (secs, nanos) = host_now();
+        unix_to_systemtime(secs, nanos)
+    };
+    let text = format!("{}/{}/{:04}", st[1], st[3], st[0]);
+    let bytes: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
+    let cch = ctx.arg32(5)? as usize;
+    let n = cch.min(bytes.len());
+    ctx.memory_write_buf(out, &bytes[..n])?;
+    Ok(n as u32)
+}
+
+/// `GetTimeFormatA(lcid, dwFlags, lpTime, lpFormat, lpTimeStr, cchTime)`:
+/// `h:mm:ss tt` (default en-US).
+fn get_time_format_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let cch = ctx.arg32(5)?;
+    if cch == 0 {
+        return Ok(0);
+    }
+    let out = ctx.arg32(4)?;
+    let time_ptr = ctx.arg32(2)?;
+    let st = if time_ptr != 0 {
+        let mut v = [0u16; 8];
+        for (i, slot) in v.iter_mut().enumerate() {
+            let b0 = ctx.memory_read_u8(time_ptr + (i as u32) * 2)? as u16;
+            let b1 = ctx.memory_read_u8(time_ptr + (i as u32) * 2 + 1)? as u16;
+            *slot = b0 | (b1 << 8);
+        }
+        v
+    } else {
+        let (secs, nanos) = host_now();
+        unix_to_systemtime(secs, nanos)
+    };
+    let h24 = st[4] % 24;
+    let suffix = if h24 < 12 { "AM" } else { "PM" };
+    let h12 = match h24 % 12 {
+        0 => 12,
+        h => h,
+    };
+    let text = format!("{}:{:02}:{:02} {}", h12, st[5], st[6], suffix);
+    let bytes: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
+    let n = (cch as usize).min(bytes.len());
+    ctx.memory_write_buf(out, &bytes[..n])?;
+    Ok(n as u32)
+}
+
+/// `TerminateThread(hThread, dwExitCode)`: marca a thread como terminada.
+fn terminate_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    ctx.thread_terminated(handle);
+    Ok(1)
+}
+
+/// `IsDBCSLeadByteEx(codePage, testChar)`: o guest roda em CP1252 (single
+/// byte) — nenhum byte é "lead byte" de DBCS.
+fn is_dbcs_lead_byte_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+/// `LoadLibraryW(lpLibFileName)`: versão wide do `LoadLibraryA`.
+fn load_library_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    let wide = ctx.memory_read_wide(ptr, 260)?;
+    let name: String = String::from_utf16_lossy(&wide);
+    if let Some(base) = ctx.load_guest_module(&name) {
+        return Ok(base);
+    }
+    Ok(ctx.load_library(&name))
+}
+
 fn get_exit_code_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode).
     // state da thread: 0 = pronta, 1 = bloqueada, 2 = terminada.
@@ -4206,6 +4395,21 @@ pub fn module() -> HleModule {
             f("SetThreadLocale", 1, set_thread_locale),
             f("GetUserDefaultLCID", 0, get_user_default_lc),
             f("GetUserDefaultUILanguage", 0, get_user_default_ui),
+            // Funções que a engine.dll do Nightfire importa e que faltavam
+            // (levantadas com tools/pe-missing-imports.py).
+            f("FileTimeToSystemTime", 2, file_time_to_system_time),
+            f("SetConsoleCtrlHandler", 2, set_console_ctrl_handler),
+            f("FatalAppExitA", 2, fatal_app_exit_a),
+            f("SetStdHandle", 2, set_std_handle),
+            f("FreeConsole", 0, free_console),
+            f("EnumSystemLocalesA", 2, enum_system_locales_a),
+            f("IsValidLocale", 2, is_valid_locale),
+            f("GetLocaleInfoW", 4, get_locale_info_w),
+            f("GetDateFormatA", 6, get_date_format_a),
+            f("GetTimeFormatA", 6, get_time_format_a),
+            f("TerminateThread", 2, terminate_thread),
+            f("IsDBCSLeadByteEx", 2, is_dbcs_lead_byte_ex),
+            f("LoadLibraryW", 1, load_library_w),
             f("GetDoubleClickTime", 0, get_double_click_time),
             f(
                 "GetSystemTimeAsFileTimePrecise",

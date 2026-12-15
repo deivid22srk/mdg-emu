@@ -18,6 +18,10 @@ fn main() {
         "vulkan-smoke" => cmd_vulkan_smoke(&args),
         "headless-frame" => cmd_headless_frame(&args),
         "mem-info" => cmd_mem_info(),
+        // Lista `dll!função` de todo o HLE registrado. Serve para cruzar com
+        // as importações de um PE do guest e achar o que falta implementar:
+        // `emu hle-list | sort` vs. `tools/pe-info --imports jogo.exe`.
+        "hle-list" => cmd_hle_list(),
         "run" => cmd_run(&args),
         _ => {
             usage();
@@ -201,6 +205,27 @@ fn cmd_headless_frame(args: &[String]) -> Result<(), emu_api::EmuError> {
         "imagem salva em {path} ({}x{})",
         extent.width, extent.height
     );
+    Ok(())
+}
+
+fn cmd_hle_list() -> Result<(), emu_api::EmuError> {
+    let m = emu_core::Machine::new()?;
+    let mut names: Vec<String> = m
+        .hle
+        .modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .functions
+                .iter()
+                .map(move |f| format!("{}!{}", module.dll, f.name))
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    for n in names {
+        println!("{n}");
+    }
     Ok(())
 }
 
