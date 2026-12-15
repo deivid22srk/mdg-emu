@@ -10,6 +10,12 @@ use crate::error::{EmuError, EmuResult};
 use crate::Address;
 use std::collections::HashMap;
 
+/// Handle sentinela de quem bloqueou em `MsgWaitForMultipleObjects`
+/// esperando mensagem (sem handles do guest para acordar): o escalonador
+/// trata a thread como pronta assim que a fila dela recebe mensagem.
+/// Fica na faixa dos pseudo-handles do `Machine` (TID/dormência).
+pub const MSGWAIT_WAKE_HANDLE: u32 = 0xF000_00F1;
+
 /// Convenção de chamada de uma função HLE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallingConvention {
@@ -206,6 +212,38 @@ pub trait HleContext {
         first
     }
 
+    /// `PostThreadMessageA(tid, msg, wParam, lParam)`: enfileira na fila
+    /// **da thread dona do tid** (mensagem de thread, hwnd=0). Devolve
+    /// `false` se o tid não existe (o jogo faz retry até ter sucesso).
+    /// Padrão: fila única via `post_msg` (preserva mocks).
+    fn post_thread_msg(&mut self, _tid: u32, msg: u32, wparam: u32, lparam: u32) -> bool {
+        self.post_msg(0, msg, wparam, lparam);
+        true
+    }
+
+    /// Como `pop_msg`, mas só devolve mensagens da janela `hwnd`
+    /// (filtro 0 = qualquer uma da fila da thread atual). É a semântica do
+    /// `PeekMessage`/`GetMessage` com `hWnd` não-nulo: sem o filtro, a
+    /// thread principal consumia `WM_QUIT` postado para outra thread.
+    fn pop_msg_hwnd(&mut self, _hwnd: u32) -> Option<(u32, u32, u32, u32)> {
+        self.pop_msg()
+    }
+
+    /// Como `peek_msg`, com filtro de janela (ver `pop_msg_hwnd`).
+    fn peek_msg_hwnd(&mut self, _hwnd: u32) -> Option<(u32, u32, u32, u32)> {
+        self.peek_msg()
+    }
+
+    /// TID do Windows da thread atual (`GetCurrentThreadId`).
+    fn current_tid(&self) -> u32 {
+        0x1238
+    }
+
+    /// TID do Windows de um handle de thread (`GetThreadId`).
+    fn thread_tid(&self, _handle: u32) -> u32 {
+        0x1238
+    }
+
     /// Chama o `WndProc` do guest com `(hwnd, msg, wparam, lparam)` e devolve o
     /// resultado. Usado pelo `DispatchMessageA`.
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32>;
@@ -308,6 +346,10 @@ pub trait HleContext {
 
     /// Estado atual (`count`) de um objeto de sincronização, se existir.
     fn sync_count(&self, handle: u32) -> Option<i32>;
+
+    /// Consome o sinal de um evento auto-reset (`count = 0`), como um
+    /// wait bem-sucedido faria. No-op para outros tipos/ausentes.
+    fn consume_auto_reset(&mut self, _handle: u32) {}
 
     /// Tenta **adquirir** (decrementar) um objeto de sincronização. Devolve
     /// `true` se conseguiu (era sinalizado). Semáforo: count -= 1. Mutex: fica

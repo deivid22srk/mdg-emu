@@ -3165,7 +3165,13 @@ pub struct Machine {
     /// Resultado do último `EndDialog` (para `DialogBoxParamA` devolver).
     pub dialog_result: Option<u32>,
     /// Fila de mensagens sintéticas pendentes: `(hwnd, message, wparam, lparam)`.
-    pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
+    /// Filas de mensagens **por thread** (índice = `cur_thread`):
+    /// `PostThreadMessageA` vai para a fila do tid alvo e o
+    /// `PeekMessage`/`GetMessage` só enxerga a fila da própria thread —
+    /// com a fila global única, a thread principal consumia o `WM_QUIT`
+    /// destinado à thread de áudio e o join dela nunca terminava
+    /// (deadlock no load da missão do Nightfire).
+    pub msg_queues: Vec<std::collections::VecDeque<(u32, u32, u32, u32)>>,
     /// HWND aguardando a injeção de ativação (feita após abrir o `.stream`).
     pub pending_activate_hwnd: Option<u32>,
     /// A injeção de ativação já foi feita?
@@ -3507,6 +3513,9 @@ pub struct CriticalSectionState {
 #[derive(Clone)]
 pub struct ThreadCtx {
     pub handle: u32,
+    /// TID do Windows desta thread (único; `GetCurrentThreadId` e roteamento
+    /// de `PostThreadMessageA`).
+    pub tid: u32,
     /// Registradores salvos da thread.
     pub regs: emu_api::cpu::Registers,
     /// Estado: 0 = pronta, 1 = bloqueada, 2 = terminada.
@@ -3789,7 +3798,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             );
         }
         let hwnd = self.main_hwnd;
-        self.msg_queue.push_back((hwnd, msg, wp, lp));
+        self.msg_queue_mut(0).push_back((hwnd, msg, wp, lp));
     }
 
     /// Flags `MK_*` do `wParam` das mensagens de mouse: botões pressionados
@@ -3988,7 +3997,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             main_hwnd: 0,
             wndproc: 0,
             dialog_result: None,
-            msg_queue: std::collections::VecDeque::new(),
+            msg_queues: vec![std::collections::VecDeque::new()],
             pending_activate_hwnd: None,
             pending_activate_done: false,
             fault_count: 0,
@@ -4646,6 +4655,18 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let _ = self.mem.write_u32(cs.wrapping_add(12), own);
     }
 
+    /// Fila de mensagens da thread `idx` (cria vazia se ainda não existe).
+    fn msg_queue_mut(
+        &mut self,
+        idx: usize,
+    ) -> &mut std::collections::VecDeque<(u32, u32, u32, u32)> {
+        if self.msg_queues.len() <= idx {
+            self.msg_queues
+                .resize_with(idx + 1, std::collections::VecDeque::new);
+        }
+        &mut self.msg_queues[idx]
+    }
+
     fn tls_mirror(&mut self, index: u32, value: u32) {
         if index >= 1024 {
             return;
@@ -4753,6 +4774,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         self.threads.clear();
         self.threads.push(ThreadCtx {
             handle: 0,
+            tid: 0x1238,
             regs: self.regs,
             state: 0,
             suspend_count: 0,
@@ -4955,9 +4977,22 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if n <= 1 {
             return;
         }
-        // Procura a próxima thread pronta (e não suspensa).
+        // Procura a próxima thread pronta (e não suspensa). Thread em
+        // MsgWaitForMultipleObjects (sentinela) conta como pronta quando a
+        // fila dela tem mensagem — é o retorno de mensagem do wait.
         for step in 1..=n {
             let idx = (self.cur_thread + step) % n;
+            let msgwait_ready = self.threads[idx].state == 1
+                && self.threads[idx].wait_handle == emu_api::hle::MSGWAIT_WAKE_HANDLE
+                && self
+                    .msg_queues
+                    .get(idx)
+                    .map_or(false, |q| !q.is_empty());
+            if msgwait_ready {
+                self.threads[idx].state = 0;
+                self.threads[idx].wait_handle = 0;
+                self.threads[idx].wait_deadline_micros = 0;
+            }
             if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
                 self.cur_thread = idx;
                 self.regs = self.threads[idx].regs;
@@ -5355,9 +5390,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                         if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
                                             // lParam: repeat=1, scan code (DIK) nos bits 16-23.
                                             let lp = 1 | ((dik as u32) << 16);
-                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, lp));
+                                            self.msg_queue_mut(0).push_back((hwnd, 0x0100, vk as u32, lp));
                                             if ch != 0 {
-                                                self.msg_queue
+                                                self.msg_queue_mut(0)
                                                     .push_back((hwnd, 0x0102, ch as u32, lp));
                                             }
                                         }
@@ -5367,7 +5402,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     if !active.contains(&dik) {
                                         if let Some((vk, _)) = Self::dik_to_vk_char(dik) {
                                             let lp = 1 | ((dik as u32) << 16) | 0xC000_0000;
-                                            self.msg_queue
+                                            self.msg_queue_mut(0)
                                                 .push_back((hwnd, 0x0101, vk as u32, lp));
                                         }
                                     }
@@ -7388,7 +7423,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 "[status] msg pending_hwnd={:?} activate_done={} queue_len={} main_hwnd={:#x}",
                 self.pending_activate_hwnd,
                 self.pending_activate_done,
-                self.msg_queue.len(),
+                self.msg_queues.iter().map(|q| q.len()).sum::<usize>(),
                 self.main_hwnd
             );
         }
@@ -8005,7 +8040,38 @@ impl HleContext for Machine {
     }
 
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
-        self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+        // Janela (hwnd != 0) pertence à thread principal; mensagem de
+        // thread (hwnd == 0) vai para a fila da thread atual.
+        let idx = if hwnd != 0 { 0 } else { self.cur_thread };
+        self.msg_queue_mut(idx).push_back((hwnd, msg, wparam, lparam));
+    }
+
+    fn post_thread_msg(&mut self, tid: u32, msg: u32, wparam: u32, lparam: u32) -> bool {
+        let idx = self
+            .threads
+            .iter()
+            .position(|t| t.tid == tid)
+            .unwrap_or(if tid == 0x1238 { 0 } else { usize::MAX });
+        if idx == usize::MAX {
+            return false;
+        }
+        self.msg_queue_mut(idx).push_back((0, msg, wparam, lparam));
+        true
+    }
+
+    fn current_tid(&self) -> u32 {
+        self.threads
+            .get(self.cur_thread)
+            .map(|t| t.tid)
+            .unwrap_or(0x1238)
+    }
+
+    fn thread_tid(&self, handle: u32) -> u32 {
+        self.threads
+            .iter()
+            .find(|t| t.handle == handle)
+            .map(|t| t.tid)
+            .unwrap_or(0x1238)
     }
 
     fn cursor_pos(&self) -> Option<(i32, i32)> {
@@ -8017,13 +8083,38 @@ impl HleContext for Machine {
     }
 
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.pop_front()
+        let idx = self.cur_thread;
+        self.msg_queue_mut(idx).pop_front()
     }
 
     /// Peek não-destrutivo O(1) (o default do trait drena e re-enfileira,
     /// O(n) por Peek — o loop do RenderWare dá Peek a cada frame).
     fn peek_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.front().copied()
+        let idx = self.cur_thread;
+        if idx >= self.msg_queues.len() {
+            return None;
+        }
+        self.msg_queues[idx].front().copied()
+    }
+
+    fn pop_msg_hwnd(&mut self, hwnd_filter: u32) -> Option<(u32, u32, u32, u32)> {
+        let idx = self.cur_thread;
+        let q = self.msg_queue_mut(idx);
+        let pos = q
+            .iter()
+            .position(|m| hwnd_filter == 0 || m.0 == hwnd_filter)?;
+        q.remove(pos)
+    }
+
+    fn peek_msg_hwnd(&mut self, hwnd_filter: u32) -> Option<(u32, u32, u32, u32)> {
+        let idx = self.cur_thread;
+        if idx >= self.msg_queues.len() {
+            return None;
+        }
+        self.msg_queues[idx]
+            .iter()
+            .find(|m| hwnd_filter == 0 || m.0 == hwnd_filter)
+            .copied()
     }
 
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
@@ -8089,8 +8180,10 @@ impl HleContext for Machine {
         regs.fs_base = teb;
         regs.fs = 0x3B;
         regs.cs = 0x1B;
+        let tid = 0x1238u32.wrapping_add((self.threads.len() as u32).wrapping_mul(4));
         self.threads.push(ThreadCtx {
             handle,
+            tid,
             regs,
             state: 0,
             suspend_count: 0,
@@ -8323,6 +8416,14 @@ impl HleContext for Machine {
             }
         } else {
             false
+        }
+    }
+
+    fn consume_auto_reset(&mut self, handle: u32) {
+        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
+            if o.kind == 1 && !o.manual_reset {
+                o.count = 0;
+            }
         }
     }
 
@@ -8628,10 +8729,10 @@ impl HleContext for Machine {
                 // Bob Esponja só roda o update — e carrega a cena/menu —
                 // com ele; sem a mensagem o jogo gira ocioso e o Enter
                 // falha em NULL+0x1344 no WndProc).
-                self.msg_queue.push_back((hwnd, 0x001C, 1, 0)); // WM_ACTIVATEAPP
-                self.msg_queue.push_back((hwnd, 0x0006, 1, 0)); // WM_ACTIVATE
-                self.msg_queue.push_back((hwnd, 0x0007, 0, 0)); // WM_SETFOCUS
-                self.msg_queue.push_back((hwnd, 0x000F, 0, 0)); // WM_PAINT
+                self.msg_queue_mut(0).push_back((hwnd, 0x001C, 1, 0)); // WM_ACTIVATEAPP
+                self.msg_queue_mut(0).push_back((hwnd, 0x0006, 1, 0)); // WM_ACTIVATE
+                self.msg_queue_mut(0).push_back((hwnd, 0x0007, 0, 0)); // WM_SETFOCUS
+                self.msg_queue_mut(0).push_back((hwnd, 0x000F, 0, 0)); // WM_PAINT
             }
         }
         self.files.open(path, create, create, truncate)

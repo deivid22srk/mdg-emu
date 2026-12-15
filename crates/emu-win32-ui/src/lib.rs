@@ -3134,7 +3134,16 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
     // (Os filtros wMsgFilterMin/Max continuam ignorados, como antes: o
     // loop do RenderWare usa 0,0 — todas as mensagens.)
-    let next = if remove != 0 { ctx.pop_msg() } else { ctx.peek_msg() };
+    // Filtro por janela (arg1): com hWnd != 0 o Win32 só entrega mensagens
+    // daquela janela — sem isto a thread principal consumia mensagens de
+    // thread (hwnd=0) destinadas a outras threads (ex.: WM_QUIT da thread
+    // de áudio do Nightfire, cujo join então nunca terminava).
+    let hwnd_filter = ctx.arg32(1)?;
+    let next = if remove != 0 {
+        ctx.pop_msg_hwnd(hwnd_filter)
+    } else {
+        ctx.peek_msg_hwnd(hwnd_filter)
+    };
     let Some((hwnd, message, wparam, lparam)) = next else {
         return Ok(0); // nada na fila
     };
@@ -3160,7 +3169,8 @@ fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // engine rodam). WM_QUIT (0x0012): escreve a struct e devolve 0 — é o
     // sinal de fim do loop no Win32 real.
     let msg = ctx.arg32(0)?;
-    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
+    let hwnd_filter = ctx.arg32(1)?;
+    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg_hwnd(hwnd_filter) else {
         if msg != 0 {
             let hwnd = ctx.main_hwnd();
             ctx.memory_write_u32(msg, hwnd)?; // hwnd
@@ -3297,14 +3307,14 @@ fn wvsprintf_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn post_thread_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // `PostThreadMessageA(idThread, msg, wparam, lparam)`: mensagem de thread
-    // (hwnd=0) enfileirada na fila global, que é uma só no emulador.
-    let _id = ctx.arg32(0)?;
+    // `PostThreadMessageA(idThread, msg, wparam, lparam)`: mensagem de
+    // thread (hwnd=0) para a fila **daquela** thread. Tid desconhecido
+    // devolve FALSE (o chamador faz retry com Sleep, como no Windows).
+    let tid = ctx.arg32(0)?;
     let msg = ctx.arg32(1)?;
     let wparam = ctx.arg32(2)?;
     let lparam = ctx.arg32(3)?;
-    ctx.post_msg(0, msg, wparam, lparam);
-    Ok(1)
+    Ok(u32::from(ctx.post_thread_msg(tid, msg, wparam, lparam)))
 }
 
 fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -4167,9 +4177,65 @@ fn wait_for_input_idle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // WaitForInputIdle(hProcess, dwMilliseconds): sem processo filho.
     Ok(0) // WAIT_OBJECT_0
 }
-fn msg_wait_for_multiple_objects(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // MsgWaitForMultipleObjects: sinaliza objeto + mensagem prontos.
-    Ok(0) // WAIT_OBJECT_0
+fn msg_wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `MsgWaitForMultipleObjects(nCount, pHandles, bWaitAll, dwMilliseconds,
+    // dwWakeMask)`: espera handles sinalizados **ou** mensagem na fila da
+    // thread. Retornos: `WAIT_OBJECT_0+i` (handle i), `WAIT_OBJECT_0+nCount`
+    // (mensagem), `WAIT_TIMEOUT` (0x102). Antes devolvia sempre
+    // `WAIT_OBJECT_0` — a thread de áudio do Nightfire nunca olhava a fila
+    // e o `WM_QUIT` do join da thread principal nunca era consumido
+    // (deadlock no load da missão).
+    let n = ctx.arg32(0)? as usize;
+    let handles_ptr = ctx.arg32(1)?;
+    let wait_all = ctx.arg32(2)? != 0;
+    let timeout = ctx.arg32(3)?;
+    let mut handles: Vec<u32> = Vec::new();
+    if handles_ptr != 0 {
+        for i in 0..n.min(1024) {
+            handles.push(ctx.memory_read_u32(handles_ptr + 4 * i as u32)?);
+        }
+    }
+    let signaled = |h: u32, ctx: &dyn HleContext| -> bool {
+        if let Some(c) = ctx.sync_count(h) {
+            return c > 0;
+        }
+        matches!(ctx.thread_state(h), Some(2))
+    };
+    // Mensagem tem prioridade sobre handle sinalizado: é o que destrava o
+    // processamento de WM_QUIT em loops cujo handle fica sinalizado quase
+    // sempre (thread de áudio do Nightfire: sem isto o join da thread
+    // principal nunca terminava). Sem mensagem, vale o handle — e um
+    // evento auto-reset bem-sucedido é consumido, como no Wait real.
+    if ctx.peek_msg_hwnd(0).is_some() {
+        return Ok(n as u32); // WAIT_OBJECT_0 + nCount: mensagem disponível
+    }
+    if !handles.is_empty() {
+        if wait_all {
+            if handles.iter().all(|&h| signaled(h, ctx)) {
+                ctx.consume_auto_reset(handles[0]);
+                return Ok(0);
+            }
+        } else if let Some(i) = handles.iter().position(|&h| signaled(h, ctx)) {
+            let h = handles[i];
+            ctx.consume_auto_reset(h);
+            return Ok(i as u32);
+        }
+    }
+    if timeout == 0 {
+        return Ok(0x102); // WAIT_TIMEOUT
+    }
+    // Bloqueia até sinalar/timeout/mensagem: acorda no primeiro handle (o
+    // escalonador acorda sentinela do MsgWait quando a fila recebe item).
+    let wake = handles
+        .first()
+        .copied()
+        .unwrap_or(emu_api::hle::MSGWAIT_WAKE_HANDLE);
+    ctx.block_current_thread_timeout(wake, timeout);
+    if ctx.peek_msg_hwnd(0).is_some() && handles.is_empty() {
+        Ok(n as u32)
+    } else {
+        Ok(0)
+    }
 }
 fn exit_windows_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ExitWindowsEx: não desliga nada; TRUE (o chamador segue).

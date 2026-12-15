@@ -77,8 +77,8 @@ fn get_current_process_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x1234)
 }
 
-fn get_current_thread_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x1238)
+fn get_current_thread_id(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.current_tid())
 }
 
 fn get_current_thread(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3034,11 +3034,14 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         eprintln!("[CreateThread] start={start:#010x} param={param:#010x}");
     }
     ev_trace(ctx, "CreateThread", start, param);
-    if tid_ptr != 0 {
-        ctx.memory_write_u32(tid_ptr, 0x1238)?;
-    }
     // Registra uma thread cooperativa; o escalonador alterna entre elas.
-    Ok(ctx.spawn_thread(start, param))
+    // O tid devolvido é o da thread nova (único): o guest o usa no
+    // PostThreadMessageA para aquela thread.
+    let handle = ctx.spawn_thread(start, param);
+    if tid_ptr != 0 {
+        ctx.memory_write_u32(tid_ptr, ctx.thread_tid(handle))?;
+    }
+    Ok(handle)
 }
 
 
