@@ -4132,6 +4132,75 @@ fn is_dbcs_lead_byte_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 /// `LoadLibraryW(lpLibFileName)`: versão wide do `LoadLibraryA`.
+/// `DuplicateHandle(hProcess, hSource, hTarget, lpTarget, access, inherit, options)`.
+///
+/// Os handles do guest são índices da tabela do emulador; duplicar é copiar
+/// o valor (a "duplicata" aponta para o mesmo objeto, que é o que o Windows
+/// garante para o uso típico: passar o handle para outra thread).
+fn duplicate_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let source = ctx.arg32(1)?;
+    let out = ctx.arg32(3)?;
+    if out == 0 {
+        return Ok(0);
+    }
+    ctx.memory_write_u32(out, source)?;
+    Ok(1)
+}
+
+/// `FindResourceW(hModule, lpName, lpType)`: sem recursos wide indexados —
+/// devolve 0 (recurso não encontrado). O chamador (RenderD3D) tem caminho
+/// alternativo (o mesmo do FindResourceA, via LoadLibrary).
+fn find_resource_w(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+// Console: o guest roda sem console. Os launchers checam com
+// `GetConsoleScreenBufferInfo` se há um e caem no modo janela quando falha.
+fn alloc_console(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0) // FALSE: não há console
+}
+fn get_console_screen_buffer_info(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn set_console_screen_buffer_size(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn set_console_window_info(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn get_largest_console_window_size(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn read_console_output_character_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn write_console_input_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn read_console_input_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn get_number_of_console_input_events(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn set_console_title_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn get_console_title_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // Copia o título do jogo; devolve o tamanho (sem NUL) como o Windows.
+    let out = ctx.arg32(0)?;
+    let size = ctx.arg32(1)?;
+    let title = b"Nightfire\0";
+    let n = (size as usize).min(title.len());
+    if out != 0 && n > 0 {
+        ctx.memory_write_buf(out, &title[..n])?;
+    }
+    Ok(n as u32)
+}
+fn set_console_text_attribute(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+
 fn load_library_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     let wide = ctx.memory_read_wide(ptr, 260)?;
@@ -4410,6 +4479,20 @@ pub fn module() -> HleModule {
             f("TerminateThread", 2, terminate_thread),
             f("IsDBCSLeadByteEx", 2, is_dbcs_lead_byte_ex),
             f("LoadLibraryW", 1, load_library_w),
+            f("DuplicateHandle", 7, duplicate_handle),
+            f("FindResourceW", 3, find_resource_w),
+            f("AllocConsole", 0, alloc_console),
+            f("GetConsoleScreenBufferInfo", 2, get_console_screen_buffer_info),
+            f("SetConsoleScreenBufferSize", 2, set_console_screen_buffer_size),
+            f("SetConsoleWindowInfo", 3, set_console_window_info),
+            f("GetLargestConsoleWindowSize", 1, get_largest_console_window_size),
+            f("ReadConsoleOutputCharacterA", 5, read_console_output_character_a),
+            f("WriteConsoleInputA", 4, write_console_input_a),
+            f("ReadConsoleInputA", 4, read_console_input_a),
+            f("GetNumberOfConsoleInputEvents", 2, get_number_of_console_input_events),
+            f("SetConsoleTitleA", 1, set_console_title_a),
+            f("GetConsoleTitleA", 2, get_console_title_a),
+            f("SetConsoleTextAttribute", 2, set_console_text_attribute),
             f("GetDoubleClickTime", 0, get_double_click_time),
             f(
                 "GetSystemTimeAsFileTimePrecise",
@@ -4526,9 +4609,204 @@ fn crt_pf_mode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(addr)
 }
 
+fn crt_ldexp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `ldexp(x, exp)`: x * 2^exp (double, int).
+    let x = crt_arg_f64(ctx, 0)?;
+    let exp = ctx.arg32(2)? as i32;
+    crt_ret_f64(ctx, x * (2.0f64).powi(exp))
+}
+
+fn crt_memcpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    let mut buf = vec![0u8; n];
+    ctx.memory_read_buf(src, &mut buf)?;
+    ctx.memory_write_buf(dst, &buf)?;
+    Ok(dst)
+}
+
+fn crt_wcslen(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let p = ctx.arg32(0)?;
+    if p == 0 {
+        return Ok(0);
+    }
+    Ok(ctx.memory_read_wide(p, 1 << 20)?.len() as u32)
+}
+
+fn crt_lock(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `_lock(código)`: as travas internas da CRT são no-op neste HLE
+    // (tudo roda num único Machine; nenhuma outra thread entra aqui).
+    Ok(0)
+}
+
+fn crt_unlock(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+
+fn crt_onexit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `_onexit(fn)`: regista `fn` para correr nas saídas da CRT e devolve-o.
+    // Não há lista de terminação no HLE, mas o chamador só usa o retorno.
+    Ok(ctx.arg32(0)?)
+}
+
+fn crt_amsg_exit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `_amsg_exit(erro)`: falha fatal interna da CRT (ex.: heap corrompido).
+    // No Windows imprime a mensagem e encerra o processo.
+    let code = ctx.arg32(0)?;
+    eprintln!("[msvcrt] _amsg_exit({code}) — encerrando");
+    ctx.request_exit(1);
+    Ok(0)
+}
+
+/// Buffer estático (uma vez) para strings devolvidas por locale/strerror.
+fn crt_static_str_buf(
+    ctx: &mut dyn HleContext,
+    cell: &'static std::sync::atomic::AtomicU32,
+    size: u32,
+) -> EmuResult<u32> {
+    let mut addr = cell.load(std::sync::atomic::Ordering::Relaxed);
+    if addr == 0 {
+        addr = ctx.guest_alloc(size, 4);
+        cell.store(addr, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(addr)
+}
+
+static CRT_LOCALE_NAME_ADDR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn crt_setlocale(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `setlocale(categoria, locale)`: só existe o locale "C". Devolve o
+    // nome do locale ativo como o CRT real; NULL só com ponteiro inválido
+    // de categoria (o chamador não usa essa via).
+    let _category = ctx.arg32(0)?;
+    let buf = crt_static_str_buf(ctx, &CRT_LOCALE_NAME_ADDR, 32)?;
+    ctx.memory_write_buf(buf, b"C\0")?;
+    Ok(buf)
+}
+
+static CRT_LCONV_ADDR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn crt_localeconv(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `localeconv()`: struct lconv do locale "C". Os ponteiros apontam para
+    // strings válidas no próprio bloco (não NULL) para quem lê separador
+    // decimal etc. não tropeçar em ponteiro nulo.
+    let buf = crt_static_str_buf(ctx, &CRT_LCONV_ADDR, 1024)?;
+    if CRT_LCONV_ADDR.load(std::sync::atomic::Ordering::Relaxed) == buf
+        && ctx.memory_read_u8(buf + 128).unwrap_or(0) == 0
+    {
+        ctx.memory_write_buf(buf, &vec![0u8; 1024])?;
+        // Strings em buf+128: "." e "".
+        ctx.memory_write_buf(buf + 128, b".\0")?;
+        let dot = buf + 128;
+        let empty = buf + 130;
+        for off in [0u32, 4, 8, 12, 16, 20, 24, 28, 32] {
+            let target = if off == 0 { dot } else { empty };
+            ctx.memory_write_u32(buf + off, target)?;
+        }
+        // frac_digits/int_frac_digits sem valor monetário: CHAR_MAX (127).
+        ctx.memory_write_buf(buf + 36, &[127, 127])?;
+    }
+    Ok(buf)
+}
+
+static CRT_STRERROR_ADDR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn crt_strerror(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `strerror(erro)`: mensagem estática do CRT. O buffer é reutilizado
+    // entre chamadas, como no CRT real.
+    let err = ctx.arg32(0)? as i32;
+    let msg: String = match err {
+        0 => "No error".to_string(),
+        1 => "Operation not permitted".to_string(),
+        2 => "No such file or directory".to_string(),
+        4 => "Interrupted system call".to_string(),
+        5 => "Input/output error".to_string(),
+        9 => "Bad file descriptor".to_string(),
+        11 => "Resource temporarily unavailable".to_string(),
+        12 => "Cannot allocate memory".to_string(),
+        13 => "Permission denied".to_string(),
+        17 => "File exists".to_string(),
+        20 => "Not a directory".to_string(),
+        21 => "Is a directory".to_string(),
+        22 => "Invalid argument".to_string(),
+        28 => "No space left on device".to_string(),
+        32 => "Broken pipe".to_string(),
+        _ => format!("Unknown error {err}"),
+    };
+    let buf = crt_static_str_buf(ctx, &CRT_STRERROR_ADDR, 128)?;
+    let mut bytes = msg.into_bytes();
+    bytes.push(0);
+    ctx.memory_write_buf(buf, &bytes)?;
+    Ok(buf)
+}
+
+fn crt_qsort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // `qsort(base, num, width, compar)`: ordena chamando o comparador do
+    // guest via `call_guest`. Ordena-se uma permutação de índices (o
+    // comparador lê os elementos originais no guest) e só no fim regrava o
+    // array — assim o comparador nunca vê elementos meio-movidos.
+    let base = ctx.arg32(0)?;
+    let num = ctx.arg32(1)? as usize;
+    let width = ctx.arg32(2)? as usize;
+    let compar = ctx.arg32(3)?;
+    if base == 0 || width == 0 || num < 2 || compar == 0 {
+        return Ok(0);
+    }
+    let mut idx: Vec<usize> = (0..num).collect();
+    let mut failure: Option<emu_api::EmuError> = None;
+    idx.sort_by(|&a, &b| {
+        if failure.is_some() {
+            return std::cmp::Ordering::Equal;
+        }
+        match ctx.call_guest(
+            compar,
+            &[
+                base.wrapping_add((a * width) as u32),
+                base.wrapping_add((b * width) as u32),
+            ],
+        ) {
+            Ok(v) => match v as i32 {
+                x if x < 0 => std::cmp::Ordering::Less,
+                0 => std::cmp::Ordering::Equal,
+                _ => std::cmp::Ordering::Greater,
+            },
+            Err(e) => {
+                failure = Some(e);
+                std::cmp::Ordering::Equal
+            }
+        }
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let total = num.saturating_mul(width);
+    let mut orig = vec![0u8; total];
+    ctx.memory_read_buf(base, &mut orig)?;
+    let mut out = vec![0u8; total];
+    for (dst_i, &src_i) in idx.iter().enumerate() {
+        out[dst_i * width..(dst_i + 1) * width]
+            .copy_from_slice(&orig[src_i * width..(src_i + 1) * width]);
+    }
+    ctx.memory_write_buf(base, &out)?;
+    Ok(0)
+}
+
 fn crt_pf_commode(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let addr = ctx.guest_alloc(4, 4);
     ctx.memory_write_u32(addr, 0)?;
+    Ok(addr)
+}
+
+/// Endereço da célula única de `errno` no espaço do guest.
+/// `libopus.dll`/`vorbisfile.dll` do Nightfire chamam `_errno()` e usam o
+/// retorno como `int*` (por exemplo, `mov [eax],0`). Precisa ser estável:
+/// alocar uma nova célula a cada chamada perderia o valor entre chamadores.
+static CRT_ERRNO_ADDR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn crt_errno(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let mut addr = CRT_ERRNO_ADDR.load(std::sync::atomic::Ordering::Relaxed);
+    if addr == 0 {
+        addr = ctx.guest_alloc(4, 4);
+        ctx.memory_write_u32(addr, 0)?;
+        CRT_ERRNO_ADDR.store(addr, std::sync::atomic::Ordering::Relaxed);
+    }
     Ok(addr)
 }
 
@@ -7332,6 +7610,20 @@ pub fn msvcrt_module() -> HleModule {
             g("_except_handler3", 4, crt_except_handler3),
             g("__p__fmode", 0, crt_pf_mode),
             g("__p__commode", 0, crt_pf_commode),
+            g("_errno", 0, crt_errno),
+            g("__p__errno", 0, crt_errno),
+            g("ldexp", 3, crt_ldexp),
+            g("qsort", 4, crt_qsort),
+            g("memcpy", 3, crt_memcpy),
+            g("wcslen", 1, crt_wcslen),
+            g("_lock", 1, crt_lock),
+            g("_unlock", 1, crt_unlock),
+            g("_onexit", 1, crt_onexit),
+            g("_amsg_exit", 1, crt_amsg_exit),
+            g("getenv", 1, crt_getenv),
+            g("setlocale", 2, crt_setlocale),
+            g("localeconv", 0, crt_localeconv),
+            g("strerror", 1, crt_strerror),
             g("_adjust_fdiv", 0, crt_adjust_fdiv),
             g("__setusermatherr", 1, crt_setusermatherr),
             g("_initterm", 2, crt_initterm),

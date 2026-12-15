@@ -94,6 +94,9 @@ pub struct FileTable {
     /// Diretório virtual atual (`GetCurrentDirectoryA`).
     pub cwd: String,
     files: Vec<OpenFile>,
+    /// Nome Windows original de cada handle aberto (para diagnóstico de
+    /// leitura: `EMU_FILE_TRACE=1` mostra nome, posição e tamanho).
+    names: HashMap<u32, String>,
     finds: Vec<FindState>,
     next_handle: u32,
     /// Índice preguiçoso `basename (minúsculo) -> caminhos` de TODOS os
@@ -132,6 +135,7 @@ impl FileTable {
             write_root: None,
             cwd: "C:\\".to_string(),
             files: Vec::new(),
+            names: HashMap::new(),
             finds: Vec::new(),
             next_handle: 0x2000,
             basename_index: None,
@@ -340,6 +344,14 @@ impl FileTable {
     /// Escrita/criação num ISO vai para o `write_root` (o ISO é somente
     /// leitura) e nunca toca no `.iso`.
     pub fn open(&mut self, win_path: &str, write: bool, create: bool, truncate: bool) -> u32 {
+        let handle = self.open_inner(win_path, write, create, truncate);
+        if handle != 0 {
+            self.names.insert(handle, win_path.to_string());
+        }
+        handle
+    }
+
+    fn open_inner(&mut self, win_path: &str, write: bool, create: bool, truncate: bool) -> u32 {
         let trace = std::env::var("EMU_FILE_TRACE").is_ok();
         // Escrita/criação: no ISO vai para o write_root; no host, o
         // comportamento antigo.
@@ -850,6 +862,13 @@ impl FileTable {
             OpenFileData::Host(file) => file.seek(pos).ok().map(|p| p as u32),
             OpenFileData::Iso(cursor) => cursor.seek(pos).ok().map(|p| p as u32),
         }
+    }
+
+    /// Nome + posição atual do handle (diagnóstico de `EMU_FILE_TRACE`).
+    pub fn describe(&mut self, handle: u32) -> Option<(String, u32)> {
+        let name = self.names.get(&handle)?.clone();
+        let pos = self.tell(handle)?;
+        Some((name, pos))
     }
 
     /// Posição atual do ponteiro.

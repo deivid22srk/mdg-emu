@@ -1990,7 +1990,7 @@ pub fn dispatch(
         // DirectShow mínimo (cutscene do Antz) — ver
         // crates/emu-core/src/directshow.rs.
         "IGraphBuilder" | "IFilterGraph2" | "IMediaControl" | "IMediaEvent" | "IMediaEventEx"
-        | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
+        | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" | "IMediaPosition" => {
             crate::directshow::dispatch(m, kind, index, this, args)
         }
         "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),

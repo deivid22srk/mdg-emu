@@ -178,6 +178,11 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         );
         Ok(0)
     }
+    fn co_free_unused_libraries(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // CoFreeUnusedLibraries(): no Windows descarrega DLLs COM sem uso.
+        // O HLE nunca descarrega (Release é no-op) — nada a fazer.
+        Ok(0)
+    }
     fn co_task_mem_alloc(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let size = ctx.arg32(0)?;
         Ok(ctx.guest_alloc(size, 8))
@@ -452,6 +457,7 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             f("CoTaskMemAlloc", 1, co_task_mem_alloc),
             f("CoTaskMemFree", 1, co_task_mem_free),
             f("CoTaskMemRealloc", 2, co_task_mem_realloc),
+            f("CoFreeUnusedLibraries", 0, co_free_unused_libraries),
             f("CoGetMalloc", 2, co_get_malloc),
             f("StringFromGUID2", 3, string_from_guid2),
             f("StringFromCLSID", 2, string_from_clsid),
@@ -813,9 +819,26 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         stack_args,
         handler,
     };
+    // Joystick: sem gamepad "legado" (o input do emulador entrega eixos por
+    // DirectInput/estado compartilhado, não por winmm). O client.dll do
+    // Nightfire enumera com joyGetNumDevs e, se >0, chama joyGetPosEx/
+    // joyGetDevCapsA — devolver 0 placas + JOYERR_UNPLUGGED mantém o jogo no
+    // caminho de teclado/mouse.
+    fn joy_get_num_devs(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(0)
+    }
+    fn joy_get_pos_ex(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(167) // JOYERR_UNPLUGGED
+    }
+    fn joy_get_dev_caps_a(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        Ok(167) // JOYERR_UNPLUGGED
+    }
     HleModule {
         dll: "winmm.dll",
         functions: vec![
+            f("joyGetNumDevs", 0, joy_get_num_devs),
+            f("joyGetPosEx", 2, joy_get_pos_ex),
+            f("joyGetDevCapsA", 3, joy_get_dev_caps_a),
             f("timeGetTime", 0, time_get_time),
             f("timeBeginPeriod", 1, time_begin_period),
             f("timeEndPeriod", 1, time_end_period),
@@ -2658,14 +2681,33 @@ pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
 /// variável (a IAT apontará para uma célula no guest com esse valor).
 ///
 /// A maioria dos imports são funções; estes são globais da CRT/kernel.
-pub fn data_import(dll: &str, func: &str) -> Option<u32> {
+pub fn data_import(dll: &str, func: &str) -> Option<(usize, Vec<u8>)> {
     let d = dll.trim_end_matches(".dll").to_ascii_lowercase();
     if d == "msvcrt" {
         match func {
             // `_adjust_fdiv` é uma VARIÁVEL da CRT (uint), não função.
-            "_adjust_fdiv" => return Some(0),
+            "_adjust_fdiv" => return Some((4, vec![0; 4])),
             // `_acmdln` é um `char*` global (preenchido em `start`).
-            "_acmdln" => return Some(0),
+            "_acmdln" => return Some((4, vec![0; 4])),
+            // Locale single-byte do CRT: cada char multibyte tem 1 byte.
+            // O `libopus.dll` lê `*__mb_cur_max` na inicialização.
+            "__mb_cur_max" => return Some((4, 1u32.to_le_bytes().to_vec())),
+            // Versão do Windows que a CRT supõe (XP = 5). O CRT do
+            // `libopus.dll` só inicializa TLS quando `_winmajor > 3`.
+            "_winmajor" => return Some((4, 5u32.to_le_bytes().to_vec())),
+            "_winminor" => return Some((4, 1u32.to_le_bytes().to_vec())),
+            // `_iob` é o array de FILEs padrão da CRT. O código do MinGW
+            // usa entradas de 64 bytes (`stdout == _iob + 0x40`), então
+            // reserva-se espaço para as 20 entradas usuais. Os campos no
+            // início seguem o `_iobuf` que o HLE de stdio já usa: `_flag`
+            // em +12 (stdin lê, stdout/stderr escrevem).
+            "_iob" => {
+                let mut init = vec![0u8; 20 * 64];
+                init[12] = 0x01; // stdin: _IOREAD
+                init[64 + 12] = 0x02; // stdout: _IOWRT
+                init[128 + 12] = 0x02; // stderr: _IOWRT
+                return Some((init.len(), init));
+            }
             _ => {}
         }
     }
@@ -2990,6 +3032,12 @@ pub struct Machine {
     /// programa. O EIP precisa ser início de bloco (alvo de salto/call/
     /// retorno) — dentro de um bloco o loop não o observa.
     pub mem_dump_eip: Option<(u32, u32, u32)>,
+    /// Sonda pontual (`EMU_PROBE_EIP=<eip>`): na primeira vez que o loop
+    /// estiver prestes a executar `eip`, imprime os registradores, a memória
+    /// do objeto em `ecx` e a vtable apontada por `[ecx]` (24 slots). Serve
+    /// para identificar objetos de vtable guest (ex.: o player de vídeo do
+    /// Nightfire, cujo slot 0x50 vinha nulo).
+    pub probe_eip: Option<u32>,
     /// Dump do estado x87 por EIP (`EMU_X87_DUMP_EIP=<eip>:<min_insn>:<max_insn>[;...]`,
     /// rodada 9): dispara toda vez em que o loop principal está prestes a
     /// executar a instrução em `eip` com `min_insn <= instructions <= max_insn`
@@ -3452,6 +3500,13 @@ pub struct ThreadCtx {
     /// deadline. A deadline só expira depois que as outras threads prontas
     /// rodaram (ver `deadline_may_expire`).
     pub wait_blocked_at_switch: u64,
+    /// Valores TLS **desta thread** (índice absoluto do slot). O TLS do
+    /// Windows é por thread: o trampolim SJLJ do MinGW (`libopus.dll` do
+    /// Nightfire) guarda o contexto de unwind no slot e threads distintas
+    /// não podem compartilhar o valor — com o vetor global, uma thread de
+    /// áudio sobrescrevia o contexto da principal e o `_uw_install_context`
+    /// saltava para um contexto alheio (leitura em 0x0).
+    pub tls_values: Vec<u32>,
     /// Valor de `Machine::sched_switches` quando a thread começou a rodar
     /// pela última vez (foi escalonada).
     pub last_ran_at_switch: u64,
@@ -3869,6 +3924,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             state_hash_cache: std::collections::HashMap::new(),
             mem_dump_at: Vec::new(),
             mem_dump_eip: None,
+            probe_eip: None,
             x87_dump_eip: Vec::new(),
             x87_dump_count: 0,
             drop_log: false,
@@ -4437,9 +4493,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 // Imports de dados (globais): o slot da IAT aponta para a
                 // própria variável, não para um thunk de código.
                 let data_key = format!("{}!{}", dll.to_ascii_lowercase(), func);
-                let slot_value = if let Some(init) = crate::data_import(&dll, &func) {
-                    let val = self.guest_alloc(4, 4);
-                    self.mem.write_u32(val, init)?;
+                let slot_value = if let Some((size, init)) = crate::data_import(&dll, &func) {
+                    let val = self.guest_alloc(size as u32, 4);
+                    let mut buf = vec![0u8; size];
+                    let n = init.len().min(size);
+                    buf[..n].copy_from_slice(&init[..n]);
+                    self.mem.write(val, &buf)?;
                     self.data_imports.insert(data_key, val);
                     val
                 } else if self.hle.resolve(&dll, &func).is_some() {
@@ -4608,6 +4667,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             wait_blocked_at_switch: 0,
             last_ran_at_switch: 0,
             teb: self.teb_base,
+            tls_values: Vec::new(),
         });
         self.cur_thread = 0;
         self.thread_yield = false;
@@ -5240,6 +5300,88 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             // dispara na primeira vez em que o loop está prestes a
             // executar a instrução em `eip` (mesmo ponto do multi-trap:
             // antes de executar, cobre JIT e interpretador).
+            if let Some(eip) = self.probe_eip {
+                if self.regs.eip == eip {
+                    // Dispara até 40 vezes: o primeiro `Stop` pode ser num
+                    // objeto ainda sem filme; o crash costuma ser num
+                    // posterior (objeto com +0x210 preenchido).
+                    static PROBE_N: std::sync::atomic::AtomicU32 =
+                        std::sync::atomic::AtomicU32::new(0);
+                    let n = PROBE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n >= 40 {
+                        self.probe_eip = None;
+                    }
+                    let r = self.regs;
+                    eprintln!(
+                        "[probe] eip={:#010x} esp={:#010x} eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x}",
+                        r.eip, r.esp, r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp
+                    );
+                    {
+                        let mut s = String::new();
+                        for i in 0..8 {
+                            match self.mem.read_u32(r.esp.wrapping_add(i * 4)) {
+                                Ok(v) => s.push_str(&format!("{v:08x} ")),
+                                Err(_) => s.push_str("-------- "),
+                            }
+                        }
+                        eprintln!("[probe] stack[esp]: {s}");
+                    }
+                    for (label, base) in [("ecx", r.ecx), ("eax", r.eax), ("esi", r.esi)] {
+                        if base < 0x10000 {
+                            continue;
+                        }
+                        let mut s = String::new();
+                        for i in 0..16 {
+                            match self.mem.read_u32(base.wrapping_add(i * 4)) {
+                                Ok(v) => s.push_str(&format!("{v:08x} ")),
+                                Err(_) => {
+                                    s.push_str("-------- ");
+                                }
+                            }
+                        }
+                        eprintln!("[probe] mem[{label}={base:#010x}]: {s}");
+                        // Objetos com o campo +0x210 (GUIVariableMovie): dumpa
+                        // o objeto apontado e a vtable dele.
+                        if let Ok(obj) = self.mem.read_u32(base.wrapping_add(0x210)) {
+                            if obj >= 0x10000 {
+                                let mut s = String::new();
+                                for i in 0..16 {
+                                    match self.mem.read_u32(obj.wrapping_add(i * 4)) {
+                                        Ok(v) => s.push_str(&format!("{v:08x} ")),
+                                        Err(_) => s.push_str("-------- "),
+                                    }
+                                }
+                                eprintln!("[probe]   [obj+0x210]={obj:#010x}: {s}");
+                                if let Ok(vt) = self.mem.read_u32(obj) {
+                                    let mut s = String::new();
+                                    for i in 0..24 {
+                                        match self.mem.read_u32(vt.wrapping_add(i * 4)) {
+                                            Ok(v) => s.push_str(&format!("{v:08x} ")),
+                                            Err(_) => s.push_str("-------- "),
+                                        }
+                                    }
+                                    eprintln!("[probe]     obj.vtable[{vt:#010x}]: {s}");
+                                    if let Ok(slot) = self.mem.read_u32(vt.wrapping_add(0x50)) {
+                                        eprintln!("[probe]     obj.vtable[0x50]={slot:#010x}");
+                                    }
+                                }
+                            }
+                        }
+                        if let Ok(vt) = self.mem.read_u32(base) {
+                            if vt >= 0x10000 {
+                                let mut s = String::new();
+                                for i in 0..24 {
+                                    match self.mem.read_u32(vt.wrapping_add(i * 4)) {
+                                        Ok(v) => s.push_str(&format!("{v:08x} ")),
+                                        Err(_) => s.push_str("-------- "),
+                                    }
+                                }
+                                eprintln!("[probe]   vtable[{vt:#010x}]: {s}");
+                            }
+                        }
+                    }
+                }
+            }
             if let Some((eip, addr, len)) = self.mem_dump_eip {
                 if self.regs.eip == eip {
                     self.mem_dump_eip = None;
@@ -7852,6 +7994,7 @@ impl HleContext for Machine {
             wait_blocked_at_switch: 0,
             last_ran_at_switch: 0,
             teb,
+            tls_values: Vec::new(),
         });
         handle
     }
@@ -8374,6 +8517,19 @@ impl HleContext for Machine {
         self.files.open(path, create, create, truncate)
     }
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
+        // Diagnóstico (`EMU_FILE_TRACE=1`): a cada 4000 leituras, mostra
+        // nome/posição — prova se um laço de `ReadFile` está avançando ou
+        // relendo o mesmo trecho.
+        if std::env::var("EMU_FILE_TRACE").is_ok() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n % 4000 == 0 {
+                if let Some((name, pos)) = self.files.describe(handle) {
+                    eprintln!("[readfile] #{n} {name} pos={pos} len={max}");
+                }
+            }
+        }
         self.files.read(handle, max)
     }
     fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
@@ -8658,25 +8814,60 @@ impl HleContext for Machine {
     }
 
     fn tls_alloc(&mut self) -> u32 {
+        // O registro global `self.tls` continua sendo a lista de slots
+        // existentes (estáticos de PE entram ali com o ponteiro do bloco);
+        // o VALOR dinâmico vive por thread (ver `ThreadCtx::tls_values`).
         let idx = self.tls.len() as u32;
         self.tls.push(0);
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            if t.tls_values.len() <= idx as usize {
+                t.tls_values.resize(idx as usize + 1, 0);
+            }
+        }
         idx
     }
 
     fn tls_get(&self, index: u32) -> u32 {
+        // Valor da thread atual; slot ainda não tocado por ela cai no
+        // registro global (0 para dinâmicos, bloco para TLS estático).
+        if let Some(t) = self.threads.get(self.cur_thread) {
+            if let Some(v) = t.tls_values.get(index as usize) {
+                return *v;
+            }
+        }
         self.tls.get(index as usize).copied().unwrap_or(0)
     }
 
     fn tls_set(&mut self, index: u32, value: u32) {
-        if let Some(slot) = self.tls.get_mut(index as usize) {
-            *slot = value;
+        let mut stored_thread = false;
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            if t.tls_values.len() <= index as usize {
+                t.tls_values.resize(index as usize + 1, 0);
+            }
+            t.tls_values[index as usize] = value;
+            stored_thread = true;
+        }
+        if !stored_thread {
+            if let Some(slot) = self.tls.get_mut(index as usize) {
+                *slot = value;
+            }
         }
         self.tls_mirror(index, value);
     }
 
     fn tls_free(&mut self, index: u32) {
-        if let Some(slot) = self.tls.get_mut(index as usize) {
-            *slot = 0;
+        let mut stored_thread = false;
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            if t.tls_values.len() <= index as usize {
+                t.tls_values.resize(index as usize + 1, 0);
+            }
+            t.tls_values[index as usize] = 0;
+            stored_thread = true;
+        }
+        if !stored_thread {
+            if let Some(slot) = self.tls.get_mut(index as usize) {
+                *slot = 0;
+            }
         }
         self.tls_mirror(index, 0);
     }

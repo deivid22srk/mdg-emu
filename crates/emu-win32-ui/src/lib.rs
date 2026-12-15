@@ -3223,6 +3223,79 @@ fn post_quit_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
+/// `GetQueueStatus(flags)`: devolve os tipos de mensagem na fila.
+///
+/// A fila do emulador é entregue por `PeekMessageA`; aqui basta dizer que
+/// NÃO há nada pendente quando a fila está vazia, para o loop de frame do
+/// engine não pular o render. Se houver mensagens, reporta `QS_ALLINPUT`.
+fn get_queue_status(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let _flags = ctx.arg32(0)?;
+    Ok(if ctx.peek_msg().is_some() { 0x04FF } else { 0 })
+}
+
+/// `wvsprintfA(lpOut, lpFmt, lpArglist)`: como `wsprintfA`, mas os
+/// argumentos vêm de um vetor de DWORDs apontado por `lpArglist`.
+fn wvsprintf_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let out = ctx.arg32(0)?;
+    let fmt_ptr = ctx.arg32(1)?;
+    let args_ptr = ctx.arg32(2)?;
+    let fmt = ctx.memory_read_cstr(fmt_ptr, 4096)?;
+    let mut result: Vec<u8> = Vec::new();
+    let mut arg_idx = 0u32;
+    let mut it = fmt.iter().copied().peekable();
+    while let Some(c) = it.next() {
+        if c != b'%' {
+            result.push(c);
+            continue;
+        }
+        if it.peek() == Some(&b'%') {
+            it.next();
+            result.push(b'%');
+            continue;
+        }
+        let mut spec = String::from("%");
+        while let Some(&n) = it.peek() {
+            if n.is_ascii_digit() || matches!(n, b'-' | b'+' | b' ' | b'#' | b'.') {
+                spec.push(n as char);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        let Some(conv) = it.next() else { break };
+        let arg = if args_ptr != 0 {
+            ctx.memory_read_u32(args_ptr + arg_idx * 4)?
+        } else {
+            0
+        };
+        arg_idx += 1;
+        let piece = match conv {
+            b'c' => (arg as u8 as char).to_string(),
+            b'd' | b'i' => {
+                spec.push('d');
+                format!("{arg}")
+            }
+            b'u' => format!("{}", arg as u32),
+            b'x' => format!("{arg:x}"),
+            b'X' => format!("{arg:X}"),
+            b's' => {
+                if arg == 0 {
+                    String::new()
+                } else {
+                    String::from_utf8_lossy(&ctx.memory_read_cstr(arg, 4096)?).into_owned()
+                }
+            }
+            other => format!("%{}", other as char),
+        };
+        result.extend_from_slice(piece.as_bytes());
+    }
+    if out != 0 {
+        ctx.memory_write_buf(out, &result)?;
+        ctx.memory_write_buf(out + result.len() as u32, &[0])?;
+    }
+    Ok(result.len() as u32)
+}
+
 fn post_thread_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // `PostThreadMessageA(idThread, msg, wparam, lparam)`: mensagem de thread
     // (hwnd=0) enfileirada na fila global, que é uma só no emulador.
@@ -3463,6 +3536,8 @@ pub fn module() -> HleModule {
             f("PostQuitMessage", 1, post_quit_message),
             f("PostMessageA", 4, post_message_a),
             f("PostThreadMessageA", 4, post_thread_message_a),
+            f("GetQueueStatus", 1, get_queue_status),
+            f("wvsprintfA", 3, wvsprintf_a),
             f("SendMessageA", 4, send_message_a),
             f("GetMessageW", 4, get_message_a),
             f("PeekMessageW", 5, peek_message_a),

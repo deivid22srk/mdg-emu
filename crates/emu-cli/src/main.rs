@@ -743,6 +743,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
     }
+    // Sonda pontual: EMU_PROBE_EIP=0xEIP (ver `Machine::probe_eip`).
+    if let Ok(v) = std::env::var("EMU_PROBE_EIP") {
+        if let Ok(a) = u32::from_str_radix(v.trim().trim_start_matches("0x"), 16) {
+            machine.probe_eip = Some(a);
+        }
+    }
     // Janela de trace de EIP: EMU_EIP_TRACE=0xSTART:COUNT
     if let Ok(v) = std::env::var("EMU_EIP_TRACE") {
         let mut it = v.split(':');
@@ -1016,6 +1022,41 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         Err(e) => {
             eprintln!("erro: {e} (eip={:#010x})", machine.fault_eip);
             eprintln!("esp={:#010x}", machine.regs.esp);
+            {
+                use emu_api::memory::GuestMemory;
+                let r = machine.regs;
+                eprintln!(
+                    "regs no fault: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x} ebp={:#x} esp={:#x}",
+                    r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp
+                );
+                // Objetos em esi/edi no ponto da falha (ex.: vorbis_block e
+                // o vdsp apontado por ele) — mostra quais campos estão nulos.
+                for (label, base) in [("esi", r.esi), ("edi", r.edi)] {
+                    if base < 0x10000 {
+                        continue;
+                    }
+                    let mut line = String::new();
+                    for i in 0..16 {
+                        match machine.mem.read_u32(base.wrapping_add(i * 4)) {
+                            Ok(v) => line.push_str(&format!("{v:08x} ")),
+                            Err(_) => line.push_str("-------- "),
+                        }
+                    }
+                    eprintln!("  mem[{label}={base:#x}]: {line}");
+                    if let Ok(inner) = machine.mem.read_u32(base) {
+                        if inner >= 0x10000 {
+                            let mut line = String::new();
+                            for i in 0..20 {
+                                match machine.mem.read_u32(inner.wrapping_add(i * 4)) {
+                                    Ok(v) => line.push_str(&format!("{v:08x} ")),
+                                    Err(_) => line.push_str("-------- "),
+                                }
+                            }
+                            eprintln!("  mem[{label}->]={inner:#x}: {line}");
+                        }
+                    }
+                }
+            }
             // Dump de memória pós-falha: `EMU_FAULT_DUMP=endereço[,len]` despeja
             // palavras do guest no ponto do crash (diagnóstico de estruturas).
             if let Ok(v) = std::env::var("EMU_FAULT_DUMP") {
@@ -1034,6 +1075,41 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     let a = base.wrapping_add(i * 4);
                     if let Ok(w) = machine.mem.read_u32(a) {
                         eprintln!("  [{a:#010x}] = {w:#010x}");
+                    }
+                }
+            }
+            // Chamada a ponteiro nulo (`call *0x50(%eax)` com slot zerado):
+            // o `this` do método salvo em [esp] permite achar o objeto
+            // interno (campos +0x210 etc.) e despejar a vtable inteira. Sem
+            // isto, "eip=0" só mostra a pilha e não diz QUAL objeto tinha o
+            // slot nulo.
+            if machine.fault_eip == 0 {
+                use emu_api::memory::GuestMemory;
+                let esp = machine.regs.esp;
+                if let Ok(this) = machine.mem.read_u32(esp) {
+                    eprintln!("--- objeto do frame (this) = {this:#010x} ---");
+                    for field in [0x210u32, 0x20c, 0x214] {
+                        if let Ok(v) = machine.mem.read_u32(this.wrapping_add(field)) {
+                            eprintln!("  [this+{field:#05x}] = {v:#010x}");
+                        }
+                    }
+                    if let Ok(obj) = machine.mem.read_u32(this.wrapping_add(0x210)) {
+                        if obj >= 0x10000 {
+                            if let Ok(vt) = machine.mem.read_u32(obj) {
+                                eprintln!("  objeto {obj:#010x} vtable {vt:#010x}");
+                                let mut line = String::new();
+                                for i in 0..32 {
+                                    match machine.mem.read_u32(vt.wrapping_add(i * 4)) {
+                                        Ok(v) => line.push_str(&format!("{v:08x} ")),
+                                        Err(_) => line.push_str("-------- "),
+                                    }
+                                    if i % 8 == 7 {
+                                        eprintln!("    vt[{:2}..{:2}] +{:#04x}: {line}", i - 7, i, (i - 7) * 4);
+                                        line.clear();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
