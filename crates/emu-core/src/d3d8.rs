@@ -2017,8 +2017,14 @@ fn eax_property_set(
         1 => Ok((this, 0)),
         2 => Ok((0, 0)),
         3 => {
-            // Set(guidPropSet, dwPropID, pInstanceData, cbInstanceData, pPropData, cbPropData)
-            Ok((0, 6))
+            // O MSS do Madagascar chama o slot 3 com 5 args (push em
+            // 0x56a797..0x56a79f: this, tamanho, src, 0, 0, 0), não os
+            // 6 do IKsPropertySet::Set. Limpar 6 deslocava a pilha do
+            // chamador e o decoder de refill recebia arg1=tamanho
+            // (0x3c00) — fault de escrita em 0x3c00, estacionando o
+            // jogo antes do menu quando a posição passou a avançar
+            // (c3e8a50 expôs o refill).
+            Ok((0, 5))
         }
         4 => {
             // Get(...) com pcbReturned
@@ -4149,7 +4155,7 @@ const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
 /// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
-const DSBUF_SLOTS: usize = 23;
+const DSBUF_SLOTS: usize = 25;
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
@@ -4176,6 +4182,15 @@ const DSBUF_VPOS_LO: usize = 18; // cursor virtual: bytes tocados, low
 const DSBUF_VPOS_HI: usize = 19; // cursor virtual: bytes tocados, high
 const DSBUF_ANCHOR_LO: usize = 20; // now_micros() do último avanço, low
 const DSBUF_ANCHOR_HI: usize = 21; // now_micros() do último avanço, high
+// Slots 23..=24: teto de bytes escritos (write cursor acumulado).
+// O cursor de reprodução não pode passar do que o jogo escreveu: sob
+// relógio virtual (3B insn/s) a posição corria ordens de magnitude à
+// frente do decodificador streaming (Madagascar estacionava antes do
+// menu, fault de escrita em 0x3c00 = meia buffer). Unlock parado soma
+// até `dwBufferBytes` (pré-preenchimento); Unlock tocando soma sem
+// teto (streaming); Play sem pré-preenchimento assume buffer cheio.
+const DSBUF_WCAP_LO: usize = 23; // teto de bytes escritos, low
+const DSBUF_WCAP_HI: usize = 24; // teto de bytes escritos, high
 const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
                                    // pode acontecer com `now_micros() == 0`
                                    // — no início da execução ou em testes —
@@ -4938,6 +4953,16 @@ fn dsbuf_vpos(m: &Machine, this: Address) -> u64 {
     m.com_data(this, DSBUF_VPOS_LO) as u64 | ((m.com_data(this, DSBUF_VPOS_HI) as u64) << 32)
 }
 
+/// Teto de bytes escritos do buffer (write cursor acumulado).
+fn dsbuf_wcap(m: &Machine, this: Address) -> u64 {
+    m.com_data(this, DSBUF_WCAP_LO) as u64 | ((m.com_data(this, DSBUF_WCAP_HI) as u64) << 32)
+}
+
+fn dsbuf_set_wcap(m: &mut Machine, this: Address, cap: u64) {
+    m.com_set_data(this, DSBUF_WCAP_LO, cap as u32);
+    m.com_set_data(this, DSBUF_WCAP_HI, (cap >> 32) as u32);
+}
+
 /// (Re-)ancora o cursor virtual de um buffer no cursor guardado, com a
 /// âncora em `now`. Chamado pelo `Play` (e pelo `SetCurrentPosition` com
 /// o buffer tocando): sem isto o 1º poll depois do `Play` calcularia o
@@ -4985,12 +5010,13 @@ fn dsbuf_live_position(m: &Machine, this: Address) -> u32 {
         return pos;
     }
     let adv = advance.min(u64::MAX as u128) as u64;
-    let cur = pos as u64 + adv;
     let b = bytes as u64;
     if m.com_data(this, DSBUF_LOOPING) != 0 {
-        (cur % b) as u32
+        // Cursor de reprodução não passa do write cursor acumulado.
+        let total = dsbuf_vpos(m, this).saturating_add(adv).min(dsbuf_wcap(m, this));
+        (total % b) as u32
     } else {
-        cur.min(b) as u32
+        (pos as u64 + adv).min(b) as u32
     }
 }
 
@@ -5144,8 +5170,30 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
         return; // a âncora NÃO anda: o resto sub-byte fica para o próximo poll
     }
     let adv = advance.min(u64::MAX as u128) as u64;
-    let new_vpos = vpos.saturating_add(adv);
     let looping = m.com_data(this, DSBUF_LOOPING) != 0;
+    // Cursor de reprodução não passa do write cursor acumulado: sob
+    // relógio virtual o decodificador streaming fica para trás e a
+    // posição livre corria à frente dos dados (Madagascar). Ao bater
+    // no teto, o tempo excedente é descartado (âncora = now): a
+    // reprodução retoma do teto quando o jogo escreve mais, sem salto.
+    let mut capped = false;
+    let new_vpos = if looping {
+        let want = vpos.saturating_add(adv);
+        let cap = dsbuf_wcap(m, this);
+        if want > cap {
+            capped = true;
+            cap.max(vpos)
+        } else {
+            want
+        }
+    } else {
+        vpos.saturating_add(adv)
+    };
+    if capped && new_vpos == vpos {
+        m.com_set_data(this, DSBUF_ANCHOR_LO, now as u32);
+        m.com_set_data(this, DSBUF_ANCHOR_HI, (now >> 32) as u32);
+        return;
+    }
     if !looping {
         // Fim do buffer: o próximo múltiplo de `bytes` a partir de vpos.
         let b = bytes as u64;
@@ -5181,7 +5229,11 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
     // A âncora anda só pelo tempo consumido: o resto (< 1 byte) fica
     // pendente — sem deriva e sem perda.
     let consumed_us = (advance * 1_000_000 / rate as u128).min(u64::MAX as u128) as u64;
-    let anchor = anchor.saturating_add(consumed_us);
+    let anchor = if capped {
+        now // descarta o tempo além do teto de escrita
+    } else {
+        anchor.saturating_add(consumed_us)
+    };
     m.com_set_data(this, DSBUF_VPOS_LO, new_vpos as u32);
     m.com_set_data(this, DSBUF_VPOS_HI, (new_vpos >> 32) as u32);
     m.com_set_data(this, DSBUF_ANCHOR_LO, anchor as u32);
@@ -5792,6 +5844,8 @@ fn idirect_sound8(
             data[DSBUF_SNAPSHOT_PTR] = 0;
             data[DSBUF_SNAPSHOT_LEN] = 0;
             data[DSBUF_STREAMING] = 0;
+            data[DSBUF_WCAP_LO] = 0;
+            data[DSBUF_WCAP_HI] = 0;
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
@@ -5908,7 +5962,19 @@ fn idirect_sound_buffer8(
                 m.memory_write_u32(p, pos)?;
             }
             if w != 0 {
-                m.memory_write_u32(w, pos)?;
+                // Write cursor adiantado do play cursor (latência do
+                // mixer, ~20 ms): o DirectSound real nunca devolve os
+                // dois iguais num buffer tocando — código de streaming
+                // (MSS do Madagascar) calcula a região livre a partir
+                // da diferença e faulta com diferença zero.
+                let bytes = m.com_data(this, DSBUF_BYTES);
+                let wpos = if bytes > 0 && m.com_data(this, DSBUF_PLAYING) != 0 {
+                    let ahead = (dsbuf_bytes_per_sec(m, this) / 50) as u32;
+                    (pos.wrapping_add(ahead)) % bytes
+                } else {
+                    pos
+                };
+                m.memory_write_u32(w, wpos)?;
             }
             Ok((0, 2))
         }
@@ -6078,6 +6144,11 @@ fn idirect_sound_buffer8(
             // com o cursor virtual no poll (`dsbuf_poll_one`).
             if !was_playing {
                 m.com_set_data(this, DSBUF_STREAMING, 0);
+                // Sem pré-preenchimento registrado, assume buffer cheio
+                // (estático/duplicado): o teto é o tamanho do buffer.
+                if dsbuf_wcap(m, this) == 0 {
+                    dsbuf_set_wcap(m, this, m.com_data(this, DSBUF_BYTES) as u64);
+                }
                 let pos = m.com_data(this, DSBUF_POSITION);
                 let bytes = m.com_data(this, DSBUF_BYTES);
                 if bytes > pos {
@@ -6170,6 +6241,7 @@ fn idirect_sound_buffer8(
             }
             m.com_set_data(this, DSBUF_PLAYING, 0);
             m.com_set_data(this, DSBUF_LOOPING, 0);
+            dsbuf_set_wcap(m, this, 0);
             dsbuf_trace_event(m, this, "stop", 0);
             Ok((0, 0))
         }
@@ -6193,6 +6265,20 @@ fn idirect_sound_buffer8(
             // global, nada disso acontece (nem a alocação do snapshot,
             // que mexeria no heap do guest): comportamento idêntico ao
             // histórico, mudo.
+            // Write cursor acumulado (independe de sink): parado soma
+            // até o tamanho do buffer (pré-preenchimento); tocando soma
+            // sem teto (streaming). É o teto do cursor de reprodução.
+            {
+                let written = (b1 as u64).saturating_add(b2 as u64);
+                let cap = dsbuf_wcap(m, this);
+                let cap = if m.com_data(this, DSBUF_PLAYING) != 0 {
+                    cap.saturating_add(written)
+                } else {
+                    cap.saturating_add(written)
+                        .min(m.com_data(this, DSBUF_BYTES) as u64)
+                };
+                dsbuf_set_wcap(m, this, cap);
+            }
             if !emu_audio::has_global_sink() {
                 dsbuf_clear_snapshot(m, this);
             } else if m.com_data(this, DSBUF_PLAYING) != 0 {
