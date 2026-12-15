@@ -2935,8 +2935,9 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 ///
 /// Cada alvo tem seu próprio ciclo de 32 Peeks, contado a partir do
 /// primeiro Peek em que o portão `after` já abriu (`BASES`, um por
-/// alvo, no máximo 32 alvos — o roteiro do capítulo 1 do Bob Esponja
-/// até Conch Street precisa de ~20 cliques encadeados): MOVE no
+/// alvo, no máximo 256 alvos — o roteiro completo do capítulo 1 do
+/// Bob Esponja (menu → Patrick → gelo → TV → técnico → Lula →
+/// telefone → escova → capítulo 2) encadeia ~80 cliques): MOVE no
 /// resto 16, DOWN no 17, UP no 18 —
 /// três Peeks consecutivos, como um clique real. O DOWN também marca
 /// o botão esquerdo como pressionado (`MOUSE_LBUTTON_DOWN`), e o UP
@@ -3030,8 +3031,8 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         use std::sync::atomic::{AtomicU32, Ordering};
         // Base do ciclo de cada alvo (o `n` do primeiro Peek em que o
         // portão `after` já abriu); u32::MAX = portão ainda fechado.
-        // No máximo 32 alvos — o 33º em diante é ignorado.
-        static BASES: [AtomicU32; 32] = [const { AtomicU32::new(u32::MAX) }; 32];
+        // No máximo 256 alvos — o 257º em diante é ignorado.
+        static BASES: [AtomicU32; 256] = [const { AtomicU32::new(u32::MAX) }; 256];
         let executed = ctx.executed();
         for (i, &(x, y, limit, after, button, destx, desty)) in targets.iter().enumerate() {
             if i >= BASES.len() {

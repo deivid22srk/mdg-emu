@@ -3,10 +3,12 @@
 //!
 //! O roteiro do capítulo 1 do Bob Esponja até Conch Street encadeia
 //! ~20 cliques (menu, sair do quarto, portas, espátula, freezer,
-//! chuveiro, pia, baú, porta da rua...), mas o limite antigo era 8
-//! alvos — o 9º em diante era ignorado em silêncio e a cadeia
-//! quebrava no meio. O limite passou a 32; este teste prova que o
-//! 12º alvo dispara.
+//! chuveiro, pia, baú, porta da rua...) e o capítulo inteiro
+//! (Patrick, gelo, TV, técnico, Lula, telefone, escova) ~80, mas o
+//! limite antigo era 8 alvos — o 9º em diante era ignorado em
+//! silêncio e a cadeia quebrava no meio. O limite passou a 32 e
+//! depois a 256; este teste prova que o 40º alvo dispara (além do
+//! cap de 32 da rodada anterior).
 //!
 //! Arquivo separado dos outros `win32_mouse_click*.rs`: o alvo
 //! parseado é um `OnceLock` por processo e a env difere — no mesmo
@@ -33,10 +35,10 @@ fn call(m: &mut emu_core::Machine, dll: &str, name: &str, args: &[u32]) -> u32 {
 }
 
 #[test]
-fn twelfth_click_target_fires() {
+fn fortieth_click_target_fires() {
     std::env::remove_var("EMU_AUTOENTER");
-    // 12 alvos, um clique cada, x distinto por alvo (100, 110, ...).
-    let spec: Vec<String> = (0..12).map(|i| format!("{},200,1", 100 + i * 10)).collect();
+    // 40 alvos, um clique cada, x distinto por alvo (100, 110, ...).
+    let spec: Vec<String> = (0..40).map(|i| format!("{},200,1", 100 + i * 10)).collect();
     std::env::set_var("EMU_MOUSE_CLICK", spec.join(";"));
     let mut m = emu_core::Machine::new().unwrap();
     m.mem
@@ -57,7 +59,7 @@ fn twelfth_click_target_fires() {
     m.set_main_hwnd(0x10000);
     // Coleta os WM_LBUTTONDOWN entregues (lParam = (y<<16)|x).
     let mut downs = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..600 {
         let ret = call(&mut m, "USER32.dll", "PeekMessageA", &[SCRATCH, 0, 0, 0, 1]);
         if ret == 0 {
             continue;
@@ -70,12 +72,12 @@ fn twelfth_click_target_fires() {
     }
     assert_eq!(
         downs.len(),
-        12,
-        "esperava 12 cliques (um por alvo), vieram {}: {downs:?}",
+        40,
+        "esperava 40 cliques (um por alvo), vieram {}: {downs:?}",
         downs.len()
     );
     assert!(
-        downs.contains(&210),
-        "o 12º alvo (x=210) não disparou: {downs:?}"
+        downs.contains(&490),
+        "o 40º alvo (x=490) não disparou: {downs:?}"
     );
 }
