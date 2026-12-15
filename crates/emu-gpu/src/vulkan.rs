@@ -5032,6 +5032,33 @@ impl VulkanGpu {
                                 }
                             }
                         }
+                        // Intervalo pos/UV dos quads RHW (0x104: uv@16;
+                        // 0x144: uv@20) — p/ costuras de tile (x=767 do
+                        // Bob Esponja): quad que termina em 767 ou UV que
+                        // passa de 1 aparece aqui.
+                        let uv_off: Option<usize> = match d.fvf & 0xFFFF {
+                            FVF_XYZRHW_TEX1 => Some(16),
+                            FVF_XYZRHW_DIFFUSE_TEX1 => Some(20),
+                            _ => None,
+                        };
+                        let (mut pmin, mut pmax) = ([f32::MAX; 4], [f32::MIN; 4]);
+                        if let Some(uo) = uv_off {
+                            let st = d.stride as usize;
+                            if st > 0 {
+                                for v in src_bytes.chunks(st) {
+                                    if v.len() < uo + 8 {
+                                        break;
+                                    }
+                                    let f = |o: usize| {
+                                        f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]])
+                                    };
+                                    for (k, val) in [f(0), f(4), f(uo), f(uo + 4)].iter().enumerate() {
+                                        pmin[k] = pmin[k].min(*val);
+                                        pmax[k] = pmax[k].max(*val);
+                                    }
+                                }
+                            }
+                        }
                         let tex_s = match d.texture.and_then(|t| {
                             self.textures.get(&t).map(|tx| (tx.format, tx.extent))
                         }) {
@@ -5039,7 +5066,7 @@ impl VulkanGpu {
                             None => "none".to_string(),
                         };
                         eprintln!(
-                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?}",
+                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?} xyuv_min={:?} xyuv_max={:?}",
                             self.frame_seq,
                             d.fvf & 0xFFFF,
                             d.primitive,
@@ -5053,6 +5080,8 @@ impl VulkanGpu {
                             dif_n,
                             dmin,
                             dmax,
+                            pmin,
+                            pmax,
                         );
                     }
                     prepared.push((
