@@ -218,6 +218,35 @@ fn cmd_mem_info() -> Result<(), emu_api::EmuError> {
 ///
 /// Roda numa thread com pilha grande, porque o carregamento recursivo de DLLs
 /// do guest pode aninhar bastante.
+/// Salva o último frame do backend gráfico em `path` (PNG).
+/// Usado pelo screenshot final (`EMU_SCREENSHOT`) e pelo periódico
+/// (`EMU_SCREENSHOT_EVERY`, um PNG por fatia de instruções — é o que
+/// permite fotografar várias cenas do capítulo 1 do Bob Esponja numa
+/// única run longa, em vez de uma run por cena).
+fn save_screenshot(machine: &mut emu_core::Machine, path: &str) {
+    if let Some(gpu) = machine.gpu.as_mut() {
+        let _ = gpu.flush();
+        match gpu.readback() {
+            Ok(data) => {
+                let (w, h) = machine.display;
+                let mut img = Image::new(w, h);
+                for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = (i as u32 % w, i as u32 / w);
+                    if x < w && y < h {
+                        // O alvo é BGRA8; converte para RGBA.
+                        img.set(x, y, [px[2], px[1], px[0], 255]);
+                    }
+                }
+                match write_png(&img, path) {
+                    Ok(()) => println!("screenshot salvo em {path} ({w}x{h})"),
+                    Err(e) => eprintln!("aviso: falha ao salvar screenshot: {e:?}"),
+                }
+            }
+            Err(e) => eprintln!("aviso: readback falhou: {e}"),
+        }
+    }
+}
+
 fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
     let path = args
         .get(2)
@@ -899,6 +928,43 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
         last
+    } else if let (Ok(every), Ok(path)) = (
+        std::env::var("EMU_SCREENSHOT_EVERY")
+            .map_err(|_| ())
+            .and_then(|v| v.parse::<u64>().map_err(|_| ())),
+        std::env::var("EMU_SCREENSHOT"),
+    ) {
+        // Screenshot periódico: executa em fatias de `every` instruções
+        // e salva um PNG ao fim de cada fatia (`{insn}` no caminho é
+        // substituído pelo total executado; sem `{insn}`, insere
+        // `-<insn>` antes da extensão). O estado da máquina persiste
+        // entre fatias (mesmo padrão do loop com janela); o fim de
+        // fatia por orçamento não é erro.
+        let mut done = 0u64;
+        let mut last = Ok(emu_api::cpu::StepResult::Continue);
+        while done < budget && every > 0 {
+            let step = every.min(budget - done);
+            done += step;
+            last = machine.run(step);
+            let p = if path.contains("{insn}") {
+                path.replace("{insn}", &done.to_string())
+            } else if let Some(stripped) = path.strip_suffix(".png") {
+                format!("{stripped}-{done}.png")
+            } else {
+                format!("{path}-{done}.png")
+            };
+            machine.print_status(done);
+            save_screenshot(&mut machine, &p);
+            let budget_done =
+                matches!(&last, Err(emu_api::EmuError::Internal(msg)) if msg.contains("orçamento"));
+            if !matches!(last, Ok(emu_api::cpu::StepResult::Continue)) && !budget_done {
+                break;
+            }
+        }
+        if last.is_err() {
+            machine.print_status(budget);
+        }
+        last
     } else {
         let r = machine.run(budget);
         // Linha final de status no fim do orçamento: o `print_status`
@@ -931,27 +997,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     // backend gráfico **antes** de tratar o resultado (o ramo de erro faz
     // `process::exit`, então a captura precisa acontecer aqui).
     if let Ok(path) = std::env::var("EMU_SCREENSHOT") {
-        if let Some(gpu) = machine.gpu.as_mut() {
-            let _ = gpu.flush();
-            match gpu.readback() {
-                Ok(data) => {
-                    let (w, h) = machine.display;
-                    let mut img = Image::new(w, h);
-                    for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
-                        let (x, y) = (i as u32 % w, i as u32 / w);
-                        if x < w && y < h {
-                            // O alvo é BGRA8; converte para RGBA.
-                            img.set(x, y, [px[2], px[1], px[0], 255]);
-                        }
-                    }
-                    match write_png(&img, &path) {
-                        Ok(()) => println!("screenshot salvo em {path} ({w}x{h})"),
-                        Err(e) => eprintln!("aviso: falha ao salvar screenshot: {e:?}"),
-                    }
-                }
-                Err(e) => eprintln!("aviso: readback falhou: {e}"),
-            }
-        }
+        save_screenshot(&mut machine, &path);
     }
 
     // Stats de áudio (`EMU_AUDIO_LOG=1`): o que o jogo empurrou ao sink
