@@ -13,8 +13,8 @@ use std::ffi::CStr;
 use ash::{vk, Entry, Instance};
 use emu_api::gpu::{
     Blend, BufferDesc, BufferUsage, ClearColor, Extent2D, GpuBackend, GpuCommand, GpuPipeline,
-    GpuResource, PipelineKey, Primitive, TextureDesc, TextureFormat, Viewport, DEPTH_STATE_DEFAULT,
-    SAMPLER_STATE_DEFAULT, STAGE0_STATE_DEFAULT,
+    GpuResource, PipelineKey, Primitive, TextureDesc, TextureFormat, Viewport,
+    SAMPLER_STATE_DEFAULT,
 };
 use emu_api::{EmuError, EmuResult};
 
@@ -41,11 +41,7 @@ impl FreeListAllocator {
     fn new(capacity: u64) -> Self {
         Self {
             blocks: if capacity > 0 {
-                vec![FreeBlock {
-                    offset: 0,
-                    size: capacity,
-                    free: true,
-                }]
+                vec![FreeBlock { offset: 0, size: capacity, free: true }]
             } else {
                 Vec::new()
             },
@@ -81,23 +77,11 @@ impl FreeListAllocator {
             let old_off = self.blocks[i].offset;
             let mut parts: Vec<FreeBlock> = Vec::new();
             if start > old_off {
-                parts.push(FreeBlock {
-                    offset: old_off,
-                    size: start - old_off,
-                    free: true,
-                });
+                parts.push(FreeBlock { offset: old_off, size: start - old_off, free: true });
             }
-            parts.push(FreeBlock {
-                offset: start,
-                size,
-                free: false,
-            });
+            parts.push(FreeBlock { offset: start, size, free: false });
             if end < block_end {
-                parts.push(FreeBlock {
-                    offset: end,
-                    size: block_end - end,
-                    free: true,
-                });
+                parts.push(FreeBlock { offset: end, size: block_end - end, free: true });
             }
             let n_old = 1;
             let new_parts: Vec<FreeBlock> = parts;
@@ -153,15 +137,8 @@ struct StagingRing {
 /// Empréstimo de staging de um upload: slot do anel ou buffer dedicado
 /// (fallback quando o anel não pôde ser criado/crescer — caminho antigo).
 enum StagingLease {
-    Ring {
-        offset: u64,
-        size: u64,
-    },
-    Owned {
-        buffer: vk::Buffer,
-        memory: vk::DeviceMemory,
-        ptr: usize,
-    },
+    Ring { offset: u64, size: u64 },
+    Owned { buffer: vk::Buffer, memory: vk::DeviceMemory, ptr: usize },
 }
 
 /// Um buffer real no device (host-visible, para `UpdateBuffer` copiar).
@@ -280,14 +257,6 @@ struct PendingDraw {
     /// `D3DRS_LOCALVIEWER` (só importa para o vetor de reflexão).
     local_viewer: bool,
     sampler_state: u32,
-    /// Depth empacotado (ZENABLE/ZWRITEENABLE/ZFUNC; ver
-    /// `DEPTH_STATE_DEFAULT` no emu-api).
-    depth_state: u32,
-    stage0_state: u32,
-    alpha_test_state: u32,
-    texture_factor: u32,
-    texture_transform: Option<([f32; 16], u32)>,
-    viewport: Option<Viewport>,
     primitive: Primitive,
     fvf: u32,
     stride: u32,
@@ -433,7 +402,8 @@ fn bc_use_astc_caps(caps: &DeviceCapabilities) -> bool {
         && has(vk::Format::BC1_RGB_UNORM_BLOCK)
         && has(vk::Format::BC2_UNORM_BLOCK)
         && has(vk::Format::BC3_UNORM_BLOCK);
-    let astc_ok = caps.texture_compression_astc_ldr && has(vk::Format::ASTC_4X4_UNORM_BLOCK);
+    let astc_ok = caps.texture_compression_astc_ldr
+        && has(vk::Format::ASTC_4X4_UNORM_BLOCK);
     // Gancho de teste/debug (`EMU_FORCE_ASTC_BC=1`): força o caminho ASTC
     // mesmo em device com BCn, p/ validar os blocos em hardware real.
     let forced = std::env::var_os("EMU_FORCE_ASTC_BC").is_some();
@@ -635,10 +605,14 @@ pub struct VulkanGpu {
     /// lá; ver `spirv::transform_vs`).
     /// VS passthrough com UV `vec3` (cubos/volumes).
     vs_module3: Option<vk::ShaderModule>,
-    /// Cache de FSs do stage 0 por (dim, rgb_mode, alpha_mode,
-    /// atest_func, aref, texturizado) empacotados — ver
-    /// `fs_stage0_module`.
-    fs_cache: HashMap<u32, vk::ShaderModule>,
+    fs_module: Option<vk::ShaderModule>,
+    /// Módulo do FS texturizado (`difusa * textura(uv)`).
+    fs_textured_module: Option<vk::ShaderModule>,
+    /// FSs com MODULATE de 1 passe (`difusa * texel` no shader; ver
+    /// `spirv::modulated_fs`) — usados quando `use_modulate_fs`.
+    fs_modulated_module: Option<vk::ShaderModule>,
+    fs_modulated_cube_module: Option<vk::ShaderModule>,
+    fs_modulated_volume_module: Option<vk::ShaderModule>,
     /// `VkPipelineCache` real (memória + disco opcional). `None` só se a
     /// criação falhou — `pipeline_for` cai para `VK_NULL_HANDLE` nesse caso.
     pipeline_cache: Option<vk::PipelineCache>,
@@ -646,6 +620,10 @@ pub struct VulkanGpu {
     /// O cache foi de fato passado a um `create_graphics_pipelines` (só
     /// então vale serializar no `Drop`).
     pipeline_cache_used: bool,
+    /// Módulo do FS de cubemap (amostra Cube com `vec3`).
+    fs_cube_module: Option<vk::ShaderModule>,
+    /// Módulo do FS de volume 3D (amostra imagem 3D com `vec3`).
+    fs_volume_module: Option<vk::ShaderModule>,
     /// Arena de vértices pré-transformados (tela→NDC, na CPU): o backend
     /// copia cada draw para cá já em NDC e amarra este buffer, sem mutar
     /// o buffer do jogo. O offset volta a 0 a cada frame (o frame anterior
@@ -691,9 +669,9 @@ pub struct VulkanGpu {
             bool,
             Blend,
             Blend,
-            u32,
+            bool,
             TextureKind,
-            u32,
+            u8,
         ),
         vk::Pipeline,
     >,
@@ -931,9 +909,8 @@ impl VulkanGpu {
             }
         }
         let (physical, queue_family, device_name, driver_version, phys_api_version, vendor_id) =
-            chosen.ok_or_else(|| {
-                EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into())
-            })?;
+            chosen
+                .ok_or_else(|| EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into()))?;
         // Vulkan 1.1 estrito: `get_physical_device_features2`/`..._format_properties2`
         // são core em 1.1, mas chamar a 1.0 é UB (function pointers podem não
         // existir). Device < 1.1 é rejeitado com erro claro, sem degradar.
@@ -1382,7 +1359,13 @@ impl VulkanGpu {
             vs_xform_modules: std::collections::HashMap::new(),
             rhw_vs_modules: std::collections::HashMap::new(),
             vs_module3: None,
-            fs_cache: HashMap::new(),
+            fs_module: None,
+            fs_textured_module: None,
+            fs_modulated_module: None,
+            fs_modulated_cube_module: None,
+            fs_modulated_volume_module: None,
+            fs_cube_module: None,
+            fs_volume_module: None,
             pipeline_cache,
             pipeline_cache_path,
             pipeline_cache_used: false,
@@ -1710,9 +1693,7 @@ impl VulkanGpu {
                 cmd,
                 swap_image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &vk::ClearColorValue {
-                    float32: [0.0, 0.0, 0.0, 1.0],
-                },
+                &vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] },
                 &[range],
             );
             let blit = vk::ImageBlit::default()
@@ -1849,18 +1830,20 @@ impl VulkanGpu {
             // image é a superfície, ex. 2400x1080). Grava no `self.cmd` —
             // o submit com os semáforos abaixo o envia. No caminho mesclado
             // o cmd já está gravando (sem reset/begin/end aqui dentro).
-            let blit_res = self.blit_to_swapchain(image, !merged).and_then(|()| {
-                if merged {
-                    // SAFETY: cmd válido e gravando.
-                    unsafe {
-                        self.device
-                            .end_command_buffer(self.frame_cmds[self.frame_slot])
+            let blit_res = self
+                .blit_to_swapchain(image, !merged)
+                .and_then(|()| {
+                    if merged {
+                        // SAFETY: cmd válido e gravando.
+                        unsafe {
+                            self.device
+                                .end_command_buffer(self.frame_cmds[self.frame_slot])
+                        }
+                            .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
+                    } else {
+                        Ok(())
                     }
-                    .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
-                } else {
-                    Ok(())
-                }
-            });
+                });
             blit_res.map_err(|e| {
                 self.present_err_blit += 1;
                 self.set_present_err(format!("blit: {e}"));
@@ -1982,9 +1965,7 @@ impl VulkanGpu {
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
                     self.present_recreated += 1;
-                    self.set_present_err(
-                        "acquire_next_image: OUT_OF_DATE (swapchain recriado)".into(),
-                    );
+                    self.set_present_err("acquire_next_image: OUT_OF_DATE (swapchain recriado)".into());
                     let _ = self.recreate_swapchain();
                     // Tenta de novo com o swapchain novo.
                 }
@@ -2034,9 +2015,8 @@ impl VulkanGpu {
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
         self.frame_pending = false;
         // SAFETY: superfície e physical válidos.
-        let formats =
-            unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
-                .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
+        let formats = unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
         let mut format = self.format;
         if let Some(f) = formats.iter().find(|f| {
             f.format == vk::Format::B8G8R8A8_UNORM
@@ -2047,14 +2027,12 @@ impl VulkanGpu {
             format = f.format;
         }
         // SAFETY: válidos.
-        let modes =
-            unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
-                .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
+        let modes = unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
         let present_mode = choose_present_mode(&modes);
         // SAFETY: válidos.
-        let caps =
-            unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
-                .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
+        let caps = unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
+            .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
         // Se o extent atual for indefinido, usa o último conhecido.
         let extent = choose_extent(&caps, self.swap_extent.width, self.swap_extent.height);
         let mut swap_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
@@ -2216,6 +2194,7 @@ impl VulkanGpu {
         Ok(())
     }
 
+
     /// Espera só a fence do slot de frame (reuso do cmd/scratch dele).
     fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
         if self.frame_pending_slot[slot] {
@@ -2328,7 +2307,8 @@ impl VulkanGpu {
                 &self.instance,
                 self.physical,
                 req.memory_type_bits,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT,
             )
         })?;
         let alloc = vk::MemoryAllocateInfo::default()
@@ -2462,9 +2442,9 @@ impl VulkanGpu {
             self.framebuffer = None;
         }
         let render_pass = self.render_pass(0)?;
-        let depth_view = self
-            .depth_view
-            .ok_or_else(|| EmuError::Gpu("framebuffer sem depth_view".to_string()))?;
+        let depth_view = self.depth_view.ok_or_else(|| {
+            EmuError::Gpu("framebuffer sem depth_view".to_string())
+        })?;
         let attachments = [self.rt_view, depth_view];
         let ci = vk::FramebufferCreateInfo::default()
             .render_pass(render_pass)
@@ -2526,14 +2506,15 @@ impl VulkanGpu {
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
-        let ci =
-            vk::DescriptorSetLayoutCreateInfo::default().bindings(std::slice::from_ref(&binding));
+        let ci = vk::DescriptorSetLayoutCreateInfo::default()
+            .bindings(std::slice::from_ref(&binding));
         // SAFETY: create_info válido.
         let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout: {e}")))?;
         self.descriptor_set_layout = Some(layout);
         Ok(layout)
     }
+
 
     /// Layout do set 1: binding 0 = UBO da world_view (vertex).
     fn ubo_set_layout(&mut self) -> EmuResult<vk::DescriptorSetLayout> {
@@ -2545,8 +2526,8 @@ impl VulkanGpu {
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::VERTEX);
-        let ci =
-            vk::DescriptorSetLayoutCreateInfo::default().bindings(std::slice::from_ref(&binding));
+        let ci = vk::DescriptorSetLayoutCreateInfo::default()
+            .bindings(std::slice::from_ref(&binding));
         // SAFETY: create_info válido.
         let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout(ubo): {e}")))?;
@@ -2607,7 +2588,11 @@ impl VulkanGpu {
     /// e devolve (set, offset) p/ amarrar no draw. Overflow no meio do
     /// frame aloca um UBO/set NOVOS (os binds já gravados seguem
     /// referenciando o antigo, aposentado após os fences).
-    fn ubo_write_wv(&mut self, slot: usize, wv: &[f32; 16]) -> EmuResult<(vk::DescriptorSet, u32)> {
+    fn ubo_write_wv(
+        &mut self,
+        slot: usize,
+        wv: &[f32; 16],
+    ) -> EmuResult<(vk::DescriptorSet, u32)> {
         let align = self.ubo_align.max(16);
         if self.ubo_slots[slot].is_empty() {
             self.ubo_new_alloc(slot, 1 << 20)?;
@@ -2750,7 +2735,11 @@ impl VulkanGpu {
                     self.descriptor_pool_new()?;
                     continue;
                 }
-                Err(e) => return Err(EmuError::Gpu(format!("allocate_descriptor_sets: {e}"))),
+                Err(e) => {
+                    return Err(EmuError::Gpu(format!(
+                        "allocate_descriptor_sets: {e}"
+                    )))
+                }
             };
             let set = sets[0];
             let image_info = vk::DescriptorImageInfo::default()
@@ -2848,11 +2837,7 @@ impl VulkanGpu {
                     .map_err(|e| EmuError::Gpu(format!("map_memory (staging): {e}")))?
             };
             gpu.staging_uploads_owned += 1;
-            Ok(StagingLease::Owned {
-                buffer,
-                memory,
-                ptr: ptr as usize,
-            })
+            Ok(StagingLease::Owned { buffer, memory, ptr: ptr as usize })
         };
         if self.staging_ring.is_none() {
             let want = RING_BASE.max(size.next_power_of_two());
@@ -2933,11 +2918,7 @@ impl VulkanGpu {
                     ring.pending_frees.push(offset);
                 }
             }
-            StagingLease::Owned {
-                buffer,
-                memory,
-                ptr,
-            } => {
+            StagingLease::Owned { buffer, memory, ptr } => {
                 // SAFETY: mapeamento nosso deste buffer dedicado.
                 unsafe { self.device.unmap_memory(memory) };
                 let _ = ptr;
@@ -2994,15 +2975,7 @@ impl VulkanGpu {
         extent_depth: u32,
     ) -> EmuResult<()> {
         self.update_texture_src(
-            texture,
-            mip,
-            offset,
-            extent,
-            data,
-            row_pitch,
-            layer,
-            offset_z,
-            extent_depth,
+            texture, mip, offset, extent, data, row_pitch, layer, offset_z, extent_depth,
             false,
         )
     }
@@ -3047,15 +3020,13 @@ impl VulkanGpu {
         // paleta mudar (`set_palette`).
         if format == TextureFormat::P8
             && kind != TextureKind::Volume
-            && self
-                .textures
-                .get(&texture)
-                .map(|tx| mip < tx.desc_levels)
-                .unwrap_or(false)
+            && self.textures.get(&texture).map(|tx| mip < tx.desc_levels).unwrap_or(false)
         {
             if let Some(texm) = self.textures.get_mut(&texture) {
-                texm.host_p8
-                    .insert((mip, layer), (data.to_vec(), row_pitch, extent, offset));
+                texm.host_p8.insert(
+                    (mip, layer),
+                    (data.to_vec(), row_pitch, extent, offset),
+                );
             }
         }
         // Face do cubo fora do alcance (o HLE valida 0..=5) ou fatias
@@ -3083,72 +3054,61 @@ impl VulkanGpu {
         // transcodificar nível a nível (custo: decode BC + downsamples +
         // 1 encode ASTC por nível ≈ +33% de blocos sobre o nível 0).
         let is_astc = vk_format == vk::Format::ASTC_4X4_UNORM_BLOCK;
-        let (bytes, eff_pitch, bgra_mip_src): (Vec<u8>, u32, Option<(Vec<u8>, u32)>) = if is_astc
-            && src_bgra_mip
-        {
-            let b = crate::astc::transcode_bgra_image(data, row_pitch, extent.width, extent.height);
-            let p = crate::astc::astc_block_row_bytes(extent.width);
-            (b, p, None)
-        } else if is_astc {
-            let (b, p) = crate::astc::transcode_bc_image(
-                format,
-                data,
-                row_pitch,
-                extent.width,
-                extent.height,
-            );
-            // Retém o nível 0 em BGRA só p/ a geração de mips abaixo.
-            let bgra = if mip == 0 {
-                Some(convert_texture_bytes(
+        let (bytes, eff_pitch, bgra_mip_src): (Vec<u8>, u32, Option<(Vec<u8>, u32)>) =
+            if is_astc && src_bgra_mip {
+                let b = crate::astc::transcode_bgra_image(
+                    data, row_pitch, extent.width, extent.height,
+                );
+                let p = crate::astc::astc_block_row_bytes(extent.width);
+                (b, p, None)
+            } else if is_astc {
+                let (b, p) = crate::astc::transcode_bc_image(
+                    format, data, row_pitch, extent.width, extent.height,
+                );
+                // Retém o nível 0 em BGRA só p/ a geração de mips abaixo.
+                let bgra = if mip == 0 {
+                    Some(convert_texture_bytes(
+                        format,
+                        data,
+                        row_pitch,
+                        extent.width,
+                        extent.height,
+                        None,
+                    ))
+                } else {
+                    None
+                };
+                (b, p, bgra)
+            } else if kind == TextureKind::Volume && slices > 1 {
+                let slice_in = (row_pitch as usize).saturating_mul(extent.height as usize);
+                let mut out = Vec::with_capacity(slice_in.saturating_mul(slices as usize));
+                let mut pitch = 0u32;
+                for z in 0..slices as usize {
+                    let start = z.saturating_mul(slice_in);
+                    let end = start.saturating_add(slice_in).min(data.len());
+                    let (b, p) = convert_texture_bytes(
+                        format,
+                        &data[start..end],
+                        row_pitch,
+                        extent.width,
+                        extent.height,
+                        if self.palette_set { Some(self.current_palette) } else { None },
+                    );
+                    pitch = p;
+                    out.extend_from_slice(&b);
+                }
+                (out, pitch, None)
+            } else {
+                let (b, p) = convert_texture_bytes(
                     format,
                     data,
                     row_pitch,
                     extent.width,
                     extent.height,
-                    None,
-                ))
-            } else {
-                None
-            };
-            (b, p, bgra)
-        } else if kind == TextureKind::Volume && slices > 1 {
-            let slice_in = (row_pitch as usize).saturating_mul(extent.height as usize);
-            let mut out = Vec::with_capacity(slice_in.saturating_mul(slices as usize));
-            let mut pitch = 0u32;
-            for z in 0..slices as usize {
-                let start = z.saturating_mul(slice_in);
-                let end = start.saturating_add(slice_in).min(data.len());
-                let (b, p) = convert_texture_bytes(
-                    format,
-                    &data[start..end],
-                    row_pitch,
-                    extent.width,
-                    extent.height,
-                    if self.palette_set {
-                        Some(self.current_palette)
-                    } else {
-                        None
-                    },
+                    if self.palette_set { Some(self.current_palette) } else { None },
                 );
-                pitch = p;
-                out.extend_from_slice(&b);
-            }
-            (out, pitch, None)
-        } else {
-            let (b, p) = convert_texture_bytes(
-                format,
-                data,
-                row_pitch,
-                extent.width,
-                extent.height,
-                if self.palette_set {
-                    Some(self.current_palette)
-                } else {
-                    None
-                },
-            );
-            (b, p, None)
-        };
+                (b, p, None)
+            };
         let bpp = texel_bytes(vk_format);
         if bpp == 0 || eff_pitch == 0 {
             return Ok(());
@@ -3157,7 +3117,10 @@ impl VulkanGpu {
         // como PPM (RGB + alfa em escala de cinza), uma vez por textura.
         // Temporário, só diagnóstico — p/ ver o texel real (ex.: a roda
         // é rosa no texel ou no difuso? a fumaça é branca com alfa?).
-        if mip == 0 && kind == TextureKind::TwoD && !self.texdump_done.contains(&texture.0) {
+        if mip == 0
+            && kind == TextureKind::TwoD
+            && !self.texdump_done.contains(&texture.0)
+        {
             if let Ok(dir) = std::env::var("EMU_TEXDUMP") {
                 let (px, pitch): (Vec<u8>, usize) = if is_astc {
                     match &bgra_mip_src {
@@ -3228,11 +3191,15 @@ impl VulkanGpu {
                             dir, texture.0, format, extent.width, extent.height
                         );
                         let mut f = Vec::new();
-                        f.extend_from_slice(format!("P6\n{} {}\n255\n", w, h).as_bytes());
+                        f.extend_from_slice(
+                            format!("P6\n{} {}\n255\n", w, h).as_bytes(),
+                        );
                         f.extend_from_slice(&rgb);
                         let _ = std::fs::write(format!("{base}_rgb.ppm"), &f);
                         let mut fa = Vec::new();
-                        fa.extend_from_slice(format!("P5\n{} {}\n255\n", w, h).as_bytes());
+                        fa.extend_from_slice(
+                            format!("P5\n{} {}\n255\n", w, h).as_bytes(),
+                        );
                         fa.extend_from_slice(&alpha);
                         let _ = std::fs::write(format!("{base}_a.ppm"), &fa);
                     }
@@ -3277,7 +3244,8 @@ impl VulkanGpu {
                 .get(&texture)
                 .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
                 .unwrap_or(false)
-            && (vk_format == vk::Format::B8G8R8A8_UNORM || (is_astc && bgra_mip_src.is_some()));
+            && (vk_format == vk::Format::B8G8R8A8_UNORM
+                || (is_astc && bgra_mip_src.is_some()));
         let row_length0 = if is_astc { 0 } else { eff_pitch / bpp };
         let mut levels: Vec<LevelCopy> = Vec::new();
         if want_mips {
@@ -3401,11 +3369,7 @@ impl VulkanGpu {
                         y: l.dst_offset.1 as i32,
                         z: l.dst_z as i32,
                     })
-                    .image_extent(vk::Extent3D {
-                        width: l.w,
-                        height: l.h,
-                        depth: l.depth,
-                    })
+                    .image_extent(vk::Extent3D { width: l.w, height: l.h, depth: l.depth })
             })
             .collect();
         let res = self.record_one_time(|device, cmd| {
@@ -3623,10 +3587,7 @@ impl VulkanGpu {
     /// transformação é da GPU, nada a converter na CPU).
     fn upload_range_copy(&mut self, src_bytes: &[u8]) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let (buffer, memory, offset) = self.scratch_alloc(src_bytes.len() as vk::DeviceSize)?;
-        let arena_size = self.scratch[self.frame_slot]
-            .as_ref()
-            .map(|s| s.size)
-            .unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3648,9 +3609,6 @@ impl VulkanGpu {
         stride: u32,
         transform: Option<&[f32; 16]>,
         tex: &TexGen,
-        diffuse_override: Option<(u32, u32)>,
-        texture_transform: Option<([f32; 16], u32)>,
-        diffuse_scale: u32,
     ) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let stride_in = stride as usize;
         let tex_dim = tex.tex_dim() as usize;
@@ -3669,10 +3627,7 @@ impl VulkanGpu {
         let h = self.rt_extent.height as f32;
         // Mapeamento persistente da arena (uma vez por memória, não por
         // draw): o ponteiro base + offset do `scratch_alloc`.
-        let arena_size = self.scratch[self.frame_slot]
-            .as_ref()
-            .map(|s| s.size)
-            .unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3707,16 +3662,13 @@ impl VulkanGpu {
                     let avail = stride_in / 4 - uv_off.min(stride_in / 4);
                     let uv_n = uv_count.min(avail);
                     let uv = std::slice::from_raw_parts(v.add(uv_off), uv_n);
-                    let coord = apply_texture_transform(
-                        gen_texcoord(
-                            tex.tci,
-                            normal,
-                            [x, y, z],
-                            uv,
-                            tex.world_view.as_ref(),
-                            tex.local_viewer,
-                        ),
-                        texture_transform,
+                    let coord = gen_texcoord(
+                        tex.tci,
+                        normal,
+                        [x, y, z],
+                        uv,
+                        tex.world_view.as_ref(),
+                        tex.local_viewer,
                     );
                     // clip = (x, y, z, 1) · M (vetor-linha, M row-major).
                     let cx = x * m[0] + y * m[4] + z * m[8] + m[12];
@@ -3825,7 +3777,11 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                 }
             } else if stride_in == 28 {
-                std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, src_bytes.len());
+                std::ptr::copy_nonoverlapping(
+                    src_ptr,
+                    dst_ptr,
+                    src_bytes.len(),
+                );
                 // Converte cada vértice in loco no scratch: (x, y) de tela
                 // para NDC, `rhw` para 1.0 e `z` para profundidade NDC.
                 let stride = stride as usize;
@@ -3874,52 +3830,6 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                 }
             }
-            // Override da difusa (TFACTOR dobrado nos vértices pelo
-            // stage 0 — ver `translate_stage0`): máscara ARGB sobre o
-            // dword de difusa (offset 16 do layout de saída).
-            if let Some((value, mask)) = diffuse_override {
-                let count = src_bytes.len() / stride_in;
-                for i in 0..count {
-                    let d = dst_ptr.add(i * out_stride + 16) as *mut u32;
-                    d.write((d.read() & !mask) | (value & mask));
-                }
-            }
-            // MODULATE2X/4X (passe 2 DST_COLOR): a difusa de saída é
-            // ×2/×4 com clamp por canal (só RGB; o alfa do passe 1
-            // continua o da difusa original).
-            if diffuse_scale > 1 {
-                let count = src_bytes.len() / stride_in;
-                for i in 0..count {
-                    let d = dst_ptr.add(i * out_stride + 16) as *mut u32;
-                    let v = d.read();
-                    let ch = |shift: u32| (((v >> shift) & 0xFF) * diffuse_scale).min(255) << shift;
-                    d.write((v & 0xff00_0000) | ch(16) | ch(8) | ch(0));
-                }
-            }
-            // Transform de textura nos draws RHW (o ramo transformado
-            // já aplicou sobre a coordenada gerada): UV de saída no
-            // offset 20, entrada (u, v, w|0, 1).
-            if transform.is_none() && texture_transform.is_some() {
-                let count = src_bytes.len() / stride_in;
-                for i in 0..count {
-                    let base = dst_ptr.add(i * out_stride) as *mut f32;
-                    let coord = [
-                        base.add(5).read(),
-                        base.add(6).read(),
-                        if tex_dim == 3 {
-                            base.add(7).read()
-                        } else {
-                            0.0
-                        },
-                    ];
-                    let out = apply_texture_transform(coord, texture_transform);
-                    base.add(5).write(out[0]);
-                    base.add(6).write(out[1]);
-                    if tex_dim == 3 {
-                        base.add(7).write(out[2]);
-                    }
-                }
-            }
             // Sem unmap: o mapeamento da arena é persistente (ver
             // `scratch_write_ptr`).
         }
@@ -3927,41 +3837,94 @@ impl VulkanGpu {
         Ok((buffer, offset))
     }
 
-    /// Módulo do FS do stage 0 (modos de cor/alfa + alpha test),
-    /// cacheado pela chave empacotada. Sem textura, o FS difuso com
-    /// alpha test sobre o alfa da difusa.
-    fn fs_stage0_module(
-        &mut self,
-        kind: TextureKind,
-        textured: bool,
-        rgb_mode: u32,
-        alpha_mode: u32,
-        atest_func: u32,
-        aref: u32,
-    ) -> EmuResult<vk::ShaderModule> {
-        let dim = match kind {
-            TextureKind::TwoD => 1,
-            TextureKind::Volume => 2,
-            TextureKind::Cube => 3,
-        };
-        let key = dim
-            | (rgb_mode << 2)
-            | (alpha_mode << 5)
-            | (atest_func << 8)
-            | (aref << 11)
-            | (u32::from(textured) << 19);
-        if let Some(m) = self.fs_cache.get(&key) {
-            return Ok(*m);
+    /// Módulo do fragment shader (cor difusa; independe do extent).
+    fn fs_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_module {
+            return Ok(m);
         }
-        let words = if textured {
-            spirv::stage0_fs(dim, rgb_mode, alpha_mode, atest_func, aref)
-        } else {
-            spirv::diffuse_fs_atest(atest_func, aref)
-        };
+        let words = spirv::diffuse_fs();
         spirv::validate_module(&words)
-            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS stage0 inválido: {e}")))?;
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
-        self.fs_cache.insert(key, module);
+        self.fs_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do fragment shader texturizado (`difusa * textura(uv)`).
+    fn fs_textured_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_textured_module {
+            return Ok(m);
+        }
+        let words = spirv::textured_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS texturizado inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_textured_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do FS texturizado com MODULATE em 1 passe (`difusa * texel`).
+    fn fs_modulated_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_modulated_module {
+            return Ok(m);
+        }
+        let words = spirv::modulated_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS modulado inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_modulated_module = Some(module);
+        Ok(module)
+    }
+
+    fn fs_modulated_cube_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_modulated_cube_module {
+            return Ok(m);
+        }
+        let words = spirv::modulated_cube_fs();
+        spirv::validate_module(&words).map_err(|e| {
+            EmuError::Gpu(format!("SPIR-V do FS cubo modulado inválido: {e}"))
+        })?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_modulated_cube_module = Some(module);
+        Ok(module)
+    }
+
+    fn fs_modulated_volume_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_modulated_volume_module {
+            return Ok(m);
+        }
+        let words = spirv::modulated_volume_fs();
+        spirv::validate_module(&words).map_err(|e| {
+            EmuError::Gpu(format!("SPIR-V do FS volume modulado inválido: {e}"))
+        })?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_modulated_volume_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do fragment shader de cubemap (amostra Cube com `vec3`).
+    fn fs_cube_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_cube_module {
+            return Ok(m);
+        }
+        let words = spirv::cube_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS cubo inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_cube_module = Some(module);
+        Ok(module)
+    }
+
+    /// Módulo do fragment shader de volume 3D (amostra imagem 3D com `vec3`).
+    fn fs_volume_module(&mut self) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.fs_volume_module {
+            return Ok(m);
+        }
+        let words = spirv::volume_fs();
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS volume inválido: {e}")))?;
+        let module = create_shader_module(&self.device, &words)?;
+        self.fs_volume_module = Some(module);
         Ok(module)
     }
 
@@ -3978,17 +3941,8 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    fn vs_xform_module(
-        &mut self,
-        with_col: bool,
-        with_normal: bool,
-        uv_dim: u32,
-        push_wv: bool,
-    ) -> EmuResult<vk::ShaderModule> {
-        if let Some(m) = self
-            .vs_xform_modules
-            .get(&(with_col, with_normal, uv_dim, push_wv))
-        {
+    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool, uv_dim: u32, push_wv: bool) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal, uv_dim, push_wv)) {
             return Ok(*m);
         }
         let words = spirv::transform_vs(with_col, with_normal, uv_dim, push_wv);
@@ -4028,22 +3982,13 @@ impl VulkanGpu {
         stride: u32,
         textured: bool,
         blend: (bool, Blend, Blend),
-        depth_state: u32,
+        depth_test: bool,
         kind: TextureKind,
-        variant: u32,
+        variant: u8,
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
         let key = (
-            fvf,
-            topology,
-            stride,
-            textured,
-            blend.0,
-            blend.1,
-            blend.2,
-            depth_state,
-            kind,
-            variant,
+            fvf, topology, stride, textured, blend.0, blend.1, blend.2, depth_test, kind, variant,
         );
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
@@ -4060,16 +4005,14 @@ impl VulkanGpu {
         }
         let vs_with_col = matches!(fvf, FVF_XYZ_DIFFUSE_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
         let vs_with_normal = matches!(fvf, FVF_XYZ_NORMAL_TEX1 | FVF_XYZ_NORMAL_DIFFUSE_TEX1);
-        // Variante empacotada: bits 0–1 = VS (0 CPU, 1 transform, 2 RHW),
-        // bit 5 = push constants da world_view, bits 8–10 = modo FS de
-        // cor, 11–13 = modo FS de alfa, 14–16 = alpha test func
-        // (`D3DCMP_*`, 0 = desligado), 17–24 = alpha ref.
+        // Bit 4 da variante = FS com MODULATE em 1 passe (`difusa * texel`
+        // no shader). Fica dentro da chave do cache (o `variant` inteiro) e
+        // é decodificado aqui; os bits 0..2 são a variante de VS de sempre
+        // (0 CPU, 1 transform, 2 RHW) — o chamador mantém `variant` base no
+        // `prepared` p/ push constants.
+        let modulate_fs = variant & 16 != 0;
         let push_wv = variant & 32 != 0;
         let base_variant = variant & 15;
-        let fs_rgb_mode = (variant >> 8) & 0x7;
-        let fs_alpha_mode = (variant >> 11) & 0x7;
-        let fs_atest_func = (variant >> 14) & 0x7;
-        let fs_aref = (variant >> 17) & 0xFF;
         let vs = if base_variant == 2 {
             // RHW na GPU (escala via push constants; ver `spirv::rhw_vs`).
             self.rhw_vs_module(if kind == TextureKind::TwoD { 2 } else { 3 })?
@@ -4085,14 +4028,21 @@ impl VulkanGpu {
         } else {
             self.vs_module3()?
         };
-        let fs = self.fs_stage0_module(
-            kind,
-            textured,
-            fs_rgb_mode,
-            fs_alpha_mode,
-            fs_atest_func,
-            fs_aref,
-        )?;
+        let fs = if textured && modulate_fs {
+            match kind {
+                TextureKind::TwoD => self.fs_modulated_module()?,
+                TextureKind::Cube => self.fs_modulated_cube_module()?,
+                TextureKind::Volume => self.fs_modulated_volume_module()?,
+            }
+        } else if textured {
+            match kind {
+                TextureKind::TwoD => self.fs_textured_module()?,
+                TextureKind::Cube => self.fs_cube_module()?,
+                TextureKind::Volume => self.fs_volume_module()?,
+            }
+        } else {
+            self.fs_module()?
+        };
         let layout = self.pipeline_layout()?;
         let render_pass = self.render_pass(0)?;
         // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
@@ -4222,18 +4172,14 @@ impl VulkanGpu {
             .line_width(1.0);
         let ms = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        // Depth do D3D8 (`depth_state` empacotado: ZENABLE/ZWRITEENABLE/
-        // ZFUNC — ver `DEPTH_STATE_DEFAULT`). Honrar o ZWRITEENABLE é o
-        // que impede passes sem escrita (sombra projetada do Madagascar)
-        // de envenenar o depth e apagar céu/chão tardios (z≈1) atrás do
-        // clear branco. ZENABLE desligado desliga teste E escrita (D3D).
-        let z_enable = depth_state & 1 != 0;
-        let z_write = z_enable && depth_state & 2 != 0;
-        let z_func = depth_compare_op(depth_state);
+        // Teste Z (só para geometria 3D — os draws 2D pré-transformados
+        // 0x144 usam a ordem de pintor, como antes; o `depth_test` vem
+        // do chamador). O jogo cria depth-stencil e a pista de terra
+        // (mais alta) depende dele para aparecer sobre a grama.
         let ds = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(z_enable)
-            .depth_write_enable(z_write)
-            .depth_compare_op(z_func);
+            .depth_test_enable(depth_test)
+            .depth_write_enable(depth_test)
+            .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         // Blend do D3D8 (`SetRenderState`): os fatores valem para cor e
         // alfa (o D3D8 não separa os dois).
         let (blend_enable, blend_src, blend_dst) = blend;
@@ -4249,7 +4195,8 @@ impl VulkanGpu {
         let cb = vk::PipelineColorBlendStateCreateInfo::default()
             .attachments(std::slice::from_ref(&blend_attach));
         let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dyn_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
+        let dyn_state =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
         let ci = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
             .vertex_input_state(&vi)
@@ -4280,9 +4227,7 @@ impl VulkanGpu {
                 p
             }
             Err((_, e)) if cache != vk::PipelineCache::null() => {
-                eprintln!(
-                    "[emu-gpu] create_graphics_pipelines com cache falhou ({e}); retry sem cache"
-                );
+                eprintln!("[emu-gpu] create_graphics_pipelines com cache falhou ({e}); retry sem cache");
                 self.pipeline_cache = None;
                 // Não vazar o handle do cache rejeitado (o Drop só destrói
                 // o que restar no campo).
@@ -4416,9 +4361,7 @@ impl VulkanGpu {
         // scan do IB é cacheado por (ib, intervalo, formato, versão do IB)
         // com min/max dos índices CRUS — o `vertex_offset` entra depois,
         // fora da chave.
-        let Some(ibres) = ib else {
-            return whole(vb_size);
-        };
+        let Some(ibres) = ib else { return whole(vb_size) };
         let ib_version = *self.vb_versions.get(&ibres).unwrap_or(&0);
         let key = (ibres, first_index, vertex_count, index_format, ib_version);
         let (lo_raw, hi_raw) = if let Some(v) = self.ib_ranges.get(&key) {
@@ -4525,7 +4468,9 @@ impl VulkanGpu {
     /// na arena de scratch do frame. Devolve (pipeline difuso sem depth,
     /// buffer, offset, nº de vértices) para desenhar por cima dos draws.
     /// `None` se o pipeline não pôde ser criado (overlay é opcional).
-    fn prepare_fps_overlay(&mut self) -> Option<(vk::Pipeline, vk::Buffer, vk::DeviceSize, u32)> {
+    fn prepare_fps_overlay(
+        &mut self,
+    ) -> Option<(vk::Pipeline, vk::Buffer, vk::DeviceSize, u32)> {
         let pipeline = self
             .pipeline_for(
                 FVF_XYZRHW_DIFFUSE_TEX1,
@@ -4533,7 +4478,7 @@ impl VulkanGpu {
                 28,
                 false,
                 (false, Blend::One, Blend::Zero),
-                0,
+                false,
                 TextureKind::TwoD,
                 0,
             )
@@ -4544,7 +4489,10 @@ impl VulkanGpu {
         let advance = 6.0 * scale;
         let text_w = advance * text.chars().count() as f32 - scale;
         let text_h = 7.0 * scale;
-        let (w, h) = (self.rt_extent.width as f32, self.rt_extent.height as f32);
+        let (w, h) = (
+            self.rt_extent.width as f32,
+            self.rt_extent.height as f32,
+        );
         let mut bytes: Vec<u8> = Vec::new();
         let quad = |x: f32, y: f32, qw: f32, qh: f32, color: u32, bytes: &mut Vec<u8>| {
             let ndc = |px: f32, py: f32| (px * 2.0 / w - 1.0, py * 2.0 / h - 1.0);
@@ -4562,14 +4510,7 @@ impl VulkanGpu {
             }
         };
         // Fundo.
-        quad(
-            8.0,
-            8.0,
-            text_w + pad * 2.0,
-            text_h + pad * 2.0,
-            0xE6141414,
-            &mut bytes,
-        );
+        quad(8.0, 8.0, text_w + pad * 2.0, text_h + pad * 2.0, 0xE6141414, &mut bytes);
         // Glifos.
         for (ci, ch) in text.chars().enumerate() {
             let glyph = fps_glyph(ch);
@@ -4592,10 +4533,7 @@ impl VulkanGpu {
         }
         let count = (bytes.len() / 28) as u32;
         let (buffer, memory, offset) = self.scratch_alloc(bytes.len() as vk::DeviceSize).ok()?;
-        let arena_size = self.scratch[self.frame_slot]
-            .as_ref()
-            .map(|s| s.size)
-            .unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
         let base = self.scratch_write_ptr(memory, arena_size)?;
         // SAFETY: arena host-visible + coerente; intervalo recém-alocado.
         unsafe {
@@ -4605,7 +4543,12 @@ impl VulkanGpu {
         Some((pipeline, buffer, offset, count))
     }
 
-    fn update_buffer(&mut self, buffer: GpuResource, offset: u64, data: &[u8]) -> EmuResult<()> {
+    fn update_buffer(
+        &mut self,
+        buffer: GpuResource,
+        offset: u64,
+        data: &[u8],
+    ) -> EmuResult<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -4636,12 +4579,7 @@ impl VulkanGpu {
             } else {
                 let ptr = self
                     .device
-                    .map_memory(
-                        memory,
-                        offset,
-                        data.len() as u64,
-                        vk::MemoryMapFlags::empty(),
-                    )
+                    .map_memory(memory, offset, data.len() as u64, vk::MemoryMapFlags::empty())
                     .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
                 self.device.unmap_memory(memory);
@@ -4711,7 +4649,8 @@ impl VulkanGpu {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         self.frame_seq += 1;
-        let drawlog = std::env::var_os("EMU_DRAWLOG").is_some() && self.frame_seq >= drawlog_from;
+        let drawlog =
+            std::env::var_os("EMU_DRAWLOG").is_some() && self.frame_seq >= drawlog_from;
         // Resolve pipelines e vertex buffers antes de gravar (empréstimo
         // mutável); o registro depois só lê os valores resolvidos.
         // Cada draw tem seu vertex buffer pré-transformado (tela→NDC) na
@@ -4730,10 +4669,9 @@ impl VulkanGpu {
             // consecutivos no registro (ver o loop de gravação).
             u32,
             usize,
-            // Variante do draw empacotada (bits 0–1: 0 = CPU
-            // `prepara_vertices`, 1 = VS de transformação, 2 = VS RHW;
-            // resto = modos FS do stage 0 — ver `pipeline_for`).
-            u32,
+            // Variante do draw: 0 = CPU (`prepara_vertices`), 1 = VS de
+            // transformação, 2 = VS RHW (escala via push constants).
+            u8,
             // UBO dinâmico da world_view (só variant 1): (set, offset).
             Option<(vk::DescriptorSet, u32)>,
         )> = Vec::with_capacity(draws.len());
@@ -4762,9 +4700,9 @@ impl VulkanGpu {
                         Some(set) => Some(set),
                         None => {
                             let view = self.textures.get(&t).map(|tex| tex.view);
-                            match view
-                                .and_then(|v| self.texture_descriptor_set(v, d.sampler_state).ok())
-                            {
+                            match view.and_then(|v| {
+                                self.texture_descriptor_set(v, d.sampler_state).ok()
+                            }) {
                                 Some((set, pool)) => {
                                     if let Some(tex) = self.textures.get_mut(&t) {
                                         tex.descriptor_variants
@@ -4809,25 +4747,7 @@ impl VulkanGpu {
             // (tci=2 gera coord da posição transformada — fica na CPU).
             // TCI inteiro no VS (passthrough/câmera/esfera/reflexão via
             // selects; wv+modo nos push constants) — qualquer tci vale.
-            // Stage 0 (COLOROP/ALPHAOP/alpha test/TFACTOR) traduzido
-            // p/ modos do FS. Override de difusa (TFACTOR) exige o
-            // caminho CPU (`prepara_vertices` dobra o valor nos
-            // vértices) — os caminhos VS/RHW na GPU ficam de fora
-            // nesses draws.
-            let stage0 = translate_stage0(
-                d.stage0_state,
-                d.alpha_test_state,
-                d.texture_factor,
-                textured,
-                self.use_modulate_fs,
-                d.blend,
-                self.no_modulate,
-                d.fvf & 0xFFFF,
-            );
             let use_vs = self.use_vs_transform
-                && stage0.diffuse_override.is_none()
-                && stage0.modulate_scale <= 1
-                && d.texture_transform.is_none()
                 && d.transform.is_some()
                 && matches!(
                     d.fvf & 0xFFFF,
@@ -4844,39 +4764,33 @@ impl VulkanGpu {
             // atributo vec3 leria o `x` do vértice seguinte como `w`,
             // então esses draws seguem no caminho CPU (que sintetiza
             // w=0, como antes).
-            let rhw_uv3_ok =
-                tex.tex_dim() == 2 || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3);
+            let rhw_uv3_ok = tex.tex_dim() == 2
+                || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3);
             let use_rhw = self.use_vs_transform
-                && stage0.diffuse_override.is_none()
-                && stage0.modulate_scale <= 1
-                && d.texture_transform.is_none()
                 && d.transform.is_none()
                 && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
                 && tex.tex_dim() >= 2
                 && rhw_uv3_ok
                 && !use_vs;
-            let variant: u32 = if use_vs {
+            let variant: u8 = if use_vs {
                 1
             } else if use_rhw {
                 2
             } else {
                 0
-            } | (stage0.rgb_mode << 8)
-                | (stage0.alpha_mode << 11)
-                | (stage0.atest_func << 14)
-                | (stage0.aref << 17);
+            };
             let (pipeline_fvf, pipeline_stride) = if use_vs {
                 (d.fvf & 0xFFFF, d.stride)
             } else if use_rhw {
                 (FVF_XYZRHW_DIFFUSE_TEX1, d.stride)
             } else {
                 match d.fvf & 0xFFFF {
-                    FVF_XYZ_TEX1
-                    | FVF_XYZ_DIFFUSE_TEX1
-                    | FVF_XYZ_NORMAL_DIFFUSE_TEX1
-                    | FVF_XYZ_NORMAL_TEX1
-                    | FVF_XYZRHW_TEX1
-                    | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
+                FVF_XYZ_TEX1
+                | FVF_XYZ_DIFFUSE_TEX1
+                | FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                | FVF_XYZ_NORMAL_TEX1
+                | FVF_XYZRHW_TEX1
+                | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
                     _ => (d.fvf, d.stride),
                 }
             };
@@ -4901,24 +4815,13 @@ impl VulkanGpu {
             // então o passe 2 roda para eles (como para o 0x144). O 0x112
             // e o 0x104 também não têm difusa (branco opaco) — passe 2
             // pulado, como o 0x102.
-            // Depth: geometria 3D honra ZENABLE/ZWRITEENABLE/ZFUNC do
-            // jogo (`d.depth_state`); os draws 2D 0x144 e 0x104 (XYZRHW,
-            // pré-transformados) seguem a ordem de pintor, como antes
-            // (depth desligado). O passe 2 do MODULATE redesenha a mesma
-            // geometria: força LESSEQUAL p/ não falhar contra a própria
-            // escrita do passe 1 quando o ZFUNC do jogo é LESS.
-            let depth_state = if (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
-                || (d.fvf & 0xFFFF) == FVF_XYZRHW_TEX1
-            {
-                0
-            } else {
-                d.depth_state
-            };
-            let modulate_depth_state = if depth_state & 1 != 0 {
-                (depth_state & !0x3C) | (4 << 2)
-            } else {
-                0
-            };
+            // Teste Z só para geometria 3D (FVF 0x102/0x142/0x152/0x112 — o
+            // `pipeline_fvf` já foi normalizado para 0x144, então usa o
+            // `d.fvf` original, no FVF base). Os draws 2D 0x144 e 0x104
+            // (ambos XYZRHW, pré-transformados) seguem a ordem de
+            // pintor, como antes.
+            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1
+                && (d.fvf & 0xFFFF) != FVF_XYZRHW_TEX1;
             // Medição do prof_pipeline cobre os dois pipelines do draw
             // (o principal E o do passe MODULATE, quando houver).
             let prof_pipe_t0 = if self.prof {
@@ -4935,28 +4838,24 @@ impl VulkanGpu {
             // FORA do llvmpipe (`modulate_one_pass_eligible`); no llvmpipe
             // segue a aproximação antiga (texel + blend do jogo, difusa
             // ignorada — o FS lá não faz o `OpFMul`).
-            // Passe 2 do MODULATE (llvmpipe, blend desligado): redesenha
-            // com rgb=difusa e o mesmo alfa/alpha test do passe 1 —
-            // blend `DST_COLOR`/`ZERO` multiplica o texel pela difusa
-            // e o discard do alpha test casa com o do passe 1 (sem
-            // isso o passe 2 multiplicava o fundo onde o passe 1
-            // descartou).
-            let modulate = if stage0.modulate_scale != 0 {
-                let pass2_variant = (variant & !0x700) | (spirv::FS_MODE_DIF << 8);
+            let modulate_eligible = modulate_one_pass_eligible(
+                textured,
+                self.no_modulate,
+                d.blend.0,
+                self.use_modulate_fs,
+                d.fvf & 0xFFFF,
+            );
+            let modulate_one_pass = modulate_eligible && self.use_modulate_fs;
+            let modulate = if modulate_eligible && !modulate_one_pass {
                 match self.pipeline_for(
                     pipeline_fvf,
                     d.primitive,
                     pipeline_stride,
-                    true,
+                    false,
                     (true, Blend::DstColor, Blend::Zero),
-                    modulate_depth_state,
+                    depth_test,
                     kind,
-                    pass2_variant
-                        | if self.use_push_wv && variant & 3 == 1 {
-                            32
-                        } else {
-                            0
-                        },
+                    variant | if self.use_push_wv && variant == 1 { 32 } else { 0 },
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -4973,14 +4872,11 @@ impl VulkanGpu {
                 pipeline_stride,
                 textured,
                 d.blend,
-                depth_state,
+                depth_test,
                 kind,
                 variant
-                    | if self.use_push_wv && variant & 3 == 1 {
-                        32
-                    } else {
-                        0
-                    },
+                    | if modulate_one_pass { 16 } else { 0 }
+                    | if self.use_push_wv && variant == 1 { 32 } else { 0 },
             );
             if let Some(t) = prof_pipe_t0 {
                 self.prof_pipeline_ns += t.elapsed().as_nanos() as u64;
@@ -5068,23 +4964,14 @@ impl VulkanGpu {
             let prep_res = if use_vs || use_rhw {
                 self.upload_range_copy(src_bytes)
             } else {
-                self.prepara_vertices(
-                    src_bytes,
-                    d.fvf,
-                    d.stride,
-                    d.transform.as_ref(),
-                    &tex,
-                    stage0.diffuse_override,
-                    d.texture_transform,
-                    stage0.modulate_scale,
-                )
+                self.prepara_vertices(src_bytes, d.fvf, d.stride, d.transform.as_ref(), &tex)
             };
             if let Some(t) = prof_t0 {
                 self.prof_prepara_ns += t.elapsed().as_nanos() as u64;
             }
             match prep_res {
                 Ok((buf, off)) => {
-                    let (prep_stride, prep_bytes) = if variant & 3 != 0 {
+                    let (prep_stride, prep_bytes) = if variant != 0 {
                         (d.stride, src_bytes.len())
                     } else {
                         let s = 20 + tex.tex_dim() * 4;
@@ -5093,8 +4980,7 @@ impl VulkanGpu {
                     // UBO da world_view (só variant 1): escrita já na
                     // fase de resolve (o loop de gravação tem borrow
                     // imutável do device). Falha aqui = draw ignorado.
-                    let ubo_info = if variant & 3 == 1 && d.transform.is_some() && !self.use_push_wv
-                    {
+                    let ubo_info = if variant == 1 && d.transform.is_some() && !self.use_push_wv {
                         let wv = d.world_view.unwrap_or([0.0; 16]);
                         match self.ubo_write_wv(slot, &wv) {
                             Ok(v) => Some(v),
@@ -5116,7 +5002,8 @@ impl VulkanGpu {
                             FVF_XYZ_NORMAL_DIFFUSE_TEX1 => Some(24),
                             _ => None,
                         };
-                        let (mut dmin, mut dmax) = ([255u32; 4], [0u32; 4]);
+                        let (mut dmin, mut dmax) =
+                            ([255u32; 4], [0u32; 4]);
                         let mut dif_n = 0usize;
                         if let Some(off) = dif_off {
                             let st = d.stride as usize;
@@ -5165,63 +5052,21 @@ impl VulkanGpu {
                                     let f = |o: usize| {
                                         f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]])
                                     };
-                                    for (k, val) in
-                                        [f(0), f(4), f(uo), f(uo + 4)].iter().enumerate()
-                                    {
+                                    for (k, val) in [f(0), f(4), f(uo), f(uo + 4)].iter().enumerate() {
                                         pmin[k] = pmin[k].min(*val);
                                         pmax[k] = pmax[k].max(*val);
                                     }
                                 }
                             }
                         }
-                        let tex_s = match d
-                            .texture
-                            .and_then(|t| self.textures.get(&t).map(|tx| (tx.format, tx.extent)))
-                        {
+                        let tex_s = match d.texture.and_then(|t| {
+                            self.textures.get(&t).map(|tx| (tx.format, tx.extent))
+                        }) {
                             Some((f, e)) => format!("{f:?} {}x{}", e.width, e.height),
                             None => "none".to_string(),
                         };
-                        // Bbox NDC (x,y,depth,w) + UV dos
-                        // vértices 3D transformados na CPU.
-                        let (mut nmin, mut nmax) = ([f32::MAX; 4], [f32::MIN; 4]);
-                        let (mut umin, mut umax) = ([f32::MAX; 2], [f32::MIN; 2]);
-                        if let Some(m) = d.transform {
-                            let st = d.stride as usize;
-                            let (_, _, uv_off, _) = fvf_texcoord_layout(d.fvf);
-                            if st >= 12 {
-                                for v in src_bytes.chunks(st) {
-                                    if v.len() < st {
-                                        break;
-                                    }
-                                    let f = |o: usize| {
-                                        f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]])
-                                    };
-                                    let (x, y, z) = (f(0), f(4), f(8));
-                                    let cx = x * m[0] + y * m[4] + z * m[8] + m[12];
-                                    let cy = x * m[1] + y * m[5] + z * m[9] + m[13];
-                                    let cz = x * m[2] + y * m[6] + z * m[10] + m[14];
-                                    let cw = x * m[3] + y * m[7] + z * m[11] + m[15];
-                                    let vals = if cw.abs() > 1e-12 {
-                                        [cx / cw, -cy / cw, cz / cw, cw]
-                                    } else {
-                                        [cx, -cy, cz, cw]
-                                    };
-                                    for k in 0..4 {
-                                        nmin[k] = nmin[k].min(vals[k]);
-                                        nmax[k] = nmax[k].max(vals[k]);
-                                    }
-                                    if st >= (uv_off + 2) * 4 {
-                                        for k in 0..2 {
-                                            let val = f((uv_off + k) * 4);
-                                            umin[k] = umin[k].min(val);
-                                            umax[k] = umax[k].max(val);
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         eprintln!(
-                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?} xyuv_min={:?} xyuv_max={:?} ndc_min={nmin:?} ndc_max={nmax:?} uv_min={umin:?} uv_max={umax:?}",
+                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?} xyuv_min={:?} xyuv_max={:?}",
                             self.frame_seq,
                             d.fvf & 0xFFFF,
                             d.primitive,
@@ -5256,7 +5101,7 @@ impl VulkanGpu {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
             }
-        } // Overlay de FPS sobre o frame (canto superior esquerdo).
+        }        // Overlay de FPS sobre o frame (canto superior esquerdo).
         let fps_overlay = self.prepare_fps_overlay();
         let render_pass = self.render_pass(if load { 2 } else { 0 })?;
         let framebuffer = self.framebuffer()?;
@@ -5377,7 +5222,6 @@ impl VulkanGpu {
             let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
             let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
             let mut last_push: Option<PushKey> = None;
-            let mut last_vp: Option<Viewport> = None;
             // Fusão de draws consecutivos do mesmo estado (sem MODULATE):
             // runs com pipeline/textura/IB iguais e vértices contíguos na
             // arena viram UM cmd_draw — economiza bind+draw por draw dentro
@@ -5404,7 +5248,8 @@ impl VulkanGpu {
                     prep_bytes,
                     draw_kind,
                     ubo_info,
-                ) = &prepared[pi];
+                ) =
+                    &prepared[pi];
                 let mut run_end = pi + 1;
                 let mut total_count = d.vertex_count;
                 let mut run_bytes = *prep_bytes as u64;
@@ -5414,14 +5259,9 @@ impl VulkanGpu {
                 // vertex_offset; não-indexados são pixel-idênticos no A/B.
                 if modulate.is_none() && self.merge_draws && d.ib.is_none() && *draw_kind != 1 {
                     while run_end < prepared.len() {
-                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn, _ubon) = &prepared[run_end];
-                        if mn.is_some()
-                            || *kindn == 1
-                            || *pn != *pipeline
-                            || sn != descriptor_set
-                            || *bn != *vb_buf
-                            || dn.viewport != d.viewport
-                        {
+                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn, _ubon) =
+                            &prepared[run_end];
+                        if mn.is_some() || *kindn == 1 || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
                             break;
                         }
                         if *on != *vb_off + run_bytes {
@@ -5431,7 +5271,8 @@ impl VulkanGpu {
                             dn.ib == d.ib
                                 && dn.index_format == d.index_format
                                 && dn.first_index == d.first_index + total_count
-                                && dn.vertex_offset + ((*on - *vb_off) / *prep_stride as u64) as i32
+                                && dn.vertex_offset
+                                    + ((*on - *vb_off) / *prep_stride as u64) as i32
                                     == d.vertex_offset
                         } else {
                             dn.ib.is_none()
@@ -5450,45 +5291,6 @@ impl VulkanGpu {
                     None
                 };
                 let merged = run_end - pi;
-                // Viewport por draw: passes de sombra (122×122/128×128)
-                // não podem rasterizar em tela cheia. XYZRHW
-                // (`transform=None`) já vem em coordenadas de tela —
-                // viewport inteiro para ele, como no D3D8.
-                let eff_vp = if d.transform.is_some() {
-                    d.viewport.unwrap_or(vp)
-                } else {
-                    Viewport {
-                        x: 0.0,
-                        y: 0.0,
-                        width: extent.width as f32,
-                        height: extent.height as f32,
-                        min_depth: 0.0,
-                        max_depth: 1.0,
-                    }
-                };
-                if last_vp != Some(eff_vp) {
-                    let viewport = vk::Viewport {
-                        x: eff_vp.x,
-                        y: eff_vp.y,
-                        width: eff_vp.width,
-                        height: eff_vp.height,
-                        min_depth: eff_vp.min_depth,
-                        max_depth: eff_vp.max_depth,
-                    };
-                    device.cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
-                    let scissor = vk::Rect2D {
-                        offset: vk::Offset2D {
-                            x: eff_vp.x.max(0.0) as i32,
-                            y: eff_vp.y.max(0.0) as i32,
-                        },
-                        extent: vk::Extent2D {
-                            width: (eff_vp.width.max(0.0) as u32).min(extent.width),
-                            height: (eff_vp.height.max(0.0) as u32).min(extent.height),
-                        },
-                    };
-                    device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
-                    last_vp = Some(eff_vp);
-                }
                 if last_pipeline != Some(*pipeline) {
                     self.binds_pipe += 1;
                     device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *pipeline);
@@ -5644,7 +5446,14 @@ impl VulkanGpu {
                         last_ib = Some((ib.buffer, ty));
                     }
                     self.draw_calls_rec += 1;
-                    device.cmd_draw_indexed(cmd, total_count, 1, d.first_index, d.vertex_offset, 0);
+                    device.cmd_draw_indexed(
+                        cmd,
+                        total_count,
+                        1,
+                        d.first_index,
+                        d.vertex_offset,
+                        0,
+                    );
                 } else {
                     self.draw_calls_rec += 1;
                     device.cmd_draw(cmd, total_count, 1, d.first_vertex, 0);
@@ -5714,23 +5523,6 @@ impl VulkanGpu {
             }
             // Overlay de FPS por cima de tudo (pipeline sem depth test).
             if let Some((pipe, buf, off, count)) = fps_overlay {
-                let viewport = vk::Viewport {
-                    x: 0.0,
-                    y: 0.0,
-                    width: extent.width as f32,
-                    height: extent.height as f32,
-                    min_depth: 0.0,
-                    max_depth: 1.0,
-                };
-                device.cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
-                let scissor = vk::Rect2D {
-                    offset: vk::Offset2D { x: 0, y: 0 },
-                    extent: vk::Extent2D {
-                        width: extent.width,
-                        height: extent.height,
-                    },
-                };
-                device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
                 self.binds_pipe += 1;
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
                 self.binds_vb += 1;
@@ -5796,189 +5588,6 @@ impl VulkanGpu {
     }
 }
 
-/// Tradução das ops do stage 0 (COLOROP/ALPHAOP + alpha test) para o
-/// FS: modos `spirv::FS_MODE_*` de cor e alfa, alpha test e o override
-/// da difusa quando um arg é TFACTOR (a CPU dobra o TFACTOR nos
-/// vértices — o FS só conhece texel × difusa).
-struct Stage0Fs {
-    rgb_mode: u32,
-    alpha_mode: u32,
-    atest_func: u32,
-    aref: u32,
-    /// `(valor, máscara)` ARGB aplicado à difusa de cada vértice.
-    diffuse_override: Option<(u32, u32)>,
-    /// MODULATE/MODULATE2X/MODULATE4X de cor no llvmpipe: passe 2 com
-    /// blend `DST_COLOR` multiplicando pela difusa × escala (1/2/4;
-    /// 0 = sem passe 2). O FS lá não faz `OpFMul`, e ignorar a difusa
-    /// lavava o Madagascar (silhuetas distantes com difusa escura
-    /// azulada saíam texel puro, céu/chão brancos). Com blend
-    /// SrcAlpha/InvSrcAlpha o passe 2 também multiplica o fundo onde
-    /// o alfa do texel é parcial — aproximação bem menor que ignorar
-    /// a difusa; blend aditivo fica de fora (multiplicar o fundo
-    /// apagaria a cena).
-    modulate_scale: u32,
-}
-
-/// Fonte de um arg do stage 0 (`D3DTA_*`): 0=DIFFUSE, 1=CURRENT
-/// (no stage 0 é a difusa), 2=TEXTURE, 3=TFACTOR, 4=SPECULAR
-/// (aproximado pela difusa — não rastreamos a especular).
-#[derive(Clone, Copy, PartialEq)]
-enum Stage0Src {
-    Tex,
-    Dif,
-    Tfactor,
-}
-
-fn stage0_src(arg: u32) -> Stage0Src {
-    match arg {
-        2 => Stage0Src::Tex,
-        3 => Stage0Src::Tfactor,
-        _ => Stage0Src::Dif,
-    }
-}
-
-/// Modo FS de um canal (cor ou alfa) a partir da op + args, e o
-/// override de difusa necessário (máscara do canal: RGB ou alfa).
-/// `fs_arith` = FS com aritmética float funcional (fora do llvmpipe);
-/// sem ela, MODULATE/ADD caem para o texel (e o MODULATE de cor com
-/// blend desligado vira o passe 2 — decidido pelo chamador).
-fn stage0_channel_mode(
-    op: u32,
-    arg1: u32,
-    arg2: u32,
-    channel_mask: u32,
-    texture_factor: u32,
-    fs_arith: bool,
-) -> (u32, Option<(u32, u32)>, u32) {
-    use spirv::{
-        FS_MODE_ADD, FS_MODE_DIF, FS_MODE_MODULATE, FS_MODE_MODULATE2X, FS_MODE_MODULATE4X,
-        FS_MODE_TEX,
-    };
-    let (s1, s2) = (stage0_src(arg1), stage0_src(arg2));
-    let select = |s: Stage0Src| match s {
-        Stage0Src::Tex => (FS_MODE_TEX, None, 0),
-        Stage0Src::Dif => (FS_MODE_DIF, None, 0),
-        Stage0Src::Tfactor => (FS_MODE_DIF, Some((texture_factor, channel_mask)), 0),
-    };
-    match op {
-        1 => (FS_MODE_DIF, None, 0), // DISABLE: sai a difusa
-        2 => select(s1),             // SELECTARG1
-        3 => select(s2),             // SELECTARG2
-        4 | 5 | 6 | 7 | 8 | 9 => {
-            // MODULATE/MODULATE2X/MODULATE4X/ADD/ADDSIGNED(-2X aprox. ADD)
-            let combine = match op {
-                4 => FS_MODE_MODULATE,
-                5 => FS_MODE_MODULATE2X,
-                6 => FS_MODE_MODULATE4X,
-                _ => FS_MODE_ADD,
-            };
-            let (mode, ov) = match (s1, s2) {
-                (Stage0Src::Tex, Stage0Src::Dif) | (Stage0Src::Dif, Stage0Src::Tex) => {
-                    (combine, None)
-                }
-                (Stage0Src::Tex, Stage0Src::Tfactor) | (Stage0Src::Tfactor, Stage0Src::Tex) => {
-                    (combine, Some((texture_factor, channel_mask)))
-                }
-                (Stage0Src::Tex, Stage0Src::Tex) => (FS_MODE_TEX, None),
-                (Stage0Src::Tfactor, Stage0Src::Tfactor) => {
-                    (FS_MODE_DIF, Some((texture_factor, channel_mask)))
-                }
-                // dif×dif / dif×tfactor: sem segundo slot p/ a difusa;
-                // aproxima pela difusa.
-                _ => (FS_MODE_DIF, None),
-            };
-            if fs_arith {
-                (mode, ov, 0)
-            } else if matches!(
-                mode,
-                FS_MODE_MODULATE | FS_MODE_MODULATE2X | FS_MODE_MODULATE4X
-            ) {
-                // llvmpipe: texel no passe 1; passe 2 multiplica pela
-                // difusa × escala da op (decisão final no chamador).
-                let scale = match op {
-                    4 => 1,
-                    5 => 2,
-                    _ => 4,
-                };
-                (FS_MODE_TEX, ov, scale)
-            } else if mode == FS_MODE_DIF {
-                (mode, ov, 0)
-            } else {
-                (FS_MODE_TEX, ov, 0)
-            }
-        }
-        // Ops exóticas (SUBTRACT, DOTPRODUCT3, LERP...): aproxima pela
-        // difusa, como o DISABLE.
-        _ => (FS_MODE_DIF, None, 0),
-    }
-}
-
-fn translate_stage0(
-    stage0_state: u32,
-    alpha_test_state: u32,
-    texture_factor: u32,
-    textured: bool,
-    fs_arith: bool,
-    blend: (bool, Blend, Blend),
-    no_modulate: bool,
-    fvf_base: u32,
-) -> Stage0Fs {
-    let (rgb_mode, rgb_ov, rgb_mod) = stage0_channel_mode(
-        stage0_state & 0xF,
-        (stage0_state >> 4) & 0x7,
-        (stage0_state >> 7) & 0x7,
-        0x00ff_ffff,
-        texture_factor,
-        fs_arith,
-    );
-    let (alpha_mode, alpha_ov, _) = stage0_channel_mode(
-        (stage0_state >> 10) & 0xF,
-        (stage0_state >> 14) & 0x7,
-        (stage0_state >> 17) & 0x7,
-        0xff00_0000,
-        texture_factor,
-        fs_arith,
-    );
-    // Funde os overrides (RGB e alfa têm máscaras disjuntas).
-    let diffuse_override = match (rgb_ov, alpha_ov) {
-        (Some((v1, m1)), Some((v2, m2))) => Some(((v1 & m1) | (v2 & m2), m1 | m2)),
-        (Some(o), None) | (None, Some(o)) => Some(o),
-        (None, None) => None,
-    };
-    let atest_func = if alpha_test_state & 1 != 0 {
-        (alpha_test_state >> 9) & 0xF
-    } else {
-        0
-    };
-    Stage0Fs {
-        rgb_mode: if textured {
-            rgb_mode
-        } else {
-            spirv::FS_MODE_DIF
-        },
-        alpha_mode: if textured {
-            alpha_mode
-        } else {
-            spirv::FS_MODE_DIF
-        },
-        atest_func: if atest_func == 8 { 0 } else { atest_func },
-        aref: (alpha_test_state >> 1) & 0xFF,
-        diffuse_override,
-        modulate_scale: if textured
-            && rgb_mod != 0
-            && (!blend.0 || (blend.1 == Blend::SrcAlpha && blend.2 == Blend::InvSrcAlpha))
-            && !no_modulate
-            && fvf_base != FVF_XYZ_TEX1
-            && fvf_base != FVF_XYZ_NORMAL_TEX1
-            && fvf_base != FVF_XYZRHW_TEX1
-        {
-            rgb_mod
-        } else {
-            0
-        },
-    }
-}
-
 /// Mapeia um fator de blend do emulador para o fator Vulkan.
 /// Glifo 5×7 do overlay de FPS (7 linhas, 5 bits — bit 4 = pixel esquerdo).
 /// Só o alfabeto do texto "<N> FPS".
@@ -6007,45 +5616,19 @@ fn modulate_one_pass_eligible(
 
 fn fps_glyph(c: char) -> [u8; 7] {
     match c {
-        '0' => [
-            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
-        ],
-        '1' => [
-            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ],
-        '2' => [
-            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-        ],
-        '3' => [
-            0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
-        ],
-        '4' => [
-            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-        ],
-        '5' => [
-            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-        ],
-        '6' => [
-            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-        ],
-        '7' => [
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-        ],
-        '8' => [
-            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-        ],
-        '9' => [
-            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-        ],
-        'F' => [
-            0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000, 0b10000,
-        ],
-        'P' => [
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
-        ],
-        'S' => [
-            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
-        ],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        'F' => [0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000, 0b10000],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
         _ => [0; 7],
     }
 }
@@ -6138,7 +5721,10 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
 /// o upload transcodifica BCn→ASTC na CPU (`crate::astc`) em vez de
 /// decodificar para BGRA8. Com BCn presente o caminho é o histórico
 /// (decode BGRA), sem mudança.
-fn texture_vk_format_astc(format: TextureFormat, use_astc: bool) -> (Option<vk::Format>, bool) {
+fn texture_vk_format_astc(
+    format: TextureFormat,
+    use_astc: bool,
+) -> (Option<vk::Format>, bool) {
     use TextureFormat::*;
     match format {
         A8R8G8B8 | X8R8G8B8 => (Some(vk::Format::B8G8R8A8_UNORM), false),
@@ -6309,11 +5895,7 @@ fn convert_texture_bytes(
                     let (r, g, b) = match palette {
                         Some(pal) => {
                             let e = pal[idx as usize];
-                            (
-                                (e & 0xFF) as u8,
-                                ((e >> 8) & 0xFF) as u8,
-                                ((e >> 16) & 0xFF) as u8,
-                            )
+                            ((e & 0xFF) as u8, ((e >> 8) & 0xFF) as u8, ((e >> 16) & 0xFF) as u8)
                         }
                         None => (idx, idx, idx),
                     };
@@ -6447,11 +6029,7 @@ fn decode_dxt(
                     let a = match format {
                         TextureFormat::Dxt3 => {
                             let byte = blk[texel / 2];
-                            let nib = if texel % 2 == 0 {
-                                byte & 0xF
-                            } else {
-                                byte >> 4
-                            };
+                            let nib = if texel % 2 == 0 { byte & 0xF } else { byte >> 4 };
                             nib * 17
                         }
                         TextureFormat::Dxt5 => {
@@ -6504,15 +6082,7 @@ impl GpuBackend for VulkanGpu {
             TextureKind::TwoD
         };
         if std::env::var_os("EMU_TEXLOG").is_some() {
-            eprintln!(
-                "[texlog] fmt={:?} {}x{} levels={} faces={} depth={}",
-                desc.format,
-                desc.extent.width,
-                desc.extent.height,
-                desc.levels,
-                desc.faces,
-                desc.depth
-            );
+            eprintln!("[texlog] fmt={:?} {}x{} levels={} faces={} depth={}", desc.format, desc.extent.width, desc.extent.height, desc.levels, desc.faces, desc.depth);
         }
         // DXT→ASTC só em 2D/cubo: bloco ASTC 2D não é válido em imagem 3D.
         let (vk_format, _) = texture_vk_format_astc(
@@ -6624,20 +6194,19 @@ impl GpuBackend for VulkanGpu {
                 return Err(e);
             }
         };
-        let (descriptor_set, descriptor_pool) =
-            match self.texture_descriptor_set(view, SAMPLER_STATE_DEFAULT) {
-                Ok(x) => x,
-                Err(e) => {
-                    // Sem leak (o vazamento original: pool cheio propagava Err
-                    // com imagem+memória+view vivas para sempre).
-                    unsafe {
-                        self.device.destroy_image_view(view, None);
-                        self.device.destroy_image(image, None);
-                        self.device.free_memory(memory, None);
-                    }
-                    return Err(e);
+        let (descriptor_set, descriptor_pool) = match self.texture_descriptor_set(view, SAMPLER_STATE_DEFAULT) {
+            Ok(x) => x,
+            Err(e) => {
+                // Sem leak (o vazamento original: pool cheio propagava Err
+                // com imagem+memória+view vivas para sempre).
+                unsafe {
+                    self.device.destroy_image_view(view, None);
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
                 }
-            };
+                return Err(e);
+            }
+        };
         // Limpa a imagem para branco opaco e deixa em
         // `SHADER_READ_ONLY_OPTIMAL`: draws antes de qualquer upload
         // amostram branco (o visual difuso de antes é preservado).
@@ -6710,9 +6279,7 @@ impl GpuBackend for VulkanGpu {
         if let Err(e) = clear_res {
             // Sem leak também aqui: libera o set e destrói imagem/view/mem.
             unsafe {
-                let _ = self
-                    .device
-                    .free_descriptor_sets(descriptor_pool, &[descriptor_set]);
+                let _ = self.device.free_descriptor_sets(descriptor_pool, &[descriptor_set]);
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
@@ -6757,32 +6324,31 @@ impl GpuBackend for VulkanGpu {
             BufferUsage::Constant => vk::BufferUsageFlags::UNIFORM_BUFFER,
         } | vk::BufferUsageFlags::TRANSFER_DST;
         let size = desc.size.max(1);
-        let (buffer, memory) =
-            create_host_buffer(&self.instance, &self.device, self.physical, size, usage)?;
+        let (buffer, memory) = create_host_buffer(
+            &self.instance,
+            &self.device,
+            self.physical,
+            size,
+            usage,
+        )?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
         // Mapping persistente p/ Vertex/Index (snapshot/scan leem sem
         // map/unmap por chamada; Constant segue no caminho atual).
         let mapped_base = if matches!(desc.usage, BufferUsage::Vertex | BufferUsage::Index) {
             // SAFETY: memória host-visible recém-alocada, ainda sem uso.
-            unsafe {
-                self.device
-                    .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
-            }
-            .map(|p| p as usize)
-            .unwrap_or(0)
+            unsafe { self.device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) }
+                .map(|p| p as usize)
+                .unwrap_or(0)
         } else {
             0
         };
-        self.buffers.insert(
-            r,
-            VkBuffer {
-                buffer,
-                memory,
-                size,
-                mapped_base,
-            },
-        );
+        self.buffers.insert(r, VkBuffer {
+            buffer,
+            memory,
+            size,
+            mapped_base,
+        });
         Ok(r)
     }
 
@@ -6883,10 +6449,7 @@ impl GpuBackend for VulkanGpu {
                     _ => {
                         let t = self.create_texture(TextureDesc {
                             format: TextureFormat::A8R8G8B8,
-                            extent: Extent2D {
-                                width: w,
-                                height: h,
-                            },
+                            extent: Extent2D { width: w, height: h },
                             levels: 1,
                             usage: emu_api::gpu::TextureUsage::Sampled,
                             faces: 1,
@@ -6897,18 +6460,9 @@ impl GpuBackend for VulkanGpu {
                     }
                 };
                 self.update_texture(
-                    tex,
-                    0,
-                    (0, 0),
-                    Extent2D {
-                        width: w,
-                        height: h,
-                    },
-                    &data,
-                    row_pitch,
-                    0,
-                    0,
-                    1,
+                    tex, 0, (0, 0),
+                    Extent2D { width: w, height: h },
+                    &data, row_pitch, 0, 0, 1,
                 )?;
                 // Quad triangle strip na ordem dos tiles do jogo
                 // (v0 = inferior-esquerdo, v1 = superior-esquerdo,
@@ -6956,13 +6510,7 @@ impl GpuBackend for VulkanGpu {
                     world_view: None,
                     texcoord_index: 0,
                     local_viewer: true,
-                    sampler_state: SAMPLER_STATE_DEFAULT,
-                    depth_state: DEPTH_STATE_DEFAULT,
-                    stage0_state: STAGE0_STATE_DEFAULT,
-                    alpha_test_state: 0,
-                    texture_factor: 0xffff_ffff,
-                    texture_transform: None,
-                    viewport: None,
+            sampler_state: SAMPLER_STATE_DEFAULT,
                     primitive: Primitive::TriangleStrip,
                     fvf: FVF_XYZRHW_TEX1,
                     stride: 24,
@@ -6986,12 +6534,6 @@ impl GpuBackend for VulkanGpu {
                 texcoord_index,
                 local_viewer,
                 sampler_state,
-                depth_state,
-                stage0_state,
-                alpha_test_state,
-                texture_factor,
-                texture_transform,
-                viewport,
             } => {
                 // Só os FVFs 0x144 (XYZRHW+DIFFUSE+TEX1), 0x102
                 // (XYZ+TEX1), 0x142 (XYZ+DIFFUSE+TEX1), 0x152
@@ -7096,12 +6638,6 @@ impl GpuBackend for VulkanGpu {
                     texcoord_index,
                     local_viewer,
                     sampler_state,
-                    depth_state,
-                    stage0_state,
-                    alpha_test_state,
-                    texture_factor,
-                    texture_transform,
-                    viewport,
                 });
                 Ok(())
             }
@@ -7223,8 +6759,10 @@ impl GpuBackend for VulkanGpu {
         }
         // Mesmo cálculo do init: LINEAR se o formato aceita como attachment.
         let fmt_props = unsafe {
-            self.instance
-                .get_physical_device_format_properties(self.physical, vk::Format::B8G8R8A8_UNORM)
+            self.instance.get_physical_device_format_properties(
+                self.physical,
+                vk::Format::B8G8R8A8_UNORM,
+            )
         };
         let rt_tiling = if fmt_props
             .linear_tiling_features
@@ -7279,18 +6817,12 @@ impl GpuBackend for VulkanGpu {
             // O flush carrega o depth (load=true): os valores de clear
             // são ignorados e o `depth_clear_pending` NÃO é consumido —
             // ele vale para o próximo `Present` com `load=false`.
-            self.record_and_submit_frame(
-                load,
-                ClearColor {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-                1.0,
-                0,
-                true,
-            )?;
+            self.record_and_submit_frame(load, ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            }, 1.0, 0, true)?;
         } else {
             // Garante que o trabalho anterior terminou antes de copiar.
             // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
@@ -7496,8 +7028,7 @@ impl Drop for VulkanGpu {
             // usado. Escrita via `.tmp` + rename (nunca um arquivo truncado
             // pela metade se o processo morrer no meio).
             if self.pipeline_cache_used {
-                if let (Some(cache), Some(path)) = (self.pipeline_cache, &self.pipeline_cache_path)
-                {
+                if let (Some(cache), Some(path)) = (self.pipeline_cache, &self.pipeline_cache_path) {
                     match self.device.get_pipeline_cache_data(cache) {
                         Ok(data) if !data.is_empty() => {
                             // Nome único por processo: duas instâncias com o
@@ -7588,10 +7119,8 @@ impl Drop for VulkanGpu {
             }
             for slot in 0..2 {
                 self.device.destroy_fence(self.frame_fences[slot], None);
-                self.device
-                    .destroy_semaphore(self.frame_image_available[slot], None);
-                self.device
-                    .destroy_semaphore(self.frame_render_finished[slot], None);
+                self.device.destroy_semaphore(self.frame_image_available[slot], None);
+                self.device.destroy_semaphore(self.frame_render_finished[slot], None);
             }
             for slot in 0..2 {
                 if let Some((mem, _)) = self.scratch_mapped[slot].take() {
@@ -7612,8 +7141,26 @@ impl Drop for VulkanGpu {
             if let Some(m) = self.vs_module3.take() {
                 self.device.destroy_shader_module(m, None);
             }
-            for m in self.fs_cache.values() {
-                self.device.destroy_shader_module(*m, None);
+            if let Some(m) = self.fs_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_textured_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_modulated_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_modulated_cube_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_modulated_volume_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_cube_module.take() {
+                self.device.destroy_shader_module(m, None);
+            }
+            if let Some(m) = self.fs_volume_module.take() {
+                self.device.destroy_shader_module(m, None);
             }
             self.device.destroy_buffer(self.rt_buffer, None);
             self.device.free_memory(self.rt_buffer_memory, None);
@@ -7731,22 +7278,6 @@ impl TexGen {
 /// Só cobre os FVFs suportados (0x102/0x142/0x152/0x112 e variantes
 /// com `D3DFVF_TEXCOORDSIZE*` no conjunto 0). `XYZRHW` (0x004) ocupa
 /// 4 floats; `XYZ` ocupa 3.
-/// `D3DRS_ZFUNC` (`D3DCMP_*`, bits 2–5 do `depth_state` empacotado)
-/// → `vk::CompareOp`. Valor desconhecido cai no default do D3D8
-/// (LESSEQUAL).
-fn depth_compare_op(depth_state: u32) -> vk::CompareOp {
-    match (depth_state >> 2) & 0xF {
-        1 => vk::CompareOp::NEVER,
-        2 => vk::CompareOp::LESS,
-        3 => vk::CompareOp::EQUAL,
-        5 => vk::CompareOp::GREATER,
-        6 => vk::CompareOp::NOT_EQUAL,
-        7 => vk::CompareOp::GREATER_OR_EQUAL,
-        8 => vk::CompareOp::ALWAYS,
-        _ => vk::CompareOp::LESS_OR_EQUAL, // 4 = D3DCMP_LESSEQUAL
-    }
-}
-
 fn fvf_texcoord_layout(fvf: u32) -> (Option<usize>, Option<usize>, usize, usize) {
     let pos = if fvf & 0x004 != 0 { 4 } else { 3 };
     let has_normal = fvf & 0x010 != 0;
@@ -7840,27 +7371,6 @@ fn reflection_vector(n_cam: [f32; 3], p_cam: [f32; 3], local_viewer: bool) -> [f
 /// (o vértice não tem os dados para gerar a coord); o modo 2 sem
 /// `world_view` usa a posição do vértice. Modo desconhecido:
 /// passthrough.
-/// Aplica a matriz de textura do stage 0 à coordenada (gerada por
-/// TCI ou UV do vértice): `out = (u, v, w, 1) · M` (vetor-linha);
-/// com `D3DTTFF_PROJECTED` (256) divide pelo w resultante — o
-/// mapeamento projetivo da sombra. Sem aritmética em shader (CPU).
-fn apply_texture_transform(coord: [f32; 3], tt: Option<([f32; 16], u32)>) -> [f32; 3] {
-    let Some((m, flags)) = tt else {
-        return coord;
-    };
-    let (x, y, z) = (coord[0], coord[1], coord[2]);
-    let mut out = [
-        x * m[0] + y * m[4] + z * m[8] + m[12],
-        x * m[1] + y * m[5] + z * m[9] + m[13],
-        x * m[2] + y * m[6] + z * m[10] + m[14],
-    ];
-    let w = x * m[3] + y * m[7] + z * m[11] + m[15];
-    if flags & 256 != 0 && w.abs() > 1e-12 {
-        out = [out[0] / w, out[1] / w, out[2] / w];
-    }
-    out
-}
-
 fn gen_texcoord(
     tci: u32,
     normal: Option<[f32; 3]>,
@@ -7933,15 +7443,7 @@ fn create_image_view(
     format: vk::Format,
     aspect: vk::ImageAspectFlags,
 ) -> EmuResult<vk::ImageView> {
-    create_image_view_typed(
-        device,
-        image,
-        format,
-        aspect,
-        vk::ImageViewType::TYPE_2D,
-        1,
-        1,
-    )
+    create_image_view_typed(device, image, format, aspect, vk::ImageViewType::TYPE_2D, 1, 1)
 }
 
 /// View de imagem com tipo e nº de layers explícitos: cubos usam
@@ -8150,12 +7652,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8168,93 +7664,6 @@ mod tests {
             nonblack > 1000,
             "triângulo deveria pintar pixels, só {nonblack} não-pretos"
         );
-    }
-
-    /// Alpha test no FS (discard por comparação float): triângulo com
-    /// alfa difusa 128 passa em GREATER ref 64 e é descartado em
-    /// GREATER ref 200. Prova se o compare+Kill executa neste device
-    /// (llvmpipe incluso).
-    #[test]
-    fn alpha_test_descarta_por_ref() {
-        if std::env::var("EMU_TEST_VULKAN").is_err() {
-            return;
-        }
-        for (aref, expect_paint) in [(64u32, true), (200u32, false)] {
-            let mut gpu = VulkanGpu::new(VulkanConfig {
-                surface: SurfaceKind::Headless,
-                width: 320,
-                height: 200,
-                driver_path: None,
-                pipeline_cache_path: None,
-            })
-            .unwrap();
-            gpu.init().unwrap();
-            let vb = gpu
-                .create_buffer(BufferDesc {
-                    size: 3 * FVF_144_STRIDE as u64,
-                    usage: BufferUsage::Vertex,
-                    dynamic: false,
-                })
-                .unwrap();
-            let mut data = Vec::new();
-            for (x, y) in [(10.0f32, 10.0f32), (310.0, 10.0), (160.0, 190.0)] {
-                data.extend_from_slice(&x.to_le_bytes());
-                data.extend_from_slice(&y.to_le_bytes());
-                data.extend_from_slice(&0.5f32.to_le_bytes());
-                data.extend_from_slice(&1.0f32.to_le_bytes());
-                // difusa vermelha, alfa 128 (ARGB 0x80FF0000)
-                data.extend_from_slice(&0x80ff_0000u32.to_le_bytes());
-                data.extend_from_slice(&0.0f32.to_le_bytes());
-                data.extend_from_slice(&0.0f32.to_le_bytes());
-            }
-            gpu.submit(GpuCommand::UpdateBuffer {
-                buffer: vb,
-                offset: 0,
-                data,
-            })
-            .unwrap();
-            gpu.submit(GpuCommand::Draw {
-                vertex_buffer: vb,
-                index_buffer: None,
-                texture: None,
-                vertex_count: 3,
-                first_vertex: 0,
-                first_index: 0,
-                vertex_offset: 0,
-                index_format: 0,
-                primitive: Primitive::TriangleList,
-                fvf: FVF_XYZRHW_DIFFUSE_TEX1,
-                stride: FVF_144_STRIDE,
-                transform: None,
-                world_view: None,
-                texcoord_index: 0,
-                local_viewer: true,
-                sampler_state: SAMPLER_STATE_DEFAULT,
-                depth_state: DEPTH_STATE_DEFAULT,
-                stage0_state: STAGE0_STATE_DEFAULT,
-                // enable + ref + GREATER(5)
-                alpha_test_state: 1 | (aref << 1) | (5 << 9),
-                texture_factor: 0xffff_ffff,
-                texture_transform: None,
-                viewport: None,
-            })
-            .unwrap();
-            gpu.submit(GpuCommand::Present).unwrap();
-            let px = gpu.readback().unwrap();
-            // Só vermelho (o overlay FPS também pinta pixels).
-            let nonblack = px
-                .chunks_exact(4)
-                .filter(|p| p[2] > 100 && p[0] < 50 && p[1] < 50)
-                .count();
-            if expect_paint {
-                assert!(
-                    nonblack > 1000,
-                    "aref={aref}: deveria pintar, {nonblack} px"
-                );
-            } else {
-                assert_eq!(nonblack, 0, "aref={aref}: deveria descartar tudo");
-            }
-        }
     }
 
     /// Regressão (revisão cube/volume, B1): triângulo FVF 0x144 com
@@ -8319,12 +7728,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8399,12 +7802,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8451,10 +7848,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 2,
-                    height: 2,
-                },
+                extent: Extent2D { width: 2, height: 2 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8472,10 +7866,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 2,
-                height: 2,
-            },
+            extent: Extent2D { width: 2, height: 2 },
             data: tex_data,
             row_pitch: 8,
             layer: 0,
@@ -8530,12 +7921,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8589,10 +7974,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8603,10 +7985,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
             row_pitch: 4,
             layer: 0,
@@ -8666,12 +8045,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8724,10 +8097,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8738,10 +8108,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
             row_pitch: 4,
             layer: 0,
@@ -8797,12 +8164,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -8928,10 +8289,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8942,10 +8300,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco
             row_pitch: 4,
             layer: 0,
@@ -9007,12 +8362,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9061,10 +8410,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::P8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9075,10 +8421,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![1u8],
             row_pitch: 1,
             layer: 0,
@@ -9133,13 +8476,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
-                sampler_state: SAMPLER_STATE_DEFAULT,
-                depth_state: DEPTH_STATE_DEFAULT,
-                stage0_state: STAGE0_STATE_DEFAULT,
-                alpha_test_state: 0,
-                texture_factor: 0xffff_ffff,
-                texture_transform: None,
-                viewport: None,
+            sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -9148,20 +8485,12 @@ mod tests {
             (px[i], px[i + 1], px[i + 2], px[i + 3])
         };
 
-        assert_eq!(
-            draw_quad(&mut gpu),
-            (0, 255, 0, 255),
-            "P8 índice 1 = verde da paleta"
-        );
+        assert_eq!(draw_quad(&mut gpu), (0, 255, 0, 255), "P8 índice 1 = verde da paleta");
         // Troca a paleta (sem novo upload): o backend reconverte.
         let mut pal2 = [0u32; 256];
         pal2[1] = 0x0000_00FF; // R=255
         gpu.set_palette(pal2);
-        assert_eq!(
-            draw_quad(&mut gpu),
-            (0, 0, 255, 255),
-            "P8 reconvertido = vermelho"
-        );
+        assert_eq!(draw_quad(&mut gpu), (0, 0, 255, 255), "P8 reconvertido = vermelho");
     }
 
     /// Textura cubo: direção (1,0,0) em todos os vértices amostra a face
@@ -9184,10 +8513,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 6,
@@ -9208,10 +8534,7 @@ mod tests {
                 texture: tex,
                 mip: 0,
                 offset: (0, 0),
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 data: px.to_vec(),
                 row_pitch: 4,
                 layer: face as u32,
@@ -9263,12 +8586,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9302,10 +8619,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9316,10 +8630,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0x80], // branco, alfa 128
             row_pitch: 4,
             layer: 0,
@@ -9374,12 +8685,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9416,10 +8721,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9430,10 +8732,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco
             row_pitch: 4,
             layer: 0,
@@ -9482,12 +8781,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9527,10 +8820,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9541,10 +8831,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![128, 128, 128, 0xFF], // cinza meio opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -9592,12 +8879,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9638,10 +8919,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9652,10 +8930,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![128, 128, 128, 0xFF], // cinza meio opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -9709,12 +8984,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9754,10 +9023,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 1,
-                    height: 1,
-                },
+                extent: Extent2D { width: 1, height: 1 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9768,10 +9034,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 1,
-                height: 1,
-            },
+            extent: Extent2D { width: 1, height: 1 },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -9825,12 +9088,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -9863,75 +9120,6 @@ mod tests {
         assert!(!modulate_one_pass_eligible(true, false, true, true, 0x102));
         assert!(!modulate_one_pass_eligible(true, false, true, true, 0x112));
         assert!(!modulate_one_pass_eligible(true, false, true, true, 0x104));
-    }
-
-    /// Tradução do stage 0 (Madagascar kingofny): céu MODULATE2X com
-    /// alfa SELECTARG2 (difusa) + alpha test GREATER ref 2; sombra
-    /// SELECTARG1 TFACTOR com alfa MODULATE.
-    #[test]
-    fn translate_stage0_ceu_e_sombra_do_madagascar() {
-        // tss0=[5,2,0, 3,2,0] empacotado como no HLE.
-        let sky = 5 | (2 << 4) | (3 << 10) | (2 << 14);
-        let atest = 1 | (2 << 1) | (5 << 9);
-        let s = translate_stage0(
-            sky,
-            atest,
-            0xcccc_cccc,
-            true,
-            false,
-            (true, Blend::SrcAlpha, Blend::InvSrcAlpha),
-            false,
-            0x142,
-        );
-        assert_eq!(s.rgb_mode, spirv::FS_MODE_TEX); // llvmpipe: sem FMul
-        assert_eq!(s.alpha_mode, spirv::FS_MODE_DIF);
-        assert_eq!(s.atest_func, 5);
-        assert_eq!(s.aref, 2);
-        assert!(s.diffuse_override.is_none());
-        assert_eq!(s.modulate_scale, 2); // MODULATE2X: passe 2 ×2
-                                         // Fora do llvmpipe o MODULATE2X vai para o FS.
-        let s = translate_stage0(
-            sky,
-            atest,
-            0xcccc_cccc,
-            true,
-            true,
-            (true, Blend::SrcAlpha, Blend::InvSrcAlpha),
-            false,
-            0x142,
-        );
-        assert_eq!(s.rgb_mode, spirv::FS_MODE_MODULATE2X);
-        // Sombra: tss0=[2,3,1, 4,2,3], tfactor=0x99000000.
-        let shadow = 2 | (3 << 4) | (1 << 7) | (4 << 10) | (2 << 14) | (3 << 17);
-        let s = translate_stage0(
-            shadow,
-            0,
-            0x9900_0000,
-            true,
-            false,
-            (true, Blend::SrcAlpha, Blend::InvSrcAlpha),
-            false,
-            0x142,
-        );
-        assert_eq!(s.rgb_mode, spirv::FS_MODE_DIF);
-        // Override funde RGB (cor TFACTOR) + alfa (arg do MODULATE).
-        assert_eq!(s.diffuse_override, Some((0x9900_0000, 0xffff_ffff)));
-        assert_eq!(s.alpha_mode, spirv::FS_MODE_TEX); // MODULATE aprox. llvmpipe
-                                                      // MODULATE clássico blend desligado no llvmpipe: passe 2.
-        let classic = 4 | (2 << 4) | (1 << 7) | (2 << 10) | (2 << 14) | (1 << 17);
-        let s = translate_stage0(
-            classic,
-            0,
-            0xffff_ffff,
-            true,
-            false,
-            (false, Blend::One, Blend::Zero),
-            false,
-            0x144,
-        );
-        assert_eq!(s.modulate_scale, 1);
-        assert_eq!(s.rgb_mode, spirv::FS_MODE_TEX);
-        assert_eq!(s.alpha_mode, spirv::FS_MODE_TEX);
     }
 
     /// Pipeline cache persistente: com `pipeline_cache_path`, o `Drop`
@@ -9999,13 +9187,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
-                sampler_state: SAMPLER_STATE_DEFAULT,
-                depth_state: DEPTH_STATE_DEFAULT,
-                stage0_state: STAGE0_STATE_DEFAULT,
-                alpha_test_state: 0,
-                texture_factor: 0xffff_ffff,
-                texture_transform: None,
-                viewport: None,
+            sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -10096,12 +9278,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         // O jogo sobrescreve o VB dinâmico DEPOIS do Draw e ANTES do
@@ -10154,9 +9330,13 @@ mod tests {
         assert!(converte);
         // 2x1: px0 = A=F R=8 G=4 B=0 (0xF840); px1 = A=0 R=0 G=0 B=F (0x000F).
         let data = [0x40u8, 0xF8, 0x0F, 0x00];
-        let (out, pitch) = convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1, None);
+        let (out, pitch) =
+            convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1, None);
         assert_eq!(pitch, 8);
-        assert_eq!(out, vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            out,
+            vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]
+        );
     }
 
     /// DXT1 → ASTC 4×4 em device sem BCn (Mali/Turnip): cria textura DXT1
@@ -10178,19 +9358,13 @@ mod tests {
         .unwrap();
         gpu.init().unwrap();
         if !gpu.bc_use_astc() {
-            eprintln!(
-                "[astc-test] device com BCn ou sem ASTC4x4 — caminho ASTC não exercitado: {}",
-                gpu.driver_status()
-            );
+            eprintln!("[astc-test] device com BCn ou sem ASTC4x4 — caminho ASTC não exercitado: {}", gpu.driver_status());
             return;
         }
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::Dxt1,
-                extent: Extent2D {
-                    width: 4,
-                    height: 4,
-                },
+                extent: Extent2D { width: 4, height: 4 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -10210,10 +9384,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 4,
-                height: 4,
-            },
+            extent: Extent2D { width: 4, height: 4 },
             data: blk,
             row_pitch: 8,
             layer: 0,
@@ -10266,12 +9437,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -10309,20 +9474,14 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::Dxt5,
-                extent: Extent2D {
-                    width: 4,
-                    height: 4,
-                },
+                extent: Extent2D { width: 4, height: 4 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
                 depth: 1,
             })
             .unwrap();
-        assert_eq!(
-            gpu.textures[&tex].vk_format,
-            vk::Format::ASTC_4X4_UNORM_BLOCK
-        );
+        assert_eq!(gpu.textures[&tex].vk_format, vk::Format::ASTC_4X4_UNORM_BLOCK);
         // DXT5: alfa constante 128 (a0=a1, índices 0), cor verde 565.
         let mut blk = vec![0u8; 16];
         blk[0] = 128;
@@ -10333,10 +9492,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 4,
-                height: 4,
-            },
+            extent: Extent2D { width: 4, height: 4 },
             data: blk,
             row_pitch: 16,
             layer: 0,
@@ -10365,12 +9521,8 @@ mod tests {
             data.extend_from_slice(&u.to_le_bytes());
             data.extend_from_slice(&v.to_le_bytes());
         }
-        gpu.submit(GpuCommand::UpdateBuffer {
-            buffer: vb,
-            offset: 0,
-            data,
-        })
-        .unwrap();
+        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
+            .unwrap();
         gpu.submit(GpuCommand::Draw {
             vertex_buffer: vb,
             index_buffer: None,
@@ -10388,12 +9540,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -10415,7 +9561,7 @@ mod tests {
         let (out, pitch) = convert_texture_bytes(TextureFormat::Dxt1, &blk, 8, 4, 4, None);
         assert_eq!(pitch, 16);
         assert_eq!(&out[0..4], &[0, 0, 255, 255]); // BGRA: vermelho opaco
-                                                   // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
+        // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
         let mut blk2 = vec![0u8; 8];
         blk2[0..2].copy_from_slice(&0x0000u16.to_le_bytes());
         blk2[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
@@ -10452,11 +9598,12 @@ mod tests {
         pal[1] = 0x0000_FF00; // G=255 (PALETTEENTRY: R|G<<8|B<<16)
         pal[2] = 0x00FF_0000; // B=255
         let data = [1u8, 2u8];
-        let (out, pitch) = convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, Some(pal));
+        let (out, pitch) =
+            convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, Some(pal));
         assert_eq!(pitch, 8);
         assert_eq!(&out[0..4], &[0, 255, 0, 255]); // BGRA do índice 1 (verde)
         assert_eq!(&out[4..8], &[255, 0, 0, 255]); // BGRA do índice 2 (azul)
-                                                   // Sem paleta: cinza pelo índice.
+        // Sem paleta: cinza pelo índice.
         let (out2, _) = convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, None);
         assert_eq!(&out2[0..4], &[1, 1, 1, 255]);
     }
@@ -10528,12 +9675,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         };
         let black = ClearColor {
             r: 0.0,
@@ -10660,10 +9801,7 @@ mod tests {
             (0, 300, 800, 600)
         );
         // Mesmo aspecto: tela inteira.
-        assert_eq!(
-            VulkanGpu::letterbox_rect(640, 480, 1280, 960),
-            (0, 0, 1280, 960)
-        );
+        assert_eq!(VulkanGpu::letterbox_rect(640, 480, 1280, 960), (0, 0, 1280, 960));
         // Fonte degenerada: destino inteiro (blit antigo).
         assert_eq!(VulkanGpu::letterbox_rect(0, 0, 800, 600), (0, 0, 800, 600));
     }
@@ -10704,18 +9842,6 @@ mod tests {
             .tex_dim(),
             3
         );
-    }
-
-    #[test]
-    fn depth_compare_op_casos() {
-        // Empacotamento: bit0 ZENABLE, bit1 ZWRITEENABLE, bits2-5 ZFUNC.
-        assert_eq!(
-            depth_compare_op(1 | 2 | (4 << 2)),
-            vk::CompareOp::LESS_OR_EQUAL
-        );
-        assert_eq!(depth_compare_op(1 | (2 << 2)), vk::CompareOp::LESS);
-        assert_eq!(depth_compare_op(1 | (8 << 2)), vk::CompareOp::ALWAYS);
-        assert_eq!(depth_compare_op(0), vk::CompareOp::LESS_OR_EQUAL);
     }
 
     #[test]
@@ -10913,12 +10039,6 @@ mod tests {
             texcoord_index: 0x0003_0000, // CAMERASPACEREFLECTIONVECTOR | 0
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -11059,12 +10179,6 @@ mod tests {
             texcoord_index: 0x0004_0000, // SPHEREMAP | 0
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -11182,12 +10296,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
@@ -11276,10 +10384,7 @@ mod tests {
         // Split: o resto continua alocável (first-fit cai no buraco de
         // alinhamento entre x e y, que o split preservou como bloco livre).
         let z = a.alloc(10, 1).unwrap();
-        assert!(
-            z >= x + 100 && z < y,
-            "z no buraco de alinhamento: z={z} x={x} y={y}"
-        );
+        assert!(z >= x + 100 && z < y, "z no buraco de alinhamento: z={z} x={x} y={y}");
         assert!(a.free(z));
         // Coalesce: liberar x+y vizinhos funde num bloco só.
         assert!(a.free(x));
@@ -11318,9 +10423,7 @@ mod tests {
     /// minificação (nível > 0) devolve a cor gerada — não o branco do clear.
     #[test]
     fn anel_reusa_sem_realocar_e_mip_gerado_amostra_cor() {
-        let Some(mut gpu) = headless_gpu() else {
-            return;
-        };
+        let Some(mut gpu) = headless_gpu() else { return };
         let solid = |w: u32, h: u32, bgra: [u8; 4]| -> Vec<u8> {
             let mut v = Vec::with_capacity((w * h * 4) as usize);
             for _ in 0..(w * h) {
@@ -11332,10 +10435,7 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D {
-                    width: 64,
-                    height: 64,
-                },
+                extent: Extent2D { width: 64, height: 64 },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -11346,10 +10446,7 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D {
-                width: 64,
-                height: 64,
-            },
+            extent: Extent2D { width: 64, height: 64 },
             data: solid(64, 64, [0, 0, 255, 255]), // vermelho BGRA
             row_pitch: 256,
             layer: 0,
@@ -11369,10 +10466,7 @@ mod tests {
             let t = gpu
                 .create_texture(TextureDesc {
                     format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                    extent: Extent2D {
-                        width: 32,
-                        height: 32,
-                    },
+                    extent: Extent2D { width: 32, height: 32 },
                     levels: 1,
                     usage: emu_api::gpu::TextureUsage::Sampled,
                     faces: 1,
@@ -11383,10 +10477,7 @@ mod tests {
                 texture: t,
                 mip: 0,
                 offset: (0, 0),
-                extent: Extent2D {
-                    width: 32,
-                    height: 32,
-                },
+                extent: Extent2D { width: 32, height: 32 },
                 data: solid(32, 32, [0, 255, 0, 255]),
                 row_pitch: 128,
                 layer: 0,
@@ -11398,11 +10489,7 @@ mod tests {
         }
         assert_eq!(gpu.staging_ring_allocs, 1, "N uploads sem realocar o anel");
         assert!(gpu.staging_uploads_via_ring >= 17);
-        assert_eq!(
-            gpu.descriptor_pools.len(),
-            1,
-            "sets liberados no destroy reusam o pool"
-        );
+        assert_eq!(gpu.descriptor_pools.len(), 1, "sets liberados no destroy reusam o pool");
 
         // Triângulo minúsculo UV 0..1 sobre a textura 64² vermelha:
         // minificação ~3x => LOD>0 amostrando a cadeia gerada.
@@ -11427,12 +10514,8 @@ mod tests {
             data.extend_from_slice(&u.to_le_bytes());
             data.extend_from_slice(&v.to_le_bytes());
         }
-        gpu.submit(GpuCommand::UpdateBuffer {
-            buffer: vb,
-            offset: 0,
-            data,
-        })
-        .unwrap();
+        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
+            .unwrap();
         gpu.submit(GpuCommand::Draw {
             vertex_buffer: vb,
             index_buffer: None,
@@ -11450,12 +10533,6 @@ mod tests {
             texcoord_index: 0,
             local_viewer: true,
             sampler_state: SAMPLER_STATE_DEFAULT,
-            depth_state: DEPTH_STATE_DEFAULT,
-            stage0_state: STAGE0_STATE_DEFAULT,
-            alpha_test_state: 0,
-            texture_factor: 0xffff_ffff,
-            texture_transform: None,
-            viewport: None,
         })
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();

@@ -43,14 +43,16 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
     a.top == b.top
         && a.control == b.control
         && a.status == b.status
-        && (0..8).all(|i| a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i))
+        && (0..8).all(|i| {
+            a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i)
+        })
 }
 
 pub mod affinity;
 pub mod com;
 pub mod d3d8;
-pub mod d3dx_image;
 pub mod ddraw;
+pub mod d3dx_image;
 pub mod directshow;
 pub mod imalloc;
 
@@ -58,8 +60,10 @@ pub mod imalloc;
 /// `EMU_PROF`): aberturas que acharam o arquivo (`hit`) vs sínteses de WAV
 /// silencioso (`synth`, 1 por caminho distinto — depois da 1ª síntese o
 /// overlay tem o arquivo e as próximas aberturas caem no `hit`).
-static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// `(hit, synth)` do `mmioOpenA` desde o boot.
 pub fn mmio_open_stats() -> (u64, u64) {
@@ -155,7 +159,8 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
     // Contador de inicializações COM (`CoInitialize`/`CoUninitialize`):
     // o apartamento é virtual (nada é inicializado de verdade), mas o
     // contador é real — o segundo `CoInitialize` devolve S_FALSE.
-    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
     fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let reserved = ctx.arg32(0)?;
         if reserved != 0 {
@@ -617,10 +622,10 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             ctx.memory_write_u32(lpck, 0x46464952)?; // 'RIFF'
             ctx.memory_write_u32(lpck + 4, cksize)?;
             ctx.memory_write_u32(lpck + 8, 0x45564157)?; // 'WAVE'
-                                                         // dwDataOffset = 8 (offset do fccType 'WAVE'): o jogo soma +4
-                                                         // para achar o 1º subchunk (12). Com 12, o seek ia para 16 e
-                                                         // a busca do 'data' dessincronizava (lia o tamanho do 'fmt '
-                                                         // como ckid). Ver 0x4bd0e0: mmioSeek(dwDataOffset+4).
+            // dwDataOffset = 8 (offset do fccType 'WAVE'): o jogo soma +4
+            // para achar o 1º subchunk (12). Com 12, o seek ia para 16 e
+            // a busca do 'data' dessincronizava (lia o tamanho do 'fmt '
+            // como ckid). Ver 0x4bd0e0: mmioSeek(dwDataOffset+4).
             ctx.memory_write_u32(lpck + 12, 8)?; // dwDataOffset
             ctx.memory_write_u32(lpck + 16, 0)?; // dwFlags
             return Ok(0);
@@ -1191,9 +1196,7 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(out, obj)?;
         Ok(0)
     }
-    fn sh_get_path_from_id_list_a(
-        ctx: &mut dyn emu_api::hle::HleContext,
-    ) -> emu_api::EmuResult<u32> {
+    fn sh_get_path_from_id_list_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // SHGetPathFromIDListA(pidl, pszPath): raiz do drive.
         let out = ctx.arg32(1)?;
         if out != 0 {
@@ -1228,9 +1231,7 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
 /// "sem informação de versão", como um arquivo sem VS_VERSIONINFO).
 pub fn version_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    fn get_file_version_info_size_a(
-        ctx: &mut dyn emu_api::hle::HleContext,
-    ) -> emu_api::EmuResult<u32> {
+    fn get_file_version_info_size_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(1)?;
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
@@ -1243,7 +1244,11 @@ pub fn version_module() -> emu_api::hle::HleModule {
     fn ver_query_value_a(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0)
     }
-    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+    fn f(
+        name: &'static str,
+        stack_args: u32,
+        handler: emu_api::hle::HleHandler,
+    ) -> HleFunction {
         HleFunction {
             dll: "version.dll",
             name,
@@ -1415,7 +1420,8 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     const WSAEWOULDBLOCK: u32 = 10035;
     const WSAHOST_NOT_FOUND: u32 = 11001;
     const WSAVERNOTSUPPORTED: u32 = 10092;
-    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
 
     fn wsa_inited() -> bool {
         WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -1427,7 +1433,10 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     fn sock_ok(ctx: &dyn emu_api::hle::HleContext, s: u32) -> bool {
         ctx.handle_tag(s) == Some(HandleTag::Other)
     }
-    fn check(ctx: &mut dyn emu_api::hle::HleContext, s: u32) -> emu_api::EmuResult<Option<u32>> {
+    fn check(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        s: u32,
+    ) -> emu_api::EmuResult<Option<u32>> {
         if !wsa_inited() {
             return Ok(Some(WSANOTINITIALISED));
         }
@@ -1436,10 +1445,7 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
         }
         Ok(None)
     }
-    fn write_sockaddr_in(
-        ctx: &mut dyn emu_api::hle::HleContext,
-        name: u32,
-    ) -> emu_api::EmuResult<()> {
+    fn write_sockaddr_in(ctx: &mut dyn emu_api::hle::HleContext, name: u32) -> emu_api::EmuResult<()> {
         // sockaddr_in mínimo: sin_family=AF_INET(2), resto zerado (0.0.0.0:0).
         let mut sa = [0u8; 16];
         sa[0..2].copy_from_slice(&2u16.to_le_bytes());
@@ -2010,7 +2016,9 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(pbstr, newb)?;
         Ok(0) // S_OK
     }
-    fn sys_realloc_string_len(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn sys_realloc_string_len(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
         // SysReAllocStringLen(&bstr, psz, len): como o SysReAllocString,
         // mas copia só `len` unidades de psz.
         let pbstr = ctx.arg32(0)?;
@@ -2058,13 +2066,7 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
                 3 => (lo as i32) as f64,
                 4 => f32::from_bits(lo) as f64,
                 5 => f64::from_bits(((hi as u64) << 32) | lo as u64),
-                11 => {
-                    if lo != 0 {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
+                11 => if lo != 0 { 1.0 } else { 0.0 },
                 _ => 0.0,
             }
         };
@@ -2173,10 +2175,10 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
     fn elem_size(vt: u32) -> u32 {
         // vt sem os bits VT_ARRAY/VT_BYREF/VT_VECTOR.
         match vt & 0x0FFF {
-            16 | 17 => 1,             // VT_I1/VT_UI1
-            2 | 11 | 18 => 2,         // VT_I2/VT_BOOL/VT_UI2
-            5 | 6 | 7 | 20 | 21 => 8, // VT_R8/VT_CY/VT_DATE/VT_I8/VT_UI8
-            12 | 14 => 16,            // VT_VARIANT/VT_DECIMAL
+            16 | 17 => 1,                        // VT_I1/VT_UI1
+            2 | 11 | 18 => 2,                    // VT_I2/VT_BOOL/VT_UI2
+            5 | 6 | 7 | 20 | 21 => 8,            // VT_R8/VT_CY/VT_DATE/VT_I8/VT_UI8
+            12 | 14 => 16,                       // VT_VARIANT/VT_DECIMAL
             _ => 4, // I4/R4/BSTR/DISPATCH/ERROR/UNKNOWN/UI4/INT/UINT/HRESULT/PTR...
         }
     }
@@ -2257,7 +2259,10 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         }
         Ok(rd_u16(ctx, psa)? as u32)
     }
-    fn sa_bound(ctx: &mut dyn emu_api::hle::HleContext, upper: bool) -> emu_api::EmuResult<u32> {
+    fn sa_bound(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        upper: bool,
+    ) -> emu_api::EmuResult<u32> {
         let psa = ctx.arg32(0)?;
         let dim = ctx.arg32(1)?;
         let out = ctx.arg32(2)?;
@@ -2417,7 +2422,11 @@ pub fn msi_module() -> emu_api::hle::HleModule {
     fn msi_get_product_info_w(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
         Ok(1605)
     }
-    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
+    fn f(
+        name: &'static str,
+        stack_args: u32,
+        handler: emu_api::hle::HleHandler,
+    ) -> HleFunction {
         HleFunction {
             dll: "msi.dll",
             name,
@@ -2466,9 +2475,7 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
         let ppfd = ctx.arg32(1)?;
         Ok(if hdc != 0 && ppfd != 0 { 1 } else { 0 })
     }
-    fn wgl_describe_pixel_format(
-        ctx: &mut dyn emu_api::hle::HleContext,
-    ) -> emu_api::EmuResult<u32> {
+    fn wgl_describe_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // (hdc, ipfd, nbytes, ppfd): preenche um PIXELFORMATDESCRIPTOR
         // mínimo (32bpp, double-buffer, OpenGL) se houver buffer.
         let nbytes = ctx.arg32(2)?;
@@ -3243,11 +3250,6 @@ pub struct Machine {
     pub transform_world: [f32; 16],
     pub transform_view: [f32; 16],
     pub transform_projection: [f32; 16],
-    /// Matrizes de textura (`D3DTS_TEXTURE0..7` = 16..23): transformam
-    /// a coordenada gerada (TCI) ou a UV do vértice quando
-    /// `D3DTSS_TEXTURETRANSFORMFLAGS` ≠ DISABLE — é o mapeamento
-    /// projetivo da sombra do Madagascar. Identidade até o jogo setar.
-    pub transform_texture: [[f32; 16]; 8],
     /// Cache de `resolve_transform` (world×view×proj) e de `world×view`:
     /// as matrizes mudam só no `SetTransform`, mas eram recombinadas (2
     /// matmul 4×4) a CADA draw. Chave = bits das matrizes (+ viewport p/ o
@@ -3261,7 +3263,7 @@ pub struct Machine {
     /// Últimas matrizes já logadas no diagnóstico (`SetTransform` só
     /// loga a primeira de cada estado e quando a matriz muda):
     /// (world, view, projection) — `None` = ainda não logada.
-    pub transform_logged: [Option<[f32; 16]>; 11],
+    pub transform_logged: [Option<[f32; 16]>; 3],
     /// Linhas de log de matriz já emitidas (teto: o log não pode
     /// explodir se o jogo mudar a matriz world a cada draw).
     pub transform_log_lines: u64,
@@ -3494,37 +3496,37 @@ fn is_sse_op2(op2: u8) -> bool {
 impl Machine {
     /// Cria uma máquina com memória reservada e HLE mínimo registrado.
 
-    /// Parseia `EMU_FAKE_KEYS` ("inicio:fim:dik,...", dik em hex ou decimal;
-    /// intervalos em instruções do guest, [inicio, fim)).
-    fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
-        let Ok(v) = std::env::var("EMU_FAKE_KEYS") else {
-            return Vec::new();
+/// Parseia `EMU_FAKE_KEYS` ("inicio:fim:dik,...", dik em hex ou decimal;
+/// intervalos em instruções do guest, [inicio, fim)).
+fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
+    let Ok(v) = std::env::var("EMU_FAKE_KEYS") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in v.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut it = part.split(':');
+        let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
+            continue;
         };
-        let mut out = Vec::new();
-        for part in v.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-                continue;
-            }
-            let mut it = part.split(':');
-            let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
-                continue;
-            };
-            let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else {
-                continue;
-            };
-            let c = c.trim();
-            let dik = u8::from_str_radix(c.trim_start_matches("0x"), 16)
-                .or_else(|_| c.parse::<u8>())
-                .ok();
-            if let Some(dik) = dik {
-                if b > a {
-                    out.push((a, b, dik));
-                }
+        let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else {
+            continue;
+        };
+        let c = c.trim();
+        let dik = u8::from_str_radix(c.trim_start_matches("0x"), 16)
+            .or_else(|_| c.parse::<u8>())
+            .ok();
+        if let Some(dik) = dik {
+            if b > a {
+                out.push((a, b, dik));
             }
         }
-        out
     }
+    out
+}
 
     /// DIK (scancode set 1) → (VK, caractere WM_CHAR) p/ teclas comuns
     /// de digitação/navegação. `ch=0` = sem WM_CHAR (só KEYDOWN/UP).
@@ -3534,41 +3536,19 @@ impl Machine {
             0x01 => (0x1B, 0),
             0x39 => (0x20, b' '),
             0x0E => (0x08, 0x08),
-            0x10 => (b'Q', b'q'),
-            0x11 => (b'W', b'w'),
-            0x12 => (b'E', b'e'),
-            0x13 => (b'R', b'r'),
-            0x14 => (b'T', b't'),
-            0x15 => (b'Y', b'y'),
-            0x16 => (b'U', b'u'),
-            0x17 => (b'I', b'i'),
-            0x18 => (b'O', b'o'),
+            0x10 => (b'Q', b'q'), 0x11 => (b'W', b'w'), 0x12 => (b'E', b'e'),
+            0x13 => (b'R', b'r'), 0x14 => (b'T', b't'), 0x15 => (b'Y', b'y'),
+            0x16 => (b'U', b'u'), 0x17 => (b'I', b'i'), 0x18 => (b'O', b'o'),
             0x19 => (b'P', b'p'),
-            0x1E => (b'A', b'a'),
-            0x1F => (b'S', b's'),
-            0x20 => (b'D', b'd'),
-            0x21 => (b'F', b'f'),
-            0x22 => (b'G', b'g'),
-            0x23 => (b'H', b'h'),
-            0x24 => (b'J', b'j'),
-            0x25 => (b'K', b'k'),
-            0x26 => (b'L', b'l'),
-            0x2C => (b'Z', b'z'),
-            0x2D => (b'X', b'x'),
-            0x2E => (b'C', b'c'),
-            0x2F => (b'V', b'v'),
-            0x30 => (b'B', b'b'),
-            0x31 => (b'N', b'n'),
+            0x1E => (b'A', b'a'), 0x1F => (b'S', b's'), 0x20 => (b'D', b'd'),
+            0x21 => (b'F', b'f'), 0x22 => (b'G', b'g'), 0x23 => (b'H', b'h'),
+            0x24 => (b'J', b'j'), 0x25 => (b'K', b'k'), 0x26 => (b'L', b'l'),
+            0x2C => (b'Z', b'z'), 0x2D => (b'X', b'x'), 0x2E => (b'C', b'c'),
+            0x2F => (b'V', b'v'), 0x30 => (b'B', b'b'), 0x31 => (b'N', b'n'),
             0x32 => (b'M', b'm'),
-            0x02 => (b'1', b'1'),
-            0x03 => (b'2', b'2'),
-            0x04 => (b'3', b'3'),
-            0x05 => (b'4', b'4'),
-            0x06 => (b'5', b'5'),
-            0x07 => (b'6', b'6'),
-            0x08 => (b'7', b'7'),
-            0x09 => (b'8', b'8'),
-            0x0A => (b'9', b'9'),
+            0x02 => (b'1', b'1'), 0x03 => (b'2', b'2'), 0x04 => (b'3', b'3'),
+            0x05 => (b'4', b'4'), 0x06 => (b'5', b'5'), 0x07 => (b'6', b'6'),
+            0x08 => (b'7', b'7'), 0x09 => (b'8', b'8'), 0x0A => (b'9', b'9'),
             0x0B => (b'0', b'0'),
             0x48 => (0x26, 0), // ↑ VK_UP
             0x50 => (0x28, 0), // ↓ VK_DOWN
@@ -3672,7 +3652,7 @@ impl Machine {
                         1 => (0x0204, 0x0002), // WM_RBUTTONDOWN, MK_RBUTTON
                         2 => (0x0207, 0x0010), // WM_MBUTTONDOWN, MK_MBUTTON
                         3 | 4 => (
-                            0x020B,                                       // WM_XBUTTONDOWN
+                            0x020B, // WM_XBUTTONDOWN
                             (if i == 3 { 0x0001 } else { 0x0002 }) << 16, // XBUTTON1/2
                         ),
                         _ => continue,
@@ -3989,14 +3969,13 @@ impl Machine {
             transform_world: MAT4_IDENTITY,
             transform_view: MAT4_IDENTITY,
             transform_projection: MAT4_IDENTITY,
-            transform_texture: [MAT4_IDENTITY; 8],
             xform_cache_key: ([0; 16], [0; 16], [0; 16], 0, 0),
             xform_cache_val: MAT4_IDENTITY,
             xform_cache_valid: false,
             wv_cache_key: ([0; 16], [0; 16]),
             wv_cache_val: MAT4_IDENTITY,
             wv_cache_valid: false,
-            transform_logged: [None; 11],
+            transform_logged: [None; 3],
             transform_log_lines: 0,
             viewport: (0, 0, 1024, 768, 0.0, 1.0),
             up_vb_ring: [(None, 0); 4],
@@ -4243,10 +4222,7 @@ impl Machine {
         loop {
             let mut overlap = false;
             for i in 0..pages {
-                if self
-                    .mem
-                    .is_mapped(base.wrapping_add((i * 0x1000) as u32), 1)
-                {
+                if self.mem.is_mapped(base.wrapping_add((i * 0x1000) as u32), 1) {
                     overlap = true;
                     break;
                 }
@@ -4531,9 +4507,7 @@ impl Machine {
         let _ = self.mem.write_u32(self.teb_base + 0x18, self.teb_base);
         // Array TLS na 2ª página do TEB ([TEB+0x2C]); `tls_set` espelha
         // os valores ali para leituras diretas `fs:[2Ch]` do guest.
-        let _ = self
-            .mem
-            .write_u32(self.teb_base + 0x2C, self.teb_base + 0x1000);
+        let _ = self.mem.write_u32(self.teb_base + 0x2C, self.teb_base + 0x1000);
         for (i, v) in self.tls.iter().enumerate().take(1024) {
             let _ = self
                 .mem
@@ -4927,11 +4901,11 @@ impl Machine {
             t.wait_deadline_micros = 0;
             if !sleep_wait {
                 t.regs.eax = 0x102; // WAIT_TIMEOUT
-                                    // Thread única: os regs vivos são `self.regs`, não os
-                                    // salvos — sem isto o WFSO com timeout devolveria
-                                    // WAIT_OBJECT_0 mesmo tendo esperado o tempo todo.
-                                    // Só no modo parede: no determinístico o comportamento
-                                    // atual é o que os controles de regressão conhecem.
+                // Thread única: os regs vivos são `self.regs`, não os
+                // salvos — sem isto o WFSO com timeout devolveria
+                // WAIT_OBJECT_0 mesmo tendo esperado o tempo todo.
+                // Só no modo parede: no determinístico o comportamento
+                // atual é o que os controles de regressão conhecem.
                 if self.wallclock && i == self.cur_thread && self.threads.len() <= 1 {
                     self.regs.eax = 0x102;
                 }
@@ -4957,7 +4931,10 @@ impl Machine {
     fn deadline_may_expire(&self, waiter: usize) -> bool {
         let blocked_at = self.threads[waiter].wait_blocked_at_switch;
         self.threads.iter().enumerate().all(|(i, t)| {
-            i == waiter || t.state != 0 || t.suspend_count != 0 || t.last_ran_at_switch > blocked_at
+            i == waiter
+                || t.state != 0
+                || t.suspend_count != 0
+                || t.last_ran_at_switch > blocked_at
         })
     }
 
@@ -5035,8 +5012,7 @@ impl Machine {
         self.gpu.as_ref()?.present_status()
     }
 
-    pub fn enable_jit(&mut self, on: bool) {
-        if on {
+    pub fn enable_jit(&mut self, on: bool) {        if on {
             let mut jit = emu_cpu_jit::Jit::new();
             jit.enable(true);
             if jit.is_enabled() {
@@ -5156,23 +5132,19 @@ impl Machine {
             }
             // Poke de diagnóstico com atraso (`EMU_POKE_AT=<insn>:<addr>:<valor>`):
             // escreve um u32 no guest quando o contador de instruções atinge
-            // `insn` (uma vez por entrada). Diagnóstico (loaderloop): o
-            // contador é o total do processo (`self.instructions`, como o
-            // mem_dump), não o da fatia de run() — com EMU_SCREENSHOT_EVERY
-            // o run() é fatiado e um poke em 6B nunca disparava. Disparo
-            // por cabeça ordenada (o parse ordena): o partition O(n) por
-            // iteração deixava o interpretador ~5x mais lento com 100
-            // pokes periódicos.
-            while let Some(&(at, _, _)) = self.poke_at.first() {
-                if self.instructions < at {
-                    break;
-                }
-                let (_, addr, val) = self.poke_at.remove(0);
-                if self.mem.write_u32(addr, val).is_ok() {
-                    eprintln!(
-                        "POKE_AT insn={}: [{addr:#010x}] = {val:#010x}",
-                        self.instructions
-                    );
+            // `insn` (uma vez por entrada). O contador é o desta chamada a
+            // run() — no modo headless é uma única chamada com o orçamento
+            // total, então `insn` é o total desde o início do processo.
+            if !self.poke_at.is_empty() {
+                let (due, later): (Vec<_>, Vec<_>) = self
+                    .poke_at
+                    .drain(..)
+                    .partition(|(at, _, _)| *at <= executed);
+                self.poke_at = later;
+                for (_, addr, val) in due {
+                    if self.mem.write_u32(addr, val).is_ok() {
+                        eprintln!("POKE_AT insn={executed}: [{addr:#010x}] = {val:#010x}");
+                    }
                 }
             }
             // Pump de eventos injetado (`EMU_PUMP=addr:arg1:arg2:every:start`): chama
@@ -5193,7 +5165,10 @@ impl Machine {
                     match self.call_guest(addr, &args) {
                         Ok(r) => {
                             if r != 0 {
-                                eprintln!("[pump] insn={} {addr:#x} -> {r:#x}", self.instructions);
+                                eprintln!(
+                                    "[pump] insn={} {addr:#x} -> {r:#x}",
+                                    self.instructions
+                                );
                             }
                         }
                         Err(e) => {
@@ -5279,7 +5254,8 @@ impl Machine {
                                     if !active.contains(&dik) {
                                         if let Some((vk, _)) = Self::dik_to_vk_char(dik) {
                                             let lp = 1 | ((dik as u32) << 16) | 0xC000_0000;
-                                            self.msg_queue.push_back((hwnd, 0x0101, vk as u32, lp));
+                                            self.msg_queue
+                                                .push_back((hwnd, 0x0101, vk as u32, lp));
                                         }
                                     }
                                 }
@@ -5346,29 +5322,30 @@ impl Machine {
                         // (no JIT, block chaining esconde a maioria; a primeira
                         // vista ainda data o início da fase).
                         if tp.1 == 1 {
-                            eprintln!("[trap-first] {:#010x} insn={}", tp.0, self.instructions);
-                        }
-                        // Log por hit só com EMU_TRAP_LOG=1: sem isso o
-                        // multi-trap é silencioso de verdade (contagem no
-                        // status). Logar toda entrada num trap quente
-                        // (ex.: morph 0x597fc0) gera dezenas de MB e
-                        // distorce o ritmo do run.
-                        static TRAP_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                        if *TRAP_LOG.get_or_init(|| std::env::var("EMU_TRAP_LOG").is_ok()) {
-                            let ret = self.mem.read_u32(self.regs.esp).unwrap_or(0);
-                            let dict = self
-                                .mem
-                                .read_u32(self.regs.esp.wrapping_add(4))
-                                .unwrap_or(0);
-                            let idx = self
-                                .mem
-                                .read_u32(self.regs.esp.wrapping_add(8))
-                                .unwrap_or(0);
                             eprintln!(
-                                "[trap-hit] {:#010x} insn={} n={} dict={:#010x} idx={} ret={:#010x}",
-                                tp.0, self.instructions, tp.1, dict, idx, ret
+                                "[trap-first] {:#010x} insn={}",
+                                tp.0, self.instructions
                             );
                         }
+                        // Rodada 5: data TODAS as entradas observadas (a
+                        // distribuição no tempo revela a fase da rajada no JIT).
+                        // Os args estão NA PILHA ([esp+4]=dict, [esp+8]=index):
+                        // ecx/edx no entry são lixo do chamador (o 1º log
+                        // registrou edx=0xCDCDCDCD). Inclui o ret, para
+                        // distinguir QUAL recurso está sendo buscado.
+                        let ret = self.mem.read_u32(self.regs.esp).unwrap_or(0);
+                        let dict = self
+                            .mem
+                            .read_u32(self.regs.esp.wrapping_add(4))
+                            .unwrap_or(0);
+                        let idx = self
+                            .mem
+                            .read_u32(self.regs.esp.wrapping_add(8))
+                            .unwrap_or(0);
+                        eprintln!(
+                            "[trap-hit] {:#010x} insn={} n={} dict={:#010x} idx={} ret={:#010x}",
+                            tp.0, self.instructions, tp.1, dict, idx, ret
+                        );
                     }
                 }
             }
@@ -5391,12 +5368,12 @@ impl Machine {
                 self.thunk_cache_val.clone()
             } else {
                 let v = if self.regs.eip.wrapping_sub(crate::thunks::THUNK_BASE)
-                    < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
-                {
-                    self.thunks.lookup(self.regs.eip)
-                } else {
-                    None
-                };
+                        < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
+                    {
+                        self.thunks.lookup(self.regs.eip)
+                    } else {
+                        None
+                    };
                 self.thunk_cache_eip = self.regs.eip;
                 self.thunk_cache_val = v.clone();
                 v
@@ -5560,7 +5537,8 @@ impl Machine {
                                         .unwrap_or(true)
                                 {
                                     pages = self.mem.mapped_page_list();
-                                    self.mem.snapshot_pages(&pages, &mut self.verify_snap_buf);
+                                    self.mem
+                                        .snapshot_pages(&pages, &mut self.verify_snap_buf);
                                 } else if !self.verify_noskip_snap {
                                     pages = self.mem.snapshot_scoped(
                                         self.regs.esp,
@@ -5608,7 +5586,10 @@ impl Machine {
                                 .unwrap_or(false);
                             if skip_cmp {
                                 self.verify_skipped += 1;
-                                if self.verify_noskip_skip_eips.contains(&jit_before.eip) {
+                                if self
+                                    .verify_noskip_skip_eips
+                                    .contains(&jit_before.eip)
+                                {
                                     // Falso positivo já classificado: segue
                                     // com o estado pós-JIT, sem restaurar
                                     // nem replay.
@@ -5628,7 +5609,8 @@ impl Machine {
                                     // Restaura a memória pré-JIT e compara
                                     // mesmo assim (variante noskip, com
                                     // escopo ou integral).
-                                    let pages = std::mem::take(&mut self.verify_snap_pages);
+                                    let pages =
+                                        std::mem::take(&mut self.verify_snap_pages);
                                     let buf = std::mem::take(&mut self.verify_snap_buf);
                                     self.mem.restore_pages(&pages, &buf);
                                     self.verify_snap_pages = pages;
@@ -5683,7 +5665,11 @@ impl Machine {
                                 let mut logged =
                                     ReplayLogMem::new(&mut self.mem as &mut dyn GuestMemory);
                                 while guard < covered {
-                                    if self.interp.step(&mut self.regs, &mut logged).is_err() {
+                                    if self
+                                        .interp
+                                        .step(&mut self.regs, &mut logged)
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                     guard += 1;
@@ -5723,7 +5709,8 @@ impl Machine {
                                 let _ = self.mem.write(*addr, &old[..*len as usize]);
                             }
                             if snapshotted {
-                                let pages = std::mem::take(&mut self.verify_snap_pages);
+                                let pages =
+                                    std::mem::take(&mut self.verify_snap_pages);
                                 let buf = std::mem::take(&mut self.verify_post_buf);
                                 self.mem.restore_pages(&pages, &buf);
                                 self.verify_snap_pages = pages;
@@ -5744,8 +5731,12 @@ impl Machine {
                                     // é feita depois, pelo desmontado do
                                     // bloco.
                                     self.verify_collected += 1;
-                                    if !self.verify_noskip_skip_eips.contains(&jit_before.eip) {
-                                        self.verify_noskip_skip_eips.push(jit_before.eip);
+                                    if !self
+                                        .verify_noskip_skip_eips
+                                        .contains(&jit_before.eip)
+                                    {
+                                        self.verify_noskip_skip_eips
+                                            .push(jit_before.eip);
                                     }
                                     self.regs = jit_after;
                                     self.interp.fpu = jit_fpu_after;
@@ -5981,14 +5972,19 @@ impl Machine {
                                     // [ebp-0x1c] = capacidade.
                                     let ebp = self.regs.ebp;
                                     let this = self.mem.read_u32(ebp.wrapping_add(8)).unwrap_or(0);
-                                    let key =
-                                        self.mem.read_u32(ebp.wrapping_sub(0x2c)).unwrap_or(0);
-                                    let cap =
-                                        self.mem.read_u32(ebp.wrapping_sub(0x1c)).unwrap_or(0);
-                                    let stride =
-                                        self.mem.read_u32(this.wrapping_add(0x24)).unwrap_or(0);
-                                    let used =
-                                        self.mem.read_u32(this.wrapping_add(0x28)).unwrap_or(0);
+                                    let key = self
+                                        .mem
+                                        .read_u32(ebp.wrapping_sub(0x2c))
+                                        .unwrap_or(0);
+                                    let cap = self
+                                        .mem
+                                        .read_u32(ebp.wrapping_sub(0x1c))
+                                        .unwrap_or(0);
+                                    let stride = self.mem.read_u32(this.wrapping_add(0x24)).unwrap_or(0);
+                                    let used = self
+                                        .mem
+                                        .read_u32(this.wrapping_add(0x28))
+                                        .unwrap_or(0);
                                     let mut found = false;
                                     let mut slots = String::new();
                                     if cap > 0 && cap < 4096 {
@@ -5996,8 +5992,7 @@ impl Machine {
                                             let ea = this
                                                 .wrapping_add(0x4c)
                                                 .wrapping_add(k.wrapping_mul(stride));
-                                            let ek =
-                                                self.mem.read_u32(ea.wrapping_add(4)).unwrap_or(0);
+                                            let ek = self.mem.read_u32(ea.wrapping_add(4)).unwrap_or(0);
                                             if ek == key {
                                                 found = true;
                                             }
@@ -6120,7 +6115,8 @@ impl Machine {
                     self.instructions += 1;
                     // Amostragem de EIP (EMU_EIP_SAMPLE=N): localiza loops
                     // quentes sem log por instrução.
-                    if self.eip_sample_every != 0 && self.instructions % self.eip_sample_every == 0
+                    if self.eip_sample_every != 0
+                        && self.instructions % self.eip_sample_every == 0
                     {
                         *self
                             .eip_hist
@@ -6330,10 +6326,7 @@ impl Machine {
             }
         }
         if !self.eip_trace.is_empty() {
-            eprintln!(
-                "--- janela de EIP ({} instruções) ---",
-                self.eip_trace.len()
-            );
+            eprintln!("--- janela de EIP ({} instruções) ---", self.eip_trace.len());
             let mut line = String::new();
             for (i, e) in self.eip_trace.iter().enumerate() {
                 line.push_str(&format!("{e:#07x}"));
@@ -6553,9 +6546,7 @@ impl Machine {
             return None;
         }
         let mut op2 = [0u8; 1];
-        self.mem
-            .read(self.regs.eip.wrapping_add(1), &mut op2)
-            .ok()?;
+        self.mem.read(self.regs.eip.wrapping_add(1), &mut op2).ok()?;
         Some(format!("two_byte:{:02x}", op2[0]))
     }
 
@@ -6573,9 +6564,7 @@ impl Machine {
             _ => return None,
         };
         let mut modrm = [0u8; 1];
-        self.mem
-            .read(self.regs.eip.wrapping_add(1), &mut modrm)
-            .ok()?;
+        self.mem.read(self.regs.eip.wrapping_add(1), &mut modrm).ok()?;
         Some(format!("{tag}:{}", (modrm[0] >> 3) & 7))
     }
 
@@ -6596,9 +6585,7 @@ impl Machine {
             }
             0x66 => {
                 let mut rest = [0u8; 2];
-                self.mem
-                    .read(self.regs.eip.wrapping_add(1), &mut rest)
-                    .ok()?;
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
                 if rest[0] == 0x0F {
                     Some(format!("66:0f{:02x}", rest[1]))
                 } else {
@@ -6616,9 +6603,7 @@ impl Machine {
                 // So chega aqui quando o detalhe SSE devolveu None (ops
                 // scalar/string nao detalhadas): rankeia o fallback.
                 let mut rest = [0u8; 2];
-                self.mem
-                    .read(self.regs.eip.wrapping_add(1), &mut rest)
-                    .ok()?;
+                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
                 if rest[0] == 0x0F {
                     Some(format!("{op:02x}:0f{:02x}", rest[1]))
                 } else {
@@ -6716,12 +6701,9 @@ impl Machine {
                 gpu
             );
             let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
-            by.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+            by.sort_by(|a, b| b.1.1.cmp(&a.1.1));
             for (name, (calls, ns)) in by.iter().take(15) {
-                eprintln!(
-                    "  [prof-hle] {name:44} calls={calls} {:.2}s",
-                    *ns as f64 / 1e9
-                );
+                eprintln!("  [prof-hle] {name:44} calls={calls} {:.2}s", *ns as f64 / 1e9);
             }
             // Chamadas que pacem o loop / relógio do guest (diagnóstico
             // perf3, H5): quantas vezes o jogo dorme/espera/lê o relógio.
@@ -6785,12 +6767,17 @@ impl Machine {
                 );
                 // Concentração dos loads absolutos (top 20 endereços
                 // guest por nº de sítios — estático, não dinâmico).
-                let mut labs: Vec<(u32, u64)> =
-                    j.labs_addr_stats().iter().map(|(&a, &n)| (a, n)).collect();
+                let mut labs: Vec<(u32, u64)> = j
+                    .labs_addr_stats()
+                    .iter()
+                    .map(|(&a, &n)| (a, n))
+                    .collect();
                 labs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                 labs.truncate(20);
-                let labs_s: Vec<String> =
-                    labs.iter().map(|(a, n)| format!("0x{a:08x}x{n}")).collect();
+                let labs_s: Vec<String> = labs
+                    .iter()
+                    .map(|(a, n)| format!("0x{a:08x}x{n}"))
+                    .collect();
                 eprintln!(
                     "[labsaddrs] distinct={} top20={}",
                     j.labs_addr_stats().len(),
@@ -6848,14 +6835,17 @@ impl Machine {
                 let bh = j.blockhist_stats();
                 if !bh.is_empty() {
                     let total_exec: u64 = bh.iter().map(|b| b.3).sum();
-                    let total_words: u64 = bh.iter().map(|b| (b.1 / 4) as u64).sum();
+                    let total_words: u64 =
+                        bh.iter().map(|b| (b.1 / 4) as u64).sum();
                     let exec_blocks = bh.iter().filter(|b| b.3 > 0).count();
                     let top10: u64 = bh.iter().take(10).map(|b| b.3).sum();
                     let top20: u64 = bh.iter().take(20).map(|b| b.3).sum();
                     let top_s: Vec<String> = bh
                         .iter()
                         .take(20)
-                        .map(|(eip, len, insn, n, _)| format!("0x{eip:08x}x{n}w{}i{insn}", len / 4))
+                        .map(|(eip, len, insn, n, _)| {
+                            format!("0x{eip:08x}x{n}w{}i{insn}", len / 4)
+                        })
                         .collect();
                     eprintln!(
                         "[blockhist] blocks={} executed={} exec_total={} top10={} top20={} words={} top20={}",
@@ -7153,14 +7143,8 @@ impl Machine {
         {
             let mut line = String::from("[status] handlers:");
             for i in 0..0x1cu32 {
-                let f = self
-                    .mem
-                    .read_u32(dd.wrapping_add(0x44 + i * 8))
-                    .unwrap_or(0);
-                let id = self
-                    .mem
-                    .read_u32(dd.wrapping_add(0x48 + i * 8))
-                    .unwrap_or(0);
+                let f = self.mem.read_u32(dd.wrapping_add(0x44 + i * 8)).unwrap_or(0);
+                let id = self.mem.read_u32(dd.wrapping_add(0x48 + i * 8)).unwrap_or(0);
                 if f != 0 {
                     line.push_str(&format!(" [{i}]={f:#x}/id{id:#x}"));
                 }
@@ -7187,7 +7171,9 @@ impl Machine {
             let b = self.mem.read_u32(0x60b078).unwrap_or(0);
             let c = self.mem.read_u32(0x60b07c).unwrap_or(0);
             let hwnd = self.mem.read_u32(0x62ce74).unwrap_or(0);
-            eprintln!("[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}");
+            eprintln!(
+                "[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}"
+            );
             // Hooks de mensagem do engine (usados no WndProc) e a base do mundo.
             let h1 = self.mem.read_u32(0x5ca218).unwrap_or(0);
             let h2 = self.mem.read_u32(0x5ca21c).unwrap_or(0);
@@ -7284,11 +7270,7 @@ impl Machine {
         }
         // Retornos dos Present (diagnóstico EMU_PRESENT_RET): acumulado.
         if !self.present_ret_hist.is_empty() {
-            let mut v: Vec<(u32, u64)> = self
-                .present_ret_hist
-                .iter()
-                .map(|(k, c)| (*k, *c))
-                .collect();
+            let mut v: Vec<(u32, u64)> = self.present_ret_hist.iter().map(|(k, c)| (*k, *c)).collect();
             v.sort_by_key(|(_, c)| !c);
             let mut line = String::from("[status] prests:");
             for (r, count) in v.iter().take(8) {
@@ -7319,7 +7301,8 @@ impl Machine {
         // plano mas o cursor cresce, é fragmentação da free-list.
         let live_bytes: u64 = self.alloc_sizes.values().map(|&s| s as u64).sum();
         let free_bytes: u64 = self.free_blocks.values().map(|&s| s as u64).sum();
-        let mut live_com: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        let mut live_com: std::collections::HashMap<&str, u64> =
+            std::collections::HashMap::new();
         for o in &self.com.objects {
             if o.refcount > 0 {
                 *live_com.entry(o.kind).or_default() += 1;
@@ -7505,7 +7488,10 @@ impl Machine {
             crate::imalloc::dispatch(self, index, this, &args)?
         } else if matches!(
             kind,
-            "IDirectDraw7" | "IDirectDrawSurface7" | "IDirectDrawClipper" | "IDirectDrawPalette"
+            "IDirectDraw7"
+                | "IDirectDrawSurface7"
+                | "IDirectDrawClipper"
+                | "IDirectDrawPalette"
         ) {
             // DirectDraw mínimo (ddraw.rs): dispatch próprio, como o IMalloc.
             crate::ddraw::dispatch(self, kind, index, this, &args)?
@@ -7940,7 +7926,8 @@ impl HleContext for Machine {
         let deadline = if timeout_ms == 0xFFFF_FFFF {
             0
         } else {
-            self.now_micros().saturating_add(timeout_ms as u64 * 1000)
+            self.now_micros()
+                .saturating_add(timeout_ms as u64 * 1000)
         };
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
@@ -7962,11 +7949,9 @@ impl HleContext for Machine {
             // tomado. Só adianta quando ninguém mais pode rodar (aí o
             // sono é o único progresso possível, ex.: waits por timeout
             // em jogo de thread única).
-            let other_ready = self
-                .threads
-                .iter()
-                .enumerate()
-                .any(|(i, t)| i != self.cur_thread && t.state == 0 && t.suspend_count == 0);
+            let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
+                i != self.cur_thread && t.state == 0 && t.suspend_count == 0
+            });
             let cur_runnable = self
                 .threads
                 .get(self.cur_thread)
@@ -8001,11 +7986,9 @@ impl HleContext for Machine {
             return;
         }
         let capped = micros.min(60_000_000);
-        let other_ready = self
-            .threads
-            .iter()
-            .enumerate()
-            .any(|(i, t)| i != self.cur_thread && t.state == 0 && t.suspend_count == 0);
+        let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
+            i != self.cur_thread && t.state == 0 && t.suspend_count == 0
+        });
         let cur_runnable = self
             .threads
             .get(self.cur_thread)
@@ -8293,24 +8276,24 @@ impl HleContext for Machine {
                 };
                 if let Some((dll, func)) = thunk_hit {
                     {
-                        let prof_t0 = if self.prof_enabled {
-                            Some(std::time::Instant::now())
-                        } else {
-                            None
-                        };
-                        let r = self.call_hle(&dll, &func);
-                        if let Some(t) = prof_t0 {
-                            let ns = t.elapsed().as_nanos() as u64;
-                            self.prof_hle_ns += ns;
-                            let e = self
-                                .prof_hle_by_func
-                                .entry(format!("{dll}!{func}"))
-                                .or_insert((0, 0));
-                            e.0 += 1;
-                            e.1 += ns;
-                        }
-                        r?;
+                    let prof_t0 = if self.prof_enabled {
+                        Some(std::time::Instant::now())
+                    } else {
+                        None
+                    };
+                    let r = self.call_hle(&dll, &func);
+                    if let Some(t) = prof_t0 {
+                        let ns = t.elapsed().as_nanos() as u64;
+                        self.prof_hle_ns += ns;
+                        let e = self
+                            .prof_hle_by_func
+                            .entry(format!("{dll}!{func}"))
+                            .or_insert((0, 0));
+                        e.0 += 1;
+                        e.1 += ns;
                     }
+                    r?;
+                }
                     continue;
                 }
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
@@ -8374,21 +8357,21 @@ impl HleContext for Machine {
                     }
                 }
                 let prof_t0 = if self.prof_enabled {
-                    Some(std::time::Instant::now())
-                } else {
-                    None
-                };
-                let step_res = self.interp.step(&mut self.regs, &mut self.mem);
-                if let Some(t) = prof_t0 {
-                    self.prof_interp_ns += t.elapsed().as_nanos() as u64;
-                }
-                // Contabilidade F8: o passo do interpretador dentro da chamada
-                // também conta (só passos concluídos; fault aborta a chamada).
-                if step_res.is_ok() {
-                    self.instructions += 1;
-                    self.guest_insn += 1;
-                }
-                match step_res {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let step_res = self.interp.step(&mut self.regs, &mut self.mem);
+            if let Some(t) = prof_t0 {
+                self.prof_interp_ns += t.elapsed().as_nanos() as u64;
+            }
+            // Contabilidade F8: o passo do interpretador dentro da chamada
+            // também conta (só passos concluídos; fault aborta a chamada).
+            if step_res.is_ok() {
+                self.instructions += 1;
+                self.guest_insn += 1;
+            }
+            match step_res {
                     Ok(StepResult::Continue) => {}
                     Ok(other) => {
                         self.regs.eip = saved_eip;
@@ -8884,8 +8867,8 @@ mod opstats_tests {
     #[test]
     fn is_sse_op2_cobre_os_bracos_do_decode_sse() {
         for op2 in [
-            0x10, 0x11, 0x28, 0x2C, 0x2E, 0x58, 0x5D, 0x5F, 0x6F, 0x70, 0xAE, 0xC6, 0xD1, 0xEF,
-            0xF6, 0xFB,
+            0x10, 0x11, 0x28, 0x2C, 0x2E, 0x58, 0x5D, 0x5F, 0x6F, 0x70, 0xAE, 0xC6, 0xD1,
+            0xEF, 0xF6, 0xFB,
         ] {
             assert!(is_sse_op2(op2), "op2 {op2:#04x} devia ser SSE");
         }
@@ -9019,21 +9002,12 @@ mod wsock_oleaut_tests {
         let swapped = call(&mut m, "wsock32.dll", "htons", &[0x1234]);
         assert_eq!(swapped, 0x3412);
         assert_eq!(call(&mut m, "wsock32.dll", "ntohs", &[swapped]), 0x1234);
-        assert_eq!(
-            call(&mut m, "wsock32.dll", "htonl", &[0x1234_5678]),
-            0x7856_3412
-        );
-        assert_eq!(
-            call(&mut m, "wsock32.dll", "ntohl", &[0x7856_3412]),
-            0x1234_5678
-        );
+        assert_eq!(call(&mut m, "wsock32.dll", "htonl", &[0x1234_5678]), 0x7856_3412);
+        assert_eq!(call(&mut m, "wsock32.dll", "ntohl", &[0x7856_3412]), 0x1234_5678);
 
         // WSAStartup escreve WSADATA com wVersion 2.2.
         let wsadata = m.guest_alloc(512, 8);
-        assert_eq!(
-            call(&mut m, "wsock32.dll", "WSAStartup", &[0x0101, wsadata]),
-            0
-        );
+        assert_eq!(call(&mut m, "wsock32.dll", "WSAStartup", &[0x0101, wsadata]), 0);
         assert_eq!(rd16(&mut m, wsadata), 0x0202);
         let mut desc = [0u8; 11];
         m.memory_read_buf(wsadata + 4, &mut desc).unwrap();
@@ -9055,10 +9029,7 @@ mod wsock_oleaut_tests {
         m.memory_write_u32(set + 4, sock).unwrap();
         m.memory_write_u32(set + 8, 999).unwrap();
         assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[sock, set]), 1);
-        assert_eq!(
-            call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[12345, set]),
-            0
-        );
+        assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[12345, set]), 0);
 
         // gethostname.
         let host = m.guest_alloc(64, 1);
@@ -9083,10 +9054,7 @@ mod wsock_oleaut_tests {
 
         // closesocket válido, depois inválido com WSANOTNITSOCK.
         assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0);
-        assert_eq!(
-            call(&mut m, "wsock32.dll", "closesocket", &[sock]),
-            0xFFFF_FFFF
-        );
+        assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0xFFFF_FFFF);
         assert_eq!(call(&mut m, "wsock32.dll", "WSAGetLastError", &[]), 10038);
 
         // ord#116 == WSACleanup (spec do Wine): zera o refcount.
@@ -9107,10 +9075,7 @@ mod wsock_oleaut_tests {
         assert_ne!(bstr, 0);
         assert_eq!(rd32(&mut m, bstr - 4), 10);
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr]), 5);
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "SysStringByteLen", &[bstr]),
-            10
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringByteLen", &[bstr]), 10);
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[0]), 0);
 
         // SysAllocStringLen(NULL, 3): 3 unidades zeradas.
@@ -9123,10 +9088,7 @@ mod wsock_oleaut_tests {
         let slot = m.guest_alloc(4, 4);
         m.memory_write_u32(slot, bstr).unwrap();
         let src2 = wr_wide(&mut m, "hi!");
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "SysReAllocString", &[slot, src2]),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SysReAllocString", &[slot, src2]), 0);
         let bstr2 = rd32(&mut m, slot);
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr2]), 3);
         call(&mut m, "oleaut32.dll", "SysFreeString", &[bstr2]);
@@ -9155,10 +9117,7 @@ mod wsock_oleaut_tests {
         call(&mut m, "oleaut32.dll", "VariantInit", &[vdst]);
         m.memory_write_buf(vsrc, &3u16.to_le_bytes()).unwrap(); // VT_I4
         m.memory_write_u32(vsrc + 8, 42).unwrap();
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "VariantCopy", &[vdst, vsrc]),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "VariantCopy", &[vdst, vsrc]), 0);
         assert_eq!(rd16(&mut m, vdst), 3);
         assert_eq!(rd32(&mut m, vdst + 8), 42);
     }
@@ -9178,27 +9137,13 @@ mod wsock_oleaut_tests {
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetDim", &[psa]), 2);
 
         let out = m.guest_alloc(4, 4);
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "SafeArrayGetLBound", &[psa, 2, out]),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetLBound", &[psa, 2, out]), 0);
         assert_eq!(rd32(&mut m, out), 5);
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "SafeArrayGetUBound", &[psa, 2, out]),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetUBound", &[psa, 2, out]), 0);
         assert_eq!(rd32(&mut m, out), 8);
 
         let pvslot = m.guest_alloc(4, 4);
-        assert_eq!(
-            call(
-                &mut m,
-                "oleaut32.dll",
-                "SafeArrayAccessData",
-                &[psa, pvslot]
-            ),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayAccessData", &[psa, pvslot]), 0);
         let data = rd32(&mut m, pvslot);
         assert_ne!(data, 0);
 
@@ -9206,23 +9151,12 @@ mod wsock_oleaut_tests {
         let idx = m.guest_alloc(8, 4);
         m.memory_write_u32(idx, 1).unwrap();
         m.memory_write_u32(idx + 4, 6).unwrap();
-        assert_eq!(
-            call(
-                &mut m,
-                "oleaut32.dll",
-                "SafeArrayPtrOfIndex",
-                &[psa, idx, pvslot]
-            ),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayPtrOfIndex", &[psa, idx, pvslot]), 0);
         assert_eq!(rd32(&mut m, pvslot), data + 20);
         m.memory_write_u32(data + 20, 777).unwrap();
         assert_eq!(rd32(&mut m, data + 20), 777);
 
-        assert_eq!(
-            call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]),
-            0
-        );
+        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]), 0);
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayDestroy", &[psa]), 0);
     }
 }
