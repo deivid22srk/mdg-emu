@@ -11,7 +11,7 @@
 pub use emu_api as api;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// Analógico esquerdo — espelha `EmuInput.STICK_LEFT`.
@@ -32,9 +32,57 @@ pub const START: u32 = 9;
 pub const SELECT: u32 = 10;
 pub const SHOULDER_L: u32 = 11;
 pub const SHOULDER_R: u32 = 12;
+/// Novos controles (DirectInput real, A2): os gatilhos e os clicks de
+/// stick ganham IDs próprios — antes os gatilhos físicos colapsavam em
+/// SHOULDER_L/R digitais. `EmuInput.kt` espelha (manter sincronizado).
+pub const STICK_CLICK_L: u32 = 13;
+pub const STICK_CLICK_R: u32 = 14;
+pub const TRIGGER_L: u32 = 15;
+pub const TRIGGER_R: u32 = 16;
 
-/// Número de slots de botão (IDs 0..BUTTON_COUNT).
-const BUTTON_COUNT: usize = 16;
+/// Número de slots de botão (IDs 0..BUTTON_COUNT). 32 = alvo do critério
+/// A2 (≥16, alvo 32): `rgbButtons` do `DIJOYSTATE2` expõe os 32 objetos;
+/// os IDs acima de 16 ficam sem produtor até a UI/mapeamentos os usarem.
+const BUTTON_COUNT: usize = 32;
+
+/// Mapeamento dos botões do gamepad virtual para os índices de
+/// `rgbButtons` do `DIJOYSTATE2`. Os índices 0..11 são o contrato que o
+/// Madagascar já vincula (NÃO reordenar); 12..15 são os controles novos
+/// (L3/R3/LT/RT); 16..31 expostos mas sem produtor (estado liberado).
+const JOY_BUTTON_MAP: [u32; 32] = [
+    DPAD_UP,
+    DPAD_DOWN,
+    DPAD_LEFT,
+    DPAD_RIGHT,
+    BUTTON_A,
+    BUTTON_B,
+    BUTTON_X,
+    BUTTON_Y,
+    START,
+    SELECT,
+    SHOULDER_L,
+    SHOULDER_R,
+    STICK_CLICK_L,
+    STICK_CLICK_R,
+    TRIGGER_L,
+    TRIGGER_R,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
 
 /// Tamanho do estado do teclado DirectInput (um byte por scan-code DIK).
 const KEYBOARD_STATE_SIZE: usize = 256;
@@ -45,13 +93,6 @@ const JOY_STATE_SIZE: usize = 272;
 /// Escala dos eixos do joystick: o `DIPROP_RANGE` padrão do DirectInput
 /// é [-1000, 1000]; o jogo (RenderWare) lê os eixos nessa escala.
 const JOY_AXIS_RANGE: f32 = 1000.0;
-
-/// Mapeamento dos botões do gamepad virtual para os índices de
-/// `rgbButtons` do `DIJOYSTATE2`: D-pad, A/B/X/Y, Start/Select, ombros.
-const JOY_BUTTON_MAP: [u32; 12] = [
-    DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y, START,
-    SELECT, SHOULDER_L, SHOULDER_R,
-];
 
 /// Ponte gamepad → teclado: os botões do gamepad virtual também aparecem
 /// como teclas no estado do teclado (256B).
@@ -103,6 +144,70 @@ static LEFT_Y: AtomicU32 = AtomicU32::new(0);
 static RIGHT_X: AtomicU32 = AtomicU32::new(0);
 static RIGHT_Y: AtomicU32 = AtomicU32::new(0);
 static BUTTONS: Mutex<[bool; BUTTON_COUNT]> = Mutex::new([false; BUTTON_COUNT]);
+
+/// Modo de saída do gamepad virtual (A11): o que o estado canônico
+/// alimenta além do dispositivo DirectInput. Espelha o seletor do app
+/// (`GamepadOutputRouter`); o padrão é Gamepad (missão: DirectInput é o
+/// caminho padrão, teclado é modo explícito).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum PadOutputMode {
+    /// Gamepad (DirectInput): o pad alimenta SÓ o dispositivo
+    /// DirectInput — nenhuma tecla acende (A7: zero eventos de teclado).
+    #[default]
+    Gamepad = 0,
+    /// Teclado/Mouse (legado): além do DirectInput, botões/eixos acendem
+    /// as teclas mapeadas (`PAD_TO_KEY`/setas) — modo explícito para
+    /// jogos dirigidos a teclado (ex.: o menu do Antz).
+    KeyboardMouse = 1,
+}
+
+static PAD_OUTPUT_MODE: AtomicU8 = AtomicU8::new(PadOutputMode::Gamepad as u8);
+
+/// Define o modo de saída do gamepad (valores fora do enum são ignorados).
+pub fn set_pad_output_mode(mode: PadOutputMode) {
+    PAD_OUTPUT_MODE.store(mode as u8, Ordering::Relaxed);
+}
+
+/// Modo de saída atual do gamepad.
+pub fn pad_output_mode() -> PadOutputMode {
+    match PAD_OUTPUT_MODE.load(Ordering::Relaxed) {
+        1 => PadOutputMode::KeyboardMouse,
+        _ => PadOutputMode::Gamepad,
+    }
+}
+
+/// Presença do Virtual Gamepad (hot-plug, A8): `false` = o usuário
+/// desligou o gamepad na UI — o DirectInput não deve mais enumerar/
+/// aceitar o dispositivo (o jogo re-enumera; nunca botão preso).
+static PAD_PRESENT: AtomicBool = AtomicBool::new(true);
+
+/// Define se o Virtual Gamepad está presente (ligado na UI).
+pub fn set_pad_present(present: bool) {
+    PAD_PRESENT.store(present, Ordering::Relaxed);
+    if !present {
+        // Desligar o pad em jogo tem que soltar TUDO (A8/A10): estado
+        // neutro imediato, sem tecla/eixo/botão preso.
+        reset_pad_state();
+    }
+}
+
+/// O Virtual Gamepad está presente? (`true` = ligado; default).
+pub fn pad_present() -> bool {
+    PAD_PRESENT.load(Ordering::Relaxed)
+}
+
+/// Neutraliza APENAS o estado do gamepad (eixos, botões, histerese do
+/// analógico→setas): usado no hot-plug off (A8) e no foco perdido (A10).
+/// Não toca no teclado/mouse (teclas reais continuam onde estão).
+pub fn reset_pad_state() {
+    LEFT_X.store(0, Ordering::Relaxed);
+    LEFT_Y.store(0, Ordering::Relaxed);
+    RIGHT_X.store(0, Ordering::Relaxed);
+    RIGHT_Y.store(0, Ordering::Relaxed);
+    *BUTTONS.lock().unwrap() = [false; BUTTON_COUNT];
+    *STICK_ARROWS.lock().unwrap() = [false; 4];
+}
 
 /// Teclado: um slot por scan-code DIK (0..256). `true` = pressionada.
 static KEYS: Mutex<[bool; KEYBOARD_STATE_SIZE]> = Mutex::new([false; KEYBOARD_STATE_SIZE]);
@@ -323,9 +428,10 @@ pub fn key(dik: u8) -> bool {
 }
 
 /// Estado do teclado no formato do DirectInput: 256 bytes, um por DIK,
-/// `0x80` onde pressionada. Inclui as teclas de `EMU_KEYS` e as de
-/// `set_key`, mais a ponte gamepad → teclado (`PAD_TO_KEY`): os botões do
-/// gamepad virtual (JNI + `EMU_PAD`) acendem as teclas mapeadas.
+/// `0x80` onde pressionada. Inclui as teclas de `EMU_KEYS` e de
+/// `set_key`. A ponte gamepad → teclado (`PAD_TO_KEY` + setas do
+/// analógico) só acende no modo [`PadOutputMode::KeyboardMouse`] — no
+/// modo Gamepad (padrão) o gamepad NÃO gera teclado (A7).
 /// (O `EMU_AUTOENTER` é aplicado pelo `GetDeviceState`, não aqui.)
 pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     let keys = KEYS.lock().unwrap();
@@ -338,35 +444,39 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     for &dik in emu_keys() {
         out[dik as usize] = 0x80;
     }
-    // Ponte gamepad → teclado: o botão do gamepad também acende a tecla
-    // mapeada (o 272B continua entregue como gamepad em `joy_state_bytes`).
-    let buttons = BUTTONS.lock().unwrap();
-    let pad = emu_pad();
-    for &(control, dik) in PAD_TO_KEY.iter() {
-        if buttons[control as usize] || pad.buttons.contains(&control) {
-            out[dik as usize] = 0x80;
-        }
-    }
-    // Analógico esquerdo → setas: jogos que só leem o teclado (ex.: o
-    // Antz no menu e na corrida) não veriam o stick, que só existia no
-    // `DIJOYSTATE2`. Histerese recalculada a cada leitura; precedência
-    // de eixo igual à do joy (EMU_PAD lx/ly em /1000 vence o JNI).
-    let left = axis(STICK_LEFT);
-    let ax = pad.lx.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.x);
-    let ay = pad.ly.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.y);
-    {
-        let mut arrows = STICK_ARROWS.lock().unwrap();
-        let deflect = [-ay, ay, -ax, ax]; // UP, DOWN, LEFT, RIGHT
-        for (i, v) in deflect.iter().enumerate() {
-            arrows[i] = if arrows[i] {
-                *v > STICK_OFF
-            } else {
-                *v >= STICK_ON
-            };
-        }
-        for (i, &dik) in [0xC8u8, 0xD0, 0xCB, 0xCD].iter().enumerate() {
-            if arrows[i] {
+    // A7 (missão DirectInput): no modo Gamepad o estado canônico do
+    // gamepad não vira tecla nenhuma — nem botões (PAD_TO_KEY), nem o
+    // analógico esquerdo (setas). A ponte existe apenas no modo
+    // Teclado/Mouse explícito (jogos dirigidos a teclado, ex. Antz).
+    if pad_output_mode() == PadOutputMode::KeyboardMouse {
+        let buttons = BUTTONS.lock().unwrap();
+        let pad = emu_pad();
+        for &(control, dik) in PAD_TO_KEY.iter() {
+            if buttons[control as usize] || pad.buttons.contains(&control) {
                 out[dik as usize] = 0x80;
+            }
+        }
+        // Analógico esquerdo → setas: jogos que só leem o teclado (ex.: o
+        // Antz no menu e na corrida) não veriam o stick, que só existia no
+        // `DIJOYSTATE2`. Histerese recalculada a cada leitura; precedência
+        // de eixo igual à do joy (EMU_PAD lx/ly em /1000 vence o JNI).
+        let left = axis(STICK_LEFT);
+        let ax = pad.lx.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.x);
+        let ay = pad.ly.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.y);
+        {
+            let mut arrows = STICK_ARROWS.lock().unwrap();
+            let deflect = [-ay, ay, -ax, ax]; // UP, DOWN, LEFT, RIGHT
+            for (i, v) in deflect.iter().enumerate() {
+                arrows[i] = if arrows[i] {
+                    *v > STICK_OFF
+                } else {
+                    *v >= STICK_ON
+                };
+            }
+            for (i, &dik) in [0xC8u8, 0xD0, 0xCB, 0xCD].iter().enumerate() {
+                if arrows[i] {
+                    out[dik as usize] = 0x80;
+                }
             }
         }
     }
@@ -748,6 +858,9 @@ mod tests {
     #[test]
     fn pad_button_bridges_to_keyboard_key() {
         reset_all();
+        // A ponte pad → teclado existe SÓ no modo Teclado/Mouse explícito
+        // (A7: no modo Gamepad — padrão — o pad não gera teclado).
+        set_pad_output_mode(PadOutputMode::KeyboardMouse);
         // Botão A do gamepad acende ENTER (DIK_RETURN) no estado do teclado.
         set_button(BUTTON_A, true);
         let state = keyboard_state_bytes();
@@ -772,6 +885,68 @@ mod tests {
         assert_eq!(state[0x1C], 0);
         reset_all();
         assert_eq!(keyboard_state_bytes()[0xC8], 0);
+        // Volta ao padrão (o modo é config, não estado de jogo).
+        set_pad_output_mode(PadOutputMode::Gamepad);
+    }
+
+    #[test]
+    fn gamepad_mode_generates_zero_keyboard_events() {
+        // A7 (missão): no modo Gamepad — PADRÃO — nenhum botão/eixo do
+        // gamepad acende tecla no estado 256B.
+        reset_all();
+        assert_eq!(pad_output_mode(), PadOutputMode::Gamepad);
+        set_button(BUTTON_A, true);
+        set_button(DPAD_UP, true);
+        set_button(START, true);
+        set_axis(STICK_LEFT, 1.0, 1.0);
+        let state = keyboard_state_bytes();
+        for dik in [0x1Cu8, 0x01, 0x39, 0xC8, 0xD0, 0xCB, 0xCD] {
+            assert_eq!(state[dik as usize], 0, "DIK {dik:#04x} aceso no modo Gamepad");
+        }
+        // O 272B continua entregue (o dispositivo DirectInput é real).
+        let joy = joy_state_bytes();
+        assert_eq!(joy[48], 0x80); // rgbButtons[0] = DPAD_UP
+        assert_eq!(joy[52], 0x80); // rgbButtons[4] = BUTTON_A
+        reset_all();
+    }
+
+    #[test]
+    fn pad_output_mode_roundtrip() {
+        set_pad_output_mode(PadOutputMode::KeyboardMouse);
+        assert_eq!(pad_output_mode(), PadOutputMode::KeyboardMouse);
+        set_pad_output_mode(PadOutputMode::Gamepad);
+        assert_eq!(pad_output_mode(), PadOutputMode::Gamepad);
+    }
+
+    #[test]
+    fn pad_absent_neutralizes_state() {
+        // A8: desligar o Virtual Gamepad na UI solta TUDO imediatamente.
+        reset_all();
+        set_button(BUTTON_A, true);
+        set_axis(STICK_LEFT, 0.9, -0.9);
+        set_pad_present(false);
+        assert!(!pad_present());
+        assert!(!button(BUTTON_A));
+        assert_eq!(axis(STICK_LEFT), Axis::default());
+        assert_eq!(joy_state_bytes()[48], 0); // rgbButtons[0] liberado
+        assert_eq!(joy_state_bytes()[0], 0); // lX centrado
+        set_pad_present(true);
+        assert!(pad_present());
+        reset_all();
+    }
+
+    #[test]
+    fn joy_button_map_has_32_slots_and_new_controls() {
+        // A2: 32 botões; os índices 0..11 são o contrato do Madagascar
+        // (não reordenar); 12..15 = L3/R3/LT/RT.
+        assert_eq!(JOY_BUTTON_MAP.len(), 32);
+        assert_eq!(JOY_BUTTON_MAP[4], BUTTON_A);
+        assert_eq!(JOY_BUTTON_MAP[12], STICK_CLICK_L);
+        assert_eq!(JOY_BUTTON_MAP[15], TRIGGER_R);
+        set_button(TRIGGER_L, true);
+        let joy = joy_state_bytes();
+        assert_eq!(joy[48 + 14], 0x80); // rgbButtons[14] = TRIGGER_L
+        reset_all();
     }
 
     #[test]
@@ -830,6 +1005,9 @@ mod tests {
     #[test]
     fn left_stick_becomes_arrows_with_hysteresis() {
         reset_all();
+        // A conversão stick → setas é do modo Teclado/Mouse (A7: no modo
+        // Gamepad o pad não gera teclado).
+        set_pad_output_mode(PadOutputMode::KeyboardMouse);
         // Abaixo do limiar de ligar (0.5): nada acende.
         set_axis(STICK_LEFT, 0.45, 0.0);
         assert_eq!(keyboard_state_bytes()[0xCD], 0); // DIK_RIGHT
@@ -845,6 +1023,8 @@ mod tests {
         // Vertical: UP com y < 0.
         set_axis(STICK_LEFT, 0.0, -0.7);
         assert_eq!(keyboard_state_bytes()[0xC8], 0x80);
+        // Volta ao padrão (o modo é config, não estado de jogo).
+        set_pad_output_mode(PadOutputMode::Gamepad);
         // reset_all apaga a histerese junto.
         reset_all();
         assert_eq!(keyboard_state_bytes()[0xC8], 0);

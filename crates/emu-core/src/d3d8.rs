@@ -2159,12 +2159,29 @@ static ACQUIRED_DEVS: std::sync::LazyLock<std::sync::Mutex<std::collections::Has
 /// `dwAxes`, `dwButtons`, `dwPOVs`, resto zero. Antes escrevia 44 bytes
 /// zerados — o jogo (RenderWare) lê `dwAxes`/`dwButtons` para decidir o
 /// formato do estado.
+/// `DIERR_*` de ciclo de vida do dispositivo (`dinput.h` do mingw/zig):
+/// `INPUTLOST` = `MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32,
+/// ERROR_READ_FAULT)` (ERROR_READ_FAULT = 30, `error.h:35`) = 0x8007001E;
+/// `NOTACQUIRED` = ERROR_INVALID_ACCESS (12) = 0x8007000C;
+/// `ACQUIRED` = ERROR_BUSY (170) = 0x800700AA.
+/// `DEVICENOTCONNECTED` não existe no header do mingw, mas o MSDN
+/// (`IDirectInput8::CreateDevice` return values) e o Wine (`dinput.h`)
+/// o definem como `FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED` (1167,
+/// winerror.h do SDK) = 0x8007048F — usado no hot-plug (A8).
+const DIERR_INPUTLOST: u32 = 0x8007_001E;
+const DIERR_NOTACQUIRED: u32 = 0x8007_000C;
+const DIERR_ACQUIRED: u32 = 0x8007_00AA;
+const DIERR_DEVICENOTCONNECTED: u32 = 0x8007_048F;
+
 fn didevcaps(kind: u32) -> [u8; 44] {
     let mut buf = [0u8; 44];
     let (dev_type, axes, buttons, povs) = match kind {
         INPUT_DEV_KEYBOARD => (DI8DEVTYPE_KEYBOARD, 0, 0, 0),
         INPUT_DEV_MOUSE => (DI8DEVTYPE_MOUSE, 3, 8, 0),
-        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 12, 0),
+        // A2 (missão): ≥6 eixos, ≥1 POV, ≥16 botões (alvo 32). O estado
+        // canônico expõe 32 slots de botão (`JOY_BUTTON_MAP`, os 16
+        // primeiros com produtor) e 1 POV real a partir do D-pad.
+        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 32, 1),
         _ => (0, 0, 0, 0),
     };
     let mut put = |off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -2290,6 +2307,11 @@ const GUID_RZ_AXIS: [u8; 16] = [
 ];
 const GUID_BUTTON: [u8; 16] = [
     0xf0, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+/// `DEFINE_GUID(GUID_POV, 0xA36D02F2,0xC9F3,0x11CF,...)` — `dinput.h:67`
+/// do header do zig (mingw-w64).
+const GUID_POV: [u8; 16] = [
+    0xf2, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
 ];
 const GUID_KEY: [u8; 16] = [
     0x20, 0x82, 0x72, 0x55, 0x3c, 0xd3, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
@@ -2513,7 +2535,7 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                     name,
                 });
             }
-            for b in 0..12u32 {
+            for b in 0..32u32 {
                 objs.push(DiObject {
                     guid_type: GUID_BUTTON,
                     ofs: 48 + b,
@@ -2530,10 +2552,20 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                         8 => "Button 8",
                         9 => "Button 9",
                         10 => "Button 10",
-                        _ => "Button 11",
+                        11 => "Button 11",
+                        _ => "Button 12+",
                     },
                 });
             }
+            // A2 (missão): 1 POV hat — o D-pad já alimenta `rgdwPOV[0..4]`
+            // no estado canônico (`emu_input::joy_state_bytes`); o objeto
+            // é o slot 0 (dwOfs 32), como um joystick real de 1 POV.
+            objs.push(DiObject {
+                guid_type: GUID_POV,
+                ofs: 32,
+                dw_type: DIDFT_POV,
+                name: "POV Hat",
+            });
         }
         _ => {}
     }
@@ -2673,7 +2705,8 @@ fn di_format_value(state: &[u8], ofs: u32, is_button: bool) -> u32 {
 }
 
 /// Estado vivo do dispositivo pelo TAMANHO do formato (`dwDataSize`): 256
-/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`).
+/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`),
+/// 80 = gamepad v7 (`DIJOYSTATE`, prefixo do 272).
 /// É o mesmo estado do `GetDeviceState`, mas SEM o pulso do
 /// `EMU_AUTOENTER` (o pulso é injeção de teste no `GetDeviceState`, não
 /// input real — não entra no buffer).
@@ -2682,13 +2715,89 @@ fn di_live_state_by_size(size: u32) -> Vec<u8> {
         256 => emu_input::keyboard_state_bytes().to_vec(),
         20 => emu_input::mouse_state_bytes().to_vec(),
         272 => emu_input::joy_state_bytes().to_vec(),
+        // A3 (missão): `c_dfDIJoystick` (v7) = 80 bytes (`sizeof`
+        // confirmado no header: 12 membros de 4 bytes + rgbButtons[32]) —
+        // é o PREFIXO do `DIJOYSTATE2` (mesmos offsets de lX..lRz,
+        // sliders, POVs e dos 32 primeiros botões).
+        80 => emu_input::joy_state_bytes()[0..80].to_vec(),
         _ => vec![0u8; size as usize],
     }
 }
 
+/// A4 (missão): aplica as props efetivamente SETADAS pelo jogo
+/// (`DIPROP_RANGE`/`DEADZONE`/`SATURATION`, `di_set_property`) aos eixos
+/// ABS do buffer vivo do gamepad. Pipeline por eixo (norm em [-1,1],
+/// estado canônico é [-1000,1000]):
+/// 1. DEADZONE (0..10000): |norm| < dz → 0; acima, remapeia a janela
+///    restante para [-1,1] (sem pulo no fim da zona morta);
+/// 2. SATURATION (0..10000, default 10000): |norm| ≥ sat → satura;
+/// 3. RANGE (lMin,lMax): min + (norm+1)/2 · (max-min).
+/// Sem props setadas (default do Wine): identidade — o buffer sai
+/// exatamente como o estado canônico (R-02: o Madagascar lê
+/// [-1000,1000] e nada muda). Só age sobre objetos ABSAXIS do formato
+/// declarado por `SetDataFormat` (o que define quais offsets são eixos).
+fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
+    let objs = match DI_DATA_FORMATS.lock().unwrap().get(&this) {
+        Some((_, objs)) => objs.clone(),
+        None => return,
+    };
+    for &(ofs, is_button, is_rel) in objs.iter() {
+        let o = ofs as usize;
+        if is_button || is_rel || o + 4 > buf.len() {
+            continue;
+        }
+        let dz = di_prop_set_dword(this, DIPROP_DEADZONE, ofs);
+        let sat = di_prop_set_dword(this, DIPROP_SATURATION, ofs);
+        // RANGE por objeto (DIPH_BYOFFSET) ou por dispositivo (DIPH_DEVICE,
+        // key 0) — busca dentro de um lock só (o guard é temporário).
+        let range = {
+            let ranges = DI_PROPS_RANGE.lock().unwrap();
+            ranges
+                .get(&(this, DIPROP_RANGE, ofs))
+                .or_else(|| ranges.get(&(this, DIPROP_RANGE, 0)))
+                .copied()
+        };
+        if dz.is_none() && sat.is_none() && range.is_none() {
+            continue; // nada setado para este eixo: identidade (R-02)
+        }
+        let v = i32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+        let mut norm = (v as f64 / 1000.0).clamp(-1.0, 1.0);
+        if let Some(dz) = dz {
+            let d = (dz as f64 / 10000.0).clamp(0.0, 0.999);
+            if norm.abs() < d {
+                norm = 0.0;
+            } else {
+                norm = norm.signum() * (norm.abs() - d) / (1.0 - d);
+            }
+        }
+        if let Some(sat) = sat {
+            let s = (sat as f64 / 10000.0).clamp(0.01, 1.0);
+            if norm.abs() > s {
+                norm = norm.signum() * s;
+            }
+            if s < 1.0 {
+                norm /= s; // reescala: saturação atinge o range completo
+            }
+        }
+        let out = match range {
+            Some((lmin, lmax)) => {
+                lmin as f64 + (norm + 1.0) / 2.0 * (lmax - lmin) as f64
+            }
+            None => norm * 1000.0,
+        };
+        let out = out.round() as i32;
+        buf[o..o + 4].copy_from_slice(&out.to_le_bytes());
+    }
+}
+
+/// Lê uma propriedade DWORD guardada (`SetProperty`) — `None` quando NÃO
+/// setada (o default do Wine vale e o fill é identidade, R-02).
+fn di_prop_set_dword(this: Address, id: u32, obj: u32) -> Option<u32> {
+    DI_PROPS_DWORD.lock().unwrap().get(&(this, id, obj)).copied()
+}
+
 /// Lê uma propriedade DWORD guardada (`SetProperty`) ou o default real.
-fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {
-    if let Some(v) = DI_PROPS_DWORD
+fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {    if let Some(v) = DI_PROPS_DWORD
         .lock()
         .unwrap()
         .get(&(this, id, obj))
@@ -3427,6 +3536,13 @@ fn idirect_input8(
                     };
                 }
             }
+            // A8 (hot-plug): criar o device do gamepad com o Virtual
+            // Gamepad desligado falha como num joystick desconectado
+            // (MSDN `CreateDevice`: DIERR_DEVICENOTCONNECTED; verificado
+            // como FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED = 1167).
+            if kind == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_DEVICENOTCONNECTED, 3));
+            }
             let dev = m.create_com_object(
                 "IDirectInputDevice8",
                 crate::IDIRECTINPUTDEVICE8,
@@ -3468,7 +3584,11 @@ fn idirect_input8(
             // dispositivos são "attached", então não há nada a filtrar.
             let want_keyboard = matches!(dev_class, 0 | 1 | 3);
             let want_mouse = matches!(dev_class, 0 | 1 | 2);
-            let want_gamepad = matches!(dev_class, 0 | 1 | 4);
+            let want_gamepad = matches!(dev_class, 0 | 1 | 4)
+                // A8 (hot-plug): o gamepad só é enumerado com o Virtual
+                // Gamepad ligado na UI — como um joystick real, que some
+                // da enumeração quando desconectado. O jogo re-enumera.
+                && emu_input::pad_present();
             if callback != 0 {
                 // A versão do DirectInput do cliente (guardada em
                 // `data[0]` do objeto na criação) decide o esquema de
@@ -3509,7 +3629,10 @@ fn idirect_input8(
             let mut guid = [0u8; 16];
             let found = rguid != 0
                 && m.memory_read_buf(rguid, &mut guid).is_ok()
-                && di_device_by_guid(&guid).is_some();
+                // A8: o gamepad "sumido" (Virtual Gamepad off) não existe
+                // para o `GetDeviceStatus` (como um joystick desconectado).
+                && di_device_by_guid(&guid).is_some()
+                && (guid != GUID_EMU_GAMEPAD || emu_input::pad_present());
             if found {
                 Ok((0, 1))
             } else {
@@ -3734,6 +3857,15 @@ fn idirect_input_device8(
         9 => {
             let size = args[0];
             let out = args[1];
+            // A8 (hot-plug): com o Virtual Gamepad desligado, as leituras
+            // de JOYSTICK (272 = DIJOYSTATE2, 80 = DIJOYSTATE v7) perdem o
+            // dispositivo (`DIERR_INPUTLOST` — `dinput.h`: FACILITY_WIN32
+            // | ERROR_READ_FAULT). Teclado/mouse (256/20) não mudam: os
+            // slots cruzados do Madagascar são por TAMANHO (ver acima) e
+            // nunca são gamepad.
+            if (size == 272 || size == 80) && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 2));
+            }
             if di_stats_on() {
                 use std::sync::atomic::Ordering::Relaxed;
                 match size {
@@ -3754,8 +3886,19 @@ fn idirect_input_device8(
                     256 => emu_input::keyboard_state_bytes().to_vec(),
                     20 => emu_input::mouse_state_bytes().to_vec(),
                     272 => emu_input::joy_state_bytes().to_vec(),
+                    // A3: `c_dfDIJoystick` (v7, 80 bytes) = prefixo do
+                    // DIJOYSTATE2 (mesmos offsets até rgbButtons[31]).
+                    80 => emu_input::joy_state_bytes()[0..80].to_vec(),
                     _ => vec![0u8; size as usize],
                 };
+                // A4 (missão): aplicar as props efetivamente SETADAS pelo
+                // jogo (RANGE/DEADZONE/SATURATION) aos eixos ABS do buffer
+                // vivo — só nos tamanhos de joystick e só com formato
+                // declarado (`SetDataFormat` define quais offsets são
+                // eixos). Default sem props: inalterado (R-02).
+                if size == 272 || size == 80 {
+                    di_apply_axis_props(this, &mut buf);
+                }
                 if size == 256 {
                     m.apply_fake_keys(&mut buf);
                 }
@@ -3788,6 +3931,18 @@ fn idirect_input_device8(
             let rgdod = args[1];
             let pdw_in_out = args[2];
             let flags = args[3];
+            // A8 (hot-plug): gamepad desligado → dispositivo perdido para
+            // as leituras de joystick (mesmo gate do `GetDeviceState`).
+            if DI_DATA_FORMATS
+                .lock()
+                .unwrap()
+                .get(&this)
+                .map(|&(size, _)| size == 272 || size == 80)
+                .unwrap_or(false)
+                && !emu_input::pad_present()
+            {
+                return Ok((DIERR_INPUTLOST, 4));
+            }
             // Coleta os eventos novos antes de drenar (o mouse consome os
             // deltas aqui — quem usa `GetDeviceData` não usa
             // `GetDeviceState` para o mesmo device).
@@ -4012,6 +4167,11 @@ fn idirect_input_device8(
         25 => {
             if di_stats_on() {
                 DI_POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // A8 (hot-plug): Poll do device de gamepad com o Virtual
+            // Gamepad desligado → dispositivo perdido (`DIERR_INPUTLOST`).
+            if m.com_data(this, 0) == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 0));
             }
             Ok((0, 0))
         }

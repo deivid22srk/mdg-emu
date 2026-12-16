@@ -194,7 +194,10 @@ fn get_device_state_delivers_host_input() {
     let caps_pad = get_capabilities(&mut m, pad);
     assert_eq!(u32le(&caps_pad, 8), 0x15); // DI8DEVTYPE_GAMEPAD
     assert_eq!(u32le(&caps_pad, 12), 6); // dwAxes
-    assert_eq!(u32le(&caps_pad, 16), 12); // dwButtons
+    // A2 (missão DirectInput): ≥16 botões (alvo 32) e ≥1 POV — era
+    // (6, 12, 0) antes do DirectInput real.
+    assert_eq!(u32le(&caps_pad, 16), 32); // dwButtons
+    assert_eq!(u32le(&caps_pad, 20), 1); // dwPOVs
 
     // EMU_PAD: o gamepad segurado por variável de ambiente chega ao guest
     // (o teste decisivo do menu do Madagascar — testf-findings.md §9).

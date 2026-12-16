@@ -284,16 +284,16 @@ fn enum_objects_filter_axis_only_and_button_only() {
     assert_eq!(dw_type, 0x0000_0201); // DIDFT_RELAXIS | instância 2
     assert_eq!(name, "Z-Axis");
     assert_eq!(guid[0], 0xe2); // GUID_ZAxis
-    // Gamepad, DIDFT_BUTTON (0xC): só os 12 botões.
+    // Gamepad, DIDFT_BUTTON (0xC): os 32 botões (A2, missão DirectInput).
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     let args: [u32; 8] = [CB_ADDR, 0x1234, 0x0c, 0, 0, 0, 0, 0];
     let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 4, dev, &args).unwrap();
     assert_eq!(ret, 0);
-    assert_eq!(count(&m), 12);
+    assert_eq!(count(&m), 32);
     let (_dw_size, _guid, dw_ofs, dw_type, _name) = read_object(&m, last(&m));
-    assert_eq!(dw_ofs, 59); // botão 11
-    assert_eq!(dw_type, 0x0000_0b04);
+    assert_eq!(dw_ofs, 79); // botão 31
+    assert_eq!(dw_type, 0x0000_1f04);
 }
 
 #[test]
