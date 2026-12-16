@@ -498,4 +498,11 @@
     <string name="action_test">Test</string>
     <string name="settings_diagnostic_error">Failed to read the core: %1$s</string>
     <string name="folders_grant_access">Grant file access</string>
+    <string name="update_available_title">Update available</string>
+    <string name="update_available_body">MDG Emu %1$s is now available.</string>
+    <string name="update_download">Download</string>
+    <string name="update_later">Later</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_up_to_date">You are on the latest version.</string>
+    <string name="update_check_failed">Could not check right now. Check your connection and try again.</string>
 </resources>

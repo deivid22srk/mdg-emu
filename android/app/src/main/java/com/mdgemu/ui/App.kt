@@ -39,6 +39,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -51,7 +55,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
+import com.mdgemu.data.UpdateChecker
+import com.mdgemu.data.UpdateInfo
 import com.mdgemu.ui.components.AppLogo
+import com.mdgemu.ui.components.UpdateDialog
+import com.mdgemu.ui.components.UpdateDismissal
 import com.mdgemu.ui.screens.AboutScreen
 import com.mdgemu.ui.screens.ControlEditorScreen
 import com.mdgemu.ui.screens.ControlElementScreen
@@ -206,6 +214,30 @@ private fun MainShell(
     // Estado do rail fora do `if (expanded)`: o remember não pode sumir e
     // reaparecer quando a largura cruza 840dp (perderia o estado).
     val railState = rememberWideNavigationRailState()
+
+    // Verificação de atualização: uma vez por abertura do app, contra as
+    // releases vX.Y.Z do GitHub. Silenciosa em qualquer falha; o diálogo
+    // não aparece sobre o jogo nem repete para uma versão já dispensada.
+    val context = LocalContext.current
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    LaunchedEffect(Unit) {
+        val current = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: return@LaunchedEffect
+        val update = UpdateChecker.check(current) ?: return@LaunchedEffect
+        if (update.version != UpdateDismissal.dismissedVersion(context)) {
+            availableUpdate = update
+        }
+    }
+    availableUpdate?.takeIf { route != Routes.GAME }?.let { update ->
+        UpdateDialog(
+            update = update,
+            onDismiss = {
+                UpdateDismissal.dismiss(context, update.version)
+                availableUpdate = null
+            },
+        )
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val expanded = maxWidth >= 600.dp

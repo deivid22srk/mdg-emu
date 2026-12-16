@@ -64,8 +64,8 @@ android {
         applicationId = "com.mdgemu"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.0.1"
 
         // Só inclui ABI que realmente têm libemu.so. Sem .so, não filtra nada
         // (o build de UI puro continua válido).

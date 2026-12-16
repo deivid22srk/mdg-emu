@@ -23,6 +23,8 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Verificação de atualização nas releases do GitHub. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Recursos de hardware: GPU com Vulkan; gamepad e touch são opcionais. -->
     <uses-feature

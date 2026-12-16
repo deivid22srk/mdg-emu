@@ -39,8 +39,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,7 +53,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.LogStore
+import com.mdgemu.data.UpdateChecker
+import com.mdgemu.data.UpdateInfo
 import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.components.UpdateDialog
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
@@ -65,6 +70,12 @@ fun AboutScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    // Verificação manual de atualização: mostra o diálogo mesmo para uma
+    // versão já dispensada no aviso automático.
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    val upToDate = stringResource(R.string.update_up_to_date)
+    val checkFailed = stringResource(R.string.update_check_failed)
     val lines by LogStore.lines.collectAsStateWithLifecycle()
     val versionName = remember(context) {
         runCatching {
@@ -277,6 +288,32 @@ fun AboutScreen(onBack: () -> Unit) {
                         Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.about_open_source))
                     }
+                    Spacer(Modifier.height(MaterialTheme.spacing.md))
+                    FilledTonalButton(
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            checkingUpdate = true
+                            scope.launch {
+                                val json = UpdateChecker.fetchReleasesJson()
+                                checkingUpdate = false
+                                when {
+                                    json == null -> snackbar.showSnackbar(checkFailed)
+                                    else -> {
+                                        val update = UpdateChecker.pickUpdate(json, versionName)
+                                        if (update != null) {
+                                            availableUpdate = update
+                                        } else {
+                                            snackbar.showSnackbar(upToDate)
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null)
+                        Spacer(Modifier.width(MaterialTheme.spacing.sm))
+                        Text(stringResource(R.string.update_check))
+                    }
                 }
             }
 
@@ -303,6 +340,10 @@ fun AboutScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
+    }
+
+    availableUpdate?.let { update ->
+        UpdateDialog(update = update, onDismiss = { availableUpdate = null })
     }
 }
 

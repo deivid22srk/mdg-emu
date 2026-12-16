@@ -516,4 +516,11 @@
     <string name="action_test">Testar</string>
     <string name="settings_diagnostic_error">Falha ao ler o núcleo: %1$s</string>
     <string name="folders_grant_access">Conceder acesso aos arquivos</string>
+    <string name="update_available_title">Atualização disponível</string>
+    <string name="update_available_body">A versão %1$s do MDG Emu já está disponível.</string>
+    <string name="update_download">Baixar</string>
+    <string name="update_later">Depois</string>
+    <string name="update_check">Verificar atualizações</string>
+    <string name="update_up_to_date">Você já está na versão mais recente.</string>
+    <string name="update_check_failed">Não foi possível verificar agora. Confira a conexão e tente de novo.</string>
 </resources>
