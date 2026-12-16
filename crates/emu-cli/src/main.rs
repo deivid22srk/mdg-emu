@@ -1033,10 +1033,22 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp
                 );
                 {
-                    let tail = machine.recent_eips_tail(32);
-                    if !tail.is_empty() {
+                    // Comprime repetições consecutivas (loops quentes
+                    // dominam o anel e escondem a transição do salto).
+                    let tail = machine.recent_eips_tail(96);
+                    let mut dedup: Vec<(u32, u32)> = Vec::new();
+                    for &(v, sp) in &tail {
+                        if dedup.last().map(|l| l.0) == Some(v) {
+                            if let Some(last) = dedup.last_mut() {
+                                last.1 = sp;
+                            }
+                        } else {
+                            dedup.push((v, sp));
+                        }
+                    }
+                    if !dedup.is_empty() {
                         let mut line = String::from("  eips recentes:");
-                        for (v, sp) in &tail {
+                        for (v, sp) in &dedup {
                             line.push_str(&format!(" {v:#010x}@{sp:x}"));
                         }
                         eprintln!("{line}");
