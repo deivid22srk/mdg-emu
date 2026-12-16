@@ -549,6 +549,18 @@ fn get_proc_address(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let dll = ctx
         .library_name(module)
         .unwrap_or_else(|| "kernel32.dll".to_string());
+    // Módulo PE do guest: exportação ausente é NULL (127) como no Windows —
+    // devolver um thunk aqui quebra o código que testa o retorno e segue
+    // sem a função opcional (ex.: `env_fog` no load do Nightfire).
+    if ctx.is_guest_module(&dll) {
+        return match ctx.guest_export(&dll, &func) {
+            Some(addr) => Ok(addr),
+            None => {
+                ctx.set_last_error(127); // ERROR_PROC_NOT_FOUND
+                Ok(0)
+            }
+        };
+    }
     let addr = ctx.resolve_import(&dll, &func);
     if std::env::var("EMU_TRACE").is_ok() {
         let ok = if addr != 0 { "ok" } else { "NULL" };

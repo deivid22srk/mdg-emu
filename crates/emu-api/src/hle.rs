@@ -462,6 +462,21 @@ pub trait HleContext {
     /// Resolve `DLL!função` para o endereço do thunk HLE (0 se desconhecido).
     fn resolve_import(&mut self, dll: &str, func: &str) -> Address;
 
+    /// A DLL é um módulo PE do guest já carregado? Para o
+    /// `GetProcAddress`: exportação ausente num módulo do guest é `NULL`
+    /// (127), não um thunk — senão o código que testa o retorno e segue
+    /// sem a função opcional (ex.: `env_fog` do `game.dll` no load da
+    /// missão do Nightfire) chama o thunk e morre.
+    fn is_guest_module(&self, _dll: &str) -> bool {
+        false
+    }
+
+    /// Exportação de um módulo do guest (carregando-o se preciso, como
+    /// `resolve_import`); `None` se não existir.
+    fn guest_export(&mut self, _dll: &str, _func: &str) -> Option<Address> {
+        None
+    }
+
     /// Identifica a DLL de um handle de módulo.
     fn library_name(&self, handle: u32) -> Option<String>;
 

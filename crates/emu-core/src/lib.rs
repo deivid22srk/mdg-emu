@@ -3010,6 +3010,10 @@ pub struct Machine {
     pub watch_range_snaps: Vec<Vec<u32>>,
     /// Época por página das faixas vigiadas.
     pub watch_range_epochs: std::collections::HashMap<u32, u32>,
+    /// Próxima instrução em que as faixas vigiadas são revarridas (throttle
+    /// do scan por época: a cada ~1M instruções basta para flagrar escrita
+    /// em região grande sem pagar a varredura por dispatch).
+    pub watch_range_next_scan: u64,
     /// Poke de diagnóstico com atraso: `(instruções, endereço, valor)` —
     /// escreve `valor` em `endereço` quando o contador de instruções
     /// desta chamada a `run()` atinge `instruções` (uma vez por entrada;
@@ -3978,6 +3982,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             watch_ranges: Vec::new(),
             watch_range_snaps: Vec::new(),
             watch_range_epochs: std::collections::HashMap::new(),
+            watch_range_next_scan: 0,
             poke_at: Vec::new(),
             trap_entry: None,
             trap_start_insn: 0,
@@ -4626,6 +4631,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if self.watch_ranges.is_empty() {
             return;
         }
+        if self.instructions < self.watch_range_next_scan {
+            return;
+        }
+        self.watch_range_next_scan = self.instructions + 1_000_000;
         // Inicializa snapshots na primeira chamada.
         if self.watch_range_snaps.is_empty() {
             self.watch_range_snaps = self
@@ -9058,6 +9067,19 @@ impl HleContext for Machine {
         // busca respeita o diretório do nome — ver `read_guest_dll_bytes`).
         self.read_guest_dll_bytes(name)?;
         self.load_guest_dll(name).ok()
+    }
+
+    fn is_guest_module(&self, dll: &str) -> bool {
+        let key = dll
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(dll)
+            .to_ascii_lowercase();
+        self.guest_modules.iter().any(|m| m.name == key)
+    }
+
+    fn guest_export(&mut self, dll: &str, func: &str) -> Option<Address> {
+        self.export_address(dll, func).ok()
     }
 
     fn resolve_import(&mut self, dll: &str, func: &str) -> Address {
