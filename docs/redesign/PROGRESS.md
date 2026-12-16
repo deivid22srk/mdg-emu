@@ -163,3 +163,22 @@ confirmado dentro do APK).
 verificado em tela; os P1 restantes são do núcleo, fora do escopo de UI).
 Sem regressão em relação à rodada 2; R2-C-05 e o UseKtx do R2-C-10
 fechados. Próximo ciclo depende de capturas de tela do APK debug.
+
+## Rodada 4 — concluída (redesign de layout)
+
+Ciclo Criador ↔ Crítico rigoroso com subagentes independentes (3 rodadas
+de auditoria). Fundação: `ui/layout/Layout.kt` (MdgScreenScaffold,
+MdgContentColumn, SectionHeader, mdgContentWidth) — commit `47ee094`.
+Redesigns: Biblioteca (`70e1164`), Onboarding + Configurações
+(`aac614b`), correções dos críticos (`a9717c9`, `b94e82b`, `92c52cd`,
+`2b0942d`). Relatórios: `reports/rodada-4-criador.md`,
+`reports/rodada-4-critico.md`.
+**CI:** rodada 2 verde `49854423610` (6m22s); rodada 3 verde
+`49862218464` (7m22s) — lintDebug, testDebugUnitTest, detektDesign,
+assembleDebug/Release.
+**Crítico:** 6,9 REJEITADO (rodada 1, 14 achados) → 8,0 REVISÃO
+NECESSÁRIA (rodada 2) → **9,1 APROVADO** (rodada 3, média ponderada;
+teto de Visual por falta de prints — sem aparelho neste ambiente).
+Ressalvas não-bloqueantes: dívida RTL pré-existente (12 telas com
+ArrowBack antigo), prints pendentes, GameCover duplicando nome no
+TalkBack. Nota 10 é inalcançável pela calibração do projeto.
