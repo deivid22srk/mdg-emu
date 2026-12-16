@@ -1,0 +1,835 @@
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded cesu8 v1.1.0
+  Downloaded bitflags v2.13.2
+  Downloaded cfg-if v1.0.5
+  Downloaded jni-sys v0.3.1
+  Downloaded same-file v1.0.6
+  Downloaded jni-sys v0.4.1
+  Downloaded thiserror v1.0.69
+  Downloaded thiserror-impl v1.0.69
+  Downloaded jni-sys-macros v0.4.1
+  Downloaded quote v1.0.47
+  Downloaded libloading v0.8.9
+  Downloaded walkdir v2.5.1
+  Downloaded unicode-ident v1.0.27
+  Downloaded log v0.4.35
+  Downloaded bytes v1.12.2
+  Downloaded proc-macro2 v1.0.107
+  Downloaded jni v0.21.1
+  Downloaded memchr v2.8.3
+  Downloaded combine v4.6.9
+  Downloaded syn v2.0.119
+  Downloaded ash v0.38.0+1.3.281
+  Downloaded libc v0.2.191
+    Checking bitflags v2.13.2
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+    Checking emu-api v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-api)
+    Checking cfg-if v1.0.5
+   Compiling ash v0.38.0+1.3.281
+    Checking emu-pe v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-pe)
+    Checking emu-cpu v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-cpu)
+    Checking emu-input v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-input)
+    Checking libloading v0.8.9
+   Compiling syn v2.0.119
+    Checking emu-mem v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-mem)
+    Checking emu-win32-core v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-win32-core)
+    Checking emu-cpu-jit v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-cpu-jit)
+warning: unused import: `crate::block::translate`
+ --> crates/emu-cpu-jit/src/jit.rs:9:5
+  |
+9 | use crate::block::translate;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `KIND_ADC16`, `KIND_ADC8`, `KIND_ADC`, `KIND_ADD16`, `KIND_ADD8`, `KIND_ADD`, `KIND_COMIS`, `KIND_DEC16`, `KIND_DEC8`, `KIND_DEC`, `KIND_FCOMI`, `KIND_IMUL`, `KIND_INC16`, `KIND_INC8`, `KIND_INC`, `KIND_LOGIC16`, `KIND_LOGIC8`, `KIND_LOGIC`, `KIND_MUL`, `KIND_POPF`, `KIND_SAHF`, `KIND_SBB16`, `KIND_SBB8`, `KIND_SBB`, `KIND_SHIFT_SAR`, `KIND_SHIFT_SHL`, `KIND_SHIFT_SHR`, `KIND_SUB16`, `KIND_SUB8`, and `KIND_SUB`
+  --> crates/emu-cpu-jit/src/jit.rs:11:5
+   |
+11 |     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
+   |     ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^
+12 |     KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC,
+   |     ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^
+13 |     KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8,
+   |     ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^
+14 |     KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
+   |     ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^
+
+warning: value assigned to `piece` is never read
+    --> crates/emu-win32-core/src/lib.rs:5292:34
+     |
+5292 |         let mut piece: Vec<u8> = Vec::new();
+     |                                  ^^^^^^^^^^ this value is reassigned later and never used
+...
+5306 |                 piece = s.into_bytes();
+     |                 ----- `piece` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `section` is never read
+    --> crates/emu-win32-core/src/lib.rs:6890:23
+     |
+6890 |     let mut section = String::new();
+     |                       ^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6906 |                 section = t[1..end].trim().to_string();
+     |                 ------- `section` is overwritten here before the previous value is read
+
+warning: `emu-win32-core` (lib) generated 2 warnings
+    Checking emu-win32-ui v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-win32-ui)
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2875:9
+     |
+2833 | /         Movd { mem, .. }
+2834 | |         | Movq { mem, .. }
+2835 | |         | MovssLoad { mem, .. }
+2836 | |         | Shufps { mem, .. }
+...    |
+2873 | |         | Pavg { mem, .. }
+2874 | |         | MovqXmm { mem, .. } => mem.is_some(),
+     | |_____________________________- matches all the relevant values
+2875 |           Movq { mem, .. } => mem.is_some(),
+     |           ^^^^^^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2876:9
+     |
+2831 | /         MovqStore { .. } | MovssStore { .. } | MovsdStore { .. } | MovdStore { .. }
+2832 | |         | MmxMovdStore { .. } => true,
+     | |_____________________________- matches all the relevant values
+...
+2876 |           MovqStore { .. } => true,
+     |           ^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2915:15
+     |
+2912 |             | Insn::Neg(_)
+     |               ------------ matches all the relevant values
+...
+2915 |             | Insn::Neg(_)
+     |               ^^^^^^^^^^^^ no value can reach this
+
+warning: constant `W_FAULT_INFO` is never used
+   --> crates/emu-cpu-jit/src/block.rs:177:7
+    |
+177 | const W_FAULT_INFO: u32 = 13;
+    |       ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FPU_C1` is never used
+   --> crates/emu-cpu-jit/src/block.rs:458:7
+    |
+458 | const FPU_C1: u32 = 1 << 9;
+    |       ^^^^^^
+
+warning: fields `sets_flags`, `first_flag_kind`, `has_x87`, `entry_eflags`, and `regalloc` are never read
+  --> crates/emu-cpu-jit/src/jit.rs:47:5
+   |
+27 | struct Compiled {
+   |        -------- fields in this struct
+...
+47 |     sets_flags: bool,
+   |     ^^^^^^^^^^
+...
+55 |     first_flag_kind: u32,
+   |     ^^^^^^^^^^^^^^^
+...
+59 |     has_x87: bool,
+   |     ^^^^^^^
+...
+63 |     entry_eflags: bool,
+   |     ^^^^^^^^^^^^
+...
+68 |     regalloc: bool,
+   |     ^^^^^^^^
+
+warning: fields `resolve_cache`, `resolve_ok_unpatched_other`, `resolve_fast_bl_idx`, `prof_last_fast`, `chain_has_x87`, and `prof` are never read
+   --> crates/emu-cpu-jit/src/jit.rs:189:5
+    |
+ 79 | pub struct Jit {
+    |            --- fields in this struct
+...
+189 |     resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 4096]>>,
+    |     ^^^^^^^^^^^^^
+...
+203 |     resolve_ok_unpatched_other: core::cell::Cell<u64>,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+233 |     resolve_fast_bl_idx: core::cell::Cell<usize>,
+    |     ^^^^^^^^^^^^^^^^^^^
+...
+244 |     prof_last_fast: core::cell::Cell<bool>,
+    |     ^^^^^^^^^^^^^^
+...
+263 |     chain_has_x87: core::cell::Cell<bool>,
+    |     ^^^^^^^^^^^^^
+...
+266 |     prof: bool,
+    |     ^^^^
+
+warning: constant `W_RESOLVER` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:358:7
+    |
+358 | const W_RESOLVER: usize = 18;
+    |       ^^^^^^^^^^
+
+warning: constant `W_CHAIN_WROTE_MEM` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:362:7
+    |
+362 | const W_CHAIN_WROTE_MEM: usize = 20;
+    |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:367:7
+    |
+367 | const W_MEMCNT: usize = 118;
+    |       ^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:372:7
+    |
+372 | const W_MEMCNT_ABS: usize = 120;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS_RNG` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:373:7
+    |
+373 | const W_MEMCNT_ABS_RNG: usize = 122;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS_R4` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:374:7
+    |
+374 | const W_MEMCNT_ABS_R4: usize = 124;
+    |       ^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_LNEG_FOLD` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:379:7
+    |
+379 | const W_MEMCNT_LNEG_FOLD: usize = 126;
+    |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_LNEG_FAR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:380:7
+    |
+380 | const W_MEMCNT_LNEG_FAR: usize = 128;
+    |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ZX` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:381:7
+    |
+381 | const W_MEMCNT_ZX: usize = 130;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_CF_IN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:388:7
+    |
+388 | const W_CF_IN: usize = 97;
+    |       ^^^^^^^
+
+warning: constant `W_DYN_EXIT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:391:7
+    |
+391 | const W_DYN_EXIT: usize = 45;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FLAG_SIZE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:396:7
+    |
+396 | const W_FLAG_SIZE: usize = 21;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_KIND` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:400:7
+    |
+400 | const W_KIND: usize = 10;
+    |       ^^^^^^
+
+warning: constant `W_FAULT_INFO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:406:7
+    |
+406 | const W_FAULT_INFO: usize = 13;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_COUNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:410:7
+    |
+410 | const W_COUNT: usize = 14;
+    |       ^^^^^^^
+
+warning: constant `W_SAVED_MARK` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:415:7
+    |
+415 | const W_SAVED_MARK: usize = 46;
+    |       ^^^^^^^^^^^^
+
+warning: constant `REGARRAY_LEN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:444:7
+    |
+444 | const REGARRAY_LEN: usize = 132;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_LIBM_SIN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:453:7
+    |
+453 | const W_LIBM_SIN: usize = 104;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_COS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:454:7
+    |
+454 | const W_LIBM_COS: usize = 106;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_TAN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:455:7
+    |
+455 | const W_LIBM_TAN: usize = 108;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_ATAN2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:456:7
+    |
+456 | const W_LIBM_ATAN2: usize = 110;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_LIBM_LOG2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:457:7
+    |
+457 | const W_LIBM_LOG2: usize = 112;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_LIBM_EXP2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:458:7
+    |
+458 | const W_LIBM_EXP2: usize = 114;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_LIBM_FMOD` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:459:7
+    |
+459 | const W_LIBM_FMOD: usize = 116;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_XMM_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:461:7
+    |
+461 | const W_XMM_REGS: usize = 48;
+    |       ^^^^^^^^^^
+
+warning: constant `W_MM_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:463:7
+    |
+463 | const W_MM_REGS: usize = 80;
+    |       ^^^^^^^^^
+
+warning: constant `W_MXCSR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:466:7
+    |
+466 | const W_MXCSR: usize = 96;
+    |       ^^^^^^^
+
+warning: constant `W_XMM_SYNCED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:470:7
+    |
+470 | const W_XMM_SYNCED: usize = 98;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_XMM_PTR_LO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:471:7
+    |
+471 | const W_XMM_PTR_LO: usize = 99;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_XMM_PTR_HI` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:472:7
+    |
+472 | const W_XMM_PTR_HI: usize = 100;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_MM_PTR_LO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:473:7
+    |
+473 | const W_MM_PTR_LO: usize = 101;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_MM_PTR_HI` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:474:7
+    |
+474 | const W_MM_PTR_HI: usize = 102;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_FPU_SYNCED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:478:7
+    |
+478 | const W_FPU_SYNCED: usize = 103;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_HELPER` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:483:7
+    |
+483 | const W_FPU_HELPER: usize = 16;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:486:7
+    |
+486 | const W_FPU_REGS: usize = 22;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FPU_TOP` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:488:7
+    |
+488 | const W_FPU_TOP: usize = 38;
+    |       ^^^^^^^^^
+
+warning: constant `W_FPU_TAGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:491:7
+    |
+491 | const W_FPU_TAGS: usize = 39;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FPU_CONTROL` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:493:7
+    |
+493 | const W_FPU_CONTROL: usize = 40;
+    |       ^^^^^^^^^^^^^
+
+warning: constant `W_FPU_STATUS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:494:7
+    |
+494 | const W_FPU_STATUS: usize = 41;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_DATA_PTR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:497:7
+    |
+497 | const W_FPU_DATA_PTR: usize = 42;
+    |       ^^^^^^^^^^^^^^
+
+warning: constant `W_FPU_IP` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:498:7
+    |
+498 | const W_FPU_IP: usize = 43;
+    |       ^^^^^^^^
+
+warning: constant `W_FPU_OPCODE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:499:7
+    |
+499 | const W_FPU_OPCODE: usize = 44;
+    |       ^^^^^^^^^^^^
+
+warning: constant `MAX_BLOCKS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:537:7
+    |
+537 | const MAX_BLOCKS: usize = 400_000;
+    |       ^^^^^^^^^^
+
+warning: static `FAULT_PC` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:556:12
+    |
+556 | static mut FAULT_PC: u64 = 0;
+    |            ^^^^^^^^
+
+warning: static `FAULT_COUNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:559:12
+    |
+559 | static mut FAULT_COUNT: u64 = 0;
+    |            ^^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> crates/emu-cpu-jit/src/jit.rs:588:5
+    |
+587 | struct ResolveEntry {
+    |        ------------ fields in this struct
+588 |     bl: u64,
+    |     ^^
+589 |     eip: u32,
+    |     ^^^
+590 |     epoch: u32,
+    |     ^^^^^
+591 |     gen: u64,
+    |     ^^^
+592 |     target: *mut u8,
+    |     ^^^^^^
+593 |     writes: bool,
+    |     ^^^^^^
+594 |     has_x87: bool,
+    |     ^^^^^^^
+595 |     is_dyn: bool,
+    |     ^^^^^^
+596 |     valid: bool,
+    |     ^^^^^
+597 |     kind: u8,
+    |     ^^^^
+598 |     setup: u64,
+    |     ^^^^^
+    |
+    = note: `ResolveEntry` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: constant `RK_REFUSE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:600:7
+    |
+600 | const RK_REFUSE: u8 = 1;
+    |       ^^^^^^^^^
+
+warning: constant `RK_DYN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:601:7
+    |
+601 | const RK_DYN: u8 = 2;
+    |       ^^^^^^
+
+warning: constant `RK_REGALLOC` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:602:7
+    |
+602 | const RK_REGALLOC: u8 = 3;
+    |       ^^^^^^^^^^^
+
+warning: constant `RK_X87POISON` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:603:7
+    |
+603 | const RK_X87POISON: u8 = 4;
+    |       ^^^^^^^^^^^^
+
+warning: constant `RK_PATCHED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:604:7
+    |
+604 | const RK_PATCHED: u8 = 5;
+    |       ^^^^^^^^^^
+
+warning: constant `RK_OK` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:605:7
+    |
+605 | const RK_OK: u8 = 6;
+    |       ^^^^^
+
+warning: method `blockhist_alloc` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:2154:8
+     |
+2009 | impl Jit {
+     | -------- method in this implementation
+...
+2154 |     fn blockhist_alloc(&mut self) -> (u32, *const u64) {
+     |        ^^^^^^^^^^^^^^^
+
+warning: function `regs_to_array` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3562:4
+     |
+3562 | fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
+     |    ^^^^^^^^^^^^^
+
+warning: function `libm_addrs` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3625:4
+     |
+3625 | fn libm_addrs() -> [u64; 7] {
+     |    ^^^^^^^^^^
+
+warning: function `array_to_regs` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3638:4
+     |
+3638 | fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) {
+     |    ^^^^^^^^^^^^^
+
+warning: function `fpu_to_array` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3675:4
+     |
+3675 | fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
+     |    ^^^^^^^^^^^^
+
+warning: function `array_to_fpu` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3702:4
+     |
+3702 | fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
+     |    ^^^^^^^^^^^^
+
+warning: the type `[u32; 132]` does not permit being left uninitialized
+    --> crates/emu-cpu-jit/src/jit.rs:3566:47
+     |
+3566 |     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+     |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |                                               |
+     |                                               this code causes undefined behavior when executed
+     |                                               help: use `MaybeUninit<T>` instead, and only call `assume_init` after initialization is done
+     |
+     = note: integers must be initialized
+     = note: `#[warn(invalid_value)]` on by default
+
+warning: `emu-cpu-jit` (lib) generated 68 warnings (run `cargo fix --lib -p emu-cpu-jit` to apply 2 suggestions)
+    Checking emu-audio v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-audio)
+   Compiling thiserror v1.0.69
+warning: constant `GWL_EXSTYLE` is never used
+  --> crates/emu-win32-ui/src/lib.rs:21:7
+   |
+21 | const GWL_EXSTYLE: i32 = -20;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `GWL_USERDATA` is never used
+  --> crates/emu-win32-ui/src/lib.rs:22:7
+   |
+22 | const GWL_USERDATA: i32 = -21;
+   |       ^^^^^^^^^^^^
+
+warning: fields `left`, `top`, `right`, `bottom`, `brush`, and `color` are never read
+   --> crates/emu-win32-ui/src/lib.rs:244:5
+    |
+243 | struct FillOp {
+    |        ------ fields in this struct
+244 |     left: i32,
+    |     ^^^^
+245 |     top: i32,
+    |     ^^^
+246 |     right: i32,
+    |     ^^^^^
+247 |     bottom: i32,
+    |     ^^^^^^
+248 |     /// Handle do brush usado.
+249 |     brush: u32,
+    |     ^^^^^
+250 |     /// Cor resolvida do brush (RGB), `None` = brush nulo/desconhecido.
+251 |     color: Option<(u8, u8, u8)>,
+    |     ^^^^^
+    |
+    = note: `FillOp` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `hwnd` is never read
+   --> crates/emu-win32-ui/src/lib.rs:258:5
+    |
+255 | struct DcState {
+    |        ------- field in this struct
+...
+258 |     hwnd: u32,
+    |     ^^^^
+
+warning: function `char_lower_buff_a` is never used
+    --> crates/emu-win32-ui/src/lib.rs:2218:4
+     |
+2218 | fn char_lower_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: `emu-win32-ui` (lib) generated 5 warnings
+   Compiling jni-sys v0.3.1
+    Checking emu-d3d8 v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-d3d8)
+    Checking emu-vfs v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-vfs)
+    Checking bytes v1.12.2
+    Checking emu-core v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-core)
+    Checking memchr v2.8.3
+    Checking combine v4.6.9
+warning: use of deprecated method `std::sync::atomic::Atomic::<u32>::fetch_update`: renamed to `try_update` for consistency
+   --> crates/emu-core/src/lib.rs:174:32
+    |
+174 |         let _ = COM_INIT_COUNT.fetch_update(
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+174 -         let _ = COM_INIT_COUNT.fetch_update(
+174 +         let _ = COM_INIT_COUNT.try_update(
+    |
+
+warning: unused variable: `hwnd`
+    --> crates/emu-core/src/lib.rs:3587:18
+     |
+3587 |         let Some(hwnd) = (self.main_hwnd != 0).then_some(self.main_hwnd) else {
+     |                  ^^^^ help: if this is intentional, prefix it with an underscore: `_hwnd`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:5454:35
+     |
+5454 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:5661:35
+     |
+5661 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+
+warning: value assigned to `replay_log` is never read
+    --> crates/emu-core/src/lib.rs:5558:75
+     |
+5558 | ...                   let mut replay_log: Vec<(u32, u8, [u8; 8])> = Vec::new();
+     |                                                                     ^^^^^^^^^^ this value is reassigned later and never used
+...
+5574 | ...                       replay_log = std::mem::take(&mut logged.log);
+     |                           ---------- `replay_log` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `replay_overflow` is never read
+    --> crates/emu-core/src/lib.rs:5559:76
+     |
+5559 | ...                   let mut replay_overflow: Vec<(u32, Vec<u8>)> = Vec::new();
+     |                                                                      ^^^^^^^^^^ this value is reassigned later and never used
+...
+5575 | ...                       replay_overflow = std::mem::take(&mut logged.overflow);
+     |                           --------------- `replay_overflow` is overwritten here before the previous value is read
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:8229:35
+     |
+8229 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+
+warning: constant `DIPROP_CALIBRATION` is never used
+    --> crates/emu-core/src/d3d8.rs:2248:7
+     |
+2248 | const DIPROP_CALIBRATION: u32 = 11;
+     |       ^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DIPROP_GUIDANDPATH` is never used
+    --> crates/emu-core/src/d3d8.rs:2249:7
+     |
+2249 | const DIPROP_GUIDANDPATH: u32 = 12;
+     |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_INSTANCENAME` is never used
+    --> crates/emu-core/src/d3d8.rs:2250:7
+     |
+2250 | const DIPROP_INSTANCENAME: u32 = 13;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_PRODUCTNAME` is never used
+    --> crates/emu-core/src/d3d8.rs:2251:7
+     |
+2251 | const DIPROP_PRODUCTNAME: u32 = 14;
+     |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_JOYSTICKID` is never used
+    --> crates/emu-core/src/d3d8.rs:2252:7
+     |
+2252 | const DIPROP_JOYSTICKID: u32 = 15;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: `emu-core` (lib) generated 12 warnings (run `cargo fix --lib -p emu-core` to apply 2 suggestions)
+    Checking emu-platform v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-platform)
+    Checking cesu8 v1.1.0
+   Compiling emu-android-jni v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-android-jni)
+    Checking log v0.4.35
+    Checking pe-info v0.1.0 (/home/z/my-project/mdg-emu/tools/pe-info)
+    Checking emu-state v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-state)
+    Checking emu-platform-android v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-platform-android)
+    Checking emu-spirv v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-spirv)
+    Checking emu-d3d8-shaders v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-d3d8-shaders)
+    Checking xtask v0.1.0 (/home/z/my-project/mdg-emu/xtask)
+    Checking emu-gpu v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-gpu)
+warning: unused variable: `ptr_in_vec_uv`
+   --> crates/emu-gpu/src/spirv.rs:623:9
+    |
+623 |     let ptr_in_vec_uv = b.id();
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ptr_in_vec_uv`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ptr_out_vec_uv`
+   --> crates/emu-gpu/src/spirv.rs:625:9
+    |
+625 |     let ptr_out_vec_uv = b.id();
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ptr_out_vec_uv`
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5369:49
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5369 |                                     let bytes = unsafe {
+     |                                                 ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5386:49
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5386 |                                     let bytes = unsafe {
+     |                                                 ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5411:41
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5411 |                             let bytes = unsafe {
+     |                                         ^^^^^^ unnecessary `unsafe` block
+
+warning: function `read_bits` is never used
+  --> crates/emu-gpu/src/astc.rs:86:4
+   |
+86 | fn read_bits(block: &[u8; 16], pos: usize, n: usize) -> u32 {
+   |    ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `size` is never read
+   --> crates/emu-gpu/src/vulkan.rs:129:5
+    |
+126 | struct StagingRing {
+    |        ----------- field in this struct
+...
+129 |     size: u64,
+    |     ^^^^
+
+warning: field `size` is never read
+   --> crates/emu-gpu/src/vulkan.rs:140:25
+    |
+140 |     Ring { offset: u64, size: u64 },
+    |     ----                ^^^^
+    |     |
+    |     field in this variant
+
+warning: `emu-gpu` (lib) generated 8 warnings (run `cargo fix --lib -p emu-gpu` to apply 2 suggestions)
+    Checking emu-cli v0.1.0 (/home/z/my-project/mdg-emu/crates/emu-cli)
+   Compiling jni-sys-macros v0.4.1
+   Compiling thiserror-impl v1.0.69
+    Checking jni-sys v0.4.1
+    Checking jni v0.21.1
+warning: unused import: `JShortArray`
+  --> crates/emu-android-jni/src/lib.rs:17:37
+   |
+17 | use jni::objects::{JClass, JObject, JShortArray, JString};
+   |                                     ^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `prev_cpu` is never read
+   --> crates/emu-android-jni/src/lib.rs:144:5
+    |
+126 | struct CpuStat {
+    |        ------- field in this struct
+...
+144 |     prev_cpu: i32,
+    |     ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-android-jni` (lib) generated 2 warnings (run `cargo fix --lib -p emu-android-jni` to apply 1 suggestion)
+warning: unused dependency `emu-gpu`
+  --> crates/emu-android-jni/Cargo.toml:16:1
+   |
+16 | emu-gpu = { path = "../emu-gpu" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `emu-gpu`
+warning: `emu-android-jni` (manifest) generated 1 warning
+    Finished `dev` profile [optimized + debuginfo] target(s) in 36.39s
+CHECK_EXIT=0

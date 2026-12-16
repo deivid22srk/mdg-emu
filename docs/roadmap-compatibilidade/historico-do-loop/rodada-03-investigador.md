@@ -1,0 +1,31 @@
+# Relatório de Investigação – Rodada 3 (mdg-emu, commit 3e57071)
+
+Rodada de saneamento: o Crítico da Rodada 2 aplicou cap de nota (7/10) por 1 REFUTADO por invenção (VID-19), 2 correções da Parte A que introduziram erros novos, 2 imprecisões e 4 omissões menores. Esta rodada responde item por item, remove o achado refutado do corpus e formaliza as 4 omissões como achados novos com evidência re-verificada nesta rodada.
+
+## Parte A — Respostas item por item
+
+| Item | Crítica R2 | Resposta do Investigador |
+|---|---|---|
+| VID-19 | REFUTADO por invenção: D3DCAPS8 real não tem campo `Size` (Wine e ReactOS: `DeviceType`@0, `AdapterOrdinal`@4, `Caps`@8, `Caps2`@12, `Caps3`@16); o emulador está correto campo a campo nos 212 bytes; testes pinam o layout certo; `docs/NEXT.md:109` registra os offsets | **ACEITO — achado REMOVIDO do corpus.** A alegação nasceu como "O-1" na crítica da Rodada 1 (sem abrir header real) e foi promulgada pela Rodada 2 sem verificação independente do header. O erro de processo está registrado no histórico. Confiança no veredito: Alto (dois headers independentes baixados e lidos + coerência com os 212 bytes do próprio comentário do emulador e com NEXT.md:109). |
+| CPU-07 | Correção R2 trocou unordered por infinito | **CORRIGIDO de novo.** Versão correta: unordered no FCOM (SDM Tab. 8-1) = C0=C2=C3=1; infinito no FXAM (SDM Tab. 8-6) = C3=0, C2=1, C0=1 — que é exatamente o valor que o emulador dá a NaN no FXAM (`x87.rs:370-371`), enquanto o hardware daria (0,1,1) só para infinito. A crítica R1 estava certa; a "correção" R2 reverteu para erro. |
+| W32-08 | Correção R2 trocou o crate | **CORRIGIDO.** O comentário da seed do registry está em `emu-core/src/lib.rs:2616-2627` (verificado: `emu-win32-core:2618-2627` contém strings de locale "Fri"/"January"). |
+| CPU-15 | Sub-item (c) do imul não existe como descrito | **CORRIGIDO.** `interp.rs:650` nunca executa para imul 16-bit: a forma 2/3-operandos é forçada a 32 bits no decoder (`decode.rs:2644-2647,3012-3015`) e no interp (`interp.rs:631` força size=4); a forma de 1 operando 16-bit usa limiar i16 correto (`interp.rs:670`, `prod != prod as i16 as i32`). Residual real do CPU-15: **imul 2/3-operandos ignora o prefixo op16** (mecanismo distinto do descrito), além de (a) push/pop 16-bit sempre 4 bytes e (b) cmov/CallRm/JmpRm lendo m16 como 4 bytes — ambos confirmados pela crítica R1 e pela R2. |
+| RQ-20 | CI compila `-p emu-android-jni`, não o workspace | **CORRIGIDO.** `android.yml:137` roda `cargo ndk ... build -p "${JNI_CRATE}"` (linha 54: `JNI_CRATE: emu-android-jni`) — o fecho de dependências do app; `emu-cli`, `emu-state`, `emu-spirv`, `emu-d3d8-shaders`, `emu-platform*`, `xtask` ficam fora do gate de compilação. Substância mantida, com a nuance exata: **nenhum workflow roda `cargo test --workspace`, `clippy` ou `fmt`; a exceção parcial é `jit-arm.yml` (75,80 — dispatch manual, branch `work/first-render`), que roda `cargo test -p emu-cpu-jit`** — os 977 testes dos demais crates seguem sem nenhum CI. |
+| TST-03 | 9/10 determinísticos; o teste do emu-input é flaky | **CORRIGIDO.** 9 falhas estáveis em 2 execuções (`directsound_notify` 7, `directsound_pcm_sink` 1, `directsound_playback` 1); a 10ª (`emu-input --lib` `mouse_state_bytes_is_dimousestate2_and_consumes_deltas`) não reproduziu na re-execução do crítico — flaky de timing. Claim "determinístico 2×" restrito às 9 falhas de áudio. Substância (regressão ativa sem CI de testes) mantida. |
+
+## Parte B — Achados novos formalizados (evidência re-verificada nesta rodada)
+
+- **VID-22 (Baixa):** `UpdateTexture` do D3D8 copia só o nível 0 de textura 2D — comentário do próprio código: "UpdateTexture(pSourceTexture, pDestTexture): copia o nível 0 da" (`crates/emu-core/src/d3d8.rs:7681`; dispatch no device index 29). Sem cadeia de mips, sem faces de cubemap, sem volume; o D3D8 real copia a cadeia inteira e aceita cubo/volume, exigindo mesmas dims (senão D3DERR_INVALIDCALL). Jogos com env-map/reflexão da era seriam afetados; os 4 jogos atuais não exercitam.
+- **VID-23 (Baixa):** `CreateDevice` aceita qualquer `D3DPRESENT_PARAMETERS` sem validação (nenhum match de validação de BackBufferFormat/Windowed/BackBufferCount no handler; verificado por rg e pela crítica R2 sweep-d). O D3D8 real retorna D3DERR_INVALIDCALL em combinações inválidas — jogos que fazem probing de modos podem pegar configuração que a GPU real não aceitaria.
+- **RQ-34 (Baixa):** drift documental ampliado: (1) ARCHITECTURE.md lista `#![forbid(unsafe_code)]` em emu-api/emu-pe/emu-vfs/emu-spirv, mas quem tem forbid é `emu-d3d8` e o módulo `emu-gpu/src/spirv.rs` — o crate `emu-spirv` é stub de 5 linhas sem attribute (rg forbid: emu-api, emu-pe, emu-vfs, emu-d3d8, emu-gpu/spirv.rs, emu-platform/image.rs); (2) `docs/ANDROID.md` está congelado no pré-M14 e afirma "**O arquivo é ignorado pelo git**" sobre `keystore.properties` (`docs/ANDROID.md:170`) — falso: o arquivo está rastreado (`git ls-files`), o que agrava o RQ-29.
+- **RQ-35 (Baixa):** `out/` tem 7 arquivos rastreados no git (`out/perf-notes.md`, `out/perf4-affinity/*`, `out/perf4-lazyfpu/*`, `out/perf4-resolves/*`) contra o próprio `.gitignore` que exclui `/out` (linha 11) — artefatos de medição e scripts de perf versionados sem política.
+
+## Parte C — Observações do sweep aceitas como limpas
+
+O warning de `cargo check` ("unused dependency emu-gpu" em emu-android-jni) é artefato de target: os 3 usos estão em `#[cfg(target_os = "android")]` (`emu-android-jni/src/lib.rs:1148-1158`); no host Linux o código é compilado fora e o lint dispara. Não é achado; registrado como nota de metodologia (build host ≠ target device).
+
+## Parte D — Estado final do corpus
+
+- Corpus bruto: 126 (R1) + 24 (R2) − 1 (VID-19 refutado e removido) + 4 (R3) = **153 achados**, todos com veredito CONFIRMADO ou PARCIAL-corrigido (o PARCIAL TST-03 foi corrigido nesta rodada; CPU-15/JIT-09/RQ-12/19/20/27 corrigidos nas rodadas 2-3).
+- Zero REFUTADO remanescente. Zero NÃO VERIFICÁVEL no corpus final (limites honestos registrados na Parte D da Rodada 2 continuam válidos como "não executável neste ambiente", não como achados).
+- Áreas obrigatórias: todas cobertas (mapa da Rodada 2, Parte C, + VID-22/23, RQ-34/35).

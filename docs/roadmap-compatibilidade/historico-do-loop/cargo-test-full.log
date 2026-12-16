@@ -1,0 +1,2922 @@
+warning: unused import: `crate::block::translate`
+ --> crates/emu-cpu-jit/src/jit.rs:9:5
+  |
+9 | use crate::block::translate;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `KIND_ADC16`, `KIND_ADC8`, `KIND_ADC`, `KIND_ADD16`, `KIND_ADD8`, `KIND_ADD`, `KIND_COMIS`, `KIND_DEC16`, `KIND_DEC8`, `KIND_DEC`, `KIND_FCOMI`, `KIND_IMUL`, `KIND_INC16`, `KIND_INC8`, `KIND_INC`, `KIND_LOGIC16`, `KIND_LOGIC8`, `KIND_LOGIC`, `KIND_MUL`, `KIND_POPF`, `KIND_SAHF`, `KIND_SBB16`, `KIND_SBB8`, `KIND_SBB`, `KIND_SHIFT_SAR`, `KIND_SHIFT_SHL`, `KIND_SHIFT_SHR`, `KIND_SUB16`, `KIND_SUB8`, and `KIND_SUB`
+  --> crates/emu-cpu-jit/src/jit.rs:11:5
+   |
+11 |     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
+   |     ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^
+12 |     KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC,
+   |     ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^
+13 |     KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8,
+   |     ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^
+14 |     KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
+   |     ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^
+
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2875:9
+     |
+2833 | /         Movd { mem, .. }
+2834 | |         | Movq { mem, .. }
+2835 | |         | MovssLoad { mem, .. }
+2836 | |         | Shufps { mem, .. }
+...    |
+2873 | |         | Pavg { mem, .. }
+2874 | |         | MovqXmm { mem, .. } => mem.is_some(),
+     | |_____________________________- matches all the relevant values
+2875 |           Movq { mem, .. } => mem.is_some(),
+     |           ^^^^^^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2876:9
+     |
+2831 | /         MovqStore { .. } | MovssStore { .. } | MovsdStore { .. } | MovdStore { .. }
+2832 | |         | MmxMovdStore { .. } => true,
+     | |_____________________________- matches all the relevant values
+...
+2876 |           MovqStore { .. } => true,
+     |           ^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/emu-cpu-jit/src/block.rs:2915:15
+     |
+2912 |             | Insn::Neg(_)
+     |               ------------ matches all the relevant values
+...
+2915 |             | Insn::Neg(_)
+     |               ^^^^^^^^^^^^ no value can reach this
+
+warning: constant `W_FAULT_INFO` is never used
+   --> crates/emu-cpu-jit/src/block.rs:177:7
+    |
+177 | const W_FAULT_INFO: u32 = 13;
+    |       ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FPU_C1` is never used
+   --> crates/emu-cpu-jit/src/block.rs:458:7
+    |
+458 | const FPU_C1: u32 = 1 << 9;
+    |       ^^^^^^
+
+warning: fields `sets_flags`, `first_flag_kind`, `has_x87`, `entry_eflags`, and `regalloc` are never read
+  --> crates/emu-cpu-jit/src/jit.rs:47:5
+   |
+27 | struct Compiled {
+   |        -------- fields in this struct
+...
+47 |     sets_flags: bool,
+   |     ^^^^^^^^^^
+...
+55 |     first_flag_kind: u32,
+   |     ^^^^^^^^^^^^^^^
+...
+59 |     has_x87: bool,
+   |     ^^^^^^^
+...
+63 |     entry_eflags: bool,
+   |     ^^^^^^^^^^^^
+...
+68 |     regalloc: bool,
+   |     ^^^^^^^^
+
+warning: fields `resolve_cache`, `resolve_ok_unpatched_other`, `resolve_fast_bl_idx`, `prof_last_fast`, `chain_has_x87`, and `prof` are never read
+   --> crates/emu-cpu-jit/src/jit.rs:189:5
+    |
+ 79 | pub struct Jit {
+    |            --- fields in this struct
+...
+189 |     resolve_cache: Box<core::cell::UnsafeCell<[ResolveEntry; 4096]>>,
+    |     ^^^^^^^^^^^^^
+...
+203 |     resolve_ok_unpatched_other: core::cell::Cell<u64>,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+233 |     resolve_fast_bl_idx: core::cell::Cell<usize>,
+    |     ^^^^^^^^^^^^^^^^^^^
+...
+244 |     prof_last_fast: core::cell::Cell<bool>,
+    |     ^^^^^^^^^^^^^^
+...
+263 |     chain_has_x87: core::cell::Cell<bool>,
+    |     ^^^^^^^^^^^^^
+...
+266 |     prof: bool,
+    |     ^^^^
+
+warning: constant `W_RESOLVER` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:358:7
+    |
+358 | const W_RESOLVER: usize = 18;
+    |       ^^^^^^^^^^
+
+warning: constant `W_CHAIN_WROTE_MEM` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:362:7
+    |
+362 | const W_CHAIN_WROTE_MEM: usize = 20;
+    |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:367:7
+    |
+367 | const W_MEMCNT: usize = 118;
+    |       ^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:372:7
+    |
+372 | const W_MEMCNT_ABS: usize = 120;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS_RNG` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:373:7
+    |
+373 | const W_MEMCNT_ABS_RNG: usize = 122;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ABS_R4` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:374:7
+    |
+374 | const W_MEMCNT_ABS_R4: usize = 124;
+    |       ^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_LNEG_FOLD` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:379:7
+    |
+379 | const W_MEMCNT_LNEG_FOLD: usize = 126;
+    |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_LNEG_FAR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:380:7
+    |
+380 | const W_MEMCNT_LNEG_FAR: usize = 128;
+    |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `W_MEMCNT_ZX` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:381:7
+    |
+381 | const W_MEMCNT_ZX: usize = 130;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_CF_IN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:388:7
+    |
+388 | const W_CF_IN: usize = 97;
+    |       ^^^^^^^
+
+warning: constant `W_DYN_EXIT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:391:7
+    |
+391 | const W_DYN_EXIT: usize = 45;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FLAG_SIZE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:396:7
+    |
+396 | const W_FLAG_SIZE: usize = 21;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_KIND` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:400:7
+    |
+400 | const W_KIND: usize = 10;
+    |       ^^^^^^
+
+warning: constant `W_FAULT_INFO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:406:7
+    |
+406 | const W_FAULT_INFO: usize = 13;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_COUNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:410:7
+    |
+410 | const W_COUNT: usize = 14;
+    |       ^^^^^^^
+
+warning: constant `W_SAVED_MARK` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:415:7
+    |
+415 | const W_SAVED_MARK: usize = 46;
+    |       ^^^^^^^^^^^^
+
+warning: constant `REGARRAY_LEN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:444:7
+    |
+444 | const REGARRAY_LEN: usize = 132;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_LIBM_SIN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:453:7
+    |
+453 | const W_LIBM_SIN: usize = 104;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_COS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:454:7
+    |
+454 | const W_LIBM_COS: usize = 106;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_TAN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:455:7
+    |
+455 | const W_LIBM_TAN: usize = 108;
+    |       ^^^^^^^^^^
+
+warning: constant `W_LIBM_ATAN2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:456:7
+    |
+456 | const W_LIBM_ATAN2: usize = 110;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_LIBM_LOG2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:457:7
+    |
+457 | const W_LIBM_LOG2: usize = 112;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_LIBM_EXP2` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:458:7
+    |
+458 | const W_LIBM_EXP2: usize = 114;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_LIBM_FMOD` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:459:7
+    |
+459 | const W_LIBM_FMOD: usize = 116;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_XMM_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:461:7
+    |
+461 | const W_XMM_REGS: usize = 48;
+    |       ^^^^^^^^^^
+
+warning: constant `W_MM_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:463:7
+    |
+463 | const W_MM_REGS: usize = 80;
+    |       ^^^^^^^^^
+
+warning: constant `W_MXCSR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:466:7
+    |
+466 | const W_MXCSR: usize = 96;
+    |       ^^^^^^^
+
+warning: constant `W_XMM_SYNCED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:470:7
+    |
+470 | const W_XMM_SYNCED: usize = 98;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_XMM_PTR_LO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:471:7
+    |
+471 | const W_XMM_PTR_LO: usize = 99;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_XMM_PTR_HI` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:472:7
+    |
+472 | const W_XMM_PTR_HI: usize = 100;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_MM_PTR_LO` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:473:7
+    |
+473 | const W_MM_PTR_LO: usize = 101;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_MM_PTR_HI` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:474:7
+    |
+474 | const W_MM_PTR_HI: usize = 102;
+    |       ^^^^^^^^^^^
+
+warning: constant `W_FPU_SYNCED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:478:7
+    |
+478 | const W_FPU_SYNCED: usize = 103;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_HELPER` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:483:7
+    |
+483 | const W_FPU_HELPER: usize = 16;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_REGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:486:7
+    |
+486 | const W_FPU_REGS: usize = 22;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FPU_TOP` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:488:7
+    |
+488 | const W_FPU_TOP: usize = 38;
+    |       ^^^^^^^^^
+
+warning: constant `W_FPU_TAGS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:491:7
+    |
+491 | const W_FPU_TAGS: usize = 39;
+    |       ^^^^^^^^^^
+
+warning: constant `W_FPU_CONTROL` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:493:7
+    |
+493 | const W_FPU_CONTROL: usize = 40;
+    |       ^^^^^^^^^^^^^
+
+warning: constant `W_FPU_STATUS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:494:7
+    |
+494 | const W_FPU_STATUS: usize = 41;
+    |       ^^^^^^^^^^^^
+
+warning: constant `W_FPU_DATA_PTR` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:497:7
+    |
+497 | const W_FPU_DATA_PTR: usize = 42;
+    |       ^^^^^^^^^^^^^^
+
+warning: constant `W_FPU_IP` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:498:7
+    |
+498 | const W_FPU_IP: usize = 43;
+    |       ^^^^^^^^
+
+warning: constant `W_FPU_OPCODE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:499:7
+    |
+499 | const W_FPU_OPCODE: usize = 44;
+    |       ^^^^^^^^^^^^
+
+warning: constant `MAX_BLOCKS` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:537:7
+    |
+537 | const MAX_BLOCKS: usize = 400_000;
+    |       ^^^^^^^^^^
+
+warning: static `FAULT_PC` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:556:12
+    |
+556 | static mut FAULT_PC: u64 = 0;
+    |            ^^^^^^^^
+
+warning: static `FAULT_COUNT` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:559:12
+    |
+559 | static mut FAULT_COUNT: u64 = 0;
+    |            ^^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> crates/emu-cpu-jit/src/jit.rs:588:5
+    |
+587 | struct ResolveEntry {
+    |        ------------ fields in this struct
+588 |     bl: u64,
+    |     ^^
+589 |     eip: u32,
+    |     ^^^
+590 |     epoch: u32,
+    |     ^^^^^
+591 |     gen: u64,
+    |     ^^^
+592 |     target: *mut u8,
+    |     ^^^^^^
+593 |     writes: bool,
+    |     ^^^^^^
+594 |     has_x87: bool,
+    |     ^^^^^^^
+595 |     is_dyn: bool,
+    |     ^^^^^^
+596 |     valid: bool,
+    |     ^^^^^
+597 |     kind: u8,
+    |     ^^^^
+598 |     setup: u64,
+    |     ^^^^^
+    |
+    = note: `ResolveEntry` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: constant `RK_REFUSE` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:600:7
+    |
+600 | const RK_REFUSE: u8 = 1;
+    |       ^^^^^^^^^
+
+warning: constant `RK_DYN` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:601:7
+    |
+601 | const RK_DYN: u8 = 2;
+    |       ^^^^^^
+
+warning: constant `RK_REGALLOC` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:602:7
+    |
+602 | const RK_REGALLOC: u8 = 3;
+    |       ^^^^^^^^^^^
+
+warning: constant `RK_X87POISON` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:603:7
+    |
+603 | const RK_X87POISON: u8 = 4;
+    |       ^^^^^^^^^^^^
+
+warning: constant `RK_PATCHED` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:604:7
+    |
+604 | const RK_PATCHED: u8 = 5;
+    |       ^^^^^^^^^^
+
+warning: constant `RK_OK` is never used
+   --> crates/emu-cpu-jit/src/jit.rs:605:7
+    |
+605 | const RK_OK: u8 = 6;
+    |       ^^^^^
+
+warning: method `blockhist_alloc` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:2154:8
+     |
+2009 | impl Jit {
+     | -------- method in this implementation
+...
+2154 |     fn blockhist_alloc(&mut self) -> (u32, *const u64) {
+     |        ^^^^^^^^^^^^^^^
+
+warning: function `regs_to_array` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3562:4
+     |
+3562 | fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
+     |    ^^^^^^^^^^^^^
+
+warning: function `libm_addrs` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3625:4
+     |
+3625 | fn libm_addrs() -> [u64; 7] {
+     |    ^^^^^^^^^^
+
+warning: function `array_to_regs` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3638:4
+     |
+3638 | fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) {
+     |    ^^^^^^^^^^^^^
+
+warning: function `fpu_to_array` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3675:4
+     |
+3675 | fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
+     |    ^^^^^^^^^^^^
+
+warning: function `array_to_fpu` is never used
+    --> crates/emu-cpu-jit/src/jit.rs:3702:4
+     |
+3702 | fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
+     |    ^^^^^^^^^^^^
+
+warning: the type `[u32; 132]` does not permit being left uninitialized
+    --> crates/emu-cpu-jit/src/jit.rs:3566:47
+     |
+3566 |     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+     |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |                                               |
+     |                                               this code causes undefined behavior when executed
+     |                                               help: use `MaybeUninit<T>` instead, and only call `assume_init` after initialization is done
+     |
+     = note: integers must be initialized
+     = note: `#[warn(invalid_value)]` on by default
+
+warning: `emu-cpu-jit` (lib) generated 68 warnings (run `cargo fix --lib -p emu-cpu-jit` to apply 2 suggestions)
+warning: constant `GWL_EXSTYLE` is never used
+  --> crates/emu-win32-ui/src/lib.rs:21:7
+   |
+21 | const GWL_EXSTYLE: i32 = -20;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `GWL_USERDATA` is never used
+  --> crates/emu-win32-ui/src/lib.rs:22:7
+   |
+22 | const GWL_USERDATA: i32 = -21;
+   |       ^^^^^^^^^^^^
+
+warning: fields `left`, `top`, `right`, `bottom`, `brush`, and `color` are never read
+   --> crates/emu-win32-ui/src/lib.rs:244:5
+    |
+243 | struct FillOp {
+    |        ------ fields in this struct
+244 |     left: i32,
+    |     ^^^^
+245 |     top: i32,
+    |     ^^^
+246 |     right: i32,
+    |     ^^^^^
+247 |     bottom: i32,
+    |     ^^^^^^
+248 |     /// Handle do brush usado.
+249 |     brush: u32,
+    |     ^^^^^
+250 |     /// Cor resolvida do brush (RGB), `None` = brush nulo/desconhecido.
+251 |     color: Option<(u8, u8, u8)>,
+    |     ^^^^^
+    |
+    = note: `FillOp` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `hwnd` is never read
+   --> crates/emu-win32-ui/src/lib.rs:258:5
+    |
+255 | struct DcState {
+    |        ------- field in this struct
+...
+258 |     hwnd: u32,
+    |     ^^^^
+
+warning: function `char_lower_buff_a` is never used
+    --> crates/emu-win32-ui/src/lib.rs:2218:4
+     |
+2218 | fn char_lower_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: value assigned to `piece` is never read
+    --> crates/emu-win32-core/src/lib.rs:5292:34
+     |
+5292 |         let mut piece: Vec<u8> = Vec::new();
+     |                                  ^^^^^^^^^^ this value is reassigned later and never used
+...
+5306 |                 piece = s.into_bytes();
+     |                 ----- `piece` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `section` is never read
+    --> crates/emu-win32-core/src/lib.rs:6890:23
+     |
+6890 |     let mut section = String::new();
+     |                       ^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6906 |                 section = t[1..end].trim().to_string();
+     |                 ------- `section` is overwritten here before the previous value is read
+
+warning: `emu-win32-ui` (lib) generated 5 warnings
+warning: `emu-win32-core` (lib) generated 2 warnings
+warning: unused variable: `ptr_in_vec_uv`
+   --> crates/emu-gpu/src/spirv.rs:623:9
+    |
+623 |     let ptr_in_vec_uv = b.id();
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ptr_in_vec_uv`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ptr_out_vec_uv`
+   --> crates/emu-gpu/src/spirv.rs:625:9
+    |
+625 |     let ptr_out_vec_uv = b.id();
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ptr_out_vec_uv`
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5369:49
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5369 |                                     let bytes = unsafe {
+     |                                                 ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5386:49
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5386 |                                     let bytes = unsafe {
+     |                                                 ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-gpu/src/vulkan.rs:5411:41
+     |
+5126 |         unsafe {
+     |         ------ because it's nested under this `unsafe` block
+...
+5411 |                             let bytes = unsafe {
+     |                                         ^^^^^^ unnecessary `unsafe` block
+
+warning: function `read_bits` is never used
+  --> crates/emu-gpu/src/astc.rs:86:4
+   |
+86 | fn read_bits(block: &[u8; 16], pos: usize, n: usize) -> u32 {
+   |    ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `size` is never read
+   --> crates/emu-gpu/src/vulkan.rs:129:5
+    |
+126 | struct StagingRing {
+    |        ----------- field in this struct
+...
+129 |     size: u64,
+    |     ^^^^
+
+warning: field `size` is never read
+   --> crates/emu-gpu/src/vulkan.rs:140:25
+    |
+140 |     Ring { offset: u64, size: u64 },
+    |     ----                ^^^^
+    |     |
+    |     field in this variant
+
+warning: `emu-gpu` (lib) generated 8 warnings (run `cargo fix --lib -p emu-gpu` to apply 2 suggestions)
+warning: use of deprecated method `std::sync::atomic::Atomic::<u32>::fetch_update`: renamed to `try_update` for consistency
+   --> crates/emu-core/src/lib.rs:174:32
+    |
+174 |         let _ = COM_INIT_COUNT.fetch_update(
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+174 -         let _ = COM_INIT_COUNT.fetch_update(
+174 +         let _ = COM_INIT_COUNT.try_update(
+    |
+
+warning: unused variable: `hwnd`
+    --> crates/emu-core/src/lib.rs:3587:18
+     |
+3587 |         let Some(hwnd) = (self.main_hwnd != 0).then_some(self.main_hwnd) else {
+     |                  ^^^^ help: if this is intentional, prefix it with an underscore: `_hwnd`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:5454:35
+     |
+5454 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:5661:35
+     |
+5661 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+
+warning: value assigned to `replay_log` is never read
+    --> crates/emu-core/src/lib.rs:5558:75
+     |
+5558 | ...                   let mut replay_log: Vec<(u32, u8, [u8; 8])> = Vec::new();
+     |                                                                     ^^^^^^^^^^ this value is reassigned later and never used
+...
+5574 | ...                       replay_log = std::mem::take(&mut logged.log);
+     |                           ---------- `replay_log` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `replay_overflow` is never read
+    --> crates/emu-core/src/lib.rs:5559:76
+     |
+5559 | ...                   let mut replay_overflow: Vec<(u32, Vec<u8>)> = Vec::new();
+     |                                                                      ^^^^^^^^^^ this value is reassigned later and never used
+...
+5575 | ...                       replay_overflow = std::mem::take(&mut logged.overflow);
+     |                           --------------- `replay_overflow` is overwritten here before the previous value is read
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-core/src/lib.rs:8229:35
+     |
+8229 |                         let ran = unsafe {
+     |                                   ^^^^^^ unnecessary `unsafe` block
+
+warning: constant `DIPROP_CALIBRATION` is never used
+    --> crates/emu-core/src/d3d8.rs:2248:7
+     |
+2248 | const DIPROP_CALIBRATION: u32 = 11;
+     |       ^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DIPROP_GUIDANDPATH` is never used
+    --> crates/emu-core/src/d3d8.rs:2249:7
+     |
+2249 | const DIPROP_GUIDANDPATH: u32 = 12;
+     |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_INSTANCENAME` is never used
+    --> crates/emu-core/src/d3d8.rs:2250:7
+     |
+2250 | const DIPROP_INSTANCENAME: u32 = 13;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_PRODUCTNAME` is never used
+    --> crates/emu-core/src/d3d8.rs:2251:7
+     |
+2251 | const DIPROP_PRODUCTNAME: u32 = 14;
+     |       ^^^^^^^^^^^^^^^^^^
+
+warning: constant `DIPROP_JOYSTICKID` is never used
+    --> crates/emu-core/src/d3d8.rs:2252:7
+     |
+2252 | const DIPROP_JOYSTICKID: u32 = 15;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: `emu-core` (lib) generated 12 warnings (run `cargo fix --lib -p emu-core` to apply 2 suggestions)
+warning: unused import: `JShortArray`
+  --> crates/emu-android-jni/src/lib.rs:17:37
+   |
+17 | use jni::objects::{JClass, JObject, JShortArray, JString};
+   |                                     ^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `prev_cpu` is never read
+   --> crates/emu-android-jni/src/lib.rs:144:5
+    |
+126 | struct CpuStat {
+    |        ------- field in this struct
+...
+144 |     prev_cpu: i32,
+    |     ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-android-jni` (lib test) generated 2 warnings (run `cargo fix --lib -p emu-android-jni --tests` to apply 1 suggestion)
+warning: unused import: `emu_api::hle::HleContext`
+ --> crates/emu-core/tests/win32_seh.rs:9:5
+  |
+9 | use emu_api::hle::HleContext;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "win32_seh") generated 1 warning
+warning: variable does not need to be mutable
+  --> crates/emu-core/tests/win32_ole_winmm.rs:81:9
+   |
+81 |     let mut create = |m: &mut emu_core::Machine, clsid: &[u8; 16], riid: &[u8; 16], outer: u32| -> (u32, u32) {
+   |         ----^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "win32_ole_winmm") generated 1 warning (run `cargo fix --test "win32_ole_winmm" -p emu-core` to apply 1 suggestion)
+warning: unused import: `emu_api::hle::HleContext`
+  --> crates/emu-core/tests/touch_mouse.rs:22:5
+   |
+22 | use emu_api::hle::HleContext;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "touch_mouse") generated 1 warning
+warning: variable does not need to be mutable
+   --> crates/emu-core/tests/machine.rs:157:9
+    |
+157 |     let mut call = |m: &mut emu_core::Machine, name: &str, args: &[u32]| -> u32 {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/emu-core/tests/machine.rs:513:9
+    |
+513 |     let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/emu-core/tests/machine.rs:553:9
+    |
+553 |     let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: constant `DIERR_NOTBUFFERED` is never used
+  --> crates/emu-core/tests/dinput_action_map.rs:38:7
+   |
+38 | const DIERR_NOTBUFFERED: u32 = 0x8004_0207;
+   |       ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "machine") generated 3 warnings (run `cargo fix --test "machine" -p emu-core` to apply 3 suggestions)
+warning: `emu-core` (test "dinput_action_map") generated 1 warning
+warning: unused import: `emu_api::hle::HleContext`
+  --> crates/emu-core/tests/win32_timers.rs:10:5
+   |
+10 | use emu_api::hle::HleContext;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "win32_timers") generated 1 warning
+warning: variable does not need to be mutable
+   --> crates/emu-core/tests/user32_window.rs:284:9
+    |
+284 |     let mut msg = [0u32; 7];
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `msg`
+   --> crates/emu-core/tests/user32_window.rs:284:9
+    |
+284 |     let mut msg = [0u32; 7];
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_msg`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "user32_window") generated 2 warnings (run `cargo fix --test "user32_window" -p emu-core` to apply 2 suggestions)
+warning: unused import: `emu_api::hle::HleContext`
+  --> crates/emu-core/tests/win32_gdi_text.rs:14:5
+   |
+14 | use emu_api::hle::HleContext;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-core` (test "win32_gdi_text") generated 1 warning
+warning: unused import: `emu_api::memory::GuestMemory as _`
+    --> crates/emu-core/src/lib.rs:8811:9
+     |
+8811 |     use emu_api::memory::GuestMemory as _;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `emu_api::hle::HleContext`
+    --> crates/emu-core/src/lib.rs:8810:9
+     |
+8810 |     use emu_api::hle::HleContext as _;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: value assigned to `px` is never read
+   --> crates/emu-core/src/d3dx_image.rs:493:9
+    |
+493 |         px = l2;
+    |         ^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `replay_log` is never read
+    --> crates/emu-core/src/lib.rs:5558:75
+     |
+5558 | ...                   let mut replay_log: Vec<(u32, u8, [u8; 8])> = Vec::new();
+     |                                                                     ^^^^^^^^^^ this value is reassigned later and never used
+...
+5574 | ...                       replay_log = std::mem::take(&mut logged.log);
+     |                           ---------- `replay_log` is overwritten here before the previous value is read
+
+warning: `emu-core` (lib test) generated 15 warnings (11 duplicates) (run `cargo fix --lib -p emu-core --tests` to apply 1 suggestion)
+warning: use of deprecated function `ash::vk::make_version`: This define is deprecated. VK_MAKE_API_VERSION should be used instead.
+    --> crates/emu-gpu/src/vulkan.rs:7592:42
+     |
+7592 |         assert_eq!(format_vk_version(vk::make_version(0, 65, 2)), "0.65.2");
+     |                                          ^^^^^^^^^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: field `size` is never read
+   --> crates/emu-gpu/src/vulkan.rs:129:5
+    |
+126 | struct StagingRing {
+    |        ----------- field in this struct
+...
+129 |     size: u64,
+    |     ^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-gpu` (lib test) generated 8 warnings (6 duplicates)
+warning: `emu-win32-ui` (lib test) generated 5 warnings (5 duplicates)
+warning: `emu-cpu-jit` (lib test) generated 68 warnings (68 duplicates)
+warning: unnecessary `unsafe` block
+  --> crates/emu-cpu-jit/tests/alloc.rs:50:17
+   |
+50 |         let _ = unsafe {
+   |                 ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: `emu-cpu-jit` (test "alloc") generated 1 warning
+warning: unnecessary `unsafe` block
+  --> crates/emu-cpu-jit/tests/chain_patch.rs:56:13
+   |
+56 |             unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+   |             ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/chain_patch.rs:170:13
+    |
+170 |             unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/chain_patch.rs:259:13
+    |
+259 |             unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: `emu-cpu-jit` (test "chain_patch") generated 3 warnings
+warning: unnecessary `unsafe` block
+  --> crates/emu-cpu-jit/tests/differential.rs:74:19
+   |
+74 |         let ran = unsafe { jit.try_run(&mut regs, base, bytes, &mut covered, &mut bo, 0) }.unwrap();
+   |                   ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/differential.rs:473:19
+    |
+473 |         let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap();
+    |                   ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/differential.rs:612:15
+    |
+612 |     let ran = unsafe { jit.try_run(&mut regs, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/differential.rs:869:15
+    |
+869 |     let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut covered, &mut bo, 0) }.unwrap();
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> crates/emu-cpu-jit/tests/differential.rs:857:9
+    |
+857 |     let mut ja = mk_arena();
+    |         ----^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/differential.rs:989:19
+    |
+989 |         let ran = unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+    --> crates/emu-cpu-jit/tests/differential.rs:1026:19
+     |
+1026 |     let (mr, mit, mut ma) = run_mixed_fpu(code, setup);
+     |                   ----^^
+     |                   |
+     |                   help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1177:19
+     |
+1177 |         let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut covered, &mut bo, 0) }.unwrap();
+     |                   ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1239:5
+     |
+1239 |     unsafe {
+     |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1283:15
+     |
+1283 |     let ran = unsafe {
+     |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1340:13
+     |
+1340 |         if !unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap() {
+     |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1446:19
+     |
+1446 |         let ran = unsafe { jit.try_run(&mut r, base, &buf, &mut cov, &mut bo, 0) }.unwrap();
+     |                   ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:1508:19
+     |
+1508 |         let ran = unsafe { jit.try_run(&mut regs, base, slice, &mut cov, &mut bo, 0) }.unwrap();
+     |                   ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+    --> crates/emu-cpu-jit/tests/differential.rs:1564:19
+     |
+1564 |     let (mr, mit, mut ma) = run_mixed(code, &setup);
+     |                   ----^^
+     |                   |
+     |                   help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:2403:9
+     |
+2403 |         unsafe { jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
+     |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/emu-cpu-jit/tests/differential.rs:2595:9
+     |
+2595 |         unsafe { jit.try_run(&mut jr, base, bytes, &mut cov, &mut bo, 0) }.unwrap();
+     |         ^^^^^^ unnecessary `unsafe` block
+
+warning: `emu-cpu-jit` (test "differential") generated 16 warnings (run `cargo fix --test "differential" -p emu-cpu-jit` to apply 3 suggestions)
+warning: unnecessary `unsafe` block
+  --> crates/emu-cpu-jit/tests/resolve_patch.rs:83:13
+   |
+83 |             unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+   |             ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> crates/emu-cpu-jit/tests/resolve_patch.rs:163:13
+    |
+163 |             unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: `emu-cpu-jit` (test "resolve_patch") generated 2 warnings
+warning: `emu-win32-core` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/build/emu-android-jni/2db902691a292e39/out/emu-2db902691a292e39)
+
+running 7 tests
+test tests::cmdline_args_vazio_vira_nenhum ... ok
+test tests::cmdline_args_preserva_e_apara ... ok
+test tests::cpu_summary_anexa_afinidade_quando_ha ... ok
+test tests::cpu_summary_classifica_prime_big_little_por_freq ... ok
+test tests::cpu_summary_mostra_faixa_de_freq_do_dominante ... ok
+test tests::cpu_summary_sem_amostras_e_vazio ... ok
+test tests::cpu_summary_sem_freq_conhecida_nao_classifica_cluster ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-api/9370f7ec19e52d3a/out/emu_api-9370f7ec19e52d3a)
+
+running 2 tests
+test hle::tests::resolve_cai_na_varredura_sem_add_module ... ok
+test hle::tests::resolve_index_igual_a_varredura ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-audio/73c4ed31630cdc4b/out/emu_audio-73c4ed31630cdc4b)
+
+running 10 tests
+test tests::helpers_mix_gain_pan ... ok
+test tests::mixer_pan_mono_para_estereo_e_resample ... ok
+test tests::mixer_posiciona_push_posterior_com_silencio_entre_eles ... ok
+test tests::mixer_soma_pushes_do_mesmo_instante_e_drena_em_ordem ... ok
+test tests::null_sink_conta_frames_amostras_e_pico ... ok
+test tests::resample_e_conversao_de_canais ... ok
+test tests::ring_buffer_push_pop_overflow ... ok
+test tests::sink_global_set_push_take_e_env ... ok
+test tests::wav_file_sink_converte_formato_diferente ... ok
+test tests::wav_file_sink_header_e_amostras ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/emu-cli/af3482919ddaa715/out/emu-af3482919ddaa715)
+
+running 1 test
+test tests::parse_mouse_script_ordena_e_ignora_lixo ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-core/9ca00488ca71019b/out/emu_core-9ca00488ca71019b)
+
+running 45 tests
+test affinity::tests::apply_spec_vazio_e_off_nao_fazem_nada ... ok
+test affinity::tests::apply_spec_invalido_devolve_relatorio_sem_aplicar ... ok
+test affinity::tests::parse_lista_sysfs ... ok
+test affinity::tests::resolve_big_e_little_pelo_limiar ... ok
+test affinity::tests::pinar_no_cpu0_prende_a_thread ... ok
+test affinity::tests::resolve_lista_explicita_respeita_online ... ok
+test affinity::tests::resolve_prime_e_o_de_maior_freq ... ok
+test affinity::tests::resolve_prime_sem_cpufreq_e_erro ... ok
+test affinity::tests::topologia_real_tem_pelo_menos_um_nucleo ... ok
+test d3d8::patch_tests::bernstein_partition_of_unity ... ok
+test d3d8::patch_tests::bspline_partition_of_unity_and_endpoints ... ok
+test d3d8::patch_tests::catmull_rom_interpolates_control_points ... ok
+test d3d8::patch_tests::fvf_offsets_match_known_layouts ... ok
+test d3d8::patch_tests::patch_segments_clamp ... ok
+test d3d8::patch_tests::rect_bezier_bump_peak ... ok
+test d3d8::patch_tests::rect_bezier_flat_patch_is_flat ... ok
+test d3d8::patch_tests::rect_bspline_flat_and_wrong_grid_rejected ... ok
+test d3d8::patch_tests::tri_bezier_centroid_and_corners ... ok
+test d3d8::tests::check_device_formatos ... ok
+test d3d8::tests::dsound_duplicate_herda_pcm_e_toca ... ok
+test d3d8::tests::dsound_play_empurra_pcm_uma_vez_por_reproducao ... ok
+test d3d8::tests::fvf_for_up_aceita_0x142 ... ok
+test d3d8::tests::mip_3d_depth_e_offset ... ok
+test d3d8::tests::resolve_draw_fvf_usa_shader_corrente_quando_vb_nao_tem_fvf ... ok
+test d3dx_image::tests::downsample_odd_dimensions_clamp ... ok
+test d3dx_image::tests::downsample_quadrants_average ... ok
+test directshow::tests::guids_decodificam_certo ... ok
+test directshow::tests::iunknown_tem_2_0_0_em_todas_as_interfaces ... ok
+test directshow::tests::nargs_das_outras_interfaces ... ok
+test directshow::tests::nargs_dos_metodos_do_caminho_da_cutscene ... ok
+test directshow::tests::nomes_nas_posicoes_criticas ... ok
+test directshow::tests::tabelas_tem_o_tamanho_certo ... ok
+test opstats_tests::is_sse_op2_cobre_os_bracos_do_decode_sse ... ok
+test opstats_tests::mnemonic_detalha_sse_com_e_sem_prefixo ... ok
+test thunks::tests::lookup_by_name_inalterado ... ok
+test opstats_tests::mnemonic_detalha_grupos_e_two_byte ... ok
+test thunks::tests::lookup_denso_igual_ao_mapa ... ok
+test wallclock_tests::deterministico_formula_intacta ... ok
+test wallclock_tests::parede_acompanha_tempo_real_e_sleep_espera ... ok
+test wallclock_tests::troca_de_modo_sem_salto ... ok
+test wsock_oleaut_tests::oleaut_bstr_e_variant ... ok
+test wsock_oleaut_tests::oleaut_safearray ... ok
+test wsock_oleaut_tests::registro_resolve_wsock_e_oleaut ... ok
+test wsock_oleaut_tests::wsock_fluxo_completo ... ok
+test wallclock_tests::pace_present_ritma_no_modo_parede ... ok
+
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/d3d8_checkdevice.rs (target/debug/build/emu-core/adfb0c896cb6fc19/out/d3d8_checkdevice-adfb0c896cb6fc19)
+
+running 3 tests
+test check_device_format_valida ... ok
+test check_device_multisample_type_valida ... ok
+test check_device_type_valida ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d3d8_device_misc.rs (target/debug/build/emu-core/d846a05257be6ad1/out/d3d8_device_misc-d846a05257be6ad1)
+
+running 4 tests
+test d3d8_cooperative_level_resource_manager_cursor_monitor ... ok
+test d3d8_draw_patch_validates_and_delete_patch ... ok
+test d3d8_preload_add_dirty_rect_box_noop_by_design ... ok
+test d3d8_process_vertices_xyz_to_xyz_and_xyzrhw ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d3d8_gpu.rs (target/debug/build/emu-core/3b7f3b1fc582dc1b/out/d3d8_gpu-3b7f3b1fc582dc1b)
+
+running 65 tests
+test d3d8_check_depth_stencil_match_recusa_d32 ... ok
+test d3d8_buffer_priority_desc ... ok
+test d3d8_clear_chega_no_backend ... ok
+test d3d8_clear_zbuffer_sozinho_nao_limpa_a_cor ... ok
+test d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame ... ok
+test d3d8_copyrects_revived_texture ... ok
+test d3d8_create_cube_e_volume_texture_preenchem_o_out_param ... ok
+test d3d8_create_cube_texture_valida_parametros ... ok
+test d3d8_create_device_null_params_keeps_display ... ok
+test d3d8_create_device_syncs_display_to_backbuffer ... ok
+test d3d8_create_texture_cria_recurso_gpu_e_guarda_dims ... ok
+test d3d8_create_texture_levels_zero_vira_cadeia_completa ... ok
+test d3d8_create_vertex_buffer_aloca_buffer_de_guest ... ok
+test d3d8_create_texture_slot20_preenche_o_out_param ... ok
+test d3d8_create_volume_texture_valida_parametros ... ok
+test d3d8_cube_map_surface_unlock_envia_face ... ok
+test d3d8_cube_map_surface_valida_face_e_nivel ... ok
+test d3d8_cube_unlock_rect_envia_face_como_layer ... ok
+test d3d8_draw_breakdown_conta_slots_descartes_e_submits ... ok
+test d3d8_draw_com_cubo_e_tci_reflexao_anexa_world_view ... ok
+test d3d8_draw_indexed_primitive_emite_draw_com_index_buffer ... ok
+test d3d8_draw_indexed_primitive_up_copia_indices_e_vertices ... ok
+test d3d8_draw_primitive_apos_set_stream_source_emite_um_draw ... ok
+test d3d8_draw_primitive_sem_stream_source_nao_emite ... ok
+test d3d8_draw_primitive_up_copia_ponteiro_e_emite_draw ... ok
+test d3d8_draw_primitive_up_sem_fvf_e_stride_desconhecido_descarta ... ok
+test d3d8_draw_primitive_up_sem_fvf_usa_fallback_por_stride ... ok
+test d3d8_draw_rect_patch_tessela_e_emite_draw ... ok
+test d3d8_draw_tri_patch_tessela_e_emite_draw ... ok
+test d3d8_get_adapter_identifier_descricao_em_512 ... ok
+test d3d8_gamma_ramp_identidade_e_set ... ok
+test d3d8_get_creation_parameters ... ok
+test d3d8_get_device_caps_versao_shader ... ok
+test d3d8_get_front_buffer_sem_frame_devolve_superficie_vazia ... ok
+test d3d8_get_target_slots32_33_preenchem_superficies ... ok
+test d3d8_material_light_clip_roundtrip ... ok
+test d3d8_palette_roundtrip ... ok
+test d3d8_pixel_shader_roundtrip ... ok
+test d3d8_raster_validate_info ... ok
+test d3d8_render_state_roundtrip_e_default ... ok
+test d3d8_render_target_cache ... ok
+test d3d8_reset_managed_recria_swap_chain_e_redimensiona ... ok
+test d3d8_reset_null_e_pool_default_falham ... ok
+test d3d8_reset_syncs_display_to_backbuffer ... ok
+test d3d8_set_indices_get_indices_roundtrip_e_limpa ... ok
+test d3d8_set_texture_draw_leva_textura ... ok
+test d3d8_set_transform_guarda_matriz_e_up_102_anexa_transform ... ok
+test d3d8_set_transform_projecao_nao_finita_usa_fallback_orto ... ok
+test d3d8_set_viewport_guarda_e_get_viewport_devolve ... ok
+test d3d8_state_block_apply ... ok
+test d3d8_surface_desc_e_copyrects ... ok
+test d3d8_surface_getdesc_e_private_data_roundtrip ... ok
+test d3d8_surface_lock_unlock_envia_update_texture ... ok
+test d3d8_surface_lockrect_entrega_buffer_guest ... ok
+test d3d8_texture_get_set ... ok
+test d3d8_texture_mem_diminui ... ok
+test d3d8_texture_priority_lod_gettype_e_private_data ... ok
+test d3d8_texture_renderware_record_tem_superficie_level0 ... ok
+test d3d8_texture_stage_state_roundtrip_e_default ... ok
+test d3d8_vertex_buffer_lock_escreve_e_unlock_faz_upload ... ok
+test d3d8_vertex_shader_declaration_fvf ... ok
+test d3d8_volume_texture_get_volume_level_lockbox_unlockbox ... ok
+test d3d8_get_front_buffer_copia_o_frame_apresentado ... ok
+test d3d8_volume_texture_guarda_fmt_depth_pool_e_get_level_desc_e_volume_desc ... ok
+test d3d8_volume_unlock_box_envia_caixa_3d ... ok
+
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/d3d8_release_frees_bits.rs (target/debug/build/emu-core/949ae545ea36eaa9/out/d3d8_release_frees_bits-949ae545ea36eaa9)
+
+running 6 tests
+test release_image_surface_frees_bits ... ok
+test double_release_does_not_double_free ... ok
+test release_surface_level_does_not_free_parent_texture_bits ... ok
+test release_texture_frees_bits_and_reuses_block ... ok
+test release_texture_then_addref_lockrect_reallocs ... ok
+test release_vertex_buffer_frees_bits_and_lock_reallocs ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d3dx8.rs (target/debug/build/emu-core/b3834f3645b78d7a/out/d3dx8-b3834f3645b78d7a)
+
+running 17 tests
+test d3dx_create_buffer_round_trip ... ok
+test d3dx_create_texture_from_file_in_memory_bmp24 ... ok
+test d3dx_create_texture_from_file_in_memory_bmp32_and_8bpp ... ok
+test d3dx_create_texture_from_file_in_memory_dxt1 ... ok
+test d3dx_create_texture_from_file_in_memory_gera_mipmaps ... ok
+test d3dx_create_texture_from_file_vfs ... ok
+test d3dx_create_texture_validates_and_creates ... ok
+test d3dx_matrix_identity_escreve_identidade_e_devolve_pout ... ok
+test d3dx_load_surface_from_file ... ok
+test d3dx_matrix_look_at_lh_camera_no_eixo_z ... ok
+test d3dx_matrix_multiply_translacao_vezes_escala ... ok
+test d3dx_matrix_ortho_off_center_lh_coincide_com_fallback_inline ... ok
+test d3dx_matrix_perspective_fov_lh_90_graus ... ok
+test d3dx_modulo_registrado_no_machine ... ok
+test d3dx_ponteiro_null_devolve_erro ... ok
+test d3dx_vec3_normalize_normaliza_e_zero_vira_zero ... ok
+test d3dx_vec3_transform_coord_translacao_e_divisao_por_w ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/dinput_action_map.rs (target/debug/build/emu-core/7af4b89fdb8842a3/out/dinput_action_map-7af4b89fdb8842a3)
+
+running 1 test
+test dinput_ff_escape_senddata_actionmap_initialize ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dinput_buffered.rs (target/debug/build/emu-core/7cad35eb18cc56bf/out/dinput_buffered-7cad35eb18cc56bf)
+
+running 1 test
+test buffered_keyboard_peek_overflow_count_and_event ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dinput_delivery.rs (target/debug/build/emu-core/948d7e7fedfe188e/out/dinput_delivery-948d7e7fedfe188e)
+
+running 1 test
+test get_device_state_delivers_host_input ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dinput_mouse_edges.rs (target/debug/build/emu-core/cac6b047608532eb/out/dinput_mouse_edges-cac6b047608532eb)
+
+running 1 test
+test mouse_buffered_entrega_botoes_roda_na_ordem ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/directinput.rs (target/debug/build/emu-core/19984ba50da4ffbd/out/directinput-19984ba50da4ffbd)
+
+running 12 tests
+test device_query_interface_aceita_iids_versionados ... ok
+test com_arg_counts_match_dinput_signatures ... ok
+test enum_devices_all_enumerates_three ... ok
+test enum_devices_di5_usa_esquema_pre_dx8 ... ok
+test enum_devices_di8_usa_esquema_di8 ... ok
+test enum_devices_gamectrl_enumerates_gamepad ... ok
+test enum_devices_keyboard_enumerates_keyboard ... ok
+test enum_devices_pointer_enumerates_mouse ... ok
+test enum_devices_stop_halts_enumeration ... ok
+test get_device_info_di5_usa_esquema_pre_dx8 ... ok
+test run_control_panel_is_honest ... ok
+test get_device_state_keyboard_autoenter ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/directinput_state.rs (target/debug/build/emu-core/1710d4acacdcec02/out/directinput_state-1710d4acacdcec02)
+
+running 15 tests
+test enum_devices_by_semantics_enumerates_three ... ok
+test enum_objects_filter_axis_only_and_button_only ... ok
+test enum_objects_keyboard_256_keys_with_names ... ok
+test enum_objects_mouse_all_axes_and_buttons ... ok
+test enum_objects_stop_halts_enumeration ... ok
+test find_device_by_guid_and_by_name ... ok
+test get_device_info_writes_instance ... ok
+test get_device_status_known_guid_ok_unknown_not_found ... ok
+test get_object_info_by_offset_and_by_id ... ok
+test get_set_property_unknown_is_unsupported ... ok
+test set_cooperative_level_stores_and_validates ... ok
+test set_data_format_stores_pointer_and_rejects_null ... ok
+test set_get_property_dword_roundtrip_and_defaults ... ok
+test set_get_property_range_roundtrip_and_invalid ... ok
+test set_property_validates_axis_mode_and_ffgain ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/directshow_position.rs (target/debug/build/emu-core/7c7211716ee51a18/out/directshow_position-7c7211716ee51a18)
+
+running 2 tests
+test media_position_method_nargs ... ok
+test media_position_defaults_e_round_trip ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/directsound_notify.rs (target/debug/build/emu-core/6e907a815e09d14d/out/directsound_notify-6e907a815e09d14d)
+
+running 16 tests
+test dsnotify_evento_auto_reset_consome_e_manual_nao ... ok
+test dsnotify_dispara_ao_cruzar_offset ... FAILED
+test dsnotify_limpa_com_count_zero ... ok
+test dsnotify_loop_dispara_a_cada_volta ... FAILED
+test dsnotify_offset_zero_e_multiplas_posicoes ... ok
+test dsnotify_offsetstop_no_fim_sem_loop ... ok
+test dsnotify_offsetstop_no_stop ... ok
+test dsnotify_parametros_invalidos ... ok
+test dsnotify_qi_reutiliza_objeto ... ok
+test dsnotify_reregistro_libera_copia_guest_antiga ... ok
+test dsnotify_setcurrentposition_reancora_e_volta ... FAILED
+test dsound_posicao_avanca_sem_notify_e_congela_no_stop ... FAILED
+test dsound_posicao_em_loop_volta_no_fim ... FAILED
+test dsound_posicao_para_no_fim_sem_loop ... ok
+test dsound_posicao_preserva_resto_sub_byte ... FAILED
+test dsound_posicao_sub_frame_exata_no_seek ... FAILED
+
+failures:
+
+---- dsnotify_dispara_ao_cruzar_offset stdout ----
+
+thread 'dsnotify_dispara_ao_cruzar_offset' (21168) panicked at crates/emu-core/tests/directsound_notify.rs:186:5:
+assertion `left == right` failed
+  left: (22932, 26460)
+ right: (22932, 22932)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- dsnotify_loop_dispara_a_cada_volta stdout ----
+
+thread 'dsnotify_loop_dispara_a_cada_volta' (21171) panicked at crates/emu-core/tests/directsound_notify.rs:292:5:
+2º disparo (volta 2)
+
+---- dsnotify_setcurrentposition_reancora_e_volta stdout ----
+
+thread 'dsnotify_setcurrentposition_reancora_e_volta' (21178) panicked at crates/emu-core/tests/directsound_notify.rs:391:5:
+offset 1000 cruzado após a volta
+
+---- dsound_posicao_avanca_sem_notify_e_congela_no_stop stdout ----
+
+thread 'dsound_posicao_avanca_sem_notify_e_congela_no_stop' (21179) panicked at crates/emu-core/tests/directsound_notify.rs:501:5:
+assertion `left == right` failed
+  left: (17640, 21168)
+ right: (17640, 17640)
+
+---- dsound_posicao_em_loop_volta_no_fim stdout ----
+
+thread 'dsound_posicao_em_loop_volta_no_fim' (21180) panicked at crates/emu-core/tests/directsound_notify.rs:527:5:
+assertion `left == right` failed
+  left: (0, 3528)
+ right: (8820, 8820)
+
+---- dsound_posicao_preserva_resto_sub_byte stdout ----
+
+thread 'dsound_posicao_preserva_resto_sub_byte' (21182) panicked at crates/emu-core/tests/directsound_notify.rs:576:5:
+assertion `left == right` failed
+  left: (1, 21)
+ right: (1, 1)
+
+---- dsound_posicao_sub_frame_exata_no_seek stdout ----
+
+thread 'dsound_posicao_sub_frame_exata_no_seek' (21183) panicked at crates/emu-core/tests/directsound_notify.rs:595:5:
+assertion `left == right` failed
+  left: (179, 3707)
+ right: (179, 179)
+
+
+failures:
+    dsnotify_dispara_ao_cruzar_offset
+    dsnotify_loop_dispara_a_cada_volta
+    dsnotify_setcurrentposition_reancora_e_volta
+    dsound_posicao_avanca_sem_notify_e_congela_no_stop
+    dsound_posicao_em_loop_volta_no_fim
+    dsound_posicao_preserva_resto_sub_byte
+    dsound_posicao_sub_frame_exata_no_seek
+
+test result: FAILED. 9 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p emu-core --test directsound_notify`
+     Running tests/directsound_pcm_sink.rs (target/debug/build/emu-core/10a19e8ab57ff39a/out/directsound_pcm_sink-10a19e8ab57ff39a)
+
+running 1 test
+test dsound_pcm_chega_ao_sink_e_posicao_avanca ... FAILED
+
+failures:
+
+---- dsound_pcm_chega_ao_sink_e_posicao_avanca stdout ----
+
+thread 'dsound_pcm_chega_ao_sink_e_posicao_avanca' (21185) panicked at crates/emu-core/tests/directsound_pcm_sink.rs:137:5:
+assertion `left == right` failed
+  left: (2048, 5576)
+ right: (2048, 2048)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    dsound_pcm_chega_ao_sink_e_posicao_avanca
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p emu-core --test directsound_pcm_sink`
+     Running tests/directsound_playback.rs (target/debug/build/emu-core/73307d4dc4ff3e0f/out/directsound_playback-73307d4dc4ff3e0f)
+
+running 1 test
+test dsound_play_stop_position_lock_unlock_restore ... FAILED
+
+failures:
+
+---- dsound_play_stop_position_lock_unlock_restore stdout ----
+
+thread 'dsound_play_stop_position_lock_unlock_restore' (21187) panicked at crates/emu-core/tests/directsound_playback.rs:137:5:
+assertion `left == right` failed
+  left: (44099, 3527)
+ right: (44099, 44099)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    dsound_play_stop_position_lock_unlock_restore
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p emu-core --test directsound_playback`
+     Running tests/directsound_state.rs (target/debug/build/emu-core/511066d94f6b4559/out/directsound_state-511066d94f6b4559)
+
+running 8 tests
+test dsound8_get_caps_reais ... ok
+test dsound8_cooperative_level_e_speaker_config ... ok
+test dsound_3d_buffer_estado ... ok
+test dsound_3d_listener_estado ... ok
+test dsound_buffer_sem_formato_usa_default_22050 ... ok
+test dsound_buffer_caps_formato_e_volume_pan_frequencia ... ok
+test dsound_duplicate_herda_estado ... ok
+test dsound_notify_guarda_posicoes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/machine.rs (target/debug/build/emu-core/e68efa358d7e314c/out/machine-e68efa358d7e314c)
+
+running 22 tests
+hellotest call_hle_write_file ... ok
+test call_com_com_pilha_rasa_nao_le_alem_do_topo ... ok
+test cmdline_args_appended_to_guest_command_line ... ok
+test com_stdcall_this_na_pilha_com_outro_objeto_em_ecx ... ok
+test create_device_guarda_o_factory_em_data0_para_o_get_direct3d ... ok
+test device_copy_rects_limpa_5_args_como_o_d3d8_real ... ok
+test device_present_limpa_4_args_como_o_d3d8_real ... ok
+test dialog_box_param_a_headless ... ok
+test enable_window_tracks_state ... ok
+test get_device_caps_nao_transborda_o_buffer_de_caps ... ok
+test get_focus_returns_main_hwnd ... ok
+test get_version_ex_a_fills_struct ... ok
+test get_version_returns_xp_dword ... ok
+test heap_validate_returns_true ... ok
+test load_bitmap_a_cache_por_recurso ... ok
+test lstrcat_a_concatena_e_lstrcpy_a_copia ... ok
+test set_active_window_returns_main_hwnd ... ok
+test set_windows_hook_ex_a_installs_and_unhooks ... ok
+test soma_e_sai ... ok
+test wsprintf_a_copia_bytes_nao_ascii_sem_expandir ... ok
+test surface_get_device_devolve_o_device_que_criou_a_textura ... ok
+test wsprintf_a_formats ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/msg_queue.rs (target/debug/build/emu-core/c8e9b837fcb145e8/out/msg_queue-c8e9b837fcb145e8)
+
+running 1 test
+test peek_msg_does_not_consume_and_preserves_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/touch_mouse.rs (target/debug/build/emu-core/3bcfb3404d816081/out/touch_mouse-3bcfb3404d816081)
+
+running 1 test
+test mouse_host_entrega_move_botoes_roda_clip_ordenado ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/user32_window.rs (target/debug/build/emu-core/6f98f18669193e7c/out/user32_window-6f98f18669193e7c)
+
+running 9 tests
+test get_sys_color_tabela ... ok
+test find_window_por_titulo_e_classe ... ok
+test map_virtual_key_tabela ... ok
+test set_rect_e_pt_in_rect ... ok
+test set_window_pos_e_move_window_guardam_retangulo ... ok
+test show_window_devolve_visibilidade_anterior ... ok
+test translate_message_keydown_vira_wm_char ... ok
+test window_long_guarda_e_devolve_anterior ... ok
+test window_text_guarda_e_copia ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_activateapp.rs (target/debug/build/emu-core/84d4af3ef8f3cdbd/out/win32_activateapp-84d4af3ef8f3cdbd)
+
+running 3 tests
+test non_stream_open_posts_nothing ... ok
+test second_stream_open_does_not_reinject ... ok
+test stream_open_posts_activateapp_before_activate ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_cogetmalloc.rs (target/debug/build/emu-core/8ae47484dabaa6bc/out/win32_cogetmalloc-8ae47484dabaa6bc)
+
+running 7 tests
+test co_get_malloc_returns_task_allocator ... ok
+test co_task_mem_realloc ... ok
+test imalloc_alloc_free_getsize_didalloc ... ok
+test imalloc_query_interface_addref_release ... ok
+test splitpath_divide_caminho ... ok
+test string_from_guid2_formata_guid_com_chaves ... ok
+test wcstombs_converte_wide_para_char ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_comctl32_ddraw.rs (target/debug/build/emu-core/ebf8f407927260f6/out/win32_comctl32_ddraw-ebf8f407927260f6)
+
+running 4 tests
+test comctl32_resolve_e_init_retornam_true ... ok
+test ddraw7_metodos_minimos ... ok
+test ddraw_create_e_create_ex_criam_idirectdraw7 ... ok
+test ddraw_enumerate_ex_a_chama_callback_uma_vez ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_argcounts.rs (target/debug/build/emu-core/787dfe03fa1c9c8c/out/win32_gdi_argcounts-787dfe03fa1c9c8c)
+
+running 6 tests
+test create_dib_section_positive_height_same_size ... ok
+test create_dib_section_top_down_negative_height_allocates_full_size ... ok
+test gdi_argcounts_match_win32_signatures ... ok
+test scale_ext_ex_zero_denominator_fails_without_changing ... ok
+test scale_viewport_ext_ex_applies_ratio_and_returns_old ... ok
+test scale_window_ext_ex_applies_ratio_and_returns_old ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_font_resource.rs (target/debug/build/emu-core/f79374e11782ea71/out/win32_gdi_font_resource-f79374e11782ea71)
+
+running 3 tests
+test add_font_resource_a_as_3_fontes_do_jogo ... ok
+test add_font_resource_a_falha_com_null_ou_vazio ... ok
+test remove_font_resource_a_devolve_true_para_caminho_valido ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_set_text_align.rs (target/debug/build/emu-core/6f6c458d07e23a28/out/win32_gdi_set_text_align-6f6c458d07e23a28)
+
+running 1 test
+test set_text_align_devolve_padrao_zero ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_text.rs (target/debug/build/emu-core/ea52aefb466bf300/out/win32_gdi_text-ea52aefb466bf300)
+
+running 7 tests
+test get_text_extent_point_a_basico ... ok
+test get_text_extent_point_a_cresce_com_o_tamanho ... ok
+test get_text_extent_point_a_falha_com_hdc_ou_saida_null ... ok
+test get_text_extent_point_a_vazia_e_nul ... ok
+test get_text_extent_point_w_basico ... ok
+test get_text_metrics_a_basico ... ok
+test text_out_a_w_e_ext_text_out ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_text_raster.rs (target/debug/build/emu-core/ce9fb932907ee5a0/out/win32_gdi_text_raster-ce9fb932907ee5a0)
+
+running 3 tests
+test ext_text_out_rasteriza_no_dib_selecionado ... ok
+test dib_bottom_up_rasteriza_invertido ... ok
+test text_out_sem_dib_e_sucesso_silencioso ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_gdi_wsprintf.rs (target/debug/build/emu-core/5bd2fc323492c0e3/out/win32_gdi_wsprintf-5bd2fc323492c0e3)
+
+running 5 tests
+test get_device_caps_display_geometry ... ok
+test get_device_caps_color_and_metrics ... ok
+test wsprintf_w_chars_hex_width_and_percent ... ok
+test wsprintf_w_simple_number ... ok
+test wsprintf_w_wide_and_ansi_strings ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_global_memory_status.rs (target/debug/build/emu-core/d8e6a927d757be35/out/win32_global_memory_status-d8e6a927d757be35)
+
+running 2 tests
+test global_memory_status_preenche_os_4_campos_exigidos ... ok
+test global_memory_status_dwlength_curto_nao_escreve ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_heap_free.rs (target/debug/build/emu-core/2f0604de5c3df678/out/win32_heap_free-2f0604de5c3df678)
+
+running 13 tests
+test dllonexit_registra ... ok
+test crt_free_e_cotaskmemfree_reutilizam ... ok
+test free_library_real ... ok
+test get_disk_free_space_ex_real ... ok
+test guest_free_coalesce_vizinhos ... ok
+test guest_free_divide_bloco ... ok
+test guest_free_reutiliza_bloco_exato ... ok
+test heap_create_destroy_handles_distintos ... ok
+test heap_free_via_hle_reutiliza ... ok
+test heap_realloc_libera_bloco_antigo ... ok
+test heap_validate_real ... ok
+test virtual_free_release_reutiliza ... ok
+test set_file_attributes_real ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/win32_kernel_paths.rs (target/debug/build/emu-core/6ba61bd9eeddc078/out/win32_kernel_paths-6ba61bd9eeddc078)
+
+running 8 tests
+test kernel32_environment_block ... ok
+test kernel32_current_directory_and_full_path ... ok
+test kernel32_fls_pointer_metrics ... ok
+test kernel32_locale_and_virtual_memory ... ok
+test kernel32_misc_real ... ok
+test kernel32_priorities_filters_matherr ... ok
+test kernel32_real_clock ... ok
+test kernel32_sync_and_filetype ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_lstrcmp.rs (target/debug/build/emu-core/b764787bea817c48/out/win32_lstrcmp-b764787bea817c48)
+
+running 4 tests
+test lstrcmp_w_basico ... ok
+test lstrcmp_a_basico ... ok
+test lstrcmpi_a_case_insensitive ... ok
+test lstrcmpi_w_case_insensitive ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click.rs (target/debug/build/emu-core/58dc5c433333685b/out/win32_mouse_click-58dc5c433333685b)
+
+running 1 test
+test mouse_click_posts_move_down_up_in_order_with_right_lparam ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click_count.rs (target/debug/build/emu-core/a976e4047fab050b/out/win32_mouse_click_count-a976e4047fab050b)
+
+running 1 test
+test mouse_click_count_limits_sequences_to_one ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click_keystate.rs (target/debug/build/emu-core/9b3296630c05b9ca/out/win32_mouse_click_keystate-9b3296630c05b9ca)
+
+running 1 test
+test get_key_state_lbutton_follows_injected_click ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click_late.rs (target/debug/build/emu-core/9791d533f0e6cfab/out/win32_mouse_click_late-9791d533f0e6cfab)
+
+running 1 test
+test late_click_gate_blocks_until_after_is_reached ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click_many.rs (target/debug/build/emu-core/0db399aae8c41328/out/win32_mouse_click_many-0db399aae8c41328)
+
+running 1 test
+test fortieth_click_target_fires ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_click_right.rs (target/debug/build/emu-core/bf1dc4b8a0a96be7/out/win32_mouse_click_right-bf1dc4b8a0a96be7)
+
+running 1 test
+test right_and_middle_click_targets_fire ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_mouse_drag.rs (target/debug/build/emu-core/97775f76a0b9b29d/out/win32_mouse_drag-97775f76a0b9b29d)
+
+running 1 test
+test drag_target_moves_with_button_down_and_releases_at_dest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_ole_winmm.rs (target/debug/build/emu-core/01a73b085ffc4312/out/win32_ole_winmm-01a73b085ffc4312)
+
+running 4 tests
+test co_initialize_uninitialize_counts ... ok
+test co_create_instance_classes_and_errors ... ok
+test mmio_set_info_validates ... ok
+test time_begin_end_period_tracks_requests ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_registry_antz.rs (target/debug/build/emu-core/cdfeb9c736137ee6/out/win32_registry_antz-cdfeb9c736137ee6)
+
+running 5 tests
+test antz_cdroot_seed_nao_mexe_no_seed_do_madagascar ... ok
+test antz_cdroot_seed_e_reg_sz_com_barra_final ... ok
+test antz_cdroot_seed_via_open_aninhado_como_o_jogo_faz ... ok
+test antz_cdroot_seed_via_open_ex_aninhado_como_o_jogo_faz ... ok
+test reg_create_key_ex_a_escreve_handle_em_arg7 ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_seh.rs (target/debug/build/emu-core/fb893087a99c63bc/out/win32_seh-fb893087a99c63bc)
+
+running 8 tests
+test except_handler3_constant_filter_transfers ... ok
+test except_handler3_filter_continue_execution ... ok
+test except_handler3_finally_runs_on_execute_handler ... ok
+test except_handler3_function_filter_continue_search_then_match ... ok
+test except_handler3_unwind_phase_runs_finally ... ok
+test raise_exception_dispatches_to_except_handler3 ... ok
+test xcpt_filter_other_codes_continue_search ... ok
+test xcpt_filter_hardware_codes_execute_handler ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_shell32_sh_get_special_folder_path.rs (target/debug/build/emu-core/d986f6cea15a3620/out/win32_shell32_sh_get_special_folder_path-d986f6cea15a3620)
+
+running 3 tests
+test sh_get_special_folder_path_common_documents_devolve_true_e_dir_do_jogo ... ok
+test sh_get_special_folder_path_buffer_null_devolve_true ... ok
+test sh_get_special_folder_path_outro_csidl_tambem_devolve_dir_do_jogo ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_threads.rs (target/debug/build/emu-core/7a27ee82107a422a/out/win32_threads-7a27ee82107a422a)
+
+running 6 tests
+test suspend_current_thread_pseudo_handle ... ok
+test resume_unknown_handle_returns_minus_one ... ok
+test suspend_resume_counts ... ok
+test suspend_unknown_handle_returns_minus_one ... ok
+test terminated_worker_switches_back_to_main ... ok
+test suspended_thread_is_skipped_by_scheduler ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/win32_timers.rs (target/debug/build/emu-core/1bd300a65709b2d3/out/win32_timers-1bd300a65709b2d3)
+
+running 5 tests
+test event_set_timer_signals_event ... ok
+test oneshot_timer_fires_callback_once ... ok
+test time_set_event_returns_id_and_kill_works ... ok
+test periodic_timer_fires_multiple_times ... ok
+test timer_gate_holds_first_fire_until_frames_advance ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/win32_ui.rs (target/debug/build/emu-core/7e6b1bf49439526c/out/win32_ui-7e6b1bf49439526c)
+
+running 11 tests
+test capture_set_foreground_bring_to_top ... ok
+test adjust_window_rect_expands_by_metrics ... ok
+test cursor_pos_cursor_counter_and_set_cursor ... ok
+test def_window_proc_handles_common_messages ... ok
+test get_parent_is_window_get_menu_get_dlg_item ... ok
+test get_stock_object_per_id_and_pixel_format ... ok
+test invalidate_validate_update_window_paint_cycle ... ok
+test show_window_tracks_minimized ... ok
+test system_parameters_info_table ... ok
+test wgl_context_lifecycle_is_exact_without_a_gl_backend ... ok
+test wgl_pixel_format_mirrors_gdi32 ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/win32_ui_round8.rs (target/debug/build/emu-core/d351ebe3b13673be/out/win32_ui_round8-d351ebe3b13673be)
+
+running 11 tests
+test change_display_settings_grava_modo_corrente ... ok
+test begin_paint_aloca_dc_e_end_paint_libera ... ok
+test fill_rect_valida_e_preenche ... ok
+test get_dc_aloca_e_release_dc_libera ... ok
+test load_icon_cursor_bitmap_cache_por_recurso ... ok
+test message_box_a_botao_padrao_por_tipo ... ok
+test register_class_a_guarda_classe_e_atom ... ok
+test register_class_ex_a_guarda_classe ... ok
+test send_dlg_item_message_check_e_edit ... ok
+test send_dlg_item_message_combo_estado ... ok
+test set_focus_e_set_active_window_rastreiam ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/win32_user32_clip_cursor.rs (target/debug/build/emu-core/09792a2e9d9cabcd/out/win32_user32_clip_cursor-09792a2e9d9cabcd)
+
+running 2 tests
+test clip_cursor_null_libera_e_devolve_true ... ok
+test clip_cursor_com_rect_devolve_true ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-cpu/423c4c8403f863ab/out/emu_cpu-423c4c8403f863ab)
+
+running 5 tests
+test flags::tests::soma_e_carry ... ok
+test flags::tests::condicoes ... ok
+test flags::tests::subl_e_sign ... ok
+test flags::x87_tests::aritmetica_e_comparacao ... ok
+test flags::x87_tests::pilha_push_pop ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bit_scan.rs (target/debug/build/emu-cpu/9171982aee988dc7/out/bit_scan-9171982aee988dc7)
+
+running 5 tests
+test bit_scan_fonte_zero ... ok
+test bit_scan_16_bits ... ok
+test bsf_memoria ... ok
+test bsr_normal ... ok
+test bsf_normal ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bit_test.rs (target/debug/build/emu-cpu/8805c97dfd57b233/out/bit_test-8805c97dfd57b233)
+
+running 7 tests
+test bit_test_imm8 ... ok
+test bit_test_16_bits ... ok
+test bit_test_imm8_forma_invalida_e_ud ... ok
+test bit_test_memoria ... ok
+test bit_test_outras_flags_intactas ... ok
+test bt_reg ... ok
+test bts_btr_btc_reg ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bswap.rs (target/debug/build/emu-cpu/988296e9f480f8ac/out/bswap-988296e9f480f8ac)
+
+running 2 tests
+test bswap_todos_registradores ... ok
+test bswap_nao_afeta_flags_e_ignora_66 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cmpxchg.rs (target/debug/build/emu-cpu/c5e648d2972114b8/out/cmpxchg-c5e648d2972114b8)
+
+running 12 tests
+test cmpxchg8b_forma_invalida_e_ud ... ok
+test cmpxchg8b_diferente ... ok
+test cmpxchg8b_igual ... ok
+test cmpxchg_16_bits ... ok
+test cmpxchg_8_bits ... ok
+test cmpxchg_diferente ... ok
+test cmpxchg_igual ... ok
+test cmpxchg_memoria ... ok
+test cmpxchg_flags_como_cmp ... ok
+test xadd_mesmo_registrador ... ok
+test xadd_reg ... ok
+test xadd_8_bits_e_memoria ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/cpuid.rs (target/debug/build/emu-cpu/4d076c8a4ca74f1e/out/cpuid-4d076c8a4ca74f1e)
+
+running 2 tests
+test cpuid_folha0_devolve_genuineintel ... ok
+test cpuid_folha1_anuncia_mmx ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dnow.rs (target/debug/build/emu-cpu/1c4376b3eb1d149d/out/dnow-1c4376b3eb1d149d)
+
+running 13 tests
+test dnow_ftz_e_saturacao ... ok
+test conversoes_inteiro_float ... ok
+test dnow_sufixo_invalido_e_tamanho ... ok
+test dnow_operando_memoria ... ok
+test iteracoes_newton ... ok
+test femms_libera_x87 ... ok
+test pfacc_pfnacc_pfpnacc ... ok
+test pfcmp ... ok
+test pfadd_pfsub_pfsubr_pfmul ... ok
+test pfmin_pfmax ... ok
+test pfrcp_pfrsqrt_lane_baixa_replicada ... ok
+test pmulhrw_pswapd_pavgusb ... ok
+test sequencia_reciproco_completa ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fences_prefetch.rs (target/debug/build/emu-cpu/d87a0f86c6f9825d/out/fences_prefetch-d87a0f86c6f9825d)
+
+running 4 tests
+test fences_sao_noops ... ok
+test prefetch_e_clflush_sao_noops ... ok
+test tamanhos_e_formas_invalidas ... ok
+test prefetch_endereco_invalido_nao_falha ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fxsave.rs (target/debug/build/emu-cpu/10e1e20364c5edd7/out/fxsave-10e1e20364c5edd7)
+
+running 7 tests
+test fxsave_f80_valores_especiais ... ok
+test fxrstor_modifica_estado ... ok
+test fxsave_fxrstor_endereco_nao_mapeado_falha ... ok
+test fxsave_fxrstor_round_trip ... ok
+test fxsave_layout_basico ... ok
+test fxsave_tamanho_e_formas_invalidas ... ok
+test fxsave_fxrstor_subnormal_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/mmx_movq.rs (target/debug/build/emu-cpu/55a17806d5400cfa/out/mmx_movq-55a17806d5400cfa)
+
+running 3 tests
+test movdqa_com_prefixo_66_ainda_e_128_bits ... ok
+test movq_mmx_reg_reg_copia_64_bits ... ok
+test movq_mmx_store_escreve_8_bytes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/mmx_ops.rs (target/debug/build/emu-cpu/520a2c6f3c83866b/out/mmx_ops-520a2c6f3c83866b)
+
+running 14 tests
+test movd_mmx_carrega_e_grava_32_bits ... ok
+test pack_mmx_com_saturacao ... ok
+test pcmpeq_e_pcmpgt_mmx ... ok
+test pminmax_e_psadbw_mmx ... ok
+test padd_e_psub_mmx_por_tamanho ... ok
+test pmul_mmx ... ok
+test pshift_mmx_imediato ... ok
+test psat_mmx_satura ... ok
+test punpckhbw_intercala_bytes_altos ... ok
+test punpcklbw_intercala_bytes_baixos ... ok
+test punpckldq_e_punpckhdq_intercalam_dwords ... ok
+test pxor_com_66_ainda_e_sse_128_bits ... ok
+test punpcklwd_e_punpckhwd_intercalam_words ... ok
+test pxor_pand_por_pandn_mmx ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/mul.rs (target/debug/build/emu-cpu/82b4e6136d9a3f69/out/mul-82b4e6136d9a3f69)
+
+running 5 tests
+test imul_r32_forma_32_bits_intacta ... ok
+test imul_r16_escreve_dx_ax ... ok
+test mul_r16_escreve_dx_ax ... ok
+test mul_r8_escreve_ax_inteiro ... ok
+test imul_r8_nao_toca_edx ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/rdtsc.rs (target/debug/build/emu-cpu/190b4d48926bf11d/out/rdtsc-190b4d48926bf11d)
+
+running 2 tests
+test rdtsc_e_monotonico ... ok
+test rdtsc_avanca_com_o_tempo ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/shifts.rs (target/debug/build/emu-cpu/056888d7d4fddb58/out/shifts-056888d7d4fddb58)
+
+running 4 tests
+test sar_carry ... ok
+test shl_carry_e_overflow ... ok
+test shl_count_mascara_5_bits ... ok
+test shr_carry ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/shld_shrd.rs (target/debug/build/emu-cpu/a6e6a1de58df978b/out/shld_shrd-a6e6a1de58df978b)
+
+running 8 tests
+test shld_count_32_mascarado_para_zero ... ok
+test shld_16_bits_count_maior_que_largura ... ok
+test shld_count_zero_nao_muda_nada ... ok
+test shld_imm ... ok
+test shld_memoria ... ok
+test shld_shrd_16_bits ... ok
+test shld_shrd_cl ... ok
+test shrd_imm ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/sse1.rs (target/debug/build/emu-cpu/232b6c7461854c1e/out/sse1-232b6c7461854c1e)
+
+running 15 tests
+test andps_orps_andnps ... ok
+test cmpss_escalar_preserva_lanes ... ok
+test cmpps_predicados ... ok
+test minps_maxps_semantica_intel ... ok
+test movhps_load_store_e_movlhps ... ok
+test comiss_e_ucomiss_flags ... ok
+test movmskps ... ok
+test movntps_e_movntq ... ok
+test movlps_load_store ... ok
+test pmulhuw ... ok
+test pshufw ... ok
+test rsqrtps_e_rcpps ... ok
+test pextrw_e_pinsrw ... ok
+test unpcklps_e_unpckhps ... ok
+test sqrtps_e_sqrtss ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/sse2.rs (target/debug/build/emu-cpu/746a0892ea5b4310/out/sse2-746a0892ea5b4310)
+
+running 18 tests
+test andpd_orpd_andnpd ... ok
+test cmppd_e_cmpsd ... ok
+test comisd_e_ucomisd_flags ... ok
+test cvtpd2dq_cvttpd2dq_cvtdq2pd ... ok
+test cvtdq2ps_cvtps2dq_cvttps2dq ... ok
+test cvtps2pd_e_cvtpd2ps ... ok
+test fences_sao_noop ... ok
+test cvtss2sd_e_cvtsd2ss ... ok
+test ldmxcsr_stmxcsr_roundtrip ... ok
+test lddqu_movq2dq_movdq2q ... ok
+test movd_xmm_gpr_corrige_bugs ... ok
+test movmskpd ... ok
+test movq_xmm_f3_7e ... ok
+test movlpd_movhpd ... ok
+test pshufd_pshuflw_pshufhw ... ok
+test sqrtpd_minpd_maxpd_sqrtsd_minsd_maxsd ... ok
+test punpcklqdq_e_punpckhqdq ... ok
+test unpcklpd_e_unpckhpd ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/sse_int_fix.rs (target/debug/build/emu-cpu/cd3b92cd9d5bc78f/out/sse_int_fix-cd3b92cd9d5bc78f)
+
+running 7 tests
+test pminsw_pmaxsw ... ok
+test pavgb_e_pavgw ... ok
+test pmuludq ... ok
+test pmovmskb_agora_decodifica ... ok
+test psraw_psrad_reg_form ... ok
+test psubb_w_d_q_opcodes_corretos ... ok
+test psrl_psll_reg_form ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/sse_ps.rs (target/debug/build/emu-cpu/113088d5bdaa6932/out/sse_ps-113088d5bdaa6932)
+
+running 7 tests
+test movhlps_pega_lanes_altas ... ok
+test addps_mulps_basicos ... ok
+test movss_mem_load_zera_lanes_altas ... ok
+test movss_reg_preserva_lanes_altas ... ok
+test movss_store_escreve_lane0 ... ok
+test transformacao_vertice_0x4c1ce0_com_matriz_identidade ... ok
+test shufps_broadcast_e_padrao_e5 ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/sse_scalar.rs (target/debug/build/emu-cpu/74fa9eef15f47131/out/sse_scalar-74fa9eef15f47131)
+
+running 25 tests
+test addpd_mulpd_subpd_divpd_packed_double ... ok
+test addsd_preserva_double_alto ... ok
+test addss_soma_so_a_lane0 ... ok
+test addss_mem_le_so_4_bytes ... ok
+test cvtpi2ps_e_cvtpi2pd ... ok
+test cvtsi2sd_preserva_double_alto ... ok
+test cvtsi2ss_preserva_lanes_altas ... ok
+test cvt2si_invalido_vira_0x80000000 ... ok
+test cvtss2si_respeita_rounding_do_mxcsr ... ok
+test cvttpd2pi_e_cvtpd2pi ... ok
+test cvttsd2si_e_cvtsd2si ... ok
+test cvttps2pi_e_cvtps2pi ... ok
+test decode_lens_prefixadas ... ok
+test movdqu_load_store_128_bits ... ok
+test cvttss2si_e_cvtss2si ... ok
+test movdqu_reg_reg ... ok
+test movsd_load_mem_zera_double_alto ... ok
+test movsd_load_reg_preserva_double_alto ... ok
+test movsd_store_mem_escreve_so_8_bytes ... ok
+test mulsd_subsd_divsd_escalares ... ok
+test movsd_store_reg_reg ... ok
+test mulss_subss_divss_escalares ... ok
+test psraq_nao_existe_sem_66 ... ok
+test psrldq_e_pslldq ... ok
+test shufpd_seleciona_doubles ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/x87_arith.rs (target/debug/build/emu-cpu/8999c89df9e88504/out/x87_arith-8999c89df9e88504)
+
+running 9 tests
+test fdivr_st_registrador_grava_em_st0 ... ok
+test fdivrp_em_registrador_desempilha_com_ordem_certa ... ok
+test fdivrs_m32_faz_memoria_dividido_por_st0 ... ok
+test fdivs_m32_divide_st0_pela_memoria ... ok
+test fsubp_em_registrador_desempilha_com_ordem_certa ... ok
+test fsubr_dc_grava_em_sti ... ok
+test fsubr_st_registrador_grava_em_st0 ... ok
+test fsubrs_m32_faz_memoria_menos_st0 ... ok
+test fild_m64_carrega_inteiro_64_bits ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/x87_compare.rs (target/debug/build/emu-cpu/e422d3e2cff26058/out/x87_compare-e422d3e2cff26058)
+
+running 6 tests
+test d9_fa_fsqrt_e_d9_fd_fscale ... ok
+test da_e9_fucompp_compara_e_da_dois_pops ... ok
+test fcomps_m32_compara_st0_com_memoria ... ok
+test fnstsw_ax_grava_status_em_ax ... ok
+test d9_constantes_empilham_valor_correto ... ok
+test idioma_fucompp_fnstsw_jnp_sai_quando_igual ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/x87_transc.rs (target/debug/build/emu-cpu/197354fa1e0a9eeb/out/x87_transc-197354fa1e0a9eeb)
+
+running 11 tests
+test fpatan_atan2_basico ... ok
+test f2xm1 ... ok
+test fpatan_sequencia_do_jogo ... ok
+test fpatan_quadrantes ... ok
+test fprem_resto_truncado_e_flags ... ok
+test fprem1_resto_ieee_e_flags ... ok
+test fptan_empilha_um ... ok
+test fscale_operandos_corretos ... ok
+test fsincos_empilha_cosseno ... ok
+test fsin_fcos ... ok
+test fyl2x ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/xlat.rs (target/debug/build/emu-cpu/8bd99548dc17b3e1/out/xlat-8bd99548dc17b3e1)
+
+running 1 test
+test d7_xlat_carrega_byte_da_tabela ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-cpu-jit/1374c84dd4d1c8ca/out/emu_cpu_jit-1374c84dd4d1c8ca)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/alloc.rs (target/debug/build/emu-cpu-jit/1523f3dcbd3232b3/out/alloc-1523f3dcbd3232b3)
+
+running 1 test
+test muitos_blocos_usam_poucos_chunks ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/asm.rs (target/debug/build/emu-cpu-jit/0cb95148feec12aa/out/asm-0cb95148feec12aa)
+
+running 87 tests
+test emissor_cbnz_w_codifica ... ok
+test emissor_csel_and_bic ... ok
+test emissor_fp_aritmetica ... ok
+test emissor_fp_compare ... ok
+test emissor_fp_conversao ... ok
+test emissor_fp_load_store ... ok
+test emissor_fp_unario ... ok
+test emissor_ldur_bh_codifica ... ok
+test emissor_lsl_imm_codifica_ubfm_correto ... ok
+test emissor_mov_imm_w ... ok
+test emissor_mov_imm_x64 ... ok
+test emissor_mul_w_codifica_madd_wzr ... ok
+test emissor_neon_conversao ... ok
+test emissor_neon_conversao_escalar ... ok
+test emissor_neon_dup_ins_umov ... ok
+test emissor_neon_fp_arit_vetor ... ok
+test emissor_neon_fp_compara ... ok
+test emissor_neon_fp_escalar ... ok
+test emissor_neon_frint ... ok
+test emissor_neon_load_store_q ... ok
+test emissor_neon_logico_inteiro ... ok
+test emissor_neon_minmax_sat_avg ... ok
+test emissor_neon_mul_narrow ... ok
+test emissor_neon_zip_ext_shift ... ok
+test emissor_sbfm_w_codifica_sxtb ... ok
+test emissor_sub_reg_x_codifica ... ok
+test emissor_ubfm_w_codifica_uxtb ... ok
+test tradutor_acesso_pilha_usa_ldur_stur ... ok
+test tradutor_alu16_entra_no_bloco ... ok
+test tradutor_alu_byte_entra_no_bloco ... ok
+test tradutor_alu_mem_destino_entra_no_bloco ... ok
+test tradutor_alu_mem_destino_grava_flags_antes_do_store ... ok
+test tradutor_alu_mem_fonte_entra_no_bloco ... ok
+test tradutor_bloco_dinamico_encadeia_sem_remendar ... ok
+test tradutor_bloco_longo_com_jcc_no_meio ... ok
+test tradutor_call_indireto_e_jmp_indireto ... ok
+test tradutor_call_indireto_marca_writes_mem ... ok
+test tradutor_call_rel32_termina_no_alvo ... ok
+test tradutor_conta_instrucoes_nao_bytes ... ok
+test tradutor_dec_apos_neg_commita_sem_quebrar ... ok
+test tradutor_dois_jcc_geram_dois_stubs ... ok
+test tradutor_epilogo_call_marca_writes_mem ... ok
+test tradutor_epilogo_de_jmp_emite_encadeamento ... ok
+test tradutor_epilogo_e_stub_gravam_contagem_executada ... ok
+test tradutor_escrita_absoluta_na_propria_pagina_encerra_bloco ... ok
+test tradutor_escrita_no_meio_do_bloco ... ok
+test tradutor_fwait_cdq_cwde_sahf_lahf_entram_no_bloco ... ok
+test tradutor_gera_eip_final ... ok
+test tradutor_guarda_de_fault_antes_de_cada_acesso ... ok
+test tradutor_idiv_entra_no_bloco ... ok
+test tradutor_imul_1_operando_entra_no_bloco ... ok
+test tradutor_imul_2_operandos_entra_no_bloco ... ok
+test tradutor_imul_3_operandos_entra_no_bloco ... ok
+test tradutor_imul_apos_add_commita_sem_quebrar ... ok
+test tradutor_imul_apos_imul_fica_no_bloco ... ok
+test tradutor_inc_apos_cmp_commita_sem_quebrar ... ok
+test tradutor_jcc_apos_inc_entra_no_bloco ... ok
+test tradutor_jcc_apos_or_entra_no_bloco ... ok
+test tradutor_jcc_be_apos_add_cai_no_interpretador ... ok
+test tradutor_jcc_no_inicio_usa_eflags_de_entrada ... ok
+test tradutor_jcc_rel32_entra_no_bloco ... ok
+test tradutor_jecxz_entra_no_bloco ... ok
+test tradutor_jmp_para_inicio_do_bloco ... ok
+test tradutor_jmp_rel32_termina_no_alvo ... ok
+test tradutor_ldur_1_2_bytes ... ok
+test tradutor_lea_entra_no_bloco ... ok
+test tradutor_movsx_entra_no_bloco ... ok
+test tradutor_movzx_entra_no_bloco ... ok
+test tradutor_movzx_mem_entra_no_bloco ... ok
+test tradutor_neg_not_32_entram_no_bloco ... ok
+test tradutor_primeiro_flag_setter_e_registrado ... ok
+test tradutor_push_grava_esp_depois_do_store ... ok
+test tradutor_push_pop_nao_encerram_bloco ... ok
+test tradutor_ret_e_jmp_indireto_marcam_touches_mem ... ok
+test tradutor_ret_imm16 ... ok
+test tradutor_ret_usa_eip_dinamico ... ok
+test tradutor_setcc_cmov_apos_cmp_entram_no_bloco ... ok
+test tradutor_shift_por_1_entra_no_bloco ... ok
+test tradutor_shift_por_cl_entra_no_bloco ... ok
+test tradutor_shift_por_imm_entra_no_bloco ... ok
+test tradutor_x87_com_fpu ... ok
+test tradutor_x87_fcom_no_bloco ... ok
+test tradutor_x87_fcomi_cmov_no_bloco ... ok
+test tradutor_x87_fcomi_jcc_no_bloco ... ok
+test tradutor_x87_fcomi_setcc_no_bloco ... ok
+test tradutor_x87_nao_suportado_termina_antes ... ok
+test tradutor_x87_sem_fpu_termina_antes ... ok
+
+test result: ok. 87 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/blockhist.rs (target/debug/build/emu-cpu-jit/1721c556bceb77de/out/blockhist-1721c556bceb77de)
+
+running 1 test
+test tradutor_blockhist_emite_incremento_na_entrada ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/chain_patch.rs (target/debug/build/emu-cpu-jit/add3a2ef75e44d89/out/chain_patch-add3a2ef75e44d89)
+
+running 3 tests
+test elo_remendado_loop_proprio ... ok
+test elo_remendado_linha ... ok
+test elo_remendado_nao_rechama_resolvedor ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/differential.rs (target/debug/build/emu-cpu-jit/121e2690356aecb6/out/differential-121e2690356aecb6)
+
+running 110 tests
+test cadeia_nao_escreve_mem_flag ... ok
+test cadeia_escreve_mem_flag ... ok
+test diferencial_add_carry_jc ... ok
+test diferencial_add_mem_destino ... ok
+test diferencial_alu16_flags ... ok
+test diferencial_adc_sbb ... ok
+test diferencial_alu8_add_carry ... ok
+test diferencial_alu8_add_overflow ... ok
+test diferencial_alu8_mem ... ok
+test diferencial_alu8_neg_overflow ... ok
+test diferencial_alu8_misto_32 ... ok
+test diferencial_alu8_sub_borrow ... ok
+test diferencial_alu8_test_logic ... ok
+test diferencial_alu_mem_fonte_and ... ok
+test diferencial_bink_bloco_1_insn ... ok
+test diferencial_bink_loop_exit_com_movq ... ok
+test diferencial_bink_loop_exit_moffs ... ok
+test diferencial_cadeia_bloco_jmp ... ok
+test diferencial_alu_byte_flags ... ok
+test diferencial_cadeia_imul_recusado ... ok
+test diferencial_call_epilogo_leave_encadeado ... ok
+test diferencial_cmp_mem_fonte ... ok
+test diferencial_cmps_scas_string ... ok
+test diferencial_condicoes_apos_add ... ok
+test diferencial_condicoes_apos_and_test ... ok
+test diferencial_condicoes_apos_cmp ... ok
+test diferencial_condicoes_apos_sub ... ok
+test diferencial_cdq_cwde_fwait ... ok
+test diferencial_fpatan_misto_jit_interp ... ok
+test diferencial_guarda_de_fault_empacotada_retoma_no_eip_exato ... ok
+test diferencial_encadeado_reg_imm ... ok
+test diferencial_idiv1 ... ok
+test diferencial_idiv2 ... ok
+test diferencial_idiv32 ... ok
+test diferencial_imul_2_operandos_negativo ... ok
+test diferencial_imul_2_operandos_overflow ... ok
+test diferencial_imul_3_operandos ... ok
+test diferencial_imul_3_operandos_overflow ... ok
+test diferencial_imul_apos_add_preserva_flags ... ok
+test diferencial_imul_apos_imul ... ok
+test diferencial_jcc_apos_alu16 ... ok
+test diferencial_jcc_apos_alu8 ... ok
+test diferencial_jcc_apos_neg8 ... ok
+test diferencial_jcc_apos_shl_1 ... ok
+test diferencial_imul_inc_apos_flag_setter ... ok
+test diferencial_jcc_nao_tomado ... ok
+test diferencial_jcc_eflags_tomado_e_nao_tomado ... ok
+test diferencial_jcc_rel32_apos_cmp8 ... ok
+test diferencial_jcc_test_v_residual ... ok
+test diferencial_jcc_tomado_stub ... ok
+test diferencial_jcc_tomado ... ok
+test diferencial_jmp_rel8 ... ok
+test diferencial_lea_base_index_scale_disp ... ok
+test diferencial_lea_disp8 ... ok
+test diferencial_loop_encadeado ... ok
+test diferencial_mmx_blitter_bink ... ok
+test diferencial_morton_shape_mem_and_jcc ... ok
+test diferencial_mov16_reg ... ok
+test diferencial_jecxz_tomado_e_nao_tomado ... ok
+test diferencial_mov8_mov16_mem ... ok
+test diferencial_mov8_reg ... ok
+test diferencial_mov_add ... ok
+test diferencial_mov_mem_load_store ... ok
+test diferencial_movq_mmx ... ok
+test diferencial_movsx_ah_negativo ... ok
+test diferencial_movsx_al_negativo ... ok
+test diferencial_movsx_ax_negativo ... ok
+test diferencial_movsx_mem_byte ... ok
+test diferencial_movsx_mem_word ... ok
+test diferencial_movzx16 ... ok
+test diferencial_movzx_ah ... ok
+test diferencial_movzx_al ... ok
+test diferencial_movzx_ax ... ok
+test diferencial_mov_index_scale8 ... ok
+test diferencial_movzx_mem_byte ... ok
+test diferencial_movzx_mem_word ... ok
+test diferencial_mul_div_imul1 ... ok
+test diferencial_neg_not_byte_e_xor_jcc ... ok
+test diferencial_push_pop_leave ... ok
+test diferencial_rep_movs_stos_lods ... ok
+test diferencial_not_preserva_flags ... ok
+test diferencial_rep_stos_preserva_esi ... ok
+test diferencial_sahf_lahf ... ok
+test diferencial_setcc_cmov_apos_cmp ... ok
+test diferencial_shift16_flags ... ok
+test diferencial_shift16_mem ... ok
+test diferencial_shift8 ... ok
+test diferencial_shift_mem_destino ... ok
+test diferencial_shift_por_cl ... ok
+test diferencial_shift_sar_imm_flags ... ok
+test diferencial_shift_shl_1_flags ... ok
+test diferencial_shift_shl_imm_overflow ... ok
+test diferencial_shift_shr_1_flags ... ok
+test diferencial_transcendentais ... ok
+test diferencial_transcendentais_pilha_cheia ... ok
+test diferencial_xchg_mem ... ok
+test jit_traduz_alu16 ... ok
+test jit_traduz_memoria_32bits ... ok
+test tradutor_alu8_no_bloco ... ok
+test tradutor_cobre_e_termina_com_ret ... ok
+test tradutor_jcc_apos_add8_entra_no_bloco ... ok
+test tradutor_jcc_apos_cmp_entra_no_bloco ... ok
+test tradutor_jcc_apos_test32_entra_no_bloco ... ok
+test tradutor_jcc_apos_test8_entra_no_bloco ... ok
+test tradutor_jcc_jp_apos_test8_cai_no_interpretador ... ok
+test tradutor_jcc_rel32_apos_cmp8_entra_no_bloco ... ok
+test tradutor_jcc_sem_flags_usa_eflags_de_entrada ... ok
+test tradutor_jmp_rel8_termina_no_alvo ... ok
+test tradutor_mov8_mov16_no_bloco ... ok
+test diferencial_setcc_cmov_eflags_entrada ... ok
+
+test result: ok. 110 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/fpu_lazy.rs (target/debug/build/emu-cpu-jit/c14c4605ee691f3a/out/fpu_lazy-c14c4605ee691f3a)
+
+running 4 tests
+test sem_x87_nenhum_sync ... ok
+test emms_sincroniza_antes_de_esvaziar ... ok
+test x87_na_entrada_sincroniza_e_devolve_exato ... ok
+test x87_no_meio_da_cadeia_via_elo_remendado ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/labs_mix.rs (target/debug/build/emu-cpu-jit/142ec32ebaf04f41/out/labs_mix-142ec32ebaf04f41)
+
+running 3 tests
+test tradutor_labs_custo_depois ... ok
+test tradutor_labs_custo_depois_resto ... ok
+test tradutor_labs_mix_faixas ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ldr_imm.rs (target/debug/build/emu-cpu-jit/7e6a9ee8b227af36/out/ldr_imm-7e6a9ee8b227af36)
+
+running 2 tests
+test tradutor_ldr_imm_bloco_grande ... ok
+test tradutor_ldr_imm_mix_e_tamanho ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ldur_size.rs (target/debug/build/emu-cpu-jit/136218299e478c4b/out/ldur_size-136218299e478c4b)
+
+running 1 test
+test tradutor_ldur_1_2_bytes_tamanho ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lneg_mix.rs (target/debug/build/emu-cpu-jit/e4f681d7fab2502d/out/lneg_mix-e4f681d7fab2502d)
+
+running 4 tests
+test tradutor_lneg_mix_loads ... ok
+test tradutor_lneg_custo_por_acesso ... ok
+test tradutor_lneg_mix_movzx ... ok
+test tradutor_lneg_mix_stores ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/memcnt.rs (target/debug/build/emu-cpu-jit/67a9e0ce2cda70d8/out/memcnt-67a9e0ce2cda70d8)
+
+running 1 test
+test tradutor_memcnt_emite_soma_no_epilogo ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/probe_detail.rs (target/debug/build/emu-cpu-jit/22d0f39429ff2202/out/probe_detail-22d0f39429ff2202)
+
+running 1 test
+test probe_detail_tem_formato_e_reflete_a_sondagem ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/resolve_patch.rs (target/debug/build/emu-cpu-jit/a4277399c4d32c88/out/resolve_patch-a4277399c4d32c88)
+
+running 2 tests
+test elo_recusado_nao_rechama_resolvedor ... ok
+test elo_regalloc_nao_rechama_resolvedor ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/resume.rs (target/debug/build/emu-cpu-jit/f22030eb358c4b1d/out/resume-f22030eb358c4b1d)
+
+running 8 tests
+test resume_call_com_pilha_invalida_decrementa_esp ... ok
+test resume_add_mem_somente_leitura_falta_com_flags_novas ... ok
+test resume_fld_mem_invalida_nao_empilha ... ok
+test resume_fstp_mem_invalida_nao_desempilha ... ok
+test resume_pop_com_pilha_invalida_mantem_esp ... ok
+test resume_push_com_pilha_invalida_decrementa_esp ... ok
+test resume_leave_com_ebp_invalido ... ok
+test resume_ret_com_pilha_invalida_mantem_esp ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/sse.rs (target/debug/build/emu-cpu-jit/5528bce09518e733/out/sse-5528bce09518e733)
+
+running 32 tests
+test mmx_decode_loop_ops ... ok
+test mmx_movd ... ok
+test mmx_logicas ... ok
+test mmx_movmsk_pextrw_pinsrw_pshufw ... ok
+test mmx_pack_pminmax_psadbw ... ok
+test mmx_pcmpeq_pcmpgt ... ok
+test mmx_padd_psub ... ok
+test mmx_psat ... ok
+test mmx_pmul ... ok
+test mmx_pshift ... ok
+test mmx_pshiftreg_pavg ... ok
+test mmx_punpck ... ok
+test prescan_atravessa_jcc_e_sincroniza_xmm_vivo ... ok
+test sse_comis_flags ... ok
+test sse_cmpfp_all_predicates ... ok
+test sse_cvt_pi_p ... ok
+test sse_cvtfp ... ok
+test sse_decode_movq_f3 ... ok
+test sse_fp_arith_packed ... ok
+test sse_cvtsi2s_cvt2si ... ok
+test sse_fp_logic_shuffle ... ok
+test sse_int_mul_minmax_avg_sad ... ok
+test sse_int_add_sub_cmp ... ok
+test sse_int_unpck_pack_sat ... ok
+test sse_int_shift ... ok
+test sse_moves_gpr_mxcsr_fence ... ok
+test sse_minmax_edge ... ok
+test sse_moves_load_store ... ok
+test sse_moves_lps_hlps_dq ... ok
+test sse_movmsk_pextrw_pinsrw ... ok
+test sse_pinsrw_mmx_agora_traduzido ... ok
+test sse_sqrt_rsqrt_rcp_edge ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/x87.rs (target/debug/build/emu-cpu-jit/56efa7a613f3cafb/out/x87-56efa7a613f3cafb)
+
+running 41 tests
+test lahf_apos_add ... ok
+test p2_cpuid_preserva_flags ... ok
+test p2_cpuid_vendor_e_familia ... ok
+test p2_popf16_debug_eflags ... ok
+test p2_emms_esvazia_fpu ... ok
+test p2_pushf_popf16 ... ok
+test p2_pushf_popf32 ... ok
+test p2_pusha_popa ... ok
+test x87_cmp_fcom_jcc ... ok
+test x87_fadd_mem_f32 ... ok
+test x87_entrada_via_cadeia_apos_bloco_sem_x87 ... ok
+test x87_fadd_st ... ok
+test x87_faddp ... ok
+test x87_fchs_fabs_fsqrt_frndint ... ok
+test x87_fcom_less ... ok
+test x87_fcom_equal ... ok
+test x87_fcom_nan ... ok
+test x87_fcomi_jcc ... ok
+test x87_fcomi ... ok
+test x87_fcomi_preserva_sf_af ... ok
+test x87_fcomp ... ok
+test x87_fcomip ... ok
+test x87_ffree ... ok
+test x87_fild_fistp_i32 ... ok
+test x87_fild_fistp_i16 ... ok
+test x87_fild_i64 ... ok
+test x87_fistp_i64 ... ok
+test x87_fld_const ... ok
+test x87_fld_fstp_f32 ... ok
+test x87_fld_fstp_f64 ... ok
+test x87_fldcw_fstcw ... ok
+test x87_fprem ... ok
+test x87_fsub_fmul_fdiv ... ok
+test x87_fsubr_mem ... ok
+test x87_ftst_fxam ... ok
+test x87_fucomi ... ok
+test x87_fucompp ... ok
+test x87_fxch_fld_st ... ok
+test x87_sahf_jp_apos_fsin ... ok
+test x87_fprem1 ... ok
+test x87_xmm_vivo_apos_jcc ... ok
+
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/emu-d3d8/6ea46477469f71b5/out/emu_d3d8-6ea46477469f71b5)
+
+running 1 test
+test objects::tests::device8_slots_seguem_d3d8_e_nao_d3d9 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-d3d8-shaders/eba294be8b0209e3/out/emu_d3d8_shaders-eba294be8b0209e3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-gpu/1af3f53c29319a13/out/emu_gpu-1af3f53c29319a13)
+
+running 57 tests
+test android_driver::tests::fora_do_android_devolve_erro_com_o_caminho ... ok
+test astc::tests::bloco_rgba_encoder_direto ... ok
+test astc::tests::cor_solida_dxt1 ... ok
+test astc::tests::dxt1_transparente_um_bit_aproxima ... ok
+test astc::tests::dxt3_alpha_explicito ... ok
+test astc::tests::dxt5_alpha_constante ... ok
+test astc::tests::dxt5_alpha_variavel_sobre_cor_solida ... ok
+test astc::tests::gradiente_dxt1_quatro_niveis ... ok
+test astc::tests::imagem_bc_dxt1_tamanho ... ok
+test astc::tests::imagem_bgra_tamanho_e_borda ... ok
+test spirv::tests::fs_cubo_e_volume_sao_estruturalmente_validos ... ok
+test spirv::tests::fs_difuso_e_estruturalmente_valido ... ok
+test spirv::tests::fs_modulado_multiplica_difusa_por_texel ... ok
+test spirv::tests::fs_texturizado_e_estruturalmente_valido ... ok
+test spirv::tests::validate_module_rejeita_lixo ... ok
+test spirv::tests::validate_module_rejeita_uniform_constant_na_interface ... ok
+test spirv::tests::vs_passthrough_e_estruturalmente_valido ... ok
+test spirv::tests::vs_passthrough_vec3_e_estruturalmente_valido ... ok
+test spirv::tests::vs_transform_e_estruturalmente_valido ... ok
+test vulkan::tests::a4r4g4b4_vira_bgra8_na_cpu ... ok
+test vulkan::tests::anel_reusa_sem_realocar_e_mip_gerado_amostra_cor ... ok
+test vulkan::tests::blit_to_render_target_pinta_retangulo ... ok
+test vulkan::tests::clear_zbuffer_valor_decide_se_triangulo_3d_aparece ... ok
+test vulkan::tests::draw_cubo_amostra_face_positiva_x ... ok
+test vulkan::tests::draw_cubo_com_vetor_reflexao_amostra_face_negativa_z ... ok
+test vulkan::tests::draw_cubo_spheremap_amostra_face_positiva_y ... ok
+test vulkan::tests::draw_modulate_um_passe_com_blend_respeita_alfa_difusa ... ok
+test vulkan::tests::draw_modulate_um_passe_com_blend_respeita_difusa ... ok
+test vulkan::tests::draw_modulate_um_passe_difusa_vermelha_texel_cinza ... ok
+test vulkan::tests::draw_p8_pinta_cor_da_paleta_e_reconverte ... ok
+test vulkan::tests::draw_quad_fvf102_texturizado_pinta_texel ... ok
+test vulkan::tests::draw_quad_fvf104_texturizado_pinta_texel ... ok
+test vulkan::tests::draw_quad_fvf142_texturizado_pinta_difusa_vezes_texel ... ok
+test vulkan::tests::draw_texturizado_com_blend_alpha ... ok
+test vulkan::tests::draw_texturizado_modulate_difusa_vermelha ... ok
+test vulkan::tests::draw_triangulo_fvf144_pinta_pixels ... ok
+test vulkan::tests::draw_triangulo_fvf144_stride20_pinta_pixels ... ok
+test vulkan::tests::draw_triangulo_texturizado_amostra_texels ... ok
+test vulkan::tests::draw_usa_vertices_do_momento_do_draw_apos_sobrescrever_vb ... ok
+test vulkan::tests::draw_volume_com_texcoord_3d_amostra_fatia ... ok
+test vulkan::tests::dxt1_astc_amostra_vermelho ... ok
+test vulkan::tests::dxt1_decodifica_endpoint_e_transparente ... ok
+test vulkan::tests::dxt3_dxt5_alpha ... ok
+test vulkan::tests::dxt5_astc_amostra_verde ... ok
+test vulkan::tests::format_vk_version_formata_major_minor_patch ... ok
+test vulkan::tests::free_list_split_align_coalesce ... ok
+test vulkan::tests::fvf_texcoord_layout_casos ... ok
+test vulkan::tests::gen_texcoord_casos ... ok
+test vulkan::tests::letterbox_mantem_aspecto ... ok
+test vulkan::tests::modulate_um_passe_elegivel_cobre_blend_ligado_fora_do_llvmpipe ... ok
+test vulkan::tests::orientacao_y_triangulo_canto_superior_esquerdo ... ok
+test vulkan::tests::p8_converte_indices_com_paleta ... ok
+test vulkan::tests::pipeline_cache_persistente_salva_recarga_e_tolera_lixo ... ok
+test vulkan::tests::retired_scratch_e_drenado_no_proximo_frame ... ok
+test vulkan::tests::tci_reflexao_vetor_casos ... ok
+test vulkan::tests::tex_dim_cubo_volume_tres_mesmo_com_spheremap ... ok
+test astc::tests::custo_256x256 ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-input/d52cbaa1a0aeeda6/out/emu_input-d52cbaa1a0aeeda6)
+
+running 14 tests
+test tests::button_roundtrip ... ok
+test tests::axis_roundtrip_and_sanitize ... ok
+test tests::cursor_moves_with_relative_deltas_and_stops_at_display_edge ... ok
+test tests::env_buttons_become_edges_on_transition ... ok
+test tests::joy_state_bytes_is_dijoystate2 ... ok
+test tests::keyboard_state_bytes_marks_pressed_dik ... ok
+test tests::left_stick_becomes_arrows_with_hysteresis ... ok
+test tests::mouse_edges_keep_order_and_survive_rapid_click ... ok
+test tests::pad_button_bridges_to_keyboard_key ... ok
+test tests::parse_mouse_env_parses_deltas_and_buttons ... ok
+test tests::parse_pad_env_parses_axes_and_buttons ... ok
+test tests::mouse_state_bytes_is_dimousestate2_and_consumes_deltas ... FAILED
+test tests::pov_follows_dpad ... ok
+test tests::set_mouse_pos_accumulates_di_delta_and_clamps ... ok
+
+failures:
+
+---- tests::mouse_state_bytes_is_dimousestate2_and_consumes_deltas stdout ----
+
+thread 'tests::mouse_state_bytes_is_dimousestate2_and_consumes_deltas' (21995) panicked at crates/emu-input/src/lib.rs:785:9:
+assertion `left == right` failed
+  left: 0
+ right: 10
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::mouse_state_bytes_is_dimousestate2_and_consumes_deltas
+
+test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p emu-input --lib`
+     Running unittests src/lib.rs (target/debug/build/emu-mem/bd3790fb3eb5a95e/out/emu_mem-bd3790fb3eb5a95e)
+
+running 4 tests
+test paging::tests::alinhamento ... ok
+test paging::tests::bump_alloc_basico ... ok
+test tests::hash_page_detects_one_bit ... ok
+test tests::snapshot_restore_roundtrip ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-pe/903ec4a342c39c6b/out/emu_pe-903ec4a342c39c6b)
+
+running 1 test
+test parse::tests::rejeita_nao_mz ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-platform/07c315ac8c571dd3/out/emu_platform-07c315ac8c571dd3)
+
+running 1 test
+test image::tests::png_gera_cabecalho_valido ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-platform-android/4e3a88e65e47ecd3/out/emu_platform_android-4e3a88e65e47ecd3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-spirv/5ecfa853c4e1e182/out/emu_spirv-5ecfa853c4e1e182)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-state/244d32746e3a4cd2/out/emu_state-244d32746e3a4cd2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-vfs/6748bee5a8cafd26/out/emu_vfs-6748bee5a8cafd26)
+
+running 25 tests
+test file_table::tests::curingas ... ok
+test file_table::tests::fallback_nao_aplica_com_diretorio ... ok
+test file_table::tests::fallback_nao_aplica_escrita ... ok
+test file_table::tests::fallback_nome_simples_ambiguo ... ok
+test file_table::tests::fallback_nome_simples_ausente ... ok
+test file_table::tests::fallback_nome_simples_case_insensitive ... ok
+test file_table::tests::fallback_nome_simples_unico ... ok
+test file_table::tests::fallback_sufixo_ambiguo ... ok
+test file_table::tests::fallback_sufixo_parcial_nao_casa ... ok
+test file_table::tests::fallback_sufixo_unico ... ok
+test file_table::tests::iso_dll_nao_carrega_redist_da_raiz ... ok
+test file_table::tests::iso_fallback_sufixo_osr_ini ... ok
+test file_table::tests::iso_montado_escrita_vai_para_workdir ... ok
+test file_table::tests::iso_montado_leitura ... ok
+test file_table::tests::iso_overlay_leitura_e_enumeracao ... ok
+test iso9660::tests::arquivo_invalido_erro ... ok
+test iso9660::tests::bin_cue_mode1_2352_le_igual_iso ... ok
+test iso9660::tests::cue_parse_trilhas_pregap_e_msf ... ok
+test iso9660::tests::bin_cue_mode2_2352_le_igual_iso ... ok
+test iso9660::tests::game_exe_exclui_instalador_e_prefere_maior ... ok
+test iso9660::tests::game_exe_todos_excluidos_devolve_none ... ok
+test iso9660::tests::joliet_parse_nomes_longos ... ok
+test iso9660::tests::pvd_parse_lista_e_le ... ok
+test tests::monta_e_resolve ... ok
+test iso9660::tests::setup_exe_prefere_raiz_e_setup ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/emu-win32-core/1316999402869883/out/emu_win32_core-1316999402869883)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/debug/build/emu-win32-ui/d6d50235029bd110/out/emu_win32_ui-d6d50235029bd110)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/pe-info/82e8176d4bc13f75/out/pe_info-82e8176d4bc13f75)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/xtask/d41c130bce48e11b/out/xtask-d41c130bce48e11b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_audio
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_cpu
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_cpu_jit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_d3d8
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_d3d8_shaders
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_gpu
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_input
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_mem
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_pe
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_platform
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_platform_android
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_spirv
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_state
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_vfs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_win32_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests emu_win32_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 4 targets failed:
+    `-p emu-core --test directsound_notify`
+    `-p emu-core --test directsound_pcm_sink`
+    `-p emu-core --test directsound_playback`
+    `-p emu-input --lib`
