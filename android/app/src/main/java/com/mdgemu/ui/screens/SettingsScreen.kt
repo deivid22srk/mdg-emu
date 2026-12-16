@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.NativeBridge
 import java.io.File
@@ -617,7 +618,7 @@ private fun SystemSection(
         ValueRow(
             title = stringResource(R.string.folders_current),
             value = settings.gameFolderUri?.let {
-                com.mdgemu.GameFolder.displayName(android.net.Uri.parse(it))
+                com.mdgemu.GameFolder.displayName(it.toUri())
             } ?: stringResource(R.string.folders_none),
             summary = stringResource(R.string.folders_subtitle),
             leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },

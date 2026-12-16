@@ -55,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
 import com.mdgemu.GameFolder
@@ -451,7 +452,7 @@ private fun DetailsBody(
         SettingsDivider()
         ValueRow(
             title = stringResource(R.string.details_folder),
-            value = settings.gameFolderUri?.let { GameFolder.displayName(android.net.Uri.parse(it)) }
+            value = settings.gameFolderUri?.let { GameFolder.displayName(it.toUri()) }
                 ?: stringResource(R.string.folders_none),
             summary = stringResource(R.string.details_folder_summary),
             leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },

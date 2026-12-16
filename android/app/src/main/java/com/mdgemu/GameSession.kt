@@ -3,7 +3,6 @@ package com.mdgemu
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -11,6 +10,7 @@ import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.LogStore
@@ -332,7 +332,7 @@ class GameSession(private val appContext: android.content.Context) {
         // tree URI SAF (exige "todos os arquivos"); sem isso o jogo não inicia e
         // o overlay fica em `inst 0 • Interp`.
         val context = appContext
-        val folderUri = settings.gameFolderUri?.let(Uri::parse)
+        val folderUri = settings.gameFolderUri?.toUri()
         var exePathResolved = folderUri?.let { GameFolder.resolveExePath(it, game.relativeExe) }
         var detail: String? = null
         if (exePathResolved == null && folderUri != null) {

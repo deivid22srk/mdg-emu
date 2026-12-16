@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
@@ -60,9 +61,9 @@ fun FoldersScreen(
     val library by viewModel.library.collectAsStateWithLifecycle()
     val pickFolder = rememberFolderPicker { viewModel.onFolderChosen(it) }
     val current = settings.gameFolderUri
-    // displayName faz Uri.parse + I/O de SAF; cacheia por URI.
+    // displayName faz toUri + I/O de SAF; cacheia por URI.
     val currentName = remember(current) {
-        current?.let { GameFolder.displayName(Uri.parse(it)) }
+        current?.let { GameFolder.displayName(it.toUri()) }
     }
     val scanning = library is LibraryState.Loading
 
@@ -116,7 +117,7 @@ fun FoldersScreen(
                     Spacer(Modifier.height(MaterialTheme.spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                         Button(
-                            onClick = { pickFolder(current?.let(Uri::parse)) },
+                            onClick = { pickFolder(current?.toUri()) },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Filled.CreateNewFolder, contentDescription = null)
@@ -144,7 +145,7 @@ fun FoldersScreen(
                     settings.recentFolders.forEachIndexed { index, uri ->
                         key(index, uri) {
                             val folderName = remember(uri) {
-                                GameFolder.displayName(Uri.parse(uri))
+                                GameFolder.displayName(uri.toUri())
                             }
                             ValueRow(
                                 title = folderName,
@@ -154,7 +155,7 @@ fun FoldersScreen(
                                     stringResource(R.string.folders_use)
                                 },
                                 leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                                onClick = { viewModel.onFolderChosen(Uri.parse(uri)) },
+                                onClick = { viewModel.onFolderChosen(uri.toUri()) },
                             )
                             if (index != settings.recentFolders.lastIndex) SettingsDivider()
                         }

@@ -1,6 +1,5 @@
 package com.mdgemu.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
@@ -251,7 +251,7 @@ private fun OnboardingFeature(title: String, body: String) {
 
 @Composable
 private fun FolderPage(folderUri: String?) {
-    val label = folderUri?.let { GameFolder.displayName(Uri.parse(it)) }
+    val label = folderUri?.let { GameFolder.displayName(it.toUri()) }
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,

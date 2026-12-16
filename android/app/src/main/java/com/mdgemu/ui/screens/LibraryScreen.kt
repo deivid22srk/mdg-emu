@@ -6,7 +6,6 @@
 package com.mdgemu.ui.screens
 
 import android.content.res.Configuration
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
 import com.mdgemu.NativeBridge
@@ -255,7 +255,7 @@ fun LibraryScreen(
                 FloatingActionButtonMenuItem(
                     onClick = {
                         fabExpanded = false
-                        pickFolder(settings.gameFolderUri?.let(Uri::parse))
+                        pickFolder(settings.gameFolderUri?.toUri())
                     },
                     text = { Text(stringResource(R.string.library_fab_add_folder)) },
                     icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
@@ -324,7 +324,7 @@ fun LibraryScreen(
                             title = stringResource(R.string.library_empty_title),
                             body = stringResource(R.string.library_empty_body),
                             actionLabel = stringResource(R.string.action_choose_folder),
-                            onAction = { pickFolder(settings.gameFolderUri?.let(Uri::parse)) },
+                            onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
                         )
                     }
                 }
@@ -354,7 +354,7 @@ fun LibraryScreen(
                                 state.folderLabel ?: stringResource(R.string.folders_unknown),
                             ),
                             actionLabel = stringResource(R.string.action_change_folder),
-                            onAction = { pickFolder(settings.gameFolderUri?.let(Uri::parse)) },
+                            onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
                         )
                     }
                 }
@@ -363,7 +363,7 @@ fun LibraryScreen(
                         LibraryErrorState(
                             state,
                             onChooseFolder = {
-                                pickFolder(settings.gameFolderUri?.let(Uri::parse))
+                                pickFolder(settings.gameFolderUri?.toUri())
                             },
                             onRescan = { viewModel.refreshLibrary() },
                         )

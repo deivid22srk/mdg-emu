@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.net.toUri
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.ControlProfile
@@ -271,7 +272,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Pasta da biblioteca como caminho POSIX, ou `null` se não mapear. */
     private fun libraryRootFile(): File? {
-        val uri = settings.value.gameFolderUri?.let(Uri::parse) ?: return null
+        val uri = settings.value.gameFolderUri?.toUri() ?: return null
         return GameFolder.treeUriToPath(uri)?.let(::File)
     }
 
@@ -303,7 +304,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             current.gameFolderUri?.let { uri ->
                 LogStore.log("library", "varrendo pasta inicial")
-                libraryRepo.refresh(Uri.parse(uri), current.exeOverrides)
+                libraryRepo.refresh(uri.toUri(), current.exeOverrides)
             }
         }
     }
@@ -321,7 +322,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLibrary() {
         val current = settings.value
         viewModelScope.launch {
-            val uri = current.gameFolderUri?.let(Uri::parse)
+            val uri = current.gameFolderUri?.toUri()
             LogStore.log("library", "refresh folder=${uri != null}")
             libraryRepo.refresh(uri, current.exeOverrides)
         }
