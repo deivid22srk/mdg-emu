@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -160,7 +159,8 @@ fun KeyButton(
     subtitle: String? = null,
 ) {
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(8.dp)
+    // Forma do tema (sem RoundedCornerShape com valor solto).
+    val shape = MaterialTheme.shapes.small
     // Alvo de toque ≥48dp (M3) sem mudar o visual: a tecla pode medir
     // 36dp na escala mínima (48dp × 0,75) ou menos com size 0,5 — a caixa
     // externa tem o piso e centraliza o desenho interno. O foco do
@@ -168,7 +168,10 @@ fun KeyButton(
     // duas vezes (descrição + texto interno).
     Box(
         modifier = modifier
-            .size(width.coerceAtLeast(48.dp), height.coerceAtLeast(48.dp))
+            .size(
+                width.coerceAtLeast(MaterialTheme.spacing.touchTarget),
+                height.coerceAtLeast(MaterialTheme.spacing.touchTarget),
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 onClick(label = description) {
