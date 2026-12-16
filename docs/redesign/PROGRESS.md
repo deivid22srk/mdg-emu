@@ -153,8 +153,13 @@ redesign** — a rodada 3 cobre essa lacuna.
 - DESIGN_RULES.md atualizado (CI roda detektDesign desde antes da rodada
   3; exceções de componente documentadas); baseline regenerada (54→47
   grupos).
-**CI:** a confirmar após o push (workflow acionado manualmente por
-`workflow_dispatch` — o gatilho de push não cobre `redesign/m3e-final`).
-**Crítico:** a confirmar. Sem aparelho/emulador neste ambiente: parte
-visual **não verificada**; veredito máximo esperado é REVISÃO NECESSÁRIA
-(APK para teste manual no Release `apk-latest`).
+**CI:** run `49838889048` — **verde** (6m19s; `lintDebug`,
+`testDebugUnitTest`, `detektDesign`, `assembleDebug`, `assembleRelease`;
+APKs publicados no release `apk-latest`, `libemu.so` 2.467.952 bytes
+confirmado dentro do APK).
+**Crítico:** `docs/redesign/reports/rodada-3-critico.md`
+**Nota: 8,8 / 10,0** — veredito **REVISÃO NECESSÁRIA** (média abaixo de
+9,0 por falta de evidência visual: sem aparelho/emulador, nada foi
+verificado em tela; os P1 restantes são do núcleo, fora do escopo de UI).
+Sem regressão em relação à rodada 2; R2-C-05 e o UseKtx do R2-C-10
+fechados. Próximo ciclo depende de capturas de tela do APK debug.
