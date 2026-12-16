@@ -804,9 +804,13 @@ private fun NativeMissingBanner() {
 @Composable
 private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Unit) {
     val state = rememberCarouselState(itemCount = { games.size })
+    // Geometria do carrossel: 132dp de item (exceção documentada em
+    // DESIGN_RULES.md). O MESMO valor é o teto da capa: com o card de 184dp,
+    // sobram ~28dp para o título de 1 linha (achado C2-01 do crítico).
+    val itemWidth = 132.dp
     HorizontalMultiBrowseCarousel(
         state = state,
-        preferredItemWidth = 132.dp,
+        preferredItemWidth = itemWidth,
         modifier = Modifier.fillMaxWidth().height(196.dp),
         itemSpacing = MaterialTheme.spacing.md,
         contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.xs),
@@ -822,7 +826,7 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
         ) {
             GameCover(
                 game = game,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = itemWidth),
                 aspectRatio = 1.05f,
                 cornerRadius = 28,
             )
