@@ -4736,6 +4736,32 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if self.threads[self.cur_thread].state == 0 {
             return;
         }
+        // Determinístico: ninguém pronta mas há deadline futura (Sleep
+        // bloqueante) — adianta o relógio virtual até a mais cedo e
+        // expira, em vez de acordar a atual antes da hora.
+        if !self.wallclock {
+            let now = self.now_micros();
+            if let Some(deadline) = self
+                .threads
+                .iter()
+                .filter(|t| t.state == 1 && t.wait_deadline_micros > now)
+                .map(|t| t.wait_deadline_micros)
+                .min()
+            {
+                self.clock_micros = self.clock_micros.max(deadline);
+                self.expire_due_deadlines();
+                for step in 1..=n {
+                    let idx = (self.cur_thread + step) % n;
+                    if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
+                        self.cur_thread = idx;
+                        self.regs = self.threads[idx].regs;
+                        self.sched_switches += 1;
+                        self.threads[idx].last_ran_at_switch = self.sched_switches;
+                        return;
+                    }
+                }
+            }
+        }
         // A atual está bloqueada e ninguém a pode satisfazer agora: acorda-a
         // (evita deadlock em kernels onde a espera não é atendida).
         self.threads[self.cur_thread].state = 0;
@@ -7810,7 +7836,38 @@ impl HleContext for Machine {
 
     fn advance_clock(&mut self, micros: u64) {
         if !self.wallclock {
-            self.clock_micros = self.clock_micros.saturating_add(micros);
+            // Sleep de uma thread não adianta o relógio global se outra
+            // thread está pronta para rodar durante o sono: o tempo
+            // virtual já avança pelas instruções dela. Sem isto, uma
+            // thread de ritmo dormindo 17 ms em loop (Madagascar,
+            // thread 1) infla o relógio ~1400× — o acumulador de passo
+            // fixo do jogo nunca drena e o caminho de render nunca é
+            // tomado. Só adianta quando ninguém mais pode rodar (aí o
+            // sono é o único progresso possível, ex.: waits por timeout
+            // em jogo de thread única).
+            let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
+                i != self.cur_thread && t.state == 0 && t.suspend_count == 0
+            });
+            let cur_runnable = self
+                .threads
+                .get(self.cur_thread)
+                .map_or(false, |t| t.state == 0);
+            if other_ready && cur_runnable && micros > 0 {
+                // Quem dorme bloqueia até a deadline virtual, como no
+                // modo parede — senão a thread de ritmo gira em loop
+                // Sleep/yield queimando instruções e roubando a fatia
+                // das outras. O escalonador adianta o relógio até a
+                // deadline mais cedo quando ninguém está pronta.
+                let deadline = self.now_micros().saturating_add(micros);
+                if let Some(t) = self.threads.get_mut(self.cur_thread) {
+                    t.state = 1;
+                    t.wait_handle = Self::SLEEP_WAIT_HANDLE;
+                    t.wait_deadline_micros = deadline;
+                    t.wait_blocked_at_switch = self.sched_switches;
+                }
+            } else if !other_ready {
+                self.clock_micros = self.clock_micros.saturating_add(micros);
+            }
             return;
         }
         // Modo parede: `Sleep`/`select` não adiantam o relógio — o tempo
