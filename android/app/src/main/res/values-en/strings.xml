@@ -54,7 +54,6 @@
     <string name="library_scanning_hint">Scanning the chosen folder in the background.</string>
     <string name="library_search_hint">Search games</string>
     <string name="library_search_hint_long">Search by game name or .exe path.</string>
-    <string name="library_recent">Recently played</string>
     <string name="library_empty_title">Your library is empty</string>
     <string name="library_empty_body">Choose the folder containing the game .exe to get started.</string>
     <string name="library_empty_folder">No .exe found in %1$s.</string>
@@ -63,6 +62,8 @@
     <string name="library_error_title">Could not read the folder</string>
     <string name="library_error_body">The permission may have been revoked. Choose the folder again.</string>
     <string name="library_fab_add_folder">Add folder</string>
+    <string name="library_continue_playing">Continue playing</string>
+    <string name="library_all_games">All games</string>
     <string name="filter_all">All</string>
 
     <!-- Game installation -->
@@ -215,6 +216,9 @@
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Global app and core preferences</string>
+    <string name="settings_section_look">Appearance and video</string>
+    <string name="settings_section_play">Performance and controls</string>
+    <string name="settings_section_system">System and maintenance</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_summary">Theme and dynamic color.</string>
     <string name="settings_theme">Theme</string>

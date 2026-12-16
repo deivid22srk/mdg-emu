@@ -32,6 +32,7 @@ app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	24.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	48.dp	2
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	5.dp	2
 app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	5.dp	1
+app/src/main/java/com/mdgemu/ui/layout/Layout.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/AboutScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ControlsScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	120.dp	1
@@ -42,7 +43,7 @@ app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	320.dp	1
 app/src/main/java/com/mdgemu/ui/screens/FoldersScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	6.dp	1
-app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	120.dp	2
+app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	1.dp	3
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	132.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	154.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	18.dp	3
@@ -55,4 +56,3 @@ app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	56.dp	2
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	7.dp	1
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/SettingsScreen.kt	18.dp	1
-app/src/main/java/com/mdgemu/ui/screens/SettingsScreen.kt	840.dp	2
