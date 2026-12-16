@@ -182,3 +182,17 @@ teto de Visual por falta de prints — sem aparelho neste ambiente).
 Ressalvas não-bloqueantes: dívida RTL pré-existente (12 telas com
 ArrowBack antigo), prints pendentes, GameCover duplicando nome no
 TalkBack. Nota 10 é inalcançável pela calibração do projeto.
+
+## Rodada 5 — concluída (auditoria visual com gravação real)
+
+O dono gravou o aparelho rodando o build da rodada 4 (83,6 s); 55 frames
+extraídos e auditados pelo crítico. **8,4 REVISÃO NECESSÁRIA** com 6
+achados V-01..V-06 (fantasma de crossfade universal, "Versão %1$s" cru,
+CTA duplicado no onboarding, back que some ao rolar, botão "Reini…"
+elipsado, HUD ilegível) — todos corrigidos no commit `0537c8b`; a parte
+"largura de 37%" do V-05 foi refutada (default M3 de 360dp medido em
+paisagem). Relatórios: `reports/rodada-5-critico.md`,
+`reports/rodada-5-criador.md`.
+**PENDENTE:** push + CI + APKs — o token de GitHub se perdeu na
+reciclagem do sandbox e não há credencial no ambiente. A rodada 6 exige
+nova gravação (checklist no relatório do criador).
