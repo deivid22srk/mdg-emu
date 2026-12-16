@@ -5012,8 +5012,15 @@ fn dsbuf_live_position(m: &Machine, this: Address) -> u32 {
     let adv = advance.min(u64::MAX as u128) as u64;
     let b = bytes as u64;
     if m.com_data(this, DSBUF_LOOPING) != 0 {
-        // Cursor de reprodução não passa do write cursor acumulado.
-        let total = dsbuf_vpos(m, this).saturating_add(adv).min(dsbuf_wcap(m, this));
+        // Cursor de reprodução não passa do write cursor acumulado — mas
+        // só quando a escrita é PARCIAL (streaming, cap < bytes): num
+        // buffer de loop com o conteúdo inteiro escrito (cap == bytes, o
+        // default do `Play` estático) o cursor tem que poder voltar, senão
+        // congela no fim da 1ª volta e o loop morre (regressão do
+        // ACHADO-048: 2º disparo de notificação e wrap do loop).
+        let total = dsbuf_vpos(m, this).saturating_add(adv);
+        let cap = dsbuf_wcap(m, this);
+        let total = if cap < b { total.min(cap) } else { total };
         (total % b) as u32
     } else {
         (pos as u64 + adv).min(b) as u32
@@ -5180,7 +5187,12 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
     let new_vpos = if looping {
         let want = vpos.saturating_add(adv);
         let cap = dsbuf_wcap(m, this);
-        if want > cap {
+        // O teto vale só para escrita PARCIAL (streaming, cap < bytes):
+        // num buffer de loop com o conteúdo inteiro escrito (cap == bytes,
+        // o default do `Play` estático) o cursor tem que poder voltar —
+        // congelar em `cap` matava o wrap (posição travava em 0 na volta)
+        // e o disparo de offsets após o fim da 1ª volta (ACHADO-048).
+        if want > cap && cap < bytes as u64 {
             capped = true;
             cap.max(vpos)
         } else {

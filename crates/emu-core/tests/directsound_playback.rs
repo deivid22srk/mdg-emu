@@ -132,9 +132,10 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     assert_eq!(get_position(&mut m, buf), (1000, 1000));
     assert_eq!(dsbuf(&mut m, 13, buf, [44099, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
-    // Play não reseta o cursor; Stop também não.
+    // Play não reseta o cursor; Stop também não. Tocando, o write cursor
+    // vem adiantado rate/50 com wrap: (44099 + 3528) % 44100 = 3527.
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
-    assert_eq!(get_position(&mut m, buf), (44099, 44099));
+    assert_eq!(get_position(&mut m, buf), (44099, (44099 + 176400 / 50) % 44100));
     assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));

@@ -707,8 +707,19 @@ pub fn button(control: u32) -> bool {
 mod tests {
     use super::*;
 
+    /// Serializa os testes que tocam o estado global de input (atômicos e
+    /// mutexes compartilhados por todo o crate): rodando em paralelo, o
+    /// `reset_all`/seed de um teste corrompe as asserções de outro —
+    /// flaky registrado no ACHADO-048
+    /// (`mouse_state_bytes_is_dimousestate2_and_consumes_deltas`: os
+    /// deltas semeados por `set_mouse_pos_accumulates_...` eram
+    /// consumidos pela leitura dele). Os testes `parse_*` são puros e não
+    /// participam.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn axis_roundtrip_and_sanitize() {
+        let _serial = TEST_LOCK.lock().unwrap();
         set_axis(STICK_LEFT, 0.5, -0.25);
         assert_eq!(axis(STICK_LEFT), Axis { x: 0.5, y: -0.25 });
         set_axis(STICK_RIGHT, 2.0, f32::NAN);
@@ -720,6 +731,7 @@ mod tests {
 
     #[test]
     fn button_roundtrip() {
+        let _serial = TEST_LOCK.lock().unwrap();
         set_button(BUTTON_A, true);
         assert!(button(BUTTON_A));
         set_button(BUTTON_A, false);
@@ -729,6 +741,7 @@ mod tests {
 
     #[test]
     fn keyboard_state_bytes_marks_pressed_dik() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         set_key(0x1C, true); // DIK_RETURN
         set_key(0x39, true); // DIK_SPACE
@@ -747,6 +760,7 @@ mod tests {
 
     #[test]
     fn pad_button_bridges_to_keyboard_key() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         // Botão A do gamepad acende ENTER (DIK_RETURN) no estado do teclado.
         set_button(BUTTON_A, true);
@@ -776,6 +790,7 @@ mod tests {
 
     #[test]
     fn mouse_state_bytes_is_dimousestate2_and_consumes_deltas() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         move_mouse(10, -5, 1);
         set_mouse_button(0, true);
@@ -798,6 +813,7 @@ mod tests {
 
     #[test]
     fn joy_state_bytes_is_dijoystate2() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         set_axis(STICK_LEFT, 0.5, -1.0);
         set_axis(STICK_RIGHT, -0.25, 0.0);
@@ -829,6 +845,7 @@ mod tests {
 
     #[test]
     fn left_stick_becomes_arrows_with_hysteresis() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         // Abaixo do limiar de ligar (0.5): nada acende.
         set_axis(STICK_LEFT, 0.45, 0.0);
@@ -852,6 +869,7 @@ mod tests {
 
     #[test]
     fn pov_follows_dpad() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         let pov0 = |s: &[u8; JOY_STATE_SIZE]| u32::from_le_bytes(s[32..36].try_into().unwrap());
         assert_eq!(pov0(&joy_state_bytes()), 0xFFFF_FFFF);
@@ -920,6 +938,7 @@ mod tests {
 
     #[test]
     fn cursor_moves_with_relative_deltas_and_stops_at_display_edge() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         set_display_size(800, 600);
         // Sem posição ainda: o primeiro movimento nasce no centro do display.
@@ -942,6 +961,7 @@ mod tests {
 
     #[test]
     fn set_mouse_pos_accumulates_di_delta_and_clamps() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         set_display_size(800, 600);
         set_mouse_pos(100, 50);
@@ -969,6 +989,7 @@ mod tests {
 
     #[test]
     fn mouse_edges_keep_order_and_survive_rapid_click() {
+        let _serial = TEST_LOCK.lock().unwrap();
         reset_all();
         // Toque rápido: down e up ANTES de qualquer leitura do guest.
         set_mouse_button(0, true);
@@ -1003,6 +1024,7 @@ mod tests {
 
     #[test]
     fn env_buttons_become_edges_on_transition() {
+        let _serial = TEST_LOCK.lock().unwrap();
         // Sem env: nada a sincronizar e a fila segue vazia.
         reset_all();
         std::env::remove_var("EMU_MOUSE");

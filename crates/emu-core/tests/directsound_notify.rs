@@ -182,8 +182,12 @@ fn dsnotify_dispara_ao_cruzar_offset() {
     // +30 ms = 130 ms = 22932 bytes: cruzou.
     advance_and_poll(&mut m, 30_000);
     assert!(is_signaled(&m, ev), "offset 22050 cruzado em 130 ms");
-    // O cursor VISÍVEL acompanha o virtual: 130 ms a 176400 B/s.
-    assert_eq!(get_position(&mut m, buf), (22932, 22932));
+    // O cursor VISÍVEL acompanha o virtual: 130 ms a 176400 B/s. O write
+    // cursor vem adiantado ~20 ms (rate/50, latência do mixer) enquanto o
+    // buffer toca — o DirectSound real nunca devolve os dois iguais num
+    // buffer tocando (código de streaming calcula a região livre a partir
+    // da diferença); parado, os dois são iguais.
+    assert_eq!(get_position(&mut m, buf), (22932, 22932 + 176400 / 50));
 }
 
 #[test]
@@ -498,10 +502,10 @@ fn dsound_posicao_avanca_sem_notify_e_congela_no_stop() {
     play(&mut m, buf, false);
     // 100 ms = 17640 bytes a 176400 B/s.
     advance_and_poll(&mut m, 100_000);
-    assert_eq!(get_position(&mut m, buf), (17640, 17640));
+    assert_eq!(get_position(&mut m, buf), (17640, 17640 + 176400 / 50));
     // +30 ms = 130 ms = 22932 bytes.
     advance_and_poll(&mut m, 30_000);
-    assert_eq!(get_position(&mut m, buf), (22932, 22932));
+    assert_eq!(get_position(&mut m, buf), (22932, 22932 + 176400 / 50));
     // Stop congela onde parou; o relógio andando não move mais nada.
     stop(&mut m, buf);
     assert_eq!(get_position(&mut m, buf), (22932, 22932));
@@ -511,8 +515,10 @@ fn dsound_posicao_avanca_sem_notify_e_congela_no_stop() {
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(get_position(&mut m, buf), (0, 0));
     play(&mut m, buf, false);
+    // Tocando: play 1764, write adiantado ~20 ms (rate/50) — os cursores
+    // só voltam a ser iguais parado.
     advance_and_poll(&mut m, 10_000);
-    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+    assert_eq!(get_position(&mut m, buf), (1764, 1764 + 176400 / 50));
 }
 
 #[test]
@@ -523,8 +529,11 @@ fn dsound_posicao_em_loop_volta_no_fim() {
 
     play(&mut m, buf, true);
     // 1 volta = 250 ms = 44100 bytes; 300 ms = 52920 bytes -> volta em 8820.
+    // (O teto de write-cursor não congela buffer de loop com conteúdo
+    // inteiro escrito — cap == bytes é o default do Play estático.)
     advance_and_poll(&mut m, 300_000);
-    assert_eq!(get_position(&mut m, buf), (8820, 8820));
+    // Write adiantado rate/50 do play: (8820 + 3528) % 44100 = 12348.
+    assert_eq!(get_position(&mut m, buf), (8820, (8820 + 176400 / 50) % 44100));
     assert_eq!(get_status(&mut m, buf), 0x3, "loop continua tocando");
 }
 
@@ -573,9 +582,10 @@ fn dsound_posicao_preserva_resto_sub_byte() {
 
     play(&mut m, buf, false);
     advance_and_poll(&mut m, 1500);
-    assert_eq!(get_position(&mut m, buf), (1, 1));
+    // Write cursor adiantado rate/50 = 20 bytes enquanto toca (1+20).
+    assert_eq!(get_position(&mut m, buf), (1, 1 + 1000 / 50));
     advance_and_poll(&mut m, 1500);
-    assert_eq!(get_position(&mut m, buf), (3, 3));
+    assert_eq!(get_position(&mut m, buf), (3, 3 + 1000 / 50));
 }
 
 #[test]
@@ -590,7 +600,8 @@ fn dsound_posicao_sub_frame_exata_no_seek() {
     assert_eq!(dsbuf(&mut m, 13, buf, [3, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(get_position(&mut m, buf), (3, 3));
     play(&mut m, buf, false);
-    // 1 ms = 176,4 bytes -> 176; posição exata 3 + 176 = 179.
+    // 1 ms = 176,4 bytes -> 176; posição exata 3 + 176 = 179. Tocando:
+    // write adiantado rate/50 (3528) do play (179 + 3528 = 3707).
     advance_and_poll(&mut m, 1000);
-    assert_eq!(get_position(&mut m, buf), (179, 179));
+    assert_eq!(get_position(&mut m, buf), (179, 179 + 176400 / 50));
 }
