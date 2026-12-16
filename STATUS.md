@@ -67,6 +67,54 @@ carregamento de nível que ainda não é alcançado.
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |
 
+## Sessão 2026-12-17: Fase 0 do roadmap (ACHADO-047/048/053/055/056) — higiene e rede de segurança
+
+Implementação da Fase 0 de `docs/roadmap-compatibilidade/07-plano-de-implementacao.md`
+(branch `impl/fase-0-higiene`, auditada em `3e57071`):
+
+- **ACHADO-048 (10 testes vermelhos consertados).** Duas causas-raiz nas
+  9 falhas determinísticas de DirectSound: (1) bug real — o teto de
+  write-cursor (`DSBUF_WCAP`) congelava o cursor virtual de buffers em
+  LOOP com conteúdo inteiro escrito (cap == bytes): o wrap morria e as
+  notificações depois da 1ª volta não disparavam; correção em
+  `dsbuf_poll_one`/`dsbuf_live_position` (teto só com escrita PARCIAL,
+  cap < bytes — semântica de streaming do Madagascar preservada);
+  (2) testes pinando o comportamento antigo — o write cursor adiantado
+  rate/50 (~20 ms) enquanto tocando é decisão deliberada de 90a5450
+  (MSS calcula região livre pela diferença) e semântica real
+  (Wine/MSDN): expectativas atualizadas com justificativa. Flaky do
+  `emu-input`: TEST_LOCK serializando os testes que tocam estado global
+  (verde 10/10). Evidência: `cargo test --workspace` = 976 passed /
+  0 failed em 2 execuções consecutivas (antes: 967 passed / 9 failed).
+- **ACHADO-047 (CI de testes Rust).** Novo `.github/workflows/
+  rust-tests.yml` (push/PR ao principal): fmt --check, clippy
+  --workspace --all-targets -D warnings, cargo test --workspace
+  --no-fail-fast, cargo check, cargo-deny (deny.toml) e lavapipe para
+  os testes de pixel. As réguas foram APLICADAS antes do gate: clippy
+  limpo em 20 crates (correções revisadas uma a uma, incl. allow
+  condicional de dead_code fora de aarch64 no JIT — infra viva só no
+  ARM) e `cargo fmt --all` (95 arquivos, mecânico). validate-render.sh
+  ganhou veredito de áudio (EMU_AUDIO_LOG + AUDIO_OK/NOK no report).
+- **ACHADO-055 (higiene/segurança).** keystore.properties +
+  mdg-release.jks fora do git (senhas em texto plano; ROTACIONAR a
+  chave ainda é pendência do dono); tests/*.exe/*.pdb fora do git e
+  jit-arm.yml gera os PEs da fonte no runner (zig fixado 0.13.0 +
+  tools/build-tests.sh); out/ inteiro fora do rastreamento; deny.toml
+  versionado com cargo-deny verde localmente (advisories/licenses/bans).
+- **ACHADO-053 (LICENSE).** MIT na raiz + README apontando o arquivo
+  (Cargo.toml já declarava license = "MIT").
+- **ACHADO-056 (drift documental).** tools/progress.py com parser de
+  registrações quebra-linha (o mecanismo real do dessincronismo) e
+  classificações novas lidas dos handlers (286 métodos em 9 DLLs);
+  progress.json/.md/.svg regenerados e verdes em --check; totais
+  honestos no README (657+184 de 841, 78%); lista real de forbid no
+  ARCHITECTURE.md; matriz de versões do ANDROID.md reconciliada;
+  STATUS sem claims fixas de "124 suites"; política `// GAP:` no
+  CONTRIBUTING (2 TODOs reais contados).
+
+Régua da fase: fmt/clippy/deny limpos + 128 suítes (124 + as 4
+consertadas), 976 passed / 0 failed. Nenhuma regressão.
+
 ## O que funciona
 
 - Workspace Cargo com 20 crates + `xtask`.
