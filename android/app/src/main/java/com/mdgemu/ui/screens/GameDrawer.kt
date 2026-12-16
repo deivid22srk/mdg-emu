@@ -52,7 +52,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
@@ -158,7 +157,7 @@ fun GameDrawerSheet(
 
             Button(
                 onClick = onResume,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
+                modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.touchTarget).then(
                     if (resumeFocusRequester != null) {
                         Modifier.focusRequester(resumeFocusRequester)
                     } else {
@@ -180,8 +179,8 @@ fun GameDrawerSheet(
                     enabled = game != null &&
                         (state is GameRuntimeState.Running || state is GameRuntimeState.Paused),
                     // V2-02 do crítico (rodada 6): alvo de toque mínimo de
-                    // 48dp também nos botões secundários do painel.
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    // 48dp (token spacing.touchTarget) nos botões do painel.
+                    modifier = Modifier.weight(1f).heightIn(min = MaterialTheme.spacing.touchTarget),
                 ) {
                     // Sem ícone: em botão de meia largura, ícone + rótulo
                     // elipsava ("Reini…" na gravação do dono — achado V-05
@@ -195,7 +194,7 @@ fun GameDrawerSheet(
                 }
                 OutlinedButton(
                     onClick = onExit,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = MaterialTheme.spacing.touchTarget),
                 ) {
                     Text(
                         text = stringResource(R.string.action_quit_game),
