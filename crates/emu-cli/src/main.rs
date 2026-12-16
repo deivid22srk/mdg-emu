@@ -746,6 +746,8 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 machine.poke_at.push((a, b, c));
             }
         }
+        // O loop dispara por cabeça ordenada (ver lib.rs).
+        machine.poke_at.sort_by_key(|(insn, _, _)| *insn);
     }
     // Janela de trace de EIP: EMU_EIP_TRACE=0xSTART:COUNT
     if let Ok(v) = std::env::var("EMU_EIP_TRACE") {

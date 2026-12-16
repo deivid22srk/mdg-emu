@@ -109,7 +109,7 @@ pub struct ClearColor {
 }
 
 /// Retângulo de viewport.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     pub x: f32,
     pub y: f32,
@@ -122,6 +122,21 @@ pub struct Viewport {
 /// `sampler_state` padrão do D3D8: MAG/MIN = D3DTEXF_POINT (1),
 /// ADDRESSU/V = D3DTADDRESS_WRAP (1).
 pub const SAMPLER_STATE_DEFAULT: u32 = 1 | (1 << 8) | (1 << 16) | (1 << 24);
+
+/// `depth_state` padrão do D3D8 empacotado: bit 0 = `D3DRS_ZENABLE`,
+/// bit 1 = `D3DRS_ZWRITEENABLE`, bits 2–5 = `D3DRS_ZFUNC` (`D3DCMP_*`
+/// cru: 1=NEVER, 2=LESS, 3=EQUAL, 4=LESSEQUAL, 5=GREATER, 6=NOTEQUAL,
+/// 7=GREATEREQUAL, 8=ALWAYS). Default: Z ligado, escrita ligada,
+/// LESSEQUAL.
+pub const DEPTH_STATE_DEFAULT: u32 = 1 | (1 << 1) | (4 << 2);
+
+/// `stage0_state` padrão do D3D8 empacotado: COLOROP (bits 0–3),
+/// COLORARG1 (4–6), COLORARG2 (7–9), ALPHAOP (10–13), ALPHAARG1
+/// (14–16), ALPHAARG2 (17–19) — valores `D3DTOP_*`/`D3DTA_*` crus do
+/// `SetTextureStageState` do stage 0. Default: COLOROP=MODULATE(4),
+/// COLORARG1=TEXTURE(2), COLORARG2=CURRENT(1), ALPHAOP=SELECTARG1(2),
+/// ALPHAARG1=TEXTURE(2), ALPHAARG2=CURRENT(1).
+pub const STAGE0_STATE_DEFAULT: u32 = 4 | (2 << 4) | (1 << 7) | (2 << 10) | (2 << 14) | (1 << 17);
 
 /// Um comando de desenho/estado no fluxo independente de API.
 #[derive(Debug, Clone)]
@@ -231,6 +246,39 @@ pub enum GpuCommand {
         /// MINFILTER (8-15), ADDRESSU (16-23), ADDRESSV (24-31) — valores
         /// D3DTEXF_*/D3DTADDRESS_* crus do `SetTextureStageState`.
         sampler_state: u32,
+        /// Estado de depth empacotado (ver `DEPTH_STATE_DEFAULT`):
+        /// ZENABLE/ZWRITEENABLE/ZFUNC dos render states em vigor no
+        /// Draw. Sem honrar o ZWRITEENABLE, passes que o jogo desenha
+        /// sem escrever depth (sombras projetadas, céu) envenenam o
+        /// depth buffer e os draws de fundo tardios (céu/chão, z≈1)
+        /// falham no teste — o clear branco aparece no lugar.
+        depth_state: u32,
+        /// Ops do stage 0 empacotadas (ver `STAGE0_STATE_DEFAULT`):
+        /// COLOROP/ALPHAOP + args. Sem honrar o ALPHAOP, o alfa do
+        /// fragmento era sempre o do texel — céu com alfa na difusa
+        /// (SELECTARG2) e sombra com cor=TFACTOR saíam errados.
+        stage0_state: u32,
+        /// Alpha test empacotado: bit 0 = `D3DRS_ALPHATESTENABLE`,
+        /// bits 1–8 = `D3DRS_ALPHAREF`, bits 9–12 = `D3DRS_ALPHAFUNC`
+        /// (`D3DCMP_*` cru). Sem o discard, cards alfa-testados
+        /// escreviam depth nas partes invisíveis e apagavam o fundo
+        /// (céu/chão do Madagascar atrás do clear branco).
+        alpha_test_state: u32,
+        /// `D3DRS_TEXTUREFACTOR` (ARGB) em vigor no Draw.
+        texture_factor: u32,
+        /// Matriz de textura do stage 0 (`D3DTS_TEXTURE0`) + flags
+        /// (`D3DTSS_TEXTURETRANSFORMFLAGS`: COUNT1..4 nos bits 0–2,
+        /// PROJECTED=256) quando as flags ≠ DISABLE; `None` = sem
+        /// transform de textura. É o mapeamento projetivo da sombra:
+        /// sem ela a coordenada gerada (posição em espaço de câmera)
+        /// amostava o shadow map com wrap e pintava o chão de preto.
+        texture_transform: Option<([f32; 16], u32)>,
+        /// Viewport em vigor no Draw (`SetViewport`). O backend diferido
+        /// aplica por draw: os passes de sombra do Madagascar usam
+        /// viewport 122×122/128×128 e, sem isto, rasterizavam em tela
+        /// cheia por cima da cena. `None` = alvo inteiro. Draws XYZRHW
+        /// ignoram (coordenadas já são de tela).
+        viewport: Option<Viewport>,
     },
     /// Apresenta o resultado no swapchain.
     Present,
