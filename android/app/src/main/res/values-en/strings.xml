@@ -53,7 +53,6 @@
     <string name="library_scanning">Looking for games…</string>
     <string name="library_scanning_hint">Scanning the chosen folder in the background.</string>
     <string name="library_search_hint">Search games</string>
-    <string name="library_search_hint_long">Search by game name or .exe path.</string>
     <string name="library_empty_title">Your library is empty</string>
     <string name="library_empty_body">Choose the folder containing the game .exe to get started.</string>
     <string name="library_empty_folder">No .exe found in %1$s.</string>
@@ -113,6 +112,8 @@
     <string name="convert_discard_confirm_title">Discard changes?</string>
     <string name="convert_discard_confirm_body">The chosen name and cover will be lost.</string>
     <string name="filter_favorites">Favorites</string>
+    <string name="state_favorite_on">Favorited</string>
+    <string name="state_favorite_off">Not favorited</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>
 
@@ -216,9 +217,9 @@
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Global app and core preferences</string>
-    <string name="settings_section_look">Appearance and video</string>
-    <string name="settings_section_play">Performance and controls</string>
-    <string name="settings_section_system">System and maintenance</string>
+    <string name="settings_section_look">How the app looks</string>
+    <string name="settings_section_play">How the game runs</string>
+    <string name="settings_section_system">Maintenance and data</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_summary">Theme and dynamic color.</string>
     <string name="settings_theme">Theme</string>

@@ -133,13 +133,13 @@ enum class SettingsCategory(
 }
 
 /**
- * Agrupamento honesto das categorias do índice: aparência + vídeo são
- * "como fica" (tema do app, resolução e driver do jogo); desempenho +
- * controles são "como roda e como se joga" (CPU, FPS, controles na tela e
- * gamepad); sistema + avançado são a manutenção do app (pasta, idioma,
- * sobre, restaurar padrões, logs e diagnóstico). Nenhum grupo repete o
- * nome de uma categoria que contém, e nem o [SettingsCategory.segment]
- * nem as rotas mudam — só a apresentação do índice.
+ * Agrupamento das categorias do índice por INTENÇÃO, não por listagem:
+ * aparência + vídeo são "como o app parece" (tema, resolução, driver);
+ * desempenho + controles são "como o jogo roda e como se joga"; sistema +
+ * avançado é a manutenção (pasta, idioma, sobre, restaurar padrões, logs,
+ * diagnóstico). A copy dos cabeçalhos descreve a intenção do grupo (não
+ * concatena nomes de filhos); nem o [SettingsCategory.segment] nem as
+ * rotas mudam — só a apresentação do índice.
  */
 private enum class SettingsGroup(
     @StringRes val titleRes: Int,
@@ -690,10 +690,12 @@ private fun LanguageDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            // Alvo mínimo de toque (token do tema):
-                            // minimumInteractiveComponentSize não existe
-                            // neste BOM do Compose; sizeIn com o token é
-                            // o equivalente exato.
+                            // Alvo mínimo de toque (token do tema). O
+                            // Modifier.minimumInteractiveComponentSize()
+                            // existe no foundation e aplicaria o mesmo piso,
+                            // mas ele espelha/espalha o filho quando preciso;
+                            // aqui o piso explícito com sizeIn mantém o
+                            // desenho da fileira sob controle.
                             .sizeIn(
                                 minWidth = MaterialTheme.spacing.touchTarget,
                                 minHeight = MaterialTheme.spacing.touchTarget,

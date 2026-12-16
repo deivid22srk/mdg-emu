@@ -1,4 +1,4 @@
-# Baseline do detektDesign (ui-android) — gerada em 2026-12-16 (rodada 3).
+# Baseline do detektDesign (ui-android) — gerada em 2026-12-16 (rodada 4).
 # Cada linha: <arquivo relativo a android/> <TAB> <trecho> <TAB> <ocorrências permitidas>.
 # Uma ocorrência nova (ou uma a mais do mesmo trecho no mesmo arquivo) quebra o `check`.
 # Para remover uma entrada, corrija o código e regenere a baseline.
@@ -43,7 +43,6 @@ app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	320.dp	1
 app/src/main/java/com/mdgemu/ui/screens/FoldersScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	6.dp	1
-app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	1.dp	3
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	132.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	154.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	18.dp	3
@@ -51,6 +50,7 @@ app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	184.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	190.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	196.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	24.dp	1
+app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	1.dp	1
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	10.dp	1
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	56.dp	2
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	7.dp	1

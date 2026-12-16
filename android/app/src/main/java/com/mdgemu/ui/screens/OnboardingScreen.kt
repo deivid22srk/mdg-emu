@@ -428,7 +428,7 @@ private fun ThemePage(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
-                    MaterialTheme.spacing.xs,
+                    1.dp, // Largura de borda (1dp) — exceção documentada em DESIGN_RULES.md.
                     MaterialTheme.colorScheme.outlineVariant,
                 ),
             ) {}

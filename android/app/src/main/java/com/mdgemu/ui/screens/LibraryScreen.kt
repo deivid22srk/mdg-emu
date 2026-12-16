@@ -4,11 +4,10 @@
 )
 
 // Tela Biblioteca — vitrine do app. O esqueleto vem de ui/layout:
-// MdgScreenScaffold (barra hero com subtítulo que colapsa com o scroll) +
-// MdgContentColumn (ritmo único: lg entre seções, md entre cabeçalho e
-// conteúdo) + SectionHeader (o grupo é anunciado fora do card). Em vez de
-// uma grade uniforme de cards com o mesmo peso, o conteúdo virou seções
-// com hierarquia própria: busca/filtros → aviso de núcleo ausente →
+// MdgScreenScaffold (barra hero com subtítulo que colapsa com o scroll) e
+// SectionHeader (o grupo é anunciado fora do card). O conteúdo é um
+// LazyVerticalGrid cujas seções são itens de linha inteira: busca/filtros →
+// aviso de núcleo ausente →
 // "Continuar jogando" (carrossel) → "Para instalar" (linhas com ações à
 // direita) → "Todos os jogos" (grade adaptativa). Nenhum valor de
 // espaçamento/cor/forma vive aqui: tudo vem dos tokens, conforme
@@ -17,12 +16,9 @@
 package com.mdgemu.ui.screens
 
 import android.content.res.Configuration
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +27,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -61,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -80,11 +81,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,9 +111,9 @@ import com.mdgemu.ui.components.ErrorState
 import com.mdgemu.ui.components.GameCover
 import com.mdgemu.ui.components.LoadingState
 import com.mdgemu.ui.components.OptionPillRow
-import com.mdgemu.ui.layout.MdgContentColumn
 import com.mdgemu.ui.layout.MdgScreenScaffold
 import com.mdgemu.ui.layout.SectionHeader
+import com.mdgemu.ui.layout.mdgContentWidth
 import com.mdgemu.ui.rememberFolderPicker
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.theme.spacing
@@ -276,95 +279,142 @@ fun LibraryScreen(
             }
         },
     ) { inner ->
-        MdgContentColumn(inner = inner, scrollBehavior = scrollBehavior) {
-            LibrarySearchAndFilters(
-                query = query,
-                onQueryChange = { query = it },
-                favoritesOnly = favoritesOnly,
-                onFavoritesOnlyChange = { favoritesOnly = it },
-                sortMode = sortMode,
-                onSortModeChange = { sortMode = it },
-            )
-
-            if (!NativeBridge.isAvailable) {
-                NativeMissingBanner()
-            }
-
-            if (recents.isNotEmpty() && query.isBlank() && !favoritesOnly) {
-                LibrarySection(title = stringResource(R.string.library_continue_playing)) {
-                    RecentCarousel(games = recents, onOpenGame = onOpenGame)
-                }
-            }
-
-            when (val state = library) {
-                LibraryState.Idle -> {
-                    EmptyState(
-                        icon = Icons.Filled.Folder,
-                        title = stringResource(R.string.library_empty_title),
-                        body = stringResource(R.string.library_empty_body),
-                        actionLabel = stringResource(R.string.action_choose_folder),
-                        onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
+        // A grade é o esqueleto do conteúdo (padrão da rodada 3, mantido):
+        // seções viram itens de linha inteira (GridItemSpan(maxLineSpan)) e os
+        // jogos seguem LAZY — a variante "coluna + verticalScroll com grade
+        // não-lazy" composaria tudo de uma vez e decodificaria todas as capas
+        // (regressão de performance em biblioteca grande; achado C1-04 do
+        // crítico na rodada 4).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = if (wide) 190.dp else 154.dp),
+                // Mínimos de célula do grid adaptativo (154/190dp) — exceção
+                // documentada em DESIGN_RULES.md.
+                modifier = Modifier.mdgContentWidth(),
+                contentPadding = PaddingValues(
+                    start = MaterialTheme.spacing.xl,
+                    end = MaterialTheme.spacing.xl,
+                    // Topo curto (lg) para não criar zona morta sob a barra;
+                    // sectionXl é a folga INFERIOR (acima de barra/FAB).
+                    top = MaterialTheme.spacing.lg,
+                    bottom = MaterialTheme.spacing.sectionXl,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
+            ) {
+                item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+                    LibrarySearchAndFilters(
+                        query = query,
+                        onQueryChange = { query = it },
+                        favoritesOnly = favoritesOnly,
+                        onFavoritesOnlyChange = { favoritesOnly = it },
+                        sortMode = sortMode,
+                        onSortModeChange = { sortMode = it },
                     )
                 }
-                LibraryState.Loading -> {
-                    Column(Modifier.padding(MaterialTheme.spacing.xxl)) {
-                        LoadingState(message = stringResource(R.string.library_scanning))
-                        // Um só indicador: o LoadingState já gira; a
-                        // linha ondulada extra era um segundo spinner.
-                        Text(
-                            text = stringResource(R.string.library_scanning_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+
+                if (!NativeBridge.isAvailable) {
+                    item(key = "banner", span = { GridItemSpan(maxLineSpan) }) {
+                        NativeMissingBanner()
                     }
                 }
-                is LibraryState.Empty -> {
-                    EmptyState(
-                        icon = Icons.Filled.FolderOpen,
-                        title = stringResource(R.string.library_empty_title),
-                        body = stringResource(
-                            R.string.library_empty_folder,
-                            state.folderLabel ?: stringResource(R.string.folders_unknown),
-                        ),
-                        actionLabel = stringResource(R.string.action_change_folder),
-                        onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
-                    )
+
+                if (recents.isNotEmpty() && query.isBlank() && !favoritesOnly) {
+                    item(key = "continue_header", span = { GridItemSpan(maxLineSpan) }) {
+                        SectionHeader(title = stringResource(R.string.library_continue_playing))
+                    }
+                    item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                        RecentCarousel(games = recents, onOpenGame = onOpenGame)
+                    }
                 }
-                is LibraryState.Error -> {
-                    LibraryErrorState(
-                        state,
-                        onChooseFolder = {
-                            pickFolder(settings.gameFolderUri?.toUri())
-                        },
-                        onRescan = { viewModel.refreshLibrary() },
-                    )
-                }
-                is LibraryState.Ready -> {
-                    if (filteredInstallables.isNotEmpty()) {
-                        LibrarySection(title = stringResource(R.string.install_section_title)) {
-                            InstallablesSection(
-                                installables = filteredInstallables,
-                                onInstall = { viewModel.requestInstall(it) },
-                                onConvert = onConvert,
+
+                when (val state = library) {
+                    LibraryState.Idle -> item(key = "state", span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyState(
+                            icon = Icons.Filled.Folder,
+                            title = stringResource(R.string.library_empty_title),
+                            body = stringResource(R.string.library_empty_body),
+                            actionLabel = stringResource(R.string.action_choose_folder),
+                            onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
+                        )
+                    }
+                    LibraryState.Loading -> item(key = "state", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(Modifier.padding(MaterialTheme.spacing.xxl)) {
+                            LoadingState(message = stringResource(R.string.library_scanning))
+                            // Um só indicador: o LoadingState já gira; a
+                            // linha ondulada extra era um segundo spinner.
+                            Text(
+                                text = stringResource(R.string.library_scanning_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
-                    if (filtered.isEmpty() && filteredInstallables.isEmpty()) {
+                    is LibraryState.Empty -> item(key = "state", span = { GridItemSpan(maxLineSpan) }) {
                         EmptyState(
-                            icon = Icons.Filled.Search,
-                            title = stringResource(R.string.library_no_results_title),
-                            body = stringResource(R.string.library_no_results_body),
+                            icon = Icons.Filled.FolderOpen,
+                            title = stringResource(R.string.library_empty_title),
+                            body = stringResource(
+                                R.string.library_empty_folder,
+                                state.folderLabel ?: stringResource(R.string.folders_unknown),
+                            ),
+                            actionLabel = stringResource(R.string.action_change_folder),
+                            onAction = { pickFolder(settings.gameFolderUri?.toUri()) },
                         )
-                    } else if (filtered.isNotEmpty()) {
-                        LibrarySection(title = stringResource(R.string.library_all_games)) {
-                            GamesGrid(
-                                games = filtered,
-                                favorites = favorites,
-                                wide = wide,
-                                onOpenGame = onOpenGame,
-                            )
+                    }
+                    is LibraryState.Error -> item(key = "state", span = { GridItemSpan(maxLineSpan) }) {
+                        LibraryErrorState(
+                            state,
+                            onChooseFolder = {
+                                pickFolder(settings.gameFolderUri?.toUri())
+                            },
+                            onRescan = { viewModel.refreshLibrary() },
+                        )
+                    }
+                    is LibraryState.Ready -> {
+                        if (filteredInstallables.isNotEmpty()) {
+                            item(key = "install_header", span = { GridItemSpan(maxLineSpan) }) {
+                                SectionHeader(title = stringResource(R.string.install_section_title))
+                            }
+                            items(
+                                filteredInstallables,
+                                key = { "install_${it.key}" },
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) { item ->
+                                InstallableCard(
+                                    item = item,
+                                    onInstall = { viewModel.requestInstall(item) },
+                                    onConvert = { onConvert(item) },
+                                )
+                            }
+                        }
+                        if (filtered.isEmpty() && filteredInstallables.isEmpty()) {
+                            item(key = "no_results", span = { GridItemSpan(maxLineSpan) }) {
+                                EmptyState(
+                                    icon = Icons.Filled.Search,
+                                    title = stringResource(R.string.library_no_results_title),
+                                    body = stringResource(R.string.library_no_results_body),
+                                )
+                            }
+                        } else if (filtered.isNotEmpty()) {
+                            item(key = "all_header", span = { GridItemSpan(maxLineSpan) }) {
+                                SectionHeader(title = stringResource(R.string.library_all_games))
+                            }
+                            items(filtered, key = { it.key }) { game ->
+                                GameCard(
+                                    game = game,
+                                    favorite = game.key in favorites,
+                                    onClick = { onOpenGame(game) },
+                                )
+                            }
                         }
                     }
                 }
@@ -373,84 +423,6 @@ fun LibraryScreen(
     }
 
     InstallDialogs(state = installState, viewModel = viewModel)
-}
-
-/**
- * Agrupa um [SectionHeader] com o conteúdo da seção. O ritmo interno
- * (cabeçalho → conteúdo) é md; o ritmo entre seções fica por conta do
- * MdgContentColumn (lg) — um só par de intervalos em toda a tela.
- */
-@Composable
-private fun LibrarySection(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
-        SectionHeader(title = title)
-        content()
-    }
-}
-
-/**
- * Grade de jogos com células de largura fixa. Mesma geometria do
- * LazyVerticalGrid que era o raiz da tela (GridCells.Adaptive, mínimo de
- * célula 154/190dp conforme `wide`, ordem linha a linha, espaçamento md
- * horizontal e lg vertical): a última linha não estica, como antes.
- * Não é lazy de propósito — as seções acima são blocos fixos e um lazy
- * grid não pode viver dentro do scroll do MdgContentColumn.
- */
-@Composable
-private fun GamesGrid(
-    games: List<GameEntry>,
-    favorites: Set<String>,
-    wide: Boolean,
-    onOpenGame: (GameEntry) -> Unit,
-) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val gap = MaterialTheme.spacing.md
-        // Mínimos de célula do grid adaptativo (154/190dp) — exceção
-        // documentada em DESIGN_RULES.md.
-        val minCell = if (wide) 190.dp else 154.dp
-        // Número de colunas pela largura disponível (mesma conta do
-        // GridCells.Adaptive: colunas cabem quando célula + folga cabem).
-        val columns = ((maxWidth.value + gap.value) / (minCell.value + gap.value))
-            .toInt()
-            .coerceAtLeast(1)
-        val cellWidth = (maxWidth - gap * (columns - 1)) / columns
-        val rows = remember(games, columns) { games.chunked(columns) }
-        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
-            rows.forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    row.forEach { game ->
-                        GameCard(
-                            game = game,
-                            favorite = game.key in favorites,
-                            onClick = { onOpenGame(game) },
-                            modifier = Modifier.width(cellWidth),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Seção "Para instalar": os arquivos (ZIP / BIN+CUE / ISO) da biblioteca. */
-@Composable
-private fun InstallablesSection(
-    installables: List<InstallableGame>,
-    onInstall: (InstallableGame) -> Unit,
-    onConvert: (InstallableGame) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
-        installables.forEach { item ->
-            InstallableCard(
-                item = item,
-                onInstall = { onInstall(item) },
-                onConvert = { onConvert(item) },
-            )
-        }
-    }
 }
 
 /**
@@ -471,10 +443,6 @@ private fun InstallableCard(
         shape = MaterialTheme.shapes.largeIncreased,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(
-            width = 1.dp, // Largura de borda (1dp) — exceção documentada em DESIGN_RULES.md.
-            color = MaterialTheme.colorScheme.outlineVariant,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -844,10 +812,6 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
-            border = BorderStroke(
-                width = 1.dp, // Largura de borda (1dp) — exceção documentada em DESIGN_RULES.md.
-                color = MaterialTheme.colorScheme.outlineVariant,
-            ),
             modifier = Modifier.fillMaxWidth().height(184.dp),
         ) {
             GameCover(
@@ -860,7 +824,11 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
                 text = game.name,
                 modifier = Modifier.padding(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.md),
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
+                // Uma linha: a geometria do carrossel (132/184dp — exceção
+                // documentada) não cabe em duas linhas de titleMedium sem
+                // recorte (achado C1-05 do crítico, rodada 4); o nome
+                // completo está no card da grade.
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -871,9 +839,9 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
  * Card de jogo da grade "Todos os jogos": capa no topo (mesma forma
  * largeIncreased do card) e título (titleMedium, até 2 linhas) + pasta
  * (labelMedium, onSurfaceVariant) embaixo, com padding lg (regra de
- * densidade do projeto). Card único nível, sem sombra custom: o relevo vem
- * do container surfaceContainerLow e a borda fina (1dp outlineVariant —
- * exceção documentada) separa a capa do fundo da tela sem elevar demais.
+ * densidade do projeto). Card único nível, container surfaceContainerLow
+ * (receita única de card do app — sem misturar elevado + outlined):
+ * o relevo vem do container, não de borda nem de sombra custom.
  */
 @Composable
 private fun GameCard(
@@ -882,16 +850,15 @@ private fun GameCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val favoriteState = stringResource(
+        if (favorite) R.string.state_favorite_on else R.string.state_favorite_off,
+    )
     Card(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.semantics { stateDescription = favoriteState },
         shape = MaterialTheme.shapes.largeIncreased,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(
-            width = 1.dp, // Largura de borda (1dp) — exceção documentada em DESIGN_RULES.md.
-            color = MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
         Box {
@@ -900,11 +867,14 @@ private fun GameCard(
                 Surface(
                     modifier = Modifier.align(Alignment.TopEnd).padding(MaterialTheme.spacing.sm),
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    // Decorativo: o estado "favoritado" é anunciado no card
+                    // via stateDescription (acima) — repetir aqui em todo
+                    // card favoritado era ruído no TalkBack.
+                    color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Icon(
                         Icons.Filled.Favorite,
-                        contentDescription = stringResource(R.string.filter_favorites),
+                        contentDescription = null,
                         modifier = Modifier.padding(MaterialTheme.spacing.sm).size(18.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )

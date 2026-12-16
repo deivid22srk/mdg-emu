@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 // Sistema de layout do MDG Emu (rodada 4) — o esqueleto comum a todas as
 // telas. Nasceu da auditoria da rodada 3: cada tela montava seu próprio
@@ -86,22 +89,14 @@ fun MdgScreenScaffold(
                 LargeFlexibleTopAppBar(
                     title = { Text(title, modifier = titleSemantics) },
                     subtitle = { Text(subtitle) },
+                    navigationIcon = { BackArrow(onBack) },
                     actions = actions,
                     scrollBehavior = scrollBehavior,
                 )
             } else {
                 TopAppBar(
                     title = { Text(title, modifier = titleSemantics) },
-                    navigationIcon = {
-                        if (onBack != null) {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    Icons.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.action_back),
-                                )
-                            }
-                        }
-                    },
+                    navigationIcon = { BackArrow(onBack) },
                     actions = actions,
                     scrollBehavior = scrollBehavior,
                 )
@@ -109,6 +104,19 @@ fun MdgScreenScaffold(
         },
     ) { inner ->
         content(inner)
+    }
+}
+
+/** Ícone de volta do scaffold; slot vazio quando a tela não tem volta. */
+@Composable
+private fun BackArrow(onBack: (() -> Unit)?) {
+    if (onBack != null) {
+        IconButton(onClick = onBack) {
+            Icon(
+                Icons.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.action_back),
+            )
+        }
     }
 }
 
@@ -137,18 +145,25 @@ fun MdgContentColumn(
         } else {
             base
         })
-            // Conteúdo limitado a 840dp e centrado (mesma regra de Settings).
-            .widthIn(max = 840.dp)
-            .wrapContentWidth(Alignment.CenterHorizontally)
+            .mdgContentWidth()
             .verticalScroll(scroll)
-            .padding(
-                horizontal = MaterialTheme.spacing.xl,
-                vertical = MaterialTheme.spacing.sectionXl,
-            ),
+            // Ritmo do conteúdo: topo curto (lg) para não criar zona morta
+            // sob a barra; folga inferior de seção (sectionXl) para barras e
+            // FAB — o sectionXl é folga INFERIOR por definição (Spacing.kt).
+            .padding(horizontal = MaterialTheme.spacing.xl)
+            .padding(top = MaterialTheme.spacing.lg, bottom = MaterialTheme.spacing.sectionXl),
         verticalArrangement = verticalArrangement,
         content = content,
     )
 }
+
+/**
+ * Largura de conteúdo padrão do app: limitada a 840dp em telas largas
+ * (breakpoint documentado) e centrada. Use em qualquer tela que monte
+ * layout próprio (ex.: pager do onboarding) para não reimplementar a regra.
+ */
+fun Modifier.mdgContentWidth(): Modifier =
+    widthIn(max = 840.dp).wrapContentWidth(Alignment.CenterHorizontally)
 
 /**
  * Cabeçalho de grupo de conteúdo: rótulo + ação opcional à direita

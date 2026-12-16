@@ -60,7 +60,6 @@
     <string name="library_scanning">Procurando jogos…</string>
     <string name="library_scanning_hint">Varrendo a pasta escolhida em segundo plano.</string>
     <string name="library_search_hint">Buscar jogos</string>
-    <string name="library_search_hint_long">Buscar por nome do jogo ou caminho do .exe.</string>
     <string name="library_empty_title">Sua biblioteca está vazia</string>
     <string name="library_empty_body">Escolha a pasta que contém o .exe do jogo para começar.</string>
     <string name="library_empty_folder">Nenhum .exe encontrado em %1$s.</string>
@@ -120,6 +119,8 @@
     <string name="convert_discard_confirm_title">Descartar as alterações?</string>
     <string name="convert_discard_confirm_body">O nome e a capa escolhidos serão perdidos.</string>
     <string name="filter_favorites">Favoritos</string>
+    <string name="state_favorite_on">Favoritado</string>
+    <string name="state_favorite_off">Não favoritado</string>
     <string name="sort_name">Nome</string>
     <string name="sort_recent">Recentes</string>
 
@@ -226,9 +227,9 @@
     <!-- Configurações -->
     <string name="settings_title">Configurações</string>
     <string name="settings_subtitle">Ajustes globais do app e do núcleo</string>
-    <string name="settings_section_look">Aparência e vídeo</string>
-    <string name="settings_section_play">Desempenho e controles</string>
-    <string name="settings_section_system">Sistema e manutenção</string>
+    <string name="settings_section_look">Como o app parece</string>
+    <string name="settings_section_play">Como o jogo roda</string>
+    <string name="settings_section_system">Manutenção e dados</string>
     <string name="settings_appearance">Aparência</string>
     <string name="settings_appearance_summary">Tema e cor dinâmica.</string>
     <string name="settings_theme">Tema</string>

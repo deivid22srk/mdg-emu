@@ -60,11 +60,17 @@ Exceções documentadas (não são valores arbitrários, têm comentário no loc
   valor, não espaçamento) e mínimos de célula do grid adaptativo da
   biblioteca (154/190dp) e geometria do carrossel (132/184/196dp).
 - Breakpoints de layout adaptativo (`maxWidth >= 600.dp / 840.dp`) e
-  `widthIn(max = 840.dp)` no conteúdo das telas (Settings, Onboarding,
-  Pastas, Sobre — largura máxima de leitura em tablet), folga inferior do
-  grid para o FAB (`bottom = 120.dp`), largura do indicador de boot
+  `widthIn(max = 840.dp)` na largura de conteúdo (a regra vive na
+  primitiva `Modifier.mdgContentWidth()`/`MdgContentColumn`, em
+  `ui/layout/Layout.kt`; telas com layout próprio — ex.: pager do
+  onboarding — reusam a extensão), largura do indicador de boot
   (160dp), logo do rail (56dp) e preview de capa na conversão (120dp) —
-  dimensões de layout/componente, não espaçamento.
+  dimensões de layout/componente, não espaçamento. A folga inferior de
+  conteúdo (barra/FAB) é o token `sectionXl` aplicado por
+  `MdgContentColumn`/contentPadding — nunca um `bottom` literal de
+  grade (o `120.dp` que existia na biblioteca morreu na rodada 4).
+  Topo de conteúdo usa `lg` (não `sectionXl`, que é folga INFERIOR por
+  definição).
 - Pontos do indicador de páginas do onboarding (7/10dp) e altura dos
   botões do onboarding (56dp — botão *large* da especificação do
   Material 3).
