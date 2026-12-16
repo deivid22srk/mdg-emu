@@ -360,7 +360,6 @@
     <string name="physical_gamepad_unbound">Não vinculado</string>
     <string name="physical_gamepad_listening">Aperte um botão do controle…</string>
     <string name="physical_gamepad_listening_axis">Mova um eixo do controle…</string>
-    <string name="physical_gamepad_cancel">Cancelar</string>
     <string name="physical_gamepad_reset">Restaurar padrão</string>
     <string name="physical_gamepad_test">Teste de entrada</string>
     <string name="physical_gamepad_test_hint">Aperte um botão ou mova um eixo para ver aqui.</string>
@@ -449,12 +448,9 @@
     <string name="game_finished_body">O núcleo retornou. Volte para a biblioteca quando quiser.</string>
     <string name="game_native_missing_title">Núcleo nativo ausente</string>
     <string name="game_native_missing_body">Este APK não tem libemu.so. Compile pelo workflow android.yml, que empacota a biblioteca Rust.</string>
-    <string name="overlay_pause">Pausar</string>
-    <string name="overlay_stats">Estatísticas</string>
     <string name="overlay_fps_format">FPS %1$d</string>
     <string name="overlay_fps_resolution_format">FPS %1$d · %2$dx%3$d</string>
     <string name="overlay_detail_format">inst %1$s · %2$s</string>
-    <string name="pause_quick_settings">Ajustes rápidos</string>
     <string name="stats_mode_jit">JIT</string>
     <string name="stats_mode_interp">Interp</string>
 

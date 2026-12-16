@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +56,7 @@ import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ThemeModeButtonGroup
 import com.mdgemu.ui.components.ValueRow
+import com.mdgemu.ui.layout.mdgContentWidth
 import com.mdgemu.ui.rememberFolderPicker
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.ui.theme.spacing
@@ -92,11 +91,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
-                // Conteúdo limitado a 840dp em telas largas (tablet) e
-                // centralizado — breakpoint documentado em DESIGN_RULES.md
-                // (largura máxima de leitura das telas de conteúdo).
-                .widthIn(max = 840.dp)
-                .wrapContentWidth(Alignment.CenterHorizontally)
+                // Largura de conteúdo padrão do app (840dp, centrada) —
+                // a MESMA regra das outras telas, via ui/layout (achado
+                // C2-03/C1-14 do crítico, rodada 4).
+                .mdgContentWidth()
                 .padding(horizontal = MaterialTheme.spacing.xxl),
         ) {
             Row(

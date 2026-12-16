@@ -16,6 +16,7 @@
 package com.mdgemu.ui.screens
 
 import android.content.res.Configuration
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -794,7 +796,10 @@ private fun NativeMissingBanner() {
 /**
  * Carrossel "Continuar jogando" (sem cabeçalho próprio: o SectionHeader da
  * seção vem do chamador). Geometria do carrossel (132/184/196dp) — exceção
- * documentada em DESIGN_RULES.md.
+ * documentada em DESIGN_RULES.md. A capa tem teto de altura (132dp): o
+ * MultiBrowse expande o item principal além do preferredItemWidth, e sem o
+ * teto a capa consumiria o card de 184dp inteiro, empurrando o título para
+ * fora do recorte (achado C2-01 do crítico, rodada 4).
  */
 @Composable
 private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Unit) {
@@ -817,7 +822,7 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
         ) {
             GameCover(
                 game = game,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp),
                 aspectRatio = 1.05f,
                 cornerRadius = 28,
             )
@@ -825,10 +830,10 @@ private fun RecentCarousel(games: List<GameEntry>, onOpenGame: (GameEntry) -> Un
                 text = game.name,
                 modifier = Modifier.padding(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.md),
                 style = MaterialTheme.typography.titleMedium,
-                // Uma linha: a geometria do carrossel (132/184dp — exceção
-                // documentada) não cabe em duas linhas de titleMedium sem
-                // recorte (achado C1-05 do crítico, rodada 4); o nome
-                // completo está no card da grade.
+                // Uma linha: o bloco reservado ao título no card de 184dp
+                // (184 − 132 de capa − md×2 de padding ≈ 28dp) não cabe em
+                // duas linhas de titleMedium; o nome completo está no card
+                // da grade (achado C1-05/C2-01 do crítico, rodada 4).
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -854,9 +859,15 @@ private fun GameCard(
     val favoriteState = stringResource(
         if (favorite) R.string.state_favorite_on else R.string.state_favorite_off,
     )
+    // Card não-clicável + clickable no modifier: assim o semantics com
+    // stateDescription entra no nó MESCLÁVEL do card (o overload Card(onClick)
+    // aplica o modifier antes do clickable interno e o estado viraria um nó
+    // solto no TalkBack — achado C2-02 do crítico, rodada 4). Ripple e alvo
+    // de toque vêm do clickable padrão.
     Card(
-        onClick = onClick,
-        modifier = modifier.semantics { stateDescription = favoriteState },
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .semantics { stateDescription = favoriteState },
         shape = MaterialTheme.shapes.largeIncreased,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
