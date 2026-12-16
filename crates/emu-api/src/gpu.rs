@@ -149,9 +149,32 @@ pub enum GpuCommand {
         color: Option<ClearColor>,
         depth: Option<f32>,
         stencil: Option<u32>,
+        /// Retângulo limpo `(left, top, right, bottom)` no alvo
+        /// corrente; `None` = alvo inteiro. No D3D8, `Clear` com
+        /// `count=0` limpa só o viewport corrente e com retângulos
+        /// limpa só eles — o passe de sombra do Madagascar limpa
+        /// branco num viewport 512×512 sobre o back buffer e copia o
+        /// resultado p/ a textura de sombra (`CopyRects`); limpar a
+        /// tela inteira apagava o céu do passe principal.
+        rect: Option<(i32, i32, i32, i32)>,
     },
-    /// Define o alvo de renderização.
-    SetRenderTarget(GpuResource),
+    /// `CopyRects` entre superfícies GPU: copia retângulos da fonte
+    /// (`None` = back buffer, `Some` = textura) p/ o destino, cada um
+    /// como `((left, top, right, bottom), (dst_x, dst_y))`. Executa
+    /// na ordem do frame, depois dos draws pendentes da fonte.
+    CopyRects {
+        src: Option<GpuResource>,
+        dst: Option<GpuResource>,
+        rects: Vec<((i32, i32, i32, i32), (i32, i32))>,
+    },
+    /// Define o alvo de renderização: `Some(textura)` renderiza para a
+    /// textura (superfície de `CreateTexture` com
+    /// `D3DUSAGE_RENDERTARGET`/`CreateRenderTarget`), que depois pode ser
+    /// amostrada como textura comum (shadow map, reflexo, pós-processo);
+    /// `None` volta ao back buffer. Clear/Draw seguintes valem só para o
+    /// alvo corrente — um Clear num alvo não apaga o conteúdo nem os
+    /// draws de outro.
+    SetRenderTarget(Option<GpuResource>),
     /// Define o viewport.
     SetViewport(Viewport),
     /// Define o pipeline (estado fixo compilado / shader).

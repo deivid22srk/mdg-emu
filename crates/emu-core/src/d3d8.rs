@@ -6911,7 +6911,16 @@ pub(crate) fn d3d_device_create_texture(
                     height: h,
                 },
                 levels,
-                usage: TextureUsage::Sampled,
+                // D3DUSAGE_RENDERTARGET=0x1, D3DUSAGE_DEPTHSTENCIL=0x2:
+                // o backend nasce a textura como alvo (1 mip, sem
+                // geração de cadeia) quando o jogo declara o uso.
+                usage: if usage & 0x1 != 0 {
+                    TextureUsage::RenderTarget
+                } else if usage & 0x2 != 0 {
+                    TextureUsage::DepthStencil
+                } else {
+                    TextureUsage::Sampled
+                },
                 faces: 1,
                 depth: 1,
             })
@@ -7007,6 +7016,16 @@ pub(crate) fn d3d_device_create_texture(
 }
 
 fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
+    if let Ok(v) = std::env::var("EMU_SLOTLOG_FROM") {
+        if m.instructions >= v.parse::<u64>().unwrap_or(u64::MAX)
+            && !matches!(index, 37 | 50 | 61 | 63 | 70 | 71 | 72 | 73 | 76 | 79 | 83 | 85 | 88)
+        {
+            eprintln!(
+                "[slotlog] insn={} draws={} slot={index} a0={:#010x} a1={:#010x} a2={:#010x} a3={:#010x} a4={:#010x}",
+                m.instructions, m.counters.draws, args[0], args[1], args[2], args[3], args[4]
+            );
+        }
+    }
     match index {
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
@@ -7193,7 +7212,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let surf = m.create_com_object(
                 "IDirect3DSurface8",
                 emu_d3d8::IDIRECT3DSURFACE8,
-                vec![w, h, 0, 0, fmt, 0, 0, 0],
+                // [12]=2: superfície do back buffer (SetRenderTarget
+                // nela volta ao alvo principal).
+                vec![w, h, 0, 0, fmt, 0, 0, 0, this, 0, 0, 0, 2],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
@@ -7496,7 +7517,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // ponteiro da superfície nunca chegava ao jogo.
         25 => {
             let out = args[5];
-            let surf = new_device_surface(m, this, args[0], args[1], args[2], false)?;
+            let surf = new_render_target_surface(m, this, args[0], args[1], args[2])?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -7505,7 +7526,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // CreateDepthStencilSurface(w, h, format, multisample, **surface)
         26 => {
             let out = args[4];
-            let surf = new_device_surface(m, this, args[0], args[1], args[2], false)?;
+            let surf = new_device_surface(m, this, args[0], args[1], args[2], false, 0)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -7515,7 +7536,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // buffer de pixels do guest, para `LockRect`/`CopyRects`.
         27 => {
             let out = args[3];
-            let surf = new_device_surface(m, this, args[0], args[1], args[2], true)?;
+            let surf = new_device_surface(m, this, args[0], args[1], args[2], true, 0)?;
             if out != 0 {
                 m.memory_write_u32(out, surf)?;
             }
@@ -7543,7 +7564,16 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 return Ok((D3DERR_INVALIDCALL, 5));
             }
             let (sfmt, dfmt) = (m.com_data(src, 4), m.com_data(dst, 4));
-            if sfmt != dfmt {
+            // A8R8G8B8 (21) ↔ X8R8G8B8 (22) só no par GPU back buffer
+            // → textura de sombra (o blit converte); superfícies de
+            // imagem com formatos diferentes seguem INVALIDCALL.
+            let gpu_pair = (surface_render_target(m, src).is_some()
+                || m.com_data(src, 12) == 2)
+                && (surface_render_target(m, dst).is_some()
+                    || m.com_data(dst, 12) == 2);
+            if sfmt != dfmt
+                && !(gpu_pair && matches!((sfmt, dfmt), (21, 22) | (22, 21)))
+            {
                 return Ok((D3DERR_INVALIDCALL, 5));
             }
             // Formatos depth/stencil não podem ser copiados (numeração
@@ -7551,6 +7581,51 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             // 79=D24X4S4, 80=D16).
             if matches!(sfmt, 70 | 71 | 73 | 75 | 77 | 79 | 80) {
                 return Ok((D3DERR_INVALIDCALL, 5));
+            }
+            // Cópia GPU→GPU (back buffer ↔ textura RT): o passe de
+            // sombra do Madagascar renderiza no back buffer (viewport
+            // 512×512) e copia a região p/ a textura que o passe
+            // principal amostra. Superfícies sem alvo GPU (bits na
+            // CPU) seguem o caminho CPU abaixo.
+            {
+                let src_gpu = surface_render_target(m, src);
+                let dst_gpu = surface_render_target(m, dst);
+                let src_is_gpu = src_gpu.is_some() || m.com_data(src, 12) == 2;
+                let dst_is_gpu = dst_gpu.is_some() || m.com_data(dst, 12) == 2;
+                if src_is_gpu && dst_is_gpu {
+                    let (sw, sh) = (m.com_data(src, 0) as i32, m.com_data(src, 1) as i32);
+                    let rects: Vec<((i32, i32, i32, i32), (i32, i32))> =
+                        if src_rects == 0 || count == 0 {
+                            vec![((0, 0, sw, sh), (0, 0))]
+                        } else {
+                            (0..count.min(64))
+                                .map(|i| {
+                                    let base = src_rects + i * 16;
+                                    let r = |o: u32| {
+                                        m.mem.read_u32(base + o).unwrap_or(0) as i32
+                                    };
+                                    let point = if dst_rects != 0 {
+                                        let pb = dst_rects + i * 8;
+                                        (
+                                            m.mem.read_u32(pb).unwrap_or(0) as i32,
+                                            m.mem.read_u32(pb + 4).unwrap_or(0) as i32,
+                                        )
+                                    } else {
+                                        (0, 0)
+                                    };
+                                    ((r(0), r(4), r(8), r(12)), point)
+                                })
+                                .collect()
+                        };
+                    if let Some(gpu) = m.gpu.as_mut() {
+                        let _ = gpu.submit(emu_api::gpu::GpuCommand::CopyRects {
+                            src: src_gpu,
+                            dst: dst_gpu,
+                            rects,
+                        });
+                    }
+                    return Ok((0, 5));
+                }
             }
             // Revive superfícies de textura liberadas+revividas (o
             // `Release` invalidou `data[5]`; sem isso a cópia vira S_OK
@@ -7789,7 +7864,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 } else {
                     // Front buffer tem o tamanho do back buffer.
                     let (w, h, fmt) = backbuffer_dims(m, this);
-                    let surf = new_device_surface(m, this, w, h, fmt, true)?;
+                    let surf = new_device_surface(m, this, w, h, fmt, true, 2)?;
                     m.memory_write_u32(out, surf)?;
                     if let Some(px) = &pixels {
                         copy_front_buffer_into_surface(m, surf, px, dw, dh);
@@ -7820,7 +7895,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             }
             if a0 != 0 && m.com.by_this(a0).is_none() {
                 let (w, h, fmt) = backbuffer_dims(m, this);
-                let surf = new_device_surface(m, this, w, h, fmt, false)?;
+                let surf = new_device_surface(m, this, w, h, fmt, false, 2)?;
                 m.memory_write_u32(a0, surf)?;
                 Ok((0, 1))
             } else {
@@ -7828,12 +7903,38 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 // o depth stencil em data[7] (para `GetRenderTarget` /
                 // `GetDepthStencilSurface` devolverem o que foi setado).
                 // NULL em args[0] = volta ao back buffer implícito.
-                if a0 != 0 {
-                    m.com_set_data(this, 6, a0);
-                } else {
-                    m.com_set_data(this, 6, 0);
-                }
+                // E submete ao backend: Clear/draws seguintes valem só
+                // para este alvo (segmento isolado no backend diferido)
+                // — sem isto o Clear branco do shadow map apagava o
+                // passe principal (céu do Madagascar).
+                m.com_set_data(this, 6, a0);
                 m.com_set_data(this, 7, args[1]);
+                let target = surface_render_target(m, a0);
+                if std::env::var_os("EMU_RTLOG_HLE").is_some() {
+                    eprintln!(
+                        "[rtlog-hle] insn={} surf={a0:#010x} parent={:#010x} parent_gpu={} kind={} gpu={} resolved={:?}",
+                        m.instructions,
+                        m.com_data(a0, 2),
+                        m.com_data(m.com_data(a0, 2), 5),
+                        m.com_data(a0, 12),
+                        m.com_data(a0, 11),
+                        target.map(|t| t.0)
+                    );
+                }
+                if let Some(gpu) = m.gpu.as_mut() {
+                    let _ = gpu.submit(GpuCommand::SetRenderTarget(target));
+                }
+                // D3D8: trocar o alvo reseta o viewport p/ o tamanho
+                // inteiro do novo alvo.
+                let (tw, th) = if a0 != 0 && m.com_data(a0, 0) > 0 {
+                    (m.com_data(a0, 0), m.com_data(a0, 1))
+                } else {
+                    let (w, h, _) = backbuffer_dims(m, this);
+                    (w, h)
+                };
+                if tw > 0 && th > 0 {
+                    m.viewport = (0, 0, tw, th, 0.0, 1.0);
+                }
                 Ok((0, 2))
             }
         }
@@ -7847,7 +7948,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 rt
             } else {
                 let (w, h, fmt) = backbuffer_dims(m, this);
-                new_device_surface(m, this, w, h, fmt, false)?
+                new_device_surface(m, this, w, h, fmt, false, 2)?
             };
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
@@ -7864,7 +7965,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 ds
             } else {
                 let (w, h, _) = backbuffer_dims(m, this);
-                new_device_surface(m, this, w, h, 75, false)?
+                new_device_surface(m, this, w, h, 75, false, 0)?
             };
             if out != 0 {
                 m.memory_write_u32(out, surface)?;
@@ -7887,9 +7988,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // o depth para `z`, float em [0,1]), STENCIL=4 (limpa o stencil).
         // Cada alvo só é limpo se o seu bit estiver setado: um Clear só
         // de ZBUFFER não apaga a cor (antes, qualquer Clear apagava os
-        // draws pendentes e limpava a cor para preto). `count`/`pRects`
-        // (limpeza por retângulo) são ignorados — o clear é sempre do
-        // alvo inteiro (o jogo limpa o frame todo).
+        // draws pendentes e limpava a cor para preto). Retângulo: com
+        // `count`/`pRects`, limpa só os retângulos; sem eles, limpa só
+        // o viewport corrente (semântica D3D8/wined3d) — o passe de
+        // sombra do Madagascar limpa branco num viewport 512×512
+        // sobre o back buffer e copia p/ a textura de sombra; limpar
+        // a tela inteira apagava o céu do passe principal.
         36 => {
             m.counters.clear += 1;
             let flags = args[2];
@@ -7909,17 +8013,51 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             if let Some(c) = clear_color {
                 m.last_clear = Some(c);
             }
-            if let Some(gpu) = m.gpu.as_mut() {
-                let cmd = emu_api::gpu::GpuCommand::Clear {
-                    color: clear_color,
-                    depth: if (flags & 2) != 0 { Some(z) } else { None },
-                    stencil: if (flags & 4) != 0 {
-                        Some(stencil)
-                    } else {
-                        None
-                    },
+            if std::env::var_os("EMU_CLEARLOG").is_some() {
+                let rect = if args[0] > 0 && args[1] != 0 {
+                    let mut r = |o: u32| m.memory_read_u32(args[1] + o).unwrap_or(0) as i32;
+                    format!("({},{},{},{})", r(0), r(4), r(8), r(12))
+                } else {
+                    "-".to_string()
                 };
-                let _ = gpu.submit(cmd);
+                eprintln!(
+                    "[clearlog] insn={} draws={} count={} rect={} flags={} color={color:#010x} z={z} stencil={stencil} vp={:?}",
+                    m.instructions, m.counters.draws, args[0], rect, flags, m.viewport
+                );
+            }
+            let rects: Vec<Option<(i32, i32, i32, i32)>> = if args[0] > 0 && args[1] != 0 {
+                (0..args[0].min(64))
+                    .map(|i| {
+                        let base = args[1] + i * 16;
+                        let r = |o: u32| {
+                            m.mem.read_u32(base + o).unwrap_or(0) as i32
+                        };
+                        Some((r(0), r(4), r(8), r(12)))
+                    })
+                    .collect()
+            } else {
+                let (x, y, w, h, _, _) = m.viewport;
+                vec![Some((
+                    x as i32,
+                    y as i32,
+                    (x + w) as i32,
+                    (y + h) as i32,
+                ))]
+            };
+            if let Some(gpu) = m.gpu.as_mut() {
+                for rect in rects {
+                    let cmd = emu_api::gpu::GpuCommand::Clear {
+                        color: clear_color,
+                        depth: if (flags & 2) != 0 { Some(z) } else { None },
+                        stencil: if (flags & 4) != 0 {
+                            Some(stencil)
+                        } else {
+                            None
+                        },
+                        rect,
+                    };
+                    let _ = gpu.submit(cmd);
+                }
             }
             Ok((0, 6))
         }
@@ -8182,6 +8320,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     }
                 }
                 _ => {}
+            }
+            if args[0] == 168 && std::env::var_os("EMU_RSLOG").is_some() {
+                eprintln!("[rslog] insn={} draws={} COLORWRITEENABLE={:#x}", m.instructions, m.counters.draws, args[1]);
             }
             apply_blend_render_state(m, args[0], args[1]);
             Ok((0, 2))
@@ -9000,6 +9141,7 @@ fn new_device_surface(
     h: u32,
     fmt: u32,
     with_bits: bool,
+    kind: u32,
 ) -> EmuResult<Address> {
     let bits = if with_bits {
         let size = w.saturating_mul(h).saturating_mul(d3d_fmt_bpp(fmt).max(1));
@@ -9011,11 +9153,74 @@ fn new_device_surface(
     } else {
         0
     };
-    m.create_com_object(
+    let surf = m.create_com_object(
         "IDirect3DSurface8",
         emu_d3d8::IDIRECT3DSURFACE8,
-        vec![w, h, 0, 0, fmt, bits, 0, 0, device, 0],
-    )
+        // [11]=GpuResource do alvo, [12]=tipo p/ SetRenderTarget:
+        // 0=sem alvo GPU, 1=textura própria (CreateRenderTarget),
+        // 2=back buffer. ([10] é a face nas superfícies de cubo.)
+        vec![w, h, 0, 0, fmt, bits, 0, 0, device, 0, 0, 0, kind],
+    )?;
+    if std::env::var_os("EMU_RTLOG_HLE").is_some() {
+        eprintln!(
+            "[surflog] insn={} surf={surf:#010x} {w}x{h} fmt={fmt} kind={kind}",
+            m.instructions
+        );
+    }
+    Ok(surf)
+}
+
+/// Superfície de `CreateRenderTarget`: cria a textura GPU do alvo
+/// (usage RenderTarget) e guarda o recurso em data[11]/[12]=1, p/ o
+/// `SetRenderTarget` renderizar nela de verdade.
+fn new_render_target_surface(
+    m: &mut Machine,
+    device: Address,
+    w: u32,
+    h: u32,
+    fmt: u32,
+) -> EmuResult<Address> {
+    let gpu = d3d_fmt_to_texture_format(fmt).and_then(|tf| {
+        m.gpu.as_mut().and_then(|g| {
+            g.create_texture(TextureDesc {
+                format: tf,
+                extent: Extent2D {
+                    width: w.max(1),
+                    height: h.max(1),
+                },
+                levels: 1,
+                usage: TextureUsage::RenderTarget,
+                faces: 1,
+                depth: 1,
+            })
+            .ok()
+        })
+    });
+    let surf = new_device_surface(m, device, w, h, fmt, false, 0)?;
+    if let Some(r) = gpu {
+        // data tem 13 elementos (new_device_surface) — set_data escreve.
+        m.com_set_data(surf, 11, r.0);
+        m.com_set_data(surf, 12, 1);
+    }
+    Ok(surf)
+}
+
+/// Alvo GPU de uma superfície p/ `GpuCommand::SetRenderTarget`:
+/// superfície de textura -> textura pai (data[2] dela, recurso em
+/// data[4]/[5] da textura); `CreateRenderTarget` -> recurso próprio;
+/// back buffer/NULL/desconhecida -> `None` (alvo principal).
+fn surface_render_target(m: &Machine, surf: Address) -> Option<GpuResource> {
+    if surf == 0 {
+        return None;
+    }
+    let parent = m.com_data(surf, 2);
+    if parent != 0 && m.com_data(parent, 5) == 1 {
+        return Some(GpuResource(m.com_data(parent, 4)));
+    }
+    if m.com_data(surf, 12) == 1 {
+        return Some(GpuResource(m.com_data(surf, 11)));
+    }
+    None
 }
 
 fn surface8(
@@ -9257,6 +9462,9 @@ fn swap_chain8(
                     0,
                     m.com_data(this, 0),
                     0,
+                    0,
+                    0,
+                    2,
                 ],
             )?;
             if out != 0 {

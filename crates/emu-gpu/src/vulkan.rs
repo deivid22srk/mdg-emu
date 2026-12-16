@@ -223,6 +223,57 @@ struct VkTexture {
     /// Cadeia mip gerada na CPU a partir do nível 0 (texturas de nível
     /// único): `true` depois da primeira geração.
     mip_generated: bool,
+    /// A imagem aceita `COLOR_ATTACHMENT` (formato 2D não-comprimido
+    /// com o feature no device): pode ser alvo de `SetRenderTarget`.
+    rt_capable: bool,
+    /// Nasceu com `TextureUsage::RenderTarget`: 1 nível mip só (o
+    /// sampler usa `maxLod=15`; mips gerados na CPU a partir de upload
+    /// ficariam velhos após renderizar no nível 0) e sem geração de
+    /// cadeia mip no upload.
+    rt_desc: bool,
+    /// Já foi renderizada como alvo: cor/depth têm conteúdo definido
+    /// (passes seguintes sem Clear usam `LOAD`).
+    rt_rendered: bool,
+    /// View de 1 nível (mip 0) p/ framebuffer + framebuffer/depth
+    /// próprios do alvo, criados sob demanda no 1º passe offscreen.
+    rt_view: Option<vk::ImageView>,
+    rt_framebuffer: Option<vk::Framebuffer>,
+    rt_depth_image: Option<vk::Image>,
+    rt_depth_memory: Option<vk::DeviceMemory>,
+    rt_depth_view: Option<vk::ImageView>,
+}
+
+/// Um segmento de passe entre trocas de alvo (`SetRenderTarget`): o
+/// backend diferido acumula Clear+draws por alvo e executa os
+/// segmentos em ordem no `Present`/`readback`. Sem isto, o Clear do
+/// passe de sombra (branco) apagava os draws do passe principal já
+/// enfileirados — o céu do Madagascar sumia atrás do clear.
+struct PassSegment {
+    /// `None` = back buffer (`rt_image`); `Some` = textura alvo.
+    target: Option<GpuResource>,
+    clear: Option<ClearColor>,
+    depth_clear: Option<f32>,
+    stencil_clear: Option<u32>,
+    /// Clears parciais (retângulo menor que o alvo) no início do
+    /// segmento, na ordem: `(rect, cor, depth, stencil)`. Executam
+    /// com `cmd_clear_attachments` sobre o conteúdo preservado
+    /// (LOAD) — o clear branco 512×512 do passe de sombra não apaga
+    /// o resto do back buffer.
+    clear_rects: Vec<((i32, i32, i32, i32), Option<ClearColor>, Option<f32>, Option<u32>)>,
+    draws: Vec<PendingDraw>,
+}
+
+/// Operação diferida do frame, na ordem em que o jogo pediu.
+enum FrameOp {
+    Pass(PassSegment),
+    /// `CopyRects` GPU (back buffer ↔ textura): o passe de sombra
+    /// copia a região renderizada do back buffer p/ a textura que o
+    /// passe principal amostra.
+    Copy {
+        src: Option<GpuResource>,
+        dst: Option<GpuResource>,
+        rects: Vec<((i32, i32, i32, i32), (i32, i32))>,
+    },
 }
 
 /// Tipo de textura no backend: decide o tipo da imagem Vulkan, o tipo
@@ -587,8 +638,22 @@ pub struct VulkanGpu {
     /// Formatos de textura sem equivalente Vulkan (placeholder branco),
     /// logados uma vez cada.
     unsupported_tex_logged: HashSet<String>,
-    /// Draws enfileirados desde o último `Present`/`readback`.
+    /// Draws enfileirados desde o último `Present`/`readback` no alvo
+    /// corrente (`cur_target`); segmentos de alvos anteriores ficam em
+    /// `pending_passes`, na ordem, e executam antes no Present.
     pending_draws: Vec<PendingDraw>,
+    /// Alvo corrente (`SetRenderTarget`); `None` = back buffer.
+    cur_target: Option<GpuResource>,
+    /// Segmentos fechados por troca de alvo, aguardando o Present.
+    pending_passes: Vec<FrameOp>,
+    /// Clears parciais acumulados no segmento corrente.
+    cur_clear_rects: Vec<((i32, i32, i32, i32), Option<ClearColor>, Option<f32>, Option<u32>)>,
+    /// O flush de readback já executou segmento(s) do back buffer
+    /// deste frame: o Present seguinte preserva (LOAD) em vez de
+    /// limpar preto quando o jogo não deu Clear novo.
+    main_flushed: bool,
+    /// Presents executados (diagnóstico EMU_RTLOG_FROM).
+    present_seq: u64,
     /// Anel de texturas temporárias do blit (`BlitToRenderTarget` — o
     /// `CopyRects` do vídeo do Bob Esponja para o backbuffer): cada slot
     /// guarda (textura, largura, altura). O upload do próximo blit não
@@ -604,15 +669,14 @@ pub struct VulkanGpu {
     /// Layout atual de `rt_image` (para as barreiras do frame).
     rt_layout: vk::ImageLayout,
 
-    /// Render pass com `loadOp=CLEAR` (frame do `Present`) e com
-    /// `loadOp=LOAD` (flush do `readback`, preserva o último frame).
-    /// Só diferem no `loadOp`, então pipelines criados contra um valem
-    /// para o outro (compatibilidade de render pass não olha `loadOp`).
-    /// Ambas têm anexo de profundidade (o jogo cria depth-stencil e
-    /// depende do teste Z; sem ele a grama cobre a pista).
-    render_pass_clear: Option<vk::RenderPass>,
-    render_pass_load: Option<vk::RenderPass>,
-    render_pass_load_ccd: Option<vk::RenderPass>,
+    /// Render passes por (modo, formato do anexo de cor): modo bit0 =
+    /// cor LOAD (senão CLEAR), bit1 = depth LOAD (senão CLEAR). Só
+    /// diferem nos `loadOp`, então pipelines criados contra um valem
+    /// para os outros do mesmo formato (compatibilidade de render pass
+    /// não olha `loadOp`). Todos têm anexo de profundidade D32. O
+    /// formato varia com o alvo (back buffer B8G8R8A8; render target
+    /// pode ser R5G6B5 etc.).
+    render_passes: HashMap<(u8, u32), vk::RenderPass>,
     /// Imagem de profundidade (D32_SFLOAT) + view, no extent do alvo.
     /// Recriada quando o extent muda; o framebuffer é invalidado junto.
     depth_image: Option<vk::Image>,
@@ -681,7 +745,10 @@ pub struct VulkanGpu {
     /// formato, versão) → (min_idx, max_idx) crus. Sem isto, todo draw
     /// indexado mapeava o IB e varria os índices outra vez.
     ib_ranges: HashMap<(GpuResource, u32, u32, u32, u64), (i64, i64)>,
-    /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
+    /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend,
+    /// kind, formato do anexo de cor do alvo) → pipeline. O formato
+    /// entra porque pipeline só é compatível com render pass do mesmo
+    /// formato de anexo (render target R5G6B5 != back buffer BGRA8).
     pipelines: HashMap<
         (
             u32,
@@ -693,6 +760,7 @@ pub struct VulkanGpu {
             Blend,
             u32,
             TextureKind,
+            u32,
             u32,
         ),
         vk::Pipeline,
@@ -1364,13 +1432,16 @@ impl VulkanGpu {
             blend: (false, Blend::One, Blend::Zero),
             unsupported_tex_logged: HashSet::new(),
             pending_draws: Vec::new(),
+            cur_target: None,
+            pending_passes: Vec::new(),
+            cur_clear_rects: Vec::new(),
+            main_flushed: false,
+            present_seq: 0,
             blit_textures: [(None, 0, 0); 4],
             blit_next: 0,
             viewport: None,
             rt_layout: vk::ImageLayout::UNDEFINED,
-            render_pass_clear: None,
-            render_pass_load: None,
-            render_pass_load_ccd: None,
+            render_passes: HashMap::new(),
             depth_image: None,
             depth_memory: None,
             depth_view: None,
@@ -1473,6 +1544,7 @@ impl VulkanGpu {
             color: Some(color),
             depth: None,
             stencil: None,
+            rect: None,
         })?;
         self.submit(GpuCommand::Present)
     }
@@ -1817,22 +1889,31 @@ impl VulkanGpu {
     /// SUBOPTIMAL no present seguinte. Antes deste fix o código recriava
     /// a cada present SUBOPTIMAL — um `device_wait_idle` + destroy/create
     /// do swapchain por frame, com o gralloc realocado junto.
-    fn present_surface(&mut self, color: ClearColor, depth: f32, stencil: u32) -> EmuResult<()> {
-        // `merged`: o frame foi gravado SEM submeter (cmd aberto) — o blit
-        // entra no mesmo command buffer e sai num submit só (1 espera de
-        // fence por frame em vez de 2).
-        let merged = !self.pending_draws.is_empty();
-        if merged {
-            self.record_and_submit_frame(false, color, depth, stencil, false)
-                .map_err(|e| {
-                    self.present_err_submit += 1;
-                    self.set_present_err(format!("render_frame: {e}"));
-                    e
-                })?;
-        } else {
-            // Sem draws: só a limpeza no `rt_image`.
+    fn present_surface(&mut self, segments: Vec<FrameOp>) -> EmuResult<()> {
+        // Executa os segmentos do frame (back buffer + render targets
+        // em ordem). `merged`: o último segmento do back buffer foi
+        // gravado SEM submeter (cmd aberto) — o blit entra no mesmo
+        // command buffer e sai num submit só (1 espera de fence por
+        // frame em vez de 2). Sem segmento do back buffer, apresenta o
+        // conteúdo anterior do `rt_image` (o D3D apresenta o back
+        // buffer, não o RT corrente).
+        let has_main = segments.iter().any(|op| matches!(op, FrameOp::Pass(g) if g.target.is_none()));
+        let merged = self
+            .execute_segments(segments, true, true)
+            .map_err(|e| {
+                self.present_err_submit += 1;
+                self.set_present_err(format!("render_frame: {e}"));
+                e
+            })?;
+        if !has_main && self.rt_layout == vk::ImageLayout::UNDEFINED {
             let image = self.rt_image;
-            self.record_and_submit_clear(color, image, false)
+            let black = ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            };
+            self.record_and_submit_clear(black, image, false)
                 .and_then(|()| self.submit_frame())
                 .map_err(|e| {
                     self.present_err_submit += 1;
@@ -1874,7 +1955,16 @@ impl VulkanGpu {
                 self.surface_draws_logged = true;
                 eprintln!("[vulkan] swapchain sem TRANSFER_DST: Present sem blit (só clear)");
             }
-            self.record_and_submit_clear(color, image, true)
+            self.record_and_submit_clear(
+                ClearColor {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                image,
+                true,
+            )
                 .map_err(|e| {
                     self.present_err_submit += 1;
                     self.set_present_err(format!("clear_swap: {e}"));
@@ -2296,15 +2386,29 @@ impl VulkanGpu {
             unsafe { self.device.destroy_framebuffer(fb, None) };
         }
         self.depth_extent = None;
-        let extent = vk::Extent3D {
-            width: self.rt_extent.width,
-            height: self.rt_extent.height,
-            depth: 1,
-        };
+        let (image, memory, view) = self.create_depth_image(self.rt_extent)?;
+        self.depth_image = Some(image);
+        self.depth_memory = Some(memory);
+        self.depth_view = Some(view);
+        self.depth_extent = Some(self.rt_extent);
+        Ok(())
+    }
+
+    /// Imagem de profundidade D32 + memória + view num extent (back
+    /// buffer e cada render target têm a sua: o depth do passe de
+    /// sombra não pode vazar para o passe principal nem vice-versa).
+    fn create_depth_image(
+        &self,
+        extent: Extent2D,
+    ) -> EmuResult<(vk::Image, vk::DeviceMemory, vk::ImageView)> {
         let ci = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(vk::Format::D32_SFLOAT)
-            .extent(extent)
+            .extent(vk::Extent3D {
+                width: extent.width.max(1),
+                height: extent.height.max(1),
+                depth: 1,
+            })
             .mip_levels(1)
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
@@ -2346,35 +2450,433 @@ impl VulkanGpu {
             vk::Format::D32_SFLOAT,
             vk::ImageAspectFlags::DEPTH,
         )?;
-        self.depth_image = Some(image);
-        self.depth_memory = Some(memory);
-        self.depth_view = Some(view);
-        self.depth_extent = Some(self.rt_extent);
+        Ok((image, memory, view))
+    }
+
+    /// Garante framebuffer/depth/view de 1 nível de uma textura alvo e
+    /// devolve (extent, formato, imagem, framebuffer, layout atual).
+    /// `None` = textura destruída ou sem COLOR_ATTACHMENT.
+    fn ensure_rt_target(
+        &mut self,
+        res: GpuResource,
+    ) -> EmuResult<Option<(Extent2D, vk::Format, vk::Image, vk::Framebuffer, vk::ImageLayout)>> {
+        let (extent, format, image, layout, capable, has_fb) = match self.textures.get(&res) {
+            Some(t) => (
+                t.extent,
+                t.vk_format,
+                t.image,
+                t.layout,
+                t.rt_capable,
+                t.rt_framebuffer.is_some(),
+            ),
+            None => return Ok(None),
+        };
+        if !capable {
+            return Ok(None);
+        }
+        if !has_fb {
+            let rt_view = create_image_view(
+                &self.device,
+                image,
+                format,
+                vk::ImageAspectFlags::COLOR,
+            )?;
+            let (d_image, d_memory, d_view) = self.create_depth_image(extent)?;
+            let render_pass = self.render_pass(0, format)?;
+            let attachments = [rt_view, d_view];
+            let ci = vk::FramebufferCreateInfo::default()
+                .render_pass(render_pass)
+                .attachments(&attachments)
+                .width(extent.width.max(1))
+                .height(extent.height.max(1))
+                .layers(1);
+            // SAFETY: create_info válido; views do mesmo extent.
+            let fb = unsafe { self.device.create_framebuffer(&ci, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_framebuffer (RT): {e}")))?;
+            if let Some(t) = self.textures.get_mut(&res) {
+                t.rt_view = Some(rt_view);
+                t.rt_framebuffer = Some(fb);
+                t.rt_depth_image = Some(d_image);
+                t.rt_depth_memory = Some(d_memory);
+                t.rt_depth_view = Some(d_view);
+            }
+        }
+        let fb = self
+            .textures
+            .get(&res)
+            .and_then(|t| t.rt_framebuffer)
+            .ok_or_else(|| EmuError::Gpu("RT sem framebuffer".to_string()))?;
+        Ok(Some((extent, format, image, fb, layout)))
+    }
+
+    /// Fecha o segmento do alvo corrente (Clear/draws acumulados).
+    fn close_current_segment(&mut self) -> PassSegment {
+        PassSegment {
+            target: self.cur_target,
+            clear: self.clear_pending.take(),
+            depth_clear: self.depth_clear_pending.take(),
+            stencil_clear: self.stencil_clear_pending.take(),
+            clear_rects: std::mem::take(&mut self.cur_clear_rects),
+            draws: std::mem::take(&mut self.pending_draws),
+        }
+    }
+
+    /// Todos os segmentos aguardando execução, em ordem. Segmentos
+    /// vazios (sem Clear nem draws — troca de alvo sem uso) são
+    /// descartados, exceto quando não sobra nenhum: aí um segmento do
+    /// back buffer vazio reproduz o Present só-clear de antes.
+    fn take_segments(&mut self) -> Vec<FrameOp> {
+        let mut segs = std::mem::take(&mut self.pending_passes);
+        segs.push(FrameOp::Pass(self.close_current_segment()));
+        segs.retain(|op| match op {
+            FrameOp::Copy { .. } => true,
+            FrameOp::Pass(g) => {
+                !g.draws.is_empty()
+                    || g.clear.is_some()
+                    || g.depth_clear.is_some()
+                    || g.stencil_clear.is_some()
+                    || !g.clear_rects.is_empty()
+            }
+        });
+        if segs.is_empty() {
+            segs.push(FrameOp::Pass(PassSegment {
+                target: None,
+                clear: None,
+                depth_clear: None,
+                stencil_clear: None,
+                clear_rects: Vec::new(),
+                draws: Vec::new(),
+            }));
+        }
+        segs
+    }
+
+    /// Executa os segmentos em ordem, resolvendo CLEAR vs LOAD por
+    /// alvo: o 1º segmento de um alvo no frame limpa cor/depth se o
+    /// jogo não limpou (Present: back buffer nasce preto/depth 1.0,
+    /// como antes; RT nunca renderizado idem) e os seguintes
+    /// preservam (LOAD) o que o segmento anterior do mesmo alvo fez —
+    /// é o que mantém o céu do passe principal quando o jogo volta do
+    /// shadow map sem Clear. No flush de readback (`present=false`) o
+    /// 1º segmento do back buffer preserva o frame apresentado.
+    /// `merge_last_main`: o último segmento, se for do back buffer com
+    /// draws, fica com o cmd aberto p/ o blit do Present mesclar no
+    /// mesmo submit (devolve `true` nesse caso).
+    fn execute_segments(
+        &mut self,
+        segments: Vec<FrameOp>,
+        present: bool,
+        merge_last_main: bool,
+    ) -> EmuResult<bool> {
+        let n = segments.len();
+        // Diagnóstico (`EMU_RTLOG_FROM=<present#>`): segmentos de cada
+        // frame a partir do Present N — alvo, clear e nº de draws.
+        if present {
+            self.present_seq += 1;
+            let from: u64 = std::env::var("EMU_RTLOG_FROM")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(u64::MAX);
+            if self.present_seq >= from {
+                for (i, op) in segments.iter().enumerate() {
+                    match op {
+                        FrameOp::Pass(g) => eprintln!(
+                            "[rtlog] present={} seg={}/{} target={:?} clear={:?} depth_clear={:?} clear_rects={} draws={}",
+                            self.present_seq,
+                            i,
+                            n,
+                            g.target.map(|t| t.0),
+                            g.clear.map(|c| (c.r, c.g, c.b, c.a)),
+                            g.depth_clear,
+                            g.clear_rects.len(),
+                            g.draws.len()
+                        ),
+                        FrameOp::Copy { src, dst, rects } => eprintln!(
+                            "[rtlog] present={} seg={}/{} copy src={:?} dst={:?} rects={rects:?}",
+                            self.present_seq,
+                            i,
+                            n,
+                            src.map(|t| t.0),
+                            dst.map(|t| t.0)
+                        ),
+                    }
+                }
+            }
+        }
+        let mut seen: Vec<Option<GpuResource>> = Vec::new();
+        let mut merged = false;
+        for (i, op) in segments.into_iter().enumerate() {
+            let seg = match op {
+                FrameOp::Copy { src, dst, rects } => {
+                    // O destino passa a ter conteúdo: um segmento
+                    // seguinte nele sem Clear preserva (LOAD).
+                    if !seen.contains(&dst) {
+                        seen.push(dst);
+                    }
+                    self.execute_copy(src, dst, &rects)?;
+                    continue;
+                }
+                FrameOp::Pass(seg) => seg,
+            };
+            let first = !seen.contains(&seg.target);
+            if first {
+                seen.push(seg.target);
+            }
+            let rendered_before = match seg.target {
+                None => self.rt_layout != vk::ImageLayout::UNDEFINED,
+                Some(res) => self
+                    .textures
+                    .get(&res)
+                    .map(|t| t.rt_rendered)
+                    .unwrap_or(false),
+            };
+            let black = ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            };
+            let flushed_main = present && seg.target.is_none() && self.main_flushed;
+            // Segmento só de clears parciais preserva o resto do alvo:
+            // nunca ganha o clear preto implícito do 1º segmento.
+            let only_rect_clears = seg.clear.is_none() && !seg.clear_rects.is_empty();
+            let color = seg.clear.or(if first
+                && !only_rect_clears
+                && !flushed_main
+                && (present || !rendered_before)
+            {
+                Some(black)
+            } else {
+                None
+            });
+            let depth = seg
+                .depth_clear
+                .or(if first && !flushed_main && (present || !rendered_before) {
+                    Some(1.0)
+                } else {
+                    None
+                });
+            let stencil = seg.stencil_clear.unwrap_or(0);
+            let wait = !(merge_last_main && i + 1 == n && seg.target.is_none() && !seg.draws.is_empty());
+            merged = !wait;
+            if !present && seg.target.is_none() {
+                self.main_flushed = true;
+            }
+            self.record_and_submit_frame(seg, color, depth, stencil, wait)?;
+        }
+        if present {
+            self.main_flushed = false;
+        }
+        Ok(merged)
+    }
+
+    /// `CopyRects` GPU: blit (NEAREST, mesmo tamanho — converte
+    /// formato, ex. back buffer B8G8R8A8 → textura A8R8G8B8) dos
+    /// retângulos da fonte p/ o destino, na ordem do frame. Layouts:
+    /// fonte sai em TRANSFER_SRC (back buffer) ou SHADER_READ_ONLY
+    /// (textura), destino idem — o estado que o próximo segmento /
+    /// amostragem espera.
+    fn execute_copy(
+        &mut self,
+        src: Option<GpuResource>,
+        dst: Option<GpuResource>,
+        rects: &[((i32, i32, i32, i32), (i32, i32))],
+    ) -> EmuResult<()> {
+        let resolve = |this: &Self, t: Option<GpuResource>| match t {
+            None => Some((this.rt_image, this.rt_extent, this.rt_layout)),
+            Some(res) => this
+                .textures
+                .get(&res)
+                .filter(|tex| tex.rt_capable)
+                .map(|tex| (tex.image, tex.extent, tex.layout)),
+        };
+        let (Some((src_image, src_extent, src_layout)), Some((dst_image, dst_extent, dst_layout))) =
+            (resolve(self, src), resolve(self, dst))
+        else {
+            return Ok(());
+        };
+        if src_image == dst_image {
+            return Ok(());
+        }
+        let slot = self.frame_slot;
+        self.wait_frame_slot(slot)?;
+        let device = &self.device;
+        let cmd = self.frame_cmds[slot];
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let barrier = |image, old, new, src_access, dst_access| {
+            vk::ImageMemoryBarrier::default()
+                .old_layout(old)
+                .new_layout(new)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(range)
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)
+        };
+        unsafe {
+            device
+                .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                .map_err(|e| EmuError::Gpu(format!("reset_command_buffer(copy): {e}")))?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device
+                .begin_command_buffer(cmd, &begin)
+                .map_err(|e| EmuError::Gpu(format!("begin_command_buffer(copy): {e}")))?;
+            let to_transfer = [
+                barrier(
+                    src_image,
+                    src_layout,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::SHADER_READ,
+                    vk::AccessFlags::TRANSFER_READ,
+                ),
+                barrier(
+                    dst_image,
+                    dst_layout,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                ),
+            ];
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &to_transfer,
+            );
+            for &((l, t, r, b), (dx, dy)) in rects {
+                let l = l.clamp(0, src_extent.width as i32);
+                let t = t.clamp(0, src_extent.height as i32);
+                let r = r.clamp(l, src_extent.width as i32);
+                let b = b.clamp(t, src_extent.height as i32);
+                let dx = dx.clamp(0, dst_extent.width as i32);
+                let dy = dy.clamp(0, dst_extent.height as i32);
+                let w = (r - l).min(dst_extent.width as i32 - dx);
+                let h = (b - t).min(dst_extent.height as i32 - dy);
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                let region = vk::ImageBlit::default()
+                    .src_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .mip_level(0)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+                    .src_offsets([
+                        vk::Offset3D { x: l, y: t, z: 0 },
+                        vk::Offset3D { x: l + w, y: t + h, z: 1 },
+                    ])
+                    .dst_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .mip_level(0)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+                    .dst_offsets([
+                        vk::Offset3D { x: dx, y: dy, z: 0 },
+                        vk::Offset3D { x: dx + w, y: dy + h, z: 1 },
+                    ]);
+                device.cmd_blit_image(
+                    cmd,
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst_image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    std::slice::from_ref(&region),
+                    vk::Filter::NEAREST,
+                );
+            }
+            let src_final = if src.is_none() {
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+            } else {
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            };
+            let dst_final = if dst.is_none() {
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+            } else {
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            };
+            let from_transfer = [
+                barrier(
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    src_final,
+                    vk::AccessFlags::TRANSFER_READ,
+                    vk::AccessFlags::SHADER_READ,
+                ),
+                barrier(
+                    dst_image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    dst_final,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                ),
+            ];
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &from_transfer,
+            );
+            device
+                .end_command_buffer(cmd)
+                .map_err(|e| EmuError::Gpu(format!("end_command_buffer(copy): {e}")))?;
+        }
+        match src {
+            None => self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            Some(res) => {
+                if let Some(tex) = self.textures.get_mut(&res) {
+                    tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                }
+            }
+        }
+        match dst {
+            None => self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            Some(res) => {
+                if let Some(tex) = self.textures.get_mut(&res) {
+                    tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    tex.rt_rendered = true;
+                }
+            }
+        }
+        self.submit_frame_slot(slot)?;
+        self.frame_slot ^= 1;
         Ok(())
     }
 
-    /// Render pass sobre `rt_image` (formato `B8G8R8A8_UNORM`).
-    /// `load=false` limpa o anexo (`Present`); `load=true` preserva o
-    /// conteúdo (`readback` de um frame em voo). Só o `loadOp` difere —
-    /// pipelines criados contra um valem para o outro.
-    /// Modo de passe: 0=Present (cor CLEAR, depth CLEAR), 1=LOAD total
-    /// (legado, sem uso atual), 2=flush de readback (cor LOAD, depth
-    /// CLEAR — o depth do passe 0 é DONT_CARE, lê-lo no LOAD seria
-    /// indefinido em GPUs tile-based; limpar aqui o torna definido).
-    fn render_pass(&mut self, mode: u8) -> EmuResult<vk::RenderPass> {
-        let load = mode != 0;
-        let slot = match mode {
-            1 => &mut self.render_pass_load,
-            2 => &mut self.render_pass_load_ccd,
-            _ => &mut self.render_pass_clear,
-        };
-        if let Some(rp) = *slot {
-            return Ok(rp);
+    /// Render pass do alvo: anexo de cor no `format` do alvo + depth
+    /// D32. Modo: bit0 = cor LOAD (senão CLEAR), bit1 = depth LOAD
+    /// (senão CLEAR) — os 4 combos existem porque um frame pode ter
+    /// vários segmentos no mesmo alvo (passe principal, sombra em RT,
+    /// volta ao principal sem Clear: cor e depth do principal têm que
+    /// ser preservados, LOAD/LOAD; a sombra limpa cor+depth no RT).
+    /// Depth sempre `storeOp=STORE`: com DONT_CARE o segmento seguinte
+    /// no mesmo alvo leria depth indefinido no LOAD.
+    fn render_pass(&mut self, mode: u8, format: vk::Format) -> EmuResult<vk::RenderPass> {
+        let key = (mode, format.as_raw() as u32);
+        if let Some(rp) = self.render_passes.get(&key) {
+            return Ok(*rp);
         }
         let attachment = vk::AttachmentDescription::default()
-            .format(vk::Format::B8G8R8A8_UNORM)
+            .format(format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(if load {
+            .load_op(if mode & 1 != 0 {
                 vk::AttachmentLoadOp::LOAD
             } else {
                 vk::AttachmentLoadOp::CLEAR
@@ -2384,30 +2886,15 @@ impl VulkanGpu {
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
-        // Anexo de profundidade: limpo a cada `Present` (1.0 = longe),
-        // preservado no `readback` (o flush redesenha por cima do frame).
-        // No passe CLEAR o depth não é lido depois do frame (o próximo
-        // Present limpa de novo), então `storeOp=DONT_CARE` — tile-friendly,
-        // sem writeback de depth em GPUs tile-based; o passe LOAD mantém
-        // STORE (o flush do readback continua o frame anterior).
-        // `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` adiado de propósito: a
-        // imagem de depth é compartilhada entre os dois passes e o flush
-        // LOAD pode suceder um CLEAR — transient permitiria descartar o
-        // conteúdo e o LOAD leria lixo. Exigiria imagens/framebuffers
-        // separados por passe (ver pendências no fim deste arquivo).
         let depth_attachment = vk::AttachmentDescription::default()
             .format(vk::Format::D32_SFLOAT)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(if mode == 1 {
+            .load_op(if mode & 2 != 0 {
                 vk::AttachmentLoadOp::LOAD
             } else {
                 vk::AttachmentLoadOp::CLEAR
             })
-            .store_op(if mode == 1 {
-                vk::AttachmentStoreOp::STORE
-            } else {
-                vk::AttachmentStoreOp::DONT_CARE
-            })
+            .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
@@ -2427,13 +2914,14 @@ impl VulkanGpu {
             .dst_subpass(0)
             .src_stage_mask(
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
             )
             .dst_stage_mask(
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
                     | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
             )
-            .src_access_mask(vk::AccessFlags::empty())
+            .src_access_mask(vk::AccessFlags::SHADER_READ)
             .dst_access_mask(
                 vk::AccessFlags::COLOR_ATTACHMENT_WRITE
                     | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
@@ -2446,7 +2934,7 @@ impl VulkanGpu {
         // SAFETY: create_info válido.
         let rp = unsafe { self.device.create_render_pass(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_render_pass: {e}")))?;
-        *slot = Some(rp);
+        self.render_passes.insert(key, rp);
         Ok(rp)
     }
 
@@ -2461,7 +2949,7 @@ impl VulkanGpu {
             unsafe { self.device.destroy_framebuffer(fb, None) };
             self.framebuffer = None;
         }
-        let render_pass = self.render_pass(0)?;
+        let render_pass = self.render_pass(0, vk::Format::B8G8R8A8_UNORM)?;
         let depth_view = self
             .depth_view
             .ok_or_else(|| EmuError::Gpu("framebuffer sem depth_view".to_string()))?;
@@ -3275,7 +3763,7 @@ impl VulkanGpu {
             && self
                 .textures
                 .get(&texture)
-                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
+                .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated && !tx.rt_desc)
                 .unwrap_or(false)
             && (vk_format == vk::Format::B8G8R8A8_UNORM || (is_astc && bgra_mip_src.is_some()));
         let row_length0 = if is_astc { 0 } else { eff_pitch / bpp };
@@ -3651,6 +4139,7 @@ impl VulkanGpu {
         diffuse_override: Option<(u32, u32)>,
         texture_transform: Option<([f32; 16], u32)>,
         diffuse_scale: u32,
+        target_extent: Extent2D,
     ) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let stride_in = stride as usize;
         let tex_dim = tex.tex_dim() as usize;
@@ -3665,8 +4154,10 @@ impl VulkanGpu {
         let out_stride = 20 + tex_dim * 4;
         let size = (src_bytes.len() / stride_in * out_stride) as vk::DeviceSize;
         let (buffer, memory, offset) = self.scratch_alloc(size)?;
-        let w = self.rt_extent.width as f32;
-        let h = self.rt_extent.height as f32;
+        // Coordenadas XYZRHW são pixels do ALVO corrente (back buffer
+        // ou render target) — a conversão tela->NDC usa o extent dele.
+        let w = target_extent.width as f32;
+        let h = target_extent.height as f32;
         // Mapeamento persistente da arena (uma vez por memória, não por
         // draw): o ponteiro base + offset do `scratch_alloc`.
         let arena_size = self.scratch[self.frame_slot]
@@ -4031,6 +4522,7 @@ impl VulkanGpu {
         depth_state: u32,
         kind: TextureKind,
         variant: u32,
+        target_format: vk::Format,
     ) -> EmuResult<vk::Pipeline> {
         let topology = primitive_topology(primitive);
         let key = (
@@ -4044,6 +4536,7 @@ impl VulkanGpu {
             depth_state,
             kind,
             variant,
+            target_format.as_raw() as u32,
         );
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
@@ -4094,7 +4587,7 @@ impl VulkanGpu {
             fs_aref,
         )?;
         let layout = self.pipeline_layout()?;
-        let render_pass = self.render_pass(0)?;
+        let render_pass = self.render_pass(0, target_format)?;
         // Vertex input do FVF 0x144: XYZRHW (vec4 float) + DIFFUSE
         // (B8G8R8A8 — o formato já entrega RGBA na ordem certa) + TEX1
         // (vec2 float em 2D, vec3 float em cubo/volume).
@@ -4536,6 +5029,7 @@ impl VulkanGpu {
                 0,
                 TextureKind::TwoD,
                 0,
+                vk::Format::B8G8R8A8_UNORM,
             )
             .ok()?;
         let text = format!("{} FPS", self.fps_value);
@@ -4666,14 +5160,40 @@ impl VulkanGpu {
     // - 2–3 frames em voo (hoje: 1 cmd/fence, espera no frame seguinte);
     // - compilar pipelines em threads separadas (hoje: síncrono no record);
     // - command buffers secundários / fusão além de draws consecutivos.
+    /// Grava e submete UM segmento de passe (um alvo). `color`/`depth`
+    /// `None` = LOAD (preserva o conteúdo do alvo); `Some` = CLEAR com
+    /// o valor. `wait=false` deixa o cmd aberto p/ o blit do Present
+    /// com superfície (só segmento do back buffer).
     fn record_and_submit_frame(
         &mut self,
-        load: bool,
-        clear: ClearColor,
-        depth: f32,
+        seg: PassSegment,
+        color: Option<ClearColor>,
+        depth: Option<f32>,
         stencil: u32,
         wait: bool,
     ) -> EmuResult<()> {
+        // Resolve o alvo antes dos draws: extent/formato decidem
+        // pipeline, viewport e a conversão tela->NDC. Alvo destruído ou
+        // sem COLOR_ATTACHMENT (formato comprimido): segmento pulado.
+        let (extent, target_format, target_image, framebuffer, old_layout) = match seg.target {
+            None => (
+                self.rt_extent,
+                vk::Format::B8G8R8A8_UNORM,
+                self.rt_image,
+                self.framebuffer()?,
+                self.rt_layout,
+            ),
+            Some(res) => match self.ensure_rt_target(res)? {
+                Some(v) => v,
+                None => {
+                    eprintln!(
+                        "[vulkan] segmento p/ render target {res:?} pulado (destruído ou sem COLOR_ATTACHMENT)"
+                    );
+                    return Ok(());
+                }
+            },
+        };
+        let is_main = seg.target.is_none();
         let prof_t0 = if self.prof {
             Some(std::time::Instant::now())
         } else {
@@ -4700,7 +5220,8 @@ impl VulkanGpu {
         // aposentava um buffer de 64 MB para sempre (OOM em ~130 s).
         // O dreno é por frame: o pico retido é no máximo os
         // aposentados de UM frame, não o acumulado do processo.
-        let draws = std::mem::take(&mut self.pending_draws);
+        let draws = seg.draws;
+        let clear_rects = seg.clear_rects.clone();
         // Log de draws p/ diagnóstico (`EMU_DRAWLOG=1`, a partir do frame
         // `EMU_DRAWLOG_FROM`, default 0): uma linha por draw com FVF,
         // primitiva, nº de vértices, blend, textura ligada e o intervalo
@@ -4957,6 +5478,7 @@ impl VulkanGpu {
                         } else {
                             0
                         },
+                    target_format,
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -4981,6 +5503,7 @@ impl VulkanGpu {
                     } else {
                         0
                     },
+                target_format,
             );
             if let Some(t) = prof_pipe_t0 {
                 self.prof_pipeline_ns += t.elapsed().as_nanos() as u64;
@@ -5077,6 +5600,7 @@ impl VulkanGpu {
                     stage0.diffuse_override,
                     d.texture_transform,
                     stage0.modulate_scale,
+                    extent,
                 )
             };
             if let Some(t) = prof_t0 {
@@ -5221,7 +5745,7 @@ impl VulkanGpu {
                             }
                         }
                         eprintln!(
-                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?} xyuv_min={:?} xyuv_max={:?} ndc_min={nmin:?} ndc_max={nmax:?} uv_min={umin:?} uv_max={umax:?}",
+                            "[drawlog] fr={} fvf={:#06x} prim={:?} vc={} blend={:?}/{:?}/{:?} stage0={:#x} atest={:#x} depth={:#x} tfactor={:#010x} vp={:?} mod2={} tid={:?} tex={} dif_n={} dif_min={:?} dif_max={:?} xyuv_min={:?} xyuv_max={:?} ndc_min={nmin:?} ndc_max={nmax:?} uv_min={umin:?} uv_max={umax:?}",
                             self.frame_seq,
                             d.fvf & 0xFFFF,
                             d.primitive,
@@ -5229,6 +5753,11 @@ impl VulkanGpu {
                             d.blend.0,
                             d.blend.1,
                             d.blend.2,
+                            d.stage0_state,
+                            d.alpha_test_state,
+                            d.depth_state,
+                            d.texture_factor,
+                            d.viewport.map(|v| (v.x, v.y, v.width, v.height)),
                             modulate.is_some(),
                             d.texture.map(|t| t.0),
                             tex_s,
@@ -5256,12 +5785,21 @@ impl VulkanGpu {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
             }
-        } // Overlay de FPS sobre o frame (canto superior esquerdo).
-        let fps_overlay = self.prepare_fps_overlay();
-        let render_pass = self.render_pass(if load { 2 } else { 0 })?;
-        let framebuffer = self.framebuffer()?;
-        let extent = self.rt_extent;
-        let old_layout = self.rt_layout;
+        } // Overlay de FPS sobre o frame (só back buffer).
+        let fps_overlay = if is_main {
+            self.prepare_fps_overlay()
+        } else {
+            None
+        };
+        let mode = (color.is_none() as u8) | ((depth.is_none() as u8) << 1);
+        let render_pass = self.render_pass(mode, target_format)?;
+        let clear = color.unwrap_or(ClearColor {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        });
+        let depth = depth.unwrap_or(1.0);
         let prof_cmd_t0 = if self.prof {
             Some(std::time::Instant::now())
         } else {
@@ -5294,23 +5832,28 @@ impl VulkanGpu {
                 .level_count(1)
                 .base_array_layer(0)
                 .layer_count(1);
-            let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
-                (
+            let (src_stage, src_access) = match old_layout {
+                vk::ImageLayout::UNDEFINED => (
                     vk::PipelineStageFlags::TOP_OF_PIPE,
                     vk::AccessFlags::empty(),
-                )
-            } else {
-                (
+                ),
+                // Textura alvo voltando de amostrada (shadow map do
+                // frame anterior lido no passe principal).
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::AccessFlags::SHADER_READ,
+                ),
+                _ => (
                     vk::PipelineStageFlags::TRANSFER,
                     vk::AccessFlags::TRANSFER_READ,
-                )
+                ),
             };
             let to_attachment = vk::ImageMemoryBarrier::default()
                 .old_layout(old_layout)
                 .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(self.rt_image)
+                .image(target_image)
                 .subresource_range(range)
                 .src_access_mask(src_access)
                 .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
@@ -5346,6 +5889,61 @@ impl VulkanGpu {
                 })
                 .clear_values(&clear_values);
             device.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
+
+            // Clears parciais do segmento (retângulo do viewport/rects
+            // do D3D8) sobre o conteúdo preservado, antes dos draws.
+            for &((l, t, r, b), c, d, st) in &clear_rects {
+                let l = l.clamp(0, extent.width as i32);
+                let t = t.clamp(0, extent.height as i32);
+                let r = r.clamp(l, extent.width as i32);
+                let b = b.clamp(t, extent.height as i32);
+                if r <= l || b <= t {
+                    continue;
+                }
+                let rect = vk::Rect2D {
+                    offset: vk::Offset2D { x: l, y: t },
+                    extent: vk::Extent2D {
+                        width: (r - l) as u32,
+                        height: (b - t) as u32,
+                    },
+                };
+                let mut attachments = Vec::new();
+                if let Some(c) = c {
+                    attachments.push(
+                        vk::ClearAttachment::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .color_attachment(0)
+                            .clear_value(vk::ClearValue {
+                                color: vk::ClearColorValue {
+                                    float32: [c.r, c.g, c.b, c.a],
+                                },
+                            }),
+                    );
+                }
+                if d.is_some() || st.is_some() {
+                    attachments.push(
+                        vk::ClearAttachment::default()
+                            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                            .clear_value(vk::ClearValue {
+                                depth_stencil: vk::ClearDepthStencilValue {
+                                    depth: d.unwrap_or(1.0),
+                                    stencil: st.unwrap_or(0),
+                                },
+                            }),
+                    );
+                }
+                if !attachments.is_empty() {
+                    let clear_rect = vk::ClearRect::default()
+                        .rect(rect)
+                        .base_array_layer(0)
+                        .layer_count(1);
+                    device.cmd_clear_attachments(
+                        cmd,
+                        &attachments,
+                        std::slice::from_ref(&clear_rect),
+                    );
+                }
+            }
 
             let viewport = vk::Viewport {
                 x: vp.x,
@@ -5599,8 +6197,8 @@ impl VulkanGpu {
                 }
                 if *draw_kind == 2 {
                     let sb = (
-                        2.0 / self.rt_extent.width.max(1) as f32,
-                        2.0 / self.rt_extent.height.max(1) as f32,
+                        2.0 / extent.width.max(1) as f32,
+                        2.0 / extent.height.max(1) as f32,
                     );
                     let key = PushKey::Rhw(sb.0, sb.1);
                     if last_push != Some(key) {
@@ -5746,19 +6344,35 @@ impl VulkanGpu {
 
             device.cmd_end_render_pass(cmd);
 
+            // Saída do passe: back buffer fica TRANSFER_SRC (blit do
+            // Present/readback); render target volta a SHADER_READ_ONLY
+            // p/ ser amostrado nos segmentos seguintes (shadow map).
+            let (final_layout, dst_stage, dst_access) = if is_main {
+                (
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::AccessFlags::TRANSFER_READ,
+                )
+            } else {
+                (
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::AccessFlags::SHADER_READ,
+                )
+            };
             let to_src = vk::ImageMemoryBarrier::default()
                 .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .new_layout(final_layout)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(self.rt_image)
+                .image(target_image)
                 .subresource_range(range)
                 .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                .dst_access_mask(dst_access);
             device.cmd_pipeline_barrier(
                 cmd,
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::TRANSFER,
+                dst_stage,
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
@@ -5771,7 +6385,14 @@ impl VulkanGpu {
                     .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))?;
             }
         }
-        self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        if is_main {
+            self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        } else if let Some(res) = seg.target {
+            if let Some(tex) = self.textures.get_mut(&res) {
+                tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                tex.rt_rendered = true;
+            }
+        }
         if let Some(t) = prof_cmd_t0 {
             self.prof_cmd_ns += t.elapsed().as_nanos() as u64;
         }
@@ -6554,11 +7175,37 @@ impl GpuBackend for VulkanGpu {
             let m = extent.width.max(extent.height).max(1);
             32 - m.leading_zeros()
         };
-        let levels = if desc.levels <= 1 {
+        let rt_desc = desc.usage == emu_api::gpu::TextureUsage::RenderTarget;
+        // Render target: 1 nível só — renderizar escreve o nível 0 e
+        // mips velhos (upload/geração CPU) seriam amostrados na
+        // minificação (sampler maxLod=15), borrando o shadow map com
+        // conteúdo anterior ao passe.
+        let levels = if rt_desc {
+            1
+        } else if desc.levels <= 1 {
             max_levels.max(1)
         } else {
             desc.levels.clamp(1, max_levels.max(1))
         };
+        // COLOR_ATTACHMENT em toda textura 2D cujo formato suporta:
+        // qualquer superfície de textura pode virar alvo via
+        // SetRenderTarget (o D3D8 exige D3DUSAGE_RENDERTARGET na
+        // criação, mas jogos nem sempre declaram — e o custo é só o
+        // bit de usage). Formatos comprimidos (DXT/ASTC) não suportam.
+        let rt_capable = kind == TextureKind::TwoD
+            && unsafe {
+                self.instance
+                    .get_physical_device_format_properties(self.physical, vk_format)
+            }
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT);
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | if rt_capable {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC
+            } else {
+                vk::ImageUsageFlags::empty()
+            };
         let mut ci = vk::ImageCreateInfo::default()
             .image_type(match kind {
                 TextureKind::Volume => vk::ImageType::TYPE_3D,
@@ -6570,7 +7217,7 @@ impl GpuBackend for VulkanGpu {
             .array_layers(layer_count)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
         if kind == TextureKind::Cube {
@@ -6743,6 +7390,14 @@ impl GpuBackend for VulkanGpu {
                 host_p8: std::collections::HashMap::new(),
                 desc_levels: desc.levels,
                 mip_generated: false,
+                rt_capable,
+                rt_desc,
+                rt_rendered: false,
+                rt_view: None,
+                rt_framebuffer: None,
+                rt_depth_image: None,
+                rt_depth_memory: None,
+                rt_depth_view: None,
             },
         );
         Ok(r)
@@ -6798,17 +7453,42 @@ impl GpuBackend for VulkanGpu {
                 color,
                 depth,
                 stencil,
+                rect,
             } => {
-                // Um Clear de COR apaga o alvo: draws pendentes de antes
-                // dele seriam apagados pelo clear. Um Clear só de
-                // depth/stencil NÃO apaga a cor: os draws pendentes ficam,
-                // e o valor de depth/stencil vale para o próximo render
-                // pass (o backend é diferido — os draws só executam no
-                // `Present`).
+                // Clear parcial (retângulo menor que o alvo — no D3D8
+                // o `Clear` sem retângulos limpa só o viewport): fecha
+                // o segmento corrente e o clear vira `clear_rects` do
+                // próximo, executado sobre o conteúdo preservado. É o
+                // passe de sombra do Madagascar: limpa branco em
+                // 512×512 sobre o back buffer sem apagar o céu.
+                let (tw, th) = match self.cur_target {
+                    Some(res) => self
+                        .textures
+                        .get(&res)
+                        .map(|t| (t.extent.width as i32, t.extent.height as i32))
+                        .unwrap_or((self.rt_extent.width as i32, self.rt_extent.height as i32)),
+                    None => (self.rt_extent.width as i32, self.rt_extent.height as i32),
+                };
+                let partial = rect.filter(|&(l, t, r, b)| {
+                    !(l <= 0 && t <= 0 && r >= tw && b >= th)
+                });
+                if let Some(rect) = partial {
+                    let seg = self.close_current_segment();
+                    self.pending_passes.push(FrameOp::Pass(seg));
+                    self.cur_clear_rects.push((rect, color, depth, stencil));
+                    return Ok(());
+                }
+                // Um Clear de COR do alvo inteiro apaga o alvo: draws
+                // pendentes de antes dele seriam apagados pelo clear.
+                // Um Clear só de depth/stencil NÃO apaga a cor: os
+                // draws pendentes ficam, e o valor de depth/stencil
+                // vale para o próximo render pass (o backend é
+                // diferido — os draws só executam no `Present`).
                 if let Some(color) = color {
                     if !self.pending_draws.is_empty() {
                         self.pending_draws.clear();
                     }
+                    self.cur_clear_rects.clear();
                     self.clear_pending = Some(color);
                 }
                 if let Some(d) = depth {
@@ -6817,6 +7497,14 @@ impl GpuBackend for VulkanGpu {
                 if let Some(s) = stencil {
                     self.stencil_clear_pending = Some(s);
                 }
+                Ok(())
+            }
+            GpuCommand::CopyRects { src, dst, rects } => {
+                // Na ordem do frame: fecha o segmento corrente (os
+                // draws da fonte executam antes da cópia).
+                let seg = self.close_current_segment();
+                self.pending_passes.push(FrameOp::Pass(seg));
+                self.pending_passes.push(FrameOp::Copy { src, dst, rects });
                 Ok(())
             }
             GpuCommand::SetViewport(vp) => {
@@ -6867,7 +7555,14 @@ impl GpuBackend for VulkanGpu {
                 // sobrescrever a textura de um blit ainda pendente).
                 // O retângulo de destino é recortado para o extent do RT;
                 // fora dele não há o que pintar.
-                let (rt_w, rt_h) = (self.rt_extent.width, self.rt_extent.height);
+                let (rt_w, rt_h) = match self.cur_target {
+                    Some(res) => self
+                        .textures
+                        .get(&res)
+                        .map(|t| (t.extent.width, t.extent.height))
+                        .unwrap_or((self.rt_extent.width, self.rt_extent.height)),
+                    None => (self.rt_extent.width, self.rt_extent.height),
+                };
                 let (dl, dt, dr, db) = dst_rect;
                 let (dl, dt) = (dl.min(rt_w), dt.min(rt_h));
                 let (dr, db) = (dr.min(rt_w).max(dl), db.min(rt_h).max(dt));
@@ -7107,37 +7802,28 @@ impl GpuBackend for VulkanGpu {
             }
             GpuCommand::Present => {
                 self.fps_tick();
-                let color = self.clear_pending.take().unwrap_or(ClearColor {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                });
-                // Consome os valores de depth/stencil do último Clear
-                // (valem para este `Present`; sem Clear, 1.0/0). O consumo
-                // é aqui — não no `record_and_submit_frame` — para um
-                // Clear(ZBUFFER) num frame sem draws não vazar para o
-                // próximo frame.
-                let depth = self.depth_clear_pending.take().unwrap_or(1.0);
-                let stencil = self.stencil_clear_pending.take().unwrap_or(0);
+                // Executa todos os segmentos do frame em ordem (cada
+                // alvo com seu Clear/draws isolados).
+                let segments = self.take_segments();
                 if self.has_surface {
-                    self.present_surface(color, depth, stencil)?;
-                } else if self.pending_draws.is_empty() {
-                    // Sem draws: só a limpeza, como antes.
-                    let image = self.rt_image;
-                    self.record_and_submit_clear(color, image, false)?;
-                    self.submit_frame()?;
-                    self.rt_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+                    self.present_surface(segments)?;
                 } else {
-                    // Frame com draws: render pass + draws, terminando com
-                    // o alvo em TRANSFER_SRC_OPTIMAL para o readback.
-                    self.record_and_submit_frame(false, color, depth, stencil, true)?;
+                    self.execute_segments(segments, true, false)?;
                 }
                 Ok(())
             }
-            GpuCommand::Sync | GpuCommand::SetRenderTarget(_) | GpuCommand::SetPipeline(_) => {
+            GpuCommand::SetRenderTarget(target) => {
+                // Troca de alvo fecha o segmento corrente: Clear/draws
+                // do alvo anterior ficam preservados p/ executar antes
+                // dos do novo alvo (ordem do frame).
+                if target != self.cur_target {
+                    let seg = self.close_current_segment();
+                    self.pending_passes.push(FrameOp::Pass(seg));
+                    self.cur_target = target;
+                }
                 Ok(())
             }
+            GpuCommand::Sync | GpuCommand::SetPipeline(_) => Ok(()),
         }
     }
 
@@ -7270,27 +7956,18 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn readback(&mut self) -> EmuResult<Vec<u8>> {
-        if !self.pending_draws.is_empty() {
+        if !self.pending_draws.is_empty()
+            || !self.pending_passes.is_empty()
+            || self.clear_pending.is_some()
+            || self.depth_clear_pending.is_some()
+        {
             // Frame em voo (draws depois do último Present, como no fim
-            // de um run por orçamento): desenha sobre o último frame
-            // apresentado, sem limpar. Se o alvo nunca foi apresentado
-            // (UNDEFINED), não há o que preservar — limpa antes.
-            let load = self.rt_layout != vk::ImageLayout::UNDEFINED;
-            // O flush carrega o depth (load=true): os valores de clear
-            // são ignorados e o `depth_clear_pending` NÃO é consumido —
-            // ele vale para o próximo `Present` com `load=false`.
-            self.record_and_submit_frame(
-                load,
-                ClearColor {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-                1.0,
-                0,
-                true,
-            )?;
+            // de um run por orçamento): executa os segmentos pendentes
+            // sobre o último frame apresentado (LOAD quando o jogo não
+            // limpou; o Clear do jogo, se houve, vale). O Present
+            // seguinte preserva via `main_flushed`.
+            let segments = self.take_segments();
+            self.execute_segments(segments, false, false)?;
         } else {
             // Garante que o trabalho anterior terminou antes de copiar.
             // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
@@ -7402,9 +8079,27 @@ impl GpuBackend for VulkanGpu {
                 for (set, pool) in tex.descriptor_variants.values() {
                     let _ = self.device.free_descriptor_sets(*pool, &[*set]);
                 }
+                if let Some(fb) = tex.rt_framebuffer {
+                    self.device.destroy_framebuffer(fb, None);
+                }
+                if let Some(v) = tex.rt_view {
+                    self.device.destroy_image_view(v, None);
+                }
+                if let Some(v) = tex.rt_depth_view {
+                    self.device.destroy_image_view(v, None);
+                }
+                if let Some(i) = tex.rt_depth_image {
+                    self.device.destroy_image(i, None);
+                }
+                if let Some(m) = tex.rt_depth_memory {
+                    self.device.free_memory(m, None);
+                }
                 self.device.destroy_image_view(tex.view, None);
                 self.device.destroy_image(tex.image, None);
                 self.device.free_memory(tex.memory, None);
+            }
+            if self.cur_target == Some(res) {
+                self.cur_target = None;
             }
         }
         Ok(())
@@ -7524,6 +8219,21 @@ impl Drop for VulkanGpu {
                 self.device.free_memory(vb.memory, None);
             }
             for (_, tex) in self.textures.drain() {
+                if let Some(fb) = tex.rt_framebuffer {
+                    self.device.destroy_framebuffer(fb, None);
+                }
+                if let Some(v) = tex.rt_view {
+                    self.device.destroy_image_view(v, None);
+                }
+                if let Some(v) = tex.rt_depth_view {
+                    self.device.destroy_image_view(v, None);
+                }
+                if let Some(i) = tex.rt_depth_image {
+                    self.device.destroy_image(i, None);
+                }
+                if let Some(m) = tex.rt_depth_memory {
+                    self.device.free_memory(m, None);
+                }
                 self.device.destroy_image_view(tex.view, None);
                 self.device.destroy_image(tex.image, None);
                 self.device.free_memory(tex.memory, None);
@@ -7564,13 +8274,7 @@ impl Drop for VulkanGpu {
             if let Some(m) = self.depth_memory.take() {
                 self.device.free_memory(m, None);
             }
-            if let Some(rp) = self.render_pass_clear.take() {
-                self.device.destroy_render_pass(rp, None);
-            }
-            if let Some(rp) = self.render_pass_load.take() {
-                self.device.destroy_render_pass(rp, None);
-            }
-            if let Some(rp) = self.render_pass_load_ccd.take() {
+            for (_, rp) in self.render_passes.drain() {
                 self.device.destroy_render_pass(rp, None);
             }
             for slot in 0..2 {
@@ -8896,6 +9600,131 @@ mod tests {
             px[k + 2],
             px[k + 1],
             px[k]
+        );
+    }
+
+    /// Render target real: Clear branco no RT não apaga o passe
+    /// principal (azul) e o RT renderizado (vermelho) é amostrável no
+    /// passe principal seguinte — o padrão shadow-map do Madagascar
+    /// (principal -> RT -> principal sem Clear na volta).
+    #[test]
+    fn render_target_isola_clear_e_e_amostravel() {
+        if std::env::var("EMU_TEST_VULKAN").is_err() {
+            return;
+        }
+        let mut gpu = VulkanGpu::new(VulkanConfig {
+            surface: SurfaceKind::Headless,
+            width: 320,
+            height: 200,
+            driver_path: None,
+            pipeline_cache_path: None,
+        })
+        .unwrap();
+        gpu.init().unwrap();
+        let rt = gpu
+            .create_texture(TextureDesc {
+                format: emu_api::gpu::TextureFormat::A8R8G8B8,
+                extent: Extent2D {
+                    width: 64,
+                    height: 64,
+                },
+                levels: 1,
+                usage: emu_api::gpu::TextureUsage::RenderTarget,
+                faces: 1,
+                depth: 1,
+            })
+            .unwrap();
+        let clear = |r: f32, g: f32, b: f32| GpuCommand::Clear {
+            color: Some(ClearColor { r, g, b, a: 1.0 }),
+            depth: Some(1.0),
+            stencil: None,
+            rect: None,
+        };
+        // Passe principal: azul. RT: vermelho. Volta sem Clear.
+        gpu.submit(clear(0.0, 0.0, 1.0)).unwrap();
+        gpu.submit(GpuCommand::SetRenderTarget(Some(rt))).unwrap();
+        gpu.submit(clear(1.0, 0.0, 0.0)).unwrap();
+        gpu.submit(GpuCommand::SetRenderTarget(None)).unwrap();
+        // Quad central amostrando o RT (difusa branca).
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * 24,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (-0.5f32, -0.5f32, 0.0f32, 0.0f32),
+            (0.5, -0.5, 1.0, 0.0),
+            (0.5, 0.5, 1.0, 1.0),
+            (-0.5, 0.5, 0.0, 1.0),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&0.5f32.to_le_bytes());
+            data.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: Some(rt),
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleFan,
+            fvf: FVF_XYZ_DIFFUSE_TEX1,
+            stride: 24,
+            transform: Some([
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ]),
+            world_view: None,
+            texcoord_index: 0,
+            local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
+            depth_state: DEPTH_STATE_DEFAULT,
+            stage0_state: STAGE0_STATE_DEFAULT,
+            alpha_test_state: 0,
+            texture_factor: 0xffff_ffff,
+            texture_transform: None,
+            viewport: None,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        let w = 320usize;
+        // Centro: vermelho do RT amostrado. Canto: azul do principal
+        // preservado (o Clear do RT não vazou).
+        let i = (100 * w + 160) * 4;
+        assert_eq!(
+            (px[i], px[i + 1], px[i + 2]),
+            (0, 0, 255),
+            "centro deveria amostrar o RT vermelho, saiu BGR=({},{},{})",
+            px[i],
+            px[i + 1],
+            px[i + 2]
+        );
+        let k = (190 * w + 310) * 4;
+        assert_eq!(
+            (px[k], px[k + 1], px[k + 2]),
+            (255, 0, 0),
+            "canto deveria seguir azul do passe principal, saiu BGR=({},{},{})",
+            px[k],
+            px[k + 1],
+            px[k + 2]
         );
     }
 
@@ -10558,6 +11387,7 @@ mod tests {
             color: Some(black),
             depth: Some(0.5),
             stencil: None,
+            rect: None,
         })
         .unwrap();
         assert_eq!(gpu.depth_clear_pending, Some(0.5));
@@ -10593,6 +11423,7 @@ mod tests {
             color: Some(black),
             depth: None,
             stencil: None,
+            rect: None,
         })
         .unwrap();
         gpu.submit(draw()).unwrap();
@@ -11242,14 +12073,21 @@ mod tests {
 
         // O próximo frame drena: a aposentadoria some.
         gpu.record_and_submit_frame(
-            false,
-            ClearColor {
+            PassSegment {
+                target: None,
+                clear: None,
+                depth_clear: None,
+                stencil_clear: None,
+                clear_rects: Vec::new(),
+                draws: Vec::new(),
+            },
+            Some(ClearColor {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
                 a: 1.0,
-            },
-            1.0,
+            }),
+            Some(1.0),
             0,
             true,
         )
