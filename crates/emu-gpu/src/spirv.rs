@@ -71,6 +71,16 @@ mod op {
     pub const LOAD: u16 = 61;
     pub const STORE: u16 = 62;
     pub const IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87;
+    pub const F_ORD_EQUAL: u16 = 180;
+    pub const F_ORD_NOT_EQUAL: u16 = 182;
+    pub const F_ORD_LESS_THAN: u16 = 184;
+    pub const F_ORD_GREATER_THAN: u16 = 186;
+    pub const F_ORD_LESS_THAN_EQUAL: u16 = 188;
+    pub const F_ORD_GREATER_THAN_EQUAL: u16 = 190;
+    pub const SELECTION_MERGE: u16 = 247;
+    pub const BRANCH: u16 = 249;
+    pub const BRANCH_CONDITIONAL: u16 = 250;
+    pub const KILL: u16 = 252;
     pub const RETURN: u16 = 253;
     pub const FUNCTION_END: u16 = 56;
 }
@@ -331,7 +341,11 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
     let col_loc = if with_normal { 2 } else { 1 };
     let uv_loc = if with_col {
-        if with_normal { 3 } else { 2 }
+        if with_normal {
+            3
+        } else {
+            2
+        }
     } else if with_normal {
         2
     } else {
@@ -357,7 +371,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         b.instr(op::DECORATE, &[in_col, decoration::LOCATION, col_loc]);
     }
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, uv_loc]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
@@ -368,22 +385,43 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     //   todo device 1.1, incl. stock Adreno=128) e wv no UBO dinâmico.
     if push_wv {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 128), (3, 132)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     } else {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 68)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     }
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::COL_MAJOR]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::MATRIX_STRIDE, 16],
+    );
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::COL_MAJOR],
+    );
     if push_wv {
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::MATRIX_STRIDE, 16]);
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::COL_MAJOR]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::MATRIX_STRIDE, 16],
+        );
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::COL_MAJOR],
+        );
     } else {
         b.instr(op::DECORATE, &[ubo_struct, decoration::BLOCK]);
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::OFFSET, 0]);
-        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16],
+        );
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::COL_MAJOR]);
         b.instr(op::DECORATE, &[ubo_var, decoration::DESCRIPTOR_SET, 1]);
         b.instr(op::DECORATE, &[ubo_var, decoration::BINDING, 0]);
@@ -402,7 +440,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     } else {
         b.instr(op::TYPE_STRUCT, &[push_struct, mat4, int, int]);
     }
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     if !push_wv {
         b.instr(op::TYPE_STRUCT, &[ubo_struct, mat4]);
         b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
@@ -516,13 +557,19 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let ncam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, ncam3, ncam4, ncam4, 0, 1, 2]);
         let ncam = b.id();
-        b.instr(op::EXT_INST, &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3],
+        );
         let pcam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, pcam3, pcam4, pcam4, 0, 1, 2]);
         let neg_p = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_p, pcam3]);
         let eye_local = b.id();
-        b.instr(op::EXT_INST, &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p],
+        );
         let viewer_ne = b.id();
         b.instr(op::I_NOT_EQUAL, &[bool_ty, viewer_ne, viewer, i0]);
         let eye = b.id();
@@ -530,7 +577,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let neg_eye = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_eye, eye]);
         let refl = b.id();
-        b.instr(op::EXT_INST, &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam],
+        );
         let refl2 = b.id();
         if uv_dim == 3 {
             b.instr(op::VECTOR_SHUFFLE, &[vec3, refl2, refl, refl, 0, 1, 2]);
@@ -641,11 +691,17 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::OFFSET, 0],
+    );
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
@@ -657,7 +713,10 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
         b.instr(op::TYPE_VECTOR, &[vec_uv, float, 3]);
     }
     b.instr(op::TYPE_STRUCT, &[push_struct, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     let ptr_in_uv = b.id();
     // Entrada: vec2 no 2D (layout do guest 0x144); vec3 no cubo/volume
@@ -750,17 +809,90 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.finish()
 }
 
+/// Modos de cor/alfa do FS do stage 0 (tradução de COLOROP/ALPHAOP
+/// feita pelo backend; TFACTOR já vem dobrado na difusa pela CPU).
+pub const FS_MODE_TEX: u32 = 0;
+pub const FS_MODE_DIF: u32 = 1;
+pub const FS_MODE_MODULATE: u32 = 2;
+pub const FS_MODE_MODULATE2X: u32 = 3;
+pub const FS_MODE_ADD: u32 = 4;
+pub const FS_MODE_MODULATE4X: u32 = 5;
+
+/// Emite o alpha test: descarta o fragmento quando `alpha` não passa
+/// na comparação `D3DCMP_*` (`func` 1..=8) contra `aref/255`. Só
+/// comparação float + branch (sem aritmética — regra do llvmpipe).
+/// `func` 0 ou 8 (ALWAYS) não emite nada. Deve ser chamado dentro do
+/// bloco inicial da função; o fluxo continua no bloco de merge.
+/// Declara as constantes do alpha test (ref/255 e 0.0) em escopo de
+/// módulo — `OpConstant` dentro da função é SPIR-V inválido e o
+/// llvmpipe rejeita o pipeline inteiro (draw ignorado). Devolve
+/// `(ref_id, zero_id)`; chamar antes de `OpFunction`.
+fn declare_alpha_test_constants(b: &mut Builder, float_ty: u32, aref: u32) -> (u32, u32) {
+    let ref_id = b.id();
+    b.instr(
+        op::CONSTANT,
+        &[float_ty, ref_id, (aref as f32 / 255.0).to_bits()],
+    );
+    let zero_id = b.id();
+    b.instr(op::CONSTANT, &[float_ty, zero_id, 0.0f32.to_bits()]);
+    (ref_id, zero_id)
+}
+
+fn emit_alpha_test(
+    b: &mut Builder,
+    bool_ty: u32,
+    alpha: u32,
+    func: u32,
+    ref_id: u32,
+    zero_id: u32,
+) {
+    if func == 0 || func == 8 {
+        return;
+    }
+    let keep = b.id();
+    let cmp = match func {
+        2 => op::F_ORD_LESS_THAN,
+        3 => op::F_ORD_EQUAL,
+        4 => op::F_ORD_LESS_THAN_EQUAL,
+        5 => op::F_ORD_GREATER_THAN,
+        6 => op::F_ORD_NOT_EQUAL,
+        7 => op::F_ORD_GREATER_THAN_EQUAL,
+        // 1 = NEVER: nenhum fragmento passa (comparação falsa sempre).
+        _ => op::F_ORD_LESS_THAN,
+    };
+    if func == 1 {
+        // alpha < 0 é falso para alfa em [0,1] (e NaN também reprova).
+        b.instr(op::F_ORD_LESS_THAN, &[bool_ty, keep, alpha, zero_id]);
+    } else {
+        b.instr(cmp, &[bool_ty, keep, alpha, ref_id]);
+    }
+    let merge = b.id();
+    let kill = b.id();
+    b.instr(op::SELECTION_MERGE, &[merge, 0]);
+    b.instr(op::BRANCH_CONDITIONAL, &[keep, merge, kill]);
+    b.instr(op::LABEL, &[kill]);
+    b.instr(op::KILL, &[]);
+    b.instr(op::LABEL, &[merge]);
+}
+
 /// Fragment shader: só devolve a cor difusa interpolada.
 ///
 /// Entrada `location 0` = cor; saída `location 0` = cor do fragmento.
 /// Sem textura (o primeiro frame prova o pipeline sem textura).
 pub fn diffuse_fs() -> Vec<u32> {
+    diffuse_fs_atest(0, 0)
+}
+
+/// FS difuso com alpha test sobre o alfa da difusa (draws sem textura
+/// e passe 2 do MODULATE quando ele usa o FS difuso).
+pub fn diffuse_fs_atest(atest_func: u32, aref: u32) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
 
     let void = b.id();
     let float = b.id();
+    let bool_ty = b.id();
     let vec4 = b.id();
     let ptr_in_vec4 = b.id();
     let ptr_out_vec4 = b.id();
@@ -780,10 +912,12 @@ pub fn diffuse_fs() -> Vec<u32> {
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_BOOL, &[bool_ty]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+    let (atest_ref, atest_zero) = declare_alpha_test_constants(&mut b, float, aref);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
@@ -793,6 +927,11 @@ pub fn diffuse_fs() -> Vec<u32> {
     b.instr(op::LABEL, &[label]);
     let col = b.id();
     b.instr(op::LOAD, &[vec4, col, in_col]);
+    if atest_func != 0 && atest_func != 8 {
+        let alpha = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, alpha, col, 3]);
+        emit_alpha_test(&mut b, bool_ty, alpha, atest_func, atest_ref, atest_zero);
+    }
     b.instr(op::STORE, &[out_col, col]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
@@ -864,14 +1003,29 @@ pub fn modulated_volume_fs() -> Vec<u32> {
 /// tipo (`TYPE_2D`/`TYPE_3D`/`TYPE_CUBE`) — o Vulkan valida na
 /// criação do pipeline.
 fn sampled_fs(dim: u32) -> Vec<u32> {
-    sampled_fs_impl(dim, false)
+    sampled_fs_impl(dim, FS_MODE_TEX, FS_MODE_TEX, 0, 0)
 }
 
 fn sampled_fs_modulated(dim: u32) -> Vec<u32> {
-    sampled_fs_impl(dim, true)
+    sampled_fs_impl(dim, FS_MODE_MODULATE, FS_MODE_MODULATE, 0, 0)
 }
 
-fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
+/// FS do stage 0 com modos de cor/alfa (`FS_MODE_*`) e alpha test
+/// (`atest_func` = `D3DCMP_*`, 0 = desligado; `aref` 0–255). Modos
+/// SELECT (TEX/DIF) são só shuffle de componentes — sem aritmética
+/// float, seguros no llvmpipe; MODULATE/ADD usam `OpFMul`/`OpFAdd`
+/// (só fora do llvmpipe, como o `modulated_fs` de sempre).
+pub fn stage0_fs(dim: u32, rgb_mode: u32, alpha_mode: u32, atest_func: u32, aref: u32) -> Vec<u32> {
+    sampled_fs_impl(dim, rgb_mode, alpha_mode, atest_func, aref)
+}
+
+fn sampled_fs_impl(
+    dim: u32,
+    rgb_mode: u32,
+    alpha_mode: u32,
+    atest_func: u32,
+    aref: u32,
+) -> Vec<u32> {
     debug_assert!((1..=3).contains(&dim));
     let coord_dim = if dim == 1 { 2 } else { 3 };
     let mut b = Builder::new();
@@ -880,6 +1034,7 @@ fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
 
     let void = b.id();
     let float = b.id();
+    let bool_ty = b.id();
     let vec4 = b.id();
     let vec_coord = b.id();
     // OpTypeImage: Sampled Type=float, Dim=dim, Depth=0, Arrayed=0,
@@ -916,6 +1071,7 @@ fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_BOOL, &[bool_ty]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
     b.instr(op::TYPE_VECTOR, &[vec_coord, float, coord_dim]);
     b.instr(op::TYPE_IMAGE, &[image, float, dim, 0, 0, 0, 1, 0]);
@@ -931,6 +1087,7 @@ fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
         &[ptr_sampled_image, storage::UNIFORM_CONSTANT, sampled_image],
     );
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+    let (atest_ref, atest_zero) = declare_alpha_test_constants(&mut b, float, aref);
 
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_vec_coord, in_uv, storage::INPUT]);
@@ -956,15 +1113,59 @@ fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
     b.instr(op::LOAD, &[sampled_image, sampled, tex]);
     let texel = b.id();
     b.instr(op::IMAGE_SAMPLE_IMPLICIT_LOD, &[vec4, texel, sampled, uv]);
-    let out = if modulate {
-        // MODULATE em 1 passe: `difusa * texel` (ver `modulated_fs`).
-        // `_col` (load acima) é a difusa interpolada.
-        let prod = b.id();
-        b.instr(op::F_MUL, &[vec4, prod, _col, texel]);
-        prod
-    } else {
-        texel
+    // Combina texel × difusa conforme os modos do stage 0. `_col` é a
+    // difusa interpolada (com TFACTOR já dobrado pela CPU quando o
+    // arg é TFACTOR). SELECT é shuffle puro (llvmpipe-safe).
+    let combine = |b: &mut Builder, mode: u32| -> u32 {
+        match mode {
+            FS_MODE_DIF => _col,
+            FS_MODE_MODULATE | FS_MODE_MODULATE2X | FS_MODE_MODULATE4X => {
+                let prod = b.id();
+                b.instr(op::F_MUL, &[vec4, prod, _col, texel]);
+                if mode == FS_MODE_MODULATE {
+                    prod
+                } else {
+                    let dbl = b.id();
+                    b.instr(op::F_ADD, &[vec4, dbl, prod, prod]);
+                    if mode == FS_MODE_MODULATE2X {
+                        dbl
+                    } else {
+                        let quad = b.id();
+                        b.instr(op::F_ADD, &[vec4, quad, dbl, dbl]);
+                        quad
+                    }
+                }
+            }
+            FS_MODE_ADD => {
+                let sum = b.id();
+                b.instr(op::F_ADD, &[vec4, sum, _col, texel]);
+                sum
+            }
+            _ => texel, // FS_MODE_TEX
+        }
     };
+    let rgb = combine(&mut b, rgb_mode);
+    let alpha_vec = if alpha_mode == rgb_mode {
+        rgb
+    } else {
+        combine(&mut b, alpha_mode)
+    };
+    // out = (rgb.rgb, alpha.a) via shuffle de componentes.
+    let out = if alpha_mode == rgb_mode {
+        rgb
+    } else {
+        let shuffled = b.id();
+        b.instr(
+            op::VECTOR_SHUFFLE,
+            &[vec4, shuffled, rgb, alpha_vec, 0, 1, 2, 7],
+        );
+        shuffled
+    };
+    if atest_func != 0 && atest_func != 8 {
+        let alpha = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, alpha, out, 3]);
+        emit_alpha_test(&mut b, bool_ty, alpha, atest_func, atest_ref, atest_zero);
+    }
     b.instr(op::STORE, &[out_col, out]);
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
@@ -1096,12 +1297,12 @@ mod tests {
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
             for with_normal in [true, false] {
-            for uv_dim in [2u32, 3] {
-            let words = transform_vs(with_col, with_normal, uv_dim, false);
-            validate_module(&words).unwrap();
-            // OpMatrixTimesVector (145) presente.
-            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
-            }
+                for uv_dim in [2u32, 3] {
+                    let words = transform_vs(with_col, with_normal, uv_dim, false);
+                    validate_module(&words).unwrap();
+                    // OpMatrixTimesVector (145) presente.
+                    assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+                }
             }
         }
     }
@@ -1171,7 +1372,10 @@ mod tests {
         for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
             validate_module(&words).unwrap();
             assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
-            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
+            assert!(
+                has(&words, op::F_MUL),
+                "MODULATE de 1 passe precisa de OpFMul"
+            );
         }
     }
 
