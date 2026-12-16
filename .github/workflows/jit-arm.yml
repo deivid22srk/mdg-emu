@@ -6,14 +6,17 @@
 #      esses só executam código gerado quando dá para executar
 #      memória gerada (crates/emu-cpu-jit/tests/differential.rs,
 #      alloc.rs), ou seja, só validam de verdade num host AArch64;
-#   3. compila o emu-cli (perfil fastdev) e roda tests/d3d8test.exe
-#      com EMU_JIT_VERIFY=1 (o JIT executa e o interpretador
-#      reexecuta para comparar — qualquer divergência falha o run);
+#   3. gera os PEs de teste DA FONTE no próprio runner (tools/
+#      build-tests.sh, zig cc — nenhum binário versionado, ACHADO-055)
+#      e roda tests/d3d8test.exe com EMU_JIT_VERIFY=1 (o JIT executa e
+#      o interpretador reexecuta para comparar — qualquer divergência
+#      falha o run);
 #   4. publica o relatório e o log como artefato.
 #
 # O Game.exe NÃO está neste repositório e NÃO é usado aqui: a
 # validação do jogo continua sendo local (tools/validate-render.sh).
-# Aqui valida-se o JIT com o binário de teste que já está no repo.
+# Aqui valida-se o JIT com o binário de teste gerado da fonte no runner
+# (procedência verificável: fonte C versionada + zig cc fixado).
 #
 # Custo: o repositório é privado — minutos ARM são cobrados
 # (US$ 0,005/min no Linux arm64, após os minutos incluídos).
@@ -67,6 +70,21 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools python3-pil
+
+      # Os PEs de teste (.exe) não são versionados (política de binários,
+      # ACHADO-055): gera-os da fonte C com zig cc, mesma ferramenta do
+      # fluxo local (tools/build-tests.sh).
+      - name: Instalar zig (fixado)
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+
+      - name: Gerar PEs de teste da fonte (zig cc)
+        run: |
+          set -euo pipefail
+          cargo build -q -p pe-info
+          tools/build-tests.sh
+          ls -la tests/*.exe
 
       # Os testes diferenciais de cadeia usam o estático global CHAIN_JIT
       # (o resolvedor lê o Jit vivo por ele) — dois testes em threads

@@ -167,7 +167,10 @@ ABIs têm `libemu.so` e lista só elas no APK — nada de ABI vazia.
 Sem chave, o `assembleRelease` produz um APK **não assinado**. Para assinar:
 
 - **Local:** copie `android/keystore.properties.example` para
-  `android/keystore.properties` e preencha. (O arquivo é ignorado pelo git.)
+  `android/keystore.properties` e preencha. (O arquivo NÃO é rastreado pelo
+  git — `android/.gitignore` o ignora; use os secrets no CI. A chave de
+  release nunca deve ser commitada: quem tem o `.jks` + senhas pode
+  re-assinar um APK "oficial".)
 - **CI:** configure os secrets:
   - `MDG_STORE_BASE64` — o `.jks` codificado em base64;
   - `MDG_STORE_PASSWORD`, `MDG_KEY_ALIAS`, `MDG_KEY_PASSWORD`.

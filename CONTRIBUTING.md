@@ -66,6 +66,13 @@ what exists and what doesn't. In rough order of impact:
 - **No game files, ever.** No game binaries, assets, or CD images in the
   repo, issues, or PRs. Screenshots of games running in the emulator are
   fine.
+- **No versioned binaries, one exception.** Executables, `.pdb` and
+  keystores are never committed: the test PEs are generated from
+  `tests/src/*.c` on the runner/local via `tools/build-tests.sh`
+  (`zig cc`, pinned), and release signing uses CI secrets
+  (`MDG_STORE_BASE64`). The only legitimate versioned binary is
+  `android/gradle/wrapper/gradle-wrapper.jar` (standard Gradle wrapper
+  artifact). A new binary needs an explicit decision here first.
 - **References, not components.** Box64, DXVK/D8VK and Wine are useful
   oracles for semantics — read them to resolve a question, don't vendor or
   port their code. The emulator stays our own JIT + HLE.

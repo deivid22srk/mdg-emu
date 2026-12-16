@@ -1,0 +1,46 @@
+# Configuração do cargo-deny (CI: job `cargo-deny` no rust-tests.yml).
+# Motivação: ACHADO-055 (sem política de audit/supply chain — 56 pacotes
+# no Cargo.lock, libloading/ash no caminho de execução do device).
+
+# ── Advisories (CVEs/RUSTSEC) ────────────────────────────────────────────
+[advisories]
+version = 2
+yanked = "warn"
+# Vulnerabilidades conhecidas falham o job. Exceções com justificativa
+# entram aqui (id + motivo + data de revisão) e são re-avaliadas a cada
+# atualização do Cargo.lock.
+ignore = []
+
+# ── Licenças ─────────────────────────────────────────────────────────────
+# O workspace é MIT (Cargo.toml); o allowlist cobre as licenças das
+# dependências transitivas (bindings e utilitários permissivos).
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    # As quatro abaixo (Zlib/MPL-2.0/CC0/OpenSSL) saíram por não serem
+    # encontradas na árvore atual; re-adicionar se uma dependência nova
+    # trouxer (o aviso license-not-encountered do cargo-deny indica).
+]
+# Confiança por cluster de licenças (as crates oficiais rust-lang etc.).
+confidence-threshold = 0.93
+
+# ── Bans (política de dependências) ──────────────────────────────────────
+[bans]
+multiple-versions = "warn"
+# Nada de crates duplicadas críticas sem revisão; o warn aparece no CI.
+deny = []
+skip = []
+
+# ── Sources ──────────────────────────────────────────────────────────────
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

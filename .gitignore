@@ -9,3 +9,8 @@ _emu/
 !android/app/src/main/res/mipmap-*/ic_launcher_round.png
 !android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
 /out
+# Binários de teste: gerados no runner/local via tools/build-tests.sh (zig
+# cc) — nenhum executável versionado (ACHADO-055). Exceção legítima de
+# binário versionado: apenas android/gradle/wrapper/gradle-wrapper.jar.
+tests/*.exe
+tests/*.pdb

@@ -9,11 +9,13 @@ captures/
 # Configuração local de máquina.
 local.properties
 
-# Assinatura fixa do projeto (versionada de propósito; ver keystore.properties).
-!keystore.properties
-!keystore/*.jks
-# Outras chaves pessoais continuam ignoradas.
+# Assinatura: NUNCA versionar a chave de release nem as senhas
+# (ACHADO-055). O CI assina via secrets (MDG_STORE_BASE64); local usa o
+# .example como modelo.
+keystore.properties
+keystore/*.jks
 *.keystore
+*.jks
 
 # Saída do cargo-ndk: as .so são copiadas para jniLibs no CI, não no repo.
 # Mantém as pastas (com .gitkeep) mas ignora as bibliotecas.

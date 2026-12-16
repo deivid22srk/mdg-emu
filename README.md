@@ -136,4 +136,7 @@ trademark of its respective owner.
 
 ## License
 
-This project does not currently include a license file.
+MIT — see [LICENSE](LICENSE). The `license = "MIT"` field of the workspace
+`Cargo.toml` refers to this file. Third-party names and trademarks mentioned
+in the documentation belong to their respective owners; game images and
+binaries are not distributed with this repository.

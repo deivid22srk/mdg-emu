@@ -82,6 +82,16 @@ jobs:
       - name: cargo check --workspace
         run: cargo check --workspace
 
+      # Supply chain (ACHADO-055): advisories RUSTSEC + licenças das
+      # dependências, com deny.toml versionado. Só o runner x86 roda.
+      - name: cargo-deny (advisories + licenças)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: cargo deny check advisories licenses bans
+        run: cargo deny check advisories licenses bans
+
       # Contagem reproduzível de suítes/testes (RQ-21/ACHADO-056): o
       # número vai no log do run para versionar no docs/progress.json.
       - name: Contagem de testes (diagnóstico)

@@ -1,8 +1,13 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Compila os PEs de teste (C) com zig cc para x86-windows-gnu.
+# Funciona no Termux e no runner (o CI instala zig fixado — ACHADO-055).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# O pe-info é usado para conferir os PEs gerados; compila se faltar.
+if [ ! -x target/debug/pe-info ]; then
+  cargo build -q -p pe-info
+fi
 mkdir -p tests
 for src in tests/src/*.c; do
   name="$(basename "${src%.c}")"
