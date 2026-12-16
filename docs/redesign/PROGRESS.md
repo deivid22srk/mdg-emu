@@ -207,3 +207,18 @@ menores V2-01 (tipografia do painel do driver) e V2-02 (alvos de 48dp)
 corrigidos nesta rodada. Relatórios: `reports/rodada-6-critico.md`,
 `reports/rodada-6-criador.md`. Próxima gravação: checklist no relatório
 do criador (Sobre, HUD rodando, Claro/AMOLED, paisagem, fontScale).
+
+## Rodada 7 — concluída (consistência das 9 telas fora da receita, sem gravação)
+
+A pedido do dono (continuar sem gravar), auditoria de código das telas
+que nunca passaram pelo redesign: 9 achados C3-01..C3-09, todos
+corrigidos (AutoMirrored/RTL, esqueleto pinned + largura 840dp, estados
+da receita, alvos 48dp, bodyMedium, liveRegion) + bug latente do
+esqueleto corrigido (MdgContentColumn descartava o modifier — captura de
+teclas do gamepad morreria em silêncio). Três falhas de CI seguidas do
+Criador (imports) reprovadas antes do aparelho; verde em `235f70f`.
+Nota do crítico (teto sem vídeo aplicado com rigor): **8,3 REVISÃO
+NECESSÁRIA** — o ganho real é Consistência 9,0 e cobertura total da
+receita; Visual/M3/UX dependem da gravação final (checklist no
+relatório do criador). Relatórios: `reports/rodada-7-critico.md`,
+`reports/rodada-7-criador.md`.
