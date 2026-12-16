@@ -1339,8 +1339,6 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _t
     emu_input::reset_all();
 }
 
-/// `nativeResume()`.
-#[no_mangle]
 /// `nativeSetPadOutputMode(mode)`: modo de saída do gamepad virtual
 /// (0 = Gamepad/DirectInput — padrão, zero teclado; 1 = Teclado/Mouse
 /// legado). Alimenta `emu_input::set_pad_output_mode`.

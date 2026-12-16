@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.core.net.toUri
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.isDefaultControlProfileId
