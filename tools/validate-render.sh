@@ -14,8 +14,12 @@
 #      handler, e tenta salvar um screenshot com EMU_VULKAN=1 +
 #      EMU_SCREENSHOT (só funciona se houver um driver Vulkan
 #      disponível — ver nota abaixo).
-#   4. Escreve um relatório em out/validate-render/ e imprime um
-#      veredito: RENDERED / PARTIAL / NOT_RENDERED / NO_GPU.
+#   4. Coleta os contadores de áudio do sink (EMU_AUDIO_LOG) — o
+#      veredito AUDIO_OK/NOK prova que o jogo empurrou PCM de verdade
+#      (ACHADO-047; o veredito composto fica RENDERED/AUDIO).
+#   5. Escreve um relatório em out/validate-render/ e imprime um
+#      veredito: RENDERED / PARTIAL / NOT_RENDERED / NO_GPU, mais a
+#      dimensão de áudio (AUDIO_OK / AUDIO_NOK).
 #
 # Nota sobre pixels: sem driver Vulkan nesta máquina (só o loader
 # libvulkan, sem ICD), o EMU_VULKAN=1 falha no init e não há
@@ -63,6 +67,7 @@ EMU_BUDGET="$BUDGET" \
 EMU_TRAPS=0x4e9690,0x4e89b0,0x4e6050,0x4e6e48,0x4e667e \
 EMU_STATUS_EVERY="$STATUS_EVERY" \
 EMU_SCREENSHOT="$SCREENSHOT" \
+EMU_AUDIO_LOG=1 \
 ./target/fastdev/emu run "$GAME" >"$LOG" 2>&1
 EMU_EXIT=$?
 # Códigos de saída do emu (crates/emu-cli/src/main.rs): 0 = saída limpa
@@ -88,6 +93,20 @@ BEGIN="$(echo "$LAST_STATUS" | sed -n 's/.*begin=\([0-9]*\).*/\1/p')"
 DRAWS="$(echo "$LAST_STATUS" | sed -n 's/.*draws=\([0-9]*\).*/\1/p')"
 echo "frames=${FRAMES:-?} clear=${CLEAR:-?} present=${PRESENT:-?} begin=${BEGIN:-?} draws=${DRAWS:-?}"
 
+# Áudio: contadores do sink global ([audio] frames_pushed=...).
+# PEs sintéticos mudos por design ficam com AUDIO_NOK — o veredito é
+# por dimensão, espelhando o RENDERED.
+AUDIO_LINE="$(grep '\[audio\] frames_pushed=' "$LOG" | tail -1)"
+AUDIO_PUSHED="$(echo "$AUDIO_LINE" | sed -n 's/.*frames_pushed=\([0-9]*\).*/\1/p')"
+AUDIO_PUSHES="$(echo "$AUDIO_LINE" | sed -n 's/.*pushes=\([0-9]*\).*/\1/p')"
+if [ -n "$AUDIO_PUSHED" ] && [ "$AUDIO_PUSHED" -gt 0 ] 2>/dev/null; then
+  echo "áudio: AUDIO_OK frames_pushed=$AUDIO_PUSHED pushes=${AUDIO_PUSHES:-?}"
+  AUDIO_VERDICT="AUDIO_OK"
+else
+  echo "áudio: AUDIO_NOK (nenhum frame empurrado ao sink${AUDIO_LINE:+; última linha: $AUDIO_LINE})"
+  AUDIO_VERDICT="AUDIO_NOK"
+fi
+
 # Screenshot: existe? quantos % dos pixels não são pretos?
 if [ -f "$SCREENSHOT" ]; then
   python3 - "$SCREENSHOT" <<'PY'
@@ -110,6 +129,7 @@ fi
   echo "budget=$BUDGET"
   echo "emu_exit=$EMU_EXIT"
   echo "frames=${FRAMES:-?} clear=${CLEAR:-?} present=${PRESENT:-?} begin=${BEGIN:-?} draws=${DRAWS:-?}"
+  echo "audio=$AUDIO_VERDICT frames_pushed=${AUDIO_PUSHED:-?} pushes=${AUDIO_PUSHES:-?}"
   echo "status=$LAST_STATUS"
 } > "$OUT/report.txt"
 
@@ -127,4 +147,5 @@ elif [ "$PRESENT_N" -gt 0 ]; then
 else
   echo "VEREDITO: NOT_RENDERED — nem Present foi alcançado; ver $LOG."
 fi
+echo "veredito de áudio: $AUDIO_VERDICT"
 echo "relatório: $OUT/report.txt"

@@ -1,0 +1,89 @@
+# CI de testes Rust (x86) — o portão que o projeto nunca teve.
+#
+# Motivação: ACHADO-047 (nenhum workflow rodava `cargo test --workspace`,
+# clippy ou fmt) + ACHADO-048 (10 testes falhando no master sem ninguém
+# perceber). Este workflow roda a mesma régua do `tools/run-tests.sh`
+# local: fmt → clippy → test → check, em ubuntu-latest.
+#
+# Limites honestos:
+# - O host x86 NÃO executa os diferenciais do JIT (`MDG_JIT_EXEC` só é
+#   autorizado em AArch64) — isso continua no `jit-arm.yml`. Aqui os
+#   testes de tradução do JIT (sem execução) rodam normalmente.
+# - O runner não tem GPU: os testes que exigem Vulkan headless pulam em
+#   silêncio (o mesmo comportamento do CI ARM, que instala lavapipe).
+#   Instalamos o lavapipe mesmo assim para que os testes de pixel rodem
+#   quando o runner tiver o driver.
+# - Suítes com estado global serializam por si (TEST_LOCK do emu-input,
+#   comentários de ordem nas suítes win32); se aparecer flake novo,
+#   padronizar `--test-threads=1` aqui antes de culpar o código.
+
+name: Rust Tests
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "tools/pe-info/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/rust-tests.yml"
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "tools/pe-info/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/rust-tests.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Sem relógio de parede nos testes: determinístico por padrão.
+  EMU_WALLCLOCK: ""
+
+jobs:
+  rust-tests:
+    name: fmt + clippy + test (x86)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust (stable + rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-tests-x86
+
+      # Driver Vulkan por software (lavapipe) para os testes de pixel do
+      # backend headless (`EMU_TEST_VULKAN`). Sem driver, os testes pulam.
+      - name: Instalar lavapipe (Vulkan por software)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
+
+      - name: cargo check --workspace
+        run: cargo check --workspace
+
+      # Contagem reproduzível de suítes/testes (RQ-21/ACHADO-056): o
+      # número vai no log do run para versionar no docs/progress.json.
+      - name: Contagem de testes (diagnóstico)
+        if: always()
+        run: cargo test --workspace 2>/dev/null | grep -c "^test " || true
