@@ -276,13 +276,46 @@ fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
             Err(e) => eprintln!("[mouse-script] falha ao ler {script}: {e}"),
         }
     }
-    match child.join() {
+    // Roteiro de gamepad (`EMU_PAD_SCRIPT=arquivo`): mesmo mecanismo do
+    // roteiro de mouse, para os botões/eixos do Virtual Gamepad — injeta
+    // no MESMO caminho do toque Android (JNI `nativeInput`/`nativeAxis`
+    // → `emu_input` → poll do núcleo). É a base da evidência headless do
+    // DirectInput real (`tests/dinput_probe.exe`, critérios A6/A9).
+    if let Ok(script) = std::env::var("EMU_PAD_SCRIPT") {
+        match std::fs::read_to_string(&script) {
+            Ok(text) => {
+                let events = parse_pad_script(&text);
+                eprintln!("[pad-script] {}: {} eventos", script, events.len());
+                std::thread::Builder::new()
+                    .name("pad-script".into())
+                    .spawn(move || run_pad_script(events))
+                    .map_err(|e| emu_api::EmuError::Internal(format!("thread: {e}")))?;
+            }
+            Err(e) => eprintln!("[pad-script] falha ao ler {script}: {e}"),
+        }
+    }
+    let result = match child.join() {
         Ok(r) => r,
         Err(_) => {
             eprintln!("erro: falha na thread de emulação");
             std::process::exit(6);
         }
+    };
+    // A9 (missão DirectInput): latência fim-a-fim injetação → leitura do
+    // guest, medida no caminho real (pad_latency_stats). O job do CI
+    // falha se mediana > 16 ms ou p99 > 40 ms.
+    if let Some((median_us, p99_us, n)) = emu_input::pad_latency_stats() {
+        eprintln!(
+            "[pad-latency] amostras={n} mediana_ms={:.3} p99_ms={:.3}",
+            median_us as f64 / 1000.0,
+            p99_us as f64 / 1000.0,
+        );
+        if median_us > 16_000 || p99_us > 40_000 {
+            eprintln!("[pad-latency] FALHA A9: acima do alvo (16 ms / 40 ms)");
+            std::process::exit(22);
+        }
     }
+    result
 }
 
 /// Um evento do roteiro de mouse: tempo (ms desde o início) e operação.
@@ -392,6 +425,105 @@ fn run_mouse_script(events: Vec<MouseScriptEvent>) {
         }
     }
     eprintln!("[mouse-script] roteiro concluído");
+}
+
+/// Um evento do roteiro de gamepad: tempo (ms desde o início) e operação.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadScriptEvent {
+    /// Momento do disparo, em ms desde o início do run.
+    pub at_ms: u64,
+    pub op: PadScriptOp,
+}
+
+/// Operação do roteiro de gamepad; espelha as chamadas JNI do toque
+/// (`nativeInput` para botões, `nativeAxis` para analógicos).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PadScriptOp {
+    /// Botão do Virtual Gamepad pressionado (`nativeInput(control, true)`).
+    Press(u32),
+    /// Botão liberado (`nativeInput(control, false)`).
+    Release(u32),
+    /// Analógico (`nativeAxis(stick, x, y)`) — valores em [-1, 1].
+    Axis(u32, f32, f32),
+}
+
+/// Parseia o roteiro de gamepad: uma linha `<ms> <op> [args...]` por
+/// evento, `#`/`//` comentam. `press <id>`, `release <id>`,
+/// `axis <0|1> <x> <y>` (x/y em [-1,1], NaN vira 0). Linhas inválidas são
+/// ignoradas com aviso no stderr — igual ao roteiro de mouse, um
+/// diagnóstico não pode abortar o run.
+pub fn parse_pad_script(text: &str) -> Vec<PadScriptEvent> {
+    let mut out = Vec::new();
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let at_ms: u64 = match it.next().and_then(|s| s.parse().ok()) {
+            Some(v) => v,
+            None => {
+                eprintln!("[pad-script] linha {}: ms inválido: {raw:?}", lineno + 1);
+                continue;
+            }
+        };
+        let op = match it.next() {
+            Some("press") | Some("release") => {
+                // O token da operação é o 2º campo; o id do botão o 3º.
+                match it.next().and_then(|s| s.parse::<u32>().ok()) {
+                    Some(id) => {
+                        if line.split_whitespace().nth(1) == Some("press") {
+                            Some(PadScriptOp::Press(id))
+                        } else {
+                            Some(PadScriptOp::Release(id))
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Some("axis") => match (it.next(), it.next(), it.next()) {
+                (Some(s), Some(x), Some(y)) => match (s.parse(), x.parse(), y.parse()) {
+                    (Ok(stick), Ok(x), Ok(y)) => Some(PadScriptOp::Axis(stick, x, y)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            other => {
+                eprintln!(
+                    "[pad-script] linha {}: op desconhecida {other:?}",
+                    lineno + 1
+                );
+                None
+            }
+        };
+        match op {
+            Some(op) => out.push(PadScriptEvent { at_ms, op }),
+            None => eprintln!("[pad-script] linha {}: ignorada: {raw:?}", lineno + 1),
+        }
+    }
+    out.sort_by_key(|e| e.at_ms);
+    out
+}
+
+/// Executa o roteiro de gamepad (mesma disciplina do mouse: sleep real,
+/// eventos em ordem; estado neutro no fim para nunca deixar botão preso —
+/// A10 da missão DirectInput).
+fn run_pad_script(events: Vec<PadScriptEvent>) {
+    let start = std::time::Instant::now();
+    for ev in events {
+        let due = start + std::time::Duration::from_millis(ev.at_ms);
+        if let Some(wait) = due.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        match ev.op {
+            PadScriptOp::Press(c) => emu_input::set_button(c, true),
+            PadScriptOp::Release(c) => emu_input::set_button(c, false),
+            PadScriptOp::Axis(stick, x, y) => emu_input::set_axis(stick, x, y),
+        }
+    }
+    // Fim do roteiro: solta tudo (o produtor "sai" — nunca botão preso).
+    emu_input::reset_pad_state();
+    eprintln!("[pad-script] roteiro concluído");
 }
 
 /// Diretório de trabalho para escritas quando o jogo roda de um ISO

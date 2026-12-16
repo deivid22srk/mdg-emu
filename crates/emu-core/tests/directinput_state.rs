@@ -513,7 +513,8 @@ fn get_device_info_writes_instance() {
     let mut guid = [0u8; 16];
     read_bytes(&m, OUT_ADDR + 4, &mut guid);
     assert_eq!(guid, GUID_SYS_KEYBOARD);
-    assert_eq!(m.mem.read_u32(OUT_ADDR + 36).unwrap(), 0x13);
+    // Layout REAL: dwDevType em +20 (o +36 era o layout invertido antigo).
+    assert_eq!(m.mem.read_u32(OUT_ADDR + 20).unwrap(), 0x13);
     // dwSize pequeno demais: DIERR_INVALIDPARAM.
     m.memory_write_u32(OUT_ADDR, 100).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0];

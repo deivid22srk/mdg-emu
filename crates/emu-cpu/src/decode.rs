@@ -3056,6 +3056,16 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 // FEMMS (0F 0E): igual a EMMS neste modelo (libera os 8
                 // registradores x87); sem ModRM.
                 0x0E => Insn::Emms,
+                // NOP longo (0F 1F /r): o padding de alinhamento dos PE
+                // compilados com toolchains modernos (clang/gcc ≥~2020
+                // emite `nopw %cs:0x0(...)`, `nopl` de até 9 bytes). É um
+                // no-op com ModRM — decodifica o ModRM só para consumir
+                // SIB/disp e acertar o tamanho da instrução.
+                0x1F => {
+                    let m = d.u8()?;
+                    let _ = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
+                    Insn::Nop
+                }
                 // prefetch (0F 0D) e prefetchnta/t0/t1/t2 (0F 18): no-ops
                 // (dica de cache; nunca falham, mesmo com endereço
                 // inválido). Formas reservadas do 0F 0D são tratadas como

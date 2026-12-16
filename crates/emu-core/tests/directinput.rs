@@ -105,10 +105,13 @@ fn read_instance(m: &emu_core::Machine, addr: u32) -> (u32, [u8; 16], u32, Strin
     for (i, b) in guid.iter_mut().enumerate() {
         *b = m.mem.read_u8(addr + 4 + i as u32).unwrap();
     }
-    let dev_type = m.mem.read_u32(addr + 36).unwrap();
+    // Layout REAL do `DIDEVICEINSTANCEA`: dwDevType em +20,
+    // tszInstanceName[260] em +24 (antes o teste codificava o layout
+    // invertido que o `did_instance` escrevia — bug corrigido na rodada).
+    let dev_type = m.mem.read_u32(addr + 20).unwrap();
     let mut name = Vec::new();
     for i in 0..260 {
-        let b = m.mem.read_u8(addr + 40 + i).unwrap();
+        let b = m.mem.read_u8(addr + 24 + i).unwrap();
         if b == 0 {
             break;
         }

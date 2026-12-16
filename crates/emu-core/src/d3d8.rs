@@ -2117,16 +2117,23 @@ fn dev_type_for_version(kind: u32, version: u32) -> u32 {
 /// Monta um `DIDEVICEINSTANCEA` (580 bytes) para um dispositivo.
 fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name: &str) -> [u8; 580] {
     let mut buf = [0u8; 580];
+    // Layout REAL do `DIDEVICEINSTANCEA` (`dinput.h`, 32 bits): dwSize(0),
+    // guidInstance(4), dwDevType(20), tszInstanceName[260](24), guidProduct
+    // (284), tszProductName[260](300), guidFFDriver(560), wUsagePage(576),
+    // wUsage(578) = 580. Antes o dwDevType ficava em +36 com o guidProduct
+    // em +20 (layout invertido) — o Madagascar lia só o guidInstance (+4,
+    // que já estava certo) e funcionava por sorte; o dinput_probe (A1) e
+    // qualquer jogo que leia dwDevType/nome quebrariam.
     buf[0..4].copy_from_slice(&DIDEVICEINSTANCE_SIZE.to_le_bytes());
-    buf[4..20].copy_from_slice(&guid);
-    buf[20..36].copy_from_slice(&guid); // guidProduct = guidInstance
-    buf[36..40].copy_from_slice(&dev_type.to_le_bytes());
+    buf[4..20].copy_from_slice(&guid); // guidInstance
+    buf[20..24].copy_from_slice(&dev_type.to_le_bytes()); // dwDevType
     let inst = instance_name.as_bytes();
     let n = inst.len().min(259);
-    buf[40..40 + n].copy_from_slice(&inst[..n]);
+    buf[24..24 + n].copy_from_slice(&inst[..n]); // tszInstanceName[260]
+    buf[284..300].copy_from_slice(&guid); // guidProduct = guidInstance
     let prod = product_name.as_bytes();
     let n = prod.len().min(259);
-    buf[300..300 + n].copy_from_slice(&prod[..n]);
+    buf[300..300 + n].copy_from_slice(&prod[..n]); // tszProductName[260]
     // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
     // (0x240/0x242) ficam zero.
     buf
@@ -2616,6 +2623,20 @@ fn diprop_id(guid: &[u8; 16]) -> Option<u32> {
     None
 }
 
+/// Identifica a propriedade do `SetProperty`/`GetProperty` no ABI REAL:
+/// `DIPROP_*` é `MAKEDIPROP(n)` = `(REFGUID)n` — o VALOR do ponteiro é o
+/// discriminante (Wine `dinput.h`: `#define DIPROP_RANGE MAKEDIPROP(4)`,
+/// comparado por identidade de ponteiro, nunca desreferenciado). Um jogo
+/// real passa o literal `4` e o emulador, se desreferenciar, lê memória
+/// no endereço 4 e faulta. Forma alternativa tolerada: ponteiro para uma
+/// struct GUID cujo primeiro DWORD é o id (1..26) e o resto zero.
+fn diprop_id_from_ptr(rguid: u32) -> Option<u32> {
+    if (1..=26).contains(&rguid) {
+        return Some(rguid);
+    }
+    None
+}
+
 /// Default real de uma propriedade DWORD quando o jogo nunca chamou
 /// `SetProperty` (`None` = propriedade não-DWORD: `DIPROP_RANGE` vive no
 /// mapa de ranges; `KEYNAME`/`VIDPID`/etc. não são suportadas).
@@ -2677,6 +2698,16 @@ static DI_BUFFERS: std::sync::LazyLock<
 static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(1);
 
+/// Um objeto do formato de dados (`DIOBJECTDATAFORMAT` parseado): offset
+/// no buffer de estado + família (botão / eixo relativo / POV / eixo ABS).
+#[derive(Debug, Clone, Copy)]
+struct DiFormatObj {
+    ofs: u32,
+    is_button: bool,
+    is_rel: bool,
+    is_pov: bool,
+}
+
 /// Formato de dados guardado por `SetDataFormat`: `(dwDataSize, objetos)`,
 /// onde cada objeto é `(dwOfs, é botão, é eixo relativo)` — botão lê 1 byte,
 /// eixo/POV lê 4 bytes LE no offset; eixo relativo (`DIDFT_RELAXIS`) tem a
@@ -2687,7 +2718,7 @@ static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
 /// da `dinput8.dll` não são exportados como dados — ver
 /// `di_parse_data_format`).
 static DI_DATA_FORMATS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, (u32, Vec<(u32, bool, bool)>)>>,
+    std::sync::Mutex<HashMap<Address, (u32, Vec<DiFormatObj>)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Lê o valor de um objeto do formato no buffer de estado vivo: botão =
@@ -2741,9 +2772,10 @@ fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
         Some((_, objs)) => objs.clone(),
         None => return,
     };
-    for &(ofs, is_button, is_rel) in objs.iter() {
+    for &obj in objs.iter() {
+        let DiFormatObj { ofs, is_button, is_rel, is_pov } = obj;
         let o = ofs as usize;
-        if is_button || is_rel || o + 4 > buf.len() {
+        if is_button || is_rel || is_pov || o + 4 > buf.len() {
             continue;
         }
         let dz = di_prop_set_dword(this, DIPROP_DEADZONE, ofs);
@@ -2942,7 +2974,7 @@ fn di_collect_buffered_from_state(m: &mut Machine, this: Address, state: &[u8]) 
     }
     let mapped: Vec<(u32, u32, bool, bool)> = objects
         .iter()
-        .map(|&(ofs, is_button, is_rel)| (ofs, ofs, is_button, is_rel))
+        .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
         .collect();
     di_collect_from_state(m, this, state, &mapped);
 }
@@ -3012,7 +3044,7 @@ fn di_deliver_mouse_edges(m: &mut Machine, this: Address) {
             match DI_DATA_FORMATS.lock().unwrap().get(&this) {
                 Some((_, objs)) => objs
                     .iter()
-                    .map(|&(ofs, b, r)| (ofs, ofs, b, r))
+                    .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
                     .collect(),
                 None => return,
             }
@@ -3087,7 +3119,7 @@ pub fn di_poll_buffered_devices(m: &mut Machine) {
 fn di_parse_data_format(
     m: &mut Machine,
     fmt: Address,
-) -> Option<(u32, Vec<(u32, bool, bool)>)> {
+) -> Option<(u32, Vec<DiFormatObj>)> {
     let mut head = [0u8; 24];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -3119,7 +3151,10 @@ fn di_parse_data_format(
         let family = dw_type & 0xFF;
         let is_button = matches!(family, 0x04 | 0x08 | 0x0C);
         let is_rel = family == 0x01;
-        objects.push((ofs, is_button, is_rel));
+        // POV (`DIDFT_POV` 0x10): valor de 4 bytes como os eixos, mas NÃO
+        // é eixo — props de RANGE/DEADZONE/SATURATION não se aplicam.
+        let is_pov = family == 0x10;
+        objects.push(DiFormatObj { ofs, is_button, is_rel, is_pov });
     }
     Some((dw_data_size, objects))
 }
@@ -3322,13 +3357,20 @@ fn di_get_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,
@@ -3385,13 +3427,20 @@ fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,

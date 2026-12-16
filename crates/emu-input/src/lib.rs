@@ -169,6 +169,42 @@ pub fn set_pad_output_mode(mode: PadOutputMode) {
     PAD_OUTPUT_MODE.store(mode as u8, Ordering::Relaxed);
 }
 
+/// Estatística de latência A9 (µs): `(mediana, p99, amostras)` desde o
+/// boot da sessão; `None` sem amostras. O emu-cli imprime como
+/// `[pad-latency]` no fim do run (o CI falha acima de 16 ms mediana /
+/// 40 ms p99).
+pub fn pad_latency_stats() -> Option<(u64, u64, usize)> {
+    let mut lat = PAD_LATENCY.lock().unwrap();
+    if lat.samples.is_empty() {
+        return None;
+    }
+    let mut sorted = lat.samples.clone();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let median = sorted[n / 2];
+    let p99 = sorted[(n * 99) / 100];
+    Some((median, p99, n))
+}
+
+fn pad_latency_mark_change() {
+    let mut lat = PAD_LATENCY.lock().unwrap();
+    if lat.pending.is_none() {
+        lat.pending = Some(std::time::Instant::now());
+    }
+}
+
+fn pad_latency_mark_read() {
+    let mut lat = PAD_LATENCY.lock().unwrap();
+    if let Some(t) = lat.pending.take() {
+        let us = u64::try_from(t.elapsed().as_micros()).unwrap_or(0);
+        // Teto sanatório: amostras absurdas (pausa do host) não são a
+        // latência do pipeline — descartadas acima de 1 s.
+        if us <= 1_000_000 && lat.samples.len() < 4096 {
+            lat.samples.push(us);
+        }
+    }
+}
+
 /// Modo de saída atual do gamepad.
 pub fn pad_output_mode() -> PadOutputMode {
     match PAD_OUTPUT_MODE.load(Ordering::Relaxed) {
@@ -181,6 +217,21 @@ pub fn pad_output_mode() -> PadOutputMode {
 /// desligou o gamepad na UI — o DirectInput não deve mais enumerar/
 /// aceitar o dispositivo (o jogo re-enumera; nunca botão preso).
 static PAD_PRESENT: AtomicBool = AtomicBool::new(true);
+
+/// A9 (missão DirectInput): latência fim-a-fim injetação → leitura do
+/// guest. Cada mudança no estado canônico (`set_button`/`set_axis`) marca
+/// o instante; a PRÓXIMA leitura de `joy_state_bytes` (o
+/// `GetDeviceState` do jogo) registra a distância em microssegundos — o
+/// caminho real do toque no Android até o jogo enxergar.
+static PAD_LATENCY: Mutex<PadLatency> = Mutex::new(PadLatency {
+    pending: None,
+    samples: Vec::new(),
+});
+
+struct PadLatency {
+    pending: Option<std::time::Instant>,
+    samples: Vec<u64>,
+}
 
 /// Define se o Virtual Gamepad está presente (ligado na UI).
 pub fn set_pad_present(present: bool) {
@@ -698,6 +749,7 @@ fn joy_axis(v: f32) -> i32 {
 /// `rgbButtons[0..12]` (`0x80` onde pressionado). Velocidades, acelerações,
 /// forças e sliders ficam zero (o jogo não os usa).
 pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
+    pad_latency_mark_read(); // A9: o guest acabou de ler o estado
     let left = axis(STICK_LEFT);
     let right = axis(STICK_RIGHT);
     let buttons = BUTTONS.lock().unwrap();
@@ -781,6 +833,7 @@ pub fn set_axis(stick: u32, x: f32, y: f32) {
     };
     sx.store(sanitize(x).to_bits(), Ordering::Relaxed);
     sy.store(sanitize(y).to_bits(), Ordering::Relaxed);
+    pad_latency_mark_change(); // A9: injetação do toque/roteiro
 }
 
 /// Lê os eixos de um analógico; (0, 0) para `stick` inválido.
@@ -801,6 +854,7 @@ pub fn axis(stick: u32) -> Axis {
 pub fn set_button(control: u32, pressed: bool) {
     if (control as usize) < BUTTON_COUNT {
         BUTTONS.lock().unwrap()[control as usize] = pressed;
+        pad_latency_mark_change(); // A9: injetação do toque/roteiro
     }
 }
 
