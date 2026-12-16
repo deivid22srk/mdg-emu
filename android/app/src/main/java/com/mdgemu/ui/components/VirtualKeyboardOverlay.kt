@@ -33,6 +33,7 @@ import com.mdgemu.KEYBOARD_AS_GAMEPAD_KEYS
 import com.mdgemu.R
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.KeyboardLayout
+import com.mdgemu.ui.theme.spacing
 import kotlin.math.roundToInt
 
 /**
