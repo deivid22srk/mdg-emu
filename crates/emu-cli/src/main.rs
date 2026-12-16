@@ -568,6 +568,23 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
     }
+    if let Ok(v) = std::env::var("EMU_WATCH_RANGE") {
+        let mut ranges = Vec::new();
+        for part in v.split(',') {
+            let mut it = part.split(':');
+            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                if let (Ok(s), Ok(e)) = (
+                    u32::from_str_radix(a.trim().trim_start_matches("0x"), 16),
+                    u32::from_str_radix(b.trim().trim_start_matches("0x"), 16),
+                ) {
+                    if e > s {
+                        ranges.push((s, e));
+                    }
+                }
+            }
+        }
+        machine.watch_ranges = ranges;
+    }
     if let Ok(v) = std::env::var("EMU_WATCH_VALUE") {
         machine.watch_value =
             u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();

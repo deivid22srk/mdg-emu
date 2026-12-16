@@ -3001,6 +3001,15 @@ pub struct Machine {
     /// (registradores/pilha/EIPs recentes) — ex.: o alvo de um salto para
     /// dado (`0x44bee87b` no load da missão do Nightfire).
     pub watch_value: Option<u32>,
+    /// Faixas vigiadas por página (`EMU_WATCH_RANGE=inicio:fim,...`): quando
+    /// a época de uma página da faixa muda, as dwords alteradas são
+    /// impressas (acha quem escreve numa região inteira, ex.: o
+    /// preenchimento de `Extra1MB` no load da missão).
+    pub watch_ranges: Vec<(u32, u32)>,
+    /// Snapshot das dwords de cada faixa vigiada (por índice da faixa).
+    pub watch_range_snaps: Vec<Vec<u32>>,
+    /// Época por página das faixas vigiadas.
+    pub watch_range_epochs: std::collections::HashMap<u32, u32>,
     /// Poke de diagnóstico com atraso: `(instruções, endereço, valor)` —
     /// escreve `valor` em `endereço` quando o contador de instruções
     /// desta chamada a `run()` atinge `instruções` (uma vez por entrada;
@@ -3966,6 +3975,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             watch_addrs: Vec::new(),
             watch_thunk_only: false,
             watch_value: None,
+            watch_ranges: Vec::new(),
+            watch_range_snaps: Vec::new(),
+            watch_range_epochs: std::collections::HashMap::new(),
             poke_at: Vec::new(),
             trap_entry: None,
             trap_start_insn: 0,
@@ -4608,11 +4620,93 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// `TlsSetValue` do HLE gravou. Sem isto ele lia `[0+idx*4]` e
     /// tomava fault de leitura em 0x0. Espelha no TEB principal e no
     /// `fs_base` corrente (threads do guest têm TEB próprio).
+    /// Watchpoints por faixa: se a época de uma página vigiada mudou,
+    /// imprime as dwords alteradas desde o snapshot anterior.
+    fn report_watch_ranges(&mut self) {
+        if self.watch_ranges.is_empty() {
+            return;
+        }
+        // Inicializa snapshots na primeira chamada.
+        if self.watch_range_snaps.is_empty() {
+            self.watch_range_snaps = self
+                .watch_ranges
+                .iter()
+                .map(|&(start, end)| {
+                    let words = ((end.saturating_sub(start)) / 4).max(1) as usize;
+                    (0..words)
+                        .map(|i| {
+                            self.mem
+                                .read_u32(start.wrapping_add((i as u32) * 4))
+                                .unwrap_or(0)
+                        })
+                        .collect()
+                })
+                .collect();
+            for &(start, end) in &self.watch_ranges {
+                let mut page = start & !0xFFF;
+                while page < end {
+                    let ep = self.mem.page_write_epoch(page);
+                    self.watch_range_epochs.insert(page, ep);
+                    page = page.wrapping_add(0x1000);
+                }
+            }
+            return;
+        }
+        let ranges = self.watch_ranges.clone();
+        for (ri, &(start, end)) in ranges.iter().enumerate() {
+            let mut page = start & !0xFFF;
+            while page < end {
+                let ep = self.mem.page_write_epoch(page);
+                let changed = self.watch_range_epochs.get(&page).copied() != Some(ep);
+                if changed {
+                    self.watch_range_epochs.insert(page, ep);
+                    let page_start = page.max(start);
+                    let page_end = (page + 0x1000).min(end);
+                    let mut a = page_start;
+                    while a < page_end {
+                        let idx = ((a - start) / 4) as usize;
+                        if let Ok(now) = self.mem.read_u32(a) {
+                            let old = self.watch_range_snaps[ri].get(idx).copied().unwrap_or(0);
+                            if now != old {
+                                eprintln!(
+                                    "WATCHRANGE {a:#010x}: {old:#010x} -> {now:#010x} (eip={:#010x} insn={})",
+                                    self.regs.eip, self.instructions
+                                );
+                                if self.watch_value == Some(now) {
+                                    let r = self.regs;
+                                    eprintln!(
+                                        "  [watch-value] regs eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x} esp={:#010x} thread={}",
+                                        r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp,
+                                        self.cur_thread
+                                    );
+                                    let mut st = String::new();
+                                    for i in 0..12 {
+                                        match self.mem.read_u32(r.esp.wrapping_add(i * 4)) {
+                                            Ok(v) => st.push_str(&format!("{v:08x} ")),
+                                            Err(_) => st.push_str("-------- "),
+                                        }
+                                    }
+                                    eprintln!("  [watch-value] stack[esp]: {st}");
+                                }
+                                if idx < self.watch_range_snaps[ri].len() {
+                                    self.watch_range_snaps[ri][idx] = now;
+                                }
+                            }
+                        }
+                        a = a.wrapping_add(4);
+                    }
+                }
+                page = page.wrapping_add(0x1000);
+            }
+        }
+    }
+
     /// Compara os watchpoints com os valores de antes do passo/bloco e
     /// imprime mudanças (com contexto quando o novo valor é um thunk HLE).
     /// Chamado no fim de cada passo do interpretador E nos caminhos JIT
     /// (que fazem `continue` antes do trecho do interpretador).
-    fn report_watch(&self, before: &[(u32, Option<u32>)], ctx: Option<&str>) {
+    fn report_watch(&mut self, before: &[(u32, Option<u32>)], ctx: Option<&str>) {
+        self.report_watch_ranges();
         for &(a, before_v) in before {
             if let Ok(after) = self.mem.read_u32(a) {
                 // Thunk *registrado* (alinhado e dentro da tabela densa),
