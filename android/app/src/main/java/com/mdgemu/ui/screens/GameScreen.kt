@@ -640,7 +640,7 @@ private fun GameErrorOverlay(
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
         ) {
             Column(Modifier.padding(MaterialTheme.spacing.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(40.dp))
+                Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(48.dp)) // Ícone de estado de erro (48dp — dimensão de componente, não espaçamento).
                 Spacer(Modifier.height(MaterialTheme.spacing.md))
                 Text(text = title, style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))

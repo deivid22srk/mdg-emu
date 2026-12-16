@@ -533,7 +533,7 @@ private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
             Icon(
                 Icons.Filled.Image,
                 contentDescription = null,
-                modifier = Modifier.size(32.dp), // Ícone do placeholder da capa (tamanho de ícone, não espaçamento).
+                modifier = Modifier.size(24.dp), // Ícone da tabela do Material 3 (default).
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
