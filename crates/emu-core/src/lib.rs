@@ -2938,6 +2938,15 @@ pub struct Machine {
     /// travas do guest (kernel32) eram no-op e o escalonador preemptava
     /// uma thread no meio da seção crítica da outra.
     pub critical_sections: std::collections::HashMap<Address, CriticalSectionState>,
+    /// Cliques por instrução (`EMU_CLICK_INSNS=insn:x:y:dur,...`): em
+    /// `insn`, posiciona o mouse e pressiona; `dur` instruções depois,
+    /// solta. Determinístico por contagem (o roteiro por tempo de parede
+    /// erra o alvo conforme a velocidade do host/JIT).
+    pub click_insns: Vec<(u64, i32, i32, u64)>,
+    /// Próximo clique por instrução a disparar.
+    pub click_next: usize,
+    /// Instrução em que o botão do clique corrente deve soltar.
+    pub click_up_at: Option<u64>,
     /// Relógio virtual em microssegundos.
     pub clock_micros: u64,
     /// Relógio ancorado no relógio de parede (modo tempo-real, Android):
@@ -3931,6 +3940,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             heap_limit: 0x4000_0000,
             tls: Vec::new(),
             critical_sections: std::collections::HashMap::new(),
+            click_insns: Vec::new(),
+            click_next: 0,
+            click_up_at: None,
             clock_micros: 0,
             wallclock,
             wall_anchor: if wallclock {
@@ -5281,6 +5293,20 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             if self.guest_insn != 0 {
                 executed += self.guest_insn;
                 self.guest_insn = 0;
+            }
+            // Cliques por instrução: movimento/botão via emu-input (o poll
+            // normal do loop posta as mensagens WM_* e o estado DI).
+            if self.click_up_at.is_some_and(|at| self.instructions >= at) {
+                emu_input::set_mouse_button(0, false);
+                self.click_up_at = None;
+            }
+            if let Some(&(at, x, y, dur)) = self.click_insns.get(self.click_next) {
+                if self.instructions >= at {
+                    emu_input::set_mouse_pos(x, y);
+                    emu_input::set_mouse_button(0, true);
+                    self.click_up_at = Some(self.instructions + dur);
+                    self.click_next += 1;
+                }
             }
             if self.prof_enabled {
                 self.dbg_iters += 1;

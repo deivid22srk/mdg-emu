@@ -726,6 +726,41 @@ unsafe fn chain_resolve_inner(
             return core::ptr::null_mut();
         }
         let target_eip = *array.add(8);
+        // Sonda de diagnóstico (`EMU_PROBE_EIP`): a primeira vez que uma
+        // cadeia resolve para o alvo, despeja registradores/pilha do guest.
+        // Pega a origem de saltos encadeados que o probe do despachante não
+        // vê (ex.: salto para .data no load da missão do Nightfire).
+        {
+            static PROBE_TARGET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+            static PROBE_DONE: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            let want = *PROBE_TARGET.get_or_init(|| {
+                std::env::var("EMU_PROBE_EIP")
+                    .ok()
+                    .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
+                    .unwrap_or(0)
+            });
+            if want != 0
+                && target_eip == want
+                && !PROBE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let g = |i: usize| *array.add(i);
+                eprintln!(
+                    "[probe-chain] alvo={target_eip:#010x} eax={:#010x} ecx={:#010x} edx={:#010x} ebx={:#010x} esp={:#010x} ebp={:#010x} esi={:#010x} edi={:#010x}",
+                    g(0), g(1), g(2), g(3), g(4), g(5), g(6), g(7)
+                );
+                let esp = g(4) as usize;
+                if esp < 0x40_0000 {
+                    let mut st = String::new();
+                    for i in 0..12 {
+                        let a = esp + i * 4;
+                        let v = *(_mem_base.add(a) as *const u32);
+                        st.push_str(&format!("{v:08x} "));
+                    }
+                    eprintln!("  [probe-chain] stack[esp]: {st}");
+                }
+            }
+        }
         // Época atual da página do alvo (0 sem tabela, nos testes) — usada
         // pelo cache abaixo e pela checagem de época do caminho lento.
         let cur_epoch = if !jit.epoch_table.is_null() {

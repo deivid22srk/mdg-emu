@@ -572,6 +572,26 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         machine.watch_value =
             u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
     }
+    // Cliques por instrução: `EMU_CLICK_INSNS=insn:x:y:dur[,insn:x:y:dur...]`
+    // (dur em instruções com o botão pressionado).
+    if let Ok(v) = std::env::var("EMU_CLICK_INSNS") {
+        let mut evs: Vec<(u64, i32, i32, u64)> = Vec::new();
+        for part in v.split(',') {
+            let nums: Vec<&str> = part.split(':').collect();
+            if nums.len() == 4 {
+                if let (Ok(at), Ok(x), Ok(y), Ok(dur)) = (
+                    nums[0].trim().parse::<u64>(),
+                    nums[1].trim().parse::<i32>(),
+                    nums[2].trim().parse::<i32>(),
+                    nums[3].trim().parse::<u64>(),
+                ) {
+                    evs.push((at, x, y, dur));
+                }
+            }
+        }
+        evs.sort();
+        machine.click_insns = evs;
+    }
     if std::env::var("EMU_WATCH_THUNK").is_ok() {
         machine.watch_thunk_only = true;
     }
