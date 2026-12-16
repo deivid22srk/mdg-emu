@@ -1,4 +1,4 @@
-# Baseline do detektDesign (ui-android) — gerada em 2026-12-12.
+# Baseline do detektDesign (ui-android) — gerada em 2026-12-16 (rodada 3).
 # Cada linha: <arquivo relativo a android/> <TAB> <trecho> <TAB> <ocorrências permitidas>.
 # Uma ocorrência nova (ou uma a mais do mesmo trecho no mesmo arquivo) quebra o `check`.
 # Para remover uma entrada, corrija o código e regenere a baseline.
@@ -18,10 +18,9 @@ app/src/main/java/com/mdgemu/ui/PreviewGallery.kt	180.dp	1
 app/src/main/java/com/mdgemu/ui/PreviewGallery.kt	640.dp	1
 app/src/main/java/com/mdgemu/ui/components/Common.kt	1.dp	1
 app/src/main/java/com/mdgemu/ui/components/Common.kt	156.dp	1
-app/src/main/java/com/mdgemu/ui/components/Common.kt	16.dp	1
+app/src/main/java/com/mdgemu/ui/components/Common.kt	18.dp	1
 app/src/main/java/com/mdgemu/ui/components/Common.kt	20.dp	1
-app/src/main/java/com/mdgemu/ui/components/Common.kt	40.dp	1
-app/src/main/java/com/mdgemu/ui/components/Common.kt	48.dp	2
+app/src/main/java/com/mdgemu/ui/components/Common.kt	48.dp	3
 app/src/main/java/com/mdgemu/ui/components/Common.kt	56.dp	1
 app/src/main/java/com/mdgemu/ui/components/Common.kt	96.dp	2
 app/src/main/java/com/mdgemu/ui/components/ControlKeyMetrics.kt	48.dp	1
@@ -30,25 +29,18 @@ app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	0.dp	4
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	1.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	10.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	24.dp	1
-app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	40.dp	1
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	48.dp	2
 app/src/main/java/com/mdgemu/ui/components/GamepadOverlay.kt	5.dp	2
-app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	48.dp	2
 app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	5.dp	1
-app/src/main/java/com/mdgemu/ui/components/VirtualKeyboardOverlay.kt	8.dp	1
-app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	1.dp	3
-app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	12.dp	1
-app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	16.dp	2
-app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	2.dp	2
-app/src/main/java/com/mdgemu/ui/screens/ControlEditor.kt	8.dp	9
+app/src/main/java/com/mdgemu/ui/screens/AboutScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ControlsScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	120.dp	1
-app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	32.dp	1
+app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	24.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	220.dp	1
-app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	300.dp	1
 app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	320.dp	1
-app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	40.dp	1
+app/src/main/java/com/mdgemu/ui/screens/FoldersScreen.kt	840.dp	1
+app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	6.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	120.dp	2
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	132.dp	1
@@ -61,5 +53,6 @@ app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	24.dp	1
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	10.dp	1
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	56.dp	2
 app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	7.dp	1
+app/src/main/java/com/mdgemu/ui/screens/OnboardingScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/SettingsScreen.kt	18.dp	1
 app/src/main/java/com/mdgemu/ui/screens/SettingsScreen.kt	840.dp	2

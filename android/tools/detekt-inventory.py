@@ -54,7 +54,7 @@ for path in sorted(SRC.rglob("*.kt")):
 mode = sys.argv[1] if len(sys.argv) > 1 else "list"
 if mode == "baseline":
     out = []
-    out.append("# Baseline do detektDesign (ui-android) — gerada em 2026-12-12.")
+    out.append("# Baseline do detektDesign (ui-android) — gerada em 2026-12-16 (rodada 3).")
     out.append("# Cada linha: <arquivo relativo a android/> <TAB> <trecho> <TAB> <ocorrências permitidas>.")
     out.append("# Uma ocorrência nova (ou uma a mais do mesmo trecho no mesmo arquivo) quebra o `check`.")
     out.append("# Para remover uma entrada, corrija o código e regenere a baseline.")
