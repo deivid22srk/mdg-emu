@@ -11,26 +11,21 @@ import android.os.LocaleList
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
@@ -47,14 +42,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -65,12 +56,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.net.toUri
@@ -89,6 +79,9 @@ import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ThemeModeButtonGroup
 import com.mdgemu.ui.components.ValueRow
+import com.mdgemu.ui.layout.MdgContentColumn
+import com.mdgemu.ui.layout.MdgScreenScaffold
+import com.mdgemu.ui.layout.SectionHeader
 import com.mdgemu.ui.theme.spacing
 
 /**
@@ -140,67 +133,91 @@ enum class SettingsCategory(
 }
 
 /**
- * Índice de Configurações: uma lista de categorias. Cada linha abre a tela
- * dedicada daquela categoria (rota própria), em vez de despejar tudo numa
- * única LazyColumn gigante.
+ * Agrupamento honesto das categorias do índice: aparência + vídeo são
+ * "como fica" (tema do app, resolução e driver do jogo); desempenho +
+ * controles são "como roda e como se joga" (CPU, FPS, controles na tela e
+ * gamepad); sistema + avançado são a manutenção do app (pasta, idioma,
+ * sobre, restaurar padrões, logs e diagnóstico). Nenhum grupo repete o
+ * nome de uma categoria que contém, e nem o [SettingsCategory.segment]
+ * nem as rotas mudam — só a apresentação do índice.
+ */
+private enum class SettingsGroup(
+    @StringRes val titleRes: Int,
+    val categories: List<SettingsCategory>,
+) {
+    LOOK(R.string.settings_section_look, listOf(SettingsCategory.APPEARANCE, SettingsCategory.VIDEO)),
+    PLAY(R.string.settings_section_play, listOf(SettingsCategory.PERFORMANCE, SettingsCategory.CONTROLS)),
+    MAINTENANCE(R.string.settings_section_system, listOf(SettingsCategory.SYSTEM, SettingsCategory.ADVANCED)),
+}
+
+/**
+ * Ícone dentro de um círculo tonal (secondaryContainer) no alvo de toque
+ * do tema. Usado pelas fileiras de categoria do índice e pelos itens do
+ * onboarding: o círculo dá peso de "tile" à fileira sem virar outro card.
+ * O tamanho é o token touchTarget (dimensão de componente da
+ * especificação), não um literal.
+ */
+@Composable
+internal fun TonalIconBadge(icon: ImageVector) {
+    Box(
+        modifier = Modifier
+            .size(MaterialTheme.spacing.touchTarget)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    }
+}
+
+/**
+ * Índice de Configurações: as categorias de [SettingsGroup] em blocos com
+ * cabeçalho ([SectionHeader]) e um cartão por grupo. O grupo é anunciado
+ * fora do cartão (TalkBack navega por headings) e cada fileira abre a tela
+ * dedicada da categoria (rota própria, inalterada).
  */
 @Composable
 fun SettingsScreen(onOpenCategory: (SettingsCategory) -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
         rememberTopAppBarState(),
     )
-
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.settings_title), modifier = Modifier.semantics { heading() }) },
-                subtitle = { Text(stringResource(R.string.settings_subtitle)) },
-                scrollBehavior = scrollBehavior,
-            )
-        },
+    MdgScreenScaffold(
+        title = stringResource(R.string.settings_title),
+        subtitle = stringResource(R.string.settings_subtitle),
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(inner),
-            contentAlignment = Alignment.TopCenter,
+        MdgContentColumn(
+            inner = inner,
+            scrollBehavior = scrollBehavior,
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionMd),
         ) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
-                contentPadding = PaddingValues(
-                    start = MaterialTheme.spacing.xl,
-                    end = MaterialTheme.spacing.xl,
-                    top = MaterialTheme.spacing.sm,
-                    bottom = MaterialTheme.spacing.sectionXl,
-                ),
-                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
-            ) {
-                item(key = "settings_categories") {
-                    SettingsCategoryList(onOpenCategory)
+            SettingsGroup.entries.forEach { group ->
+                // Cabeçalho colado ao cartão do grupo (respiro sm); o ritmo
+                // entre grupos é o sectionMd da coluna de conteúdo.
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
+                    SectionHeader(title = stringResource(group.titleRes))
+                    SectionCard {
+                        group.categories.forEachIndexed { index, category ->
+                            key(category.name) {
+                                ValueRow(
+                                    title = stringResource(category.titleRes),
+                                    value = "",
+                                    summary = stringResource(category.summaryRes),
+                                    leadingContent = { TonalIconBadge(icon = category.icon) },
+                                    trailingIcon = Icons.Filled.ChevronRight,
+                                    onClick = { onOpenCategory(category) },
+                                )
+                            }
+                            if (index != group.categories.lastIndex) {
+                                SettingsDivider()
+                            }
+                        }
+                    }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsCategoryList(onOpenCategory: (SettingsCategory) -> Unit) {
-    SectionCard {
-        val categories = SettingsCategory.entries
-        categories.forEachIndexed { index, category ->
-            key(category.name) {
-                ValueRow(
-                    title = stringResource(category.titleRes),
-                    value = "",
-                    summary = stringResource(category.summaryRes),
-                    leadingContent = {
-                        Icon(category.icon, contentDescription = null)
-                    },
-                    trailingIcon = Icons.Filled.ChevronRight,
-                    onClick = { onOpenCategory(category) },
-                )
-            }
-            if (index != categories.lastIndex) {
-                SettingsDivider()
             }
         }
     }
@@ -221,74 +238,44 @@ fun SettingsCategoryScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var diagnostic by remember { mutableStateOf<String?>(null) }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        rememberTopAppBarState(),
+    )
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(category.titleRes), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                        )
-                    }
-                },
-            )
-        },
+    MdgScreenScaffold(
+        title = stringResource(category.titleRes),
+        onBack = onBack,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(inner),
-            contentAlignment = Alignment.TopCenter,
+        MdgContentColumn(
+            inner = inner,
+            scrollBehavior = scrollBehavior,
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
         ) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 840.dp).fillMaxHeight(),
-                contentPadding = PaddingValues(
-                    start = MaterialTheme.spacing.xl,
-                    end = MaterialTheme.spacing.xl,
-                    top = MaterialTheme.spacing.sm,
-                    bottom = MaterialTheme.spacing.sectionXl,
-                ),
-                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
-            ) {
-                when (category) {
-                    SettingsCategory.APPEARANCE -> item(key = "appearance") {
-                        AppearanceSection(settings, viewModel)
-                    }
-                    SettingsCategory.PERFORMANCE -> item(key = "performance") {
-                        PerformanceSection(
-                            settings = settings,
-                            viewModel = viewModel,
-                            nativeConfig = viewModel.gameSession.nativeConfig,
-                        )
-                    }
-                    SettingsCategory.VIDEO -> item(key = "video") {
-                        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl)) {
-                            VideoSection(settings, viewModel)
-                            DriverSection(settings, viewModel)
-                        }
-                    }
-                    SettingsCategory.CONTROLS -> item(key = "controls") {
-                        ControlsSection(settings, viewModel, onOpenControls)
-                    }
-                    SettingsCategory.SYSTEM -> item(key = "system") {
-                        SystemSection(
-                            settings = settings,
-                            viewModel = viewModel,
-                            onOpenFolders = onOpenFolders,
-                            onOpenAbout = onOpenAbout,
-                            onLanguage = { showLanguageDialog = true },
-                        )
-                    }
-                    SettingsCategory.ADVANCED -> item(key = "advanced") {
-                        AdvancedSection(
-                            onRestoreDefaults = { showResetDialog = true },
-                            onOpenLogs = onOpenAbout,
-                            onDiagnostic = { diagnostic = runNativeDiagnostic(context, settings) },
-                        )
-                    }
+            when (category) {
+                SettingsCategory.APPEARANCE -> AppearanceSection(settings, viewModel)
+                SettingsCategory.PERFORMANCE -> PerformanceSection(
+                    settings = settings,
+                    viewModel = viewModel,
+                    nativeConfig = viewModel.gameSession.nativeConfig,
+                )
+                SettingsCategory.VIDEO -> {
+                    VideoSection(settings, viewModel)
+                    DriverSection(settings, viewModel)
                 }
+                SettingsCategory.CONTROLS -> ControlsSection(settings, viewModel, onOpenControls)
+                SettingsCategory.SYSTEM -> SystemSection(
+                    settings = settings,
+                    viewModel = viewModel,
+                    onOpenFolders = onOpenFolders,
+                    onOpenAbout = onOpenAbout,
+                    onLanguage = { showLanguageDialog = true },
+                )
+                SettingsCategory.ADVANCED -> AdvancedSection(
+                    onRestoreDefaults = { showResetDialog = true },
+                    onOpenLogs = onOpenAbout,
+                    onDiagnostic = { diagnostic = runNativeDiagnostic(context, settings) },
+                )
             }
         }
     }
@@ -703,7 +690,7 @@ private fun LanguageDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            // Alvo mínimo de toque (48dp, token do tema):
+                            // Alvo mínimo de toque (token do tema):
                             // minimumInteractiveComponentSize não existe
                             // neste BOM do Compose; sizeIn com o token é
                             // o equivalente exato.
