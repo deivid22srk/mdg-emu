@@ -90,12 +90,14 @@
     <string name="install_phase_finishing">Finalizando…</string>
     <string name="install_progress_bytes">%1$s de %2$s</string>
     <string name="install_progress_files">arquivos</string>
+    <string name="install_progress_summary">%1$s · %2$d/%3$d %4$s</string>
     <string name="install_done">%1$s instalado</string>
     <string name="install_failed_title">A instalação falhou</string>
 
     <!-- Conversão CUE/BIN para ISO -->
     <string name="convert_title">Converter para ISO</string>
     <string name="convert_button">Converter para ISO</string>
+    <string name="convert_button_iso">Recriar ISO (nome e capa)</string>
     <string name="convert_source_detected">Detectado: %1$s</string>
     <string name="convert_name_label">Nome do jogo</string>
     <string name="convert_name_hint">O nome vai dentro do ISO e aparece na biblioteca.</string>
@@ -409,6 +411,7 @@
     <string name="profiles_delete_title">Apagar perfil?</string>
     <string name="profiles_delete_body">O perfil %1$s será apagado. Se ele era o ativo, o Padrão volta a valer.</string>
     <string name="profiles_import">Importar</string>
+    <string name="profiles_export_default_name">perfil</string>
     <string name="profiles_export">Exportar</string>
     <string name="profiles_imported">Perfil importado.</string>
     <string name="profiles_import_error">Não consegui ler esse arquivo como perfil.</string>
@@ -444,6 +447,7 @@
     <string name="overlay_pause">Pausar</string>
     <string name="overlay_stats">Estatísticas</string>
     <string name="overlay_fps_format">FPS %1$d</string>
+    <string name="overlay_fps_resolution_format">FPS %1$d · %2$dx%3$d</string>
     <string name="overlay_detail_format">inst %1$s · %2$s</string>
     <string name="pause_quick_settings">Ajustes rápidos</string>
     <string name="stats_mode_jit">JIT</string>
@@ -468,6 +472,7 @@
     <string name="about_abis">ABIs do aparelho</string>
     <string name="about_device">%1$s %2$s</string>
     <string name="about_android">Android</string>
+    <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">O que o núcleo faz hoje</string>
     <string name="about_core_caps_body">JIT/interpretador, resolução interna, contador de instruções e limitação do laço. O backend Android de GPU e input ainda está em desenvolvimento.</string>
     <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, sem save states, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>

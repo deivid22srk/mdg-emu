@@ -169,6 +169,7 @@ fun ControlProfilesScreen(
     ) { inner ->
         // O conteúdo recebe o estado e os callbacks; o FAB e os diálogos
         // vivem nele para o teste de Compose alcançar tudo sem ViewModel.
+        val exportDefaultName = stringResource(R.string.profiles_export_default_name)
         ControlProfilesContent(
             profiles = profiles,
             activeProfileId = activeProfile?.id,
@@ -187,7 +188,7 @@ fun ControlProfilesScreen(
             onExportClick = { profile ->
                 exportPending = profile
                 exportLauncher.launch(
-                    profile.name.replace('/', '-').ifBlank { "perfil" } + ".json",
+                    profile.name.replace('/', '-').ifBlank { exportDefaultName } + ".json",
                 )
             },
             modifier = Modifier.padding(inner),

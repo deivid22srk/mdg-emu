@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 SettingsDivider()
                 ValueRow(
                     title = stringResource(R.string.about_android),
-                    value = "API ${Build.VERSION.SDK_INT}",
+                    value = stringResource(R.string.about_api_level, Build.VERSION.SDK_INT),
                     summary = Build.VERSION.RELEASE,
                 )
             }

@@ -244,7 +244,10 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             imageVector = if (fabExpanded) Icons.Filled.Close else Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.library_fab_add_folder),
+                            // O rótulo segue o estado: aberto, o botão fecha o menu.
+                            contentDescription = stringResource(
+                                if (fabExpanded) R.string.action_close else R.string.library_fab_add_folder,
+                            ),
                         )
                     }
                 },
@@ -500,7 +503,15 @@ private fun InstallableCard(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(onClick = onConvert) {
-                        Text(stringResource(R.string.convert_button))
+                        Text(
+                            stringResource(
+                                if (item.kind == InstallKind.ISO) {
+                                    R.string.convert_button_iso
+                                } else {
+                                    R.string.convert_button
+                                },
+                            ),
+                        )
                     }
                 }
             }
@@ -611,15 +622,24 @@ private fun InstallDialogs(state: InstallState, viewModel: AppViewModel) {
                         )
                         Spacer(Modifier.height(MaterialTheme.spacing.sm))
                         Text(
-                            text = stringResource(
-                                R.string.install_progress_bytes,
-                                GameInstaller.formatBytes(progress.writtenBytes),
-                                GameInstaller.formatBytes(progress.totalBytes),
-                            ) + if (progress.filesTotal > 0) {
-                                " · ${progress.filesDone}/${progress.filesTotal} " +
-                                    stringResource(R.string.install_progress_files)
+                            text = if (progress.filesTotal > 0) {
+                                stringResource(
+                                    R.string.install_progress_summary,
+                                    stringResource(
+                                        R.string.install_progress_bytes,
+                                        GameInstaller.formatBytes(progress.writtenBytes),
+                                        GameInstaller.formatBytes(progress.totalBytes),
+                                    ),
+                                    progress.filesDone,
+                                    progress.filesTotal,
+                                    stringResource(R.string.install_progress_files),
+                                )
                             } else {
-                                ""
+                                stringResource(
+                                    R.string.install_progress_bytes,
+                                    GameInstaller.formatBytes(progress.writtenBytes),
+                                    GameInstaller.formatBytes(progress.totalBytes),
+                                )
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

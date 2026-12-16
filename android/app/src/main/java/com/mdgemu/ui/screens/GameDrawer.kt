@@ -314,8 +314,12 @@ private fun DrawerHeader(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = stringResource(R.string.overlay_fps_format, stats.fps) +
-                " · ${surfaceWidth}x${surfaceHeight}",
+            text = stringResource(
+                R.string.overlay_fps_resolution_format,
+                stats.fps,
+                surfaceWidth,
+                surfaceHeight,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
