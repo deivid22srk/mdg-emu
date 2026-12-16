@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-05T12:08:21.997554-03:00",
-  "generatedEpoch": 1796483301,
+  "generatedAt": "2026-12-16T23:14:07.557023+00:00",
+  "generatedEpoch": 1797462847,
   "generator": "scripts/update_progress.py",
   "repo": "mdg-emu",
   "project": {
@@ -11,7 +11,7 @@
     "arch": "x86-32 -> AArch64",
     "graphics": "D3D8 sobre Vulkan (ash, WSI X11/Android)",
     "updateBasis": "sessão de correções de raiz no **recompilador JIT**",
-    "commitCount": 161,
+    "commitCount": 596,
     "crateCount": 20,
     "crates": [
       "emu-android-jni",
@@ -44,11 +44,11 @@
     "mode": "JIT",
     "jitActive": true,
     "divergences": 0,
-    "tests": 52,
+    "tests": 977,
     "testsSource": "código-fonte (#[test])",
     "clippyClean": true,
     "blocker": "Boot travado liberado por correções de x87 (fdivs virava fsubs e congelava o timer) e do DirectInput (Poll limpava 4 args em vez de 0, corrompia a pilha). O jogo agora carrega níveis/texturas e entra no traversal de cena; pode passar de 1B instruções sem fault. Falta throughput para terminar o carregamento e chegar a BeginScene/draws.",
-    "lastRun": "2026-12-05T12:08:21.997554-03:00"
+    "lastRun": "2026-12-16T23:14:07.557023+00:00"
   },
   "milestones": [
     {
@@ -428,6 +428,7 @@
     "D3D8",
     "Debug",
     "Docs",
+    "GPU",
     "HLE",
     "JIT",
     "Loader",
@@ -439,6 +440,2616 @@
     "Áudio"
   ],
   "commits": [
+    {
+      "hash": "fdb4998",
+      "date": "2026-12-16T23:08:16Z",
+      "message": "chore(repo): segredos/binários/out fora do git + LICENSE MIT + cargo-deny (ACHADO-055, ACHADO-053)",
+      "tag": "Core"
+    },
+    {
+      "hash": "eb858c0",
+      "date": "2026-12-16T23:03:22Z",
+      "message": "ci: job rust-tests (fmt/clippy/test/check) + veredito de áudio no validate-render (ACHADO-047)",
+      "tag": "CI"
+    },
+    {
+      "hash": "cb335c3",
+      "date": "2026-12-16T23:02:15Z",
+      "message": "style+lint: cargo clippy -D warnings limpo em todo o workspace + cargo fmt --all (prepara o gate do ACHADO-047)",
+      "tag": "Clippy"
+    },
+    {
+      "hash": "fcc1fa2",
+      "date": "2026-12-16T22:36:41Z",
+      "message": "fix(dsound,input): loop não congela no teto de write-cursor + testes contra a semântica real dos cursores (ACHADO-048)",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "8ef5e8e",
+      "date": "2026-12-16T19:47:34Z",
+      "message": "docs: análise de compatibilidade, performance e robustez com roadmap de implementação",
+      "tag": "Docs"
+    },
+    {
+      "hash": "3e57071",
+      "date": "2026-12-16T08:56:44-03:00",
+      "message": "feat(android): verificacao de atualizacao no GitHub + versao 0.0.1",
+      "tag": "Android"
+    },
+    {
+      "hash": "a58c674",
+      "date": "2026-12-16T08:19:03-03:00",
+      "message": "docs: README storefront with game screenshots + CONTRIBUTING",
+      "tag": "Docs"
+    },
+    {
+      "hash": "b6264e2",
+      "date": "2026-12-16T07:51:20Z",
+      "message": "fix(core): Sleep não adianta o relógio global com outra thread pronta",
+      "tag": "Core"
+    },
+    {
+      "hash": "40b5aa9",
+      "date": "2026-12-15T03:05:17Z",
+      "message": "diag(gpu): drawlog mostra intervalo xyuv dos quads RHW (costura x=767)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "d269adc",
+      "date": "2026-12-15T02:58:46Z",
+      "message": "feat(cli): EMU_SCREENSHOT_EVERY salva PNG por fatia de instrucoes (headless)",
+      "tag": "Core"
+    },
+    {
+      "hash": "ba11fc1",
+      "date": "2026-12-15T02:51:54Z",
+      "message": "fix(win32): EMU_MOUSE_CLICK aceita 256 alvos (capítulo 1 inteiro do Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "d51d253",
+      "date": "2026-12-15T22:16:43Z",
+      "message": "fix(dinput): GUID_SysKeyboard/SysMouse estavam trocados",
+      "tag": "Core"
+    },
+    {
+      "hash": "1fe8ba1",
+      "date": "2026-12-15T15:17:20Z",
+      "message": "fix(win32): ReadFile overlapped retorna ERROR_IO_PENDING (deadlock de job do Madagascar)",
+      "tag": "Core"
+    },
+    {
+      "hash": "41636fc",
+      "date": "2026-12-15T14:38:50Z",
+      "message": "fix(win32): layout correto do OVERLAPPED (Internal/Offset/hEvent) + ReadFileEx com seek",
+      "tag": "Core"
+    },
+    {
+      "hash": "90a5450",
+      "date": "2026-12-15T13:56:09Z",
+      "message": "fix(dsound): EAX slot 3 limpa 5 args (MSS) + cap write-cursor e write cursor adiantado",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "f12c07d",
+      "date": "2026-12-15T00:39:01Z",
+      "message": "fix(gpu): sampler honra MAG/MIN/ADDRESS do stage 0 (costura de tile do Bob Esponja)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "c88aa5b",
+      "date": "2026-12-14T21:23:30Z",
+      "message": "fix(win32): EMU_MOUSE_CLICK ganha botão direito/meio e arrasto (inventário do Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "12738f3",
+      "date": "2026-12-14T12:14:32Z",
+      "message": "pacing: relógio do guest ancorado no relógio de parede no Android (item 7.4)",
+      "tag": "Android"
+    },
+    {
+      "hash": "9ad3236",
+      "date": "2026-12-14T02:41:36Z",
+      "message": "fix(win32): limite de alvos do EMU_MOUSE_CLICK 8 -> 32 (roteiro do capitulo 1 do Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "0055d85",
+      "date": "2026-12-13T19:13:58Z",
+      "message": "fix(gdi): rasteriza texto no DIB section (atlas de fonte do Bob Esponja) + cursor da injeção",
+      "tag": "Core"
+    },
+    {
+      "hash": "ee569a9",
+      "date": "2026-12-13T21:49:05Z",
+      "message": "test: reset do gravador antes da fase de retarget",
+      "tag": "Core"
+    },
+    {
+      "hash": "66eb75f",
+      "date": "2026-12-13T21:43:18Z",
+      "message": "app: rótulo TOUCH_MOUSE nos perfis + acessibilidade do overlay",
+      "tag": "Core"
+    },
+    {
+      "hash": "73466c6",
+      "date": "2026-12-13T21:37:43Z",
+      "message": "app: ramos TOUCH_MOUSE nos when de perfil + imports/contexto do overlay",
+      "tag": "Core"
+    },
+    {
+      "hash": "8d66545",
+      "date": "2026-12-13T21:31:42Z",
+      "message": "app: limiares e alvos do mouse por toque nos tokens de spacing",
+      "tag": "CI"
+    },
+    {
+      "hash": "d50e34f",
+      "date": "2026-12-13T21:24:42Z",
+      "message": "docs: mouse por toque no README, STATUS e matriz de configurações",
+      "tag": "Docs"
+    },
+    {
+      "hash": "19cd902",
+      "date": "2026-12-13T21:23:51Z",
+      "message": "app: modo mouse por toque (trackpad/absoluto, cliques, arrasto, scroll)",
+      "tag": "Core"
+    },
+    {
+      "hash": "5fecf9e",
+      "date": "2026-12-13T21:23:51Z",
+      "message": "input: mouse por toque até o guest (fila de bordas + Win32 + DirectInput)",
+      "tag": "Core"
+    },
+    {
+      "hash": "80798ad",
+      "date": "2026-12-13T17:29:09Z",
+      "message": "fix(d3d8): CopyRects revive textura liberada + MANAGED nasce zerada + LockRect pBits no rect (Bob Esponja)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "4aa99b5",
+      "date": "2026-12-13T13:02:18Z",
+      "message": "fix(win32): clique tardio por insn (EMU_MOUSE_CLICK x,y,n,after) + GetKeyState(VK_LBUTTON) segue o botão (Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "9f5ed17",
+      "date": "2026-12-13T11:21:03Z",
+      "message": "fix(d3d8): Release liberta bits do guest; histograma de heap no status (Bob Esponja)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "103e9dc",
+      "date": "2026-12-13T10:20:07Z",
+      "message": "fix(win32): EMU_MOUSE_CLICK injeta clique de mouse via WM_MOUSEMOVE/LBUTTONDOWN (menu Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "7cd02e8",
+      "date": "2026-12-13T09:33:40Z",
+      "message": "fix(d3d8,gpu): FVF 0x104 + blit CopyRects->backbuffer (menu Bob Esponja)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "2b043b4",
+      "date": "2026-12-13T08:00:31Z",
+      "message": "fix(jit): traduz MMX no JIT (blitter do Bink, Bob Esponja)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "4378970",
+      "date": "2026-12-13T07:33:27Z",
+      "message": "fix(core): conta instruções executadas dentro do call_guest (livelock Bob Esponja)",
+      "tag": "Core"
+    },
+    {
+      "hash": "445d152",
+      "date": "2026-12-13T04:56:00Z",
+      "message": "feat(win32): implement SHGetSpecialFolderPathA (SpongeBob save path)",
+      "tag": "CI"
+    },
+    {
+      "hash": "cab36b5",
+      "date": "2026-12-13T05:35:13Z",
+      "message": "test(perf4-lneg): custo marginal em host insns por forma de acesso",
+      "tag": "Core"
+    },
+    {
+      "hash": "8ea4925",
+      "date": "2026-12-13T05:25:18Z",
+      "message": "diag(perf4-lneg): contadores dinamicos LNEG/LPOS_NO por cobertura do fold",
+      "tag": "Core"
+    },
+    {
+      "hash": "d78af0f",
+      "date": "2026-12-13T05:10:20Z",
+      "message": "chore(affinity): harness de medição + análise do log do celular",
+      "tag": "Core"
+    },
+    {
+      "hash": "8aa85dc",
+      "date": "2026-12-13T04:36:36Z",
+      "message": "test(affinity): corrige ordem dos núcleos na expectativa do resumo de CPU",
+      "tag": "Core"
+    },
+    {
+      "hash": "9235d43",
+      "date": "2026-12-13T04:31:20Z",
+      "message": "style(affinity): rustfmt nas linhas novas da frente",
+      "tag": "Core"
+    },
+    {
+      "hash": "d568fb9",
+      "date": "2026-12-13T04:30:08Z",
+      "message": "feat(android): nativeSetAffinity/nativeCpuStatus + log de CPU no stop",
+      "tag": "Android"
+    },
+    {
+      "hash": "b9cab11",
+      "date": "2026-12-13T04:30:03Z",
+      "message": "feat(affinity): EMU_AFFINITY fixa a thread do emulador via sched_setaffinity",
+      "tag": "Core"
+    },
+    {
+      "hash": "e1118b2",
+      "date": "2026-12-13T04:29:50Z",
+      "message": "diag(affinity): CpuStat conta migrações, resume por cluster e guarda resumo sozinho",
+      "tag": "Core"
+    },
+    {
+      "hash": "c62e5bc",
+      "date": "2026-12-13T04:35:20Z",
+      "message": "fix(perf4-resolves): elo p/ alvo regalloc remendado p/ o ptr",
+      "tag": "Core"
+    },
+    {
+      "hash": "4d4040f",
+      "date": "2026-12-13T04:19:14Z",
+      "message": "fix(perf4-resolves): elo recusado remendado p/ o RET",
+      "tag": "Core"
+    },
+    {
+      "hash": "2604831",
+      "date": "2026-12-13T03:55:56Z",
+      "message": "test(perf4-resolves): reprodução dos elos recusado e regalloc",
+      "tag": "Core"
+    },
+    {
+      "hash": "d21bc78",
+      "date": "2026-12-13T03:47:12Z",
+      "message": "chore(perf4-resolves): harness de medição (run.sh + decompose.py)",
+      "tag": "Core"
+    },
+    {
+      "hash": "693c6fc",
+      "date": "2026-12-13T03:56:06Z",
+      "message": "perf4(icache): tiers no placement PGO — top-20/100/500 em chunks separados",
+      "tag": "Core"
+    },
+    {
+      "hash": "4d92b9b",
+      "date": "2026-12-13T03:34:02Z",
+      "message": "perf4(icache): placement PGO — blocos quentes em chunk(s) dedicado(s)",
+      "tag": "Core"
+    },
+    {
+      "hash": "830e4ee",
+      "date": "2026-12-13T03:22:53Z",
+      "message": "diag(perf4-icache): histograma completo com ptr p/ analise de layout",
+      "tag": "Core"
+    },
+    {
+      "hash": "1b94a3a",
+      "date": "2026-12-13T03:08:43Z",
+      "message": "diag(perf4-icache): histograma de execucoes por bloco traduzido (EMU_BLOCKHIST)",
+      "tag": "Core"
+    },
+    {
+      "hash": "8fd5396",
+      "date": "2026-12-13T03:27:17Z",
+      "message": "fix(threads): switch immediately when the current thread returns to its sentinel",
+      "tag": "Threads"
+    },
+    {
+      "hash": "5c08a02",
+      "date": "2026-12-13T03:27:16Z",
+      "message": "fix(win32): post WM_ACTIVATEAPP before WM_ACTIVATE on app activation (SpongeBob)",
+      "tag": "Core"
+    },
+    {
+      "hash": "86826d9",
+      "date": "2026-12-13T03:18:58Z",
+      "message": "fix(perf4-lazyfpu): sync da FPU só quando a cadeia toca x87",
+      "tag": "x87"
+    },
+    {
+      "hash": "224447a",
+      "date": "2026-12-13T03:15:30Z",
+      "message": "chore(perf4-lazyfpu): harness de medição (run.sh + decompose.py)",
+      "tag": "Core"
+    },
+    {
+      "hash": "3968aac",
+      "date": "2026-12-13T03:15:25Z",
+      "message": "test(perf4-lazyfpu): teste de reprodução do sync lazy da FPU",
+      "tag": "Core"
+    },
+    {
+      "hash": "f890c12",
+      "date": "2026-12-13T02:40:02Z",
+      "message": "fix(win32): implement USER32 ClipCursor (SpongeBob blocker)",
+      "tag": "Core"
+    },
+    {
+      "hash": "c5ab902",
+      "date": "2026-12-13T02:18:10Z",
+      "message": "fix(perf3-labs): zera slots 120..=125 no zero seletivo do regsync",
+      "tag": "Core"
+    },
+    {
+      "hash": "1a6cadc",
+      "date": "2026-12-13T01:42:41Z",
+      "message": "test(perf3-labs): LABS R4 53 -> 51 no controle do ldr_imm",
+      "tag": "Core"
+    },
+    {
+      "hash": "ff2e4fa",
+      "date": "2026-12-13T01:42:27Z",
+      "message": "perf3(jit): loads/stores absolutos via ADD imediato + fold do EA",
+      "tag": "JIT"
+    },
+    {
+      "hash": "1670c67",
+      "date": "2026-12-13T01:31:48Z",
+      "message": "diag(perf3-labs): mix LABS por faixa de disp + contadores dinamicos",
+      "tag": "Core"
+    },
+    {
+      "hash": "eaf477a",
+      "date": "2026-12-13T02:23:36Z",
+      "message": "fix(win32): correct GDI stack arg counts and top-down DIBSection size",
+      "tag": "Core"
+    },
+    {
+      "hash": "f9bb0e4",
+      "date": "2026-12-13T01:15:41Z",
+      "message": "feat(win32): implement GDI32!SetTextAlign",
+      "tag": "Core"
+    },
+    {
+      "hash": "21f4aad",
+      "date": "2026-12-13T01:36:51Z",
+      "message": "fix(perf3-regsync): copia fisica da FPU + zero seletivo em regs_to_array",
+      "tag": "Core"
+    },
+    {
+      "hash": "b9ffa85",
+      "date": "2026-12-13T01:29:20Z",
+      "message": "fix(tests): ldr_imm espera +16 palavras do prologo do desvio inline",
+      "tag": "Core"
+    },
+    {
+      "hash": "55075d0",
+      "date": "2026-12-13T01:08:41Z",
+      "message": "fix(perf3-dispatch): desvio inline no SETUP p/ elo ja remendado",
+      "tag": "Core"
+    },
+    {
+      "hash": "d247f47",
+      "date": "2026-12-13T00:28:42Z",
+      "message": "diag(perf3-dispatch): kind do caminho rapido + estado do b em memoria + descartes",
+      "tag": "Core"
+    },
+    {
+      "hash": "749611e",
+      "date": "2026-12-13T00:17:28Z",
+      "message": "diag(perf3-dispatch): decomposição determinística de regsync + resolves",
+      "tag": "Core"
+    },
+    {
+      "hash": "ee719ab",
+      "date": "2026-12-13T00:58:06Z",
+      "message": "feat(win32): implement GDI32!AddFontResourceA / RemoveFontResourceA",
+      "tag": "Core"
+    },
+    {
+      "hash": "e6fb2d3",
+      "date": "2026-12-13T00:42:34Z",
+      "message": "perf3(jit): loads [reg+disp] positivo grande via LDR com offset imediato",
+      "tag": "JIT"
+    },
+    {
+      "hash": "145f60b",
+      "date": "2026-12-13T00:48:08Z",
+      "message": "feat(win32): implement KERNEL32!GlobalMemoryStatus",
+      "tag": "Core"
+    },
+    {
+      "hash": "f1bda3e",
+      "date": "2026-12-13T00:17:34Z",
+      "message": "fix(perf3): não recriar a swapchain em SUBOPTIMAL (só OUT_OF_DATE)",
+      "tag": "Core"
+    },
+    {
+      "hash": "0bb216c",
+      "date": "2026-12-13T00:07:46Z",
+      "message": "diag(perf3): hook EMU_VULKAN_FORCE_SUBOPTIMAL + contadores present_suboptimal/recreate_us_avg",
+      "tag": "Core"
+    },
+    {
+      "hash": "00f4eb4",
+      "date": "2026-12-13T00:36:25Z",
+      "message": "ci: remove windowInsets no-op da TopAppBar do editor (não compilava)",
+      "tag": "CI"
+    },
+    {
+      "hash": "6248487",
+      "date": "2026-12-13T00:22:33Z",
+      "message": "editor: canvas respeita a barra de navegacao em paisagem (D1)",
+      "tag": "Core"
+    },
+    {
+      "hash": "120278c",
+      "date": "2026-12-13T00:01:47Z",
+      "message": "editor: corrige links KDoc entre pacotes",
+      "tag": "Core"
+    },
+    {
+      "hash": "1587066",
+      "date": "2026-12-13T00:01:03Z",
+      "message": "editor: canvas em tela cheia com previa fiel ao overlay",
+      "tag": "Core"
+    },
+    {
+      "hash": "6b27890",
+      "date": "2026-12-12T23:59:55Z",
+      "message": "editor: ancoras do gamepad espelham o overlay em paisagem",
+      "tag": "Core"
+    },
+    {
+      "hash": "a535324",
+      "date": "2026-12-12T23:59:32Z",
+      "message": "editor: trava a orientacao em paisagem no fluxo do editor",
+      "tag": "Core"
+    },
+    {
+      "hash": "d3ca95c",
+      "date": "2026-12-12T23:46:01Z",
+      "message": "diag(perf3): contadores determinísticos de acesso à memória, pacing HLE, trinsn e amostragem de CPU no JNI",
+      "tag": "HLE"
+    },
+    {
+      "hash": "6d26ac1",
+      "date": "2026-12-12T20:31:22-03:00",
+      "message": "ci: adiciona library_search_hint_long ao locale padrão",
+      "tag": "CI"
+    },
+    {
+      "hash": "b1d5a31",
+      "date": "2026-12-12T23:25:40Z",
+      "message": "fix: resolveActiveProfile nao desce de nivel com id invalido",
+      "tag": "Core"
+    },
+    {
+      "hash": "1d792e6",
+      "date": "2026-12-12T23:18:12Z",
+      "message": "fix: renomeia 2 testes com .. no nome (ControlEditorLogicTest)",
+      "tag": "Core"
+    },
+    {
+      "hash": "8bac5e9",
+      "date": "2026-12-12T20:13:00-03:00",
+      "message": "ci: corrige 10 erros de compilação Kotlin do editor de controles",
+      "tag": "CI"
+    },
+    {
+      "hash": "d92882f",
+      "date": "2026-12-12T20:08:33-03:00",
+      "message": "ci: traduz details_no_game_body para o inglês",
+      "tag": "CI"
+    },
+    {
+      "hash": "b1f2ce0",
+      "date": "2026-12-12T23:08:21Z",
+      "message": "fix: recoloca o /** do comentario do mapeamento fisico em Settings.kt",
+      "tag": "Core"
+    },
+    {
+      "hash": "de2eced",
+      "date": "2026-12-12T23:04:47Z",
+      "message": "ui: controle fisico — deteccao por id, controle ativo, mapeamento e auto-hide (frente 4)",
+      "tag": "Core"
+    },
+    {
+      "hash": "a8d468d",
+      "date": "2026-12-12T22:42:56Z",
+      "message": "ui: controle físico — detecção por id, controle ativo, mapeamento e auto-hide",
+      "tag": "Core"
+    },
+    {
+      "hash": "ad14e58",
+      "date": "2026-12-12T23:02:51Z",
+      "message": "ui: canvas do editor em tela cheia + tela dedicada por controle (frente 3)",
+      "tag": "Core"
+    },
+    {
+      "hash": "13f67df",
+      "date": "2026-12-12T23:02:42Z",
+      "message": "ui: tela de perfis de controles + navegacao (frente 2)",
+      "tag": "Core"
+    },
+    {
+      "hash": "8907601",
+      "date": "2026-12-12T23:02:35Z",
+      "message": "ui: modelo de dados de perfis de controles (Winlator .icp) — frente 1",
+      "tag": "Core"
+    },
+    {
+      "hash": "781927d",
+      "date": "2026-12-12T20:01:05-03:00",
+      "message": "ci: suprime RestrictedApi no override de dispatchKeyEvent",
+      "tag": "CI"
+    },
+    {
+      "hash": "eb93002",
+      "date": "2026-12-12T22:44:09Z",
+      "message": "ui: evita falso positivo do detektDesign (variavel clean interpolada)",
+      "tag": "Core"
+    },
+    {
+      "hash": "25f3e86",
+      "date": "2026-12-12T22:43:30Z",
+      "message": "ui: tela de perfis de controles + navegacao (frente 2)",
+      "tag": "Core"
+    },
+    {
+      "hash": "a39920a",
+      "date": "2026-12-12T22:38:32Z",
+      "message": "ui: modelo de dados de perfis de controles (Winlator .icp)",
+      "tag": "Core"
+    },
+    {
+      "hash": "0074ab1",
+      "date": "2026-12-12T22:52:55Z",
+      "message": "ui: corrige frente 3 contra os 9 erros da reforma (rebase 6db45dd)",
+      "tag": "Core"
+    },
+    {
+      "hash": "266870a",
+      "date": "2026-12-12T22:51:30Z",
+      "message": "ui: canvas do editor em tela cheia + tela dedicada por controle (frente 3)",
+      "tag": "Core"
+    },
+    {
+      "hash": "6847992",
+      "date": "2026-12-12T22:47:19Z",
+      "message": "ui: lógica pura do editor de perfis + captura de ligação + MovePad compartilhado (WIP frente 3)",
+      "tag": "Core"
+    },
+    {
+      "hash": "78fd3ef",
+      "date": "2026-12-12T22:37:05Z",
+      "message": "perf(jit): LDUR/STUR para acessos 1/2 bytes + contadores [memmix]/[mmio]",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c3703e8",
+      "date": "2026-12-12T22:38:12Z",
+      "message": "audio: mixer por tempo virtual soma buffers em vez de serializar",
+      "tag": "Core"
+    },
+    {
+      "hash": "6db45dd",
+      "date": "2026-12-12T19:51:38-03:00",
+      "message": "ci: corrige 9 erros de compilação Kotlin da reforma de UI",
+      "tag": "CI"
+    },
+    {
+      "hash": "760440b",
+      "date": "2026-12-12T19:46:56-03:00",
+      "message": "ci: detektDesign acha a baseline e cobre o alvo 48dp",
+      "tag": "CI"
+    },
+    {
+      "hash": "05192e0",
+      "date": "2026-12-12T19:42:46-03:00",
+      "message": "ci: detektDesign compatível com configuration cache",
+      "tag": "CI"
+    },
+    {
+      "hash": "a6702a9",
+      "date": "2026-12-12T22:24:16Z",
+      "message": "ui: merge gamepad físico na UI + overlay auto-hide",
+      "tag": "Core"
+    },
+    {
+      "hash": "2725784",
+      "date": "2026-12-12T22:22:02Z",
+      "message": "ui: merge BackHandler/conversão/configurações + detektDesign",
+      "tag": "Core"
+    },
+    {
+      "hash": "5470bd4",
+      "date": "2026-12-12T22:21:59Z",
+      "message": "ui: merge acessibilidade + editor de controles",
+      "tag": "Core"
+    },
+    {
+      "hash": "2d18db5",
+      "date": "2026-12-12T22:21:58Z",
+      "message": "ui: merge reforma biblioteca + drawer + overlay",
+      "tag": "Core"
+    },
+    {
+      "hash": "bc70563",
+      "date": "2026-12-12T22:21:14Z",
+      "message": "a11y: editor sem arrastar, piso 48dp no overlay e semantica TalkBack",
+      "tag": "Core"
+    },
+    {
+      "hash": "8ee7e37",
+      "date": "2026-12-12T22:18:47Z",
+      "message": "ui(settings): BackHandler e confirmações em Conversão/Configurações/Onboarding + detektDesign",
+      "tag": "Core"
+    },
+    {
+      "hash": "de3328c",
+      "date": "2026-12-12T22:17:25Z",
+      "message": "ui(gamepad): gamepad físico opera a UI, overlay some com controle conectado",
+      "tag": "Core"
+    },
+    {
+      "hash": "506c9bb",
+      "date": "2026-12-12T22:15:01Z",
+      "message": "ui(library): reforma biblioteca + drawer + overlay",
+      "tag": "Core"
+    },
+    {
+      "hash": "72e4f83",
+      "date": "2026-12-12T21:39:51Z",
+      "message": "Input: contadores de entrega DirectInput (EMU_DI_STATS)",
+      "tag": "Core"
+    },
+    {
+      "hash": "e4dc472",
+      "date": "2026-12-12T20:54:31Z",
+      "message": "gpu: MODULATE de 1 passe passa a valer com blend ligado (fora do llvmpipe)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "8ea089a",
+      "date": "2026-12-12T20:25:29Z",
+      "message": "perf(hle): indice pre-construido no HleRegistry::resolve",
+      "tag": "HLE"
+    },
+    {
+      "hash": "edf55c3",
+      "date": "2026-12-12T20:12:16Z",
+      "message": "perf(thunks): lookup direto por indice denso em vez de HashMap",
+      "tag": "Core"
+    },
+    {
+      "hash": "abec0c6",
+      "date": "2026-12-12T20:50:32Z",
+      "message": "fix(audio): re-push de loop do DirectSound empurra o intervalo todo, nao so o estouro",
+      "tag": "Core"
+    },
+    {
+      "hash": "35cc912",
+      "date": "2026-12-12T18:59:18Z",
+      "message": "chore: Cargo.lock (emu-cli passa a depender de emu-audio)",
+      "tag": "Core"
+    },
+    {
+      "hash": "ed464f8",
+      "date": "2026-12-12T18:53:49Z",
+      "message": "audio: stats no CLI + teste de integracao portado",
+      "tag": "Core"
+    },
+    {
+      "hash": "75cd9b6",
+      "date": "2026-12-12T18:52:30Z",
+      "message": "audio: caminho Pull via Kotlin/AudioTrack (plano B do AAudio)",
+      "tag": "Core"
+    },
+    {
+      "hash": "86acace",
+      "date": "2026-12-12T18:51:27Z",
+      "message": "audio(android): AAudio robusto sobre o dlopen do celular",
+      "tag": "Android"
+    },
+    {
+      "hash": "a48a498",
+      "date": "2026-12-12T18:47:27Z",
+      "message": "audio: DuplicateSoundBuffer herda o PCM do original",
+      "tag": "Core"
+    },
+    {
+      "hash": "c3e8a50",
+      "date": "2026-12-12T18:45:02Z",
+      "message": "audio: GetCurrentPosition avanca com o relogio virtual (vpos no buffer)",
+      "tag": "Relógio"
+    },
+    {
+      "hash": "f92b94f",
+      "date": "2026-12-12T18:33:49Z",
+      "message": "Batman: segurar teclas do nome por 180 ms (era 60 ms)",
+      "tag": "Core"
+    },
+    {
+      "hash": "2fbea0a",
+      "date": "2026-12-12T18:18:54Z",
+      "message": "JIT x87: implementa fcomi/fucomi bit-exato (rodada 11)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "82a38c2",
+      "date": "2026-12-12T17:37:55Z",
+      "message": "JIT x87: implementa fprem/fprem1 bit-exato (rodada 10)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "16cc8b3",
+      "date": "2026-12-12T17:10:18Z",
+      "message": "JIT zero-interp rodada 9: fix setcc/cmov via EFLAGS de entrada (slot 9) — resíduo −806 fechado",
+      "tag": "JIT"
+    },
+    {
+      "hash": "16b4fd2",
+      "date": "2026-12-12T09:17:47Z",
+      "message": "JIT zero-interp rodada 5: trap-hit com args da pilha + disparo O(1) do EMU_MEM_DUMP_AT",
+      "tag": "JIT"
+    },
+    {
+      "hash": "86f3b2d",
+      "date": "2026-12-12T05:24:39Z",
+      "message": "JIT zero-interp rodada 4: ferramentas de bisseção (EMU_DROP_LOG, EMU_MEM_DUMP_AT/EIP, WATCH com insn)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "f0ab149",
+      "date": "2026-12-12T01:46:44Z",
+      "message": "JIT zero-interp rodada 4: bisseção por hash de estado (EMU_STATE_HASH)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "fbc5658",
+      "date": "2026-12-12T01:38:15Z",
+      "message": "JIT zero-interp rodada 3: replay transparente (undo log em todo bloco) + collect no lite",
+      "tag": "JIT"
+    },
+    {
+      "hash": "3e9d576",
+      "date": "2026-12-12T00:51:02Z",
+      "message": "JIT zero-interp rodada 3: verify noskip (lite, escopo pilha+TEB, collect)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "3a5f79c",
+      "date": "2026-12-11T22:44:29Z",
+      "message": "jit: EMMS, CPUID, PUSHF/POPF, PUSHA/POPA no JIT (rodada 2, prioridade 2)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "9379ff4",
+      "date": "2026-12-11T22:26:41Z",
+      "message": "jit: pre-scan nao para no primeiro jcc — SSE apos jcc carregava XMM zerado (fix divergencia Antz 1B)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "ab532ef",
+      "date": "2026-12-11T22:13:55Z",
+      "message": "jit: KIND_SAHF — sahf grava metadados p/ flags_to_x86 (fix divergência Antz)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "0d985b5",
+      "date": "2026-12-11T21:15:26Z",
+      "message": "jit: transcendentais nao podem deixar NZCV vivo (fix da divergencia Antz)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "8f88ece",
+      "date": "2026-12-11T20:44:20Z",
+      "message": "jit: traduz movq MMX, xchg e transcendentais x87 via libm",
+      "tag": "JIT"
+    },
+    {
+      "hash": "b41911c",
+      "date": "2026-12-12T14:40:43-03:00",
+      "message": "perf(prof): decompor loop_pre/mem; EA disp medido negativo e revertido",
+      "tag": "Core"
+    },
+    {
+      "hash": "1885a28",
+      "date": "2026-12-12T14:09:41-03:00",
+      "message": "perf(jit): decompor native e cachear sucessos do resolvedor",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c26b8f5",
+      "date": "2026-12-12T13:38:49-03:00",
+      "message": "fix(jit): prescan nao para no jcc — XMM vivo nao e mais zerado",
+      "tag": "JIT"
+    },
+    {
+      "hash": "118c796",
+      "date": "2026-12-12T13:07:00-03:00",
+      "message": "perf(gpu): world_view em push constants quando maxPush>=136",
+      "tag": "GPU"
+    },
+    {
+      "hash": "ffc4d3b",
+      "date": "2026-12-12T12:57:41-03:00",
+      "message": "perf(gpu): medir decomposicao do recloop (bindseg/drawseg/set0/set1)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "92e6f05",
+      "date": "2026-12-12T12:48:48-03:00",
+      "message": "docs(perf): batching de transcendentais x87 medido neutro e revertido",
+      "tag": "Docs"
+    },
+    {
+      "hash": "3a2ee3f",
+      "date": "2026-12-12T12:39:37-03:00",
+      "message": "perf(gpu): medir decomposicao Present/record (cmd/qsubmit/binds)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "863865e",
+      "date": "2026-12-12T12:33:02-03:00",
+      "message": "perf(gpu): cache de snapshots em dois niveis (evict O(entradas do buffer))",
+      "tag": "GPU"
+    },
+    {
+      "hash": "98361eb",
+      "date": "2026-12-12T12:15:31-03:00",
+      "message": "feat(audio): corrige audio mudo com sink global, wiring DirectSound e AAudio",
+      "tag": "Core"
+    },
+    {
+      "hash": "5ed2afe",
+      "date": "2026-12-11T16:59:10-03:00",
+      "message": "docs(perf): registro de parada do Round 10 (sync final)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "a35772e",
+      "date": "2026-12-11T16:33:51-03:00",
+      "message": "perf(gpu): mapping persistente de VB/IB (snapshot sem map/unmap por miss)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "93d67fd",
+      "date": "2026-12-11T16:10:28-03:00",
+      "message": "perf(cpu): medir decomposicao da submissao GPU/HLE (Device71/present)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "1a651f3",
+      "date": "2026-12-11T15:59:04-03:00",
+      "message": "perf(cpu): sync de XMM/MM no prologo do bloco SSE (lazy pos-despacho)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "d1f0c5d",
+      "date": "2026-12-11T15:43:11-03:00",
+      "message": "perf(cpu): medir residuo pos-despacho/glue e custo real do regsync",
+      "tag": "Core"
+    },
+    {
+      "hash": "321e155",
+      "date": "2026-12-11T15:31:28-03:00",
+      "message": "perf(cpu): skip do collect vazio do watch + guarda de timers no loop",
+      "tag": "Core"
+    },
+    {
+      "hash": "01014d9",
+      "date": "2026-12-11T15:24:12-03:00",
+      "message": "perf(cpu): medir decomposicao do loop_other e do gap jit-runblock",
+      "tag": "JIT"
+    },
+    {
+      "hash": "8e30caf",
+      "date": "2026-12-11T15:07:03-03:00",
+      "message": "perf(cpu): lazy FPU sync medido e revertido (saldo negativo)",
+      "tag": "Core"
+    },
+    {
+      "hash": "4e0ba0c",
+      "date": "2026-12-11T14:57:50-03:00",
+      "message": "perf(cpu): medir custo do sync de FPU por despacho (contadores+timer)",
+      "tag": "Core"
+    },
+    {
+      "hash": "b7f3318",
+      "date": "2026-12-11T14:51:23-03:00",
+      "message": "perf(cpu): shifts de 8 bits nativos (SHL/SHR/SAR r/m8) + re-medicao",
+      "tag": "Core"
+    },
+    {
+      "hash": "df43c28",
+      "date": "2026-12-11T14:37:58-03:00",
+      "message": "perf(cpu): REPNE SCASB / REPE CMPSB nativos (f2:ae/f3:a6) + detalhe F2/F3",
+      "tag": "Core"
+    },
+    {
+      "hash": "a9c9652",
+      "date": "2026-12-11T14:23:07-03:00",
+      "message": "fix(input): analogico->setas c/ histerese, POV do D-pad, reset no pause/stop, releases atravessam o portao e digitar nome via IME",
+      "tag": "Core"
+    },
+    {
+      "hash": "69d580a",
+      "date": "2026-12-11T13:49:29-03:00",
+      "message": "perf(cpu): MUL/IMUL/DIV 1-operando nativos (f7:4/5/6)",
+      "tag": "Core"
+    },
+    {
+      "hash": "707357f",
+      "date": "2026-12-11T13:25:11-03:00",
+      "message": "perf(cpu): IDIV nativo no JIT (f7:7 SDIV espelhando interpretador)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "35d59f3",
+      "date": "2026-12-11T13:11:45-03:00",
+      "message": "perf(cpu): shift por CL nativo no JIT (SHL/SHR/SAR por %cl)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "398d026",
+      "date": "2026-12-11T12:58:18-03:00",
+      "message": "perf(cpu): resolve_cache 4096 + contador rfast (overhead decomposicao)",
+      "tag": "Core"
+    },
+    {
+      "hash": "3ef77f9",
+      "date": "2026-12-11T12:43:27-03:00",
+      "message": "perf(cpu): formas 66 (shift16/movzx16) no JIT + fix fcsel + OPSTATS detalhado",
+      "tag": "JIT"
+    },
+    {
+      "hash": "17fea2a",
+      "date": "2026-12-11T12:03:54-03:00",
+      "message": "perf(cpu): call_guest usa o JIT; INC/DEC no materialize_jcc",
+      "tag": "JIT"
+    },
+    {
+      "hash": "cde8d51",
+      "date": "2026-12-11T11:39:18-03:00",
+      "message": "perf(gpu): push constants 72B + UBO dinamico p/ world_view",
+      "tag": "GPU"
+    },
+    {
+      "hash": "09fa014",
+      "date": "2026-12-11T11:16:22-03:00",
+      "message": "perf(gpu): 2 frames em voo (cmd/fence/semafos/scratch por slot)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "19fae8e",
+      "date": "2026-12-11T10:47:22-03:00",
+      "message": "docs(STATUS): comparacao Antz vs PS2 - rodas/fumaca sao assets PC",
+      "tag": "Docs"
+    },
+    {
+      "hash": "cb5b444",
+      "date": "2026-12-11T09:13:12-03:00",
+      "message": "fix(gpu): caminho CPU do transform quebrava interpolacao perspectiva",
+      "tag": "GPU"
+    },
+    {
+      "hash": "ef52473",
+      "date": "2026-12-11T07:21:11-03:00",
+      "message": "fix(gpu): passe readback LOAD-cor/CLEAR-depth + correcoes da revisao",
+      "tag": "SSE"
+    },
+    {
+      "hash": "4ca3e67",
+      "date": "2026-12-11T06:53:45-03:00",
+      "message": "perf(gpu): staging em anel, mips em 1 submit, pool com free",
+      "tag": "GPU"
+    },
+    {
+      "hash": "8e3dd01",
+      "date": "2026-12-11T06:46:22-03:00",
+      "message": "feat(gpu): ASTC p/ Mali + pipeline cache + MODULATE 1 passe + caps 1.1",
+      "tag": "SSE"
+    },
+    {
+      "hash": "bc3d05f",
+      "date": "2026-12-11T06:17:00-03:00",
+      "message": "docs(STATUS): gate do Batman = mascara de input do behaviour",
+      "tag": "Docs"
+    },
+    {
+      "hash": "e237657",
+      "date": "2026-12-11T06:14:49-03:00",
+      "message": "docs(STATUS): relogio do Batman avanca; gate e ativacao do menu",
+      "tag": "Docs"
+    },
+    {
+      "hash": "846b788",
+      "date": "2026-12-11T06:04:18-03:00",
+      "message": "docs(STATUS): A/B do JIT - regalloc/guards neutros, custo difuso",
+      "tag": "JIT"
+    },
+    {
+      "hash": "15454dd",
+      "date": "2026-12-11T06:03:27-03:00",
+      "message": "docs(STATUS): FSM pos-save do Batman mapeada ate o gate de tempo",
+      "tag": "Docs"
+    },
+    {
+      "hash": "0194942",
+      "date": "2026-12-11T05:52:38-03:00",
+      "message": "docs(STATUS): Batman preso na FSM de menus pos-save (tick CAIMenu)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "085c8e6",
+      "date": "2026-12-11T05:38:04-03:00",
+      "message": "fix(android): driver AdrenoTools/Turnip realmente carrega",
+      "tag": "Android"
+    },
+    {
+      "hash": "0117181",
+      "date": "2026-12-11T05:26:27-03:00",
+      "message": "feat(win32): SleepEx (retorna WAIT_TIMEOUT, sem APCs pendentes)",
+      "tag": "Core"
+    },
+    {
+      "hash": "3143148",
+      "date": "2026-12-11T04:54:05-03:00",
+      "message": "fix(win32): ReadFile overlapped sinaliza o evento ao completar",
+      "tag": "Core"
+    },
+    {
+      "hash": "47e8cba",
+      "date": "2026-12-11T03:21:50-03:00",
+      "message": "fix(mmio): MapViewOfFile rele o arquivo (sem snapshot stale)",
+      "tag": "Core"
+    },
+    {
+      "hash": "38878fc",
+      "date": "2026-12-11T02:54:25-03:00",
+      "message": "fix(win32): WriteFile honra OVERLAPPED (seek + evento)",
+      "tag": "Core"
+    },
+    {
+      "hash": "1e31fed",
+      "date": "2026-12-11T01:28:05-03:00",
+      "message": "chore(core): remove prints de debug do timer de diagnostico",
+      "tag": "Debug"
+    },
+    {
+      "hash": "5e6b7b7",
+      "date": "2026-12-11T01:27:01-03:00",
+      "message": "fix(input): WM_KEYDOWN/UP com scan code no lParam",
+      "tag": "Core"
+    },
+    {
+      "hash": "fa08df3",
+      "date": "2026-12-11T00:57:19-03:00",
+      "message": "docs(STATUS): diagnostico input Batman (zero poll DI, nome via mensagens)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "878685a",
+      "date": "2026-12-11T00:41:38-03:00",
+      "message": "docs(STATUS): Batman navega idioma/nome; poll DI e WM_CHAR",
+      "tag": "Docs"
+    },
+    {
+      "hash": "93338c4",
+      "date": "2026-12-11T00:41:38-03:00",
+      "message": "fix(input): poll buffered DI + WM_KEYDOWN/CHAR dos fake keys",
+      "tag": "Core"
+    },
+    {
+      "hash": "7f03769",
+      "date": "2026-12-11T00:04:04-03:00",
+      "message": "fix(gpu): RHW com z<0.5 era clipado - emitir z em [0,1]",
+      "tag": "GPU"
+    },
+    {
+      "hash": "252df7d",
+      "date": "2026-12-10T23:31:04-03:00",
+      "message": "docs(STATUS): perfil fino pos-merge e achados do Batman",
+      "tag": "Docs"
+    },
+    {
+      "hash": "8d5f810",
+      "date": "2026-12-10T23:31:04-03:00",
+      "message": "prof(gpu): sub-timers range (draw_vb_range) e pipeline (pipeline_for)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "ac21570",
+      "date": "2026-12-10T22:51:42-03:00",
+      "message": "docs(STATUS): sondagem BATMAN.iso - carrega e renderiza, preso em loading",
+      "tag": "Docs"
+    },
+    {
+      "hash": "d625c77",
+      "date": "2026-12-10T22:04:48-03:00",
+      "message": "chore(d3d8): log do CreateDevice inclui out/adapter/flags",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "c12410a",
+      "date": "2026-12-10T22:03:48-03:00",
+      "message": "docs(STATUS): sessao cube RHHW, crash Antz e letterbox",
+      "tag": "Docs"
+    },
+    {
+      "hash": "4a72f23",
+      "date": "2026-12-10T21:59:58-03:00",
+      "message": "fix(gpu): present com letterbox em vez de esticar a tela",
+      "tag": "GPU"
+    },
+    {
+      "hash": "e38ea52",
+      "date": "2026-12-10T21:58:28-03:00",
+      "message": "fix(mmio): WAV ausente ganha fallback silencioso em vez de null",
+      "tag": "CI"
+    },
+    {
+      "hash": "f85ce99",
+      "date": "2026-12-10T21:38:07-03:00",
+      "message": "fix(gpu): cubo via RHW amostra a direcao real do vertice",
+      "tag": "GPU"
+    },
+    {
+      "hash": "c628daa",
+      "date": "2026-12-10T20:43:45-03:00",
+      "message": "Merge branch 'master' into work/rendering-perfect",
+      "tag": "Core"
+    },
+    {
+      "hash": "135799a",
+      "date": "2026-12-10T20:28:48-03:00",
+      "message": "feat: instalacao de jogos via BIN/CUE + setups (HLE/VFS)",
+      "tag": "VFS"
+    },
+    {
+      "hash": "d466169",
+      "date": "2026-12-10T17:57:55-03:00",
+      "message": "test(gpu): testes de device verdes no Turnip",
+      "tag": "GPU"
+    },
+    {
+      "hash": "04050a2",
+      "date": "2026-12-10T17:42:19-03:00",
+      "message": "fix(gpu): staging de upload aposenta ate a fence (use-after-free)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "a88a59e",
+      "date": "2026-12-10T17:13:46-03:00",
+      "message": "test(gpu): cobre uv_dim=3 no teste estrutural do transform_vs",
+      "tag": "GPU"
+    },
+    {
+      "hash": "a10dfd9",
+      "date": "2026-12-10T17:05:56-03:00",
+      "message": "feat(gpu): VS p/ texturas cubo/volume (tex_dim=3)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "98523e3",
+      "date": "2026-12-10T16:48:10-03:00",
+      "message": "feat(gpu): cadeia mip gerada p/ texturas de nivel unico",
+      "tag": "GPU"
+    },
+    {
+      "hash": "e791c60",
+      "date": "2026-12-10T16:37:09-03:00",
+      "message": "docs: linha P8 do README atualizada",
+      "tag": "Docs"
+    },
+    {
+      "hash": "98217ec",
+      "date": "2026-12-10T16:36:41-03:00",
+      "message": "feat(gpu): suporte a paletas P8 (conversao no upload + reconversao)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "4180a32",
+      "date": "2026-12-10T16:22:17-03:00",
+      "message": "docs: atualiza estado da renderizacao (VS/mips/DXT/depth) no README/STATUS",
+      "tag": "Docs"
+    },
+    {
+      "hash": "cb094ac",
+      "date": "2026-12-10T16:21:17-03:00",
+      "message": "feat(gpu): VS RHW p/ draws 0x144 (upload vira memcpy puro)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "f749d66",
+      "date": "2026-12-10T16:11:37-03:00",
+      "message": "feat(gpu): decodificacao DXT1/3/5 no upload de texturas",
+      "tag": "GPU"
+    },
+    {
+      "hash": "8b53bc8",
+      "date": "2026-12-10T16:04:40-03:00",
+      "message": "feat(gpu): TCI completo no VS (toda geometria XYZ na GPU)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "100557b",
+      "date": "2026-12-10T15:39:24-03:00",
+      "message": "feat(gpu): VS p/ 0x112/0x152, profundidade unificada e mipmaps",
+      "tag": "GPU"
+    },
+    {
+      "hash": "8fa5a20",
+      "date": "2026-12-10T15:21:49-03:00",
+      "message": "feat(gpu): transformacao na GPU (VS + push constants) p/ FVF XYZ",
+      "tag": "GPU"
+    },
+    {
+      "hash": "4d26c2e",
+      "date": "2026-12-10T14:12:44-03:00",
+      "message": "perf(gpu): fusao de draws consecutivos nao-indexados + sub-timers",
+      "tag": "GPU"
+    },
+    {
+      "hash": "c38ed45",
+      "date": "2026-12-10T14:01:30-03:00",
+      "message": "perf(jit): contador so em X23 (fault via ucontext) + copy-out XMM seletivo",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c57aac0",
+      "date": "2026-12-10T13:49:43-03:00",
+      "message": "feat(hle): modulos comctl32, ddraw, wsock32 e oleaut32",
+      "tag": "HLE"
+    },
+    {
+      "hash": "c1b3b59",
+      "date": "2026-12-10T13:44:19-03:00",
+      "message": "perf(jit): contador da cadeia em X23 e EIP so nas saidas",
+      "tag": "JIT"
+    },
+    {
+      "hash": "8489d74",
+      "date": "2026-12-10T13:24:06-03:00",
+      "message": "perf(jit): guarda de fault de 1 insn (marcador movz + lookup por PC)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c166174",
+      "date": "2026-12-10T13:19:50-03:00",
+      "message": "perf(jit): cache de base/indice de EA em X15/X16",
+      "tag": "JIT"
+    },
+    {
+      "hash": "e0986d9",
+      "date": "2026-12-10T13:14:48-03:00",
+      "message": "fix(jit): spill do regalloc antes do b antecipado da cadeia",
+      "tag": "JIT"
+    },
+    {
+      "hash": "8b49bf4",
+      "date": "2026-12-10T13:10:45-03:00",
+      "message": "perf(jit): DCE de metadados de flags via lookahead",
+      "tag": "JIT"
+    },
+    {
+      "hash": "18155c7",
+      "date": "2026-12-10T13:06:04-03:00",
+      "message": "perf(core): Jit em Box no Machine (fim do memcpy por despacho)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "00e5215",
+      "date": "2026-12-10T13:01:55-03:00",
+      "message": "perf(jit): hop de cadeia remendado em 4 instruções",
+      "tag": "JIT"
+    },
+    {
+      "hash": "06d82a2",
+      "date": "2026-12-10T12:52:02-03:00",
+      "message": "perf(jit): cache de resolução p/ saídas dinâmicas e recusas permanentes",
+      "tag": "JIT"
+    },
+    {
+      "hash": "e7364f8",
+      "date": "2026-12-10T12:32:02-03:00",
+      "message": "perf: otimizações de JIT/GPU/HLE e overlay de FPS",
+      "tag": "JIT"
+    },
+    {
+      "hash": "badf773",
+      "date": "2026-12-10T10:38:19Z",
+      "message": "jit: materializa NZCV no jcc a partir dos metadados (fix 2.2)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "4681257",
+      "date": "2026-12-10T09:11:34Z",
+      "message": "jit: ALU 8/16 bits + Not/Neg e canal de tamanho das flags (W_FLAG_SIZE)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "4a6badc",
+      "date": "2026-12-10T08:46:38Z",
+      "message": "OPSTATS: detalhe por sub-op de F6/F7/80 e por op2 de 0F nao-SSE",
+      "tag": "SSE"
+    },
+    {
+      "hash": "fbcbc27",
+      "date": "2026-12-10T08:37:03Z",
+      "message": "test(app): FpsEstimator - 5 fps com stall nao cai para 0",
+      "tag": "Core"
+    },
+    {
+      "hash": "f99d61b",
+      "date": "2026-12-10T08:37:02Z",
+      "message": "fix(app): FPS por janela deslizante de 2s em vez de contagem por janela de 500ms",
+      "tag": "Core"
+    },
+    {
+      "hash": "2e3c21e",
+      "date": "2026-12-10T04:56:11Z",
+      "message": "fix(gpu): drena retired_scratch no início de cada frame",
+      "tag": "GPU"
+    },
+    {
+      "hash": "06ee4af",
+      "date": "2026-12-10T00:33:10Z",
+      "message": "fix(advapi32): RegOpenKeyExA/RegCreateKeyExA liam phkResult no arg errado",
+      "tag": "Core"
+    },
+    {
+      "hash": "4672443",
+      "date": "2026-12-09T23:25:50Z",
+      "message": "fix(registry): semeia CDroot do Antz (REG_SZ) para o buffer de CD não ficar NULL",
+      "tag": "Core"
+    },
+    {
+      "hash": "e48dfd0",
+      "date": "2026-12-09T21:48:15-03:00",
+      "message": "Merge remote-tracking branch 'origin/ui/full-rework' into HEAD",
+      "tag": "Core"
+    },
+    {
+      "hash": "be830ad",
+      "date": "2026-12-09T22:55:14Z",
+      "message": "test(core): controle positivo do detalhe SSE do histograma",
+      "tag": "SSE"
+    },
+    {
+      "hash": "b694042",
+      "date": "2026-12-09T22:52:27Z",
+      "message": "diag(opstats): histograma atribui a instrucao executada (pre-step) + detalhe SSE por op",
+      "tag": "SSE"
+    },
+    {
+      "hash": "3d79d60",
+      "date": "2026-12-09T23:27:04Z",
+      "message": "Batman: implementa MSVCRT!_splitpath (Base_vf.dll varre diretório)",
+      "tag": "Core"
+    },
+    {
+      "hash": "3e2dd86",
+      "date": "2026-12-09T20:24:18-03:00",
+      "message": "fix(mapa): classifica StringFromGUID2 (ole32) e wcstombs (msvcrt) do Batman round 7",
+      "tag": "Core"
+    },
+    {
+      "hash": "69e360d",
+      "date": "2026-12-09T22:47:28Z",
+      "message": "Merge origin/master (106db0e): perf — JIT traduz MOV 8/16-bit",
+      "tag": "JIT"
+    },
+    {
+      "hash": "106db0e",
+      "date": "2026-12-09T21:05:25Z",
+      "message": "jit: translate 8/16-bit MOV",
+      "tag": "JIT"
+    },
+    {
+      "hash": "77681ef",
+      "date": "2026-12-09T20:58:52Z",
+      "message": "Revert \"jit: sync FPU only when entry block has x87\"",
+      "tag": "JIT"
+    },
+    {
+      "hash": "d8788c0",
+      "date": "2026-12-09T20:39:11Z",
+      "message": "jit: sync FPU only when entry block has x87",
+      "tag": "JIT"
+    },
+    {
+      "hash": "a86022c",
+      "date": "2026-12-09T22:13:45Z",
+      "message": "Merge origin/master (69ef009): Batman input round 7 — QI versionado + dwDevType pré-DX8",
+      "tag": "Core"
+    },
+    {
+      "hash": "69ef009",
+      "date": "2026-12-09T22:09:53Z",
+      "message": "Batman input round 7: QI versionado + dwDevType pré-DX8 — teclado lido por frame",
+      "tag": "Core"
+    },
+    {
+      "hash": "8534a8e",
+      "date": "2026-12-09T21:58:13Z",
+      "message": "docs: mapa de progresso — CPU 754/902 (83%) apos merge das 6 areas",
+      "tag": "Docs"
+    },
+    {
+      "hash": "0d423ec",
+      "date": "2026-12-09T21:57:47Z",
+      "message": "fix(jit): sse_supported cobre variantes 0f-3dnow (integracao do merge)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "9bdcf4d",
+      "date": "2026-12-09T21:51:08Z",
+      "message": "Merge impl/jit-sse: JIT SSE 57/65 variantes (EMU_JIT_VERIFY 0 divergencias)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "a313ff0",
+      "date": "2026-12-09T21:51:03Z",
+      "message": "Merge impl/0f-3dnow: CPU 0F + 3DNow! 27/27 (CPUID desligado)",
+      "tag": "Core"
+    },
+    {
+      "hash": "1243d57",
+      "date": "2026-12-09T21:49:08Z",
+      "message": "Merge impl/sse: CPU SSE 692/902 (76%)",
+      "tag": "SSE"
+    },
+    {
+      "hash": "4e406af",
+      "date": "2026-12-09T21:49:03Z",
+      "message": "Merge impl/d3d8-cubevol: D3D8 195/195 (cube/volume textures)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "3197cf1",
+      "date": "2026-12-09T21:48:58Z",
+      "message": "Merge impl/by-design: opengl32 8/10, DirectInput 38/38, Win32 446/448",
+      "tag": "Core"
+    },
+    {
+      "hash": "0a1eae5",
+      "date": "2026-12-09T21:48:51Z",
+      "message": "Merge impl/dsnotify: DirectSound 68/68 (IDirectSoundNotify8 completo)",
+      "tag": "Core"
+    },
+    {
+      "hash": "150a75a",
+      "date": "2026-12-09T21:25:08Z",
+      "message": "UI: icone de favorito da biblioteca usa tamanho da tabela M3",
+      "tag": "Core"
+    },
+    {
+      "hash": "63fdf99",
+      "date": "2026-12-09T21:24:55Z",
+      "message": "UI: tira entrada duplicada de Controles; ThemeModeButtonGroup vai para components",
+      "tag": "Core"
+    },
+    {
+      "hash": "9d847e1",
+      "date": "2026-12-09T21:24:00Z",
+      "message": "UI: fileiras basicas de toque vivem num so lugar",
+      "tag": "Core"
+    },
+    {
+      "hash": "b26f23d",
+      "date": "2026-12-09T21:22:37Z",
+      "message": "UI: Onboarding e PreviewGallery usam tokens de espacamento",
+      "tag": "Core"
+    },
+    {
+      "hash": "9e8926a",
+      "date": "2026-12-09T21:22:07Z",
+      "message": "UI: About/Folders/Saves usam tokens de espacamento do tema",
+      "tag": "Core"
+    },
+    {
+      "hash": "f8d3e4a",
+      "date": "2026-12-09T21:21:35Z",
+      "message": "UI: DetailsScreen usa tokens de espacamento do tema",
+      "tag": "Core"
+    },
+    {
+      "hash": "a03e6fb",
+      "date": "2026-12-09T21:22:54Z",
+      "message": "test(cpu): shufpd imm 1 espera o double alto da fonte (SDM)",
+      "tag": "Core"
+    },
+    {
+      "hash": "e23dd65",
+      "date": "2026-12-09T21:20:13Z",
+      "message": "test(jit): cobre janela CVT -2^40 e cvtss2si ±2^31",
+      "tag": "JIT"
+    },
+    {
+      "hash": "50484f8",
+      "date": "2026-12-09T21:19:48Z",
+      "message": "chore: remove Q_G morto",
+      "tag": "Core"
+    },
+    {
+      "hash": "285c82f",
+      "date": "2026-12-09T21:19:47Z",
+      "message": "docs: mapa JIT SSE 57/65",
+      "tag": "JIT"
+    },
+    {
+      "hash": "403fb16",
+      "date": "2026-12-09T21:19:30Z",
+      "message": "Corrige crash do editor (scroll aninhado) + fileiras do drawer quebram em linhas",
+      "tag": "Core"
+    },
+    {
+      "hash": "71241ce",
+      "date": "2026-12-09T21:18:54Z",
+      "message": "fix(interp): Shufpd imm 1/3 usa double alto da fonte",
+      "tag": "Core"
+    },
+    {
+      "hash": "07af69a",
+      "date": "2026-12-09T21:18:12Z",
+      "message": "fix(jit): Pinsrw MMX não compila como SSE2",
+      "tag": "JIT"
+    },
+    {
+      "hash": "6cecc68",
+      "date": "2026-12-09T20:59:27Z",
+      "message": "Teclado virtual em clusters nas bordas + retrabalho do drawer",
+      "tag": "Core"
+    },
+    {
+      "hash": "f3846e4",
+      "date": "2026-12-09T20:27:59Z",
+      "message": "Drawer do jogo substitui a pilula flutuante + teclado virtual e editor de layout",
+      "tag": "Core"
+    },
+    {
+      "hash": "96a73e8",
+      "date": "2026-12-09T19:02:54Z",
+      "message": "docs: mapa registra 55/65 variantes Sse compiladas no JIT",
+      "tag": "JIT"
+    },
+    {
+      "hash": "25d7e97",
+      "date": "2026-12-09T18:25:59Z",
+      "message": "Batman input round 5: wake por timeout finito no escalonador (yield-first)",
+      "tag": "Core"
+    },
+    {
+      "hash": "457219a",
+      "date": "2026-12-09T18:00:20Z",
+      "message": "fix(jit): máscara de inválido CVT cobre x < -2^31 no caminho 2D",
+      "tag": "JIT"
+    },
+    {
+      "hash": "e2ba8ee",
+      "date": "2026-12-09T18:00:19Z",
+      "message": "fix(jit): BSL→BIT nos selects SSE e ordem EXT do PshiftDQ",
+      "tag": "JIT"
+    },
+    {
+      "hash": "de40d06",
+      "date": "2026-12-09T18:00:18Z",
+      "message": "fix(jit): corrige bases NEON poluídas com rm=2 e adiciona BIT",
+      "tag": "JIT"
+    },
+    {
+      "hash": "57b7fed",
+      "date": "2026-12-09T17:22:18Z",
+      "message": "fix(3dnow): PFMIN/PFMAX e zero exato seguem o manual AMD",
+      "tag": "Core"
+    },
+    {
+      "hash": "efd8d19",
+      "date": "2026-12-09T17:22:14Z",
+      "message": "fix(x87): f64_to_f80 usa expoente correto para subnormais",
+      "tag": "x87"
+    },
+    {
+      "hash": "25eac05",
+      "date": "2026-12-09T17:04:31Z",
+      "message": "feat(jit): compila Sse conversoes, Movmsk/Pextrw/Pinsrw",
+      "tag": "JIT"
+    },
+    {
+      "hash": "a67a7ce",
+      "date": "2026-12-09T16:57:45Z",
+      "message": "feat(jit): compila Sse MinMax/Sqrt/RsqrtRcp/CmpFp/Comis",
+      "tag": "JIT"
+    },
+    {
+      "hash": "a85b2ba",
+      "date": "2026-12-09T16:54:41Z",
+      "message": "feat(jit): compila Sse vetores inteiros (Padd/Psub/Pcmp/Punpck/Pack/Psat/Pmul/PminMax/Psadbw/Pshift/Pavg)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "60825a7",
+      "date": "2026-12-09T16:49:36Z",
+      "message": "feat(jit): compila Sse aritmetica FP, logicas e shuffles",
+      "tag": "JIT"
+    },
+    {
+      "hash": "cbf7707",
+      "date": "2026-12-09T16:47:13Z",
+      "message": "feat(jit): infra SSE (array 97 slots, KIND_COMIS) + compila Sse moves",
+      "tag": "JIT"
+    },
+    {
+      "hash": "beb8300",
+      "date": "2026-12-09T16:39:38Z",
+      "message": "feat(jit): emissores NEON p/ SSE + testes de encoding",
+      "tag": "JIT"
+    },
+    {
+      "hash": "45bf114",
+      "date": "2026-12-09T16:23:01Z",
+      "message": "fix(dsound): libera cópia guest antiga ao re-registrar notificações",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "f752eba",
+      "date": "2026-12-09T16:17:54Z",
+      "message": "docs: nota de limitacoes UpdateTexture/RENDERTARGET no mapa",
+      "tag": "Docs"
+    },
+    {
+      "hash": "7d0f865",
+      "date": "2026-12-09T16:17:34Z",
+      "message": "fix(d3d8): draw 0x144 usa stride canonico do buffer e SPHEREMAP cubo/volume usa tex_dim 3",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "c47e55d",
+      "date": "2026-12-09T15:59:47Z",
+      "message": "docs: corrige contagem SSE2/mapa CPU (revisao I1-I4)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "888ad34",
+      "date": "2026-12-09T15:55:11Z",
+      "message": "fix(sse): F3 0F 7E decodifica como MovqXmm",
+      "tag": "SSE"
+    },
+    {
+      "hash": "84b0826",
+      "date": "2026-12-09T15:45:17Z",
+      "message": "fix(dinput): RunControlPanel device-level rejeita dwFlags != 0 com DIERR_INVALIDPARAM",
+      "tag": "Core"
+    },
+    {
+      "hash": "a58e7be",
+      "date": "2026-12-09T12:31:47-03:00",
+      "message": "Merge work/loading-event-chain (OVERLAPPED ReadFile fix + diag tools) into master",
+      "tag": "Core"
+    },
+    {
+      "hash": "bb724a7",
+      "date": "2026-12-09T12:30:57-03:00",
+      "message": "Merge work/ui-material3-expressive (Material 3 Expressive) into master",
+      "tag": "Core"
+    },
+    {
+      "hash": "ceb112e",
+      "date": "2026-12-09T15:18:06Z",
+      "message": "docs: D3D8 195/195 (100%) — CreateCubeTexture, CreateVolumeTexture e GetCubeMapSurface done",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "4a1c321",
+      "date": "2026-12-09T11:27:59-03:00",
+      "message": "fix(emu-core): call_com não lê além do topo da pilha",
+      "tag": "Core"
+    },
+    {
+      "hash": "bdd8c41",
+      "date": "2026-12-09T14:13:15Z",
+      "message": "feat(d3d8): cubo/volume — validação, upload por face/caixa e TCI no draw",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "57524d8",
+      "date": "2026-12-09T13:57:45Z",
+      "message": "docs: mapa de progresso — CPU 544/902 (60%) -> 690/902 (76%)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "cdfe870",
+      "date": "2026-12-09T13:50:48Z",
+      "message": "feat(d3d8): cubo/volume reais no Vulkan (cube-compatible + 3D + TCI)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "2824623",
+      "date": "2026-12-09T13:50:29Z",
+      "message": "docs: DirectSound 68/68 — SetNotificationPositions done",
+      "tag": "Docs"
+    },
+    {
+      "hash": "a1c0ae5",
+      "date": "2026-12-09T13:50:28Z",
+      "message": "test(dsound): notification firing coverage (10 tests)",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "146bc87",
+      "date": "2026-12-09T13:50:26Z",
+      "message": "feat(dsound): fire IDirectSoundNotify8 notifications on a virtual play cursor",
+      "tag": "Áudio"
+    },
+    {
+      "hash": "f660340",
+      "date": "2026-12-09T13:41:27Z",
+      "message": "test(cpu): testes de integracao p/ SSE escalar/SSE1/SSE2",
+      "tag": "SSE"
+    },
+    {
+      "hash": "3a2ffe6",
+      "date": "2026-12-09T13:41:19Z",
+      "message": "feat(cpu): corrige prefixos F2/F3/66 no decode_sse() + SSE1/SSE2",
+      "tag": "SSE"
+    },
+    {
+      "hash": "6f7792d",
+      "date": "2026-12-09T13:40:34Z",
+      "message": "docs(progress): mapa CPU 544 -> 609/902 (67%)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "3c50338",
+      "date": "2026-12-09T13:40:26Z",
+      "message": "Mapa: opengl32 8/10, DirectInput 38/38",
+      "tag": "Core"
+    },
+    {
+      "hash": "d541652",
+      "date": "2026-12-09T13:40:25Z",
+      "message": "Retornos honestos by-design: wglMakeCurrent/wglDeleteContext e RunControlPanel",
+      "tag": "Core"
+    },
+    {
+      "hash": "a8b1584",
+      "date": "2026-12-09T13:40:12Z",
+      "message": "feat(cpu): 0F inteiro (SHLD/SHRD, BT-family, BSF/BSR, CMPXCHG/XADD/CMPXCHG8B, BSWAP) + fences/prefetch/FXSAVE/FXRSTOR + 3DNow!",
+      "tag": "Core"
+    },
+    {
+      "hash": "1d8d61a",
+      "date": "2026-12-09T10:14:38-03:00",
+      "message": "Mapa de progresso: painel de instruções x86 (cobertura de opcodes) — 544/902 (60%)",
+      "tag": "Core"
+    },
+    {
+      "hash": "c0f5fae",
+      "date": "2026-12-09T10:02:13-03:00",
+      "message": "Mapa de progresso: superfície completa — o mapa agora mostra o que falta",
+      "tag": "CI"
+    },
+    {
+      "hash": "24035d0",
+      "date": "2026-12-09T09:36:09-03:00",
+      "message": "Antz race: mundo usa FVF 0x112 — backend não tinha pipeline para ele",
+      "tag": "Core"
+    },
+    {
+      "hash": "d7f6023",
+      "date": "2026-12-09T09:03:06-03:00",
+      "message": "Fix: MotionTokens é internal na material3 1.5.0 — usa os valores dos tokens direto",
+      "tag": "Core"
+    },
+    {
+      "hash": "08a273a",
+      "date": "2026-12-09T08:58:26-03:00",
+      "message": "Migra a UI principal para Material 3 Expressive com tokens semânticos",
+      "tag": "CI"
+    },
+    {
+      "hash": "4a12831",
+      "date": "2026-12-09T08:51:15-03:00",
+      "message": "Endurece o game_exe(): se todos os .exe forem excluídos, devolve None em vez do maior excluído",
+      "tag": "Core"
+    },
+    {
+      "hash": "c53451b",
+      "date": "2026-12-09T08:29:02-03:00",
+      "message": "Implementa CoGetMalloc + IMalloc (ole32) e CoTaskMemRealloc — desbloqueia o launch.exe do Antz",
+      "tag": "Core"
+    },
+    {
+      "hash": "20366f4",
+      "date": "2026-12-09T08:26:21-03:00",
+      "message": "Diagnóstico do probe JIT visível no logcat + probe por fork — corrige a leitura do effective=interpreter",
+      "tag": "JIT"
+    },
+    {
+      "hash": "6f3eb32",
+      "date": "2026-12-09T08:07:49-03:00",
+      "message": "Implementa GetTextExtentPointA e funções de texto GDI — desbloqueia o launch.exe do Antz",
+      "tag": "Core"
+    },
+    {
+      "hash": "6219a37",
+      "date": "2026-12-09T07:52:10-03:00",
+      "message": "Implementa a família lstrcmp no HLE Win32 (KERNEL32) — desbloqueia o Antz convertido para ISO",
+      "tag": "HLE"
+    },
+    {
+      "hash": "b21b155",
+      "date": "2026-12-09T07:41:00-03:00",
+      "message": "Fix: boot do Batman quebrado pelo timeSetEvent real (round 7) — gate por frames",
+      "tag": "Core"
+    },
+    {
+      "hash": "a5b5a68",
+      "date": "2026-12-09T07:37:35-03:00",
+      "message": "Fix: JIT não engajava no celular — mmap RWX negado pelo SELinux (execmem)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "70cc01b",
+      "date": "2026-12-09T06:59:50-03:00",
+      "message": "Fix: ordem esperada da lista Joliet no IsoConvertTest",
+      "tag": "Core"
+    },
+    {
+      "hash": "84221e6",
+      "date": "2026-12-09T06:52:32-03:00",
+      "message": "Fix: 4 testes do IsoConvertTest que quebravam o build (3 teste, 1 implementação)",
+      "tag": "Core"
+    },
+    {
+      "hash": "4326dbd",
+      "date": "2026-12-09T06:38:46-03:00",
+      "message": "UI do ISO: biblioteca lê capa/nome do ISO + tela de conversão CUE/BIN → ISO",
+      "tag": "Core"
+    },
+    {
+      "hash": "b2d4017",
+      "date": "2026-12-09T06:34:36-03:00",
+      "message": "Fix: nome duplicado Layout no Iso9660Writer quebrava o build",
+      "tag": "Core"
+    },
+    {
+      "hash": "4482526",
+      "date": "2026-12-09T06:29:25-03:00",
+      "message": "Conversor CUE/BIN → ISO com capa e nome embutidos no .ISO",
+      "tag": "Core"
+    },
+    {
+      "hash": "be4b494",
+      "date": "2026-12-09T06:29:24-03:00",
+      "message": "Suporte a .ISO: Batman roda direto do BATMAN.iso, sem extrair",
+      "tag": "Core"
+    },
+    {
+      "hash": "11d1e8e",
+      "date": "2026-12-09T05:02:53-03:00",
+      "message": "Mapa round 8: Win32 99% (0 stubs) — win32-ui real",
+      "tag": "Core"
+    },
+    {
+      "hash": "4e2a70f",
+      "date": "2026-12-09T05:02:53-03:00",
+      "message": "Menu6: refcount COM real (v2) — corrige o crash do VB nulo em 0x4ff0b0",
+      "tag": "Core"
+    },
+    {
+      "hash": "3578954",
+      "date": "2026-12-09T04:23:55-03:00",
+      "message": "Mapa round 7: Win32 96% (1 stub), SuspendThread/ResumeThread, timeSetEvent, SEH",
+      "tag": "Core"
+    },
+    {
+      "hash": "b18d954",
+      "date": "2026-12-09T04:07:12-03:00",
+      "message": "Batman fix 56/57: WndProc registrado de verdade (RegisterClassA + Get/SetWindowLongA)",
+      "tag": "Core"
+    },
+    {
+      "hash": "4140b8e",
+      "date": "2026-12-09T02:48:17-03:00",
+      "message": "Mapa round 6: Win32 95% (3 stubs), free-list real do heap do guest",
+      "tag": "Core"
+    },
+    {
+      "hash": "339c295",
+      "date": "2026-12-09T01:46:51-03:00",
+      "message": "Mapa round 5: D3D8 98% (3 partial), Win32 92% (13 stubs), D3DX8 com mipmaps",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "71569e5",
+      "date": "2026-12-09T00:57:06-03:00",
+      "message": "Batman: MMX completo + logo superada (tela de idioma) + mapa round 4",
+      "tag": "Core"
+    },
+    {
+      "hash": "b66e60c",
+      "date": "2026-12-08T23:39:44-03:00",
+      "message": "Progress map round 3: DirectInput 21%→47%, D3DX8 7/12, Clear depth/stencil",
+      "tag": "CI"
+    },
+    {
+      "hash": "cf48eb6",
+      "date": "2026-12-08T22:26:08-03:00",
+      "message": "Progress map round 2: DirectSound 8%→78%, Win32 56%→72%, D3D8 87%, DirectShow 10/10",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "d14818b",
+      "date": "2026-12-08T20:59:31-03:00",
+      "message": "Batman: Vengeance — PRIMEIRO RENDER (tela da Ubisoft)",
+      "tag": "Core"
+    },
+    {
+      "hash": "f2cdd3a",
+      "date": "2026-12-08T20:57:27-03:00",
+      "message": "GPU: depth buffer D32_SFLOAT — a grama cobria a pista de terra",
+      "tag": "GPU"
+    },
+    {
+      "hash": "2350516",
+      "date": "2026-12-08T18:01:32-03:00",
+      "message": "GPU: FVF 0x152 (XYZ+NORMAL+DIFFUSE+TEX1) — veículos do Antz invisíveis",
+      "tag": "GPU"
+    },
+    {
+      "hash": "a45c142",
+      "date": "2026-12-08T17:00:17-03:00",
+      "message": "Android: tradução em inglês das strings do seletor de executável",
+      "tag": "Android"
+    },
+    {
+      "hash": "7d70586",
+      "date": "2026-12-08T16:57:17-03:00",
+      "message": "Input: ponte gamepad→teclado (Antz ignora o gamepad no menu)",
+      "tag": "Core"
+    },
+    {
+      "hash": "cb9dee0",
+      "date": "2026-12-08T16:45:22-03:00",
+      "message": "Android: 1 executável por jogo, ícone de maior resolução, card corrigido",
+      "tag": "Android"
+    },
+    {
+      "hash": "6c0b586",
+      "date": "2026-12-08T16:26:58-03:00",
+      "message": "Android: jogo instalado não aparece mais em 'Para instalar'",
+      "tag": "Android"
+    },
+    {
+      "hash": "aa93eeb",
+      "date": "2026-12-08T16:17:33-03:00",
+      "message": "GPU: swapchain com pre_transform IDENTITY (imagem girada 90° no celular)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "94ce15f",
+      "date": "2026-12-08T15:35:10-03:00",
+      "message": "GPU: corrige device lost no Adreno — A4R4G4B4 fora do core 1.1 + SPIR-V inválido no FS",
+      "tag": "GPU"
+    },
+    {
+      "hash": "71f973a",
+      "date": "2026-12-08T14:47:23-03:00",
+      "message": "Android: diagnóstico de Present + fix SIGSEGV no resize (tela branca rodada 2)",
+      "tag": "Android"
+    },
+    {
+      "hash": "a4107e9",
+      "date": "2026-12-08T14:05:10-03:00",
+      "message": "Android: Present com superfície renderiza os draws e faz blit (tela branca no celular)",
+      "tag": "Android"
+    },
+    {
+      "hash": "5d1d426",
+      "date": "2026-12-08T16:20:49Z",
+      "message": "Antz: sai de 'Press any button' — DirectSound/mmio/VFS/GlobalAlloc + SSE packed-single",
+      "tag": "SSE"
+    },
+    {
+      "hash": "1caf202",
+      "date": "2026-12-08T15:32:43Z",
+      "message": "Input: EMU_MOUSE para pulsar o mouse no desktop (hipótese do menu do Madagascar)",
+      "tag": "Core"
+    },
+    {
+      "hash": "47df766",
+      "date": "2026-12-08T14:47:35Z",
+      "message": "x87: corrige fild m64 (DF /5) decodificado como fld m64 — Antz sai do título",
+      "tag": "x87"
+    },
+    {
+      "hash": "18764e4",
+      "date": "2026-12-08T14:41:16Z",
+      "message": "GPU: resize_display redimensiona o backend; VulkanGpu::resize recria o alvo",
+      "tag": "GPU"
+    },
+    {
+      "hash": "a7d0299",
+      "date": "2026-12-08T13:58:35Z",
+      "message": "D3D8: CreateDevice/Reset sincronizam o display com o back buffer (fix da câmera do Antz)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "6d1dd90",
+      "date": "2026-12-08T10:34:58-03:00",
+      "message": "HLE: peek_msg O(1) no Machine (front() em vez do default O(n))",
+      "tag": "HLE"
+    },
+    {
+      "hash": "9938808",
+      "date": "2026-12-08T13:34:05Z",
+      "message": "DirectInput: entrega real do host + analog sticks (M14) e pump de mensagens",
+      "tag": "Core"
+    },
+    {
+      "hash": "d1fbb18",
+      "date": "2026-12-08T10:32:01-03:00",
+      "message": "JIT: ligar o x87 no lib.rs (try_run_fpu + fpu_eq no VERIFY)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "8ff59f3",
+      "date": "2026-12-08T13:30:43Z",
+      "message": "JIT: x87 no recompilador (fld/fst/fadd/fmul/fcom/fnstsw/...)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "ceaba2b",
+      "date": "2026-12-08T13:24:18Z",
+      "message": "D3D8: interfaces restantes praticamente completas (167/195, 86%)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "76afa5d",
+      "date": "2026-12-08T13:20:27Z",
+      "message": "DirectShow mínimo: cutscene do Antz toca os 5 vídeos sem fault",
+      "tag": "Core"
+    },
+    {
+      "hash": "c4698c8",
+      "date": "2026-12-08T12:44:48Z",
+      "message": "Mapa de progresso: auditar Win32 HLE, DirectInput, DirectSound, DirectShow, D3DX8 e JIT",
+      "tag": "JIT"
+    },
+    {
+      "hash": "a8ec491",
+      "date": "2026-12-08T12:42:10Z",
+      "message": "D3D8: VolumeTexture8 e Surface8 praticamente completos",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "e1fd856",
+      "date": "2026-12-08T09:38:00-03:00",
+      "message": "CI: jit-arm nao falha mais se o upload do artefato bater na cota",
+      "tag": "JIT"
+    },
+    {
+      "hash": "3ddddf8",
+      "date": "2026-12-08T09:00:57-03:00",
+      "message": "CI: corrigir sintaxe do --test-threads e cota de artefatos",
+      "tag": "Threads"
+    },
+    {
+      "hash": "d0af9d3",
+      "date": "2026-12-08T09:00:08-03:00",
+      "message": "Teste: tirar ponto do nome de 3 testes do Antz (controller.ini -> controller ini)",
+      "tag": "Core"
+    },
+    {
+      "hash": "26722b9",
+      "date": "2026-12-08T11:23:56Z",
+      "message": "Instalador: Antz ganha controller.ini de topo com Video=1",
+      "tag": "Core"
+    },
+    {
+      "hash": "7484f21",
+      "date": "2026-12-08T08:01:28-03:00",
+      "message": "CI: jit-arm roda testes do JIT serializados (--test-threads=1)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "d3fb8ad",
+      "date": "2026-12-08T10:52:52Z",
+      "message": "D3D8: reportar 8 modos de video (Antz saia aos ~10M com Video=6)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "6b794a6",
+      "date": "2026-12-08T10:48:08Z",
+      "message": "JIT: encadeamento de blocos (block chaining) — rodada 3",
+      "tag": "JIT"
+    },
+    {
+      "hash": "5900cd2",
+      "date": "2026-12-08T07:27:36-03:00",
+      "message": "Android: Antz usa -C2 automaticamente (sem precisar digitar)",
+      "tag": "Android"
+    },
+    {
+      "hash": "87c3fc1",
+      "date": "2026-12-08T07:21:33-03:00",
+      "message": "Android: excluir launch.exe da lista de jogos",
+      "tag": "Android"
+    },
+    {
+      "hash": "1da9711",
+      "date": "2026-12-08T07:02:08-03:00",
+      "message": "Android: corrigir 2 testes do instalador (Zip Slip e sanitizeDirName)",
+      "tag": "Android"
+    },
+    {
+      "hash": "d9d3006",
+      "date": "2026-12-08T06:56:20-03:00",
+      "message": "Android: corrigir tipo em InstallTest.kt (lba Int -> Long)",
+      "tag": "Android"
+    },
+    {
+      "hash": "c46fa9f",
+      "date": "2026-12-08T06:51:39-03:00",
+      "message": "Android: fundir os dois companion objects de InstallShieldCab.kt",
+      "tag": "Android"
+    },
+    {
+      "hash": "125e8aa",
+      "date": "2026-12-08T09:36:58Z",
+      "message": "Android: instalação de jogos (extrair ZIP e BIN/CUE com progresso)",
+      "tag": "Android"
+    },
+    {
+      "hash": "2b0f4a3",
+      "date": "2026-12-08T06:22:36-03:00",
+      "message": "Android APK: dar contents:write ao GITHUB_TOKEN (criar o Release apk-latest)",
+      "tag": "Android"
+    },
+    {
+      "hash": "0684f80",
+      "date": "2026-12-08T06:11:07-03:00",
+      "message": "Android APK: publicar o APK no Release apk-latest (cota de artefatos estourada)",
+      "tag": "Android"
+    },
+    {
+      "hash": "1866c36",
+      "date": "2026-12-08T08:52:45Z",
+      "message": "JIT: guarda de fault empacotada (delta,count) + LDUR/STUR para [reg+disp]",
+      "tag": "JIT"
+    },
+    {
+      "hash": "0f9465e",
+      "date": "2026-12-08T08:26:23Z",
+      "message": "Android: argumentos de linha de comando por jogo (Antz precisa de -C2)",
+      "tag": "Android"
+    },
+    {
+      "hash": "507252f",
+      "date": "2026-12-08T05:54:56Z",
+      "message": "JIT: guarda do imul — termina o bloco antes de imul após outra flag-setter",
+      "tag": "JIT"
+    },
+    {
+      "hash": "0d9a773",
+      "date": "2026-12-08T05:22:58Z",
+      "message": "JIT: shifts por imediato, imul 2/3, ALU com memória, lea, movzx/movsx",
+      "tag": "JIT"
+    },
+    {
+      "hash": "7f452f4",
+      "date": "2026-12-08T04:57:44Z",
+      "message": "GPU: snapshot do VB no Draw (Antz: texto do copyright)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "431fb14",
+      "date": "2026-12-08T04:53:18Z",
+      "message": "D3D8: CopyRects do device limpa 5 args, como o D3D8 real (Madagascar 0x1ff714)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "2decd02",
+      "date": "2026-12-08T04:52:14Z",
+      "message": "D3D8: GetDevice devolve o device que criou o recurso (Madagascar 0x52d208)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "6612042",
+      "date": "2026-12-08T03:45:35Z",
+      "message": "D3D8: GetDeviceCaps escreve sizeof(D3DCAPS8)=212 (não 256); CreateDevice guarda o factory em data[0]",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "7676ae8",
+      "date": "2026-12-08T03:45:30Z",
+      "message": "HLE: wsprintfA byte a byte (ANSI), sem expansão UTF-8 (Antz)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "131a0c0",
+      "date": "2026-12-08T03:30:36Z",
+      "message": "HLE: lstrcatA/lstrcpyA/lstrcatW/lstrcpyW (Antz)",
+      "tag": "HLE"
+    },
+    {
+      "hash": "d2e9e6f",
+      "date": "2026-12-08T03:30:36Z",
+      "message": "VFS: fallback por sufixo de caminho (Antz)",
+      "tag": "VFS"
+    },
+    {
+      "hash": "bc76ce3",
+      "date": "2026-12-08T03:30:33Z",
+      "message": "D3D8/Vulkan: resolve o FVF do draw pelo shader corrente (Antz)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "777506d",
+      "date": "2026-12-08T03:01:46Z",
+      "message": "D3D8: Present do device limpa 4 args, como o D3D8 real (Antz)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "92fc08a",
+      "date": "2026-12-08T02:54:41Z",
+      "message": "HLE: DebugSetMute (d3d8.dll/d3d8d.dll) como Cdecl, nao Stdcall",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "9ebfb6a",
+      "date": "2026-12-08T02:52:12Z",
+      "message": "diag: anatomia completa do congelamento na tela LOADING + fix OVERLAPPED",
+      "tag": "Core"
+    },
+    {
+      "hash": "169d2cb",
+      "date": "2026-12-08T02:46:49Z",
+      "message": "COM: detecção de this pelo slot da vtable (Antz)",
+      "tag": "Core"
+    },
+    {
+      "hash": "bf1f1ae",
+      "date": "2026-12-08T02:45:32Z",
+      "message": "HLE: d3d8d.dll!DebugSetMute como no-op (Madagascar)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "2fbf0be",
+      "date": "2026-12-08T02:39:28Z",
+      "message": "HLE: d3d8.dll!DebugSetMute como no-op (Madagascar)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "c31266a",
+      "date": "2026-12-08T02:25:08Z",
+      "message": "VFS: fallback por nome simples para arquivos em subdiretório (Antz)",
+      "tag": "VFS"
+    },
+    {
+      "hash": "8087ada",
+      "date": "2026-12-08T01:55:26Z",
+      "message": "CPU: imul/mul de 1 operando respeitam o tamanho 8/16 bits (Antz)",
+      "tag": "Core"
+    },
+    {
+      "hash": "d52bda0",
+      "date": "2026-12-08T01:27:43Z",
+      "message": "Antz Extreme Racing: HLE para boot até o carregamento de fontes",
+      "tag": "HLE"
+    },
+    {
+      "hash": "3dd2168",
+      "date": "2026-12-07T23:34:46Z",
+      "message": "GetDeviceState devolve o estado real do teclado (pulso AUTOENTER)",
+      "tag": "Core"
+    },
+    {
+      "hash": "f4728f3",
+      "date": "2026-12-07T20:52:30Z",
+      "message": "EnumDevices chama o callback do jogo (gamepad/teclado/mouse)",
+      "tag": "Core"
+    },
+    {
+      "hash": "ec3476d",
+      "date": "2026-12-07T18:29:37Z",
+      "message": "docs: AnyPS5-style D3D8 progress map as SVG (tools/progress.py)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "bf5eed3",
+      "date": "2026-12-07T18:15:02Z",
+      "message": "docs: add README with AnyPS5-style progress map",
+      "tag": "Docs"
+    },
+    {
+      "hash": "d372a48",
+      "date": "2026-12-07T17:05:12Z",
+      "message": "x87: implementa fpatan e transcendentais; corrige fscale",
+      "tag": "x87"
+    },
+    {
+      "hash": "3071979",
+      "date": "2026-12-07T16:23:34Z",
+      "message": "jit: blocos terminados em call/ret/jmp indireto marcam writes_mem/touches_mem",
+      "tag": "JIT"
+    },
+    {
+      "hash": "dad3a74",
+      "date": "2026-12-07T13:02:52-03:00",
+      "message": "android: adiciona import Modifier.offset que faltava no GamepadOverlay",
+      "tag": "Android"
+    },
+    {
+      "hash": "bcb8ebf",
+      "date": "2026-12-07T15:56:58Z",
+      "message": "android: corrige 20 erros de compileDebugKotlin da otimização da UI",
+      "tag": "Android"
+    },
+    {
+      "hash": "84ffa13",
+      "date": "2026-12-07T15:50:46Z",
+      "message": "android: símbolo JNI nativeAxis + estado compartilhado de entrada em emu-input",
+      "tag": "Android"
+    },
+    {
+      "hash": "ff4dc11",
+      "date": "2026-12-07T15:46:23Z",
+      "message": "android: simetriza as transições de navegação (volta estranha)",
+      "tag": "Android"
+    },
+    {
+      "hash": "bc1331c",
+      "date": "2026-12-07T15:46:12Z",
+      "message": "android: gamepad virtual com dois analógicos + eixos do gamepad físico",
+      "tag": "Android"
+    },
+    {
+      "hash": "db20c41",
+      "date": "2026-12-07T15:43:54Z",
+      "message": "android: troca o ícone do launcher pela taça azul do usuário",
+      "tag": "Android"
+    },
+    {
+      "hash": "436e596",
+      "date": "2026-12-07T15:43:11Z",
+      "message": "android: otimiza performance da UI sem mudar o visual",
+      "tag": "Android"
+    },
+    {
+      "hash": "169ffb3",
+      "date": "2026-12-07T11:30:08Z",
+      "message": "d3d8: store back-buffer size on swap chains so GetDesc returns real dimensions",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "371deef",
+      "date": "2026-12-07T07:45:52-03:00",
+      "message": "jit: precise resume via slot 13 — bigger blocks (1.49 -> 3.25 insn/block)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "d77092f",
+      "date": "2026-12-07T10:37:01Z",
+      "message": "d3d8: create the device implicit swap chain at CreateDevice",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "aaa7462",
+      "date": "2026-12-07T07:05:34-03:00",
+      "message": "android: treat instruction-budget end as slice end, not a fatal error",
+      "tag": "Android"
+    },
+    {
+      "hash": "abed5d9",
+      "date": "2026-12-07T09:45:28Z",
+      "message": "android: seleção de driver Vulkan Turnip (AdrenoTools)",
+      "tag": "Android"
+    },
+    {
+      "hash": "04376ad",
+      "date": "2026-12-07T06:37:19-03:00",
+      "message": "android: show native start failure reason in the error dialog",
+      "tag": "Android"
+    },
+    {
+      "hash": "bf70fc4",
+      "date": "2026-12-07T06:11:32-03:00",
+      "message": "android: pedir acesso a todos os arquivos de verdade + diagnosticar o .exe",
+      "tag": "Android"
+    },
+    {
+      "hash": "8911925",
+      "date": "2026-12-07T05:53:48-03:00",
+      "message": "android: fix PeMetadata extraction (3 bugs found by CI)",
+      "tag": "Android"
+    },
+    {
+      "hash": "e5f95ae",
+      "date": "2026-12-07T05:16:00-03:00",
+      "message": "ci: falhar o android.yml quando a libemu.so some e o Rust não foi pulado",
+      "tag": "Android"
+    },
+    {
+      "hash": "622e5b2",
+      "date": "2026-12-07T05:16:00-03:00",
+      "message": "jit: usar setjmp/longjmp no Android (bionic não tem __sigsetjmp)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "6558899",
+      "date": "2026-12-07T08:11:48Z",
+      "message": "android: extract game name and icon from PE resources with persisted cache",
+      "tag": "Android"
+    },
+    {
+      "hash": "bc3788e",
+      "date": "2026-12-07T04:37:55-03:00",
+      "message": "ci: game-arm reproduces the title-screen render (mode poke + 3B budget)",
+      "tag": "CI"
+    },
+    {
+      "hash": "86abd9f",
+      "date": "2026-12-07T06:34:42Z",
+      "message": "gpu: FVF 0x102 path (XYZ+TEX1) — UP draws paint, title screen renders",
+      "tag": "GPU"
+    },
+    {
+      "hash": "5ad46a1",
+      "date": "2026-12-07T04:54:37Z",
+      "message": "gpu: UP draws path (slots 72/73) + SetVertexShader FVF tracking",
+      "tag": "GPU"
+    },
+    {
+      "hash": "86f7b38",
+      "date": "2026-12-07T04:28:42Z",
+      "message": "gpu: real textures end to end (UpdateTexture, SetTexture, textured FS)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "50aac8e",
+      "date": "2026-12-07T02:18:35Z",
+      "message": "gpu: fix triangle + game draws not painting (M7 follow-up)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "f0a9359",
+      "date": "2026-12-07T01:11:30Z",
+      "message": "gpu: real vertex buffers + Draw in the Vulkan backend (M7)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "6fbec85",
+      "date": "2026-12-07T00:16:05Z",
+      "message": "emu: draw-path counters (dp70-73, emit drop reasons, gpusub)",
+      "tag": "GPU"
+    },
+    {
+      "hash": "3ee2f06",
+      "date": "2026-12-06T23:49:18Z",
+      "message": "emu: EMU_POKE_AT timed poke + comma-separated EMU_WATCH",
+      "tag": "Core"
+    },
+    {
+      "hash": "81d7810",
+      "date": "2026-12-06T23:26:32Z",
+      "message": "D3D8: swap chain + cube/volume textures create real COM objects",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "a84b1ca",
+      "date": "2026-12-06T15:01:31-03:00",
+      "message": "jit: replay do verificador usa covered, nao igualdade de eip",
+      "tag": "JIT"
+    },
+    {
+      "hash": "9d7eafa",
+      "date": "2026-12-06T14:54:34-03:00",
+      "message": "ci: game-arm: verify so com verify_jit=true, budget 2B em push, falha em DIVERGE",
+      "tag": "JIT"
+    },
+    {
+      "hash": "2264f3b",
+      "date": "2026-12-06T14:46:43-03:00",
+      "message": "ci: game-arm ganha gatilho push para se registrar no GitHub",
+      "tag": "CI"
+    },
+    {
+      "hash": "9755892",
+      "date": "2026-12-06T14:38:28-03:00",
+      "message": "ci: workflow game-arm valida Game.exe com JIT no runner ARM",
+      "tag": "JIT"
+    },
+    {
+      "hash": "5cd8124",
+      "date": "2026-12-06T14:28:35-03:00",
+      "message": "jit: linkar sigsetjmp como __sigsetjmp (simbolo real da glibc)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "551f49a",
+      "date": "2026-12-06T14:25:43-03:00",
+      "message": "ci: workflow JIT AArch64 valida o recompilador em runner ARM",
+      "tag": "JIT"
+    },
+    {
+      "hash": "0697a91",
+      "date": "2026-12-06T13:42:27Z",
+      "message": "win32: WaitForSingleObject com timeout 0 nao bloqueia (poll)",
+      "tag": "Core"
+    },
+    {
+      "hash": "640a6fc",
+      "date": "2026-12-06T12:53:22Z",
+      "message": "d3d8: vertex/index buffer aceita Lock/Unlock nos indices D3D9 (11/12)",
+      "tag": "D3D8"
+    },
+    {
+      "hash": "977ec7b",
+      "date": "2026-12-06T12:44:16Z",
+      "message": "cpu: implementa xlat (0xD7)",
+      "tag": "Core"
+    },
+    {
+      "hash": "5487147",
+      "date": "2026-12-06T12:18:44Z",
+      "message": "cpu: corrige decodificacao x87 mod=3 (fucompp e constantes)",
+      "tag": "x87"
+    },
+    {
+      "hash": "967d109",
+      "date": "2026-12-06T11:22:02Z",
+      "message": "tools: validate-render corrige parse dos contadores e código de saída",
+      "tag": "Core"
+    },
+    {
+      "hash": "413ff33",
+      "date": "2026-12-06T08:11:41-03:00",
+      "message": "tools: validate-render.sh valida render sem testar no celular",
+      "tag": "Core"
+    },
+    {
+      "hash": "7126ac2",
+      "date": "2026-12-06T10:58:05Z",
+      "message": "jit: reimplementa jcc/jmp (revertido em 0d61912 sem motivo registrado)",
+      "tag": "JIT"
+    },
+    {
+      "hash": "0d61912",
+      "date": "2026-12-05T13:51:30-03:00",
+      "message": "Revert \"jit: traduz jcc/jmp e mantém blocos longos no caminho reto\"",
+      "tag": "JIT"
+    },
+    {
+      "hash": "66e9652",
+      "date": "2026-12-05T13:23:56-03:00",
+      "message": "jit: traduz jcc/jmp e mantém blocos longos no caminho reto",
+      "tag": "JIT"
+    },
+    {
+      "hash": "c991681",
+      "date": "2026-12-05T13:17:43-03:00",
+      "message": "docs: diagnostico do bloqueio de render (0x4e89b0 nunca despachado)",
+      "tag": "Docs"
+    },
+    {
+      "hash": "fb2cf4f",
+      "date": "2026-12-05T12:08:32-03:00",
+      "message": "docs+site: x87 e DirectInput destravaram o boot (M8 42%)",
+      "tag": "Docs"
+    },
     {
       "hash": "fe7d288",
       "date": "2026-12-05T12:06:59-03:00",
@@ -1407,7 +4018,7 @@
     }
   ],
   "history": {
-    "total": 161,
+    "total": 596,
     "first": {
       "hash": "5d8262c",
       "date": "2026-12-03T10:46:35-03:00",
@@ -1415,10 +4026,10 @@
       "tag": "Core"
     },
     "latest": {
-      "hash": "fe7d288",
-      "date": "2026-12-05T12:06:59-03:00",
-      "message": "d3d8: corrige contagem de argumentos do DirectInput e DrawIndexedPrimitive",
-      "tag": "D3D8"
+      "hash": "fdb4998",
+      "date": "2026-12-16T23:08:16Z",
+      "message": "chore(repo): segredos/binários/out fora do git + LICENSE MIT + cargo-deny (ACHADO-055, ACHADO-053)",
+      "tag": "Core"
     }
   }
 }

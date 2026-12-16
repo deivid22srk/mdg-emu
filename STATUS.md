@@ -63,7 +63,7 @@ carregamento de nível que ainda não é alcançado.
 | M7 — Pipeline fixo | ⏳ | — |
 | M8 — Madagascar até o menu | ⏳ | — |
 | M9 — JIT x86→AArch64 | ✅ | Equivalente ao interpretador (0 divergências em 300M com `EMU_JIT_VERIFY`) e **~11% mais rápido** em release. Nesta sessão: contabilidade por instrução, `LSL` imediato, operandos de memória de 32 bits, handler SIGSEGV (`sigsetjmp`), revalidação por época de página e bug de shift ≥32 no interpretador. Falta cobrir push/pop/jcc/call/ret para blocos maiores |
-| M10 — Áudio e entrada | 🚧 | DirectSound inicializa (buffers mudos); falta mixagem real |
+| M10 — Áudio e entrada | 🚧 → quase ✅ | Mixer real por tempo virtual existe (AUD-01, mixer do `emu-audio` + re-push de loops); DirectSound cursors/notificações com semântica validada por testes (ACHADO-048 corrigido). Falta: veredito de áudio automático por jogo (§5 da estratégia) e 3D/sincronização fina (AUD-02..07) |
 | M11 — Shaders 1.x | ⏳ | — |
 | M12 — Loop de perfeição | ⏳ | — |
 
@@ -409,7 +409,10 @@ não-dividido + w) — esse APK novo é o que estava no ar.
 ## Sessão 2026-12-13: mouse por toque até o guest (feature/touch-mouse)
 
 Caminho completo de entrada do mouse, de ponta a ponta, com prova por
-testes do núcleo (sem regressão nas 124 suites):
+testes do núcleo (suite count corrigido pelo ACHADO-056/RQ-21: o número
+fixo "124 suites" não fechava com nenhuma contagem reproduzível e a
+claim escondia a regressão real do ACHADO-048 — hoje o gate é o job
+`rust-tests` do CI; contagem corrente via `cargo test --workspace`):
 
 - **emu-input**: cursor absoluto (`set_mouse_pos` acumula delta DI;
   `set_cursor_pos_guest` não injeta delta — API não é hardware), fila
@@ -442,7 +445,10 @@ testes do núcleo (sem regressão nas 124 suites):
   entrega os DOIS eventos; roda ±120; delta relativo pelo diff);
   `TouchMouseEngineTest` (14 casos JVM: sub-pixel, sensibilidade,
   aceleração, cliques, dois dedos, retarget sem salto, letterbox).
-  `cargo check --workspace` e as 124 suites sem regressão.
+  `cargo check --workspace` e o workspace de testes sem regressão (a
+  contagem de suites/testes passa a vir do `cargo test --workspace` do
+  job `rust-tests`, não de um número fixo — RQ-21/ACHADO-056; o gate
+  real de regressão é o CI).
 
 **Análise do jogo de teste (Antz Extreme Racing, CD de varejo, BIN/CUE
 MODE2/2352 extraído; instalador InstallShield aberto com libunshield):**

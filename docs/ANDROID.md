@@ -50,14 +50,19 @@ sdk.dir=/caminho/para/Android/Sdk
 
 | Componente | Versão | Observação |
 |---|---|---|
-| Gradle | 8.9 | `gradle/wrapper/gradle-wrapper.properties` |
-| Android Gradle Plugin | 8.7.3 | mínimo Gradle 8.9; suporta API 35 |
-| Kotlin | 2.0.21 | compatível com AGP 8.7.x |
-| compileSdk / targetSdk | 34 | exigência do projeto |
+| Gradle | 9.8.2 | `gradle/wrapper/gradle-wrapper.properties` |
+| Android Gradle Plugin | 9.5.3 | `android/build.gradle.kts` (matriz do `android.yml`) |
+| Kotlin | 2.2.21 | plugin compose 2.2.21 |
+| compileSdk | 37 | `android/app/build.gradle.kts` (exigência do Compose 1.12.1 / material3 1.5.0) |
+| targetSdk | 36 | `android/app/build.gradle.kts` |
 | minSdk | 24 | Android 7.0+ |
-| NDK | 27.0.12077973 | padrão do AGP 8.7 |
-| Build Tools | 34.0.0 | padrão do AGP 8.7 |
-| JDK | 17 | exigido pelo AGP 8.x |
+| NDK | 27.0.12077973 | fixado no `android.yml` e no `ndkVersion` |
+| Build Tools | 37.0.0 | fixado no `android.yml` (BUILD_TOOLS) |
+| JDK | 17 | exigido pelo sdkmanager e pelo AGP |
+
+(Matriz reconciliada com os arquivos de build em vigor — ACHADO-056/RQ-34;
+qualquer mudança de versão atualiza esta tabela E a matriz de comentário
+do `.github/workflows/android.yml`.)
 
 ---
 

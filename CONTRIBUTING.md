@@ -76,6 +76,14 @@ what exists and what doesn't. In rough order of impact:
 - **References, not components.** Box64, DXVK/D8VK and Wine are useful
   oracles for semantics — read them to resolve a question, don't vendor or
   port their code. The emulator stays our own JIT + HLE.
+- **Gap markers.** Known gaps live as `// GAP:` comments (e.g. `// GAP:
+  TLS callbacks NÃO chamados`) — searchable, distinct from prose. Do not
+  sprinkle `TODO`/`FIXME` in prose: the word-boundary count
+  (`rg -n '\b(TODO|FIXME|HACK|XXX)\b' --glob '!*.lock'`) is a triage
+  signal and currently reports exactly 2 real TODOs
+  (`emu-cpu-jit/src/block.rs` emissor invariant and the accepted FPU
+  flush cost in `emu-cpu-jit/src/jit.rs`) plus 3 false positives
+  (2 Wine quotes and 1 Portuguese "todo o texto"). Keep it that way.
 - **Vulkan 1.1 core** on the mandatory path; extensions only as optional
   enhancements with a fallback.
 

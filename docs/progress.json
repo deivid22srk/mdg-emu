@@ -105,11 +105,19 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 171,
-        "implemented": 171,
-        "partial": 0,
+        "total": 220,
+        "implemented": 213,
+        "partial": 7,
         "stub": 0,
-        "percent": 100
+        "percent": 97
+      },
+      {
+        "name": "user32",
+        "total": 191,
+        "implemented": 130,
+        "partial": 61,
+        "stub": 0,
+        "percent": 68
       },
       {
         "name": "msvcrt",
@@ -120,12 +128,12 @@
         "percent": 100
       },
       {
-        "name": "user32",
-        "total": 83,
-        "implemented": 83,
-        "partial": 0,
+        "name": "gdi32",
+        "total": 107,
+        "implemented": 53,
+        "partial": 54,
         "stub": 0,
-        "percent": 100
+        "percent": 50
       },
       {
         "name": "wsock32",
@@ -137,19 +145,19 @@
       },
       {
         "name": "oleaut32",
-        "total": 18,
-        "implemented": 18,
-        "partial": 0,
+        "total": 28,
+        "implemented": 26,
+        "partial": 2,
         "stub": 0,
-        "percent": 100
+        "percent": 93
       },
       {
-        "name": "gdi32",
-        "total": 16,
-        "implemented": 16,
-        "partial": 0,
+        "name": "advapi32",
+        "total": 19,
+        "implemented": 9,
+        "partial": 10,
         "stub": 0,
-        "percent": 100
+        "percent": 47
       },
       {
         "name": "winmm",
@@ -160,6 +168,22 @@
         "percent": 100
       },
       {
+        "name": "ole32",
+        "total": 14,
+        "implemented": 11,
+        "partial": 3,
+        "stub": 0,
+        "percent": 79
+      },
+      {
+        "name": "msi",
+        "total": 10,
+        "implemented": 2,
+        "partial": 8,
+        "stub": 0,
+        "percent": 20
+      },
+      {
         "name": "opengl32",
         "total": 10,
         "implemented": 8,
@@ -168,23 +192,15 @@
         "percent": 80
       },
       {
-        "name": "ole32",
-        "total": 8,
-        "implemented": 8,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
-        "name": "advapi32",
-        "total": 7,
-        "implemented": 7,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
         "name": "ddraw",
+        "total": 6,
+        "implemented": 0,
+        "partial": 6,
+        "stub": 0,
+        "percent": 0
+      },
+      {
+        "name": "version",
         "total": 6,
         "implemented": 0,
         "partial": 6,
@@ -200,28 +216,28 @@
         "percent": 60
       },
       {
+        "name": "shell32",
+        "total": 5,
+        "implemented": 3,
+        "partial": 2,
+        "stub": 0,
+        "percent": 60
+      },
+      {
         "name": "dinput",
         "total": 2,
         "implemented": 2,
         "partial": 0,
         "stub": 0,
         "percent": 100
-      },
-      {
-        "name": "shell32",
-        "total": 1,
-        "implemented": 1,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
       }
     ],
     "total": {
-      "total": 545,
-      "implemented": 514,
-      "partial": 31,
+      "total": 841,
+      "implemented": 657,
+      "partial": 184,
       "stub": 0,
-      "percent": 94
+      "percent": 78
     }
   },
   "directinput": {
@@ -1085,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 542 unique functions across 14 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 830 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."

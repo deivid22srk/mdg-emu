@@ -95,9 +95,13 @@ de integração do estado). Só o orquestrador altera `emu-api`.
 ## Padrões de código (obrigatórios)
 
 - `unsafe` confinado: memória do guest, JIT, FFI do Vulkan, `dlopen`; cada bloco
-  com `// SAFETY:`. Crates sem necessidade usam `#![forbid(unsafe_code)]`
-  (`emu-api`, `emu-pe`, `emu-vfs`, `emu-spirv`); os com `unsafe` usam
-  `#![deny(unsafe_op_in_unsafe_fn)]`.
+  com `// SAFETY:`. Crates/arquivos sem necessidade usam
+  `#![forbid(unsafe_code)]` — a lista REAL (verificada com
+  `rg -l 'forbid\(unsafe_code\)' crates/`; corrigida pelo ACHADO-056, que
+  também derrubou o `emu-spirv` da lista: é um stub de 5 linhas sem o
+  attribute): `emu-api`, `emu-pe`, `emu-vfs` (lib + file_table),
+  `emu-d3d8`, `emu-gpu/src/spirv.rs` e `emu-platform/src/image.rs`. Os
+  com `unsafe` usam `#![deny(unsafe_op_in_unsafe_fn)]`.
 - Estado explícito: um `Machine` central (em `emu-core`) com tabelas de handles
   (arena + índices). Nada de `Rc<RefCell<...>>` — evita brigar com o borrow
   checker e já prepara o savestate.
