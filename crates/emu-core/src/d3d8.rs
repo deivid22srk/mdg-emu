@@ -6616,6 +6616,7 @@ fn do_present(m: &mut Machine) {
     // refresh antes de contar/submeter — o swapchain MAILBOX não ritma
     // o produtor. No determinístico é no-op.
     m.pace_present();
+    m.note_present();
     m.present_pending = true;
     m.frames += 1;
     m.counters.present += 1;
