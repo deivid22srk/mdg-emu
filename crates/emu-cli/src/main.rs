@@ -568,6 +568,10 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             }
         }
     }
+    if let Ok(v) = std::env::var("EMU_WATCH_VALUE") {
+        machine.watch_value =
+            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
+    }
     if std::env::var("EMU_WATCH_THUNK").is_ok() {
         machine.watch_thunk_only = true;
     }

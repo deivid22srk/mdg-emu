@@ -2988,6 +2988,10 @@ pub struct Machine {
     /// em que um slot do guest recebe endereço de thunk (ex.: `vi+0x20` do
     /// Vorbis do Nightfire preenchido com `0x70002e50...`).
     pub watch_thunk_only: bool,
+    /// Valor que, ao aparecer num endereço vigiado, imprime contexto extra
+    /// (registradores/pilha/EIPs recentes) — ex.: o alvo de um salto para
+    /// dado (`0x44bee87b` no load da missão do Nightfire).
+    pub watch_value: Option<u32>,
     /// Poke de diagnóstico com atraso: `(instruções, endereço, valor)` —
     /// escreve `valor` em `endereço` quando o contador de instruções
     /// desta chamada a `run()` atinge `instruções` (uma vez por entrada;
@@ -3949,6 +3953,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             recent_pos: 0,
             watch_addrs: Vec::new(),
             watch_thunk_only: false,
+            watch_value: None,
             poke_at: Vec::new(),
             trap_entry: None,
             trap_start_insn: 0,
@@ -4611,6 +4616,27 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         self.instructions,
                         ctx.map(|c| format!(" via {c}")).unwrap_or_default()
                     );
+                    if self.watch_value == Some(after) {
+                        let r = self.regs;
+                        eprintln!(
+                            "  [watch-value] regs eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} ebp={:#010x} esp={:#010x} thread={}",
+                            r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp,
+                            self.cur_thread
+                        );
+                        let mut st = String::new();
+                        for i in 0..12 {
+                            match self.mem.read_u32(r.esp.wrapping_add(i * 4)) {
+                                Ok(v) => st.push_str(&format!("{v:08x} ")),
+                                Err(_) => st.push_str("-------- "),
+                            }
+                        }
+                        eprintln!("  [watch-value] stack[esp]: {st}");
+                        let mut line = String::from("  [watch-value] eips:");
+                        for (v, sp) in self.recent_eips_tail(24) {
+                            line.push_str(&format!(" {v:#010x}@{sp:x}"));
+                        }
+                        eprintln!("{line}");
+                    }
                     if in_thunks {
                         let r = self.regs;
                         eprintln!(
