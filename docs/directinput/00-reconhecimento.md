@@ -69,22 +69,26 @@ flowchart TD
 - Teclado/mouse HLE equivalentes, com fila buffered testada
   (`crates/emu-core/tests/dinput_buffered.rs` etc.).
 
-## Gaps contra os critérios A1-A14 (o trabalho real)
+## Gaps contra os critérios A1-A14 (o trabalho real — revisado F0-01/F0-02/F0-03 do Crítico)
 
 | Gap | Evidência do gap | Critério |
 |---|---|---|
-| Zero eventos de teclado do pad | ponte em `lib.rs:72-82`/`:341-349`/`:350-372` sem porta de modo | A7 |
+| Zero eventos de teclado do pad | ponte core `lib.rs:72-82`/`:341-349`/`:350-372` sem porta de modo; **e pontes no lado Android fora do PAD_TO_KEY**: `AnalogKeyMapper.kt` (analógico→teclas via `nativeKey`, toggle próprio) e `GamepadOverlay.kt:76` (botões "tipo tecla" do layout → `AppViewModel.sendKey:1115-1120`, portão `touchControlsEnabled`) | A7/A11 |
 | Caps/EnumObjects sem POV | `didevcaps` gamepad = (6, 12, **0**) em `d3d8.rs:2167`; `di_objects` gamepad sem `DIDFT_POV` (`:2497-2537`) | A2 |
-| 12 botões, alvo 32 | `JOY_BUTTON_MAP [u32;12]` `lib.rs:51` | A2 |
-| `c_dfDIJoystick` (v7, 80B?) não servido | `GetDeviceState` só trata 256/20/272 (`d3d8.rs:2813-2815`) — o 272 coincide com `DIJOYSTATE2` do Madagascar; tamanho real do `DIJOYSTATE` a confirmar no header (NÃO VERIFICADO) | A3 |
-| `DIPROP_RANGE/DEADZONE/SATURATION` guardados mas NÃO aplicados | props por objeto existem (`:2588-2630`) mas o fill dos eixos não consulta | A4 |
-| Buffered do gamepad | fila existe para mouse; pad não enfileira | A5 |
-| Hot-plug | `EnumDevices` sempre enumera; sem "pad presente/ausente" | A8 |
+| 12 botões, alvo 32 | `JOY_BUTTON_MAP [u32;12]` `lib.rs:51`; sem produtor para os IDs 13..31 (gatilhos físicos hoje viram SHOULDER_L/R digitais) — o alvo se cumpre no nível caps/`rgbButtons` | A2 |
+| `c_dfDIJoystick` (v7, 80B?) não servido | `GetDeviceState` entrega por TAMANHO (`:3752-3757`; outro tamanho → zeros) — o 272 casa com `DIJOYSTATE2` do Madagascar; tamanho real do `DIJOYSTATE` a confirmar no header (NÃO VERIFICADO) | A3 |
+| `DIPROP_RANGE/DEADZONE/SATURATION` guardados mas NÃO aplicados no estado vivo | `di_set_property` real é `d3d8.rs:3275-3339` (RANGE por objeto `:3306-3310`, DWORD por objeto `:3333-3336`); deadzone só existe no caminho BUFFERED (`di_collect_from_state:2761-2773`); o fill de `GetDeviceState` (`:3753-3757`) não consulta `DI_PROPS` | A4 |
+| Buffered do gamepad | **JÁ EXISTE e é testado** (achado F0-01): coleta em `di_collect_from_state:2761-2773`, chamado do `GetDeviceState` `:3767` e do `Poll` `:2968`; ordenação `(sequence, timestamp)` e `DIGDD_PEEK` prontos (`:3834-3853`); teste dedicado `tests/dinput_buffered.rs:291-330` — o trabalho vira VALIDAR/ESTENDER, não implementar | A5 |
+| Hot-plug | `EnumDevices` sempre enumera e **ignora `dwFlags`** (`:3467`); sem estado de presença do pad | A8 |
 | Latência | não medida; toque→estado é síncrono por atomics — plausível ≤1 ms | A9 |
-| Ciclo de vida | `nativePause/Resume` (`jni:1335/1344`) não neutralizam o pad | A10 |
-| Modo de saída por perfil | não existe; ponte sempre ligada | A11 |
-| XInput | **não existe no núcleo hoje** (grep `xinput` só bate em comentário do vulkan.rs) → modo XInput fica documentado como inexistente | A11 |
+| Ciclo de vida | `nativePause` JÁ neutraliza (`emu-android-jni/src/lib.rs:1335-1343` → `emu_input::reset_all()`, `lib.rs:644-662` zera BUTTONS/eixos/KEYS/STICK_ARROWS) — o que falta é **foco perdido sem pause** e produtor que some | A10 |
+| Modo de saída por perfil | não existe; ponte core sempre ligada | A11 |
+| XInput | **não existe no núcleo hoje** (grep `xinput` em crates/: zero hits reais) → modo XInput fica documentado como inexistente | A11 |
 | Testes com probe | não há `dinput_probe`; PEs de teste são `hello.c`/`d3d8test.c` (zig cc, `-nostdlib`, entry `start`, exit code = veredito) | A1-A9 |
+
+Correção F0-04 do Crítico: `GUID_EMU_GAMEPAD` (`d3d8.rs:2071`) é o
+**GUID_Joystick padrão do DirectInput** (6F1D2B62-…) reaproveitado —
+estável para `guidInstance`, não é um GUID exclusivo do emulador.
 
 ## Restrições e fatos do ambiente
 
