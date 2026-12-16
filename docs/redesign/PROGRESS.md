@@ -222,3 +222,16 @@ NECESSÁRIA** — o ganho real é Consistência 9,0 e cobertura total da
 receita; Visual/M3/UX dependem da gravação final (checklist no
 relatório do criador). Relatórios: `reports/rodada-7-critico.md`,
 `reports/rodada-7-criador.md`.
+
+
+## DirectInput real (branch feat/directinput-real) — rodada 1
+
+Modo de saída do Virtual Gamepad (Gamepad/DirectInput padrão, zero
+teclado A7; Teclado/Mouse legado explícito), dispositivo DirectInput
+genuíno (caps 6/32/1, v7+2, props aplicadas, buffered, hot-plug A8,
+ciclo de vida A10), dinput_probe.exe headless no CI (A1-A7/A9, exit 0)
+e latência fim-a-fim ~0,002 ms. Bugs ABI reais corrigidos com o probe:
+DIDEVICEINSTANCEA invertido, DIPROP_* por valor de ponteiro, POV tratado
+como eixo, NOP longo no JIT. Crítico: 8,5 REVISÃO (DI-01/01b corrigidos
+com CI verde; DI-02/DI-03 e A12/A14 pendentes — aparelho/jogo). Docs em
+docs/directinput/.
