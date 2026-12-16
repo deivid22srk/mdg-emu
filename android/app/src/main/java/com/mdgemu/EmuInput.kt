@@ -36,6 +36,14 @@ object EmuInput {
     const val SHOULDER_L = 11
     const val SHOULDER_R = 12
 
+    // Controles novos do DirectInput real (espelham emu-input): clicks de
+    // stick e gatilhos com ID próprio — antes os gatilhos físicos
+    // colapsavam em SHOULDER_L/R digitais.
+    const val STICK_CLICK_L = 13
+    const val STICK_CLICK_R = 14
+    const val TRIGGER_L = 15
+    const val TRIGGER_R = 16
+
     // Analógicos (par de eixos de nativeAxis)
     const val STICK_LEFT = 0
     const val STICK_RIGHT = 1

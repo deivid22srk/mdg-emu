@@ -45,7 +45,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.ui.components.GamepadOverlay
+import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ValueRow
@@ -202,6 +204,29 @@ private fun ControlsSettings(
                 summary = stringResource(R.string.settings_analog_sticks_summary),
                 checked = settings.analogSticksEnabled,
                 onCheckedChange = viewModel::setAnalogSticksEnabled,
+            )
+        }
+        // DirectInput real (A11): modo de saída do gamepad virtual —
+        // Gamepad (DirectInput, padrão, zero teclado) ou Teclado/Mouse
+        // (legado explícito, para jogos dirigidos a teclado).
+        SectionCard(title = stringResource(R.string.pad_output_title)) {
+            OptionPillRow(
+                options = listOf(
+                    stringResource(R.string.pad_output_gamepad),
+                    stringResource(R.string.pad_output_keyboard_mouse),
+                ),
+                selectedIndex = if (settings.padOutputMode == PadOutputMode.KEYBOARD_MOUSE) 1 else 0,
+                onSelected = { index ->
+                    viewModel.setPadOutputMode(
+                        if (index == 1) PadOutputMode.KEYBOARD_MOUSE else PadOutputMode.GAMEPAD,
+                    )
+                },
+            )
+            Text(
+                text = stringResource(R.string.pad_output_summary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(MaterialTheme.spacing.lg),
             )
         }
         SectionCard(title = stringResource(R.string.drawer_control_touch_mouse)) {

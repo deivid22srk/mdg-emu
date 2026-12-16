@@ -137,3 +137,19 @@ trademark of its respective owner.
 ## License
 
 This project does not currently include a license file.
+
+## DirectInput real (Virtual Gamepad)
+
+O Virtual Gamepad alimenta um **dispositivo DirectInput genuíno** (HLE no
+núcleo): o jogo enumera o gamepad via `IDirectInput8::EnumDevices
+(DI8DEVCLASS_GAMECTRL)` e lê 6 eixos, POV e 32 botões por
+`GetDeviceState`/`GetDeviceData`. No modo **Gamepad (DirectInput)** — o
+padrão — o gamepad **não gera teclado nenhum**; o modo legado
+**Teclado/Mouse** (Controles → "Modo de saída do gamepad") é o caminho
+explícito para jogos dirigidos a teclado (ex.: menu do Antz).
+
+Evidência headless: `tests/dinput_probe.exe` roda DENTRO do emulador e
+valida o fluxo completo (A1-A7, A9) — CI em
+`.github/workflows/directinput.yml`. Documentação em `docs/directinput/`
+(reconhecimento, ADR, protocolo, roteiro de teste). Latência fim-a-fim
+medida: mediana ~0,002 ms, p99 <1,3 ms (alvo ≤16/≤40 ms).

@@ -1341,6 +1341,36 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _t
 
 /// `nativeResume()`.
 #[no_mangle]
+/// `nativeSetPadOutputMode(mode)`: modo de saída do gamepad virtual
+/// (0 = Gamepad/DirectInput — padrão, zero teclado; 1 = Teclado/Mouse
+/// legado). Alimenta `emu_input::set_pad_output_mode`.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetPadOutputMode(
+    _env: JNIEnv,
+    _this: JClass,
+    mode: jint,
+) {
+    let mode = if mode == 1 {
+        emu_input::PadOutputMode::KeyboardMouse
+    } else {
+        emu_input::PadOutputMode::Gamepad
+    };
+    emu_input::set_pad_output_mode(mode);
+}
+
+/// `nativeInputFocusLost()`: foco perdido sem pausar (A10 da missão
+/// DirectInput) — neutraliza APENAS o estado do gamepad (eixos, botões e
+/// a histerese do analógico→setas), sem tocar no teclado/mouse reais.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInputFocusLost(
+    _env: JNIEnv,
+    _this: JClass,
+) {
+    emu_input::reset_pad_state();
+}
+
+/// `nativeResume()`.
+#[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(false, Ordering::SeqCst);
     #[cfg(target_os = "android")]

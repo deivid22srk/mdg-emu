@@ -129,6 +129,11 @@ class SettingsRepository(private val context: Context) {
         else prefs[KEY_GAMEPAD_LAYOUT] = encodeGamepadLayout(layout)
     }
 
+    /** Modo de saída do gamepad virtual (DirectInput real), global. */
+    suspend fun setPadOutputMode(mode: PadOutputMode) = edit { prefs ->
+        prefs[KEY_PAD_OUTPUT_MODE] = mode.id
+    }
+
     /** Insere ou substitui um perfil de controles (por id). */
     suspend fun saveControlProfile(profile: ControlProfile) = edit { prefs ->
         val current = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES])
@@ -385,6 +390,7 @@ class SettingsRepository(private val context: Context) {
         gamepadLayout = prefs[KEY_GAMEPAD_LAYOUT]?.let(::decodeGamepadLayout)
             ?.takeIf { !it.isDefault },
         controlProfiles = decodeControlProfiles(prefs[KEY_CONTROL_PROFILES]),
+        padOutputMode = PadOutputMode.fromId(prefs[KEY_PAD_OUTPUT_MODE]),
         activeControlProfileByMode =
             decodeActiveControlProfiles(prefs[KEY_ACTIVE_CONTROL_PROFILE]),
         controlProfileByGame = decodeStringMap(prefs[KEY_CONTROL_PROFILE_BY_GAME]),
@@ -437,6 +443,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_KEYBOARD_LAYOUT = stringPreferencesKey("keyboard_layout")
         private val KEY_GAMEPAD_LAYOUT = stringPreferencesKey("gamepad_layout")
         private val KEY_CONTROL_PROFILES = stringPreferencesKey("control_profiles")
+        private val KEY_PAD_OUTPUT_MODE = stringPreferencesKey("pad_output_mode")
         private val KEY_ACTIVE_CONTROL_PROFILE = stringPreferencesKey("active_control_profile")
         private val KEY_CONTROL_PROFILE_BY_GAME = stringPreferencesKey("control_profile_by_game")
         private val KEY_CONTROL_PROFILES_MIGRATED =

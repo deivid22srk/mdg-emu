@@ -800,6 +800,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setControlMode(mode) }
     }
 
+    /** Modo de saída do gamepad virtual (DirectInput real), global. */
+    fun setPadOutputMode(mode: PadOutputMode) {
+        viewModelScope.launch { settingsRepo.setPadOutputMode(mode) }
+    }
+
     /** Como o toque move o cursor no modo mouse por toque, global. */
     fun setTouchMouseMode(mode: TouchMouseMode) {
         viewModelScope.launch { settingsRepo.setTouchMouseMode(mode) }

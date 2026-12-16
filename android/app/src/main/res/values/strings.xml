@@ -317,6 +317,10 @@
     <string name="game_settings_reset_confirm_body">Os ajustes deste jogo voltam a seguir o global. Os ajustes globais não mudam.</string>
     <string name="game_settings_autosave">Salvo automaticamente.</string>
     <string name="game_settings_missing_body">Nenhum jogo selecionado. Volte para a biblioteca e escolha um jogo para abrir os ajustes dele.</string>
+    <string name="pad_output_title">Modo de saída do gamepad</string>
+    <string name="pad_output_gamepad">Gamepad (DirectInput)</string>
+    <string name="pad_output_keyboard_mouse">Teclado/Mouse</string>
+    <string name="pad_output_summary">No modo Gamepad o jogo enxerga um dispositivo DirectInput de verdade (6 eixos, POV e 32 botões) e NENHUMA tecla é gerada. O modo Teclado/Mouse é o caminho antigo, para jogos que só respondem a teclado (ex.: menu do Antz) — o gamepad vira teclas, como antes.</string>
     <string name="game_settings_cmdline">Linha de comando</string>
     <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
     <string name="game_settings_cmdline_label">Argumentos</string>

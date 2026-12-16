@@ -64,11 +64,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
+import com.mdgemu.NativeBridge
 import com.mdgemu.EmuInput
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.StickKeyMap
@@ -143,6 +145,20 @@ fun GameScreen(
     }
     LaunchedEffect(effective.leftStickKeys) {
         stickMapper.setMap(effective.leftStickKeys)
+    }
+    // DirectInput real (A7/A8/A11): o modo de saída alimenta o núcleo; no
+    // modo GAMEPAD (padrão) a ponte analógico→teclas fica DESLIGADA — o
+    // stick só existe no dispositivo DirectInput, nenhum teclado é gerado.
+    // A presença segue o toggle do Virtual Gamepad (hot-plug A8).
+    LaunchedEffect(effective.padOutputMode, effective.leftStickKeys) {
+        NativeBridge.nativeSetPadOutputMode(effective.padOutputMode.wire)
+        stickMapper.setMap(
+            if (effective.padOutputMode == PadOutputMode.KEYBOARD_MOUSE) {
+                effective.leftStickKeys
+            } else {
+                StickKeyMap.OFF
+            },
+        )
     }
     LaunchedEffect(state) {
         if (state !is GameRuntimeState.Running) stickMapper.releaseAll()
