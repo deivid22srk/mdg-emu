@@ -4667,6 +4667,26 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         &mut self.msg_queues[idx]
     }
 
+    /// Últimos `(eip, esp)` do anel de diagnóstico, em ordem de execução
+    /// (para o relatório de falha do CLI achar a origem de um salto).
+    pub fn recent_eips_tail(&self, max: usize) -> Vec<(u32, u32)> {
+        let n = self.recent_eips.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let take = max.min(n);
+        (0..take)
+            .filter_map(|i| {
+                let v = self.recent_eips[(self.recent_pos + n - take + i) % n];
+                if v.0 == 0 {
+                    None
+                } else {
+                    Some(v)
+                }
+            })
+            .collect()
+    }
+
     fn tls_mirror(&mut self, index: u32, value: u32) {
         if index >= 1024 {
             return;

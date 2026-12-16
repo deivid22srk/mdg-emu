@@ -756,7 +756,12 @@ pub fn translate(
     let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
-    let mut jcc_stubs: Vec<(usize, u32, u32, (u64, u64, u64, u64, u64, u64, u64))> =
+    // (branch_pos, target, executed, dirty_snapshot, memcnt): o snapshot é
+    // a máscara de GPRs alocados sujos **no ponto do desvio** — o spill do
+    // stub precisa dela, não da final do bloco (string ops zeram o
+    // alloc_dirty no meio do bloco; sem o snapshot, o stub descarregava
+    // nada e o registrador voltava stale — ecx do memcpy da engine).
+    let mut jcc_stubs: Vec<(usize, u32, u32, u32, (u64, u64, u64, u64, u64, u64, u64))> =
         Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
@@ -948,7 +953,7 @@ pub fn translate(
                         count += 1;
                         // Instruções executadas se este `jcc` for tomado: todas
                         // até ele, inclusive.
-                        jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
+                        jcc_stubs.push((at, target, count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                         // `jcc` não altera flags: segue pelo caminho reto.
                         continue;
                     }
@@ -961,7 +966,7 @@ pub fn translate(
                         entry_eflags = true;
                         pos += n as usize;
                         count += 1;
-                        jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
+                        jcc_stubs.push((at, target, count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                         continue;
                     }
                     None => break,
@@ -1377,7 +1382,7 @@ pub fn translate(
                 asm.b_cond(crate::aarch64::cond::EQ, 0);
                 pos += n as usize;
                 count += 1;
-                jcc_stubs.push((at, target, count, pack_memcnt_all(&asm.mem_mix)));
+                jcc_stubs.push((at, target, count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                 last_flag = None;
                 continue;
             }
@@ -1391,7 +1396,7 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let br = emit_idiv(&mut asm, src, regalloc);
-                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -1435,9 +1440,9 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let (b0, b1) = emit_div(&mut asm, src, regalloc);
-                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                 if let Some(b1) = b1 {
-                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, alloc_dirty, pack_memcnt_all(&asm.mem_mix)));
                 }
                 // O CMP do overflow size1 destroi o NZCV (nos outros
                 // tamanhos nao ha CMP, mas zerar e conservador).
@@ -1740,6 +1745,7 @@ pub fn translate(
         branch_pos,
         target,
         executed,
+        dirty_snapshot,
         (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4, memcnt_lneg_fold, memcnt_lneg_far, memcnt_zx),
     ) in jcc_stubs
     {
@@ -1769,7 +1775,7 @@ pub fn translate(
         // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
         // é quase sempre um `jcc` tomado).
         // O stub já gravou o alvo no slot 8: RET/SETUP não regravam EIP.
-        emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc, None);
+        emit_chain(&mut asm, &mut chain_links, if regalloc { dirty_snapshot } else { 0 }, regalloc, None);
         asm.patch_bcond(branch_pos, stub);
     }
 

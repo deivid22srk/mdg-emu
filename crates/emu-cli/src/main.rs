@@ -1032,6 +1032,16 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     "regs no fault: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x} ebp={:#x} esp={:#x}",
                     r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi, r.ebp, r.esp
                 );
+                {
+                    let tail = machine.recent_eips_tail(32);
+                    if !tail.is_empty() {
+                        let mut line = String::from("  eips recentes:");
+                        for (v, sp) in &tail {
+                            line.push_str(&format!(" {v:#010x}@{sp:x}"));
+                        }
+                        eprintln!("{line}");
+                    }
+                }
                 // Objetos em esi/edi no ponto da falha (ex.: vorbis_block e
                 // o vdsp apontado por ele) — mostra quais campos estão nulos.
                 for (label, base) in [("esi", r.esi), ("edi", r.edi)] {
