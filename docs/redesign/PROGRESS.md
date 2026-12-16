@@ -133,3 +133,28 @@ esses limites com honestidade e não inventa opções.
 - Checks do PR: `Compilar APK` verde em `47415931415` (push) e `47415939804`
   (pull_request). PR `MERGEABLE`.
 - Último commit de código auditado: `c680756`.
+
+## Rodada 3 — em avaliação
+
+Branch: `redesign/m3e-final` (base: `master` @ `3e57071`). Após o merge do
+PR, o master recebeu 101 commits que tocaram `android/` (perfis de
+controles, editor, mouse por toque, gamepad físico, instalação ISO/ZIP,
+drawer, verificação de atualização) **sem passar pela auditoria do
+redesign** — a rodada 3 cobre essa lacuna.
+
+**Criador:** `6c42a50` … `7aa39f6` (7 commits, relatório em
+`docs/redesign/reports/rodada-3-criador.md`)
+- R2-C-05 fechado (840dp em Onboarding/Pastas/Sobre);
+- ícones na tabela M3 (18/24/48dp) e teclado virtual nos tokens
+  (`shapes.small`, `spacing.touchTarget`);
+- i18n (5 chaves novas, pt/en) + FAB da biblioteca alterna
+  contentDescription;
+- Uri.parse → `toUri` (UseKtx) em 19 pontos;
+- DESIGN_RULES.md atualizado (CI roda detektDesign desde antes da rodada
+  3; exceções de componente documentadas); baseline regenerada (54→47
+  grupos).
+**CI:** a confirmar após o push (workflow acionado manualmente por
+`workflow_dispatch` — o gatilho de push não cobre `redesign/m3e-final`).
+**Crítico:** a confirmar. Sem aparelho/emulador neste ambiente: parte
+visual **não verificada**; veredito máximo esperado é REVISÃO NECESSÁRIA
+(APK para teste manual no Release `apk-latest`).
