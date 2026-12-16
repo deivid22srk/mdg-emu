@@ -191,19 +191,18 @@ fun OnboardingScreen(
                 Button(
                     onClick = {
                         when (pagerState.currentPage) {
-                            PAGE_FOLDER -> {
-                                if (settings.gameFolderUri == null) {
-                                    pickFolder(null)
-                                } else {
-                                    scope.launch { pagerState.animateScrollToPage(PAGE_THEME) }
-                                }
-                            }
+                            PAGE_FOLDER -> scope.launch { pagerState.animateScrollToPage(PAGE_THEME) }
                             PAGE_THEME -> onFinished()
                             else -> {
                                 scope.launch { pagerState.animateScrollToPage(PAGE_FOLDER) }
                             }
                         }
                     },
+                    // Achado V-03 do crítico (rodada 5, evidência em vídeo):
+                    // o rodapé não repete a ação da página — "Escolher pasta"
+                    // existe um único CTA (o central, full-width). O rodapé só
+                    // navega e fica desabilitado até a pasta existir.
+                    enabled = pagerState.currentPage != PAGE_FOLDER || settings.gameFolderUri != null,
                     // Botão large da especificação do Material 3 (56dp) —
                     // exceção documentada em DESIGN_RULES.md; dimensão de
                     // componente, não espaçamento.
@@ -211,11 +210,7 @@ fun OnboardingScreen(
                 ) {
                     Text(
                         when (pagerState.currentPage) {
-                            PAGE_FOLDER -> if (settings.gameFolderUri == null) {
-                                stringResource(R.string.action_choose_folder)
-                            } else {
-                                stringResource(R.string.action_continue)
-                            }
+                            PAGE_FOLDER -> stringResource(R.string.action_continue)
                             PAGE_THEME -> stringResource(R.string.onboarding_finish)
                             else -> stringResource(R.string.action_continue)
                         },

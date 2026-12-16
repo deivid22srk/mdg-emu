@@ -161,7 +161,10 @@ fun AboutScreen(onBack: () -> Unit) {
 
             SectionCard(title = stringResource(R.string.about_build)) {
                 ValueRow(
-                    title = stringResource(R.string.about_version),
+                    // Mesma chave da linha 156: "Versão %1$s" precisa do
+                    // argumento — sem ele mostrava o placeholder cru no
+                    // grupo Build (achado V-02 do crítico, rodada 5).
+                    title = stringResource(R.string.about_version, versionName),
                     value = versionName,
                 )
                 SettingsDivider()

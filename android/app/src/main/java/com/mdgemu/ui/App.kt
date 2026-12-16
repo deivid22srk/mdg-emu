@@ -132,12 +132,15 @@ private val topDestinations = listOf(
 // de detalhes e do jogo mantêm as transições próprias (scale/fade)
 // declaradas abaixo.
 //
-// Regra de simetria: cada transição de volta é o espelho exato da ida —
-// entrar desliza da direita e sair desliza para a esquerda; ao voltar, a
-// tela anterior desliza da esquerda e a atual sai para a direita. Antes, a
-// ida tinha deslize mas a volta não (popEnter era só fade e exit era só
-// fade), então a tela anterior "materializava" parada no lugar em vez de
-// voltar da borda esquerda — era o aspecto estranho do voltar.
+// Regra de simetria: cada transição de volta é o espelho exato da ida.
+// Rodada 5 (achado V-01 do crítico, evidência em vídeo): o crossfade de
+// telas inteiras (fadeIn/fadeOut nos dois lados + deslize de width/24)
+// mostrava DOIS layouts a ~50% de alpha durante toda navegação — dois
+// títulos gigantes e duas setas sobrepostos, como bug na gravação. Agora a
+// tela entrante é OPACA desde o primeiro frame e cobre a anterior (desliza
+// da borda inteira); a antiga recua 1/4 e some rápido atrás dela. Ao
+// voltar, a atual sai inteira para a direita por cima e a anterior retorna
+// da esquerda — sem nenhum instante com dois layouts legíveis.
 
 // Durações dos tokens M3 (MotionTokens.DurationShort3/Short4).
 private const val DURATION_SHORT_3 = 200
@@ -147,20 +150,17 @@ private const val DURATION_SHORT_4 = 300
 private val EASING_STANDARD = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
 private fun defaultEnterTransition(): EnterTransition =
-    fadeIn(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
-        slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width / 24 }
+    slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width }
 
 private fun defaultExitTransition(): ExitTransition =
     fadeOut(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
-        slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 24 }
+        slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 4 }
 
 private fun defaultPopEnterTransition(): EnterTransition =
-    fadeIn(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
-        slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 24 }
+    slideInHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> -width / 4 }
 
 private fun defaultPopExitTransition(): ExitTransition =
-    fadeOut(tween(durationMillis = DURATION_SHORT_3, easing = EASING_STANDARD)) +
-        slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width / 24 }
+    slideOutHorizontally(tween(durationMillis = DURATION_SHORT_4, easing = EASING_STANDARD)) { width -> width }
 
 @Composable
 fun MdgApp(

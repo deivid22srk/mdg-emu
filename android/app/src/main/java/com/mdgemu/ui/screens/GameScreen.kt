@@ -536,7 +536,9 @@ private fun StatsPill(
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        color = Color.Black.copy(alpha = 0.55f),
+        // Achado V-06 do crítico (rodada 5): a 55% o chip sumia no fundo
+        // preto do jogo; a 75% fica legível sem dominar a cena.
+        color = Color.Black.copy(alpha = 0.75f),
         contentColor = Color.White,
     ) {
         Column(Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm)) {
@@ -556,7 +558,7 @@ private fun StatsPill(
                     },
                 ),
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.8f),
+                color = Color.White.copy(alpha = 0.92f),
             )
             if (state is GameRuntimeState.Paused) {
                 Text(

@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
@@ -180,8 +179,9 @@ fun GameDrawerSheet(
                         (state is GameRuntimeState.Running || state is GameRuntimeState.Paused),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
+                    // Sem ícone: em botão de meia largura, ícone + rótulo
+                    // elipsava ("Reini…" na gravação do dono — achado V-05
+                    // do crítico, rodada 5). O rótulo é autoexplicativo.
                     Text(
                         text = stringResource(R.string.drawer_restart_game),
                         maxLines = 1,
@@ -193,8 +193,6 @@ fun GameDrawerSheet(
                     onClick = onExit,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Filled.ExitToApp, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
                     Text(
                         text = stringResource(R.string.action_quit_game),
                         maxLines = 1,

@@ -238,7 +238,10 @@ fun SettingsCategoryScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var diagnostic by remember { mutableStateOf<String?>(null) }
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+    // Achado V-04 do crítico (rodada 5, evidência em vídeo): com
+    // exitUntilCollapsed, a barra compacta saía inteira ao rolar e a seta de
+    // voltar desaparecia da tela. Pinned mantém a barra (e o back) visível.
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(
         rememberTopAppBarState(),
     )
 
