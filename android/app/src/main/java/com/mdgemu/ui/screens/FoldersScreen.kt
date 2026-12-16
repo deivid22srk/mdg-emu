@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -80,6 +83,10 @@ fun FoldersScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
+                // Conteúdo limitado a 840dp em telas largas (tablet) e
+                // centralizado — mesmo padrão de SettingsScreen.
+                .widthIn(max = 840.dp)
+                .wrapContentWidth(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .padding(MaterialTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),

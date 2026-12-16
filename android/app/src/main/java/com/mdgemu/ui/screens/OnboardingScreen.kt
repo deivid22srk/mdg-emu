@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +79,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
+                // Conteúdo limitado a 840dp em telas largas (tablet) e
+                // centralizado — mesmo padrão de SettingsScreen.
+                .widthIn(max = 840.dp)
+                .wrapContentWidth(Alignment.CenterHorizontally)
                 .padding(horizontal = MaterialTheme.spacing.xxl),
         ) {
             Row(
