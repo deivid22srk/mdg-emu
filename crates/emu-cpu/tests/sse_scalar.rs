@@ -90,10 +90,7 @@ fn addss_soma_so_a_lane0() {
         ),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(11.0), f32b(2.0), f32b(3.0), f32b(4.0)]
-    );
+    assert_eq!(regs.xmm[0], [f32b(11.0), f32b(2.0), f32b(3.0), f32b(4.0)]);
 }
 
 #[test]
@@ -118,10 +115,7 @@ fn mulss_subss_divss_escalares() {
         3,
     );
     // ((6*3) - 3) / 3 = 5 na lane 0; resto preservado.
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(5.0), f32b(2.0), f32b(3.0), f32b(4.0)]
-    );
+    assert_eq!(regs.xmm[0], [f32b(5.0), f32b(2.0), f32b(3.0), f32b(4.0)]);
 }
 
 #[test]
@@ -138,10 +132,7 @@ fn addss_mem_le_so_4_bytes() {
         ),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(6.0), f32b(2.0), f32b(3.0), f32b(4.0)]
-    );
+    assert_eq!(regs.xmm[0], [f32b(6.0), f32b(2.0), f32b(3.0), f32b(4.0)]);
 }
 
 #[test]
@@ -347,11 +338,7 @@ fn movdqu_reg_reg() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([0; 4], [1, 2, 3, 4]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01([0; 4], [1, 2, 3, 4]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.xmm[0], [1, 2, 3, 4]);
@@ -427,10 +414,7 @@ fn cvtsi2ss_preserva_lanes_altas() {
     );
     regs.eax = (-7i32) as u32;
     let (regs, _) = run_seq(&code, &[], regs, 1);
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(-7.0), f32b(2.0), f32b(3.0), f32b(4.0)]
-    );
+    assert_eq!(regs.xmm[0], [f32b(-7.0), f32b(2.0), f32b(3.0), f32b(4.0)]);
 }
 
 #[test]
@@ -609,11 +593,7 @@ fn cvt2si_invalido_vira_0x80000000() {
         let (regs, _) = run_seq(
             &code,
             &[],
-            regs_with(
-                xmm01([0; 4], [f32b(v), 0, 0, 0]),
-                [0; 8],
-                0,
-            ),
+            regs_with(xmm01([0; 4], [f32b(v), 0, 0, 0]), [0; 8], 0),
             1,
         );
         assert_eq!(regs.eax, 0x8000_0000, "valor {v}");
@@ -622,11 +602,7 @@ fn cvt2si_invalido_vira_0x80000000() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([0; 4], [f32b(-2_147_483_648.0), 0, 0, 0]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01([0; 4], [f32b(-2_147_483_648.0), 0, 0, 0]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.eax, 0x8000_0000);
@@ -642,11 +618,7 @@ fn cvtss2si_respeita_rounding_do_mxcsr() {
         (2u32, 1.1f32, 2i32),
         (3u32, -1.9f32, -1i32),
     ] {
-        let mut regs = regs_with(
-            xmm01([0; 4], [f32b(v), 0, 0, 0]),
-            [0; 8],
-            0,
-        );
+        let mut regs = regs_with(xmm01([0; 4], [f32b(v), 0, 0, 0]), [0; 8], 0);
         regs.mxcsr = rc << 13;
         let (regs, _) = run_seq(&code, &[], regs, 1);
         assert_eq!(regs.eax, want as u32, "RC={rc} valor={v}");
@@ -661,9 +633,7 @@ fn psrldq_e_pslldq() {
         &code,
         &[],
         regs_with(
-            xmm1([
-                0x04030201, 0x08070605, 0x0C0B0A09, 0x100F0E0D,
-            ]),
+            xmm1([0x04030201, 0x08070605, 0x0C0B0A09, 0x100F0E0D]),
             [0; 8],
             0,
         ),
@@ -679,9 +649,7 @@ fn psrldq_e_pslldq() {
         &code,
         &[],
         regs_with(
-            xmm1([
-                0x04030201, 0x08070605, 0x0C0B0A09, 0x100F0E0D,
-            ]),
+            xmm1([0x04030201, 0x08070605, 0x0C0B0A09, 0x100F0E0D]),
             [0; 8],
             0,
         ),
@@ -693,12 +661,7 @@ fn psrldq_e_pslldq() {
     );
     // psrldq xmm0, 16 zera tudo.
     let code = [0x66, 0x0F, 0x73, 0xD8, 0x10];
-    let (regs, _) = run_seq(
-        &code,
-        &[],
-        regs_with(xmm1([0xFFFFFFFF; 4]), [0; 8], 0),
-        1,
-    );
+    let (regs, _) = run_seq(&code, &[], regs_with(xmm1([0xFFFFFFFF; 4]), [0; 8], 0), 1);
     assert_eq!(regs.xmm[0], [0; 4]);
 }
 
@@ -730,10 +693,22 @@ fn decode_lens_prefixadas() {
     // Comprimentos: F3 0F 58 C1 = 4; F2 0F 10 00 = 4; 66 0F C6 C1 02 = 5.
     let regs = Registers::default();
     for (bytes, len) in [
-        ([0xF3u8, 0x0F, 0x58, 0xC1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4u8),
-        ([0xF2, 0x0F, 0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4u8),
-        ([0x66, 0x0F, 0xC6, 0xC1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 5u8),
-        ([0xF3, 0x0F, 0x6F, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4u8),
+        (
+            [0xF3u8, 0x0F, 0x58, 0xC1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            4u8,
+        ),
+        (
+            [0xF2, 0x0F, 0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            4u8,
+        ),
+        (
+            [0x66, 0x0F, 0xC6, 0xC1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            5u8,
+        ),
+        (
+            [0xF3, 0x0F, 0x6F, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            4u8,
+        ),
     ] {
         let (_, l) = emu_cpu::decode(&bytes, &regs).unwrap();
         assert_eq!(l, len, "bytes {bytes:02X?}");

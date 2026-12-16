@@ -124,12 +124,7 @@ fn antz_cdroot_seed_via_open_aninhado_como_o_jogo_faz() {
 
     write_cstr(&mut m, BUF, "antz extreme racing");
     let h2_out = SCRATCH + 0x2010;
-    let r = call(
-        &mut m,
-        "advapi32.dll",
-        "RegOpenKeyA",
-        &[h1, BUF, h2_out],
-    );
+    let r = call(&mut m, "advapi32.dll", "RegOpenKeyA", &[h1, BUF, h2_out]);
     assert_eq!(r, 0, "open aninhado deve abrir a chave");
     let h2 = m.mem.read_u32(h2_out).unwrap();
     assert_ne!(h2, 0);
@@ -212,7 +207,11 @@ fn reg_create_key_ex_a_escreve_handle_em_arg7() {
     // RegCreateKeyExA tem 9 args e phkResult é arg(7) — o handler antigo
     // lia arg(2) (= Reserved, 0) e nunca entregava o handle.
     let mut m = new_machine();
-    write_cstr(&mut m, BUF, "SOFTWARE\\Empire Interactive\\antz extreme racing");
+    write_cstr(
+        &mut m,
+        BUF,
+        "SOFTWARE\\Empire Interactive\\antz extreme racing",
+    );
     let h_out = SCRATCH + 0x2000;
     let r = call(
         &mut m,

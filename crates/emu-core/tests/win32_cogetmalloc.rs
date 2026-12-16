@@ -229,7 +229,9 @@ fn string_from_guid2_formata_guid_com_chaves() {
     let mut bytes = vec![0u8; 39 * 2];
     m.mem.read(out_addr, &mut bytes).unwrap();
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let s = String::from_utf16(&units).unwrap();
@@ -304,25 +306,26 @@ fn wcstombs_converte_wide_para_char() {
 fn splitpath_divide_caminho() {
     let mut m = new_machine();
     // Lê os 4 componentes de volta como C strings.
-    let split = |m: &mut emu_core::Machine, path: &str, drive: u32, dir: u32, fname: u32, ext: u32| {
-        let mut p = path.as_bytes().to_vec();
-        p.push(0);
-        m.mem.write(SCRATCH, &p).unwrap();
-        call(
-            m,
-            "msvcrt.dll",
-            "_splitpath",
-            &[SCRATCH, drive, dir, fname, ext],
-        );
-        let rd = |a: u32| {
-            if a == 0 {
-                String::new()
-            } else {
-                String::from_utf8(m.mem.read_cstr(a, 300).unwrap()).unwrap()
-            }
+    let split =
+        |m: &mut emu_core::Machine, path: &str, drive: u32, dir: u32, fname: u32, ext: u32| {
+            let mut p = path.as_bytes().to_vec();
+            p.push(0);
+            m.mem.write(SCRATCH, &p).unwrap();
+            call(
+                m,
+                "msvcrt.dll",
+                "_splitpath",
+                &[SCRATCH, drive, dir, fname, ext],
+            );
+            let rd = |a: u32| {
+                if a == 0 {
+                    String::new()
+                } else {
+                    String::from_utf8(m.mem.read_cstr(a, 300).unwrap()).unwrap()
+                }
+            };
+            (rd(drive), rd(dir), rd(fname), rd(ext))
         };
-        (rd(drive), rd(dir), rd(fname), rd(ext))
-    };
     let (d, di, f, e) = split(
         &mut m,
         "C:\\games\\batman\\save.sav",
@@ -331,7 +334,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "\\games\\batman\\", "save", ".sav"));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("C:", "\\games\\batman\\", "save", ".sav")
+    );
     // Sem drive, só nome+ext.
     let (d, di, f, e) = split(
         &mut m,
@@ -341,7 +347,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "save", ".sav"));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "", "save", ".sav")
+    );
     // Drive relativo (sem barra após ':').
     let (d, di, f, e) = split(
         &mut m,
@@ -351,7 +360,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "rel\\", "file", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("C:", "rel\\", "file", "")
+    );
     // Barra '/' vale como separador; vários pontos: vale o último.
     let (d, di, f, e) = split(
         &mut m,
@@ -361,7 +373,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "a/", "b.c", ".d"));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "a/", "b.c", ".d")
+    );
     // Ponto no início do nome: fname vazio, ext com o ponto.
     let (d, di, f, e) = split(
         &mut m,
@@ -371,7 +386,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "", ".hidden"));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "", "", ".hidden")
+    );
     // Ponto no fim: ext é só o ponto.
     let (d, di, f, e) = split(
         &mut m,
@@ -381,7 +399,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "foo", "."));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "", "foo", ".")
+    );
     // Ponto em componente de diretório não é extensão.
     let (d, di, f, e) = split(
         &mut m,
@@ -391,7 +412,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "a.b/", "c", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "a.b/", "c", "")
+    );
     // Caminho terminado em barra: dir com a barra, nome/ext vazios.
     let (d, di, f, e) = split(
         &mut m,
@@ -401,7 +425,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "\\dir\\", "", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("C:", "\\dir\\", "", "")
+    );
     // Vazio e só drive.
     let (d, di, f, e) = split(
         &mut m,
@@ -411,7 +438,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "", "", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "", "", "")
+    );
     let (d, di, f, e) = split(
         &mut m,
         "C:",
@@ -420,7 +450,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("C:", "", "", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("C:", "", "", "")
+    );
     // UNC: sem drive, o prefixo `\\` fica no dir.
     let (d, di, f, e) = split(
         &mut m,
@@ -430,7 +463,10 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         SCRATCH + 0x400,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "\\\\server\\share\\", "file", ".txt"));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "\\\\server\\share\\", "file", ".txt")
+    );
     // Saídas NULL: só os componentes pedidos são escritos.
     let (d, di, f, e) = split(
         &mut m,
@@ -440,19 +476,38 @@ fn splitpath_divide_caminho() {
         SCRATCH + 0x300,
         0,
     );
-    assert_eq!((d.as_str(), di.as_str(), f.as_str(), e.as_str()), ("", "\\a\\", "b", ""));
+    assert_eq!(
+        (d.as_str(), di.as_str(), f.as_str(), e.as_str()),
+        ("", "\\a\\", "b", "")
+    );
     // `path` NULL: nada é escrito (o MSVC setaria errno=EINVAL; o HLE
     // não tem estado de errno do guest).
-    for a in [SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400] {
+    for a in [
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    ] {
         m.mem.write_u8(a, 0xAA).unwrap();
     }
     call(
         &mut m,
         "msvcrt.dll",
         "_splitpath",
-        &[0, SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400],
+        &[
+            0,
+            SCRATCH + 0x100,
+            SCRATCH + 0x200,
+            SCRATCH + 0x300,
+            SCRATCH + 0x400,
+        ],
     );
-    for a in [SCRATCH + 0x100, SCRATCH + 0x200, SCRATCH + 0x300, SCRATCH + 0x400] {
+    for a in [
+        SCRATCH + 0x100,
+        SCRATCH + 0x200,
+        SCRATCH + 0x300,
+        SCRATCH + 0x400,
+    ] {
         assert_eq!(m.mem.read_u8(a).unwrap(), 0xAA);
     }
 }

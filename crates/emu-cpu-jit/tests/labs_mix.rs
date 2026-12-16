@@ -94,8 +94,16 @@ fn tradutor_labs_custo_depois() {
         small.code.len()
     );
     assert_eq!(pair.code.len(), 71, "pair R3 depois do fix (+16 dispatch)");
-    assert_eq!(single.code.len(), 66, "single R3 depois do fix (+16 dispatch)");
-    assert_eq!(small.code.len(), 65, "single R1 depois do fix (+16 dispatch)");
+    assert_eq!(
+        single.code.len(),
+        66,
+        "single R3 depois do fix (+16 dispatch)"
+    );
+    assert_eq!(
+        small.code.len(),
+        65,
+        "single R1 depois do fix (+16 dispatch)"
+    );
     assert_eq!(pair.mem_mix[19], 2, "ABS4_R3 x2");
     assert_eq!(single.mem_mix[19], 1, "ABS4_R3 x1");
     assert_eq!(small.mem_mix[17], 1, "ABS4_R1 x1");

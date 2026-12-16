@@ -19,16 +19,13 @@ const NOTIFY_ADDR: u32 = SCRATCH + 0x600; // DSBPOSITIONNOTIFY[2] (16 bytes)
 const DSERR_INVALIDPARAM: u32 = 0x8878_000A;
 
 const IID_DS3DBUFFER: [u8; 16] = [
-    0x86, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
-    0x60,
+    0x86, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60,
 ];
 const IID_DS3DLISTENER: [u8; 16] = [
-    0x84, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5,
-    0x60,
+    0x84, 0xFA, 0x9A, 0x27, 0x81, 0x49, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60,
 ];
 const IID_DSNOTIFY: [u8; 16] = [
-    0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25,
-    0xCD, 0x16,
+    0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25, 0xCD, 0x16,
 ];
 
 fn setup() -> emu_core::Machine {
@@ -80,12 +77,7 @@ fn create_buffer(m: &mut emu_core::Machine, ds8_this: u32) -> u32 {
     m.memory_write_u32(DESC_ADDR + 12, 0).unwrap();
     m.memory_write_u32(DESC_ADDR + 16, FMT_ADDR).unwrap();
     m.memory_write_u32(OUT_ADDR, 0).unwrap();
-    let (ret, _) = ds8(
-        m,
-        3,
-        ds8_this,
-        [DESC_ADDR, OUT_ADDR, 0, 0, 0, 0, 0, 0],
-    );
+    let (ret, _) = ds8(m, 3, ds8_this, [DESC_ADDR, OUT_ADDR, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0, "CreateSoundBuffer deve retornar S_OK");
     let buf = m.mem.read_u32(OUT_ADDR).unwrap();
     assert_ne!(buf, 0, "CreateSoundBuffer deve devolver um objeto");
@@ -120,8 +112,8 @@ fn dsound8_get_caps_reais() {
     let (ret, _) = ds8(&mut m, 4, ds, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32(&m, OUT_ADDR), 96); // dwSize
-    // dwFlags: PRIMARYSTEREO|PRIMARY16BIT|CONTINUOUSRATE|EMULDRIVER|
-    // SECONDARYSTEREO|SECONDARY16BIT = 0xA3A.
+                                            // dwFlags: PRIMARYSTEREO|PRIMARY16BIT|CONTINUOUSRATE|EMULDRIVER|
+                                            // SECONDARYSTEREO|SECONDARY16BIT = 0xA3A.
     assert_eq!(read_u32(&m, OUT_ADDR + 4), 0xA3A);
     assert_eq!(read_u32(&m, OUT_ADDR + 8), 8000); // dwMinSecondarySampleRate
     assert_eq!(read_u32(&m, OUT_ADDR + 12), 48000); // dwMaxSecondarySampleRate
@@ -162,12 +154,12 @@ fn dsound_buffer_caps_formato_e_volume_pan_frequencia() {
     let (ret, _) = dsbuf(&mut m, 3, buf, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32(&m, OUT_ADDR), 20); // dwSize
-    // dwFlags: CTRL_FREQUENCY|CTRL_PAN|CTRL_VOLUME (0xE0) + LOCCOFTWARE.
+                                            // dwFlags: CTRL_FREQUENCY|CTRL_PAN|CTRL_VOLUME (0xE0) + LOCCOFTWARE.
     assert_eq!(read_u32(&m, OUT_ADDR + 4), 0xE0 | 0x8);
     assert_eq!(read_u32(&m, OUT_ADDR + 8), 44100); // dwBufferBytes
     assert_eq!(read_u32(&m, OUT_ADDR + 12), 176400); // dwUnlockTransferRate
     assert_eq!(read_u32(&m, OUT_ADDR + 16), 0); // dwPlayCpu
-    // dwSize < 20 é erro.
+                                                // dwSize < 20 é erro.
     m.memory_write_u32(OUT_ADDR, 0).unwrap();
     let (ret, _) = dsbuf(&mut m, 3, buf, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, DSERR_INVALIDPARAM);
@@ -178,7 +170,7 @@ fn dsound_buffer_caps_formato_e_volume_pan_frequencia() {
     assert_eq!(read_u32(&m, OUT2_ADDR), 18); // pdwSizeWritten
     assert_eq!(read_u32(&m, OUT_ADDR + 4), 44100); // nSamplesPerSec
     assert_eq!(read_u32(&m, OUT_ADDR), 0x0002_0001); // tag 1 + 2 canais
-    // Volume: default 0 (DSBVOLUME_MAX); guarda e valida o range.
+                                                     // Volume: default 0 (DSBVOLUME_MAX); guarda e valida o range.
     let (ret, _) = dsbuf(&mut m, 6, buf, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32(&m, OUT_ADDR), 0);
@@ -318,7 +310,7 @@ fn dsound_3d_buffer_estado() {
     assert_eq!(read_u32(&m, OUT_ADDR + 52), 0x3F80_0000); // flMinDistance
     assert_eq!(read_u32(&m, OUT_ADDR + 56), 0x4E6E_6B28); // flMaxDistance = 1e9
     assert_eq!(read_u32(&m, OUT_ADDR + 60), 0); // dwMode
-    // SetPosition/GetPosition (1.0, 2.0, 3.0).
+                                                // SetPosition/GetPosition (1.0, 2.0, 3.0).
     let mut v = [0u8; 12];
     v[0..4].copy_from_slice(&0x3F80_0000u32.to_le_bytes());
     v[4..8].copy_from_slice(&0x4000_0000u32.to_le_bytes());
@@ -394,18 +386,12 @@ fn dsound_3d_listener_estado() {
     let (ret, _) = lis_call(&mut m, 3, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32(&m, OUT_ADDR), 64); // dwSize
-    assert_eq!(
-        read_vec3(&m, OUT_ADDR + 28),
-        (0, 0, 0x3F80_0000)
-    ); // vOrientFront = (0,0,1)
-    assert_eq!(
-        read_vec3(&m, OUT_ADDR + 40),
-        (0, 0x3F80_0000, 0)
-    ); // vOrientTop = (0,1,0)
+    assert_eq!(read_vec3(&m, OUT_ADDR + 28), (0, 0, 0x3F80_0000)); // vOrientFront = (0,0,1)
+    assert_eq!(read_vec3(&m, OUT_ADDR + 40), (0, 0x3F80_0000, 0)); // vOrientTop = (0,1,0)
     assert_eq!(read_u32(&m, OUT_ADDR + 52), 0x3F80_0000); // flDistanceFactor
     assert_eq!(read_u32(&m, OUT_ADDR + 56), 0x3F80_0000); // flRolloffFactor
     assert_eq!(read_u32(&m, OUT_ADDR + 60), 0x3F80_0000); // flDopplerFactor
-    // SetPosition/GetPosition.
+                                                          // SetPosition/GetPosition.
     let (ret, _) = lis_call(
         &mut m,
         14,
@@ -419,11 +405,7 @@ fn dsound_3d_listener_estado() {
         (0x4080_0000, 0x40A0_0000, 0x40C0_0000)
     );
     // SetOrientation/GetOrientation (frente (0,0,-1), topo (0,1,0)).
-    let (ret, _) = lis_call(
-        &mut m,
-        13,
-        [0, 0, 0xBF80_0000, 0, 0x3F80_0000, 0, 0, 0],
-    );
+    let (ret, _) = lis_call(&mut m, 13, [0, 0, 0xBF80_0000, 0, 0x3F80_0000, 0, 0, 0]);
     assert_eq!(ret, 0);
     let (ret, _) = lis_call(&mut m, 6, [OUT_ADDR, OUT2_ADDR, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);

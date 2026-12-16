@@ -69,7 +69,10 @@ impl ThunkTable {
         if self.dense {
             // `addr` é o próximo da sequência: o índice do slot é
             // `(addr - THUNK_BASE) / 16` e tem que ser o fim do vetor.
-            debug_assert_eq!((addr.wrapping_sub(THUNK_BASE) >> 4) as usize, self.slots.len());
+            debug_assert_eq!(
+                (addr.wrapping_sub(THUNK_BASE) >> 4) as usize,
+                self.slots.len()
+            );
             self.slots.push(pair.clone());
         }
         self.map.insert(addr, pair);

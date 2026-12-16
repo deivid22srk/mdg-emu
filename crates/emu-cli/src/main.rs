@@ -349,10 +349,10 @@ pub fn parse_mouse_script(text: &str) -> Vec<MouseScriptEvent> {
                     _ => None,
                 }
             }
-            Some("wheel") => match it.next().and_then(|s| s.parse::<i32>().ok()) {
-                Some(n) => Some(MouseScriptOp::Wheel(n)),
-                None => None,
-            },
+            Some("wheel") => it
+                .next()
+                .and_then(|s| s.parse::<i32>().ok())
+                .map(MouseScriptOp::Wheel),
             other => {
                 eprintln!(
                     "[mouse-script] linha {}: op desconhecida {other:?}",

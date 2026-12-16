@@ -63,7 +63,9 @@ fn write_u32s(m: &mut emu_core::Machine, addr: u32, vals: &[u32]) {
 fn read_f32s(m: &emu_core::Machine, addr: u32, n: usize) -> Vec<f32> {
     let mut buf = vec![0u8; n * 4];
     m.mem.read(addr, &mut buf).unwrap();
-    buf.chunks_exact(4)
+    buf.as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }
@@ -93,15 +95,24 @@ fn d3d8_cooperative_level_resource_manager_cursor_monitor() {
     // TestCooperativeLevel: D3D_OK (o device nunca é perdido).
     assert_eq!(dev_call(&mut m, 3, dev, [0; 8]), (0, 0));
     // ResourceManagerDiscardBytes: D3D_OK.
-    assert_eq!(dev_call(&mut m, 5, dev, [1024, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(
+        dev_call(&mut m, 5, dev, [1024, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 1)
+    );
 
     // Cursor: hotspot/superfície guardados; posição guardada; ShowCursor
     // devolve a visibilidade ANTERIOR (nasce escondido).
-    assert_eq!(dev_call(&mut m, 10, dev, [3, 4, 0x1234, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(
+        dev_call(&mut m, 10, dev, [3, 4, 0x1234, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
     assert_eq!(m.com_data(dev, 6), 3);
     assert_eq!(m.com_data(dev, 7), 4);
     assert_eq!(m.com_data(dev, 8), 0x1234);
-    assert_eq!(dev_call(&mut m, 11, dev, [100, 200, 0, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(
+        dev_call(&mut m, 11, dev, [100, 200, 0, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
     assert_eq!(m.com_data(dev, 9), 100);
     assert_eq!(m.com_data(dev, 10), 200);
     assert_eq!(dev_call(&mut m, 12, dev, [1, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
@@ -110,12 +121,16 @@ fn d3d8_cooperative_level_resource_manager_cursor_monitor() {
     assert_eq!(dev_call(&mut m, 12, dev, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
 
     // GetAdapterMonitor: handle constante 1.
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 14, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 14, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     assert_eq!((ret, n), (1, 1));
     // RegisterSoftwareDevice: NULL é INVALIDCALL; válido guarda o callback.
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 3, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 3, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     assert_eq!((ret, n), (D3DERR_INVALIDCALL, 1));
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 3, 0, &[0x5678, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 3, 0, &[0x5678, 0, 0, 0, 0, 0, 0, 0])
+            .unwrap();
     assert_eq!((ret, n), (0, 1));
 }
 
@@ -137,7 +152,14 @@ fn d3d8_preload_add_dirty_rect_box_noop_by_design() {
         (0, 0)
     );
     assert_eq!(
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 18, tex, &[OUT + 0x300, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
+        emu_core::d3d8::dispatch(
+            &mut m,
+            "IDirect3DTexture8",
+            18,
+            tex,
+            &[OUT + 0x300, 0, 0, 0, 0, 0, 0, 0]
+        )
+        .unwrap(),
         (0, 1)
     );
     // Cubo: AddDirtyRect(face, pRect) — 2 args.
@@ -151,7 +173,14 @@ fn d3d8_preload_add_dirty_rect_box_noop_by_design() {
         (0, 0)
     );
     assert_eq!(
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 18, cube, &[0, OUT + 0x300, 0, 0, 0, 0, 0, 0]).unwrap(),
+        emu_core::d3d8::dispatch(
+            &mut m,
+            "IDirect3DCubeTexture8",
+            18,
+            cube,
+            &[0, OUT + 0x300, 0, 0, 0, 0, 0, 0]
+        )
+        .unwrap(),
         (0, 2)
     );
     // Volume: AddDirtyBox(pBox) — 1 arg.
@@ -165,7 +194,14 @@ fn d3d8_preload_add_dirty_rect_box_noop_by_design() {
         (0, 0)
     );
     assert_eq!(
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 18, vol, &[OUT + 0x300, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
+        emu_core::d3d8::dispatch(
+            &mut m,
+            "IDirect3DVolumeTexture8",
+            18,
+            vol,
+            &[OUT + 0x300, 0, 0, 0, 0, 0, 0, 0]
+        )
+        .unwrap(),
         (0, 1)
     );
     // VB / IB: PreLoad — S_OK por design.
@@ -204,14 +240,22 @@ fn d3d8_process_vertices_xyz_to_xyz_and_xyzrhw() {
     write_f32s(
         &mut m,
         src_addr,
-        &[1.0, 2.0, 3.0, 0.25, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 5.0, -2.0, 1.0, 1.0],
+        &[
+            1.0, 2.0, 3.0, 0.25, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 5.0, -2.0, 1.0, 1.0,
+        ],
     );
     // SetStreamSource(0, src, stride=20).
-    assert_eq!(dev_call(&mut m, 83, dev, [0, src, 20, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(
+        dev_call(&mut m, 83, dev, [0, src, 20, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
 
     // Destino 0x102: mesma FVF — posição transformada, UV copiada.
     let (dst, dst_addr) = create_vb(&mut m, 60, 0x102, OUT + 0x200);
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 3, dst, 0, 0, 0, 0]), (0, 5));
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 3, dst, 0, 0, 0, 0]),
+        (0, 5)
+    );
     let v = read_f32s(&m, dst_addr, 15);
     assert_eq!(v[0..3], [2.0, 2.0, 3.0]);
     assert_eq!(v[3..5], [0.25, 0.5]);
@@ -230,9 +274,15 @@ fn d3d8_process_vertices_xyz_to_xyz_and_xyzrhw() {
     write_f32s(&mut m, src2_addr + 24, &[2.0, 0.0, 0.0]);
     m.mem.write_u32(src2_addr + 36, 0xFF44_5566).unwrap();
     write_f32s(&mut m, src2_addr + 40, &[0.0, 1.0]);
-    assert_eq!(dev_call(&mut m, 83, dev, [0, src2, 24, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(
+        dev_call(&mut m, 83, dev, [0, src2, 24, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
     let (dst2, dst2_addr) = create_vb(&mut m, 56, 0x144, OUT + 0x200);
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 2, dst2, 0, 0, 0, 0]), (0, 5));
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 2, dst2, 0, 0, 0, 0]),
+        (0, 5)
+    );
     let v = read_f32s(&m, dst2_addr, 14);
     assert_eq!(v[0..4], [2.0, 1.0, 1.0, 1.0]); // x2, y, z, rhw=1
     assert_eq!(m.mem.read_u32(dst2_addr + 16).unwrap(), 0xFF11_2233);
@@ -244,7 +294,10 @@ fn d3d8_process_vertices_xyz_to_xyz_and_xyzrhw() {
     // DONOTCOPYDATA: só a posição muda; o resto do destino fica intacto.
     write_f32s(&mut m, dst2_addr, &[9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0]);
     m.mem.write_u32(dst2_addr + 16, 0xDEAD_BEEF).unwrap();
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 1, dst2, 1, 0, 0, 0]), (0, 5));
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 1, dst2, 1, 0, 0, 0]),
+        (0, 5)
+    );
     let v = read_f32s(&m, dst2_addr, 7);
     assert_eq!(v[0..4], [2.0, 1.0, 1.0, 1.0]);
     // O float 4 é a difusa (0xDEADBEEF, intacta); os floats 5..7 são u,v.
@@ -256,11 +309,26 @@ fn d3d8_process_vertices_xyz_to_xyz_and_xyzrhw() {
     map_mem(&mut m2, OUT, 0x1000);
     let dev2 = create_device(&mut m2, OUT + 0x100);
     let (dst3, _) = create_vb(&mut m2, 60, 0x102, OUT + 0x200);
-    assert_eq!(dev_call(&mut m2, 74, dev2, [0, 0, 1, dst3, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 1, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 4, dst, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
-    assert_eq!(dev_call(&mut m, 74, dev, [0, 0, 1, dst, 2, 0, 0, 0]).0, D3DERR_INVALIDCALL);
-    assert_eq!(dev_call(&mut m, 74, dev, [2, 0, 2, dst, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
+    assert_eq!(
+        dev_call(&mut m2, 74, dev2, [0, 0, 1, dst3, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 1, 0, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 4, dst, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [0, 0, 1, dst, 2, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        dev_call(&mut m, 74, dev, [2, 0, 2, dst, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
 }
 
 #[test]
@@ -300,15 +368,46 @@ fn d3d8_draw_patch_validates_and_delete_patch() {
     write_u32s(&mut m, OUT + 0x400, &[0, 0, 4, 4, 4, 0, 3]); // rect
     write_u32s(&mut m, OUT + 0x500, &[0, 10, 0, 3]); // tri
     let draws_before = m.counters.draws;
-    assert_eq!(dev_call(&mut m, 94, dev, [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]), (0, 3));
-    assert_eq!(dev_call(&mut m, 95, dev, [0, OUT + 0x300, OUT + 0x500, 0, 0, 0, 0, 0]), (0, 3));
+    assert_eq!(
+        dev_call(
+            &mut m,
+            94,
+            dev,
+            [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]
+        ),
+        (0, 3)
+    );
+    assert_eq!(
+        dev_call(
+            &mut m,
+            95,
+            dev,
+            [0, OUT + 0x300, OUT + 0x500, 0, 0, 0, 0, 0]
+        ),
+        (0, 3)
+    );
     assert_eq!(m.counters.draws, draws_before + 2, "os patches desenham");
     // NULL → INVALIDCALL.
-    assert_eq!(dev_call(&mut m, 94, dev, [0, 0, OUT + 0x400, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
-    assert_eq!(dev_call(&mut m, 95, dev, [0, OUT + 0x300, 0, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
+    assert_eq!(
+        dev_call(&mut m, 94, dev, [0, 0, OUT + 0x400, 0, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
+    assert_eq!(
+        dev_call(&mut m, 95, dev, [0, OUT + 0x300, 0, 0, 0, 0, 0, 0]).0,
+        D3DERR_INVALIDCALL
+    );
     // Info zerada (grade 0x0) → INVALIDCALL, não D3D_OK.
     write_u32s(&mut m, OUT + 0x400, &[0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(dev_call(&mut m, 94, dev, [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]).0, D3DERR_INVALIDCALL);
+    assert_eq!(
+        dev_call(
+            &mut m,
+            94,
+            dev,
+            [0, OUT + 0x300, OUT + 0x400, 0, 0, 0, 0, 0]
+        )
+        .0,
+        D3DERR_INVALIDCALL
+    );
     // DeletePatch: 1 arg (a assinatura real) — D3D_OK.
     assert_eq!(dev_call(&mut m, 96, dev, [7, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
 }

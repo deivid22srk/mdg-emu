@@ -82,7 +82,7 @@ fn shld_shrd_cl() {
     let mut ctx = setup();
     ctx.regs.eax = 0x1234_5678;
     ctx.regs.ecx = 0xABCD_EF04; // CL = 4
-    // shld eax, ecx, cl (0F A5 C8)
+                                // shld eax, ecx, cl (0F A5 C8)
     step(&mut ctx, &[0x0F, 0xA5, 0xC8]);
     assert_eq!(ctx.regs.eax, 0x2345_678A);
     let mut ctx = setup();
@@ -134,7 +134,7 @@ fn shld_shrd_16_bits() {
     step(&mut ctx, &[0x66, 0x0F, 0xA4, 0xC8, 0x04]);
     assert_eq!(ctx.regs.eax, 0xFFFF_234A);
     // CF = bit 12 de ax = 1.
-    assert_eq!(flags(&ctx).0, true);
+    assert!(flags(&ctx).0);
     let mut ctx = setup();
     ctx.regs.eax = 0xFFFF_1234;
     ctx.regs.ecx = 0x0000_ABCD;
@@ -142,7 +142,7 @@ fn shld_shrd_16_bits() {
     step(&mut ctx, &[0x66, 0x0F, 0xAC, 0xC8, 0x04]);
     assert_eq!(ctx.regs.eax, 0xFFFF_D123);
     // CF = bit 3 de ax = 0.
-    assert_eq!(flags(&ctx).0, false);
+    assert!(!flags(&ctx).0);
 }
 
 #[test]
@@ -163,10 +163,7 @@ fn shld_memoria() {
     ctx.arena.write_u32(0x2000, 0x1234_5678).unwrap();
     ctx.regs.ecx = 0xABCD_EF01;
     // shld dword [0x2000], ecx, 4 (0F A4 0D 00 20 00 00 04)
-    step(
-        &mut ctx,
-        &[0x0F, 0xA4, 0x0D, 0x00, 0x20, 0x00, 0x00, 0x04],
-    );
+    step(&mut ctx, &[0x0F, 0xA4, 0x0D, 0x00, 0x20, 0x00, 0x00, 0x04]);
     assert_eq!(ctx.arena.read_u32(0x2000).unwrap(), 0x2345_678A);
-    assert_eq!(flags(&ctx).0, true);
+    assert!(flags(&ctx).0);
 }

@@ -66,7 +66,10 @@ fn co_initialize_uninitialize_counts() {
     let mut m = new_machine();
     assert_eq!(call(&mut m, "ole32.dll", "CoInitialize", &[0]), 0); // S_OK (primeira)
     assert_eq!(call(&mut m, "ole32.dll", "CoInitialize", &[0]), 1); // S_FALSE (já iniciado)
-    assert_eq!(call(&mut m, "ole32.dll", "CoInitialize", &[0x1234]), 0x8007_0057); // E_INVALIDARG
+    assert_eq!(
+        call(&mut m, "ole32.dll", "CoInitialize", &[0x1234]),
+        0x8007_0057
+    ); // E_INVALIDARG
     assert_eq!(call(&mut m, "ole32.dll", "CoUninitialize", &[]), 0);
     assert_eq!(call(&mut m, "ole32.dll", "CoUninitialize", &[]), 0);
     assert_eq!(call(&mut m, "ole32.dll", "CoUninitialize", &[]), 0); // satura em 0
@@ -78,17 +81,18 @@ fn co_initialize_uninitialize_counts() {
 fn co_create_instance_classes_and_errors() {
     let mut m = new_machine();
     // CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv).
-    let mut create = |m: &mut emu_core::Machine, clsid: &[u8; 16], riid: &[u8; 16], outer: u32| -> (u32, u32) {
-        m.mem.write(SCRATCH, clsid).unwrap();
-        m.mem.write(SCRATCH + 0x20, riid).unwrap();
-        let hr = call(
-            m,
-            "ole32.dll",
-            "CoCreateInstance",
-            &[SCRATCH, outer, 1, SCRATCH + 0x20, SCRATCH + 0x40],
-        );
-        (hr, m.mem.read_u32(SCRATCH + 0x40).unwrap())
-    };
+    let create =
+        |m: &mut emu_core::Machine, clsid: &[u8; 16], riid: &[u8; 16], outer: u32| -> (u32, u32) {
+            m.mem.write(SCRATCH, clsid).unwrap();
+            m.mem.write(SCRATCH + 0x20, riid).unwrap();
+            let hr = call(
+                m,
+                "ole32.dll",
+                "CoCreateInstance",
+                &[SCRATCH, outer, 1, SCRATCH + 0x20, SCRATCH + 0x40],
+            );
+            (hr, m.mem.read_u32(SCRATCH + 0x40).unwrap())
+        };
     let (hr, obj) = create(&mut m, &CLSID_EAX, &IID_IUNKNOWN, 0);
     assert_eq!(hr, 0);
     assert_ne!(obj, 0);
@@ -131,8 +135,17 @@ fn time_begin_end_period_tracks_requests() {
 #[test]
 fn mmio_set_info_validates() {
     let mut m = new_machine();
-    assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[0, SCRATCH, 0]), 5); // INVALHANDLE
+    assert_eq!(
+        call(&mut m, "winmm.dll", "mmioSetInfo", &[0, SCRATCH, 0]),
+        5
+    ); // INVALHANDLE
     assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[1, 0, 0]), 11); // INVALPARAM
-    assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[1, 0xFFFF_F000, 0]), 11); // ilegível
-    assert_eq!(call(&mut m, "winmm.dll", "mmioSetInfo", &[1, SCRATCH, 0]), 0);
+    assert_eq!(
+        call(&mut m, "winmm.dll", "mmioSetInfo", &[1, 0xFFFF_F000, 0]),
+        11
+    ); // ilegível
+    assert_eq!(
+        call(&mut m, "winmm.dll", "mmioSetInfo", &[1, SCRATCH, 0]),
+        0
+    );
 }

@@ -143,11 +143,13 @@ impl Builder {
     fn string_words(s: &str) -> Vec<u32> {
         let mut bytes = s.as_bytes().to_vec();
         bytes.push(0);
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect()
     }
@@ -331,7 +333,11 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
     let col_loc = if with_normal { 2 } else { 1 };
     let uv_loc = if with_col {
-        if with_normal { 3 } else { 2 }
+        if with_normal {
+            3
+        } else {
+            2
+        }
     } else if with_normal {
         2
     } else {
@@ -357,7 +363,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         b.instr(op::DECORATE, &[in_col, decoration::LOCATION, col_loc]);
     }
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, uv_loc]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
@@ -368,22 +377,43 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     //   todo device 1.1, incl. stock Adreno=128) e wv no UBO dinâmico.
     if push_wv {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 128), (3, 132)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     } else {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 68)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     }
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::COL_MAJOR]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::MATRIX_STRIDE, 16],
+    );
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::COL_MAJOR],
+    );
     if push_wv {
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::MATRIX_STRIDE, 16]);
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::COL_MAJOR]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::MATRIX_STRIDE, 16],
+        );
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::COL_MAJOR],
+        );
     } else {
         b.instr(op::DECORATE, &[ubo_struct, decoration::BLOCK]);
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::OFFSET, 0]);
-        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16],
+        );
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::COL_MAJOR]);
         b.instr(op::DECORATE, &[ubo_var, decoration::DESCRIPTOR_SET, 1]);
         b.instr(op::DECORATE, &[ubo_var, decoration::BINDING, 0]);
@@ -402,7 +432,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     } else {
         b.instr(op::TYPE_STRUCT, &[push_struct, mat4, int, int]);
     }
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     if !push_wv {
         b.instr(op::TYPE_STRUCT, &[ubo_struct, mat4]);
         b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
@@ -516,13 +549,19 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let ncam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, ncam3, ncam4, ncam4, 0, 1, 2]);
         let ncam = b.id();
-        b.instr(op::EXT_INST, &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3],
+        );
         let pcam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, pcam3, pcam4, pcam4, 0, 1, 2]);
         let neg_p = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_p, pcam3]);
         let eye_local = b.id();
-        b.instr(op::EXT_INST, &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p],
+        );
         let viewer_ne = b.id();
         b.instr(op::I_NOT_EQUAL, &[bool_ty, viewer_ne, viewer, i0]);
         let eye = b.id();
@@ -530,7 +569,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let neg_eye = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_eye, eye]);
         let refl = b.id();
-        b.instr(op::EXT_INST, &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam],
+        );
         let refl2 = b.id();
         if uv_dim == 3 {
             b.instr(op::VECTOR_SHUFFLE, &[vec3, refl2, refl, refl, 0, 1, 2]);
@@ -620,9 +662,9 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     let push_struct = b.id();
     let ptr_push = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_vec_uv = b.id();
+    let _ptr_in_vec_uv = b.id();
     let ptr_out_vec4 = b.id();
-    let ptr_out_vec_uv = b.id();
+    let _ptr_out_vec_uv = b.id();
     let fn_ty = b.id();
     let in_pos = b.id();
     let in_col = b.id();
@@ -641,11 +683,17 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::OFFSET, 0],
+    );
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
@@ -657,7 +705,10 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
         b.instr(op::TYPE_VECTOR, &[vec_uv, float, 3]);
     }
     b.instr(op::TYPE_STRUCT, &[push_struct, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     let ptr_in_uv = b.id();
     // Entrada: vec2 no 2D (layout do guest 0x144); vec3 no cubo/volume
@@ -1022,8 +1073,8 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
             while j < i + wc && !words[j].to_le_bytes().contains(&0) {
                 j += 1;
             }
-            for k in (j + 1)..(i + wc) {
-                entry_interfaces.push(words[k]);
+            for &word in &words[(j + 1)..(i + wc)] {
+                entry_interfaces.push(word);
             }
         }
         if opcode == op::VARIABLE && wc >= 4 {
@@ -1096,12 +1147,12 @@ mod tests {
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
             for with_normal in [true, false] {
-            for uv_dim in [2u32, 3] {
-            let words = transform_vs(with_col, with_normal, uv_dim, false);
-            validate_module(&words).unwrap();
-            // OpMatrixTimesVector (145) presente.
-            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
-            }
+                for uv_dim in [2u32, 3] {
+                    let words = transform_vs(with_col, with_normal, uv_dim, false);
+                    validate_module(&words).unwrap();
+                    // OpMatrixTimesVector (145) presente.
+                    assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+                }
             }
         }
     }
@@ -1171,7 +1222,10 @@ mod tests {
         for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
             validate_module(&words).unwrap();
             assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
-            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
+            assert!(
+                has(&words, op::F_MUL),
+                "MODULATE de 1 passe precisa de OpFMul"
+            );
         }
     }
 

@@ -528,7 +528,10 @@ pub trait HleContext {
 
     /// Cria uma textura D3D8 (`IDirect3DTexture8`) pelo device — usado
     /// pelo `D3DXCreateTexture*`. Implementação padrão: erro (o `Machine`
-    /// implementa de verdade).
+    /// implementa de verdade). Os 7 argumentos espelham o
+    /// `IDirect3DDevice8::CreateTexture` — largura fixa da API, não é
+    /// reduzível.
+    #[allow(clippy::too_many_arguments)]
     fn d3d_create_texture(
         &mut self,
         device: Address,
@@ -658,8 +661,8 @@ pub fn missing_import(dll: &str, function: &str) -> EmuError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::CallingConvention;
+    use super::*;
 
     fn dummy_handler(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
         Ok(0)

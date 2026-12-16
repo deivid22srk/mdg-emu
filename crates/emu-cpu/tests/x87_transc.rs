@@ -53,21 +53,41 @@ fn close(a: f64, b: f64) -> bool {
 fn fpatan_atan2_basico() {
     // st0=dx=1.0, st1=dX=1.0, st2=99.0 → st0=atan2(1,1)=π/4, st1=99.0 (pop).
     let (it, _) = run(&[0xD9, 0xF3], &[99.0, 1.0, 1.0]);
-    assert!(close(it.fpu.st(0), std::f64::consts::FRAC_PI_4), "st0={}", it.fpu.st(0));
-    assert!(close(it.fpu.st(1), 99.0), "st1={} (o pop não aconteceu)", it.fpu.st(1));
+    assert!(
+        close(it.fpu.st(0), std::f64::consts::FRAC_PI_4),
+        "st0={}",
+        it.fpu.st(0)
+    );
+    assert!(
+        close(it.fpu.st(1), 99.0),
+        "st1={} (o pop não aconteceu)",
+        it.fpu.st(1)
+    );
 }
 
 #[test]
 fn fpatan_quadrantes() {
     // atan2(-1,-1) = -3π/4.
     let (it, _) = run(&[0xD9, 0xF3], &[-1.0, -1.0]);
-    assert!(close(it.fpu.st(0), -3.0 * std::f64::consts::FRAC_PI_4), "st0={}", it.fpu.st(0));
+    assert!(
+        close(it.fpu.st(0), -3.0 * std::f64::consts::FRAC_PI_4),
+        "st0={}",
+        it.fpu.st(0)
+    );
     // atan2(0,-5) = π.
     let (it, _) = run(&[0xD9, 0xF3], &[0.0, -5.0]);
-    assert!(close(it.fpu.st(0), std::f64::consts::PI), "st0={}", it.fpu.st(0));
+    assert!(
+        close(it.fpu.st(0), std::f64::consts::PI),
+        "st0={}",
+        it.fpu.st(0)
+    );
     // O caso do park: dX == dx == 829.38 → 45°.
     let (it, _) = run(&[0xD9, 0xF3], &[829.38, 829.38]);
-    assert!(close(it.fpu.st(0), std::f64::consts::FRAC_PI_4), "st0={}", it.fpu.st(0));
+    assert!(
+        close(it.fpu.st(0), std::f64::consts::FRAC_PI_4),
+        "st0={}",
+        it.fpu.st(0)
+    );
 }
 
 #[test]
@@ -112,9 +132,16 @@ fn fpatan_sequencia_do_jogo() {
     let mut buf = [0u8; 4];
     arena.read(0x200c, &mut buf).unwrap();
     let angle = f32::from_le_bytes(buf);
-    assert!((angle - 45.0f32).abs() < 1e-3, "ângulo={angle} (esperado 45.0)");
+    assert!(
+        (angle - 45.0f32).abs() < 1e-3,
+        "ângulo={angle} (esperado 45.0)"
+    );
     // Pilha equilibrada: 2 pushes, 1 pop do fpatan, 1 pop do fstps.
-    assert_eq!(it.fpu.top, 0, "top={} (o Nop deixava a pilha com +1)", it.fpu.top);
+    assert_eq!(
+        it.fpu.top, 0,
+        "top={} (o Nop deixava a pilha com +1)",
+        it.fpu.top
+    );
 }
 
 #[test]
@@ -128,9 +155,17 @@ fn fptan_empilha_um() {
 #[test]
 fn fsin_fcos() {
     let (it, _) = run(&[0xD9, 0xFE], &[1.0]);
-    assert!(close(it.fpu.st(0), 1.0f64.sin()), "sin st0={}", it.fpu.st(0));
+    assert!(
+        close(it.fpu.st(0), 1.0f64.sin()),
+        "sin st0={}",
+        it.fpu.st(0)
+    );
     let (it, _) = run(&[0xD9, 0xFF], &[1.0]);
-    assert!(close(it.fpu.st(0), 1.0f64.cos()), "cos st0={}", it.fpu.st(0));
+    assert!(
+        close(it.fpu.st(0), 1.0f64.cos()),
+        "cos st0={}",
+        it.fpu.st(0)
+    );
 }
 
 #[test]
@@ -190,7 +225,11 @@ fn fscale_operandos_corretos() {
     // st0=1.5, st1=3.0 → st0 = 1.5 * 2^3 = 12.0; st1 segue 3.0 (sem pop).
     let (it, _) = run(&[0xD9, 0xFD], &[3.0, 1.5]);
     assert!(close(it.fpu.st(0), 12.0), "st0={}", it.fpu.st(0));
-    assert!(close(it.fpu.st(1), 3.0), "st1={} (o pop a mais sumiu?)", it.fpu.st(1));
+    assert!(
+        close(it.fpu.st(1), 3.0),
+        "st1={} (o pop a mais sumiu?)",
+        it.fpu.st(1)
+    );
     // Expoente não-inteiro é truncado: 1.5 * 2^trunc(3.7) = 12.0.
     let (it, _) = run(&[0xD9, 0xFD], &[3.7, 1.5]);
     assert!(close(it.fpu.st(0), 12.0), "st0={}", it.fpu.st(0));

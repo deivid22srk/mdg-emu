@@ -181,7 +181,10 @@ fn fxsave_fxrstor_round_trip() {
     ctx.arena.read(0x2100, &mut a).unwrap();
     ctx.arena.read(0x2300, &mut b).unwrap();
     assert_eq!(a, b);
-    assert_eq!(ctx.regs.xmm[3], [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]);
+    assert_eq!(
+        ctx.regs.xmm[3],
+        [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    );
 }
 
 #[test]
@@ -209,11 +212,15 @@ fn fxrstor_modifica_estado() {
 fn fxsave_fxrstor_endereco_nao_mapeado_falha() {
     let mut ctx = setup();
     // fxsave [0x7F000000]: endereço fora da arena.
-    ctx.arena.write(0x1000, &[0x0F, 0xAE, 0x05, 0x00, 0x00, 0x00, 0x7F]).unwrap();
+    ctx.arena
+        .write(0x1000, &[0x0F, 0xAE, 0x05, 0x00, 0x00, 0x00, 0x7F])
+        .unwrap();
     ctx.regs.eip = 0x1000;
     assert!(ctx.it.step(&mut ctx.regs, &mut ctx.arena).is_err());
     // fxrstor [0x7F000000] idem.
-    ctx.arena.write(0x1000, &[0x0F, 0xAE, 0x0D, 0x00, 0x00, 0x00, 0x7F]).unwrap();
+    ctx.arena
+        .write(0x1000, &[0x0F, 0xAE, 0x0D, 0x00, 0x00, 0x00, 0x7F])
+        .unwrap();
     ctx.regs.eip = 0x1000;
     assert!(ctx.it.step(&mut ctx.regs, &mut ctx.arena).is_err());
 }
@@ -222,7 +229,8 @@ fn fxsave_fxrstor_endereco_nao_mapeado_falha() {
 fn fxsave_tamanho_e_formas_invalidas() {
     // fxsave [disp32] = 7 bytes.
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0x05, 0x00, 0x20, 0x00, 0x00]).unwrap(), 7
+        emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0x05, 0x00, 0x20, 0x00, 0x00]).unwrap(),
+        7
     );
     // fxsave com registrador (mod=3) é #UD.
     assert!(emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0xC0]).is_err());

@@ -11,7 +11,6 @@
 //! Segue o padrão de `win32_gdi_wsprintf.rs`: os argumentos vão na
 //! pilha (stdcall) e o handler HLE é chamado via `m.hle.resolve`.
 
-use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 
 const SCRATCH: u32 = 0x1000_0000;
@@ -97,7 +96,10 @@ fn get_text_extent_point_a_basico() {
     let mut m = setup();
     write_ansi(&mut m, STR_ADDR, "Antz");
     // 4 caracteres * 8px = 32 de largura; altura 16.
-    assert_eq!(extent_a(&mut m, "GetTextExtentPointA", STR_ADDR, 4), (1, (32, 16)));
+    assert_eq!(
+        extent_a(&mut m, "GetTextExtentPointA", STR_ADDR, 4),
+        (1, (32, 16))
+    );
     // O 32 é o mesmo handler.
     assert_eq!(
         extent_a(&mut m, "GetTextExtentPoint32A", STR_ADDR, 4),
@@ -109,7 +111,10 @@ fn get_text_extent_point_a_basico() {
 fn get_text_extent_point_a_vazia_e_nul() {
     let mut m = setup();
     // cbString = 0: largura 0, altura continua a da fonte.
-    assert_eq!(extent_a(&mut m, "GetTextExtentPointA", STR_ADDR, 0), (1, (0, 16)));
+    assert_eq!(
+        extent_a(&mut m, "GetTextExtentPointA", STR_ADDR, 0),
+        (1, (0, 16))
+    );
     // cbString = -1: lê até o NUL.
     write_ansi(&mut m, STR_ADDR, "Hello");
     assert_eq!(
@@ -217,7 +222,7 @@ fn get_text_metrics_a_basico() {
     assert_eq!(m.mem.read_u8(TM_ADDR + 47).unwrap(), 32); // tmBreakChar
     assert_eq!(m.mem.read_u8(TM_ADDR + 51).unwrap(), 0x31); // tmPitchAndFamily
     assert_eq!(m.mem.read_u8(TM_ADDR + 52).unwrap(), 0); // tmCharSet
-    // O W usa o mesmo layout.
+                                                         // O W usa o mesmo layout.
     let r = call_hle(&mut m, "gdi32.dll", "GetTextMetricsW", &[1, TM_ADDR]);
     assert_eq!(r, 1);
     assert_eq!(tm_i32(&m, 0), 16);
@@ -232,23 +237,13 @@ fn text_out_a_w_e_ext_text_out() {
     let mut m = setup();
     write_ansi(&mut m, STR_ADDR, "Antz");
     // TextOutA: TRUE com hdc válido, FALSE com hdc NULL.
-    let r = call_hle(
-        &mut m,
-        "gdi32.dll",
-        "TextOutA",
-        &[1, 10, 20, STR_ADDR, 4],
-    );
+    let r = call_hle(&mut m, "gdi32.dll", "TextOutA", &[1, 10, 20, STR_ADDR, 4]);
     assert_eq!(r, 1);
     let r = call_hle(&mut m, "gdi32.dll", "TextOutA", &[0, 10, 20, STR_ADDR, 4]);
     assert_eq!(r, 0);
     // TextOutW.
     write_wide(&mut m, STR_ADDR, "Antz");
-    let r = call_hle(
-        &mut m,
-        "gdi32.dll",
-        "TextOutW",
-        &[1, 10, 20, STR_ADDR, 4],
-    );
+    let r = call_hle(&mut m, "gdi32.dll", "TextOutW", &[1, 10, 20, STR_ADDR, 4]);
     assert_eq!(r, 1);
     // ExtTextOutA (8 args: hdc, x, y, fuOptions, lprc, lpString, cbCount, lpDx).
     let r = call_hle(

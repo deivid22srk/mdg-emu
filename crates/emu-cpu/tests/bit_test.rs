@@ -194,6 +194,7 @@ fn bit_test_imm8_forma_invalida_e_ud() {
     assert!(emu_cpu::decode::insn_len(&[0x0F, 0xBA, 0xD8, 0x00]).is_err());
     // 0F BA /4 é válido (3 bytes).
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0xBA, 0xE0, 0x03]).unwrap(), 4
+        emu_cpu::decode::insn_len(&[0x0F, 0xBA, 0xE0, 0x03]).unwrap(),
+        4
     );
 }

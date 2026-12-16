@@ -28,13 +28,21 @@ fn mk_arena(code: &[u8], data: &[(u32, &[u8])]) -> emu_mem::GuestArena {
 
 /// Roda `n` passos no interpretador; devolve os registradores e um
 /// snapshot da região de dados (`0x1100..0x1200`).
-fn run_interp(code: &[u8], data: &[(u32, &[u8])], n: usize, regs: Registers) -> (Registers, Vec<u8>) {
+fn run_interp(
+    code: &[u8],
+    data: &[(u32, &[u8])],
+    n: usize,
+    regs: Registers,
+) -> (Registers, Vec<u8>) {
     let mut arena = mk_arena(code, data);
     let mut r = regs;
     r.eip = CODE_AT;
     let mut interp = emu_cpu::Interpreter::new();
     for _ in 0..n {
-        if !matches!(interp.step(&mut r, &mut arena).unwrap(), StepResult::Continue) {
+        if !matches!(
+            interp.step(&mut r, &mut arena).unwrap(),
+            StepResult::Continue
+        ) {
             break;
         }
     }
@@ -46,7 +54,12 @@ fn run_interp(code: &[u8], data: &[(u32, &[u8])], n: usize, regs: Registers) -> 
 /// Roda o JIT até o `eip` alcançar o do interpretador. Falha se o JIT
 /// recusar algum bloco (a variante tem que compilar).
 #[allow(unused_unsafe)] // `try_run` é `unsafe` só no aarch64 (stub seguro)
-fn run_jit(code: &[u8], data: &[(u32, &[u8])], target_eip: u32, regs: Registers) -> (Registers, Vec<u8>) {
+fn run_jit(
+    code: &[u8],
+    data: &[(u32, &[u8])],
+    target_eip: u32,
+    regs: Registers,
+) -> (Registers, Vec<u8>) {
     // O handler de fault é obrigatório p/ executar código gerado: um
     // acesso do guest fora do espaço mapeado vira SIGSEGV no host e o
     // handler volta p/ o `try_run` (sem ele, o processo morre — era o
@@ -71,8 +84,9 @@ fn run_jit(code: &[u8], data: &[(u32, &[u8])], target_eip: u32, regs: Registers)
         // bloco falharia no acesso ao endereço 0.
         let remaining = (target_eip.wrapping_sub(r.eip)).min(64) as usize;
         let bytes = &buf[..remaining];
-        let ran =
-            unsafe { jit.try_run(&mut r, base, bytes, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut r, base, bytes, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", r.eip);
         assert!(covered > 0, "JIT cobriu 0 instruções em {:#x}", r.eip);
         steps += 1;
@@ -193,27 +207,55 @@ fn sse_moves_load_store() {
     let data = data_fp();
     let dref = data_fp_ref(&data);
     // movups xmm0, [0x1100]
-    compare_sse(&[0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movups [0x1100], xmm0
-    compare_sse(&[0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movaps xmm0, xmm1
     compare_sse(&[0x0F, 0x28, 0xC1], regs_fp(), &[]);
     // movd xmm0, [0x1100]
-    compare_sse(&[0x66, 0x0F, 0x6E, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x66, 0x0F, 0x6E, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movd xmm0, xmm1
     compare_sse(&[0x66, 0x0F, 0x6E, 0xC1], regs_fp(), &[]);
     // movss xmm0, [0x1100]
-    compare_sse(&[0xF3, 0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF3, 0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movss xmm0, xmm1 (preserva lanes 1..3)
     compare_sse(&[0xF3, 0x0F, 0x10, 0xC1], regs_fp(), &[]);
     // movss [0x1100], xmm0
-    compare_sse(&[0xF3, 0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF3, 0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movsd xmm0, [0x1100]
-    compare_sse(&[0xF2, 0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF2, 0x0F, 0x10, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movsd xmm0, xmm1 (preserva o double alto)
     compare_sse(&[0xF2, 0x0F, 0x10, 0xC1], regs_fp(), &[]);
     // movsd [0x1100], xmm0
-    compare_sse(&[0xF2, 0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF2, 0x0F, 0x11, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
 }
 
 #[test]
@@ -221,19 +263,39 @@ fn sse_moves_lps_hlps_dq() {
     let data = data_fp();
     let dref = data_fp_ref(&data);
     // movlps xmm0, [0x1100] (metade baixa; alta preservada)
-    compare_sse(&[0x0F, 0x12, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x12, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movhps xmm0, [0x1100] (metade alta; baixa preservada)
-    compare_sse(&[0x0F, 0x16, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x16, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movlps [0x1100], xmm0
-    compare_sse(&[0x0F, 0x13, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x13, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movhps [0x1100], xmm0
-    compare_sse(&[0x0F, 0x17, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x17, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // movlhps xmm0, xmm1
     compare_sse(&[0x0F, 0x16, 0xC1], regs_fp(), &[]);
     // movhlps xmm0, xmm1
     compare_sse(&[0x0F, 0x12, 0xC1], regs_fp(), &[]);
     // movq xmm0, [0x1100] (66) e movq xmm0, xmm1 (F3)
-    compare_sse(&[0x66, 0x0F, 0xD6, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x66, 0x0F, 0xD6, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     compare_sse(&[0xF3, 0x0F, 0x7E, 0xC1], regs_fp(), &[]);
     // movq2dq xmm0, mm1 / movdq2q mm0, xmm1
     let mut r = regs_fp();
@@ -255,7 +317,11 @@ fn sse_moves_gpr_mxcsr_fence() {
     // movd [0x1100], xmm0
     let data = data_fp();
     let dref = data_fp_ref(&data);
-    compare_sse(&[0x66, 0x0F, 0x7E, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x66, 0x0F, 0x7E, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // ldmxcsr [0x1100] / stmxcsr [0x1100]
     let data = vec![(DATA_AT, vec![0x80, 0x1F, 0x00, 0x00])];
     let dref = data_fp_ref(&data);
@@ -293,9 +359,17 @@ fn sse_fp_arith_packed() {
     // fonte da memória
     let data = data_fp();
     let dref = data_fp_ref(&data);
-    compare_sse(&[0x0F, 0x58, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0x0F, 0x58, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // addss com fonte da memória (load escalar de 32 bits)
-    compare_sse(&[0xF3, 0x0F, 0x58, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF3, 0x0F, 0x58, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
 }
 
 #[test]
@@ -398,7 +472,14 @@ fn sse_int_mul_minmax_avg_sad() {
 #[test]
 fn sse_int_shift() {
     // psrlw/psraw/psllw imm 4 e 20 (≥16 → zero / sign fill)
-    for (modrm, imm) in [(0xD0u8, 4u8), (0xE0, 4), (0xF0, 4), (0xD0, 20), (0xE0, 20), (0xF0, 0)] {
+    for (modrm, imm) in [
+        (0xD0u8, 4u8),
+        (0xE0, 4),
+        (0xF0, 4),
+        (0xD0, 20),
+        (0xE0, 20),
+        (0xF0, 0),
+    ] {
         compare_sse(&[0x66, 0x0F, 0x71, modrm, imm], regs_int(), &[]);
     }
     // psrld/psrad/pslld imm 4 e 40
@@ -445,7 +526,7 @@ fn sse_minmax_edge() {
     compare_sse(&[0xF3, 0x0F, 0x5F, 0xC1], r, &[]); // maxss
     compare_sse(&[0xF2, 0x0F, 0x5D, 0xC1], r, &[]); // minsd
     compare_sse(&[0xF2, 0x0F, 0x5F, 0xC1], r, &[]); // maxsd
-    // valores normais
+                                                    // valores normais
     compare_sse(&[0x0F, 0x5D, 0xC1], regs_fp(), &[]);
     compare_sse(&[0x0F, 0x5F, 0xC1], regs_fp(), &[]);
 }
@@ -463,7 +544,7 @@ fn sse_sqrt_rsqrt_rcp_edge() {
     compare_sse(&[0xF3, 0x0F, 0x52, 0xC1], r, &[]); // rsqrtss
     compare_sse(&[0x0F, 0x53, 0xC1], r, &[]); // rcpps
     compare_sse(&[0xF3, 0x0F, 0x53, 0xC1], r, &[]); // rcpss
-    // valores normais
+                                                    // valores normais
     compare_sse(&[0x0F, 0x51, 0xC1], regs_fp(), &[]);
     compare_sse(&[0x0F, 0x52, 0xC1], regs_fp(), &[]);
     compare_sse(&[0x0F, 0x53, 0xC1], regs_fp(), &[]);
@@ -520,7 +601,11 @@ fn sse_cvtsi2s_cvt2si() {
     // cvtsi2ss xmm0, [0x1100] (m32 = -5)
     let data = vec![(DATA_AT, vec![0xFB, 0xFF, 0xFF, 0xFF])];
     let dref = data_fp_ref(&data);
-    compare_sse(&[0xF3, 0x0F, 0x2A, 0x05, 0x00, 0x11, 0x00, 0x00], regs_fp(), &dref);
+    compare_sse(
+        &[0xF3, 0x0F, 0x2A, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_fp(),
+        &dref,
+    );
     // cvttss2si/cvtss2si/cvttsd2si/cvtsd2si com 1.5f, NaN, 2^31, -2^31
     let mut r = regs_fp();
     r.xmm[0] = [0x3FC0_0000, 0x7FC0_0000, 0x4F00_0000, 0xCF00_0000];
@@ -533,9 +618,9 @@ fn sse_cvtsi2s_cvt2si() {
     // (0x80000000); -2^31 é representável (0x80000000 também, mas válido).
     for (lane0, op) in [
         ([0x4F00_0000u32, 0, 0, 0], 0x2Cu8), // cvttss2si +2^31
-        ([0x4F00_0000u32, 0, 0, 0], 0x2D), // cvtss2si +2^31
-        ([0xCF00_0000u32, 0, 0, 0], 0x2C), // cvttss2si -2^31
-        ([0xCF00_0000u32, 0, 0, 0], 0x2D), // cvtss2si -2^31
+        ([0x4F00_0000u32, 0, 0, 0], 0x2D),   // cvtss2si +2^31
+        ([0xCF00_0000u32, 0, 0, 0], 0x2C),   // cvttss2si -2^31
+        ([0xCF00_0000u32, 0, 0, 0], 0x2D),   // cvtss2si -2^31
     ] {
         let mut r = regs_fp();
         r.xmm[0] = lane0;
@@ -544,9 +629,9 @@ fn sse_cvtsi2s_cvt2si() {
     // ±2^31 em double (D0 = ±2^31: f64 0x41E0000000000000 / 0xC1E0000000000000)
     for (d0, op) in [
         ([0u32, 0x41E0_0000, 0, 0], 0x2Cu8), // cvttsd2si +2^31
-        ([0u32, 0x41E0_0000, 0, 0], 0x2D), // cvtsd2si +2^31
-        ([0u32, 0xC1E0_0000, 0, 0], 0x2C), // cvttsd2si -2^31
-        ([0u32, 0xC1E0_0000, 0, 0], 0x2D), // cvtsd2si -2^31
+        ([0u32, 0x41E0_0000, 0, 0], 0x2D),   // cvtsd2si +2^31
+        ([0u32, 0xC1E0_0000, 0, 0], 0x2C),   // cvttsd2si -2^31
+        ([0u32, 0xC1E0_0000, 0, 0], 0x2D),   // cvtsd2si -2^31
     ] {
         let mut r = regs_fp();
         r.xmm[0] = d0;
@@ -587,13 +672,13 @@ fn sse_cvtfp() {
     r.xmm[1] = [0x4F00_0000, 0x7FC0_0000, 0x3FC0_0000, 0xCF00_0000];
     compare_sse(&[0x66, 0x0F, 0x5B, 0xC1], r, &[]); // cvtps2dq
     compare_sse(&[0xF3, 0x0F, 0x5B, 0xC1], r, &[]); // cvttps2dq
-    // cvtpd2dq (F2, rounding MXCSR) / cvttpd2dq (66, trunca) / cvtdq2pd (F3)
+                                                    // cvtpd2dq (F2, rounding MXCSR) / cvttpd2dq (66, trunca) / cvtdq2pd (F3)
     compare_sse(&[0xF2, 0x0F, 0xE6, 0xC1], r, &[]); // cvtpd2dq
     compare_sse(&[0x66, 0x0F, 0xE6, 0xC1], r, &[]); // cvttpd2dq
     compare_sse(&[0xF3, 0x0F, 0xE6, 0xC1], regs_int(), &[]); // cvtdq2pd
-    // Janela (-2^63, -2^31) do bug 4 da máscara CVT: D0 = -2^40 (f64
-    // 0xC270000000000000) deve dar 0x80000000 (inválido) nos dois;
-    // D1 = 1.0 é o controle normal. (ModRM C1: fonte = xmm1.)
+                                                             // Janela (-2^63, -2^31) do bug 4 da máscara CVT: D0 = -2^40 (f64
+                                                             // 0xC270000000000000) deve dar 0x80000000 (inválido) nos dois;
+                                                             // D1 = 1.0 é o controle normal. (ModRM C1: fonte = xmm1.)
     let mut r = regs_fp();
     r.xmm[1] = [0x0000_0000, 0xC270_0000, 0x0000_0000, 0x3FF0_0000];
     compare_sse(&[0xF2, 0x0F, 0xE6, 0xC1], r, &[]); // cvtpd2dq
@@ -612,7 +697,7 @@ fn sse_cvt_pi_p() {
     r.xmm[1] = [0x4F00_0000, 0x7FC0_0000, 0x3FC0_0000, 0xCF00_0000];
     compare_sse(&[0x0F, 0x2D, 0xC1], r, &[]); // cvtps2pi
     compare_sse(&[0x0F, 0x2C, 0xC1], r, &[]); // cvttps2pi
-    // cvtpd2pi mm0, xmm1 / cvttpd2pi mm0, xmm1
+                                              // cvtpd2pi mm0, xmm1 / cvttpd2pi mm0, xmm1
     compare_sse(&[0x66, 0x0F, 0x2D, 0xC1], r, &[]); // cvtpd2pi
     compare_sse(&[0x66, 0x0F, 0x2C, 0xC1], r, &[]); // cvttpd2pi
 }
@@ -627,7 +712,7 @@ fn sse_movmsk_pextrw_pinsrw() {
     let mut r = regs_int();
     r.xmm[0] = [0x8080_8080, 0x0101_0101, 0xFF00_FF00, 0x0000_0000];
     compare_sse(&[0x66, 0x0F, 0xD7, 0xC0], r, &[]); // pmovmskb
-    // pextrw eax, xmm0, 3
+                                                    // pextrw eax, xmm0, 3
     compare_sse(&[0x66, 0x0F, 0xC5, 0xC0, 0x03], regs_int(), &[]);
     compare_sse(&[0x66, 0x0F, 0xC5, 0xC0, 0x00], regs_int(), &[]);
     // pinsrw xmm0, eax, 2 / pinsrw xmm0, [0x1100], 5
@@ -636,7 +721,11 @@ fn sse_movmsk_pextrw_pinsrw() {
     compare_sse(&[0x66, 0x0F, 0xC4, 0xC0, 0x02], r, &[]);
     let data = vec![(DATA_AT, vec![0x34, 0x12, 0, 0, 0, 0, 0, 0])];
     let dref = data_fp_ref(&data);
-    compare_sse(&[0x66, 0x0F, 0xC4, 0x05, 0x00, 0x11, 0x00, 0x00, 0x05], regs_int(), &dref);
+    compare_sse(
+        &[0x66, 0x0F, 0xC4, 0x05, 0x00, 0x11, 0x00, 0x00, 0x05],
+        regs_int(),
+        &dref,
+    );
 }
 
 #[test]
@@ -686,11 +775,20 @@ fn prescan_atravessa_jcc_e_sincroniza_xmm_vivo() {
         0x3D, 0x00, 0x11, 0x00, 0x00, 0x7E, 0x0B, 0x0F, 0x28, 0xC1, 0x0F, 0x28, 0xE5, 0xE9, 0x00,
         0x00, 0x00, 0x00,
     ];
-    let mut r = Registers::default();
-    r.eax = 0x2000;
-    r.xmm[1] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444];
-    r.xmm[5] = [0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888];
-    r.xmm[7] = [0x7777_0007, 0x7777_1007, 0x7777_2007, 0x7777_3007];
+    let r = Registers {
+        eax: 0x2000,
+        xmm: [
+            [0; 4],
+            [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444],
+            [0; 4],
+            [0; 4],
+            [0; 4],
+            [0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888],
+            [0; 4],
+            [0x7777_0007, 0x7777_1007, 0x7777_2007, 0x7777_3007],
+        ],
+        ..Registers::default()
+    };
     // Tradução: o bloco cobre tudo e sabe que tem SSE (sem exec também
     // vale — é o que liga o prólogo de sync-in).
     let blk = emu_cpu_jit::block::translate(code, CODE_AT, &r, false).unwrap();
@@ -704,7 +802,10 @@ fn prescan_atravessa_jcc_e_sincroniza_xmm_vivo() {
         return;
     }
     let (jr, _) = run_jit(code, &[], 0x1012, r);
-    assert_eq!(jr.xmm, ir.xmm, "JIT zerou XMM vivo na entrada (prescan/jcc)");
+    assert_eq!(
+        jr.xmm, ir.xmm,
+        "JIT zerou XMM vivo na entrada (prescan/jcc)"
+    );
     assert_eq!(jr.eax, ir.eax);
 }
 
@@ -765,13 +866,21 @@ fn mmx_movd() {
     let data = data_mm();
     let dref = data_mm_ref(&data);
     // movd mm0, [0x1100] (low = 0x44332211, altos zerados)
-    compare_sse(&[0x0F, 0x6E, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0x6E, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
     // movd mm1, eax
     let mut r = regs_mm();
     r.eax = 0x1234_5678;
     compare_sse(&[0x0F, 0x6E, 0xC8], r, &[]);
     // movd [0x1108], mm0 (só os 32 bits baixos)
-    compare_sse(&[0x0F, 0x7E, 0x05, 0x08, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0x7E, 0x05, 0x08, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
     // movd ecx, mm1
     compare_sse(&[0x0F, 0x7E, 0xCB], regs_mm(), &[]);
 }
@@ -789,9 +898,17 @@ fn mmx_logicas() {
     // pandn mm6, mm7
     compare_sse(&[0x0F, 0xDF, 0xF7], regs_mm(), &[]);
     // pxor mm0, [0x1100]
-    compare_sse(&[0x0F, 0xEF, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xEF, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
     // pand mm2, [0x1100]
-    compare_sse(&[0x0F, 0xDB, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xDB, 0x15, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
 }
 
 #[test]
@@ -808,7 +925,11 @@ fn mmx_padd_psub() {
     compare_sse(&[0x0F, 0xF9, 0xD3], regs_mm(), &[]);
     compare_sse(&[0x0F, 0xFA, 0xD3], regs_mm(), &[]);
     // paddw mm0, [0x1100]
-    compare_sse(&[0x0F, 0xFD, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xFD, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
 }
 
 #[test]
@@ -824,7 +945,11 @@ fn mmx_psat() {
     // psubusb mm6, mm7
     compare_sse(&[0x0F, 0xD8, 0xF7], regs_mm(), &[]);
     // paddusw mm0, [0x1100]
-    compare_sse(&[0x0F, 0xDD, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xDD, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
 }
 
 #[test]
@@ -840,9 +965,17 @@ fn mmx_punpck() {
     compare_sse(&[0x0F, 0x69, 0xD3], regs_mm(), &[]);
     compare_sse(&[0x0F, 0x6A, 0xE5], regs_mm(), &[]);
     // punpcklbw mm0, [0x1100]
-    compare_sse(&[0x0F, 0x60, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0x60, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
     // punpckhwd mm2, [0x1100]
-    compare_sse(&[0x0F, 0x69, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0x69, 0x15, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
 }
 
 #[test]
@@ -860,7 +993,11 @@ fn mmx_pmul() {
     // pmuludq mm0, mm1
     compare_sse(&[0x0F, 0xF4, 0xC1], regs_mm(), &[]);
     // pmulhw mm2, [0x1100]
-    compare_sse(&[0x0F, 0xE5, 0x15, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xE5, 0x15, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
 }
 
 #[test]
@@ -898,7 +1035,11 @@ fn mmx_pshiftreg_pavg() {
     // psraw mm6, mm7
     compare_sse(&[0x0F, 0xE1, 0xF7], regs_mm(), &[]);
     // psllw mm0, [0x1100] (count da memória)
-    compare_sse(&[0x0F, 0xF1, 0x05, 0x00, 0x11, 0x00, 0x00], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xF1, 0x05, 0x00, 0x11, 0x00, 0x00],
+        regs_mm(),
+        &dref,
+    );
     // pavgb mm0, mm1
     compare_sse(&[0x0F, 0xE0, 0xC1], regs_mm(), &[]);
     // pavgw mm2, mm3
@@ -948,9 +1089,17 @@ fn mmx_movmsk_pextrw_pinsrw_pshufw() {
     r.eax = 0x0000_ABCD;
     compare_sse(&[0x0F, 0xC4, 0xD8, 0x02], r, &[]);
     // pinsrw mm4, [0x1100], 1
-    compare_sse(&[0x0F, 0xC4, 0x25, 0x00, 0x11, 0x00, 0x00, 0x01], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0xC4, 0x25, 0x00, 0x11, 0x00, 0x00, 0x01],
+        regs_mm(),
+        &dref,
+    );
     // pshufw mm5, mm6, 0x1B
     compare_sse(&[0x0F, 0x70, 0xEE, 0x1B], regs_mm(), &[]);
     // pshufw mm7, [0x1100], 0x39
-    compare_sse(&[0x0F, 0x70, 0x3D, 0x00, 0x11, 0x00, 0x00, 0x39], regs_mm(), &dref);
+    compare_sse(
+        &[0x0F, 0x70, 0x3D, 0x00, 0x11, 0x00, 0x00, 0x39],
+        regs_mm(),
+        &dref,
+    );
 }

@@ -11,14 +11,10 @@ use emu_api::EmuResult;
 /// Contadores de `HeapAlloc`/`HeapFree` (diagnóstico de fuga de memória —
 /// lidos pelo `print_status` de emu-core; processo-inteiro, sem lock).
 /// `HEAP_ALLOC_BYTES`/`HEAP_FREE_BYTES` somam os tamanhos pedidos/liberados.
-pub static HEAP_ALLOC_CALLS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub static HEAP_ALLOC_BYTES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub static HEAP_FREE_CALLS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub static HEAP_FREE_BYTES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_ALLOC_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_ALLOC_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_FREE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static HEAP_FREE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn get_std_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let which = ctx.arg32(0)?;
@@ -423,7 +419,11 @@ fn l_write(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(u32::MAX);
     }
     let n = ctx.file_write(h, &data);
-    Ok(if n == 0 && count > 0 { u32::MAX } else { n as u32 })
+    Ok(if n == 0 && count > 0 {
+        u32::MAX
+    } else {
+        n as u32
+    })
 }
 fn l_lseek(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // _llseek(hFile, lOffset, iOrigin) -> novo ponteiro ou -1
@@ -446,11 +446,57 @@ fn is_valid_code_page(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let cp = ctx.arg32(0)?;
     let ok = matches!(
         cp,
-        0 | 37 | 437 | 708 | 720 | 737 | 775 | 850 | 852 | 855 | 857 | 858 | 860 | 861 | 862
-            | 863 | 864 | 865 | 866 | 869 | 870 | 874 | 932 | 936 | 949 | 950 | 1250 | 1251
-            | 1252 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258 | 20866 | 28591 | 28592 | 28593
-            | 28594 | 28595 | 28596 | 28597 | 28598 | 28599 | 28603 | 28605 | 50220 | 50221
-            | 50222 | 65000 | 65001
+        0 | 37
+            | 437
+            | 708
+            | 720
+            | 737
+            | 775
+            | 850
+            | 852
+            | 855
+            | 857
+            | 858
+            | 860
+            | 861
+            | 862
+            | 863
+            | 864
+            | 865
+            | 866
+            | 869
+            | 870
+            | 874
+            | 932
+            | 936
+            | 949
+            | 950
+            | 1250
+            | 1251
+            | 1252
+            | 1253
+            | 1254
+            | 1255
+            | 1256
+            | 1257
+            | 1258
+            | 20866
+            | 28591
+            | 28592
+            | 28593
+            | 28594
+            | 28595
+            | 28596
+            | 28597
+            | 28598
+            | 28599
+            | 28603
+            | 28605
+            | 50220
+            | 50221
+            | 50222
+            | 65000
+            | 65001
     );
     Ok(if ok { 1 } else { 0 })
 }
@@ -642,23 +688,23 @@ fn write_startup_info(ctx: &mut dyn HleContext, ptr: u32, wide: bool) -> EmuResu
         addr
     };
     let dwords: [u32; 17] = [
-        68, // cb
-        0,  // lpReserved
+        68,      // cb
+        0,       // lpReserved
         desktop, // lpDesktop
-        0,  // lpTitle
-        0,  // dwX
-        0,  // dwY
-        w,  // dwXSize
-        h,  // dwYSize
-        0,  // dwXCountChars
-        0,  // dwYCountChars
-        0,  // dwFillAttribute
-        1,  // dwFlags = STARTF_USESHOWWINDOW
-        1,  // wShowWindow = SW_SHOWNORMAL (+ cbReserved2 = 0)
-        0,  // lpReserved2
-        0,  // hStdInput
-        0,  // hStdOutput
-        0,  // hStdError
+        0,       // lpTitle
+        0,       // dwX
+        0,       // dwY
+        w,       // dwXSize
+        h,       // dwYSize
+        0,       // dwXCountChars
+        0,       // dwYCountChars
+        0,       // dwFillAttribute
+        1,       // dwFlags = STARTF_USESHOWWINDOW
+        1,       // wShowWindow = SW_SHOWNORMAL (+ cbReserved2 = 0)
+        0,       // lpReserved2
+        0,       // hStdInput
+        0,       // hStdOutput
+        0,       // hStdError
     ];
     for (i, v) in dwords.iter().enumerate() {
         ctx.memory_write_u32(ptr + i as u32 * 4, *v)?;
@@ -705,7 +751,10 @@ fn get_version_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.memory_write_u32(ptr + 4, 5)?; // major
         ctx.memory_write_u32(ptr + 8, 1)?; // minor
         ctx.memory_write_u32(ptr + 12, 2600)?; // build
-        let platform: u32 = std::env::var("EMU_VER_PLATFORM").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        let platform: u32 = std::env::var("EMU_VER_PLATFORM")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
         ctx.memory_write_u32(ptr + 16, platform)?; // platform = VER_PLATFORM_WIN32_NT
         ctx.memory_write_buf(ptr + 20, b"Service Pack 3\0")?;
     }
@@ -935,8 +984,7 @@ fn get_disk_free_space_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let bps = ctx.arg32(2)?;
     let free_c = ctx.arg32(3)?;
     let total_c = ctx.arg32(4)?;
-    let (avail, total) =
-        disk_free_space(ctx, root).unwrap_or((0x1000_00000000, 0x2000_00000000));
+    let (avail, total) = disk_free_space(ctx, root).unwrap_or((0x1000_00000000, 0x2000_00000000));
     if spc != 0 {
         ctx.memory_write_u32(spc, 8)?;
     }
@@ -980,7 +1028,8 @@ static NEXT_RESOURCE_HANDLE: std::sync::atomic::AtomicU32 =
 
 fn resource_store(handle: u32, va: u32, size: u32) {
     let mut map = RESOURCE_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-    map.get_or_insert_with(Default::default).insert(handle, (va, size));
+    map.get_or_insert_with(Default::default)
+        .insert(handle, (va, size));
 }
 fn resource_lookup(handle: u32) -> Option<(u32, u32)> {
     let map = RESOURCE_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1012,7 +1061,9 @@ fn res_entry_matches(
         // String: u16 len + UTF-16 em res_base + (name_field & 0x7FFFFFFF).
         let ResWant::Name(w) = want else { return false };
         let sp = res_base.wrapping_add(name_field & 0x7FFF_FFFF);
-        let Ok(len) = ctx.memory_read_u32(sp) else { return false };
+        let Ok(len) = ctx.memory_read_u32(sp) else {
+            return false;
+        };
         let n = (len & 0xFFFF) as usize;
         let mut units = Vec::with_capacity(n);
         for i in 0..n {
@@ -1083,7 +1134,12 @@ fn find_resource_in(
     if type_off & 0x8000_0000 == 0 {
         return None;
     }
-    let name_off = res_find_entry(ctx, res_base, res_base + (type_off & 0x7FFF_FFFF), name_want)?;
+    let name_off = res_find_entry(
+        ctx,
+        res_base,
+        res_base + (type_off & 0x7FFF_FFFF),
+        name_want,
+    )?;
     // Idioma: a primeira entrada serve (FindResourceA não pede idioma).
     let lang_dir = if name_off & 0x8000_0000 != 0 {
         res_base + (name_off & 0x7FFF_FFFF)
@@ -1118,9 +1174,7 @@ fn find_resource_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         found = find_resource_in(ctx, main, &tw, &nw);
     }
     if std::env::var("EMU_TRACE").is_ok() {
-        eprintln!(
-            "[FindResourceA] hmod={hmod:#010x} name={nw:?} type={tw:?} -> {found:?}"
-        );
+        eprintln!("[FindResourceA] hmod={hmod:#010x} name={nw:?} type={tw:?} -> {found:?}");
     }
     match found {
         Some((va, size)) => {
@@ -1281,7 +1335,7 @@ fn global_delete_atom(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 fn global_handle(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // GlobalHandle(lpMem): o handle É o ponteiro (GMEM_FIXED).
-    Ok(ctx.arg32(0)?)
+    ctx.arg32(0)
 }
 
 fn mul_div(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1339,7 +1393,7 @@ fn global_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn global_lock(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.arg32(0)?) // o handle É o ponteiro
+    ctx.arg32(0) // o handle É o ponteiro
 }
 
 fn global_unlock(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1481,7 +1535,7 @@ fn virtual_query(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.memory_write_u32(out, page)?; // BaseAddress
     ctx.memory_write_u32(out + 4, page)?; // AllocationBase
     ctx.memory_write_u32(out + 8, prot)?; // AllocationProtect
-    // RegionSize: do início da página até o fim do espaço de endereços.
+                                          // RegionSize: do início da página até o fim do espaço de endereços.
     ctx.memory_write_u32(out + 12, 0u32.wrapping_sub(page))?;
     ctx.memory_write_u32(out + 16, 0x1000)?; // State = MEM_COMMIT
     ctx.memory_write_u32(out + 20, prot)?; // Protect
@@ -1511,33 +1565,33 @@ fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let index = ctx.arg32(0)?;
     let (w, h) = ctx.display_size();
     let v = match index {
-        0 => w,   // SM_CXSCREEN
-        1 => h,   // SM_CYSCREEN
-        2 => 16,  // SM_CXVSCROLL
-        3 => 16,  // SM_CYHSCROLL
-        4 => 24,  // SM_CYCAPTION
-        5 => 3,   // SM_CXBORDER
-        6 => 3,   // SM_CYBORDER
-        7 => 3,   // SM_CXDLGFRAME
-        8 => 3,   // SM_CYDLGFRAME
-        11 => 32, // SM_CXICON
-        12 => 32, // SM_CYICON
-        13 => 32, // SM_CXCURSOR
-        14 => 32, // SM_CYCURSOR
-        15 => 19, // SM_CYMENU
-        16 => 1,  // SM_MOUSEPRESENT
-        23 => 0,  // SM_SWAPBUTTON
+        0 => w,    // SM_CXSCREEN
+        1 => h,    // SM_CYSCREEN
+        2 => 16,   // SM_CXVSCROLL
+        3 => 16,   // SM_CYHSCROLL
+        4 => 24,   // SM_CYCAPTION
+        5 => 3,    // SM_CXBORDER
+        6 => 3,    // SM_CYBORDER
+        7 => 3,    // SM_CXDLGFRAME
+        8 => 3,    // SM_CYDLGFRAME
+        11 => 32,  // SM_CXICON
+        12 => 32,  // SM_CYICON
+        13 => 32,  // SM_CXCURSOR
+        14 => 32,  // SM_CYCURSOR
+        15 => 19,  // SM_CYMENU
+        16 => 1,   // SM_MOUSEPRESENT
+        23 => 0,   // SM_SWAPBUTTON
         28 => 112, // SM_CXMIN
-        29 => 27, // SM_CYMIN
-        32 => 4,  // SM_CXSIZEFRAME
-        33 => 4,  // SM_CYSIZEFRAME
+        29 => 27,  // SM_CYMIN
+        32 => 4,   // SM_CXSIZEFRAME
+        33 => 4,   // SM_CYSIZEFRAME
         34 => 112, // SM_CXMINTRACK
-        35 => 27, // SM_CYMINTRACK
-        36 => 4,  // SM_CXDOUBLECLK
-        37 => 4,  // SM_CYDOUBLECLK
-        43 => 2,  // SM_CMOUSEBUTTONS
-        45 => 2,  // SM_CXEDGE
-        46 => 2,  // SM_CYEDGE
+        35 => 27,  // SM_CYMINTRACK
+        36 => 4,   // SM_CXDOUBLECLK
+        37 => 4,   // SM_CYDOUBLECLK
+        43 => 2,   // SM_CMOUSEBUTTONS
+        45 => 2,   // SM_CXEDGE
+        46 => 2,   // SM_CYEDGE
         _ => 0,
     };
     Ok(v)
@@ -1728,11 +1782,7 @@ fn civil_from_days(z: i64) -> (u16, u16, u16) {
     let mp = (5 * doy + 2) / 153; // [0, 11]
     let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
     let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    (
-        if m <= 2 { y + 1 } else { y } as u16,
-        m as u16,
-        d as u16,
-    )
+    (if m <= 2 { y + 1 } else { y } as u16, m as u16, d as u16)
 }
 
 /// SYSTEMTIME do instante Unix: `[ano, mês, dia-da-semana, dia, hora, min,
@@ -1983,8 +2033,7 @@ fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// Filtro de exceção não tratada instalado pelo jogo
 /// (`SetUnhandledExceptionFilter`). 0 = nenhum (o comportamento padrão do
 /// emulador é continuar a busca).
-static UNHANDLED_FILTER: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+static UNHANDLED_FILTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn set_unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(filter):
@@ -2002,7 +2051,7 @@ fn unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if filter == 0 {
         return Ok(1);
     }
-    Ok(ctx.call_guest(filter, &[info])?)
+    ctx.call_guest(filter, &[info])
 }
 
 fn set_handle_count(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2112,8 +2161,7 @@ fn set_environment_variable_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// TLS — `FlsAlloc` devolvia sempre 0 (falha) e Get/Set/Free usavam o TLS.
 /// Até 128 índices (FLS_MAXIMUM_AVAILABLE).
 static FLS_SLOTS: std::sync::Mutex<[u32; 128]> = std::sync::Mutex::new([0; 128]);
-static FLS_ALLOCATED: std::sync::Mutex<[bool; 128]> =
-    std::sync::Mutex::new([false; 128]);
+static FLS_ALLOCATED: std::sync::Mutex<[bool; 128]> = std::sync::Mutex::new([false; 128]);
 
 fn fls_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback): o callback roda quando
@@ -2500,7 +2548,9 @@ fn read_wide_str(ctx: &mut dyn HleContext, ptr: u32, len: i32) -> EmuResult<Vec<
         let mut buf = vec![0u8; (len as usize).saturating_mul(2)];
         ctx.memory_read_buf(ptr, &mut buf)?;
         Ok(buf
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect())
     }
@@ -2559,47 +2609,47 @@ fn get_locale_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let cch = ctx.arg32(3)? as i32;
     // Valores en-US (winnls.h): a locale do emulador é sempre en-US.
     let val: &[u8] = match lctype {
-        0x0000_0001 => b"1033\0",     // LOCALE_ILANGUAGE
+        0x0000_0001 => b"1033\0",                    // LOCALE_ILANGUAGE
         0x0000_0002 => b"English (United States)\0", // LOCALE_SLANGUAGE
-        0x0000_0003 => b"ENU\0",      // LOCALE_SABBREVLANGNAME
-        0x0000_0004 => b"English\0",  // LOCALE_SNATIVELANGNAME
-        0x0000_0005 => b"1\0",        // LOCALE_ICOUNTRY
-        0x0000_0006 => b"United States\0", // LOCALE_SCOUNTRY
-        0x0000_0007 => b"USA\0",      // LOCALE_SABBREVCTRYNAME
-        0x0000_0008 => b"United States\0", // LOCALE_SNATIVECTRYNAME
-        0x0000_0009 => b"1033\0",     // LOCALE_IDEFAULTLANGUAGE
-        0x0000_000a => b"1\0",        // LOCALE_IDEFAULTCOUNTRY
-        0x0000_000b => b"437\0",      // LOCALE_IDEFAULTCODEPAGE
-        0x0000_000c => b",\0",        // LOCALE_SLIST
-        0x0000_000d => b"1\0",        // LOCALE_IMEASURE (1 = métrico)
-        0x0000_000e => b".\0",        // LOCALE_SDECIMAL
-        0x0000_000f => b",\0",        // LOCALE_STHOUSAND
-        0x0000_0010 => b"3;0\0",      // LOCALE_SGROUPING
-        0x0000_0011 => b"2\0",        // LOCALE_IDIGITS
-        0x0000_0012 => b"1\0",        // LOCALE_ILZERO
-        0x0000_0013 => b"0123456789\0", // LOCALE_SNATIVEDIGITS
-        0x0000_0014 => b"$\0",        // LOCALE_SCURRENCY
-        0x0000_0015 => b"USD\0",      // LOCALE_SINTLSYMBOL
-        0x0000_0016 => b".\0",        // LOCALE_SMONDECIMALSEP
-        0x0000_0017 => b",\0",        // LOCALE_SMONTHOUSANDSEP
-        0x0000_0018 => b"3;0\0",      // LOCALE_SMONGROUPING
-        0x0000_0019 => b"2\0",        // LOCALE_ICURRDIGITS
-        0x0000_001a => b"2\0",        // LOCALE_IINTLCURRDIGITS
-        0x0000_001b => b"0\0",        // LOCALE_ICURRENCY
-        0x0000_001c => b"0\0",        // LOCALE_INEGCURR
-        0x0000_001d => b"/\0",        // LOCALE_SDATE
-        0x0000_001e => b":\0",        // LOCALE_STIME
-        0x0000_001f => b"M/d/yyyy\0", // LOCALE_SSHORTDATE
-        0x0000_0020 => b"dddd, MMMM dd, yyyy\0", // LOCALE_SLONGDATE
-        0x0000_0021 => b"0\0",        // LOCALE_IDATE
-        0x0000_0022 => b"0\0",        // LOCALE_ILDATE
-        0x0000_0023 => b"1\0",        // LOCALE_ITIME
-        0x0000_0025 => b"1\0",        // LOCALE_ITLZERO
-        0x0000_0026 => b"1\0",        // LOCALE_IDAYLZERO
-        0x0000_0027 => b"1\0",        // LOCALE_IMONLZERO
-        0x0000_0028 => b"AM\0",       // LOCALE_S1159
-        0x0000_0029 => b"PM\0",       // LOCALE_S2359
-        0x0000_002a => b"Sunday\0",   // LOCALE_SDAYNAME1
+        0x0000_0003 => b"ENU\0",                     // LOCALE_SABBREVLANGNAME
+        0x0000_0004 => b"English\0",                 // LOCALE_SNATIVELANGNAME
+        0x0000_0005 => b"1\0",                       // LOCALE_ICOUNTRY
+        0x0000_0006 => b"United States\0",           // LOCALE_SCOUNTRY
+        0x0000_0007 => b"USA\0",                     // LOCALE_SABBREVCTRYNAME
+        0x0000_0008 => b"United States\0",           // LOCALE_SNATIVECTRYNAME
+        0x0000_0009 => b"1033\0",                    // LOCALE_IDEFAULTLANGUAGE
+        0x0000_000a => b"1\0",                       // LOCALE_IDEFAULTCOUNTRY
+        0x0000_000b => b"437\0",                     // LOCALE_IDEFAULTCODEPAGE
+        0x0000_000c => b",\0",                       // LOCALE_SLIST
+        0x0000_000d => b"1\0",                       // LOCALE_IMEASURE (1 = métrico)
+        0x0000_000e => b".\0",                       // LOCALE_SDECIMAL
+        0x0000_000f => b",\0",                       // LOCALE_STHOUSAND
+        0x0000_0010 => b"3;0\0",                     // LOCALE_SGROUPING
+        0x0000_0011 => b"2\0",                       // LOCALE_IDIGITS
+        0x0000_0012 => b"1\0",                       // LOCALE_ILZERO
+        0x0000_0013 => b"0123456789\0",              // LOCALE_SNATIVEDIGITS
+        0x0000_0014 => b"$\0",                       // LOCALE_SCURRENCY
+        0x0000_0015 => b"USD\0",                     // LOCALE_SINTLSYMBOL
+        0x0000_0016 => b".\0",                       // LOCALE_SMONDECIMALSEP
+        0x0000_0017 => b",\0",                       // LOCALE_SMONTHOUSANDSEP
+        0x0000_0018 => b"3;0\0",                     // LOCALE_SMONGROUPING
+        0x0000_0019 => b"2\0",                       // LOCALE_ICURRDIGITS
+        0x0000_001a => b"2\0",                       // LOCALE_IINTLCURRDIGITS
+        0x0000_001b => b"0\0",                       // LOCALE_ICURRENCY
+        0x0000_001c => b"0\0",                       // LOCALE_INEGCURR
+        0x0000_001d => b"/\0",                       // LOCALE_SDATE
+        0x0000_001e => b":\0",                       // LOCALE_STIME
+        0x0000_001f => b"M/d/yyyy\0",                // LOCALE_SSHORTDATE
+        0x0000_0020 => b"dddd, MMMM dd, yyyy\0",     // LOCALE_SLONGDATE
+        0x0000_0021 => b"0\0",                       // LOCALE_IDATE
+        0x0000_0022 => b"0\0",                       // LOCALE_ILDATE
+        0x0000_0023 => b"1\0",                       // LOCALE_ITIME
+        0x0000_0025 => b"1\0",                       // LOCALE_ITLZERO
+        0x0000_0026 => b"1\0",                       // LOCALE_IDAYLZERO
+        0x0000_0027 => b"1\0",                       // LOCALE_IMONLZERO
+        0x0000_0028 => b"AM\0",                      // LOCALE_S1159
+        0x0000_0029 => b"PM\0",                      // LOCALE_S2359
+        0x0000_002a => b"Sunday\0",                  // LOCALE_SDAYNAME1
         0x0000_002b => b"Monday\0",
         0x0000_002c => b"Tuesday\0",
         0x0000_002d => b"Wednesday\0",
@@ -2612,8 +2662,8 @@ fn get_locale_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         0x0000_0034 => b"Wed\0",
         0x0000_0035 => b"Thu\0",
         0x0000_0036 => b"Fri\0",
-        0x0000_0037 => b"Sat\0",      // LOCALE_SABBREVDAYNAME7
-        0x0000_0038 => b"January\0",  // LOCALE_SMONTHNAME1
+        0x0000_0037 => b"Sat\0",     // LOCALE_SABBREVDAYNAME7
+        0x0000_0038 => b"January\0", // LOCALE_SMONTHNAME1
         0x0000_0039 => b"February\0",
         0x0000_003a => b"March\0",
         0x0000_003b => b"April\0",
@@ -2636,15 +2686,15 @@ fn get_locale_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         0x0000_004c => b"Sep\0",
         0x0000_004d => b"Oct\0",
         0x0000_004e => b"Nov\0",
-        0x0000_004f => b"Dec\0",      // LOCALE_SABBREVMONTHNAME12
-        0x0000_0050 => b"\0",         // LOCALE_SPOSITIVESIGN
-        0x0000_0051 => b"-\0",        // LOCALE_SNEGATIVESIGN
-        0x0000_1001 => b"English\0",  // LOCALE_SENGLANGUAGE
+        0x0000_004f => b"Dec\0",           // LOCALE_SABBREVMONTHNAME12
+        0x0000_0050 => b"\0",              // LOCALE_SPOSITIVESIGN
+        0x0000_0051 => b"-\0",             // LOCALE_SNEGATIVESIGN
+        0x0000_1001 => b"English\0",       // LOCALE_SENGLANGUAGE
         0x0000_1002 => b"United States\0", // LOCALE_SENGCOUNTRY
-        0x0000_1003 => b"h:mm:ss tt\0", // LOCALE_STIMEFORMAT
-        0x0000_1004 => b"1252\0",     // LOCALE_IDEFAULTANSICODEPAGE
-        0x0000_1010 => b"1\0",        // LOCALE_INEGNUMBER
-        0x0000_1011 => b"10000\0",    // LOCALE_IDEFAULTMACCODEPAGE
+        0x0000_1003 => b"h:mm:ss tt\0",    // LOCALE_STIMEFORMAT
+        0x0000_1004 => b"1252\0",          // LOCALE_IDEFAULTANSICODEPAGE
+        0x0000_1010 => b"1\0",             // LOCALE_INEGNUMBER
+        0x0000_1011 => b"10000\0",         // LOCALE_IDEFAULTMACCODEPAGE
         _ => b"\0",
     };
     if out == 0 || cch == 0 {
@@ -3030,13 +3080,16 @@ fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(ctx.spawn_thread(start, param))
 }
 
-
 fn ev_trace(ctx: &mut dyn HleContext, what: &str, handle: u32, extra: u32) {
     if std::env::var("EMU_EV_TRACE").is_ok() {
         let esp = ctx.regs().esp;
         let ret = ctx.memory_read_u32(esp).unwrap_or(0);
-        let ret2 = ctx.memory_read_u32(ctx.regs().ebp.wrapping_add(4)).unwrap_or(0);
-        eprintln!("[ev] {what} h={handle:#x} extra={extra:#x} ret={ret:#x} ebpret={ret2:#x} esp={esp:#x}");
+        let ret2 = ctx
+            .memory_read_u32(ctx.regs().ebp.wrapping_add(4))
+            .unwrap_or(0);
+        eprintln!(
+            "[ev] {what} h={handle:#x} extra={extra:#x} ret={ret:#x} ebpret={ret2:#x} esp={esp:#x}"
+        );
     }
 }
 
@@ -3228,7 +3281,10 @@ fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         eprintln!("[CreateFileA] {name}");
     }
     if std::env::var("EMU_EV_TRACE").is_ok() {
-        eprintln!("[ev] CreateFileA {name} access={access:#x} flags={:#x}", ctx.arg32(6).unwrap_or(0));
+        eprintln!(
+            "[ev] CreateFileA {name} access={access:#x} flags={:#x}",
+            ctx.arg32(6).unwrap_or(0)
+        );
     }
     let want_write = access & GENERIC_WRITE != 0;
     let create = matches!(creation, CREATE_ALWAYS | CREATE_NEW | OPEN_ALWAYS) || want_write;
@@ -3248,8 +3304,12 @@ fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ler os `.stream`.
     if overlapped != 0 {
         if std::env::var("EMU_EV_TRACE").is_ok() {
-            let f: Vec<u32> = (0..5).map(|i| ctx.memory_read_u32(overlapped + i * 4).unwrap_or(0)).collect();
-            eprintln!("[ev] ReadFile-ov h={handle:#x} want={want} ov={overlapped:#x} fields={f:08x?}");
+            let f: Vec<u32> = (0..5)
+                .map(|i| ctx.memory_read_u32(overlapped + i * 4).unwrap_or(0))
+                .collect();
+            eprintln!(
+                "[ev] ReadFile-ov h={handle:#x} want={want} ov={overlapped:#x} fields={f:08x?}"
+            );
         }
         let lo = ctx.memory_read_u32(overlapped + 0x8).unwrap_or(0) as u64;
         let hi = ctx.memory_read_u32(overlapped + 0xc).unwrap_or(0) as u64;
@@ -3447,7 +3507,9 @@ fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let routine = ctx.arg32(4)?;
     ev_trace(ctx, "ReadFileEx", handle, count as u32);
     if ov != 0 && std::env::var("EMU_EV_TRACE").is_ok() {
-        let f: Vec<u32> = (0..5).map(|i| ctx.memory_read_u32(ov + i * 4).unwrap_or(0)).collect();
+        let f: Vec<u32> = (0..5)
+            .map(|i| ctx.memory_read_u32(ov + i * 4).unwrap_or(0))
+            .collect();
         eprintln!("[ev]   ov={ov:#x} fields={f:08x?} routine={routine:#x}");
     }
     if ov != 0 {
@@ -3639,24 +3701,27 @@ fn normalize_guest_path(cwd: &str, input: &str) -> String {
     let bytes = input.as_bytes();
     // Letra do drive de `cwd` (o CWD sempre tem um).
     let cwd_drive = cwd.as_bytes().first().copied().unwrap_or(b'C');
-    let (drive, absolute, rest): (u8, bool, &str) = if bytes.len() >= 2
-        && bytes[1] == b':'
-        && bytes[0].is_ascii_alphabetic()
-    {
-        let d = bytes[0].to_ascii_uppercase();
-        let r = &input[2..];
-        (d, r.starts_with('\\'), r)
-    } else if input.starts_with('\\') {
-        (cwd_drive.to_ascii_uppercase(), true, &input[..])
-    } else {
-        (cwd_drive.to_ascii_uppercase(), false, &input[..])
-    };
+    let (drive, absolute, rest): (u8, bool, &str) =
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            let d = bytes[0].to_ascii_uppercase();
+            let r = &input[2..];
+            (d, r.starts_with('\\'), r)
+        } else if input.starts_with('\\') {
+            (cwd_drive.to_ascii_uppercase(), true, &input[..])
+        } else {
+            (cwd_drive.to_ascii_uppercase(), false, &input[..])
+        };
     // Componentes de base: vazio se absoluto; o CWD se relativo (e o drive
     // for o mesmo); a raiz do drive se o drive for outro.
     let mut comps: Vec<&str> = Vec::new();
     if !absolute {
-        let cwd_is_same_drive =
-            cwd.as_bytes().first().copied().unwrap_or(b'C').to_ascii_uppercase() == drive;
+        let cwd_is_same_drive = cwd
+            .as_bytes()
+            .first()
+            .copied()
+            .unwrap_or(b'C')
+            .to_ascii_uppercase()
+            == drive;
         if cwd_is_same_drive {
             let after_drive = cwd.get(2..).unwrap_or("").trim_start_matches('\\');
             comps.extend(
@@ -3709,8 +3774,8 @@ fn get_current_directory_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let buf = ctx.arg32(1)?;
     let cwd = current_dir(ctx);
     let need = cwd.len() + 1; // com o NUL
-    // Buffer NULL, tamanho 0 ou pequeno demais: devolve o tamanho
-    // necessário (com o NUL), sem escrever.
+                              // Buffer NULL, tamanho 0 ou pequeno demais: devolve o tamanho
+                              // necessário (com o NUL), sem escrever.
     if buf == 0 || len == 0 || len < need {
         return Ok(need as u32);
     }
@@ -3999,8 +4064,7 @@ fn get_exit_code_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 /// Locale da thread corrente (en-US por padrão; `SetThreadLocale` guarda
 /// o novo valor e devolve o anterior, como no Windows real).
-static THREAD_LOCALE: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x0409);
+static THREAD_LOCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0409);
 
 fn get_thread_locale(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(THREAD_LOCALE.load(std::sync::atomic::Ordering::Relaxed))
@@ -4285,7 +4349,11 @@ pub fn module() -> HleModule {
             f("GetThreadPriority", 1, get_thread_priority),
             f("TerminateProcess", 2, exit_process),
             f("GetExitCodeProcess", 2, get_exit_code_process),
-            f("SetUnhandledExceptionFilter", 1, set_unhandled_exception_filter),
+            f(
+                "SetUnhandledExceptionFilter",
+                1,
+                set_unhandled_exception_filter,
+            ),
             f("UnhandledExceptionFilter", 1, unhandled_exception_filter),
             f("RaiseException", 4, raise_exception),
             // DebugBreak: ponto de parada do depurador. Sem depurador, no
@@ -4304,8 +4372,7 @@ pub fn module() -> HleModule {
 // devolve argc/argv; o resto são wrappers simples.
 
 /// Tipo da aplicação CRT (0 = desconhecido, 1 = console, 2 = GUI).
-static CRT_APP_TYPE: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+static CRT_APP_TYPE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn crt_set_app_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // __set_app_type(int type): guarda o tipo (o CRT usa-o para decidir
@@ -4336,8 +4403,7 @@ fn crt_adjust_fdiv(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 /// Handler de erro matemático instalado pelo usuário (`__setusermatherr`).
-static CRT_USER_MATHERR: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+static CRT_USER_MATHERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn crt_setusermatherr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // void (*__setusermatherr(_matherr handler))(): instala o handler e
@@ -4349,8 +4415,7 @@ fn crt_setusermatherr(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// Control word x87 guardada (o interpretador usa f64 — os bits de
 /// precisão/arredondamento não mudam o comportamento FP, mas a palavra é
 /// observável via `_controlfp(0, 0)` / `_statusfp`).
-static CRT_CONTROLFP: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x0008_001F);
+static CRT_CONTROLFP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0008_001F);
 
 fn crt_controlfp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // unsigned _controlfp(unsigned new, unsigned mask): aplica os bits de
@@ -4745,7 +4810,7 @@ fn crt_except_handler3(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         // a disposição (0 = CONTINUE_SEARCH, 1 = EXECUTE_HANDLER,
         // -1 = CONTINUE_EXECUTION).
         let disposition: i32 = match filter {
-            1 => 1, // EXECUTE_HANDLER (constante)
+            1 => 1,            // EXECUTE_HANDLER (constante)
             0xFFFF_FFFF => -1, // CONTINUE_EXECUTION (constante)
             f => {
                 // Filtro do guest: int filter(PEXCEPTION_POINTERS), com
@@ -5044,7 +5109,7 @@ fn crt_ftell(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if h == 0 {
         return Ok(0xFFFF_FFFF);
     }
-    Ok(ctx.file_tell(h).map(|p| p as u32).unwrap_or(0xFFFF_FFFF))
+    Ok(ctx.file_tell(h).unwrap_or(0xFFFF_FFFF))
 }
 
 fn crt_rewind(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -5194,7 +5259,12 @@ enum FmtSrc {
 /// Expande um formato printf. `first_arg` é o índice do primeiro vararg
 /// (arg32) quando `src` é `Stack`. `%f` lê o double como 2 slots
 /// (little-endian).
-fn crt_format(ctx: &mut dyn HleContext, fmt: &[u8], src: FmtSrc, first_arg: u32) -> EmuResult<Vec<u8>> {
+fn crt_format(
+    ctx: &mut dyn HleContext,
+    fmt: &[u8],
+    src: FmtSrc,
+    first_arg: u32,
+) -> EmuResult<Vec<u8>> {
     // Lê o próximo slot de 32 bits (arg da pilha ou slot do va_list).
     let mut ai = first_arg;
     macro_rules! next_arg {
@@ -5289,6 +5359,8 @@ fn crt_format(ctx: &mut dyn HleContext, fmt: &[u8], src: FmtSrc, first_arg: u32)
         }
         let spec = fmt[i];
         i += 1;
+        // Preenchido em cada braço do match antes de qualquer leitura.
+        #[allow(unused_assignments)]
         let mut piece: Vec<u8> = Vec::new();
         let mut is_number = false;
         match spec {
@@ -5530,8 +5602,7 @@ fn crt_clock(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 // rand/srand do MSVC: LCG seed = seed*214013 + 2531011; retorno
 // (seed>>16) & 0x7FFF. Semente global (o jogo é single-thread).
-static CRT_RAND_SEED: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(1);
+static CRT_RAND_SEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 fn crt_srand(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let seed = ctx.arg32(0)?;
@@ -5645,12 +5716,20 @@ fn crt_msize(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn crt_tolower(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let c = ctx.arg32(0)? as u8;
-    Ok(if c.is_ascii_uppercase() { (c + 32) as u32 } else { c as u32 })
+    Ok(if c.is_ascii_uppercase() {
+        (c + 32) as u32
+    } else {
+        c as u32
+    })
 }
 
 fn crt_toupper(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let c = ctx.arg32(0)? as u8;
-    Ok(if c.is_ascii_lowercase() { (c - 32) as u32 } else { c as u32 })
+    Ok(if c.is_ascii_lowercase() {
+        (c - 32) as u32
+    } else {
+        c as u32
+    })
 }
 
 macro_rules! crt_is {
@@ -5678,8 +5757,16 @@ crt_is!(crt_iscntrl, |c: u8| c.is_ascii_control());
 fn crt_strcmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let a = ctx.arg32(0)?;
     let b = ctx.arg32(1)?;
-    let sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
-    let sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    let sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(a, 1 << 20)?
+    };
+    let sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(b, 1 << 20)?
+    };
     Ok(crt_strcmp_bytes(&sa, &sb))
 }
 
@@ -5697,8 +5784,16 @@ fn crt_strncmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let a = ctx.arg32(0)?;
     let b = ctx.arg32(1)?;
     let n = ctx.arg32(2)? as usize;
-    let mut sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
-    let mut sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    let mut sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(a, 1 << 20)?
+    };
+    let mut sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(b, 1 << 20)?
+    };
     sa.truncate(n);
     sb.truncate(n);
     Ok(crt_strcmp_bytes(&sa, &sb))
@@ -5707,8 +5802,16 @@ fn crt_strncmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn crt_stricmp(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let a = ctx.arg32(0)?;
     let b = ctx.arg32(1)?;
-    let mut sa = if a == 0 { Vec::new() } else { ctx.memory_read_cstr(a, 1 << 20)? };
-    let mut sb = if b == 0 { Vec::new() } else { ctx.memory_read_cstr(b, 1 << 20)? };
+    let mut sa = if a == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(a, 1 << 20)?
+    };
+    let mut sb = if b == 0 {
+        Vec::new()
+    } else {
+        ctx.memory_read_cstr(b, 1 << 20)?
+    };
     sa.make_ascii_lowercase();
     sb.make_ascii_lowercase();
     Ok(crt_strcmp_bytes(&sa, &sb))
@@ -5808,19 +5911,17 @@ fn crt_splitpath(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         rest = &rest[2..];
     }
     // Diretório: do início até a última '/' ou '\', inclusive.
-    let (dir_s, file): (&[u8], &[u8]) =
-        match rest.iter().rposition(|&c| c == b'/' || c == b'\\') {
-            Some(i) => (&rest[..=i], &rest[i + 1..]),
-            None => (&rest[..0], rest),
-        };
+    let (dir_s, file): (&[u8], &[u8]) = match rest.iter().rposition(|&c| c == b'/' || c == b'\\') {
+        Some(i) => (&rest[..=i], &rest[i + 1..]),
+        None => (&rest[..0], rest),
+    };
     // Extensão: último '.' do último componente, com o ponto. Um ponto
     // na primeira posição do nome (".txt") dá fname vazio e ext ".txt";
     // ponto em componente de diretório ("a.b/c") não conta.
-    let (fname_s, ext_s): (&[u8], &[u8]) =
-        match file.iter().rposition(|&c| c == b'.') {
-            Some(i) => (&file[..i], &file[i..]),
-            None => (file, &file[..0]),
-        };
+    let (fname_s, ext_s): (&[u8], &[u8]) = match file.iter().rposition(|&c| c == b'.') {
+        Some(i) => (&file[..i], &file[i..]),
+        None => (file, &file[..0]),
+    };
     for (ptr, comp) in [
         (drive, drive_s),
         (dir, dir_s),
@@ -6268,7 +6369,9 @@ impl<'a> Scanf<'a> {
     fn parse_int(&mut self, base: u32) -> Option<i64> {
         let start = self.pos;
         let mut neg = false;
-        if self.pos < self.input.len() && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+') {
+        if self.pos < self.input.len()
+            && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+')
+        {
             neg = self.input[self.pos] == b'-';
             self.pos += 1;
         }
@@ -6318,7 +6421,9 @@ impl<'a> Scanf<'a> {
 
     fn parse_float(&mut self) -> Option<f64> {
         let start = self.pos;
-        if self.pos < self.input.len() && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+') {
+        if self.pos < self.input.len()
+            && (self.input[self.pos] == b'-' || self.input[self.pos] == b'+')
+        {
             self.pos += 1;
         }
         let mut seen = false;
@@ -6328,7 +6433,9 @@ impl<'a> Scanf<'a> {
             seen = true;
             self.pos += 1;
         }
-        if self.pos < self.input.len() && (self.input[self.pos] == b'e' || self.input[self.pos] == b'E') {
+        if self.pos < self.input.len()
+            && (self.input[self.pos] == b'e' || self.input[self.pos] == b'E')
+        {
             let mut j = self.pos + 1;
             if j < self.input.len() && (self.input[j] == b'-' || self.input[j] == b'+') {
                 j += 1;
@@ -6450,7 +6557,10 @@ fn crt_scanf_parse(
                     _ => 0,
                 };
                 let end = limit(&sc);
-                let mut sub = Scanf { input: &input[..end], pos: sc.pos };
+                let mut sub = Scanf {
+                    input: &input[..end],
+                    pos: sc.pos,
+                };
                 match sub.parse_int(base) {
                     Some(v) => {
                         sc.pos = sub.pos;
@@ -6471,7 +6581,10 @@ fn crt_scanf_parse(
             b'f' | b'e' | b'E' | b'g' | b'G' => {
                 sc.skip_ws();
                 let end = limit(&sc);
-                let mut sub = Scanf { input: &input[..end], pos: sc.pos };
+                let mut sub = Scanf {
+                    input: &input[..end],
+                    pos: sc.pos,
+                };
                 match sub.parse_float() {
                     Some(v) => {
                         sc.pos = sub.pos;
@@ -6653,14 +6766,7 @@ fn crt_tm_alloc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn crt_tm_write(ctx: &mut dyn HleContext, dst: u32, t: &libc::tm) -> EmuResult<()> {
     let vals = [
-        t.tm_sec,
-        t.tm_min,
-        t.tm_hour,
-        t.tm_mday,
-        t.tm_mon,
-        t.tm_year,
-        t.tm_wday,
-        t.tm_yday,
+        t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon, t.tm_year, t.tm_wday, t.tm_yday,
         t.tm_isdst,
     ];
     for (i, v) in vals.iter().enumerate() {
@@ -6887,6 +6993,8 @@ fn write_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
     }
     let mut out: Vec<String> = Vec::new();
+    // Reatribuída a cada linha `[seção]` antes de qualquer leitura.
+    #[allow(unused_assignments)]
     let mut section = String::new();
     let mut in_target = false;
     let mut section_found = false;
@@ -6957,8 +7065,7 @@ fn write_private_profile_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 /// Classe de prioridade do processo (NORMAL por padrão).
-static PRIORITY_CLASS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x20);
+static PRIORITY_CLASS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x20);
 
 fn set_priority_class(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // BOOL SetPriorityClass(HANDLE hProcess, DWORD dwPriorityClass).
@@ -7054,7 +7161,12 @@ fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name = sync_create_name(ctx, 3)?;
     let h = ctx.create_event(manual_reset, initial);
     register_named_sync(&name, h);
-    ev_trace(ctx, "CreateEvent", h, (manual_reset as u32) | ((initial as u32) << 8));
+    ev_trace(
+        ctx,
+        "CreateEvent",
+        h,
+        (manual_reset as u32) | ((initial as u32) << 8),
+    );
     Ok(h)
 }
 
@@ -7280,9 +7392,17 @@ pub fn kernel32_extra_module() -> HleModule {
         dll: "kernel32.dll",
         functions: vec![
             g("GetPrivateProfileStringA", 6, get_private_profile_string_a),
-            g("GetPrivateProfileSectionA", 4, get_private_profile_section_a),
+            g(
+                "GetPrivateProfileSectionA",
+                4,
+                get_private_profile_section_a,
+            ),
             g("GetPrivateProfileIntA", 4, get_private_profile_int_a),
-            g("WritePrivateProfileStringA", 4, write_private_profile_string_a),
+            g(
+                "WritePrivateProfileStringA",
+                4,
+                write_private_profile_string_a,
+            ),
             g("SetPriorityClass", 2, set_priority_class),
             g("GetPriorityClass", 1, get_priority_class),
             g("CreateSemaphoreA", 4, create_semaphore),

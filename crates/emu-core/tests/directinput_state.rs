@@ -262,7 +262,7 @@ fn enum_objects_mouse_all_axes_and_buttons() {
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 4, dev, &args).unwrap();
     assert_eq!((ret, n), (0, 3));
     assert_eq!(count(&m), 11); // 3 eixos + 8 botões
-    // O último enumerado é o botão 7: ofs 19, tipo botão instância 7.
+                               // O último enumerado é o botão 7: ofs 19, tipo botão instância 7.
     let (dw_size, _guid, dw_ofs, dw_type, name) = read_object(&m, last(&m));
     assert_eq!(dw_size, 316);
     assert_eq!(dw_ofs, 19);
@@ -284,7 +284,7 @@ fn enum_objects_filter_axis_only_and_button_only() {
     assert_eq!(dw_type, 0x0000_0201); // DIDFT_RELAXIS | instância 2
     assert_eq!(name, "Z-Axis");
     assert_eq!(guid[0], 0xe2); // GUID_ZAxis
-    // Gamepad, DIDFT_BUTTON (0xC): só os 12 botões.
+                               // Gamepad, DIDFT_BUTTON (0xC): só os 12 botões.
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     let args: [u32; 8] = [CB_ADDR, 0x1234, 0x0c, 0, 0, 0, 0, 0];
@@ -332,7 +332,7 @@ fn set_cooperative_level_stores_and_validates() {
     assert_eq!((ret, n), (0, 2));
     assert_eq!(m.com_data(dev, 1), 0x10000); // hwnd guardado
     assert_eq!(m.com_data(dev, 2), 0x6); // flags guardados
-    // Sem modo (0) e com os dois modos (0x3): DIERR_INVALIDPARAM.
+                                         // Sem modo (0) e com os dois modos (0x3): DIERR_INVALIDPARAM.
     for flags in [0u32, 0x3] {
         let args: [u32; 8] = [0x10000, flags, 0, 0, 0, 0, 0, 0];
         let (ret, _n) =
@@ -364,12 +364,14 @@ fn set_data_format_stores_pointer_and_rejects_null() {
     assert_eq!((ret, n), (0, 1));
     assert_eq!(m.com_data(dev, 3), FMT_ADDR);
     let args: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
     assert_eq!(ret, DIERR_INVALIDPARAM);
     // Formato inválido (dwSize = 0) também é INVALIDPARAM.
     m.memory_write_u32(FMT_ADDR, 0).unwrap();
     let args: [u32; 8] = [FMT_ADDR, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 11, dev, &args).unwrap();
     assert_eq!(ret, DIERR_INVALIDPARAM);
 }
 
@@ -478,7 +480,8 @@ fn get_object_info_by_offset_and_by_id() {
     // Y axis por ID (DIPH_BYID=2, dwObj = dwType 0x0101).
     m.memory_write_u32(OUT_ADDR, 316).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 0x0101, 2, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
     assert_eq!(ret, 0);
     let (_dw_size, _guid, dw_ofs, dw_type, name) = read_object(&m, OUT_ADDR);
     assert_eq!(dw_ofs, 4);
@@ -488,7 +491,8 @@ fn get_object_info_by_offset_and_by_id() {
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     m.memory_write_u32(OUT_ADDR, 316).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 0x1c, 1, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
     assert_eq!(ret, 0);
     let (_dw_size, _guid, dw_ofs, dw_type, name) = read_object(&m, OUT_ADDR);
     assert_eq!(dw_ofs, 0x1c);
@@ -497,7 +501,8 @@ fn get_object_info_by_offset_and_by_id() {
     // Objeto inexistente.
     m.memory_write_u32(OUT_ADDR, 316).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 999, 1, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 14, dev, &args).unwrap();
     assert_eq!(ret, DIERR_OBJECTNOTFOUND);
 }
 
@@ -517,6 +522,7 @@ fn get_device_info_writes_instance() {
     // dwSize pequeno demais: DIERR_INVALIDPARAM.
     m.memory_write_u32(OUT_ADDR, 100).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 15, dev, &args).unwrap();
+    let (ret, _n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 15, dev, &args).unwrap();
     assert_eq!(ret, DIERR_INVALIDPARAM);
 }

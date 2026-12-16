@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use jni::objects::{JClass, JObject, JShortArray, JString};
+use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jintArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -140,7 +140,10 @@ struct CpuStat {
     /// escalonador). O histograma por si só não distingue 1 migração de
     /// 1000 — este contador é a evidência direta de migração.
     migrations: u64,
-    /// Último núcleo amostrado (-1 = nenhuma amostra ainda).
+    /// Último núcleo amostrado (-1 = nenhuma amostra ainda). Só tem uso
+    /// sob `target_os = "android"` (o `sample_cpu`); no host o campo fica
+    /// sem leitor — não é código morto no device.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     prev_cpu: i32,
 }
 
@@ -431,15 +434,12 @@ mod aaudio {
         capacity_frames: i32,
     }
 
-    type DataCallback =
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
     type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
     type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
-    type SetDataCallback =
-        unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void);
-    type SetErrorCallback =
-        unsafe extern "C" fn(*mut c_void, ErrorCallback, *mut c_void);
+    type SetDataCallback = unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void);
+    type SetErrorCallback = unsafe extern "C" fn(*mut c_void, ErrorCallback, *mut c_void);
     // Os setters do builder retornam `void` no NDK (não `aaudio_result_t`):
     // declará-los com retorno e conferir o "código" leria lixo do
     // registrador e poderia reprovar a abertura do stream sem motivo.
@@ -499,10 +499,7 @@ mod aaudio {
             set_error_callback: sym(handle, "AAudioStreamBuilder_setErrorCallback")?,
             set_direction: sym(handle, "AAudioStreamBuilder_setDirection")?,
             set_sharing_mode: sym(handle, "AAudioStreamBuilder_setSharingMode")?,
-            set_performance_mode: sym(
-                handle,
-                "AAudioStreamBuilder_setPerformanceMode",
-            )?,
+            set_performance_mode: sym(handle, "AAudioStreamBuilder_setPerformanceMode")?,
             set_format: sym(handle, "AAudioStreamBuilder_setFormat")?,
             set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
             set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
@@ -535,8 +532,7 @@ mod aaudio {
                 return AAUDIO_CALLBACK_CONTINUE;
             }
             let frames = buf.num_frames as usize;
-            let out =
-                std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
+            let out = std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
             ring.pop_into(out);
             AAUDIO_CALLBACK_CONTINUE
         }
@@ -545,11 +541,7 @@ mod aaudio {
     /// Callback de erro do AAudio: só registra o código. Parar/fechar o
     /// stream a partir daqui é proibido pelo NDK — o `poll()` reabre o
     /// stream na thread do jogo.
-    unsafe extern "C" fn error_callback(
-        _stream: *mut c_void,
-        _user_data: *mut c_void,
-        error: i32,
-    ) {
+    unsafe extern "C" fn error_callback(_stream: *mut c_void, _user_data: *mut c_void, error: i32) {
         STREAM_ERROR.store(error, Ordering::SeqCst);
     }
 
@@ -705,7 +697,9 @@ mod aaudio {
             frames: 0,
             pushes: 0,
         }));
-        eprintln!("[mdg-emu] audio android: fallback Pull ({reason}) — Kotlin drena via AudioTrack");
+        eprintln!(
+            "[mdg-emu] audio android: fallback Pull ({reason}) — Kotlin drena via AudioTrack"
+        );
     }
 
     /// Abre o stream de saída e instala o [`AAudioSink`] como sink global
@@ -1023,7 +1017,11 @@ fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
         .unwrap()
         .clone()
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var("EMU_ISO_WORK_DIR").ok().map(std::path::PathBuf::from))
+        .or_else(|| {
+            std::env::var("EMU_ISO_WORK_DIR")
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("mdgemu-{safe}-work"));
     let _ = std::fs::create_dir_all(&dir);
@@ -1039,10 +1037,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir(
     _this: JClass,
     path: JString,
 ) {
-    let value: String = env
-        .get_string(&path)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let value: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
     let value = value.trim().to_string();
     let stored = if value.is_empty() { None } else { Some(value) };
     eprintln!(
@@ -1358,10 +1353,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _
 /// `nativeAudioStart()`: garante o sink instalado (no-op se já há um).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(_env: JNIEnv, _this: JClass) {
     if !emu_audio::has_global_sink() {
         aaudio::install();
     }
@@ -1370,10 +1362,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(
 /// `nativeAudioStop()`: fecha o stream / desmarca o áudio.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(_env: JNIEnv, _this: JClass) {
     uninstall_audio_sink();
 }
 
@@ -1381,19 +1370,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(
 /// (a posição congela). No modo Pull o dreno do Kotlin é quem para.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioPause(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioPause(_env: JNIEnv, _this: JClass) {
     aaudio::pause();
 }
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioResume(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioResume(_env: JNIEnv, _this: JClass) {
     aaudio::resume();
 }
 
@@ -1483,10 +1466,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRead(
     }
     let mut scratch = vec![0i16; len as usize];
     let samples = aaudio::read_pull(&mut scratch);
-    if env
-        .set_short_array_region(&arr, offset, &scratch)
-        .is_err()
-    {
+    if env.set_short_array_region(&arr, offset, &scratch).is_err() {
         return 0;
     }
     (samples / 2) as jint
@@ -1560,10 +1540,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
     _this: JClass,
     path: JString,
 ) {
-    let value: String = env
-        .get_string(&path)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let value: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
     let value = value.trim().to_string();
     let stored = if value.is_empty() { None } else { Some(value) };
     eprintln!(
@@ -1595,10 +1572,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs(
     _this: JClass,
     args: JString,
 ) {
-    let value: String = env
-        .get_string(&args)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let value: String = env.get_string(&args).map(|s| s.into()).unwrap_or_default();
     let stored = normalize_cmdline_args(&value);
     eprintln!(
         "[mdg-emu] args de linha de comando: {}",
@@ -1620,10 +1594,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetAffinity(
     _this: JClass,
     spec: JString,
 ) {
-    let value: String = env
-        .get_string(&spec)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let value: String = env.get_string(&spec).map(|s| s.into()).unwrap_or_default();
     let stored = normalize_cmdline_args(&value);
     eprintln!(
         "[mdg-emu] afinidade pedida: {}",
@@ -1792,11 +1763,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLastError(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
-    let msg = LAST_ERROR
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_default();
+    let msg = LAST_ERROR.lock().unwrap().clone().unwrap_or_default();
     match env.new_string(msg) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1813,12 +1780,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGpuStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
-    let msg = STATE
-        .gpu_status
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_default();
+    let msg = STATE.gpu_status.lock().unwrap().clone().unwrap_or_default();
     match env.new_string(msg) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1859,12 +1821,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeCpuStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
-    let msg = STATE
-        .cpu_status
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_default();
+    let msg = STATE.cpu_status.lock().unwrap().clone().unwrap_or_default();
     match env.new_string(msg) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1883,12 +1840,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeJitStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
-    let msg = STATE
-        .jit_status
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_default();
+    let msg = STATE.jit_status.lock().unwrap().clone().unwrap_or_default();
     match env.new_string(msg) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -2006,14 +1958,8 @@ mod tests {
 
     #[test]
     fn cmdline_args_preserva_e_apara() {
-        assert_eq!(
-            normalize_cmdline_args("-C2"),
-            Some("-C2".to_string())
-        );
-        assert_eq!(
-            normalize_cmdline_args("  -C2  "),
-            Some("-C2".to_string())
-        );
+        assert_eq!(normalize_cmdline_args("-C2"), Some("-C2".to_string()));
+        assert_eq!(normalize_cmdline_args("  -C2  "), Some("-C2".to_string()));
         assert_eq!(
             normalize_cmdline_args("-C2 -windowed"),
             Some("-C2 -windowed".to_string())

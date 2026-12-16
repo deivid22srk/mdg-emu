@@ -8,9 +8,7 @@
 
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
-use emu_input::{
-    BUTTON_A, STICK_LEFT, move_mouse, reset_all, set_axis, set_button, set_key,
-};
+use emu_input::{move_mouse, reset_all, set_axis, set_button, set_key, BUTTON_A, STICK_LEFT};
 
 const SCRATCH: u32 = 0x1000_0000;
 const STACK_TOP: u32 = 0x0020_0000;
@@ -71,16 +69,13 @@ fn create_device(m: &mut emu_core::Machine, guid: &[u8; 16]) -> u32 {
 /// Escreve um `DIDATAFORMAT` em `FMT_ADDR` com os objetos dados
 /// (`(dwOfs, dwType)` — tipo com o byte baixo da família) e devolve o
 /// endereço do formato. `dwDataSize` é o tamanho do estado.
-fn write_data_format(
-    m: &mut emu_core::Machine,
-    data_size: u32,
-    objects: &[(u32, u32)],
-) -> u32 {
+fn write_data_format(m: &mut emu_core::Machine, data_size: u32, objects: &[(u32, u32)]) -> u32 {
     m.memory_write_u32(FMT_ADDR, 24).unwrap(); // dwSize
     m.memory_write_u32(FMT_ADDR + 4, 16).unwrap(); // dwObjSize
     m.memory_write_u32(FMT_ADDR + 8, 0).unwrap(); // dwFlags
     m.memory_write_u32(FMT_ADDR + 12, data_size).unwrap();
-    m.memory_write_u32(FMT_ADDR + 16, objects.len() as u32).unwrap();
+    m.memory_write_u32(FMT_ADDR + 16, objects.len() as u32)
+        .unwrap();
     m.memory_write_u32(FMT_ADDR + 20, OBJ_ADDR).unwrap();
     for (i, (ofs, ty)) in objects.iter().enumerate() {
         let base = OBJ_ADDR + (i as u32) * 16;
@@ -137,8 +132,7 @@ fn get_device_data(
 ) -> (u32, u32) {
     m.memory_write_u32(COUNT_ADDR, want).unwrap();
     let args: [u32; 8] = [16, rgdod, COUNT_ADDR, flags, 0, 0, 0, 0];
-    let (ret, n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 10, this, &args).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 10, this, &args).unwrap();
     (ret, n)
 }
 
@@ -158,8 +152,7 @@ fn count_out(m: &emu_core::Machine) -> u32 {
 
 fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) {
     let args: [u32; 8] = [size, STATE_ADDR, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
     assert_eq!(ret, 0);
 }
 
@@ -178,7 +171,11 @@ fn buffered_keyboard_peek_overflow_count_and_event() {
     m.memory_write_u32(FMT_ADDR, 0).unwrap(); // dwSize = 0
     assert_eq!(set_data_format(&mut m, dev, FMT_ADDR).0, DIERR_INVALIDPARAM);
     // Formato válido.
-    let fmt = write_data_format(&mut m, 256, &[(DIK_X as u32, 0x0C), (DIK_SPACE as u32, 0x0C)]);
+    let fmt = write_data_format(
+        &mut m,
+        256,
+        &[(DIK_X as u32, 0x0C), (DIK_SPACE as u32, 0x0C)],
+    );
     assert_eq!(set_data_format(&mut m, dev, fmt), (0, 1));
     // Sem BUFFERSIZE: NOTBUFFERED.
     let (ret, n) = get_device_data(&mut m, dev, DATA_ADDR, 4, 0);
@@ -254,8 +251,7 @@ fn buffered_keyboard_peek_overflow_count_and_event() {
     let hevent = m.create_sync(1, 0, i32::MAX); // evento manual, não sinalizado
     assert_eq!(m.sync_count(hevent), Some(0));
     let args: [u32; 8] = [hevent, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 12, dev, &args).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 12, dev, &args).unwrap();
     assert_eq!((ret, n), (0, 1));
     set_key(DIK_X, true);
     get_device_state(&mut m, dev, 256); // coleta + sinaliza

@@ -6,7 +6,6 @@
 //! guest), roda os `__finally` na unwind, e transfere o controle para o
 //! handler escrevendo Context.Eip/Ebp (o `dispatch_exception` aplica).
 
-use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 
 const STACK: u32 = 0x0030_0000;
@@ -66,7 +65,9 @@ fn write_code(m: &mut emu_core::Machine) {
                 | emu_api::memory::perms::EXEC,
         )
         .unwrap();
-    m.mem.write(0x1100, &[0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3]).unwrap();
+    m.mem
+        .write(0x1100, &[0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3])
+        .unwrap();
     m.mem
         .write(0x1110, &[0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xC3])
         .unwrap();
@@ -182,7 +183,11 @@ fn except_handler3_finally_runs_on_execute_handler() {
     write_frame(&mut m, 0);
     write_rec(&mut m, 0xC000_0005, 0);
     assert_eq!(except_handler3(&mut m), 1);
-    assert_eq!(m.mem.read_u32(CNT).unwrap(), 1, "o __finally devia ter rodado 1×");
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        1,
+        "o __finally devia ter rodado 1×"
+    );
     assert_eq!(m.mem.read_u32(CTX + 0xB8).unwrap(), 0x1300);
 }
 
@@ -194,7 +199,11 @@ fn except_handler3_unwind_phase_runs_finally() {
     write_frame(&mut m, 0);
     write_rec(&mut m, 0xC000_0005, 2); // EXCEPTION_UNWINDING
     assert_eq!(except_handler3(&mut m), 1);
-    assert_eq!(m.mem.read_u32(CNT).unwrap(), 1, "o __finally devia ter rodado na unwind");
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        1,
+        "o __finally devia ter rodado na unwind"
+    );
 }
 
 #[test]
@@ -205,7 +214,11 @@ fn except_handler3_filter_continue_execution() {
     write_entry(&mut m, 0, -1, 0x1110, 0x1200);
     write_frame(&mut m, 0);
     write_rec(&mut m, 0xC000_0005, 0);
-    assert_eq!(except_handler3(&mut m), 0, "devia ser CONTINUE_EXECUTION (0)");
+    assert_eq!(
+        except_handler3(&mut m),
+        0,
+        "devia ser CONTINUE_EXECUTION (0)"
+    );
     // Sem transferência: o CONTEXT não foi tocado.
     assert_eq!(m.mem.read_u32(CTX + 0xB8).unwrap(), 0);
 }

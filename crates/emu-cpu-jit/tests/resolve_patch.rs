@@ -63,9 +63,11 @@ fn elo_recusado_nao_rechama_resolvedor() {
     arena.write(0x1000, &code).unwrap();
     let mut jit = Jit::new();
     jit.set_enabled_raw(true);
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = 0x1000;
+    let mut regs = Registers {
+        esp: 0x2000,
+        eip: 0x1000,
+        ..Registers::default()
+    };
     let mut counts = Vec::new();
     // Despachos 0..2: fluxo natural (A compila, depois B). Despachos
     // 3..5: volta o eip p/ A — ai o elo recusado A->B e exercido.
@@ -79,8 +81,9 @@ fn elo_recusado_nao_rechama_resolvedor() {
         let mut bo = false;
         let base = arena.base() as *mut u8;
         // SAFETY: base é a memória do guest; JIT habilitado.
-        let ran =
-            unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(!bo, "bailout inesperado");
         counts.push(jit.resolve_stats().0);
@@ -100,8 +103,16 @@ fn elo_recusado_nao_rechama_resolvedor() {
     // Despacho 1: +2 (B->A remenda; A->B recusa lenta). Despachos 2..5:
     // +0 se o elo recusado foi remendado p/ o RET (na base, +1 por
     // despacho — fast RK_REFUSE).
-    assert_eq!(counts[0], 1, "aquecimento: esperava 1 resolve, obteve {}", counts[0]);
-    assert_eq!(counts[1], 3, "aquecimento: esperava 3 resolves, obteve {}", counts[1]);
+    assert_eq!(
+        counts[0], 1,
+        "aquecimento: esperava 1 resolve, obteve {}",
+        counts[0]
+    );
+    assert_eq!(
+        counts[1], 3,
+        "aquecimento: esperava 3 resolves, obteve {}",
+        counts[1]
+    );
     for (i, c) in counts.iter().enumerate().skip(2) {
         assert_eq!(
             *c, counts[1],
@@ -145,9 +156,11 @@ fn elo_regalloc_nao_rechama_resolvedor() {
     arena.write(0x1000, &code).unwrap();
     let mut jit = Jit::new();
     jit.set_enabled_raw(true);
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = 0x1000;
+    let mut regs = Registers {
+        esp: 0x2000,
+        eip: 0x1000,
+        ..Registers::default()
+    };
     let mut counts = Vec::new();
     let mut covereds = Vec::new();
     // Sem reset de eip: o RET de cada despacho devolve ao outro bloco
@@ -159,8 +172,9 @@ fn elo_regalloc_nao_rechama_resolvedor() {
         let mut bo = false;
         let base = arena.base() as *mut u8;
         // SAFETY: base é a memória do guest; JIT habilitado.
-        let ran =
-            unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(!bo, "bailout inesperado");
         counts.push(jit.resolve_stats().0);
@@ -182,10 +196,26 @@ fn elo_regalloc_nao_rechama_resolvedor() {
     // (covered=9). Despacho 1: +2 (B->A e A->B, lentos, remendam).
     // Despachos 2..4: +0 se os elos regalloc foram remendados p/ o `ptr`
     // (na base, +~112 por despacho — fast RK_REGALLOC a cada travessia).
-    assert_eq!(counts[0], 1, "aquecimento: esperava 1 resolve, obteve {}", counts[0]);
-    assert_eq!(covereds[0], 9, "aquecimento: esperava covered=9, obteve {}", covereds[0]);
-    assert_eq!(counts[1], 3, "aquecimento: esperava 3 resolves, obteve {}", counts[1]);
-    assert!(covereds[1] >= 1000, "cadeia curta demais: covered={}", covereds[1]);
+    assert_eq!(
+        counts[0], 1,
+        "aquecimento: esperava 1 resolve, obteve {}",
+        counts[0]
+    );
+    assert_eq!(
+        covereds[0], 9,
+        "aquecimento: esperava covered=9, obteve {}",
+        covereds[0]
+    );
+    assert_eq!(
+        counts[1], 3,
+        "aquecimento: esperava 3 resolves, obteve {}",
+        counts[1]
+    );
+    assert!(
+        covereds[1] >= 1000,
+        "cadeia curta demais: covered={}",
+        covereds[1]
+    );
     for (i, c) in counts.iter().enumerate().skip(2) {
         assert_eq!(
             *c, counts[1],
@@ -196,14 +226,18 @@ fn elo_regalloc_nao_rechama_resolvedor() {
     // Valores: A sempre roda por ultimo (eax=0x2A); ecx acumula 0x2A por
     // execucao de B — o nº de execucoes sai do `covered` (9 insns por
     // bloco; despachos >= 1 comecam em B).
-    assert_eq!(regs.eax, 0x2A, "eax final: esperava 0x2A, obteve {:#x}", regs.eax);
+    assert_eq!(
+        regs.eax, 0x2A,
+        "eax final: esperava 0x2A, obteve {:#x}",
+        regs.eax
+    );
     let mut expected_ecx = 0u32;
     for (i, cov) in covereds.iter().enumerate() {
         if i == 0 {
             continue;
         }
         let blocks = cov / 9;
-        let b_execs = (blocks + 1) / 2;
+        let b_execs = blocks.div_ceil(2);
         expected_ecx += b_execs * 0x2A;
     }
     assert_eq!(

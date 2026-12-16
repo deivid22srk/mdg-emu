@@ -10,8 +10,8 @@
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 use emu_input::{
-    BUTTON_A, DPAD_UP, START, STICK_LEFT, STICK_RIGHT, reset_all, set_axis, set_button, set_key,
-    set_mouse_button, move_mouse,
+    move_mouse, reset_all, set_axis, set_button, set_key, set_mouse_button, BUTTON_A, DPAD_UP,
+    START, STICK_LEFT, STICK_RIGHT,
 };
 
 const SCRATCH: u32 = 0x1000_0000;
@@ -60,8 +60,7 @@ fn create_device(m: &mut emu_core::Machine, guid: &[u8; 16]) -> u32 {
 
 fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) -> Vec<u8> {
     let args: [u32; 8] = [size, STATE_ADDR, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
     assert_eq!(ret, 0); // DI_OK
     let mut buf = vec![0u8; size as usize];
     for (i, b) in buf.iter_mut().enumerate() {
@@ -72,8 +71,7 @@ fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) -> Vec<u8> 
 
 fn get_capabilities(m: &mut emu_core::Machine, this: u32) -> Vec<u8> {
     let args: [u32; 8] = [STATE_ADDR, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 3, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 3, this, &args).unwrap();
     assert_eq!(ret, 0); // DI_OK
     let mut buf = vec![0u8; 44];
     for (i, b) in buf.iter_mut().enumerate() {
@@ -174,12 +172,10 @@ fn get_device_state_delivers_host_input() {
     // Acquire/Unacquire: devolvem DI_OK e não quebram o GetDeviceState
     // (a entrega é leniente — funciona mesmo sem Acquire).
     let args: [u32; 8] = [0; 8];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 7, pad, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 7, pad, &args).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(get_device_state(&mut m, pad, 272)[48 + 4], 0x80);
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 8, pad, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 8, pad, &args).unwrap();
     assert_eq!(ret, 0);
 
     // GetCapabilities: DIDEVCAPS real por tipo de dispositivo.
@@ -208,7 +204,7 @@ fn get_device_state_delivers_host_input() {
     assert_eq!(i32le(&joy_pad, 0), 1000); // lX = stick todo para a direita
     assert_eq!(joy_pad[48 + 4], 0x80); // A pressionado
     assert_eq!(joy_pad[48 + 8], 0); // START solto
-    // EMU_PAD sobrepõe o eixo do JNI e soma os botões.
+                                    // EMU_PAD sobrepõe o eixo do JNI e soma os botões.
     set_axis(STICK_LEFT, 0.5, 0.0);
     set_button(START, true);
     let joy_pad2 = get_device_state(&mut m, pad, 272);

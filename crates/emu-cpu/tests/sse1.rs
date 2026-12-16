@@ -66,17 +66,10 @@ fn movlps_load_store() {
     let (regs, _) = run_seq(
         &code,
         &[(0x2000, &mem)],
-        regs_with(
-            xmm01([1, 2, 3, 4], [0; 4]),
-            [0; 8],
-            0x2000,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [0; 4]), [0; 8], 0x2000),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(10.0), f32b(20.0), 3, 4]
-    );
+    assert_eq!(regs.xmm[0], [f32b(10.0), f32b(20.0), 3, 4]);
     // movlps [eax], xmm0 (0F 13 00): grava só 8 bytes.
     let code = [0x0F, 0x13, 0x00];
     let (_, arena) = run_seq(
@@ -104,11 +97,7 @@ fn movhps_load_store_e_movlhps() {
     let (regs, _) = run_seq(
         &code,
         &[(0x2000, &mem)],
-        regs_with(
-            xmm01([1, 2, 3, 4], [0; 4]),
-            [0; 8],
-            0x2000,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [0; 4]), [0; 8], 0x2000),
         1,
     );
     assert_eq!(regs.xmm[0], [1, 2, f32b(30.0), f32b(40.0)]);
@@ -131,11 +120,7 @@ fn movhps_load_store_e_movlhps() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([1, 2, 3, 4], [5, 6, 7, 8]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [5, 6, 7, 8]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.xmm[0], [1, 2, 5, 6]);
@@ -151,22 +136,12 @@ fn andps_orps_andnps() {
         0x0F, 0x55, 0xC1, // orps xmm0, xmm1
         0x0F, 0x56, 0xC1, // andnps xmm0, xmm1
     ];
-    let (regs, _) = run_seq(
-        &code,
-        &[],
-        regs_with(xmm01(a, b), [0; 8], 0),
-        3,
-    );
+    let (regs, _) = run_seq(&code, &[], regs_with(xmm01(a, b), [0; 8], 0), 3);
     // andps: a&b; orps: (a&b)|b = b; andnps: ~b & b = 0.
     assert_eq!(regs.xmm[0], [0, 0, 0, 0]);
     // Andnps isolado: ~a & b.
     let code = [0x0F, 0x56, 0xC1];
-    let (regs, _) = run_seq(
-        &code,
-        &[],
-        regs_with(xmm01(a, b), [0; 8], 0),
-        1,
-    );
+    let (regs, _) = run_seq(&code, &[], regs_with(xmm01(a, b), [0; 8], 0), 1);
     let mut want = [0u32; 4];
     for i in 0..4 {
         want[i] = !a[i] & b[i];
@@ -181,11 +156,7 @@ fn unpcklps_e_unpckhps() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([1, 2, 3, 4], [5, 6, 7, 8]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [5, 6, 7, 8]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.xmm[0], [1, 5, 2, 6]);
@@ -194,11 +165,7 @@ fn unpcklps_e_unpckhps() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([1, 2, 3, 4], [5, 6, 7, 8]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [5, 6, 7, 8]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.xmm[0], [3, 7, 4, 8]);
@@ -225,12 +192,7 @@ fn cmpps_predicados() {
         (7u8, [0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0]),
     ] {
         let code = [0x0F, 0xC2, 0xC1, pred];
-        let (regs, _) = run_seq(
-            &code,
-            &[],
-            regs_with(xmm01(abits, bbits), [0; 8], 0),
-            1,
-        );
+        let (regs, _) = run_seq(&code, &[], regs_with(xmm01(abits, bbits), [0; 8], 0), 1);
         assert_eq!(regs.xmm[0], want, "pred={pred}");
     }
 }
@@ -243,7 +205,10 @@ fn cmpss_escalar_preserva_lanes() {
         &code,
         &[],
         regs_with(
-            xmm01([f32b(2.0), 0x1111_1111, 0x2222_2222, 0x3333_3333], [f32b(3.0), 0, 0, 0]),
+            xmm01(
+                [f32b(2.0), 0x1111_1111, 0x2222_2222, 0x3333_3333],
+                [f32b(3.0), 0, 0, 0],
+            ),
             [0; 8],
             0,
         ),
@@ -275,11 +240,7 @@ fn comiss_e_ucomiss_flags() {
         let (regs, _) = run_seq(
             &code,
             &[],
-            regs_with(
-                xmm01([f32b(a), 0, 0, 0], [f32b(b), 0, 0, 0]),
-                [0; 8],
-                0,
-            ),
+            regs_with(xmm01([f32b(a), 0, 0, 0], [f32b(b), 0, 0, 0]), [0; 8], 0),
             1,
         );
         assert_eq!(regs.eflags & 0x8D7, want, "op=0x{op:02X} a={a} b={b}");
@@ -296,10 +257,7 @@ fn movmskps() {
         &code,
         &[],
         regs_with(
-            xmm01(
-                [0x8000_0000, 0x0000_0000, 0x8000_0000, 0x7F80_0000],
-                [0; 4],
-            ),
+            xmm01([0x8000_0000, 0x0000_0000, 0x8000_0000, 0x7F80_0000], [0; 4]),
             [0; 8],
             0,
         ),
@@ -316,19 +274,13 @@ fn sqrtps_e_sqrtss() {
         &code,
         &[],
         regs_with(
-            xmm01(
-                [0; 4],
-                [f32b(1.0), f32b(4.0), f32b(9.0), f32b(16.0)],
-            ),
+            xmm01([0; 4], [f32b(1.0), f32b(4.0), f32b(9.0), f32b(16.0)]),
             [0; 8],
             0,
         ),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(1.0), f32b(2.0), f32b(3.0), f32b(4.0)]
-    );
+    assert_eq!(regs.xmm[0], [f32b(1.0), f32b(2.0), f32b(3.0), f32b(4.0)]);
     // sqrtps de negativo (exceto -0.0) -> QNaN indefinido 0xFFC00000.
     let (regs, _) = run_seq(
         &code,
@@ -376,10 +328,7 @@ fn rsqrtps_e_rcpps() {
         &code,
         &[],
         regs_with(
-            xmm01(
-                [0; 4],
-                [f32b(4.0), f32b(1.0), f32b(0.0), f32b(-1.0)],
-            ),
+            xmm01([0; 4], [f32b(4.0), f32b(1.0), f32b(0.0), f32b(-1.0)]),
             [0; 8],
             0,
         ),
@@ -585,15 +534,11 @@ fn movntps_e_movntq() {
     let (_, arena) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01([1, 2, 3, 4], [0; 4]),
-            [0; 8],
-            0x2000,
-        ),
+        regs_with(xmm01([1, 2, 3, 4], [0; 4]), [0; 8], 0x2000),
         1,
     );
     for i in 0..4 {
-        assert_eq!(arena.read_u32(0x2000 + 4 * i).unwrap(), (i + 1) as u32);
+        assert_eq!(arena.read_u32(0x2000 + 4 * i).unwrap(), (i + 1));
     }
     // movntq [eax], mm0 (0F E7 00): 8 bytes.
     let code = [0x0F, 0xE7, 0x00];

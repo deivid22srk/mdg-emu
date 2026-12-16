@@ -96,20 +96,32 @@ fn window_long_guarda_e_devolve_anterior() {
         0
     );
     // SetWindowLongA devolve o anterior e guarda o novo (o `this` do jogo).
-    let prev = user32(&mut m, "SetWindowLongA", &[HWND, (-21i32) as u32, 0x1234_5678]);
+    let prev = user32(
+        &mut m,
+        "SetWindowLongA",
+        &[HWND, (-21i32) as u32, 0x1234_5678],
+    );
     assert_eq!(prev, 0);
     assert_eq!(
         user32(&mut m, "GetWindowLongA", &[HWND, (-21i32) as u32]),
         0x1234_5678
     );
-    let prev = user32(&mut m, "SetWindowLongA", &[HWND, (-21i32) as u32, 0x8765_4321]);
+    let prev = user32(
+        &mut m,
+        "SetWindowLongA",
+        &[HWND, (-21i32) as u32, 0x8765_4321],
+    );
     assert_eq!(prev, 0x1234_5678);
     assert_eq!(
         user32(&mut m, "GetWindowLongA", &[HWND, (-21i32) as u32]),
         0x8765_4321
     );
     // GWL_STYLE: Set devolve o default anterior.
-    let prev = user32(&mut m, "SetWindowLongA", &[HWND, (-16i32) as u32, 0x1000_0000]);
+    let prev = user32(
+        &mut m,
+        "SetWindowLongA",
+        &[HWND, (-16i32) as u32, 0x1000_0000],
+    );
     assert_eq!(prev, 0x10CF_0000);
     assert_eq!(
         user32(&mut m, "GetWindowLongA", &[HWND, (-16i32) as u32]),
@@ -124,7 +136,9 @@ fn window_text_guarda_e_copia() {
     assert_eq!(user32(&mut m, "GetWindowTextA", &[HWND, TEXT_ADDR, 64]), 0);
     assert_eq!(read_cstr(&m, TEXT_ADDR), "");
     // SetWindowTextA guarda; GetWindowTextA copia e devolve o tamanho.
-    m.mem.write(TEXT_ADDR + 0x100, b"Antz Extreme Racing\0").unwrap();
+    m.mem
+        .write(TEXT_ADDR + 0x100, b"Antz Extreme Racing\0")
+        .unwrap();
     assert_eq!(
         user32(&mut m, "SetWindowTextA", &[HWND, TEXT_ADDR + 0x100]),
         1
@@ -157,10 +171,7 @@ fn show_window_devolve_visibilidade_anterior() {
 fn set_rect_e_pt_in_rect() {
     let mut m = setup();
     // SetRect escreve left/top/right/bottom.
-    assert_eq!(
-        user32(&mut m, "SetRect", &[RECT_ADDR, 10, 20, 110, 120]),
-        1
-    );
+    assert_eq!(user32(&mut m, "SetRect", &[RECT_ADDR, 10, 20, 110, 120]), 1);
     assert_eq!(read_u32(&m, RECT_ADDR), 10);
     assert_eq!(read_u32(&m, RECT_ADDR + 4), 20);
     assert_eq!(read_u32(&m, RECT_ADDR + 8), 110);
@@ -222,10 +233,7 @@ fn set_window_pos_e_move_window_guardam_retangulo() {
     assert_eq!(read_u32(&m, RECT_ADDR), 200, "move");
     assert_eq!(read_u32(&m, RECT_ADDR + 8), 1199, "NOSIZE mantém w=999");
     // MoveWindow troca tudo.
-    assert_eq!(
-        user32(&mut m, "MoveWindow", &[HWND, 0, 0, 800, 600, 1]),
-        1
-    );
+    assert_eq!(user32(&mut m, "MoveWindow", &[HWND, 0, 0, 800, 600, 1]), 1);
     assert_eq!(user32(&mut m, "GetWindowRect", &[HWND, RECT_ADDR]), 1);
     assert_eq!(read_u32(&m, RECT_ADDR), 0);
     assert_eq!(read_u32(&m, RECT_ADDR + 8), 800);
@@ -245,7 +253,7 @@ fn map_virtual_key_tabela() {
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x70, 0]), 0x3B); // F1
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x7A, 0]), 0x57); // F11
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x7B, 0]), 0x58); // F12
-    // VSC_TO_VK (inverso).
+                                                                    // VSC_TO_VK (inverso).
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x1C, 1]), 0x0D);
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x1E, 1]), 0x41);
     assert_eq!(user32(&mut m, "MapVirtualKeyA", &[0x48, 1]), 0x26);
@@ -281,7 +289,7 @@ fn translate_message_keydown_vira_wm_char() {
     m.mem.write_u32(MSG_ADDR + 12, 0).unwrap();
     assert_eq!(user32(&mut m, "TranslateMessage", &[MSG_ADDR]), 1);
     // O WM_CHAR ('a') foi postado na fila: PeekMessage o devolve.
-    let mut msg = [0u32; 7];
+    let _msg = [0u32; 7];
     // MSG struct de saída em SCRATCH+0x400.
     let out = SCRATCH + 0x400;
     assert_eq!(
@@ -307,15 +315,17 @@ fn find_window_por_titulo_e_classe() {
     let mut m = setup();
     // Cria a janela principal com classe e título.
     m.mem.write(TEXT_ADDR, b"RenderWare\0").unwrap();
-    m.mem.write(TEXT_ADDR + 0x100, b"Antz Extreme Racing\0").unwrap();
+    m.mem
+        .write(TEXT_ADDR + 0x100, b"Antz Extreme Racing\0")
+        .unwrap();
     let hwnd = user32(
         &mut m,
         "CreateWindowExA",
         &[
             0,
-            TEXT_ADDR,       // className "RenderWare"
+            TEXT_ADDR,         // className "RenderWare"
             TEXT_ADDR + 0x100, // windowName "Antz Extreme Racing"
-            0x10CF_0000,     // style
+            0x10CF_0000,       // style
             0,
             0,
             640,
@@ -333,10 +343,7 @@ fn find_window_por_titulo_e_classe() {
         0x0001_0000
     );
     // Por classe.
-    assert_eq!(
-        user32(&mut m, "FindWindowA", &[TEXT_ADDR, 0]),
-        0x0001_0000
-    );
+    assert_eq!(user32(&mut m, "FindWindowA", &[TEXT_ADDR, 0]), 0x0001_0000);
     // Por classe + título.
     assert_eq!(
         user32(&mut m, "FindWindowA", &[TEXT_ADDR, TEXT_ADDR + 0x100]),
@@ -344,21 +351,28 @@ fn find_window_por_titulo_e_classe() {
     );
     // Título que não existe: NULL.
     m.mem.write(TEXT_ADDR + 0x200, b"Outro Jogo\0").unwrap();
-    assert_eq!(
-        user32(&mut m, "FindWindowA", &[0, TEXT_ADDR + 0x200]),
-        0
-    );
+    assert_eq!(user32(&mut m, "FindWindowA", &[0, TEXT_ADDR + 0x200]), 0);
     // Classe que não existe: NULL.
-    assert_eq!(
-        user32(&mut m, "FindWindowA", &[TEXT_ADDR + 0x200, 0]),
-        0
-    );
+    assert_eq!(user32(&mut m, "FindWindowA", &[TEXT_ADDR + 0x200, 0]), 0);
     // Atom 0xC001 (o que RegisterClassExA devolve): casa com a janela
     // criada com o atom.
     let hwnd2 = user32(
         &mut m,
         "CreateWindowExA",
-        &[0, 0xC001, TEXT_ADDR + 0x100, 0x10CF_0000, 0, 0, 640, 480, 0, 0, 0x0040_0000, 0],
+        &[
+            0,
+            0xC001,
+            TEXT_ADDR + 0x100,
+            0x10CF_0000,
+            0,
+            0,
+            640,
+            480,
+            0,
+            0,
+            0x0040_0000,
+            0,
+        ],
     );
     assert_eq!(hwnd2, 0x0001_0000);
     assert_eq!(user32(&mut m, "FindWindowA", &[0xC001, 0]), 0x0001_0000);

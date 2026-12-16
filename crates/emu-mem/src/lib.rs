@@ -191,6 +191,7 @@ impl GuestArena {
     ///   guest falharia do mesmo jeito no JIT e no interpretador), então
     ///   não há o que restaurar — e tentar escrever nela no restore dá
     ///   SIGSEGV (foi o crash no `.text` R-X em 0x401000).
+    ///
     /// Páginas R-X (código) e R-only ficam fora com segurança.
     pub fn mapped_page_list(&self) -> Vec<u32> {
         self.pages

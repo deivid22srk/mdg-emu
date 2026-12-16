@@ -106,13 +106,13 @@ fn da_e9_fucompp_compara_e_da_dois_pops() {
 #[test]
 fn d9_constantes_empilham_valor_correto() {
     let cases: &[(u8, f64)] = &[
-        (0xE8, 1.0),                            // fld1
-        (0xE9, std::f64::consts::LOG2_10),      // fldl2t
-        (0xEA, std::f64::consts::LOG2_E),       // fldl2e
-        (0xEB, std::f64::consts::PI),           // fldpi
-        (0xEC, std::f64::consts::LOG10_2),      // fldlg2
-        (0xED, std::f64::consts::LN_2),         // fldln2
-        (0xEE, 0.0),                            // fldz
+        (0xE8, 1.0),                       // fld1
+        (0xE9, std::f64::consts::LOG2_10), // fldl2t
+        (0xEA, std::f64::consts::LOG2_E),  // fldl2e
+        (0xEB, std::f64::consts::PI),      // fldpi
+        (0xEC, std::f64::consts::LOG10_2), // fldlg2
+        (0xED, std::f64::consts::LN_2),    // fldln2
+        (0xEE, 0.0),                       // fldz
     ];
     for (modrm, want) in cases {
         let bytes = [0xD9u8, *modrm];
@@ -131,11 +131,7 @@ fn d9_constantes_empilham_valor_correto() {
             ..Registers::default()
         };
         it.step(&mut regs, &mut arena).unwrap();
-        assert_eq!(
-            it.fpu.st(0),
-            *want,
-            "D9 {modrm:02X} deve empilhar {want}"
-        );
+        assert_eq!(it.fpu.st(0), *want, "D9 {modrm:02X} deve empilhar {want}");
     }
 }
 
@@ -192,8 +188,8 @@ fn idioma_flds_fucompp_jnp(memval: f32) -> u32 {
     // 0x1016: 90                  nop
     // 0x1017: 90                  nop (alvo do jnp)
     let bytes = [
-        0xD9u8, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, 0xDA,
-        0xE9, 0xDF, 0xE0, 0xF6, 0xC4, 0x44, 0x7B, 0x02, 0x90, 0x90, 0x90,
+        0xD9u8, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, 0xDA, 0xE9, 0xDF,
+        0xE0, 0xF6, 0xC4, 0x44, 0x7B, 0x02, 0x90, 0x90, 0x90,
     ];
     let mut arena = emu_mem::GuestArena::reserve().unwrap();
     arena
@@ -270,4 +266,3 @@ fn fnstsw_ax_grava_status_em_ax() {
         "AH = status[15:8]"
     );
 }
-

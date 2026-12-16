@@ -69,7 +69,10 @@ fn sar_carry() {
         (0xC000_0000, false, false)
     );
     // 0xFFFFFFFF -> 0xFFFFFFFF, CF=1.
-    assert_eq!(run(&[0xD1, 0xF8], 0xFFFF_FFFF, 0), (0xFFFF_FFFF, true, false));
+    assert_eq!(
+        run(&[0xD1, 0xF8], 0xFFFF_FFFF, 0),
+        (0xFFFF_FFFF, true, false)
+    );
 }
 
 #[test]

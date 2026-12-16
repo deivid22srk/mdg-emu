@@ -18,8 +18,22 @@ const HINSTANCE: u32 = 0x0040_0000;
 const GWL_WNDPROC: i32 = -4;
 const GWL_HINSTANCE: i32 = -6;
 const GWL_STYLE: i32 = -16;
+// Família `GWL_*` completa da API (o handler do `SetWindowLongA` só usa
+// parte hoje; os demais espelham a superfície Win32 — não remover).
+#[allow(dead_code)]
 const GWL_EXSTYLE: i32 = -20;
+#[allow(dead_code)]
 const GWL_USERDATA: i32 = -21;
+
+/// Aliases de tipos dos statics de estado global (reduzem a complexidade
+/// de tipo apontada pelo clippy `type_complexity` sem mudar semântica).
+type Rect4 = (i32, i32, i32, i32);
+type SharedOpt<T> = std::sync::LazyLock<std::sync::Mutex<Option<T>>>;
+type SharedMap<K, V> = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<K, V>>>;
+/// Tupla de alvo de clique do `EMU_MOUSE_CLICK` (hwnd, msg, x, y, ordem,
+/// resto 16, DOWN no 17, UP no 18).
+type ClickTarget = (u32, u32, u32, u64, u32, u32, u32);
+type OrgMap = std::collections::HashMap<u32, [(i32, i32); 4]>;
 
 /// Estado por janela, guardado num static (o mesmo padrão do `AUTOENTER`
 /// do PeekMessageA e do set de `acquired` do DirectInput). O emulador só
@@ -75,9 +89,7 @@ static CURSOR_POS: std::sync::LazyLock<std::sync::Mutex<Option<(i32, i32)>>> =
 /// (nunca confinado, ou liberado com `ClipCursor(NULL)`). Sem cursor
 /// real headless, o retângulo é só estado — um `GetClipCursor` futuro
 /// pode lê-lo.
-static CLIP_RECT: std::sync::LazyLock<
-    std::sync::Mutex<Option<(i32, i32, i32, i32)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static CLIP_RECT: SharedOpt<Rect4> = SharedOpt::new(|| std::sync::Mutex::new(None));
 
 /// Contador de display do cursor (`ShowCursor`): o cursor é visível
 /// quando o contador é >= 0; nasce em 0 (visível).
@@ -95,18 +107,16 @@ static CAPTURE_HWND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 /// loop de hooks do Windows — o teclado chega via DirectInput/WM_KEYDOWN);
 /// o registro existe para o `UnhookWindowsHookEx` validar o handle e para
 /// cada instalação devolver um handle único.
-static HOOKS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u32, (u32, u32, u32)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static HOOKS: SharedMap<u32, (u32, u32, u32)> =
+    SharedMap::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 static NEXT_HOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0000_C001);
 
 /// Formato de pixel escolhido por DC (`SetPixelFormat`, gdi32).
 static PIXEL_FORMATS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, u32>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-static WINDOWS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u32, WindowState>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static WINDOWS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, WindowState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 fn with_window<T>(hwnd: u32, f: impl FnOnce(&mut WindowState) -> T) -> T {
     let mut map = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
@@ -152,8 +162,9 @@ struct WndClass {
 static CLASSES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, WndClass>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 /// Nome da classe -> atom (para detectar registro duplicado).
-static CLASS_BY_NAME: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static CLASS_BY_NAME: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 /// Próximo atom de classe (o primeiro é 0xC001, como o atom sintético
 /// antigo — `FindWindowA` e `CreateWindowExA` aceitam atom).
 static NEXT_ATOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xC001);
@@ -239,6 +250,9 @@ fn register_class_inner(
 }
 
 /// Uma operação de preenchimento registrada num DC (`FillRect`).
+/// Gravada para diagnóstico/testes: os campos não são lidos no caminho
+/// normal do emulador (só pelas suítes de UI).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 struct FillOp {
     left: i32,
@@ -254,7 +268,8 @@ struct FillOp {
 /// Estado de um device context (`GetDC`/`BeginPaint`/`CreateCompatibleDC`).
 struct DcState {
     /// HWND dono do DC (0 = DC de tela, `GetDC(NULL)`; também 0 para o
-    /// DC de memória do `CreateCompatibleDC`).
+    /// DC de memória do `CreateCompatibleDC`). Só leitura é nos testes.
+    #[allow(dead_code)]
     hwnd: u32,
     /// Preenchimentos feitos neste DC (`FillRect`).
     fills: Vec<FillOp>,
@@ -330,9 +345,8 @@ enum ResName {
 
 /// Recursos carregados: (tipo, hInstance, nome) -> handle. Tipo:
 /// 0 = ícone, 1 = cursor, 2 = bitmap.
-static RESOURCES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(u8, u32, ResName), u32>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static RESOURCES: SharedMap<(u8, u32, ResName), u32> =
+    SharedMap::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 /// Próximo handle por tipo (faixas distintas, sem colisão entre tipos).
 static NEXT_ICON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_1000);
 static NEXT_CURSOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0001_2000);
@@ -406,83 +420,82 @@ static DLG_CONTROLS: std::sync::LazyLock<
 /// Modo de display corrente (`ChangeDisplaySettingsA`): (largura, altura,
 /// bits por pixel, frequência). `None` = nunca mudado (o padrão é
 /// 1280x720x32@60, o índice 3 da lista do `EnumDisplaySettingsA`).
-static CURRENT_DISPLAY_MODE: std::sync::LazyLock<std::sync::Mutex<Option<(u32, u32, u32, u32)>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static CURRENT_DISPLAY_MODE: SharedOpt<(u32, u32, u32, u32)> =
+    SharedOpt::new(|| std::sync::Mutex::new(None));
 
 /// Última MessageBox (`MessageBoxA`): (texto, título, uType, resultado).
-static LAST_MSGBOX: std::sync::LazyLock<
-    std::sync::Mutex<Option<(String, String, u32, u32)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static LAST_MSGBOX: SharedOpt<(String, String, u32, u32)> =
+    SharedOpt::new(|| std::sync::Mutex::new(None));
 
 /// Tabela virtual-key → scan code (Set 1 do PS/2) e → char (sem Shift).
 /// Só as teclas que os jogos usam (setas, Enter, Esc, Espaço, letras,
 /// dígitos, F1–F12, numpad).
 fn vk_to_scancode(vk: u32) -> u32 {
     match vk {
-        0x08 => 0x0E, // VK_BACK
-        0x09 => 0x0F, // VK_TAB
-        0x0D => 0x1C, // VK_RETURN
-        0x10 => 0x2A, // VK_SHIFT
-        0x11 => 0x1D, // VK_CONTROL
-        0x12 => 0x38, // VK_MENU (Alt)
-        0x1B => 0x01, // VK_ESCAPE
-        0x20 => 0x39, // VK_SPACE
-        0x25 => 0x4B, // VK_LEFT
-        0x26 => 0x48, // VK_UP
-        0x27 => 0x4D, // VK_RIGHT
-        0x28 => 0x50, // VK_DOWN
-        0x30 => 0x0B, // VK_0
+        0x08 => 0x0E,                    // VK_BACK
+        0x09 => 0x0F,                    // VK_TAB
+        0x0D => 0x1C,                    // VK_RETURN
+        0x10 => 0x2A,                    // VK_SHIFT
+        0x11 => 0x1D,                    // VK_CONTROL
+        0x12 => 0x38,                    // VK_MENU (Alt)
+        0x1B => 0x01,                    // VK_ESCAPE
+        0x20 => 0x39,                    // VK_SPACE
+        0x25 => 0x4B,                    // VK_LEFT
+        0x26 => 0x48,                    // VK_UP
+        0x27 => 0x4D,                    // VK_RIGHT
+        0x28 => 0x50,                    // VK_DOWN
+        0x30 => 0x0B,                    // VK_0
         0x31..=0x39 => vk - 0x31 + 0x02, // VK_1..VK_9
-        0x41 => 0x1E, // A
-        0x42 => 0x30, // B
-        0x43 => 0x2E, // C
-        0x44 => 0x20, // D
-        0x45 => 0x12, // E
-        0x46 => 0x21, // F
-        0x47 => 0x22, // G
-        0x48 => 0x23, // H
-        0x49 => 0x17, // I
-        0x4A => 0x24, // J
-        0x4B => 0x25, // K
-        0x4C => 0x26, // L
-        0x4D => 0x32, // M
-        0x4E => 0x31, // N
-        0x4F => 0x18, // O
-        0x50 => 0x19, // P
-        0x51 => 0x10, // Q
-        0x52 => 0x13, // R
-        0x53 => 0x1F, // S
-        0x54 => 0x14, // T
-        0x55 => 0x16, // U
-        0x56 => 0x2F, // V
-        0x57 => 0x11, // W
-        0x58 => 0x2D, // X
-        0x59 => 0x15, // Y
-        0x5A => 0x2C, // Z
-        0x60 => 0x52, // VK_NUMPAD0
-        0x61 => 0x4F, // VK_NUMPAD1
-        0x62 => 0x50, // VK_NUMPAD2
-        0x63 => 0x51, // VK_NUMPAD3
-        0x64 => 0x4B, // VK_NUMPAD4
-        0x65 => 0x4C, // VK_NUMPAD5
-        0x66 => 0x4D, // VK_NUMPAD6
-        0x67 => 0x47, // VK_NUMPAD7
-        0x68 => 0x48, // VK_NUMPAD8
-        0x69 => 0x49, // VK_NUMPAD9
-        0x6A => 0x37, // VK_MULTIPLY
-        0x6B => 0x4E, // VK_ADD
-        0x6D => 0x4A, // VK_SUBTRACT
-        0x6E => 0x53, // VK_DECIMAL
-        0x6F => 0x35, // VK_DIVIDE
+        0x41 => 0x1E,                    // A
+        0x42 => 0x30,                    // B
+        0x43 => 0x2E,                    // C
+        0x44 => 0x20,                    // D
+        0x45 => 0x12,                    // E
+        0x46 => 0x21,                    // F
+        0x47 => 0x22,                    // G
+        0x48 => 0x23,                    // H
+        0x49 => 0x17,                    // I
+        0x4A => 0x24,                    // J
+        0x4B => 0x25,                    // K
+        0x4C => 0x26,                    // L
+        0x4D => 0x32,                    // M
+        0x4E => 0x31,                    // N
+        0x4F => 0x18,                    // O
+        0x50 => 0x19,                    // P
+        0x51 => 0x10,                    // Q
+        0x52 => 0x13,                    // R
+        0x53 => 0x1F,                    // S
+        0x54 => 0x14,                    // T
+        0x55 => 0x16,                    // U
+        0x56 => 0x2F,                    // V
+        0x57 => 0x11,                    // W
+        0x58 => 0x2D,                    // X
+        0x59 => 0x15,                    // Y
+        0x5A => 0x2C,                    // Z
+        0x60 => 0x52,                    // VK_NUMPAD0
+        0x61 => 0x4F,                    // VK_NUMPAD1
+        0x62 => 0x50,                    // VK_NUMPAD2
+        0x63 => 0x51,                    // VK_NUMPAD3
+        0x64 => 0x4B,                    // VK_NUMPAD4
+        0x65 => 0x4C,                    // VK_NUMPAD5
+        0x66 => 0x4D,                    // VK_NUMPAD6
+        0x67 => 0x47,                    // VK_NUMPAD7
+        0x68 => 0x48,                    // VK_NUMPAD8
+        0x69 => 0x49,                    // VK_NUMPAD9
+        0x6A => 0x37,                    // VK_MULTIPLY
+        0x6B => 0x4E,                    // VK_ADD
+        0x6D => 0x4A,                    // VK_SUBTRACT
+        0x6E => 0x53,                    // VK_DECIMAL
+        0x6F => 0x35,                    // VK_DIVIDE
         0x70..=0x79 => vk - 0x70 + 0x3B, // VK_F1..VK_F10
-        0x7A => 0x57, // VK_F11
-        0x7B => 0x58, // VK_F12
-        0xA0 => 0x2A, // VK_LSHIFT
-        0xA1 => 0x36, // VK_RSHIFT
-        0xA2 => 0x1D, // VK_LCONTROL
-        0xA3 => 0x1D, // VK_RCONTROL (estendido)
-        0xA4 => 0x38, // VK_LMENU
-        0xA5 => 0x38, // VK_RMENU (estendido)
+        0x7A => 0x57,                    // VK_F11
+        0x7B => 0x58,                    // VK_F12
+        0xA0 => 0x2A,                    // VK_LSHIFT
+        0xA1 => 0x36,                    // VK_RSHIFT
+        0xA2 => 0x1D,                    // VK_LCONTROL
+        0xA3 => 0x1D,                    // VK_RCONTROL (estendido)
+        0xA4 => 0x38,                    // VK_LMENU
+        0xA5 => 0x38,                    // VK_RMENU (estendido)
         _ => 0,
     }
 }
@@ -503,13 +516,13 @@ fn scancode_to_vk(sc: u32) -> u32 {
 /// MAPVK_VK_TO_CHAR): letras minúsculas, dígitos, espaço e controles.
 fn vk_to_char(vk: u32) -> u32 {
     match vk {
-        0x08 => 0x08, // Backspace
-        0x09 => 0x09, // Tab
-        0x0D => 0x0D, // Enter -> CR
-        0x1B => 0x1B, // Escape
-        0x20 => 0x20, // Espaço
-        0x30..=0x39 => vk,       // dígitos
-        0x41..=0x5A => vk + 0x20, // letras minúsculas
+        0x08 => 0x08,                           // Backspace
+        0x09 => 0x09,                           // Tab
+        0x0D => 0x0D,                           // Enter -> CR
+        0x1B => 0x1B,                           // Escape
+        0x20 => 0x20,                           // Espaço
+        0x30..=0x39 => vk,                      // dígitos
+        0x41..=0x5A => vk + 0x20,               // letras minúsculas
         0x60..=0x69 => vk - 0x60 + b'0' as u32, // numpad
         0x6A => b'*' as u32,
         0x6B => b'+' as u32,
@@ -556,11 +569,9 @@ fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // hbrBackground(32), lpszMenuName(36), lpszClassName(40),
     // hIconSm(44). Guarda a classe como o `RegisterClassA`.
     let wc = ctx.arg32(0)?;
-    if wc != 0 {
-        if std::env::var("EMU_TRACE").is_ok() {
-            let proc = ctx.memory_read_u32(wc + 8).unwrap_or(0);
-            eprintln!("[RegisterClassExA] wc={wc:#x} wndproc={proc:#x}");
-        }
+    if wc != 0 && std::env::var("EMU_TRACE").is_ok() {
+        let proc = ctx.memory_read_u32(wc + 8).unwrap_or(0);
+        eprintln!("[RegisterClassExA] wc={wc:#x} wndproc={proc:#x}");
     }
     register_class_inner(ctx, wc, 8, 40)
 }
@@ -810,33 +821,33 @@ fn get_system_metrics(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let index = ctx.arg32(0)?;
     let (w, h) = ctx.display_size();
     let v = match index {
-        0 => w,   // SM_CXSCREEN
-        1 => h,   // SM_CYSCREEN
-        2 => 16,  // SM_CXVSCROLL
-        3 => 16,  // SM_CYHSCROLL
-        4 => 24,  // SM_CYCAPTION
-        5 => 3,   // SM_CXBORDER
-        6 => 3,   // SM_CYBORDER
-        7 => 3,   // SM_CXDLGFRAME
-        8 => 3,   // SM_CYDLGFRAME
-        11 => 32, // SM_CXICON
-        12 => 32, // SM_CYICON
-        13 => 32, // SM_CXCURSOR
-        14 => 32, // SM_CYCURSOR
-        15 => 19, // SM_CYMENU
-        16 => 1,  // SM_MOUSEPRESENT
-        23 => 0,  // SM_SWAPBUTTON
+        0 => w,    // SM_CXSCREEN
+        1 => h,    // SM_CYSCREEN
+        2 => 16,   // SM_CXVSCROLL
+        3 => 16,   // SM_CYHSCROLL
+        4 => 24,   // SM_CYCAPTION
+        5 => 3,    // SM_CXBORDER
+        6 => 3,    // SM_CYBORDER
+        7 => 3,    // SM_CXDLGFRAME
+        8 => 3,    // SM_CYDLGFRAME
+        11 => 32,  // SM_CXICON
+        12 => 32,  // SM_CYICON
+        13 => 32,  // SM_CXCURSOR
+        14 => 32,  // SM_CYCURSOR
+        15 => 19,  // SM_CYMENU
+        16 => 1,   // SM_MOUSEPRESENT
+        23 => 0,   // SM_SWAPBUTTON
         28 => 112, // SM_CXMIN
-        29 => 27, // SM_CYMIN
-        32 => 4,  // SM_CXSIZEFRAME
-        33 => 4,  // SM_CYSIZEFRAME
+        29 => 27,  // SM_CYMIN
+        32 => 4,   // SM_CXSIZEFRAME
+        33 => 4,   // SM_CYSIZEFRAME
         34 => 112, // SM_CXMINTRACK
-        35 => 27, // SM_CYMINTRACK
-        36 => 4,  // SM_CXDOUBLECLK
-        37 => 4,  // SM_CYDOUBLECLK
-        43 => 2,  // SM_CMOUSEBUTTONS
-        45 => 2,  // SM_CXEDGE
-        46 => 2,  // SM_CYEDGE
+        35 => 27,  // SM_CYMINTRACK
+        36 => 4,   // SM_CXDOUBLECLK
+        37 => 4,   // SM_CYDOUBLECLK
+        43 => 2,   // SM_CMOUSEBUTTONS
+        45 => 2,   // SM_CXEDGE
+        46 => 2,   // SM_CYEDGE
         _ => 0,
     };
     Ok(v)
@@ -864,7 +875,9 @@ fn enum_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // (gravado pelo `ChangeDisplaySettingsA`, ou o padrão 1280x720).
     if mode_num == 0xFFFF_FFFF {
         let (w, h, bpp, hz) = {
-            let cur = CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner());
+            let cur = CURRENT_DISPLAY_MODE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             cur.unwrap_or((1280, 720, 32, 60))
         };
         ctx.memory_write_u32(mode.wrapping_add(0x68), bpp)?;
@@ -911,11 +924,15 @@ fn change_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let flags = ctx.arg32(1)?;
     if mode == 0 {
         // NULL = restaura o padrão.
-        *CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *CURRENT_DISPLAY_MODE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(DISP_CHANGE_SUCCESSFUL);
     }
     let (mut w, mut h, mut bpp, mut hz) = {
-        let cur = CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = CURRENT_DISPLAY_MODE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         cur.unwrap_or((1280, 720, 32, 60))
     };
     let fields = ctx.memory_read_u32(mode.wrapping_add(40)).unwrap_or(0);
@@ -945,8 +962,9 @@ fn change_display_settings_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         hz = 60;
     }
     if flags & CDS_TEST == 0 {
-        *CURRENT_DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((w, h, bpp, hz));
+        *CURRENT_DISPLAY_MODE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((w, h, bpp, hz));
     }
     Ok(DISP_CHANGE_SUCCESSFUL)
 }
@@ -1184,20 +1202,19 @@ fn message_box_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let buttons: &[u32] = match utype & 0xF {
-        0 => &[1],          // MB_OK
-        1 => &[1, 2],       // MB_OKCANCEL
-        2 => &[3, 4, 5],    // MB_ABORTRETRYIGNORE
-        3 => &[6, 7, 2],    // MB_YESNOCANCEL
-        4 => &[6, 7],       // MB_YESNO
-        5 => &[4, 2],       // MB_RETRYCANCEL
-        6 => &[2, 10, 11],  // MB_CANCELTRYCONTINUE
+        0 => &[1],         // MB_OK
+        1 => &[1, 2],      // MB_OKCANCEL
+        2 => &[3, 4, 5],   // MB_ABORTRETRYIGNORE
+        3 => &[6, 7, 2],   // MB_YESNOCANCEL
+        4 => &[6, 7],      // MB_YESNO
+        5 => &[4, 2],      // MB_RETRYCANCEL
+        6 => &[2, 10, 11], // MB_CANCELTRYCONTINUE
         _ => &[1],
     };
     let def = ((utype >> 8) & 0x3) as usize;
     let result = buttons.get(def).copied().unwrap_or(buttons[0]);
     eprintln!("[MessageBoxA] titulo={c:?} texto={t:?} tipo={utype:#x} resultado={result}");
-    *LAST_MSGBOX.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((t, c, utype, result));
+    *LAST_MSGBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some((t, c, utype, result));
     Ok(result)
 }
 
@@ -1290,22 +1307,25 @@ fn map_virtual_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// classificação é explícita. Ações de estrutura (`GETMOUSE`, `GETWORKAREA`)
 /// têm tratamento próprio.
 fn spi_get_known(action: u32) -> bool {
-    matches!(action, 1 | 3 | 5 | 10 | 14 | 16 | 22 | 25 | 27 | 48 | 56 | 74 | 104 | 112)
+    matches!(
+        action,
+        1 | 3 | 5 | 10 | 14 | 16 | 22 | 25 | 27 | 48 | 56 | 74 | 104 | 112
+    )
 }
 
 fn spi_default(action: u32) -> Option<u32> {
     Some(match action {
-        1 => 1,   // SPI_GETBEEP
-        5 => 1,   // SPI_GETBORDER (multiplicador da borda)
-        10 => 31, // SPI_GETKEYBOARDSPEED (0..31)
+        1 => 1,    // SPI_GETBEEP
+        5 => 1,    // SPI_GETBORDER (multiplicador da borda)
+        10 => 31,  // SPI_GETKEYBOARDSPEED (0..31)
         14 => 600, // SPI_GETSCREENSAVETIMEOUT (segundos)
-        16 => 1,  // SPI_GETSCREENSAVEACTIVE
-        22 => 1,  // SPI_GETKEYBOARDDELAY (0..3)
-        25 => 1,  // SPI_GETICONTITLEWRAP
-        27 => 0,  // SPI_GETMENUDROPALIGNMENT
-        56 => 0,  // SPI_GETSHOWSOUNDS
-        74 => 0,  // SPI_GETFONTSMOOTHING
-        104 => 3, // SPI_GETWHEELSCROLLLINES
+        16 => 1,   // SPI_GETSCREENSAVEACTIVE
+        22 => 1,   // SPI_GETKEYBOARDDELAY (0..3)
+        25 => 1,   // SPI_GETICONTITLEWRAP
+        27 => 0,   // SPI_GETMENUDROPALIGNMENT
+        56 => 0,   // SPI_GETSHOWSOUNDS
+        74 => 0,   // SPI_GETFONTSMOOTHING
+        104 => 3,  // SPI_GETWHEELSCROLLLINES
         112 => 10, // SPI_GETMOUSESPEED (1..20)
         _ => return None,
     })
@@ -1407,8 +1427,7 @@ fn set_window_pos(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let cy = ctx.arg32(5)? as i32;
     let flags = ctx.arg32(6)?;
     with_window(hwnd, |s| {
-        let (mut rx, mut ry, mut rw, mut rh) =
-            s.rect.unwrap_or((0, 0, 0, 0));
+        let (mut rx, mut ry, mut rw, mut rh) = s.rect.unwrap_or((0, 0, 0, 0));
         if flags & 0x2 == 0 {
             rx = x;
             ry = y;
@@ -1440,7 +1459,11 @@ fn is_iconic(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // IsIconic(hwnd): 1 quando a janela está minimizada (ShowWindow com
     // SW_MINIMIZE/SW_SHOWMINIMIZED).
     let hwnd = ctx.arg32(0)?;
-    Ok(if with_window(hwnd, |s| s.minimized) { 1 } else { 0 })
+    Ok(if with_window(hwnd, |s| s.minimized) {
+        1
+    } else {
+        0
+    })
 }
 
 /// `LoadIconA(hInstance, lpIconName)`: o mesmo recurso devolve sempre
@@ -1645,9 +1668,11 @@ fn wsprintf_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             }
             x if x == b'c' as u16 => vec![arg as u16],
             x if x == b'C' as u16 => vec![(arg as u8) as u16],
-            x if x == b'd' as u16 || x == b'i' as u16 => {
-                (arg as i32).to_string().chars().map(|ch| ch as u16).collect()
-            }
+            x if x == b'd' as u16 || x == b'i' as u16 => (arg as i32)
+                .to_string()
+                .chars()
+                .map(|ch| ch as u16)
+                .collect(),
             x if x == b'u' as u16 => arg.to_string().chars().map(|ch| ch as u16).collect(),
             x if x == b'x' as u16 => format!("{arg:x}").chars().map(|ch| ch as u16).collect(),
             x if x == b'X' as u16 => format!("{arg:X}").chars().map(|ch| ch as u16).collect(),
@@ -1655,7 +1680,11 @@ fn wsprintf_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         };
         if piece.len() < width {
             let pad = width - piece.len();
-            let padch = if zero && !left { b'0' as u16 } else { b' ' as u16 };
+            let padch = if zero && !left {
+                b'0' as u16
+            } else {
+                b' ' as u16
+            };
             if left {
                 piece.resize(piece.len() + pad, padch);
             } else {
@@ -1753,10 +1782,7 @@ fn wsprintf_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                     break;
                 }
             }
-            prec = std::str::from_utf8(&prec_digits)
-                .unwrap_or("")
-                .parse()
-                .ok();
+            prec = std::str::from_utf8(&prec_digits).unwrap_or("").parse().ok();
         }
         let spec = it.next().unwrap_or(0);
         let arg = ctx.arg32(arg_idx)?;
@@ -2138,16 +2164,18 @@ fn is_window(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // IsWindow(hwnd): 1 quando o handle é a janela do desktop (0x1) ou
     // uma janela criada (está no store); 0 nos outros casos.
     let hwnd = ctx.arg32(0)?;
-    Ok(if hwnd == 0x0000_0001
-        || WINDOWS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&hwnd)
-    {
-        1
-    } else {
-        0
-    })
+    Ok(
+        if hwnd == 0x0000_0001
+            || WINDOWS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&hwnd)
+        {
+            1
+        } else {
+            0
+        },
+    )
 }
 
 fn get_dlg_item(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2206,18 +2234,41 @@ fn get_async_key_state(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 // (init do VCL do Inno Setup no ATV chama vários destes; sem janela e
 // sem teclado reais, as respostas plausíveis bastam para fluir.)
 
-fn ret_zero(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0) }
-fn ret_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
-fn ret_neg_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(u32::MAX) }
-fn ret_clipboard_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x3000_0010) }
-fn ret_submenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x4000_0004) }
-fn ret_sysmenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x4000_0008) }
-fn ret_atom(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0xC000) }
-fn ret_keyboard_layout(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0x0409_0409) }
-fn char_lower_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
-fn char_lower_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, false) }
-fn char_upper_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> { char_case_buff(ctx, true) }
-fn copy_icon(ctx: &mut dyn HleContext) -> EmuResult<u32> { ctx.arg32(0) }
+fn ret_zero(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn ret_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn ret_neg_one(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(u32::MAX)
+}
+fn ret_clipboard_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x3000_0010)
+}
+fn ret_submenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x4000_0004)
+}
+fn ret_sysmenu_handle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x4000_0008)
+}
+fn ret_atom(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0xC000)
+}
+fn ret_keyboard_layout(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0x0409_0409)
+}
+fn char_lower_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    char_case_buff(ctx, false)
+}
+// `CharLowerBuffA` (tabela abaixo, slot 2) usa o mesmo handler do
+// `CharLowerA` — a semântica é idêntica (lpStr, cch no lugar).
+fn char_upper_buff_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    char_case_buff(ctx, true)
+}
+fn copy_icon(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    ctx.arg32(0)
+}
 
 fn lookup_class(ctx: &mut dyn HleContext, name_arg: u32) -> Option<WndClass> {
     let name_ptr = ctx.arg32(name_arg).ok()?;
@@ -2246,12 +2297,23 @@ fn get_class_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // GetClassInfoA(hInstance, lpClassName, lpWndClass): WNDCLASSA
     // (32 bytes) da classe registrada; 0 se não existe.
     let out = ctx.arg32(2)?;
-    let Some(c) = lookup_class(ctx, 1) else { return Ok(0) };
+    let Some(c) = lookup_class(ctx, 1) else {
+        return Ok(0);
+    };
     if out == 0 {
         return Ok(0);
     }
     let fields = [
-        c.style, c.wndproc, 0, 0, c.hinstance, c.hicon, c.hcursor, c.hbr_background, 0, 0,
+        c.style,
+        c.wndproc,
+        0,
+        0,
+        c.hinstance,
+        c.hicon,
+        c.hcursor,
+        c.hbr_background,
+        0,
+        0,
     ];
     for (i, v) in fields.iter().enumerate() {
         ctx.memory_write_u32(out + (i as u32) * 4, *v)?;
@@ -2262,13 +2324,25 @@ fn get_class_info_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn get_class_info_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // GetClassInfoExA: WNDCLASSEX (48 bytes, cbSize incluído).
     let out = ctx.arg32(2)?;
-    let Some(c) = lookup_class(ctx, 1) else { return Ok(0) };
+    let Some(c) = lookup_class(ctx, 1) else {
+        return Ok(0);
+    };
     if out == 0 {
         return Ok(0);
     }
     let fields = [
-        48u32, c.style, c.wndproc, 0, 0, c.hinstance, c.hicon, c.hcursor,
-        c.hbr_background, 0, 0, c.hicon,
+        48u32,
+        c.style,
+        c.wndproc,
+        0,
+        0,
+        c.hinstance,
+        c.hicon,
+        c.hcursor,
+        c.hbr_background,
+        0,
+        0,
+        c.hicon,
     ];
     for (i, v) in fields.iter().enumerate() {
         ctx.memory_write_u32(out + (i as u32) * 4, *v)?;
@@ -2388,7 +2462,9 @@ fn draw_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         if str_ptr == 0 {
             0
         } else {
-            ctx.memory_read_cstr(str_ptr, 4096).map(|v| v.len()).unwrap_or(0)
+            ctx.memory_read_cstr(str_ptr, 4096)
+                .map(|v| v.len())
+                .unwrap_or(0)
         }
     } else {
         count as usize
@@ -2445,21 +2521,28 @@ fn char_case_buff(ctx: &mut dyn HleContext, upper: bool) -> EmuResult<u32> {
         let mut buf = vec![0u8; len as usize];
         if ctx.memory_read_buf(ptr, &mut buf).is_ok() {
             for b in &mut buf {
-                if upper { b.make_ascii_uppercase() } else { b.make_ascii_lowercase() }
+                if upper {
+                    b.make_ascii_uppercase()
+                } else {
+                    b.make_ascii_lowercase()
+                }
             }
             let _ = ctx.memory_write_buf(ptr, &buf);
         }
         return Ok(ptr);
     }
     let c = ptr as u8 as char;
-    Ok(if upper { c.to_ascii_uppercase() as u32 } else { c.to_ascii_lowercase() as u32 })
+    Ok(if upper {
+        c.to_ascii_uppercase() as u32
+    } else {
+        c.to_ascii_lowercase() as u32
+    })
 }
 
 /// Propriedades de janela (`SetPropA`/`GetPropA`/`RemovePropA`):
 /// mapa global `(hwnd, nome minúsculo) -> valor`.
-static WINDOW_PROPS: std::sync::Mutex<
-    Option<std::collections::HashMap<(u32, String), u32>>,
-> = std::sync::Mutex::new(None);
+static WINDOW_PROPS: std::sync::Mutex<Option<std::collections::HashMap<(u32, String), u32>>> =
+    std::sync::Mutex::new(None);
 
 fn prop_name(ctx: &mut dyn HleContext, arg: u32) -> String {
     match ctx.arg32(arg) {
@@ -2476,14 +2559,18 @@ fn set_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let name = prop_name(ctx, 1);
     let val = ctx.arg32(2)?;
     let mut map = WINDOW_PROPS.lock().unwrap_or_else(|e| e.into_inner());
-    map.get_or_insert_with(Default::default).insert((hwnd, name), val);
+    map.get_or_insert_with(Default::default)
+        .insert((hwnd, name), val);
     Ok(1)
 }
 fn get_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hwnd = ctx.arg32(0)?;
     let name = prop_name(ctx, 1);
     let map = WINDOW_PROPS.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(map.as_ref().and_then(|m| m.get(&(hwnd, name)).copied()).unwrap_or(0))
+    Ok(map
+        .as_ref()
+        .and_then(|m| m.get(&(hwnd, name)).copied())
+        .unwrap_or(0))
 }
 fn remove_prop_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hwnd = ctx.arg32(0)?;
@@ -2524,7 +2611,7 @@ fn is_window_enabled(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(if ctx.arg32(0)? != 0 { 1 } else { 0 })
 }
 fn get_ancestor(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(ctx.arg32(0)?)
+    ctx.arg32(0)
 }
 fn get_window_text_length_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hwnd = ctx.arg32(0)?;
@@ -2544,7 +2631,12 @@ fn set_timer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc): id sintético.
     let id = ctx.arg32(1)?;
     if std::env::var("EMU_EV_TRACE").is_ok() {
-        eprintln!("[ev] SetTimer hwnd={:#x} id={id} elapse={} func={:#x}", ctx.arg32(0).unwrap_or(0), ctx.arg32(2).unwrap_or(0), ctx.arg32(3).unwrap_or(0));
+        eprintln!(
+            "[ev] SetTimer hwnd={:#x} id={id} elapse={} func={:#x}",
+            ctx.arg32(0).unwrap_or(0),
+            ctx.arg32(2).unwrap_or(0),
+            ctx.arg32(3).unwrap_or(0)
+        );
     }
     if id != 0 {
         return Ok(id);
@@ -2626,16 +2718,18 @@ fn set_windows_hook_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// um hook instalado, FALSE (0) quando o handle nunca existiu.
 fn unhook_windows_hook_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let hhk = ctx.arg32(0)?;
-    Ok(if HOOKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&hhk)
-        .is_some()
-    {
-        1
-    } else {
-        0
-    })
+    Ok(
+        if HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&hhk)
+            .is_some()
+        {
+            1
+        } else {
+            0
+        },
+    )
 }
 
 /// `CallNextHookEx(hhk, nCode, wParam, lParam)`: passa o evento ao próximo
@@ -2942,53 +3036,58 @@ fn call_window_proc_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// três Peeks consecutivos, como um clique real. O DOWN também marca
 /// o botão esquerdo como pressionado (`MOUSE_LBUTTON_DOWN`), e o UP
 /// o solta — é o que `GetKeyState(VK_LBUTTON)` lê.
-fn mouse_click_targets() -> Option<&'static [(u32, u32, u32, u64, u32, u32, u32)]> {
+fn mouse_click_targets() -> Option<&'static [ClickTarget]> {
     use std::sync::OnceLock;
-    static TARGETS: OnceLock<Option<Vec<(u32, u32, u32, u64, u32, u32, u32)>>> = OnceLock::new();
-    TARGETS.get_or_init(|| {
-        let v = std::env::var("EMU_MOUSE_CLICK").ok()?;
-        let mut out = Vec::new();
-        for spec in v.split(';') {
-            let spec = spec.trim();
-            if spec.is_empty() {
-                continue;
+    static TARGETS: OnceLock<Option<Vec<ClickTarget>>> = OnceLock::new();
+    TARGETS
+        .get_or_init(|| {
+            let v = std::env::var("EMU_MOUSE_CLICK").ok()?;
+            let mut out = Vec::new();
+            for spec in v.split(';') {
+                let spec = spec.trim();
+                if spec.is_empty() {
+                    continue;
+                }
+                let mut it = spec.split(',');
+                let x: i32 = it.next()?.trim().parse().ok()?;
+                let y: i32 = it.next()?.trim().parse().ok()?;
+                // Terceiro componente opcional: nº máximo de sequências de
+                // clique (0 ou ausente = sem limite).
+                let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                // Quarto componente opcional: insn a partir do qual dispara.
+                let after: u64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                // Quinto componente opcional: botão (0=esquerdo, 1=direito,
+                // 2=meio; qualquer outro valor cai para o esquerdo).
+                let button: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                // Sexto/sétimo componentes opcionais: destino do arrasto
+                // (u32::MAX = sem arrasto, clique simples).
+                let destx: u32 = it
+                    .next()
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .map(|v| v.clamp(0, 0xFFFF) as u32)
+                    .unwrap_or(u32::MAX);
+                let desty: u32 = it
+                    .next()
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .map(|v| v.clamp(0, 0xFFFF) as u32)
+                    .unwrap_or(u32::MAX);
+                out.push((
+                    x.clamp(0, 0xFFFF) as u32,
+                    y.clamp(0, 0xFFFF) as u32,
+                    limit,
+                    after,
+                    if button <= 2 { button } else { 0 },
+                    destx,
+                    desty,
+                ));
             }
-            let mut it = spec.split(',');
-            let x: i32 = it.next()?.trim().parse().ok()?;
-            let y: i32 = it.next()?.trim().parse().ok()?;
-            // Terceiro componente opcional: nº máximo de sequências de
-            // clique (0 ou ausente = sem limite).
-            let limit: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-            // Quarto componente opcional: insn a partir do qual dispara.
-            let after: u64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-            // Quinto componente opcional: botão (0=esquerdo, 1=direito,
-            // 2=meio; qualquer outro valor cai para o esquerdo).
-            let button: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-            // Sexto/sétimo componentes opcionais: destino do arrasto
-            // (u32::MAX = sem arrasto, clique simples).
-            let destx: u32 = it
-                .next()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .map(|v| v.clamp(0, 0xFFFF) as u32)
-                .unwrap_or(u32::MAX);
-            let desty: u32 = it
-                .next()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .map(|v| v.clamp(0, 0xFFFF) as u32)
-                .unwrap_or(u32::MAX);
-            out.push((
-                x.clamp(0, 0xFFFF) as u32,
-                y.clamp(0, 0xFFFF) as u32,
-                limit,
-                after,
-                if button <= 2 { button } else { 0 },
-                destx,
-                desty,
-            ));
-        }
-        if out.is_empty() { None } else { Some(out) }
-    })
-    .as_deref()
+            if out.is_empty() {
+                None
+            } else {
+                Some(out)
+            }
+        })
+        .as_deref()
 }
 
 /// Estado do botão esquerdo do mouse, da injeção de clique
@@ -3135,7 +3234,11 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
     // (Os filtros wMsgFilterMin/Max continuam ignorados, como antes: o
     // loop do RenderWare usa 0,0 — todas as mensagens.)
-    let next = if remove != 0 { ctx.pop_msg() } else { ctx.peek_msg() };
+    let next = if remove != 0 {
+        ctx.pop_msg()
+    } else {
+        ctx.peek_msg()
+    };
     let Some((hwnd, message, wparam, lparam)) = next else {
         return Ok(0); // nada na fila
     };
@@ -3418,7 +3521,11 @@ pub fn module() -> HleModule {
             f("EnumThreadWindows", 3, ret_one),
             f("GetSysColorBrush", 1, get_sys_color_brush),
             f("WaitForInputIdle", 2, wait_for_input_idle),
-            f("MsgWaitForMultipleObjects", 5, msg_wait_for_multiple_objects),
+            f(
+                "MsgWaitForMultipleObjects",
+                5,
+                msg_wait_for_multiple_objects,
+            ),
             f("ExitWindowsEx", 2, exit_windows_ex),
             f("CharNextA", 1, char_next_a),
             f("CharPrevA", 2, char_prev_a),
@@ -3745,7 +3852,7 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
         size_image = rd(ctx, 20);
         if size_image == 0 && w > 0 && h != 0 {
-            let row = (((w as u32) * bpp + 31) / 32) * 4;
+            let row = ((w as u32) * bpp).div_ceil(32) * 4;
             // Altura negativa = DIB top-down: o tamanho usa |h|.
             // `(h as u32)` estourava (ex.: h=-256 → 0xffffff00) e o
             // `guest_alloc` devolvia um buffer de poucas páginas — o
@@ -3765,15 +3872,8 @@ fn create_dib_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = gdi_handle();
     if bits != 0 && w > 0 && h != 0 {
         let mut map = GDI_DIBS.lock().unwrap_or_else(|e| e.into_inner());
-        map.get_or_insert_with(Default::default).insert(
-            handle,
-            DibSection {
-                bits,
-                w,
-                h,
-                bpp,
-            },
-        );
+        map.get_or_insert_with(Default::default)
+            .insert(handle, DibSection { bits, w, h, bpp });
     }
     Ok(handle)
 }
@@ -3800,8 +3900,8 @@ fn create_palette(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                 let mut entries = vec![[0u8; 4]; n];
                 let mut buf = vec![0u8; n * 4];
                 if ctx.memory_read_buf(ptr + 4, &mut buf).is_ok() {
-                    for (e, c) in entries.iter_mut().zip(buf.chunks_exact(4)) {
-                        e.copy_from_slice(c);
+                    for (e, c) in entries.iter_mut().zip(buf.as_chunks::<4>().0) {
+                        *e = *c;
                     }
                     let mut map = GDI_PALETTES.lock().unwrap_or_else(|e| e.into_inner());
                     map.get_or_insert_with(Default::default).insert(h, entries);
@@ -3875,10 +3975,18 @@ fn delete_gdi_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     DCS.lock().unwrap_or_else(|e| e.into_inner()).remove(&h);
     Ok(1)
 }
-fn ret_one_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
-fn ret_zero_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(0) }
-fn ret_positive_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(1) }
-fn ret_region_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> { Ok(2) }
+fn ret_one_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn ret_zero_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(0)
+}
+fn ret_positive_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(1)
+}
+fn ret_region_gdi(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(2)
+}
 fn draw_noop(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // BitBlt/PatBlt/StretchBlt/MaskBlt/Rectangle/TextOut já tratado:
     // sem DC real, desenhar é sucesso silencioso.
@@ -3986,7 +4094,9 @@ fn get_current_position_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let out = ctx.arg32(1)?;
     let (x, y) = {
         let map = GDI_POINTS.lock().unwrap_or_else(|e| e.into_inner());
-        map.as_ref().and_then(|m| m.get(&hdc).copied()).unwrap_or((0, 0))
+        map.as_ref()
+            .and_then(|m| m.get(&hdc).copied())
+            .unwrap_or((0, 0))
     };
     if out != 0 {
         let _ = ctx.memory_write_u32(out, x as u32);
@@ -4043,9 +4153,7 @@ fn get_clip_box(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-static GDI_ORG: std::sync::Mutex<
-    Option<std::collections::HashMap<u32, [(i32, i32); 4]>>,
-> = std::sync::Mutex::new(None);
+static GDI_ORG: std::sync::Mutex<Option<OrgMap>> = std::sync::Mutex::new(None);
 
 /// Slots de origem/extensão por DC: [0]=winOrg [1]=vpOrg [2]=winExt [3]=vpExt.
 fn dc_org_slot(hdc: u32, slot: usize) -> (i32, i32) {
@@ -4419,112 +4527,397 @@ fn get_text_metrics_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// rótulos de hotspot ("Open Chest") — ficava invisível.
 const FONT_8X16: [[u8; 16]; 95] = [
     // 0x20 ' '  !        "        #        $        %        &        '
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x66, 0x66, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x10, 0x3C, 0x76, 0x70, 0x70, 0x70, 0x3C, 0x16, 0x16, 0x16, 0x76, 0x76, 0x3C, 0x10, 0x00, 0x00],
-    [0x00, 0x61, 0x92, 0x92, 0x64, 0x08, 0x08, 0x10, 0x10, 0x26, 0x49, 0x49, 0x86, 0x00, 0x00, 0x00],
-    [0x00, 0x38, 0x44, 0x44, 0x28, 0x10, 0x2A, 0x44, 0x48, 0x50, 0x62, 0x64, 0x3B, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x66, 0x66, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x7E, 0x24, 0x24, 0x24, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x10, 0x3C, 0x76, 0x70, 0x70, 0x70, 0x3C, 0x16, 0x16, 0x16, 0x76, 0x76, 0x3C, 0x10, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x61, 0x92, 0x92, 0x64, 0x08, 0x08, 0x10, 0x10, 0x26, 0x49, 0x49, 0x86, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x38, 0x44, 0x44, 0x28, 0x10, 0x2A, 0x44, 0x48, 0x50, 0x62, 0x64, 0x3B, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
     // (        )        *        +        ,        -        .        /
-    [0x00, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00, 0x00, 0x00],
-    [0x00, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x92, 0x54, 0x38, 0x7C, 0x38, 0x54, 0x92, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x01, 0x01, 0x02, 0x02, 0x04, 0x04, 0x08, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40, 0x00],
+    [
+        0x00, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x92, 0x54, 0x38, 0x7C, 0x38, 0x54, 0x92, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x01, 0x01, 0x02, 0x02, 0x04, 0x04, 0x08, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40,
+        0x00,
+    ],
     // 0        1        2        3        4        5        6        7
-    [0x00, 0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x1C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x0C, 0x1C, 0x3C, 0x6C, 0xCC, 0xCC, 0xFE, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x06, 0x06, 0x0C, 0x0C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x06, 0x06, 0x1C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x0C, 0x1C, 0x3C, 0x6C, 0xCC, 0xCC, 0xFE, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x06, 0x06, 0x0C, 0x0C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
     // 8        9        :        ;        <        =        >        ?
-    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
     // @        A        B        C        D        E        F        G
-    [0x00, 0x3C, 0x66, 0x6E, 0x6A, 0x6A, 0x6E, 0x60, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x24, 0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x00, 0x00, 0x00],
-    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x3C, 0x66, 0x6E, 0x6A, 0x6A, 0x6E, 0x60, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x24, 0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00,
+        0x00,
+    ],
     // H        I        J        K        L        M        N        O
-    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x3E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x66, 0x6C, 0x78, 0x70, 0x60, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x66, 0x6C, 0x78, 0x70, 0x60, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
     // P        Q        R        S        T        U        V        W
-    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x66, 0x3A, 0x00, 0x00, 0x00],
-    [0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x3C, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x63, 0x63, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x66, 0x3A, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x3C, 0x06, 0x06, 0x06, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x63, 0x63, 0x00, 0x00,
+        0x00,
+    ],
     // X        Y        Z        [        \        ]        ^        _
-    [0x00, 0x66, 0x66, 0x24, 0x24, 0x18, 0x18, 0x18, 0x24, 0x24, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x7E, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x40, 0x40, 0x20, 0x20, 0x10, 0x10, 0x08, 0x08, 0x04, 0x04, 0x02, 0x02, 0x01, 0x01, 0x00],
-    [0x00, 0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x24, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00],
+    [
+        0x00, 0x66, 0x66, 0x24, 0x24, 0x18, 0x18, 0x18, 0x24, 0x24, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x7E, 0x06, 0x06, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x60, 0x60, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x40, 0x40, 0x20, 0x20, 0x10, 0x10, 0x08, 0x08, 0x04, 0x04, 0x02, 0x02, 0x01, 0x01,
+        0x00,
+    ],
+    [
+        0x00, 0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x24, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00,
+        0x00,
+    ],
     // `        a        b        c        d        e        f        g
-    [0x00, 0x30, 0x30, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
-    [0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x06, 0x06, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x1C, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x66, 0x66, 0x3C],
+    [
+        0x00, 0x30, 0x30, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x06, 0x06, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x1C, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x66, 0x66,
+        0x3C,
+    ],
     // h        i        j        k        l        m        n        o
-    [0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x18, 0x00, 0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x6C, 0x38],
-    [0x00, 0x60, 0x60, 0x60, 0x60, 0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0x7F, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x60, 0x60, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x18, 0x00, 0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x0C, 0x0C, 0x00, 0x00, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x6C,
+        0x38,
+    ],
+    [
+        0x00, 0x60, 0x60, 0x60, 0x60, 0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x6A, 0x7F, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x6B, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
     // p        q        r        s        t        u        v        w
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06, 0x06],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x6C, 0x76, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x3C, 0x06, 0x06, 0x66, 0x3C, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x1C, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60,
+        0x60,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3E, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x06,
+        0x06,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x6C, 0x76, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x66, 0x60, 0x3C, 0x06, 0x06, 0x66, 0x3C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x1C, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x24, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00, 0x00,
+        0x00,
+    ],
     // x        y        z        {        |        }        ~
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x24, 0x18, 0x18, 0x18, 0x24, 0x66, 0x66, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x66, 0x3C],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x7E, 0x00, 0x00, 0x00],
-    [0x00, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x70, 0x18, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x00, 0x00, 0x00],
-    [0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00, 0x00],
-    [0x00, 0x70, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x70, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x24, 0x18, 0x18, 0x18, 0x24, 0x66, 0x66, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x66,
+        0x3C,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x0C, 0x18, 0x18, 0x30, 0x30, 0x60, 0x7E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x70, 0x18, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x70, 0x18, 0x18, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x70, 0x00, 0x00,
+        0x00,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ],
 ];
 
 /// Rasteriza `chars` no DIB selecionado no DC, a partir de (x, y),
@@ -4565,7 +4958,7 @@ fn rasterize_text(
         return Ok(1);
     }
     let bytes_pp = (dib.bpp / 8) as i32;
-    let row_bytes = (((dib.w as u32) * dib.bpp + 31) / 32) * 4;
+    let row_bytes = ((dib.w as u32) * dib.bpp).div_ceil(32) * 4;
     let height = dib.h.unsigned_abs() as i32;
     // COLORREF 0x00BBGGRR -> bytes do DIB (B, G, R).
     let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
@@ -4600,7 +4993,8 @@ fn rasterize_text(
                     None
                 };
                 if let Some(c) = color {
-                    let addr = dib.bits
+                    let addr = dib
+                        .bits
                         .wrapping_add((row as u32).wrapping_mul(row_bytes))
                         .wrapping_add((px * bytes_pp) as u32);
                     let _ = ctx.memory_write_buf(addr, &c);
@@ -4641,7 +5035,9 @@ fn text_chars_w(ctx: &mut dyn HleContext, s: u32, cb: i32) -> EmuResult<Vec<u8>>
         if n > 0 {
             ctx.memory_read_buf(s, &mut buf)?;
         }
-        buf.chunks_exact(2)
+        buf.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect()
     };
@@ -4745,39 +5141,39 @@ fn get_device_caps(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let (w, h) = ctx.display_size();
     let mm = |px: u32| (px * 254 + 480) / 960;
     let v: u32 = match index {
-        0 => 0x300,            // DRIVERVERSION
-        2 => 1,                // TECHNOLOGY: DT_RASDISPLAY
-        4 => mm(w),            // HORZSIZE (mm)
-        6 => mm(h),            // VERTSIZE (mm)
-        8 => w,                // HORZRES (px)
-        10 => h,               // VERTRES (px)
-        12 => 32,              // BITSPIXEL
-        14 => 1,               // PLANES
-        16 => 0xffff_ffff,     // NUMBRUSHES (-1)
-        18 => 0xffff_ffff,     // NUMPENS (-1)
-        20 => 0,               // PDEVICESIZE (0 p/ display)
-        22 => 0xffff_ffff,     // NUMFONTS (-1)
-        24 => 0xffff_ffff,     // NUMCOLORS (-1: true color)
-        28 => 0x1ff,           // CURVECAPS
-        30 => 0xfe,            // LINECAPS
-        32 => 0x1ff,           // POLYGONALCAPS
-        34 => 0x1_ffff,        // TEXTCAPS
-        36 => 1,               // CLIPCAPS: CP_RECTANGLE
-        38 => 0x3ff,           // RASTERCAPS
-        40 => 36,              // ASPECTX
-        42 => 36,              // ASPECTY
-        44 => 51,              // ASPECTXY
-        88 => 96,              // LOGPIXELSX
-        90 => 96,              // LOGPIXELSY
-        104 => 0,              // SIZEPALETTE (sem paleta)
-        106 => 0,              // NUMRESERVED
-        108 => 24,             // COLORRES (bits de cor)
-        116 => 60,             // VREFRESH (Hz)
-        117 => h,              // DESKTOPVERTRES
-        118 => w,              // DESKTOPHORZRES
-        119 => 4,              // BLTALIGNMENT
-        120 => 0x1f,           // SHADEBLENDCAPS (alpha + gradiente)
-        121 => 2,              // COLORMGMTCAPS: CM_GAMMA_RAMP
+        0 => 0x300,        // DRIVERVERSION
+        2 => 1,            // TECHNOLOGY: DT_RASDISPLAY
+        4 => mm(w),        // HORZSIZE (mm)
+        6 => mm(h),        // VERTSIZE (mm)
+        8 => w,            // HORZRES (px)
+        10 => h,           // VERTRES (px)
+        12 => 32,          // BITSPIXEL
+        14 => 1,           // PLANES
+        16 => 0xffff_ffff, // NUMBRUSHES (-1)
+        18 => 0xffff_ffff, // NUMPENS (-1)
+        20 => 0,           // PDEVICESIZE (0 p/ display)
+        22 => 0xffff_ffff, // NUMFONTS (-1)
+        24 => 0xffff_ffff, // NUMCOLORS (-1: true color)
+        28 => 0x1ff,       // CURVECAPS
+        30 => 0xfe,        // LINECAPS
+        32 => 0x1ff,       // POLYGONALCAPS
+        34 => 0x1_ffff,    // TEXTCAPS
+        36 => 1,           // CLIPCAPS: CP_RECTANGLE
+        38 => 0x3ff,       // RASTERCAPS
+        40 => 36,          // ASPECTX
+        42 => 36,          // ASPECTY
+        44 => 51,          // ASPECTXY
+        88 => 96,          // LOGPIXELSX
+        90 => 96,          // LOGPIXELSY
+        104 => 0,          // SIZEPALETTE (sem paleta)
+        106 => 0,          // NUMRESERVED
+        108 => 24,         // COLORRES (bits de cor)
+        116 => 60,         // VREFRESH (Hz)
+        117 => h,          // DESKTOPVERTRES
+        118 => w,          // DESKTOPHORZRES
+        119 => 4,          // BLTALIGNMENT
+        120 => 0x1f,       // SHADEBLENDCAPS (alpha + gradiente)
+        121 => 2,          // COLORMGMTCAPS: CM_GAMMA_RAMP
         _ => 0,
     };
     Ok(v)

@@ -18,7 +18,7 @@ use emu_api::cpu::Registers;
 use emu_cpu::decode::{decode, Insn, MemOperand, Operand, ShiftCount};
 use emu_cpu::flags::Cond;
 use emu_cpu::sse::Sse;
-use emu_cpu::x87::{BinOp, X87, X87MemKind};
+use emu_cpu::x87::{BinOp, X87MemKind, X87};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::aarch64::*;
@@ -279,20 +279,16 @@ fn pack_mem_mix(mix: &[u64; 40]) -> u64 {
 /// despejado como `[memcnt2]`).
 fn pack_mem_mix_abs(mix: &[u64; 40]) -> u64 {
     let sat = |v: u64| v.min(0xFFFF);
-    let labs4 = sat(
-        mix[MIX_ABS4_NEG]
-            + mix[MIX_ABS4_R1]
-            + mix[MIX_ABS4_R2]
-            + mix[MIX_ABS4_R3]
-            + mix[MIX_ABS4_R4],
-    );
-    let labs12 = sat(
-        mix[MIX_ABS12_NEG]
-            + mix[MIX_ABS12_R1]
-            + mix[MIX_ABS12_R2]
-            + mix[MIX_ABS12_R3]
-            + mix[MIX_ABS12_R4],
-    );
+    let labs4 = sat(mix[MIX_ABS4_NEG]
+        + mix[MIX_ABS4_R1]
+        + mix[MIX_ABS4_R2]
+        + mix[MIX_ABS4_R3]
+        + mix[MIX_ABS4_R4]);
+    let labs12 = sat(mix[MIX_ABS12_NEG]
+        + mix[MIX_ABS12_R1]
+        + mix[MIX_ABS12_R2]
+        + mix[MIX_ABS12_R3]
+        + mix[MIX_ABS12_R4]);
     let sabs4 = sat(mix[MIX_SABS4]);
     let sabs12 = sat(mix[MIX_SABS12]);
     labs4 | (labs12 << 16) | (sabs4 << 32) | (sabs12 << 48)
@@ -646,14 +642,10 @@ fn pre_scan_regalloc(code: &[u8], regs: &Registers) -> (bool, bool, bool) {
             }
             Insn::X87(_) => has_sse_x87 = true,
             Insn::Emms => has_emms = true,
-            Insn::Movs(..)
-            | Insn::Stos(..)
-            | Insn::Lods(..)
-            | Insn::Scas(..)
-            | Insn::Cmps(..) => {
-                if !metrics_done {
-                    has_string = true;
-                }
+            Insn::Movs(..) | Insn::Stos(..) | Insn::Lods(..) | Insn::Scas(..) | Insn::Cmps(..)
+                if !metrics_done =>
+            {
+                has_string = true;
             }
             _ => {}
         }
@@ -756,8 +748,7 @@ pub fn translate(
     let mut entry_eflags = false;
     // `(posição do desvio, EIP-alvo, nº de instruções executadas até o salto)`
     // de cada `jcc` tomado.
-    let mut jcc_stubs: Vec<(usize, u32, u32, (u64, u64, u64, u64, u64, u64, u64))> =
-        Vec::new();
+    let mut jcc_stubs: Vec<JccStub> = Vec::new();
     // `(posição do `bl`, posição do `ret`)` de cada ponto de encadeamento.
     let mut chain_links: Vec<(usize, usize, usize, usize)> = Vec::new();
 
@@ -779,7 +770,7 @@ pub fn translate(
         asm.cbz_w(X10, 0); // placeholder → save (remendado abaixo)
         if regalloc {
             asm.ldr_w(alloc_reg32(0).unwrap(), X0, 0);
-            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 1 * 4);
+            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 4);
             asm.ldr_w(alloc_reg32(2).unwrap(), X0, 2 * 4);
             asm.ldr_w(alloc_reg32(3).unwrap(), X0, 3 * 4);
         }
@@ -799,7 +790,7 @@ pub fn translate(
         asm.str_w(X10, X0, W_SAVED_MARK * 4);
         if regalloc {
             asm.ldr_w(alloc_reg32(0).unwrap(), X0, 0);
-            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 1 * 4);
+            asm.ldr_w(alloc_reg32(1).unwrap(), X0, 4);
             asm.ldr_w(alloc_reg32(2).unwrap(), X0, 2 * 4);
             asm.ldr_w(alloc_reg32(3).unwrap(), X0, 3 * 4);
         }
@@ -859,13 +850,13 @@ pub fn translate(
     // retorno do helper; X19–X28 e X23 (contador) são callee-saved e o
     // helper os preserva por ABI.
     if has_fpu && has_x87_pre {
-        asm.ldr_w(X10, X0, (W_FPU_SYNCED * 4) as u32);
+        asm.ldr_w(X10, X0, W_FPU_SYNCED * 4);
         let done = asm.len();
         asm.cbnz_w(X10, 0);
         asm.sub_imm_x_sp(31, 31, 32);
         asm.stp_x(X1, X2, 31, 0);
         asm.str_x(30, 31, 16);
-        asm.ldr_x(X9, X0, (W_FPU_HELPER * 4) as u32);
+        asm.ldr_x(X9, X0, W_FPU_HELPER * 4);
         asm.blr_x(X9);
         asm.ldp_x(X1, X2, 31, 0);
         asm.ldr_x(30, 31, 16);
@@ -925,15 +916,13 @@ pub fn translate(
                 // (fix 2.2 do origin, p/ casos em que o NZCV vivo não serve);
                 // (3) slot de EFLAGS de entrada ainda vivo (`eflags_live`).
                 // Sem nenhum dos três, o bloco termina antes do `jcc`.
-                let arm = last_flag
-                    .and_then(|op| arm_cond(*cond, op))
-                    .or_else(|| {
-                        if entry_eflags {
-                            None
-                        } else {
-                            materialize_jcc(&mut asm, *cond, last_flag_kind, last_flag_size)
-                        }
-                    });
+                let arm = last_flag.and_then(|op| arm_cond(*cond, op)).or_else(|| {
+                    if entry_eflags {
+                        None
+                    } else {
+                        materialize_jcc(&mut asm, *cond, last_flag_kind, last_flag_size)
+                    }
+                });
                 match arm {
                     Some(c) => {
                         let target = (next_eip as i32).wrapping_add(*rel) as u32;
@@ -1110,7 +1099,7 @@ pub fn translate(
             Insn::Adc { dst, src } | Insn::Sbb { dst, src } => {
                 let is_adc = matches!(insn, Insn::Adc { .. });
                 let (shift, bits) = top_shift(dst);
-            let byte = shift != 0;
+                let byte = shift != 0;
                 let dst_ok = is_reg32(dst)
                     || matches!(dst, Operand::Reg8(_) | Operand::Reg16(_))
                     || matches!(dst, Operand::Mem(m) if m.size == 1 || m.size == 2 || m.size == 4);
@@ -1290,10 +1279,8 @@ pub fn translate(
             }
             // `cmovcc r32, r/m32`: move condicional (flags intactas).
             Insn::Cmov { cond, dst, src } => {
-                let shapes_ok = (is_reg32(dst)
-                    || matches!(dst, Operand::Mem(m) if m.size == 4))
-                    && (is_reg32(src)
-                        || matches!(src, Operand::Mem(m) if m.size == 4));
+                let shapes_ok = (is_reg32(dst) || matches!(dst, Operand::Mem(m) if m.size == 4))
+                    && (is_reg32(src) || matches!(src, Operand::Mem(m) if m.size == 4));
                 if !shapes_ok {
                     break;
                 }
@@ -1391,7 +1378,12 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let br = emit_idiv(&mut asm, src, regalloc);
-                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                jcc_stubs.push((
+                    br,
+                    start_eip.wrapping_add(pos as u32),
+                    count,
+                    pack_memcnt_all(&asm.mem_mix),
+                ));
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -1435,9 +1427,19 @@ pub fn translate(
                     touches_mem = true;
                 }
                 let (b0, b1) = emit_div(&mut asm, src, regalloc);
-                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                jcc_stubs.push((
+                    b0,
+                    start_eip.wrapping_add(pos as u32),
+                    count,
+                    pack_memcnt_all(&asm.mem_mix),
+                ));
                 if let Some(b1) = b1 {
-                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                    jcc_stubs.push((
+                        b1,
+                        start_eip.wrapping_add(pos as u32),
+                        count,
+                        pack_memcnt_all(&asm.mem_mix),
+                    ));
                 }
                 // O CMP do overflow size1 destroi o NZCV (nos outros
                 // tamanhos nao ha CMP, mas zerar e conservador).
@@ -1536,7 +1538,15 @@ pub fn translate(
             emit_chain_flag_or(&mut asm, 2);
             sse_flag_written = true;
         }
-        emit_insn(&mut asm, &insn, pos as u32, count, regalloc, alloc_dirty, meta_dead);
+        emit_insn(
+            &mut asm,
+            &insn,
+            pos as u32,
+            count,
+            regalloc,
+            alloc_dirty,
+            meta_dead,
+        );
         if regalloc {
             alloc_dirty |= insn_alloc_dst(&insn);
         }
@@ -1732,7 +1742,13 @@ pub fn translate(
     // Saída direta (`jmp`/`call`/`fall-through`) ou dinâmica marcada:
     // encadeia para o próximo bloco sem voltar ao despachante (o LIMIT de
     // instruções da cadeia devolve ao despachante periodicamente).
-    emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc, if dynamic_eip { None } else { Some(end_eip) });
+    emit_chain(
+        &mut asm,
+        &mut chain_links,
+        if regalloc { alloc_dirty } else { 0 },
+        regalloc,
+        if dynamic_eip { None } else { Some(end_eip) },
+    );
 
     // Stubs dos `jcc` tomados: gravam o EIP-alvo e retornam. Os desvios
     // condicionais emitidos no corpo são preenchidos para pular para cá.
@@ -1740,7 +1756,15 @@ pub fn translate(
         branch_pos,
         target,
         executed,
-        (memcnt_packed, memcnt_abs, memcnt_rng, memcnt_r4, memcnt_lneg_fold, memcnt_lneg_far, memcnt_zx),
+        (
+            memcnt_packed,
+            memcnt_abs,
+            memcnt_rng,
+            memcnt_r4,
+            memcnt_lneg_fold,
+            memcnt_lneg_far,
+            memcnt_zx,
+        ),
     ) in jcc_stubs
     {
         let stub = asm.len();
@@ -1769,7 +1793,13 @@ pub fn translate(
         // O alvo do `jcc` é direto: encadeia (a aresta de volta de um loop
         // é quase sempre um `jcc` tomado).
         // O stub já gravou o alvo no slot 8: RET/SETUP não regravam EIP.
-        emit_chain(&mut asm, &mut chain_links, if regalloc { alloc_dirty } else { 0 }, regalloc, None);
+        emit_chain(
+            &mut asm,
+            &mut chain_links,
+            if regalloc { alloc_dirty } else { 0 },
+            regalloc,
+            None,
+        );
         asm.patch_bcond(branch_pos, stub);
     }
 
@@ -1959,7 +1989,7 @@ fn emit_string_loop(
 ) {
     let loop_top = asm.len();
     if rep != 0 {
-        asm.ldr_w(X11, X0, 1 * 4); // ecx
+        asm.ldr_w(X11, X0, 4); // ecx
         let exit = asm.len();
         asm.cbz_w(X11, 0);
         exits.push(exit);
@@ -1967,7 +1997,7 @@ fn emit_string_loop(
     emit_string_body(asm, op, size, backward);
     if rep != 0 {
         asm.sub_imm_w(X11, X11, 1);
-        asm.str_w(X11, X0, 1 * 4);
+        asm.str_w(X11, X0, 4);
         if matches!(op, StrOp::Scas | StrOp::Cmps) {
             // ECX==0 sai (CBZ nao mexe no NZCV do CMP); senao o ZF do
             // CMP do corpo decide: REPE (F3) continua com ZF=1,
@@ -2248,9 +2278,7 @@ fn flag_op_size(insn: &Insn) -> Option<u32> {
         | Insn::Cmp { dst, .. }
         | Insn::Test { dst, .. } => op_size(dst),
         Insn::Neg(op) | Insn::Inc(op) | Insn::Dec(op) => op_size(op),
-        Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => {
-            op_size(dst)
-        }
+        Insn::Shl { dst, .. } | Insn::Shr { dst, .. } | Insn::Sar { dst, .. } => op_size(dst),
         // `fcomi`/`fucomi`: não há operando inteiro, mas o `materialize_jcc`
         // exige um size — 4 é a sentinela (o braço `KIND_FCOMI` não usa o
         // shift; o COMIS faz o mesmo no array via `store_flag_size(4)`).
@@ -2297,12 +2325,12 @@ fn flag_op_size(insn: &Insn) -> Option<u32> {
 fn materialize_fcomi_jcc(asm: &mut Asm, cond: Cond) -> Option<u32> {
     use crate::aarch64::cond::*;
     let (mask, taken): (u32, u32) = match cond {
-        Cond::B => (1, NE),      // CF
-        Cond::Ae => (1, EQ),     // !CF
-        Cond::E => (64, NE),     // ZF
-        Cond::Ne => (64, EQ),    // !ZF
-        Cond::Be => (0x41, NE),  // CF|ZF
-        Cond::A => (0x41, EQ),   // !CF & !ZF
+        Cond::B => (1, NE),     // CF
+        Cond::Ae => (1, EQ),    // !CF
+        Cond::E => (64, NE),    // ZF
+        Cond::Ne => (64, EQ),   // !ZF
+        Cond::Be => (0x41, NE), // CF|ZF
+        Cond::A => (0x41, EQ),  // !CF & !ZF
         Cond::P | Cond::O => {
             // PF=OF=0 sempre após fcomi: nunca tomado.
             asm.mov_imm_w(X10, 0);
@@ -2323,12 +2351,7 @@ fn materialize_fcomi_jcc(asm: &mut Asm, cond: Cond) -> Option<u32> {
     Some(taken)
 }
 
-fn materialize_jcc(
-    asm: &mut Asm,
-    cond: Cond,
-    kind: Option<u32>,
-    size: Option<u32>,
-) -> Option<u32> {
+fn materialize_jcc(asm: &mut Asm, cond: Cond, kind: Option<u32>, size: Option<u32>) -> Option<u32> {
     let (k, s) = match (kind, size) {
         (Some(k), Some(s)) => (k, s),
         _ => return None,
@@ -2342,7 +2365,10 @@ fn materialize_jcc(
     // (OPA±1) reproduz N/Z/V; o C do host NÃO é o CF do x86 (inc/dec
     // preserva o CF), então condições com CF são recusadas aqui e o
     // `jcc` segue para o interpretador via slot de EFLAGS.
-    let incdec = matches!(k, KIND_INC | KIND_INC8 | KIND_INC16 | KIND_DEC | KIND_DEC8 | KIND_DEC16);
+    let incdec = matches!(
+        k,
+        KIND_INC | KIND_INC8 | KIND_INC16 | KIND_DEC | KIND_DEC8 | KIND_DEC16
+    );
     if incdec && matches!(cond, Cond::B | Cond::Ae | Cond::Be | Cond::A) {
         return None;
     }
@@ -2502,10 +2528,7 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
     };
     // Registrador de qualquer tamanho (32/8/16) ou imediato.
     let reg_any = |o: &Operand| {
-        matches!(
-            o,
-            Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)
-        ) || imm(o).is_some()
+        matches!(o, Operand::Reg32(_) | Operand::Reg8(_) | Operand::Reg16(_)) || imm(o).is_some()
     };
     // Memória de qualquer tamanho (1/2/4).
     let mem_any =
@@ -2530,19 +2553,15 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
     // fonte byte ou imediato. O emissor posiciona o byte no TOPO do
     // registrador (`<<24`) para SF/ZF/CF/OF do host coincidirem com os do
     // x86 de 8 bits (ver o braço `Add`/`Sub` de `emit_insn`).
-    let byte_op = |o: &Operand| {
-        matches!(o, Operand::Reg8(_)) || matches!(o, Operand::Mem(m) if m.size == 1)
-    };
-    let byte_alu_ok = |dst: &Operand, src: &Operand| {
-        byte_op(dst) && (byte_op(src) || imm(src).is_some())
-    };
+    let byte_op =
+        |o: &Operand| matches!(o, Operand::Reg8(_)) || matches!(o, Operand::Mem(m) if m.size == 1);
+    let byte_alu_ok =
+        |dst: &Operand, src: &Operand| byte_op(dst) && (byte_op(src) || imm(src).is_some());
     // ALU de 16 bits: mesmo truque do topo (`<<16`) do caminho de 8 bits.
-    let op16_op = |o: &Operand| {
-        matches!(o, Operand::Reg16(_)) || matches!(o, Operand::Mem(m) if m.size == 2)
-    };
-    let alu16_ok = |dst: &Operand, src: &Operand| {
-        op16_op(dst) && (op16_op(src) || imm(src).is_some())
-    };
+    let op16_op =
+        |o: &Operand| matches!(o, Operand::Reg16(_)) || matches!(o, Operand::Mem(m) if m.size == 2);
+    let alu16_ok =
+        |dst: &Operand, src: &Operand| op16_op(dst) && (op16_op(src) || imm(src).is_some());
     match insn {
         Insn::Nop => true,
         // `mov` com memória é o padrão dominante (≈11M no jogo) e **não mexe em
@@ -2586,13 +2605,9 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
         | Insn::Test { dst, src } => {
             alu_ok(dst, src) || byte_alu_ok(dst, src) || alu16_ok(dst, src)
         }
-        Insn::Inc(op) | Insn::Dec(op) => {
-            reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op)
-        }
+        Insn::Inc(op) | Insn::Dec(op) => reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op),
         // `neg` (flags de subtração a partir de 0) e `not` (sem flags).
-        Insn::Neg(op) | Insn::Not(op) => {
-            reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op)
-        }
+        Insn::Neg(op) | Insn::Not(op) => reg_or_imm(op) || mem32(op) || byte_op(op) || op16_op(op),
         // Sem flags, sem memória: `fwait` é nop (FPU síncrona), `cdq`/`cwde`
         // são shifts de sinal de registrador, `sahf`/`lahf` leem/gravam o
         // slot 9 / o AH (ver `emit_insn`).
@@ -2622,10 +2637,7 @@ fn supported(insn: &Insn, has_fpu: bool) -> bool {
                 || op16_op(dst)
                 || matches!(dst, Operand::Reg8(_))
                 || matches!(dst, Operand::Mem(m) if m.size == 1))
-                && matches!(
-                    count,
-                    ShiftCount::One | ShiftCount::Imm(_) | ShiftCount::Cl
-                )
+                && matches!(count, ShiftCount::One | ShiftCount::Imm(_) | ShiftCount::Cl)
         }
         Insn::Imul { dst, src, imm } => match (dst, imm) {
             (Some(d), _) => is_reg32(d) && (reg_or_imm(src) || mem32(src)),
@@ -2701,7 +2713,10 @@ fn x87_uses_fcmp(x: &X87) -> bool {
 /// NZCV do host, como o `FCMP` acima).
 fn x87_calls_libm(x: &X87) -> bool {
     use X87::*;
-    matches!(x, Sin | Cos | Tan | Atan2 | SinCos | Yl2x | F2xm1 | Scale | Prem)
+    matches!(
+        x,
+        Sin | Cos | Tan | Atan2 | SinCos | Yl2x | F2xm1 | Scale | Prem
+    )
 }
 
 /// Operando de memória SSE válido: o `emit_ea` só soma a base FS
@@ -2723,7 +2738,7 @@ fn sse_size_log(size: u8) -> u32 {
 
 /// Como `sse_mem_ok`, para operandos opcionais (reg-reg não tem memória).
 fn sse_mem_ok_opt(m: &Option<MemOperand>) -> bool {
-    m.as_ref().map_or(true, sse_mem_ok)
+    m.as_ref().is_none_or(sse_mem_ok)
 }
 
 /// `true` se a variante SSE é traduzível.
@@ -2824,11 +2839,18 @@ fn sse_uses_fcmp(s: &Sse) -> bool {
 }
 
 /// A variante SSE toca (lê ou escreve) memória do guest?
+/// Stub de `jcc` emitido no bloco: (posição do desvio, EIP-alvo, nº de
+/// instruções até o salto, snapshot dos GPRs no momento do stub).
+type JccStub = (usize, u32, u32, (u64, u64, u64, u64, u64, u64, u64));
+
 fn sse_touches_mem(s: &Sse) -> bool {
     use Sse::*;
     match s {
         Load { .. } | Store { .. } | LoadDqa { .. } | StoreDqa { .. } => true,
-        MovqStore { .. } | MovssStore { .. } | MovsdStore { .. } | MovdStore { .. }
+        MovqStore { .. }
+        | MovssStore { .. }
+        | MovsdStore { .. }
+        | MovdStore { .. }
         | MmxMovdStore { .. } => true,
         Movd { mem, .. }
         | Movq { mem, .. }
@@ -2872,8 +2894,6 @@ fn sse_touches_mem(s: &Sse) -> bool {
         | PshiftReg { mem, .. }
         | Pavg { mem, .. }
         | MovqXmm { mem, .. } => mem.is_some(),
-        Movq { mem, .. } => mem.is_some(),
-        MovqStore { .. } => true,
         Ldmxcsr(_) | Stmxcsr(_) => true,
         _ => false,
     }
@@ -2912,7 +2932,6 @@ fn sets_flags_insn(insn: &Insn) -> bool {
             | Insn::Neg(_)
             | Insn::Inc(_)
             | Insn::Dec(_)
-            | Insn::Neg(_)
             | Insn::Shl { .. }
             | Insn::Shr { .. }
             | Insn::Sar { .. }
@@ -3085,22 +3104,22 @@ fn emit_chain(
     asm.cmp_imm_w(X_COUNT, CHAIN_LIMIT);
     let bhs_pos = asm.len();
     asm.b_cond(cond::CS, 0); // B.HS == B.CS; alvo = RET (remendado abaixo)
-    // Spill ANTES do `b` antecipado: o caminho remendado salta direto p/ o
-    // alvo sem passar pelo SETUP — um alvo não-regalloc lê os slots, então
-    // os sujos precisam estar descarregados aqui (o do SETUP/RET vira
-    // redundante neste caminho, mas é idempotente). Sem isto, cadeias
-    // mistas regalloc->não-regalloc liam slots stale (corrupção no modo
-    // seletivo, 2026-12-10).
+                             // Spill ANTES do `b` antecipado: o caminho remendado salta direto p/ o
+                             // alvo sem passar pelo SETUP — um alvo não-regalloc lê os slots, então
+                             // os sujos precisam estar descarregados aqui (o do SETUP/RET vira
+                             // redundante neste caminho, mas é idempotente). Sem isto, cadeias
+                             // mistas regalloc->não-regalloc liam slots stale (corrupção no modo
+                             // seletivo, 2026-12-10).
     emit_spill_alloc(asm, spill_mask, regalloc);
     let early_pos = asm.len();
     asm.b(0); // placeholder -> SETUP (remendado abaixo); o resolvedor o
               // remapeia para o alvo na primeira resolução da aresta
-    // INVARIANTE (perf4-resolves): `ret_pos == early_pos + 1` — o RET é
-    // a instrução seguinte ao `b`. O resolvedor depende disto p/
-    // remendar elos recusados p/ o RET (`b +1`, sem precisar do
-    // `ret_pos` como argumento): se este layout mudar, o remendo de
-    // recusa quebra — o teste `elo_recusado_nao_rechama_resolvedor`
-    // o detecta.
+              // INVARIANTE (perf4-resolves): `ret_pos == early_pos + 1` — o RET é
+              // a instrução seguinte ao `b`. O resolvedor depende disto p/
+              // remendar elos recusados p/ o RET (`b +1`, sem precisar do
+              // `ret_pos` como argumento): se este layout mudar, o remendo de
+              // recusa quebra — o teste `elo_recusado_nao_rechama_resolvedor`
+              // o detecta.
     let ret_pos = asm.len();
     emit_spill_alloc(asm, spill_mask, regalloc);
     // Saída ao despachante: descarrega o contador X23 no slot 14 (o
@@ -3135,8 +3154,8 @@ fn emit_chain(
     asm.str_x(X1, 31, 8); // base da memória do guest
     asm.str_x(X2, 31, 16); // base do FS
     asm.str_x(30, 31, 24); // LR (retorno ao run_block)
-    // O resolvedor lê o alvo do slot 8: grava o EIP estático aqui (o
-    // caminho remendado não passa pelo SETUP e não precisa dele).
+                           // O resolvedor lê o alvo do slot 8: grava o EIP estático aqui (o
+                           // caminho remendado não passa pelo SETUP e não precisa dele).
     if let Some(eip) = ret_eip {
         asm.mov_imm_w(X10, eip);
         asm.str_w(X10, X0, 8 * 4);
@@ -3242,6 +3261,11 @@ fn emit_pop_xval(asm: &mut Asm, extra: u32) {
 /// `true` se `insn` escreve num endereço absoluto dentro da página do bloco
 /// (ou da próxima): auto-patch com fall-through executaria os bytes velhos
 /// já traduzidos. Ver o comentário no loop de `translate`.
+// A estrutura `arm com dst => match dst { Mem => Some, _ => None }`
+// espelha a taxonomia de variantes de `Insn` — o colapso exigiria
+// duplicar cada variante em `dst: Operand::Mem(m)` e em registrador,
+// poluindo a lista auditoria-audível de writers absolutos.
+#[allow(clippy::collapsible_match)]
 fn writes_absolute_to_block_page(insn: &Insn, start_eip: u32) -> bool {
     let dst_mem = match insn {
         Insn::Mov { dst, .. }
@@ -3570,7 +3594,7 @@ fn emit_fpu_exchange(asm: &mut Asm, i: u32) {
     }
     asm.ubfm_w(X12, X12, 0, 2); // (top+i) & 7
     asm.ubfm_w(X11, X11, 0, 2); // (top+i) & 7
-    // Carrega os valores e guarda trocado.
+                                // Carrega os valores e guarda trocado.
     asm.lsl_imm_w(X13, X11, 3);
     asm.add_imm_w(X13, X13, W_FPU_REGS * 4);
     asm.ldr_d_reg(D_VAL, X0, X13);
@@ -3915,8 +3939,8 @@ fn emit_x87(asm: &mut Asm, x: &X87) {
         Nop => {}
         // Formas `faddp/fsubp/fmulp/fdivp` (e as `r`): st(i) =
         // st(0) op st(i) (ou st(i) op st(0)), depois pop.
-        BinaryPAdd(i) | BinaryPMul(i) | BinaryPSubR(i) | BinaryPSub(i)
-        | BinaryPDivR(i) | BinaryPDiv(i) => {
+        BinaryPAdd(i) | BinaryPMul(i) | BinaryPSubR(i) | BinaryPSub(i) | BinaryPDivR(i)
+        | BinaryPDiv(i) => {
             let (op, rev) = match x {
                 BinaryPAdd(_) => (BinOp::Add, false),
                 BinaryPMul(_) => (BinOp::Mul, false),
@@ -4204,7 +4228,15 @@ fn store_gpr_consts(asm: &mut Asm, vals: [u32; 4], regalloc: bool) {
     }
 }
 
-fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc: bool, dirty: u32, meta_dead: bool) {
+fn emit_insn(
+    asm: &mut Asm,
+    insn: &Insn,
+    delta: u32,
+    count_before: u32,
+    regalloc: bool,
+    dirty: u32,
+    meta_dead: bool,
+) {
     // Guarda de fault: antes de qualquer acesso à memória do guest, grava
     // o offset desta instrução e quantas instruções já foram completadas.
     // Se o acesso faltar, `run_block` retoma exatamente aqui, com o estado
@@ -4323,7 +4355,14 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 if !meta_dead {
                     asm.lsr_imm_w(X10, rd, shift);
                     asm.str_w(X10, X0, W_RES * 4);
-                    asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+                    asm.mov_imm_w(
+                        X10,
+                        if shift == 24 {
+                            KIND_LOGIC8
+                        } else {
+                            KIND_LOGIC16
+                        },
+                    );
                     asm.str_w(X10, X0, W_KIND * 4);
                     store_flag_size(asm, op_size(dst).unwrap_or(4));
                 }
@@ -4385,7 +4424,14 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 if !meta_dead {
                     asm.lsr_imm_w(X10, rd, shift);
                     asm.str_w(X10, X0, W_RES * 4);
-                    asm.mov_imm_w(X10, if shift == 24 { KIND_LOGIC8 } else { KIND_LOGIC16 });
+                    asm.mov_imm_w(
+                        X10,
+                        if shift == 24 {
+                            KIND_LOGIC8
+                        } else {
+                            KIND_LOGIC16
+                        },
+                    );
                 }
             } else if !meta_dead {
                 asm.str_w(X_VAL, X0, W_RES * 4);
@@ -4423,7 +4469,15 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                 if !meta_dead {
                     asm.lsr_imm_w(X10, r, shift);
                     asm.str_w(X10, X0, W_RES * 4);
-                    asm.mov_imm_w(X10, match (inc, shift) { (true, 24) => KIND_INC8, (true, _) => KIND_INC16, (false, 24) => KIND_DEC8, (false, _) => KIND_DEC16 });
+                    asm.mov_imm_w(
+                        X10,
+                        match (inc, shift) {
+                            (true, 24) => KIND_INC8,
+                            (true, _) => KIND_INC16,
+                            (false, 24) => KIND_DEC8,
+                            (false, _) => KIND_DEC16,
+                        },
+                    );
                     asm.str_w(X10, X0, W_KIND * 4);
                     store_flag_size(asm, op_size(op).unwrap_or(4));
                 }
@@ -4653,7 +4707,11 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
                     // movsx sinaliza a partir do bit de sinal do tamanho.
                     let r = load_op(asm, src, X_VAL, regalloc);
                     if sx {
-                        let imms = if matches!(src, Operand::Reg8(_)) { 7 } else { 15 };
+                        let imms = if matches!(src, Operand::Reg8(_)) {
+                            7
+                        } else {
+                            15
+                        };
                         asm.sbfm_w(r, r, 0, imms);
                     }
                 }
@@ -4870,9 +4928,9 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             asm.ldr_w(X3, X0, 4 * 4); // esp
             asm.sub_imm_w(X3, X3, 32); // esp final
             asm.add_x_xtw(X_EA, X1, X3); // base = mem_base + esp_final
-            // eax@+28, ecx@+24, edx@+20, ebx@+16, esp@+12, ebp@+8,
-            // esi@+4, edi@+0 (o esp lido aqui é o ORIGINAL: o slot 4
-            // ainda não foi atualizado).
+                                         // eax@+28, ecx@+24, edx@+20, ebx@+16, esp@+12, ebp@+8,
+                                         // esi@+4, edi@+0 (o esp lido aqui é o ORIGINAL: o slot 4
+                                         // ainda não foi atualizado).
             for (reg, off) in [
                 (0u8, 28u32),
                 (1, 24),
@@ -4897,8 +4955,8 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             asm.ea_invalidate_all();
             asm.ldr_w(X3, X0, 4 * 4); // esp
             asm.add_x_xtw(X_EA, X1, X3); // base = mem_base + esp
-            // edi@+0, esi@+4, ebp@+8, (esp)@+12, ebx@+16, edx@+20,
-            // ecx@+24, eax@+28
+                                         // edi@+0, esi@+4, ebp@+8, (esp)@+12, ebx@+16, edx@+20,
+                                         // ecx@+24, eax@+28
             for (reg, off) in [
                 (7u8, 0u32),
                 (6, 4),
@@ -5542,7 +5600,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             emit_ea(asm, mem, false);
             asm.str_x(X10, X_EA, 0);
         }
-        MovLps { dst, src, mem, high, store } => {
+        MovLps {
+            dst,
+            src,
+            mem,
+            high,
+            store,
+        } => {
             let half = u32::from(*high);
             if *store {
                 // Store de 64 bits (metade baixa ou alta da fonte).
@@ -5654,7 +5718,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
         Mulps { dst, src, mem } => emit_fp_arith_vec(asm, 1, false, *dst, *src, mem),
         Subps { dst, src, mem } => emit_fp_arith_vec(asm, 2, false, *dst, *src, mem),
         Divps { dst, src, mem } => emit_fp_arith_vec(asm, 3, false, *dst, *src, mem),
-        ArithFp { dst, src, mem, op, kind } => match kind {
+        ArithFp {
+            dst,
+            src,
+            mem,
+            op,
+            kind,
+        } => match kind {
             0 => emit_fp_arith_vec(asm, *op, false, *dst, *src, mem),
             1 => emit_fp_arith_scalar(asm, *op, true, *dst, *src, mem),
             2 => emit_fp_arith_vec(asm, *op, true, *dst, *src, mem),
@@ -5712,7 +5782,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             emit_xmm_store_q(asm, Q_C, *dst);
         }
-        Pshuf { dst, src, mem, imm, kind } => match kind {
+        Pshuf {
+            dst,
+            src,
+            mem,
+            imm,
+            kind,
+        } => match kind {
             // `pshufw`: 4 words do `mm` fonte (zero-estendido).
             0 => {
                 emit_mm_src_d(asm, Q_B, *src, mem);
@@ -5759,31 +5835,62 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
         },
         // -- (c) vetores inteiros --------------------------------------
-        Padd { dst, src, mem, size, mmx } => {
+        Padd {
+            dst,
+            src,
+            mem,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.addsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), false);
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Psub { dst, src, mem, size, mmx } => {
+        Psub {
+            dst,
+            src,
+            mem,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.addsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), true);
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Pcmpeq { dst, src, mem, size, mmx } => {
+        Pcmpeq {
+            dst,
+            src,
+            mem,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.cmeq_v(Q_A, Q_A, Q_B, sse_size_log(*size));
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Pcmpgt { dst, src, mem, size, mmx } => {
+        Pcmpgt {
+            dst,
+            src,
+            mem,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.cmgt_v(Q_A, Q_A, Q_B, sse_size_log(*size));
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Punpck { dst, src, mem, high, size, mmx } => {
+        Punpck {
+            dst,
+            src,
+            mem,
+            high,
+            size,
+            mmx,
+        } => {
             if *mmx {
                 // MMX (64 bits, zero-estendido): o `ZIP1` de 128 bits
                 // dá o `punpckl*` nos 64 bits baixos (intercala as
@@ -5814,7 +5921,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 emit_xmm_store_q(asm, Q_A, *dst);
             }
         }
-        Pack { dst, src, mem, op, mmx } => {
+        Pack {
+            dst,
+            src,
+            mem,
+            op,
+            mmx,
+        } => {
             if *mmx {
                 // MMX (64 bits): `SQXTN` (low) estreita os 4H baixos
                 // de A p/ os bytes 0..3 de Q_C (bytes 4..7 = estreita
@@ -5875,13 +5988,27 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 emit_xmm_store_q(asm, Q_C, *dst);
             }
         }
-        Psat { dst, src, mem, size, is_sub, signed, mmx } => {
+        Psat {
+            dst,
+            src,
+            mem,
+            size,
+            is_sub,
+            signed,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.sataddsub_v(Q_A, Q_A, Q_B, sse_size_log(*size), *is_sub, !signed);
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Pmul { dst, src, mem, kind, mmx } => {
+        Pmul {
+            dst,
+            src,
+            mem,
+            kind,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             match kind {
@@ -5924,7 +6051,14 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 }
             }
         }
-        PminMax { dst, src, mem, is_max, size, mmx } => {
+        PminMax {
+            dst,
+            src,
+            mem,
+            is_max,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             if *size == 2 {
@@ -5948,7 +6082,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             asm.uaddlp_v(Q_F, Q_E, 2);
             emit_vec_store(asm, Q_F, *dst, *mmx);
         }
-        Pshift { dst, imm, op, size, mmx } => {
+        Pshift {
+            dst,
+            imm,
+            op,
+            size,
+            mmx,
+        } => {
             let bits = 8 * (*size as u32);
             let cnt = *imm as u32;
             let sl = sse_size_log(*size);
@@ -6002,7 +6142,14 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 emit_xmm_store_q(asm, Q_C, *dst);
             }
         }
-        PshiftReg { dst, src, mem, op, size, mmx } => {
+        PshiftReg {
+            dst,
+            src,
+            mem,
+            op,
+            size,
+            mmx,
+        } => {
             // Count = 64 bits baixos da fonte. O interpretador limita a
             // 255; o `USHL`/`SSHL` lê o count como **byte baixo com
             // sinal** (probe `out/neon-semantics.s`: 0xFF01 → +1), então
@@ -6028,35 +6175,67 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
-        Pavg { dst, src, mem, size, mmx } => {
+        Pavg {
+            dst,
+            src,
+            mem,
+            size,
+            mmx,
+        } => {
             emit_vec_load(asm, Q_A, *dst, *mmx);
             emit_vec_src(asm, Q_B, *src, mem, *mmx);
             asm.urhadd_v(Q_A, Q_A, Q_B, sse_size_log(*size));
             emit_vec_store(asm, Q_A, *dst, *mmx);
         }
         // -- (d) FP misc: MinMax/Sqrt/Rsqrt/Cmp/Comis -----------------
-        MinMaxFp { dst, src, mem, is_max, kind } => match kind {
+        MinMaxFp {
+            dst,
+            src,
+            mem,
+            is_max,
+            kind,
+        } => match kind {
             0 => emit_minmax_fp(asm, *is_max, false, false, *dst, *src, mem),
             1 => emit_minmax_fp(asm, *is_max, false, true, *dst, *src, mem),
             2 => emit_minmax_fp(asm, *is_max, true, false, *dst, *src, mem),
             _ => emit_minmax_fp(asm, *is_max, true, true, *dst, *src, mem),
         },
-        SqrtFp { dst, src, mem, kind } => match kind {
+        SqrtFp {
+            dst,
+            src,
+            mem,
+            kind,
+        } => match kind {
             0 => emit_sqrt_fp(asm, false, false, *dst, *src, mem),
             1 => emit_sqrt_fp(asm, false, true, *dst, *src, mem),
             2 => emit_sqrt_fp(asm, true, false, *dst, *src, mem),
             _ => emit_sqrt_fp(asm, true, true, *dst, *src, mem),
         },
-        RsqrtRcp { dst, src, mem, is_rcp, scalar } => {
-            emit_rsqrt_rcp(asm, *is_rcp, *scalar, *dst, *src, mem)
-        }
-        CmpFp { dst, src, mem, imm, kind } => match kind {
+        RsqrtRcp {
+            dst,
+            src,
+            mem,
+            is_rcp,
+            scalar,
+        } => emit_rsqrt_rcp(asm, *is_rcp, *scalar, *dst, *src, mem),
+        CmpFp {
+            dst,
+            src,
+            mem,
+            imm,
+            kind,
+        } => match kind {
             0 => emit_cmp_fp(asm, *imm, false, false, *dst, *src, mem),
             1 => emit_cmp_fp(asm, *imm, false, true, *dst, *src, mem),
             2 => emit_cmp_fp(asm, *imm, true, false, *dst, *src, mem),
             _ => emit_cmp_fp(asm, *imm, true, true, *dst, *src, mem),
         },
-        Comis { dst, src, mem, double } => {
+        Comis {
+            dst,
+            src,
+            mem,
+            double,
+        } => {
             emit_xmm_load_q(asm, Q_A, *dst);
             emit_fp_src_scalar(asm, Q_B, *src, mem, !double);
             if *double {
@@ -6086,7 +6265,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             store_flag_size(asm, 4);
         }
         // -- (e) conversões, Movmsk/Pextrw/Pinsrw --------------------
-        Cvtsi2s { dst, src, mem, single, .. } => {
+        Cvtsi2s {
+            dst,
+            src,
+            mem,
+            single,
+            ..
+        } => {
             // Fonte i32 (o interpretador lê m32 mesmo no `cvtsi2sd`;
             // o campo `width` é ignorado): GPR ou memória.
             match mem {
@@ -6106,7 +6291,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             emit_xmm_store_q(asm, Q_A, *dst);
         }
-        Cvt2si { dst, src, mem, trunc, single } => {
+        Cvt2si {
+            dst,
+            src,
+            mem,
+            trunc,
+            single,
+        } => {
             emit_fp_src_scalar(asm, Q_B, *src, mem, *single);
             emit_frint_mxcsr_scalar(asm, Q_C, Q_B, *single, *trunc);
             // Máscara de inválido ANTES do `FCVTZS` (a máscara usa
@@ -6188,7 +6379,12 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 emit_xmm_store_q(asm, Q_C, *dst);
             }
         },
-        CvtPi2P { dst, src_mm, mem, to_double } => {
+        CvtPi2P {
+            dst,
+            src_mm,
+            mem,
+            to_double,
+        } => {
             // Fonte: 64 bits do `mm` ou da memória.
             match mem {
                 Some(m) => {
@@ -6206,7 +6402,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             emit_xmm_store_q(asm, Q_C, *dst);
         }
-        CvtP2Pi { dst_mm, src, mem, trunc, double } => {
+        CvtP2Pi {
+            dst_mm,
+            src,
+            mem,
+            trunc,
+            double,
+        } => {
             emit_xmm_src(asm, Q_B, *src, mem);
             if *double {
                 emit_frint_mxcsr_vec(asm, Q_C, Q_B, true, *trunc);
@@ -6225,23 +6427,20 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             asm.str_x(X10, X0, mm_off(*dst_mm));
         }
         Movmsk { dst, src, kind } => {
-            match kind {
-                // `pmovmskb` MMX: MSB de cada byte do `mm` — só a
-                // metade baixa do truque do kind 3 (o resultado tem 8
-                // bits, não 16).
-                2 => {
-                    emit_mm_load_d(asm, Q_B, *src);
-                    asm.mov_imm_x64(X12, 0x8080_8080_8080_8080);
-                    asm.mov_imm_x64(X13, 0x0102_0408_1020_4080);
-                    asm.umov_x(X11, Q_B, 0);
-                    asm.and_reg_x(X11, X11, X12);
-                    asm.lsr_imm_x(X11, X11, 7);
-                    asm.mul_x(X11, X11, X13);
-                    asm.lsr_imm_x(X11, X11, 56);
-                    asm.str_w(X11, X0, *dst as u32 * 4);
-                    return;
-                }
-                _ => {}
+            // `pmovmskb` MMX: MSB de cada byte do `mm` — só a
+            // metade baixa do truque do kind 3 (o resultado tem 8
+            // bits, não 16).
+            if *kind == 2 {
+                emit_mm_load_d(asm, Q_B, *src);
+                asm.mov_imm_x64(X12, 0x8080_8080_8080_8080);
+                asm.mov_imm_x64(X13, 0x0102_0408_1020_4080);
+                asm.umov_x(X11, Q_B, 0);
+                asm.and_reg_x(X11, X11, X12);
+                asm.lsr_imm_x(X11, X11, 7);
+                asm.mul_x(X11, X11, X13);
+                asm.lsr_imm_x(X11, X11, 56);
+                asm.str_w(X11, X0, *dst as u32 * 4);
+                return;
             }
             emit_xmm_load_q(asm, Q_B, *src);
             match kind {
@@ -6291,7 +6490,12 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             }
             asm.str_w(X10, X0, *dst as u32 * 4);
         }
-        Pextrw { dst_gpr, src, imm, mmx } => {
+        Pextrw {
+            dst_gpr,
+            src,
+            imm,
+            mmx,
+        } => {
             if *mmx {
                 // `pextrw` MMX: word `imm & 3` do `mm`, zero-estendida
                 // no GPR (escalar — sem passar pelo NEON).
@@ -6307,7 +6511,13 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
                 asm.str_w(X10, X0, *dst_gpr as u32 * 4);
             }
         }
-        Pinsrw { dst, src_gpr, mem, imm, mmx } => {
+        Pinsrw {
+            dst,
+            src_gpr,
+            mem,
+            imm,
+            mmx,
+        } => {
             match mem {
                 Some(m) => {
                     emit_ea(asm, m, false);
@@ -6658,7 +6868,11 @@ fn count_mem(asm: &mut Asm, m: &MemOperand, is_store: bool) {
             asm.mem_mix[if m.size == 4 { MIX_SABS4 } else { MIX_SABS12 }] += 1;
         } else {
             let r = abs_range(m.disp);
-            let base_idx = if m.size == 4 { MIX_ABS4_NEG } else { MIX_ABS12_NEG };
+            let base_idx = if m.size == 4 {
+                MIX_ABS4_NEG
+            } else {
+                MIX_ABS12_NEG
+            };
             asm.mem_mix[base_idx + r] += 1;
             asm.labs_addrs.push(m.disp as u32);
         }
@@ -6688,11 +6902,7 @@ fn load_op(asm: &mut Asm, op: &Operand, dst: u32, regalloc: bool) -> u32 {
         // `Reg8` idx 4..7 (ah/ch/dh/bh) é bits [15:8] do registrador
         // correspondente (mesmo padrão do `movzx`).
         Operand::Reg8(i) => {
-            let (reg, immr, imms) = if *i < 4 {
-                (*i, 0, 7)
-            } else {
-                (*i - 4, 8, 15)
-            };
+            let (reg, immr, imms) = if *i < 4 { (*i, 0, 7) } else { (*i - 4, 8, 15) };
             // Com regalloc o valor vivo está no registrador host (o slot
             // está stale): extrai dele, não do array.
             if regalloc {
@@ -6933,7 +7143,11 @@ fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
     }
     match m.base {
         Some(b) => {
-            let alloc_hr = if regalloc { alloc_reg32(b as u32) } else { None };
+            let alloc_hr = if regalloc {
+                alloc_reg32(b as u32)
+            } else {
+                None
+            };
             if let Some(hr) = alloc_hr {
                 asm.mov_reg_w(X3, hr);
             } else if asm.ea_base == Some(b) {
@@ -6947,7 +7161,11 @@ fn emit_ea_raw(asm: &mut Asm, m: &MemOperand, regalloc: bool) {
         None => asm.mov_imm_w(X3, 0),
     }
     if let Some(idx) = m.index {
-        let alloc_hr = if regalloc { alloc_reg32(idx as u32) } else { None };
+        let alloc_hr = if regalloc {
+            alloc_reg32(idx as u32)
+        } else {
+            None
+        };
         if alloc_hr.is_none() && asm.ea_index == Some(idx) && m.scale == 1 {
             // Índice cacheado em X16 com escala 1: soma direto.
             asm.add_reg_w(X3, X3, X16);
@@ -7072,13 +7290,7 @@ fn alloc_bit(op: &Operand) -> u32 {
                 0
             }
         }
-        Operand::Reg16(i) => {
-            if alloc_reg32(*i as u32).is_some() {
-                1 << *i
-            } else {
-                0
-            }
-        }
+        Operand::Reg16(i) if alloc_reg32(*i as u32).is_some() => 1 << *i,
         _ => 0,
     }
 }
@@ -7189,9 +7401,7 @@ fn insn_touches_mem(insn: &Insn) -> bool {
         // Pilha: `pushf`/`popf`/`pusha`/`popa` (o `pusha`/`popa` usa o
         // padrão "esp só no fim", então o fault é reexecutável).
         Insn::Pushf(_) | Insn::Popf(_) | Insn::Pusha | Insn::Popa => true,
-        Insn::CallRel(_) | Insn::CallRm(_) | Insn::JmpRm(_) | Insn::Ret | Insn::RetImm(_) => {
-            true
-        }
+        Insn::CallRel(_) | Insn::CallRm(_) | Insn::JmpRm(_) | Insn::Ret | Insn::RetImm(_) => true,
         // x87 com operando de memória (load, store, binário, compare,
         // `fnstsw`/`fnstcw`/`fldcw`).
         Insn::X87(x) => matches!(

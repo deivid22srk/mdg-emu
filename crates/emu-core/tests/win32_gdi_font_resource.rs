@@ -72,16 +72,16 @@ fn add_font_resource_a_as_3_fontes_do_jogo() {
     assert_eq!(add_font(&mut m, "fonts\\tikiisla.ttf"), 1);
     assert_eq!(add_font(&mut m, "fonts\\tikihut_.ttf"), 1);
     // Forma multi-arquivo: .pfm|.pfb num só cstr.
-    assert_eq!(add_font(&mut m, "fonts\\bikibr18.pfm|fonts\\bikibr18.pfb"), 1);
+    assert_eq!(
+        add_font(&mut m, "fonts\\bikibr18.pfm|fonts\\bikibr18.pfb"),
+        1
+    );
 }
 
 #[test]
 fn add_font_resource_a_falha_com_null_ou_vazio() {
     let mut m = new_machine();
-    assert_eq!(
-        call(&mut m, "gdi32.dll", "AddFontResourceA", &[0]),
-        0
-    );
+    assert_eq!(call(&mut m, "gdi32.dll", "AddFontResourceA", &[0]), 0);
     write_ansi(&mut m, STR_ADDR, "");
     assert_eq!(
         call(&mut m, "gdi32.dll", "AddFontResourceA", &[STR_ADDR]),
@@ -101,10 +101,7 @@ fn remove_font_resource_a_devolve_true_para_caminho_valido() {
         0
     );
     // NULL / vazio falham como no Windows.
-    assert_eq!(
-        call(&mut m, "gdi32.dll", "RemoveFontResourceA", &[0]),
-        0
-    );
+    assert_eq!(call(&mut m, "gdi32.dll", "RemoveFontResourceA", &[0]), 0);
     write_ansi(&mut m, STR_ADDR, "");
     assert_eq!(
         call(&mut m, "gdi32.dll", "RemoveFontResourceA", &[STR_ADDR]),

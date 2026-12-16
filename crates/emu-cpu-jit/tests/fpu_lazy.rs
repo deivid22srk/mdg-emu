@@ -39,8 +39,7 @@ fn get_f64(data: &[u8], off: usize) -> f64 {
 }
 
 fn jit_available() -> bool {
-    std::env::var("MDG_JIT_EXEC").as_deref() == Ok("1")
-        && emu_cpu_jit::jit::probe_exec_support()
+    std::env::var("MDG_JIT_EXEC").as_deref() == Ok("1") && emu_cpu_jit::jit::probe_exec_support()
 }
 
 /// Arena com `code` em `code_addr` e `data_init` em DATA.
@@ -74,8 +73,7 @@ fn dispatch(
     let mut bo = false;
     let base = arena.base() as *mut u8;
     // SAFETY: base é a memória do guest; JIT habilitado.
-    let ran = unsafe { jit.try_run_fpu(regs, base, &buf, &mut covered, &mut bo, 0, fpu) }
-        .unwrap();
+    let ran = unsafe { jit.try_run_fpu(regs, base, &buf, &mut covered, &mut bo, 0, fpu) }.unwrap();
     (ran, covered, bo)
 }
 
@@ -86,10 +84,11 @@ fn new_jit() -> emu_cpu_jit::Jit {
 }
 
 fn base_regs() -> Registers {
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = CODE;
-    regs
+    Registers {
+        esp: 0x2000,
+        eip: CODE,
+        ..Registers::default()
+    }
 }
 
 /// Roda o interpretador por `n` passos a partir de `regs`/`fpu` e devolve
@@ -139,8 +138,8 @@ fn sem_x87_nenhum_sync() {
     // A @0x1000: mov eax,1 ; jmp 0x100a
     // B @0x100a: mov eax,2 ; jmp 0x1000
     let code: [u8; 20] = [
-        0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x02,
-        0x00, 0x00, 0x00, 0xE9, 0xEC, 0xFF, 0xFF, 0xFF,
+        0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x02, 0x00, 0x00, 0x00,
+        0xE9, 0xEC, 0xFF, 0xFF, 0xFF,
     ];
     let arena = setup_arena(&code, &[]);
     let mut jit = new_jit();
@@ -171,7 +170,10 @@ fn sem_x87_nenhum_sync() {
     );
     // O ponto do teste: 5 despachos sem x87 nenhum e NENHUM sync.
     let (syncs, entry, chain, _) = jit.fpu_sync_stats();
-    assert_eq!(syncs, 0, "sync de FPU em despacho sem x87: {syncs} (base: 5)");
+    assert_eq!(
+        syncs, 0,
+        "sync de FPU em despacho sem x87: {syncs} (base: 5)"
+    );
     assert_eq!(entry, 0, "fpuentry devia ser 0");
     assert_eq!(chain, 0, "fpuchain devia ser 0");
     // E a FPU sai bit-idêntica (nenhum write-back à toa).
@@ -186,8 +188,8 @@ fn x87_na_entrada_sincroniza_e_devolve_exato() {
     // fld qword [0x1800] ; fadd qword [0x1808] ; fstp qword [0x1810] ;
     // jmp self
     let code: [u8; 20] = [
-        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDC, 0x05, 0x08, 0x18, 0x00,
-        0x00, 0xDD, 0x1D, 0x10, 0x18, 0x00, 0x00, 0xEB, 0xFE,
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDC, 0x05, 0x08, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x10,
+        0x18, 0x00, 0x00, 0xEB, 0xFE,
     ];
     let mut data = [0u8; 64];
     put_f64(&mut data, 0, 1.5);
@@ -206,15 +208,17 @@ fn x87_na_entrada_sincroniza_e_devolve_exato() {
     assert!(!bo, "bailout inesperado");
     assert!(covered > 0, "cadeia vazia");
     let (syncs, entry, chain, _) = jit.fpu_sync_stats();
-    assert_eq!(syncs, 1, "sync devia rodar 1× no despacho (flag), obteve {syncs}");
+    assert_eq!(
+        syncs, 1,
+        "sync devia rodar 1× no despacho (flag), obteve {syncs}"
+    );
     assert_eq!(entry, 1, "fpuentry devia ser 1");
     assert_eq!(chain, 0, "fpuchain devia ser 0");
     let mut out = [0u8; 64];
     arena.read(DATA, &mut out).unwrap();
     assert_eq!(get_f64(&out, 16), 3.75, "fstp devia guardar 1.5+2.25");
     // Estado final idêntico ao do interpretador nos mesmos passos.
-    let (exp_regs, exp_fpu) =
-        run_interp(CODE, &code, &data, covered as usize, init_regs, init_fpu);
+    let (exp_regs, exp_fpu) = run_interp(CODE, &code, &data, covered as usize, init_regs, init_fpu);
     assert_eq!(regs.eax, exp_regs.eax, "eax divergiu do interpretador");
     assert_eq!(regs.eip, exp_regs.eip, "eip divergiu do interpretador");
     assert_fpu_eq(&fpu, &exp_fpu, "x87_na_entrada");
@@ -228,9 +232,8 @@ fn x87_no_meio_da_cadeia_via_elo_remendado() {
     // A @0x1000: mov eax,1 ; jmp 0x100a
     // B @0x100a: fld qword [0x1800] ; faddp st(1),st(0) ; jmp 0x1000
     let code: [u8; 23] = [
-        0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xDD,
-        0x05, 0x00, 0x18, 0x00, 0x00, 0xDE, 0xC1, 0xE9, 0xE9, 0xFF, 0xFF,
-        0xFF,
+        0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xDD, 0x05, 0x00, 0x18, 0x00,
+        0x00, 0xDE, 0xC1, 0xE9, 0xE9, 0xFF, 0xFF, 0xFF,
     ];
     let mut data = [0u8; 64];
     put_f64(&mut data, 0, 1.0);
@@ -281,7 +284,11 @@ fn x87_no_meio_da_cadeia_via_elo_remendado() {
     assert_eq!(regs.eax, exp_regs.eax, "eax divergiu do interpretador");
     assert_eq!(regs.eip, exp_regs.eip, "eip divergiu do interpretador");
     assert_fpu_eq(&fpu, &exp_fpu, "x87_no_meio_da_cadeia");
-    assert!(fpu.st(0) > 100.0, "acumulado pequeno demais: st(0)={}", fpu.st(0));
+    assert!(
+        fpu.st(0) > 100.0,
+        "acumulado pequeno demais: st(0)={}",
+        fpu.st(0)
+    );
 }
 
 #[test]
@@ -294,8 +301,7 @@ fn emms_sincroniza_antes_de_esvaziar() {
     // anterior — o quadro de pilha é reutilizado). Bloco 1: fld (top
     // 0->7) e salto p/ o bloco 2; bloco 2: jmp self (não toca na FPU).
     let warm_code: [u8; 13] = [
-        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00,
-        0xEB, 0xFE,
+        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xEB, 0xFE,
     ];
     let mut data = [0u8; 64];
     put_f64(&mut data, 0, 1.5);
@@ -314,9 +320,7 @@ fn emms_sincroniza_antes_de_esvaziar() {
     // velho (a época da página é 0 nos testes, então o cache não
     // invalida). CODE2 evita a colisão sem tocar no `Jit`.
     const CODE2: u32 = 0x1400;
-    let code: [u8; 10] = [
-        0x0F, 0x77, 0xDD, 0x15, 0x10, 0x18, 0x00, 0x00, 0xEB, 0xFE,
-    ];
+    let code: [u8; 10] = [0x0F, 0x77, 0xDD, 0x15, 0x10, 0x18, 0x00, 0x00, 0xEB, 0xFE];
     let arena = setup_arena_at(CODE2, &code, &data);
     let mut regs = base_regs();
     regs.eip = CODE2;

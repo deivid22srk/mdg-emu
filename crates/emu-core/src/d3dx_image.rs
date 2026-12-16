@@ -94,7 +94,7 @@ fn decode_bmp(bytes: &[u8]) -> Option<DecodedImage> {
     if compression != 0 && !bitfields565 {
         return None;
     }
-    let stride = ((width as usize * bitcount as usize + 31) / 32) * 4;
+    let stride = (width as usize * bitcount as usize).div_ceil(32) * 4;
     let data_len = stride.checked_mul(height as usize)?;
     if off_bits.checked_add(data_len)? > bytes.len() {
         return None;
@@ -104,7 +104,11 @@ fn decode_bmp(bytes: &[u8]) -> Option<DecodedImage> {
     // Paleta (8 bpp): BITMAPINFOHEADER + paleta, ou `colors_used`.
     let palette: Vec<[u8; 4]> = if bitcount == 8 {
         let colors_used = rd_u32(bytes, 46).unwrap_or(0);
-        let n = if colors_used == 0 { 256 } else { colors_used.min(256) as usize };
+        let n = if colors_used == 0 {
+            256
+        } else {
+            colors_used.min(256) as usize
+        };
         let pal_off = 14 + header_size as usize;
         if pal_off.checked_add(n * 4)? > bytes.len() {
             return None;
@@ -120,7 +124,11 @@ fn decode_bmp(bytes: &[u8]) -> Option<DecodedImage> {
     };
     for row in 0..height as usize {
         // BMP bottom-up guarda a última linha primeiro.
-        let src_row = if top_down { row } else { height as usize - 1 - row };
+        let src_row = if top_down {
+            row
+        } else {
+            height as usize - 1 - row
+        };
         let src = &data[src_row * stride..];
         for col in 0..width as usize {
             let px = match bitcount {
@@ -161,7 +169,12 @@ fn decode_bmp(bytes: &[u8]) -> Option<DecodedImage> {
         16 => FMT_R5G6B5,
         _ => return None,
     };
-    Some(DecodedImage { width, height, format, pixels })
+    Some(DecodedImage {
+        width,
+        height,
+        format,
+        pixels,
+    })
 }
 
 /// Descomprime um bloco DXT1 (8 bytes) para 16 pixels A8R8G8B8.
@@ -206,7 +219,8 @@ fn dxt1_block(block: &[u8], out: &mut [u32], out_w: usize) {
     for i in 0..16 {
         let idx = ((indices >> (i * 2)) & 3) as usize;
         let (r, g, b, a) = colors[idx];
-        out[(i / 4) * out_w + (i % 4)] = ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
+        out[(i / 4) * out_w + (i % 4)] =
+            ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
     }
 }
 
@@ -237,8 +251,8 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
     if &four_cc_str == b"DXT1" || &four_cc_str == b"DXT3" || &four_cc_str == b"DXT5" {
         let is_dxt1 = &four_cc_str == b"DXT1";
         let block_bytes = if is_dxt1 { 8 } else { 16 };
-        let blocks_x = ((width + 3) / 4) as usize;
-        let blocks_y = ((height + 3) / 4) as usize;
+        let blocks_x = width.div_ceil(4) as usize;
+        let blocks_y = height.div_ceil(4) as usize;
         if data.len() < blocks_x * blocks_y * block_bytes {
             return None;
         }
@@ -268,12 +282,12 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
                         table[0] = a0 as u8;
                         table[1] = a1 as u8;
                         if a0 > a1 {
-                            for i in 2..8 {
-                                table[i] = (((8 - i) as u32 * a0 + (i - 1) as u32 * a1) / 7) as u8;
+                            for (i, slot) in table.iter_mut().enumerate().take(8).skip(2) {
+                                *slot = (((8 - i) as u32 * a0 + (i - 1) as u32 * a1) / 7) as u8;
                             }
                         } else {
-                            for i in 2..6 {
-                                table[i] = (((6 - i) as u32 * a0 + (i - 1) as u32 * a1) / 5) as u8;
+                            for (i, slot) in table.iter_mut().enumerate().take(6).skip(2) {
+                                *slot = (((6 - i) as u32 * a0 + (i - 1) as u32 * a1) / 5) as u8;
                             }
                             table[6] = 0;
                             table[7] = 255;
@@ -300,7 +314,12 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
                 }
             }
         }
-        return Some(DecodedImage { width, height, format: FMT_A8R8G8B8, pixels });
+        return Some(DecodedImage {
+            width,
+            height,
+            format: FMT_A8R8G8B8,
+            pixels,
+        });
     }
     // Sem compressão: DDPF_RGB (0x40).
     if pf_flags & 0x40 == 0 {
@@ -313,7 +332,11 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
         _ => return None,
     };
     let pitch = rd_u32(bytes, 20).unwrap_or(0) as usize;
-    let row_bytes = if pitch != 0 { pitch } else { width as usize * bytes_pp };
+    let row_bytes = if pitch != 0 {
+        pitch
+    } else {
+        width as usize * bytes_pp
+    };
     if data.len() < row_bytes * height as usize {
         return None;
     }
@@ -325,8 +348,16 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
                 3 => u32::from_le_bytes([data[o], data[o + 1], data[o + 2], 0]),
                 _ => u16::from_le_bytes([data[o], data[o + 1]]) as u32,
             };
-            let (r, g, b) = (channel(raw, r_mask), channel(raw, g_mask), channel(raw, b_mask));
-            let a = if a_mask != 0 { channel(raw, a_mask) } else { 0xFF };
+            let (r, g, b) = (
+                channel(raw, r_mask),
+                channel(raw, g_mask),
+                channel(raw, b_mask),
+            );
+            let a = if a_mask != 0 {
+                channel(raw, a_mask)
+            } else {
+                0xFF
+            };
             pixels[y * width as usize + x] =
                 ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
         }
@@ -337,7 +368,12 @@ fn decode_dds(bytes: &[u8]) -> Option<DecodedImage> {
         16 => FMT_R5G6B5,
         _ => return None,
     };
-    Some(DecodedImage { width, height, format, pixels })
+    Some(DecodedImage {
+        width,
+        height,
+        format,
+        pixels,
+    })
 }
 
 /// Decodifica BMP ou DDS. `None` = formato desconhecido/não suportado.
@@ -366,7 +402,7 @@ pub fn convert_argb_region_to_format(
     let bpp = match format {
         FMT_A8R8G8B8 | FMT_X8R8G8B8 => 4,
         FMT_R5G6B5 => 2,
-        24 | 25 | 26 => 2, // X1R5G5B5, A1R5G5B5, A4R4G4B4
+        24..=26 => 2, // X1R5G5B5, A1R5G5B5, A4R4G4B4
         FMT_R8G8B8 => 3,
         50 => 1, // L8
         51 => 2, // A8L8
@@ -377,10 +413,10 @@ pub fn convert_argb_region_to_format(
         for col in 0..w {
             let px = pixels[((y + row) * img_w + (x + col)) as usize];
             let (a, r, g, b) = (
-                ((px >> 24) & 0xFF) as u32,
-                ((px >> 16) & 0xFF) as u32,
-                ((px >> 8) & 0xFF) as u32,
-                (px & 0xFF) as u32,
+                ((px >> 24) & 0xFF),
+                ((px >> 16) & 0xFF),
+                ((px >> 8) & 0xFF),
+                (px & 0xFF),
             );
             match format {
                 FMT_A8R8G8B8 => out.extend_from_slice(&px.to_le_bytes()),
@@ -424,7 +460,12 @@ pub fn convert_argb_region_to_format(
 }
 
 /// Converte a imagem inteira para o formato de destino.
-pub fn convert_argb_to_format(pixels: &[u32], img_w: u32, img_h: u32, format: u32) -> Option<Vec<u8>> {
+pub fn convert_argb_to_format(
+    pixels: &[u32],
+    img_w: u32,
+    img_h: u32,
+    format: u32,
+) -> Option<Vec<u8>> {
     convert_argb_region_to_format(pixels, img_w, 0, 0, img_w, img_h, format)
 }
 
@@ -466,7 +507,7 @@ mod tests {
     fn downsample_quadrants_average() {
         // 4x4 com quadrantes distintos: TL=vermelho, TR=verde,
         // BL=azul, BR=branco (ARGB opaco).
-        let (mut px, _, _) = {
+        let (px, _, _) = {
             let mut v = vec![0u32; 16];
             for y in 0..4 {
                 for x in 0..4 {
@@ -490,7 +531,6 @@ mod tests {
         let (l2, w2, h2) = downsample_box_2x2_argb(&l1, 2, 2);
         assert_eq!((w2, h2), (1, 1));
         assert_eq!(l2[0], 0xFF80_8080, "média de tudo: {l2:08X?}");
-        px = l2;
     }
 
     #[test]

@@ -47,9 +47,7 @@ fn muitos_blocos_usam_poucos_chunks() {
         let _ = arena.read(regs.eip, &mut buf);
         let mut covered = 0u32;
         let mut bailout = false;
-        let _ = unsafe {
-            jit.try_run(&mut regs, base, &buf, &mut covered, &mut bailout, 0)
-        };
+        let _ = jit.try_run(&mut regs, base, &buf, &mut covered, &mut bailout, 0);
     }
     let blocks = jit.block_count();
     let chunks = jit.chunk_count();

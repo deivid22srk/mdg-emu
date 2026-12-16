@@ -57,12 +57,7 @@ fn read_cstr(m: &emu_core::Machine, addr: u32) -> String {
 }
 
 fn get_cwd(m: &mut emu_core::Machine) -> (u32, String) {
-    let n = call(
-        m,
-        "kernel32.dll",
-        "GetCurrentDirectoryA",
-        &[260, BUF],
-    );
+    let n = call(m, "kernel32.dll", "GetCurrentDirectoryA", &[260, BUF]);
     (n, read_cstr(m, BUF))
 }
 
@@ -91,10 +86,7 @@ fn last_error(m: &mut emu_core::Machine) -> u32 {
 #[test]
 fn kernel32_current_directory_and_full_path() {
     // Raiz do VFS num diretório temporário com subdiretórios reais.
-    let root = std::env::temp_dir().join(format!(
-        "mdg-emu-test-cwd-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("mdg-emu-test-cwd-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("data").join("levels")).unwrap();
     std::fs::create_dir_all(root.join("other")).unwrap();
@@ -255,12 +247,7 @@ fn kernel32_environment_block() {
     );
     assert_eq!(read_cstr(&m, BUF + 0x800), "42");
     assert_eq!(
-        call(
-            &mut m,
-            "kernel32.dll",
-            "SetEnvironmentVariableA",
-            &[BUF, 0]
-        ),
+        call(&mut m, "kernel32.dll", "SetEnvironmentVariableA", &[BUF, 0]),
         1
     );
     assert_eq!(
@@ -300,7 +287,9 @@ fn kernel32_environment_block() {
     let mut wraw = vec![0u8; 2048];
     m.mem.read(waddr, &mut wraw).unwrap();
     let units: Vec<u16> = wraw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let mut wentries: Vec<String> = Vec::new();
@@ -374,10 +363,7 @@ fn kernel32_misc_real() {
     );
 
     // IsBadCodePtr: mapeado → 0, não-mapeado → 1.
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "IsBadCodePtr", &[STACK]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "IsBadCodePtr", &[STACK]), 0);
     assert_eq!(
         call(&mut m, "kernel32.dll", "IsBadCodePtr", &[0x7000_0000]),
         1
@@ -396,34 +382,19 @@ fn kernel32_misc_real() {
     );
     assert_eq!(m.mem.read_u32(BUF).unwrap(), 259);
     assert_eq!(
-        call(
-            &mut m,
-            "kernel32.dll",
-            "GetExitCodeProcess",
-            &[0x1234, BUF]
-        ),
+        call(&mut m, "kernel32.dll", "GetExitCodeProcess", &[0x1234, BUF]),
         0
     );
     assert_eq!(last_error(&mut m), 6);
 
     // GetExitCodeThread: a thread principal (handle 0) está rodando → 259.
     assert_eq!(
-        call(
-            &mut m,
-            "kernel32.dll",
-            "GetExitCodeThread",
-            &[0, BUF]
-        ),
+        call(&mut m, "kernel32.dll", "GetExitCodeThread", &[0, BUF]),
         1
     );
     assert_eq!(m.mem.read_u32(BUF).unwrap(), 259);
     assert_eq!(
-        call(
-            &mut m,
-            "kernel32.dll",
-            "GetExitCodeThread",
-            &[0x9999, BUF]
-        ),
+        call(&mut m, "kernel32.dll", "GetExitCodeThread", &[0x9999, BUF]),
         0
     );
     assert_eq!(last_error(&mut m), 6);
@@ -433,18 +404,12 @@ fn kernel32_misc_real() {
         call(&mut m, "kernel32.dll", "SetThreadLocale", &[0x040C]),
         0x0409
     );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetThreadLocale", &[]),
-        0x040C
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetThreadLocale", &[]), 0x040C);
     assert_eq!(
         call(&mut m, "kernel32.dll", "SetThreadLocale", &[0x0409]),
         0x040C
     );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetThreadLocale", &[]),
-        0x0409
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetThreadLocale", &[]), 0x0409);
 
     // GetStartupInfoA: cb=68, desktop, display, flags.
     call(&mut m, "kernel32.dll", "GetStartupInfoA", &[BUF]);
@@ -456,7 +421,7 @@ fn kernel32_misc_real() {
     assert_eq!(m.mem.read_u32(BUF + 28).unwrap(), 768);
     assert_eq!(m.mem.read_u32(BUF + 44).unwrap(), 1); // STARTF_USESHOWWINDOW
     assert_eq!(m.mem.read_u32(BUF + 48).unwrap(), 1); // SW_SHOWNORMAL
-    // GetStartupInfoW: o mesmo, com o desktop em wide.
+                                                      // GetStartupInfoW: o mesmo, com o desktop em wide.
     call(&mut m, "kernel32.dll", "GetStartupInfoW", &[BUF]);
     assert_eq!(m.mem.read_u32(BUF).unwrap(), 68);
     let wdesktop = m.mem.read_u32(BUF + 8).unwrap();
@@ -560,10 +525,7 @@ fn kernel32_fls_pointer_metrics() {
     assert_eq!(call(&mut m, "kernel32.dll", "FlsAlloc", &[0]), fls);
     assert_eq!(call(&mut m, "kernel32.dll", "FlsFree", &[fls]), 1);
     // Índice fora da faixa: falha.
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "FlsSetValue", &[200, 1]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "FlsSetValue", &[200, 1]), 0);
 
     // Encode/DecodePointer: XOR com o cookie, round-trip exato.
     assert_eq!(
@@ -589,38 +551,17 @@ fn kernel32_fls_pointer_metrics() {
     );
 
     // GetSystemMetrics (kernel32): a tabela do user32.
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[0]),
-        1024
-    );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[1]),
-        768
-    );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[4]),
-        24
-    );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[16]),
-        1
-    );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[43]),
-        2
-    );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetSystemMetrics", &[99]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[0]), 1024);
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[1]), 768);
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[4]), 24);
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[16]), 1);
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[43]), 2);
+    assert_eq!(call(&mut m, "kernel32.dll", "GetSystemMetrics", &[99]), 0);
 }
 
 #[test]
 fn kernel32_sync_and_filetype() {
-    let root = std::env::temp_dir().join(format!(
-        "mdg-emu-test-ft-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("mdg-emu-test-ft-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("um_arquivo.txt"), b"conteudo").unwrap();
@@ -630,12 +571,7 @@ fn kernel32_sync_and_filetype() {
 
     // CreateEventA + SetEvent + ResetEvent (observado via WaitForSingleObject).
     write_cstr(&mut m, BUF, "MEU_EVENTO");
-    let ev = call(
-        &mut m,
-        "kernel32.dll",
-        "CreateEventA",
-        &[0, 1, 0, BUF],
-    );
+    let ev = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 1, 0, BUF]);
     assert_ne!(ev, 0);
     assert_eq!(
         call(&mut m, "kernel32.dll", "WaitForSingleObject", &[ev, 0]),
@@ -653,12 +589,7 @@ fn kernel32_sync_and_filetype() {
     );
 
     // ResetEvent num semáforo e num handle inválido: 0 + ERROR_INVALID_HANDLE.
-    let sem = call(
-        &mut m,
-        "kernel32.dll",
-        "CreateSemaphoreA",
-        &[0, 1, 5, 0],
-    );
+    let sem = call(&mut m, "kernel32.dll", "CreateSemaphoreA", &[0, 1, 5, 0]);
     assert_ne!(sem, 0);
     assert_eq!(call(&mut m, "kernel32.dll", "ResetEvent", &[sem]), 0);
     assert_eq!(last_error(&mut m), 6);
@@ -667,25 +598,16 @@ fn kernel32_sync_and_filetype() {
 
     // OpenEventA acha o evento pelo nome; nome inexistente falha.
     write_cstr(&mut m, BUF, "MEU_EVENTO");
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "OpenEventA", &[0, 0, BUF]),
-        ev
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "OpenEventA", &[0, 0, BUF]), ev);
     write_cstr(&mut m, BUF, "NAO_EXISTE");
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "OpenEventA", &[0, 0, BUF]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "OpenEventA", &[0, 0, BUF]), 0);
     assert_eq!(last_error(&mut m), 2);
 
     // GetFileType: std handle → CHAR (2), arquivo → DISK (1),
     // sync → UNKNOWN (0), inválido → 0 + ERROR_INVALID_HANDLE.
     let stdout = call(&mut m, "kernel32.dll", "GetStdHandle", &[0xFFFF_FFF5]);
     assert_eq!(stdout, 0xF000_0011);
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetFileType", &[stdout]),
-        2
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetFileType", &[stdout]), 2);
     write_cstr(&mut m, BUF, "um_arquivo.txt");
     let f = call(
         &mut m,
@@ -696,10 +618,7 @@ fn kernel32_sync_and_filetype() {
     assert_ne!(f, 0);
     assert_eq!(call(&mut m, "kernel32.dll", "GetFileType", &[f]), 1);
     assert_eq!(call(&mut m, "kernel32.dll", "GetFileType", &[ev]), 0);
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetFileType", &[0x9999]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetFileType", &[0x9999]), 0);
     assert_eq!(last_error(&mut m), 6);
 
     let _ = std::fs::remove_dir_all(&root);
@@ -715,7 +634,12 @@ fn kernel32_priorities_filters_matherr() {
         0x20
     );
     assert_eq!(
-        call(&mut m, "kernel32.dll", "SetPriorityClass", &[0xFFFF_FFFF, 0x80]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "SetPriorityClass",
+            &[0xFFFF_FFFF, 0x80]
+        ),
         1
     );
     assert_eq!(
@@ -723,7 +647,12 @@ fn kernel32_priorities_filters_matherr() {
         0x80
     );
     assert_eq!(
-        call(&mut m, "kernel32.dll", "SetPriorityClass", &[0xFFFF_FFFF, 0x999]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "SetPriorityClass",
+            &[0xFFFF_FFFF, 0x999]
+        ),
         0
     );
     assert_eq!(last_error(&mut m), 87);
@@ -734,18 +663,12 @@ fn kernel32_priorities_filters_matherr() {
     );
 
     // SetThreadPriority / GetThreadPriority (main thread = handle 0).
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetThreadPriority", &[0]),
-        0
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetThreadPriority", &[0]), 0);
     assert_eq!(
         call(&mut m, "kernel32.dll", "SetThreadPriority", &[0, 2]),
         1
     );
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "GetThreadPriority", &[0]),
-        2
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "GetThreadPriority", &[0]), 2);
     assert_eq!(
         call(&mut m, "kernel32.dll", "SetThreadPriority", &[0, 16]),
         0
@@ -760,11 +683,21 @@ fn kernel32_priorities_filters_matherr() {
     // SetUnhandledExceptionFilter devolve o anterior; sem filtro,
     // UnhandledExceptionFilter devolve EXCEPTION_CONTINUE_SEARCH (1).
     assert_eq!(
-        call(&mut m, "kernel32.dll", "SetUnhandledExceptionFilter", &[0x1234]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "SetUnhandledExceptionFilter",
+            &[0x1234]
+        ),
         0
     );
     assert_eq!(
-        call(&mut m, "kernel32.dll", "SetUnhandledExceptionFilter", &[0x5678]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "SetUnhandledExceptionFilter",
+            &[0x5678]
+        ),
         0x1234
     );
     // O filtro 0x5678 não é código válido — não o chamar; restaurar 0.
@@ -778,10 +711,7 @@ fn kernel32_priorities_filters_matherr() {
     );
 
     // __setusermatherr devolve o anterior.
-    assert_eq!(
-        call(&mut m, "msvcrt.dll", "__setusermatherr", &[0x1111]),
-        0
-    );
+    assert_eq!(call(&mut m, "msvcrt.dll", "__setusermatherr", &[0x1111]), 0);
     assert_eq!(
         call(&mut m, "msvcrt.dll", "__setusermatherr", &[0x2222]),
         0x1111
@@ -800,10 +730,7 @@ fn kernel32_priorities_filters_matherr() {
     );
 
     // SetHandleCount devolve o número pedido; CancelIo devolve 1.
-    assert_eq!(
-        call(&mut m, "kernel32.dll", "SetHandleCount", &[32]),
-        32
-    );
+    assert_eq!(call(&mut m, "kernel32.dll", "SetHandleCount", &[32]), 32);
     assert_eq!(call(&mut m, "kernel32.dll", "CancelIo", &[0]), 1);
 }
 
@@ -825,24 +752,44 @@ fn kernel32_locale_and_virtual_memory() {
     assert_eq!(read(&m), "Sunday");
     // LOCALE_S1159 (0x28) = "AM", LOCALE_S2359 (0x29) = "PM".
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x28, out, 64]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x28, out, 64]
+        ),
         3
     );
     assert_eq!(read(&m), "AM");
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x29, out, 64]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x29, out, 64]
+        ),
         3
     );
     assert_eq!(read(&m), "PM");
     // LOCALE_SCURRENCY (0x14) = "$", LOCALE_SSHORTDATE (0x1F) = "M/d/yyyy",
     // LOCALE_STIMEFORMAT (0x1003) = "h:mm:ss tt".
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x14, out, 64]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x14, out, 64]
+        ),
         2
     );
     assert_eq!(read(&m), "$");
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x1F, out, 64]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x1F, out, 64]
+        ),
         9
     );
     assert_eq!(read(&m), "M/d/yyyy");
@@ -859,14 +806,24 @@ fn kernel32_locale_and_virtual_memory() {
     // Buffer curto: 0 + ERROR_INSUFFICIENT_BUFFER, nada escrito.
     m.mem.write(SCRATCH, b"XXXX\0").unwrap();
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x2A, out, 4]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x2A, out, 4]
+        ),
         0
     );
     assert_eq!(last_error(&mut m), 122);
     assert_eq!(read(&m), "XXXX");
     // cchData = 0 devolve o tamanho necessário (incl. NUL).
     assert_eq!(
-        call(&mut m, "kernel32.dll", "GetLocaleInfoA", &[0x0409, 0x2A, 0, 0]),
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetLocaleInfoA",
+            &[0x0409, 0x2A, 0, 0]
+        ),
         7
     );
 
@@ -884,12 +841,7 @@ fn kernel32_locale_and_virtual_memory() {
     assert_eq!(m.mem.read_u32(old_ptr).unwrap(), 0x04); // era PAGE_READWRITE
     let mbi = SCRATCH + 0x100;
     assert_eq!(
-        call(
-            &mut m,
-            "kernel32.dll",
-            "VirtualQuery",
-            &[STACK, mbi, 28]
-        ),
+        call(&mut m, "kernel32.dll", "VirtualQuery", &[STACK, mbi, 28]),
         28
     );
     assert_eq!(m.mem.read_u32(mbi).unwrap(), STACK & !0xFFF); // BaseAddress
@@ -897,7 +849,7 @@ fn kernel32_locale_and_virtual_memory() {
     assert_eq!(m.mem.read_u32(mbi + 16).unwrap(), 0x1000); // MEM_COMMIT
     assert_eq!(m.mem.read_u32(mbi + 20).unwrap(), 0x02); // Protect
     assert_eq!(m.mem.read_u32(mbi + 24).unwrap(), 0x20000); // MEM_PRIVATE
-    // Segunda proteção: a antiga lida de volta é a que foi pedida.
+                                                            // Segunda proteção: a antiga lida de volta é a que foi pedida.
     assert_eq!(
         call(
             &mut m,

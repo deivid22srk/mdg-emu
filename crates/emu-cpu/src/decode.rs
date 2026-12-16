@@ -206,11 +206,19 @@ pub enum Insn {
         reverse: bool,
     },
     /// `cmpxchg r/m, r` (0F B0/B1): compara AL/AX/EAX com o destino.
-    Cmpxchg { dst: Operand, src: Operand },
+    Cmpxchg {
+        dst: Operand,
+        src: Operand,
+    },
     /// `xadd r/m, r` (0F C0/C1).
-    Xadd { dst: Operand, src: Operand },
+    Xadd {
+        dst: Operand,
+        src: Operand,
+    },
     /// `cmpxchg8b m64` (0F C7 /1): compara EDX:EAX com a memória.
-    Cmpxchg8b { mem: MemOperand },
+    Cmpxchg8b {
+        mem: MemOperand,
+    },
     /// `bswap r32` (0F C8–CF): troca de endian (sempre 32 bits; o prefixo
     /// 66 é ignorado).
     Bswap(u8),
@@ -1504,19 +1512,9 @@ fn decode_sse(
             };
             let imm = d.u8()?;
             if p66 {
-                Sse::Shufpd {
-                    dst,
-                    src,
-                    mem,
-                    imm,
-                }
+                Sse::Shufpd { dst, src, mem, imm }
             } else {
-                Sse::Shufps {
-                    dst,
-                    src,
-                    mem,
-                    imm,
-                }
+                Sse::Shufps { dst, src, mem, imm }
             }
         }
         // `punpcklqdq`/`punpckhqdq` (`66 0F 6C/6D`, 128 bits).
@@ -1784,7 +1782,7 @@ fn decode_sse(
                 dst,
                 src,
                 mem,
-                high: matches!(op2, 0x68 | 0x69 | 0x6A),
+                high: matches!(op2, 0x68..=0x6A),
                 size: if matches!(op2, 0x60 | 0x68) {
                     1
                 } else if matches!(op2, 0x61 | 0x69) {
@@ -1844,7 +1842,7 @@ fn decode_sse(
             mmx: false,
         })?,
         // `psubb/w/d/q` MMX (`0F F8/F9/FA/FB` sem `66`, 64 bits).
-        0xF8 | 0xF9 | 0xFA | 0xFB => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
+        0xF8..=0xFB => sse_bin1(op2, d, regs, |dst, src, mem| Sse::Psub {
             dst,
             src,
             mem,
@@ -1908,7 +1906,7 @@ fn decode_sse(
             mmx: !p66,
         })?,
         // `psllw`/`pslld`/`psllq` por registrador (`0F F1/F2/F3`).
-        0xF1 | 0xF2 | 0xF3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
+        0xF1..=0xF3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
             dst,
             src,
             mem,
@@ -2028,7 +2026,7 @@ fn decode_sse(
         // (não existe `psraq`) — o código anterior decodificava
         // `/3` como `psra` de 64 bits (errado) — e `/7` não existia.
         // O destino é sempre um registrador (mod=3).
-        0x71 | 0x72 | 0x73 => {
+        0x71..=0x73 => {
             let m = d.u8()?;
             if m >> 6 != 3 {
                 return Ok(None);
@@ -2043,8 +2041,8 @@ fn decode_sse(
                 }));
             }
             let op = match reg {
-                2 => 0u8, // psrl
-                6 => 2u8, // psll
+                2 => 0u8,                // psrl
+                6 => 2u8,                // psll
                 4 if op2 != 0x73 => 1u8, // psra (71/72)
                 _ => return Ok(None),
             };
@@ -2097,7 +2095,7 @@ fn decode_sse(
         }
         // `psrlw`/`psrld`/`psrlq` por registrador (`0F D1/D2/D3`):
         // o count é o valor de 64 bits da fonte.
-        0xD1 | 0xD2 | 0xD3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
+        0xD1..=0xD3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::PshiftReg {
             dst,
             src,
             mem,
@@ -2339,7 +2337,7 @@ fn decode_sse(
                 // (LFENCE /5, MFENCE /6, SFENCE /7); FXSAVE/FXRSTOR e
                 // LDMXCSR/STMXCSR com mod=3 são #UD.
                 match reg {
-                    5 | 6 | 7 => Sse::Fence,
+                    5..=7 => Sse::Fence,
                     _ => return Err(DecodeError::Unknown),
                 }
             } else {
@@ -3085,9 +3083,29 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                     // 96 97 9A 9E A0 A4 A6 A7 AA AE B0 B4 B6 B7 BB BF.
                     if !matches!(
                         suffix,
-                        0x0C | 0x0D | 0x1C | 0x1D | 0x8A | 0x8E | 0x90 | 0x94 | 0x96 | 0x97
-                            | 0x9A | 0x9E | 0xA0 | 0xA4 | 0xA6 | 0xA7 | 0xAA | 0xAE | 0xB0
-                            | 0xB4 | 0xB6 | 0xB7 | 0xBB | 0xBF
+                        0x0C | 0x0D
+                            | 0x1C
+                            | 0x1D
+                            | 0x8A
+                            | 0x8E
+                            | 0x90
+                            | 0x94
+                            | 0x96
+                            | 0x97
+                            | 0x9A
+                            | 0x9E
+                            | 0xA0
+                            | 0xA4
+                            | 0xA6
+                            | 0xA7
+                            | 0xAA
+                            | 0xAE
+                            | 0xB0
+                            | 0xB4
+                            | 0xB6
+                            | 0xB7
+                            | 0xBB
+                            | 0xBF
                     ) {
                         return Err(DecodeError::Unknown);
                     }

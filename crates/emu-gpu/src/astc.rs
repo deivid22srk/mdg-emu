@@ -83,6 +83,8 @@ fn write_bits(block: &mut [u8; 16], value: u32, pos: usize, n: usize) {
 }
 
 /// Lê `n` bits (LSB-first) da posição absoluta `pos`.
+/// Reservado para os CEMs de índice par (dual-plane) não cobertos hoje.
+#[allow(dead_code)]
 fn read_bits(block: &[u8; 16], pos: usize, n: usize) -> u32 {
     let mut v = 0u32;
     for i in 0..n {
@@ -137,9 +139,7 @@ fn decode_trits(t: u32) -> [u32; 5] {
 /// duplicados, qualquer um serve). Custo: ≤256 decodificações triviais
 /// por grupo de 5 valores, sem alocação.
 fn pack_trits(trits: [u32; 5]) -> u32 {
-    (0..256u32)
-        .find(|&t| decode_trits(t) == trits)
-        .unwrap_or(0)
+    (0..256u32).find(|&t| decode_trits(t) == trits).unwrap_or(0)
 }
 
 /// Desquantização de endpoint do range 0..191 para 0..255 (fórmula da
@@ -204,10 +204,12 @@ fn write_endpoint_stream_191(block: &mut [u8; 16], start: usize, values: &[u32])
 }
 
 fn dist2(a: [u8; 4], b: [u8; 4], channels: usize) -> i32 {
-    (0..channels).map(|c| {
-        let d = a[c] as i32 - b[c] as i32;
-        d * d
-    }).sum()
+    (0..channels)
+        .map(|c| {
+            let d = a[c] as i32 - b[c] as i32;
+            d * d
+        })
+        .sum()
 }
 
 /// Codifica 16 texels RGBA (ordem raster dentro do bloco) num bloco
@@ -247,8 +249,8 @@ pub fn encode_rgba_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
         (CEM_RGBA_DIRECT, dec, st)
     } else {
         let mut dec = endpoints;
-        for e in 0..2 {
-            dec[e][3] = 255;
+        for ep in &mut dec {
+            ep[3] = 255;
         }
         let st = [
             [dec[0][0] as u32, dec[0][1] as u32, dec[0][2] as u32, 255],
@@ -304,10 +306,14 @@ pub fn encode_rgba_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
 
     // Endpoints a partir do bit 17, interleaving e0,e1 por componente.
     let order: [u32; 8] = [
-        stored[0][0], stored[1][0],
-        stored[0][1], stored[1][1],
-        stored[0][2], stored[1][2],
-        stored[0][3], stored[1][3],
+        stored[0][0],
+        stored[1][0],
+        stored[0][1],
+        stored[1][1],
+        stored[0][2],
+        stored[1][2],
+        stored[0][3],
+        stored[1][3],
     ];
     if cem == CEM_RGB_DIRECT {
         for (i, &v) in order[..6].iter().enumerate() {
@@ -379,14 +385,25 @@ pub fn decode_bc_block(format: TextureFormat, blk: &[u8]) -> Option<[[u8; 4]; 16
         let (a0, a1) = (blk[0] as u32, blk[1] as u32);
         alpha8 = if a0 > a1 {
             [
-                a0 as u8, ((6 * a0 + a1) / 7) as u8, ((5 * a0 + 2 * a1) / 7) as u8,
-                ((4 * a0 + 3 * a1) / 7) as u8, ((3 * a0 + 4 * a1) / 7) as u8,
-                ((2 * a0 + 5 * a1) / 7) as u8, ((a0 + 6 * a1) / 7) as u8, a1 as u8,
+                a0 as u8,
+                ((6 * a0 + a1) / 7) as u8,
+                ((5 * a0 + 2 * a1) / 7) as u8,
+                ((4 * a0 + 3 * a1) / 7) as u8,
+                ((3 * a0 + 4 * a1) / 7) as u8,
+                ((2 * a0 + 5 * a1) / 7) as u8,
+                ((a0 + 6 * a1) / 7) as u8,
+                a1 as u8,
             ]
         } else {
             [
-                a0 as u8, ((4 * a0 + a1) / 5) as u8, ((3 * a0 + 2 * a1) / 5) as u8,
-                ((2 * a0 + 3 * a1) / 5) as u8, ((a0 + 4 * a1) / 5) as u8, a1 as u8, 0, 255,
+                a0 as u8,
+                ((4 * a0 + a1) / 5) as u8,
+                ((3 * a0 + 2 * a1) / 5) as u8,
+                ((2 * a0 + 3 * a1) / 5) as u8,
+                ((a0 + 4 * a1) / 5) as u8,
+                a1 as u8,
+                0,
+                255,
             ]
         };
     }
@@ -397,11 +414,16 @@ pub fn decode_bc_block(format: TextureFormat, blk: &[u8]) -> Option<[[u8; 4]; 16
         let a = match format {
             TextureFormat::Dxt3 => {
                 let byte = blk[texel / 2];
-                let nib = if texel % 2 == 0 { byte & 0xF } else { byte >> 4 };
+                let nib = if texel % 2 == 0 {
+                    byte & 0xF
+                } else {
+                    byte >> 4
+                };
                 nib * 17
             }
             TextureFormat::Dxt5 => {
-                let bits = u64::from_le_bytes([blk[2], blk[3], blk[4], blk[5], blk[6], blk[7], 0, 0]);
+                let bits =
+                    u64::from_le_bytes([blk[2], blk[3], blk[4], blk[5], blk[6], blk[7], 0, 0]);
                 alpha8[((bits >> (3 * texel)) & 7) as usize]
             }
             _ => alphas[ci],
@@ -511,26 +533,31 @@ mod tests {
             ((block[p / 8] >> (p % 8)) & 1) as u32
         };
         let mut weights = [0i32; 16];
-        for i in 0..16 {
+        for (i, w) in weights.iter_mut().enumerate() {
             let mut v = 0u32;
             for k in 0..3 {
                 v |= stream_bit(3 * i + k) << k;
             }
-            weights[i] = WEIGHT_UNQ_3BIT[v as usize];
+            *w = WEIGHT_UNQ_3BIT[v as usize];
         }
 
         // Endpoints desquantizados (0..255 por canal).
         let endpoints: [[u8; 4]; 2] = if cem == CEM_RGB_DIRECT {
             let mut v = [0u32; 6];
-            for i in 0..6 {
-                v[i] = read_bits(block, 17 + 8 * i, 8);
+            for (i, slot) in v.iter_mut().enumerate() {
+                *slot = read_bits(block, 17 + 8 * i, 8);
             }
             let s0: u32 = v[0] + v[2] + v[4];
             let s1: u32 = v[1] + v[3] + v[5];
             if s1 >= s0 {
-                [[v[0] as u8, v[2] as u8, v[4] as u8, 255], [v[1] as u8, v[3] as u8, v[5] as u8, 255]]
+                [
+                    [v[0] as u8, v[2] as u8, v[4] as u8, 255],
+                    [v[1] as u8, v[3] as u8, v[5] as u8, 255],
+                ]
             } else {
-                let bc = |r: u32, g: u32, b: u32| [((r + b) >> 1) as u8, ((g + b) >> 1) as u8, b as u8, 255];
+                let bc = |r: u32, g: u32, b: u32| {
+                    [((r + b) >> 1) as u8, ((g + b) >> 1) as u8, b as u8, 255]
+                };
                 let e0 = bc(v[1], v[3], v[5]);
                 let e1 = bc(v[0], v[2], v[4]);
                 [e0, e1]
@@ -596,7 +623,8 @@ mod tests {
             assert!(
                 e <= tol,
                 "{what}: canal {c} got {} want {} (tol {tol})",
-                got[c], want[c]
+                got[c],
+                want[c]
             );
         }
     }
@@ -654,11 +682,15 @@ mod tests {
         }
         blk[4..8].copy_from_slice(&idx.to_le_bytes());
         let got = decode_astc_block(&transcode_bc_block(Dxt1, &blk).unwrap());
-        for texel in 0..16 {
+        for (texel, g) in got.iter().enumerate() {
             if texel % 2 == 1 {
-                assert!(got[texel][3] < 80, "texel {texel} deveria ser transparente-ish, alfa={}", got[texel][3]);
+                assert!(
+                    g[3] < 80,
+                    "texel {texel} deveria ser transparente-ish, alfa={}",
+                    g[3]
+                );
             } else {
-                assert!(got[texel][3] > 200, "texel {texel} opaco, alfa={}", got[texel][3]);
+                assert!(g[3] > 200, "texel {texel} opaco, alfa={}", g[3]);
             }
         }
     }
@@ -706,9 +738,7 @@ mod tests {
         // Verde sólido, alfa 255 na metade esquerda e 0 na direita
         // (nibbles 15/0).
         let mut blk = [0u8; 16];
-        for i in 0..8 {
-            blk[i] = 0x0F; // texel par=15 (esq), ímpar=0 — refinado abaixo
-        }
+        blk[..8].fill(0x0F); // texel par=15 (esq), ímpar=0 — refinado abaixo
         for texel in 0..16 {
             let col = texel % 4;
             let nib: u8 = if col < 2 { 15 } else { 0 };
@@ -742,7 +772,7 @@ mod tests {
     fn imagem_bgra_tamanho_e_borda() {
         // 5×3 BGRA → 2×1 blocos = 32 bytes; cor sólida azul opaca.
         let mut data = vec![0u8; 5 * 3 * 4];
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[255, 0, 0, 255]); // BGRA azul
         }
         let astc = transcode_bgra_image(&data, 20, 5, 3);
@@ -789,6 +819,9 @@ mod tests {
         let (astc, _) = transcode_bc_image(Dxt5, &data, 64 * 16 / 4 * 4, 256, 256);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         assert_eq!(astc.len(), 4096 * 16);
-        eprintln!("[astc-test] 256x256 DXT5 (4096 blocos): {ms:.1} ms ({:.2} us/bloco)", ms * 1000.0 / 4096.0);
+        eprintln!(
+            "[astc-test] 256x256 DXT5 (4096 blocos): {ms:.1} ms ({:.2} us/bloco)",
+            ms * 1000.0 / 4096.0
+        );
     }
 }

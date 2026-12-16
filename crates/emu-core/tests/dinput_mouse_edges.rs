@@ -66,9 +66,9 @@ fn write_mouse_format(m: &mut emu_core::Machine) -> u32 {
     m.memory_write_u32(FMT_ADDR + 16, 4).unwrap();
     m.memory_write_u32(FMT_ADDR + 20, OBJ_ADDR).unwrap();
     let objects = [
-        (0u32, 0x01u32),            // DIMOFS_X, DIDFT_RELAXIS
-        (DIMOFS_Z, 0x01),           // DIMOFS_Z, DIDFT_RELAXIS
-        (DIMOFS_BUTTON0, 0x0C),     // DIDFT_BUTTON
+        (0u32, 0x01u32),        // DIMOFS_X, DIDFT_RELAXIS
+        (DIMOFS_Z, 0x01),       // DIMOFS_Z, DIDFT_RELAXIS
+        (DIMOFS_BUTTON0, 0x0C), // DIDFT_BUTTON
         (DIMOFS_BUTTON1, 0x0C),
     ];
     for (i, (ofs, ty)) in objects.iter().enumerate() {
@@ -83,7 +83,9 @@ fn write_mouse_format(m: &mut emu_core::Machine) -> u32 {
 
 fn set_data_format(m: &mut emu_core::Machine, this: u32, fmt: u32) -> u32 {
     let args: [u32; 8] = [fmt, 0, 0, 0, 0, 0, 0, 0];
-    emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 11, this, &args).unwrap().0
+    emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 11, this, &args)
+        .unwrap()
+        .0
 }
 
 /// `SetProperty(DIPROP_BUFFERSIZE)` (DIPH_DEVICE).
@@ -97,14 +99,15 @@ fn set_buffersize(m: &mut emu_core::Machine, this: u32, size: u32) -> u32 {
     m.memory_write_u32(STATE_ADDR + 12, 0).unwrap();
     m.memory_write_u32(STATE_ADDR + 16, size).unwrap();
     let args: [u32; 8] = [GUID_ADDR, STATE_ADDR, 0, 0, 0, 0, 0, 0];
-    emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 6, this, &args).unwrap().0
+    emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 6, this, &args)
+        .unwrap()
+        .0
 }
 
 fn get_device_data(m: &mut emu_core::Machine, this: u32, want: u32) -> (u32, u32) {
     m.memory_write_u32(COUNT_ADDR, want).unwrap();
     let args: [u32; 8] = [16, DATA_ADDR, COUNT_ADDR, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 10, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 10, this, &args).unwrap();
     // O segundo elemento do dispatch é o nº de args de pilha, não o nº de
     // eventos — a contagem real é escrita de volta em `pdwInOut`.
     (ret, count_out(m))
@@ -124,8 +127,7 @@ fn count_out(m: &emu_core::Machine) -> u32 {
 
 fn get_device_state(m: &mut emu_core::Machine, this: u32) -> [u8; 20] {
     let args: [u32; 8] = [20, STATE_ADDR, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
     assert_eq!(ret, 0);
     let mut buf = [0u8; 20];
     for (i, b) in buf.iter_mut().enumerate() {

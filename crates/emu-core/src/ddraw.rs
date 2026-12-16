@@ -141,7 +141,6 @@ const E_POINTER: u32 = 0x8000_4003;
 
 /// Slots de `data` do `IDirectDraw7`: [0]=hwnd do SetCooperativeLevel,
 /// [1]=flags, [2]=largura do SetDisplayMode, [3]=altura, [4]=bpp.
-
 /// Cria um objeto `IDirectDraw7` no registro COM (display primário virtual).
 pub fn create_direct_draw(ctx: &mut dyn HleContext) -> Address {
     ctx.create_com("IDirectDraw7", IDIRECTDRAW7, &[0; 8])
@@ -160,11 +159,7 @@ pub fn create_direct_draw(ctx: &mut dyn HleContext) -> Address {
 /// O retorno do callback segue o contrato real: `DDENUMRET_OK` (1)
 /// continua, `DDENUMRET_CANCEL` (0) para — com um só dispositivo só
 /// importa para não chamar duas vezes.
-pub fn enumerate(
-    ctx: &mut dyn HleContext,
-    wide: bool,
-    _ex: bool,
-) -> EmuResult<u32> {
+pub fn enumerate(ctx: &mut dyn HleContext, wide: bool, _ex: bool) -> EmuResult<u32> {
     let callback = ctx.arg32(0)?;
     let context = ctx.arg32(1)?;
     if callback == 0 {
@@ -204,7 +199,12 @@ fn write_wide(ctx: &mut dyn HleContext, s: &str) -> Address {
 /// `IUnknown::QueryInterface` mínimo: aceita IUnknown + a IID primária
 /// do kind (e `riid == 0`, a leniência usada no resto do emulador);
 /// qualquer outra IID é `E_NOINTERFACE` com `*ppv = NULL`.
-fn query_interface(m: &mut Machine, kind: &str, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
+fn query_interface(
+    m: &mut Machine,
+    kind: &str,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
     let riid = args[0];
     let out = args[1];
     let mut guid = [0u8; 16];
@@ -411,15 +411,15 @@ fn dispatch_ddraw7(
         }
         // Slots restantes com assinatura conhecida: E_NOTIMPL com a
         // contagem certa para não desbalancear a pilha do chamador.
-        3 => Ok((E_NOTIMPL, 0)),             // Compact()
-        8 => Ok((E_NOTIMPL, 4)),             // EnumDisplayModes(flags, desc, ctx, cb)
-        9 => Ok((E_NOTIMPL, 4)),             // EnumSurfaces(flags, desc, ctx, cb)
-        10 => Ok((E_NOTIMPL, 0)),            // FlipToGDI()
-        12 => Ok((E_NOTIMPL, 1)),            // GetDisplayMode(desc)
-        13 => Ok((E_NOTIMPL, 2)),            // GetFourCCCodes(count, codes)
-        19 => Ok((E_NOTIMPL, 1)),            // Initialize(guid)
-        20 => Ok((DD_OK, 0)),                // RestoreAllSurfaces() — nada a restaurar
-        23 => Ok((DD_OK, 0)),                // WaitForVerticalBlank() — retorno imediato
+        3 => Ok((E_NOTIMPL, 0)),  // Compact()
+        8 => Ok((E_NOTIMPL, 4)),  // EnumDisplayModes(flags, desc, ctx, cb)
+        9 => Ok((E_NOTIMPL, 4)),  // EnumSurfaces(flags, desc, ctx, cb)
+        10 => Ok((E_NOTIMPL, 0)), // FlipToGDI()
+        12 => Ok((E_NOTIMPL, 1)), // GetDisplayMode(desc)
+        13 => Ok((E_NOTIMPL, 2)), // GetFourCCCodes(count, codes)
+        19 => Ok((E_NOTIMPL, 1)), // Initialize(guid)
+        20 => Ok((DD_OK, 0)),     // RestoreAllSurfaces() — nada a restaurar
+        23 => Ok((DD_OK, 0)),     // WaitForVerticalBlank() — retorno imediato
         _ => Ok((E_NOTIMPL, 0)),
     }
 }

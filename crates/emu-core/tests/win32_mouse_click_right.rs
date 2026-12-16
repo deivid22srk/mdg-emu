@@ -36,10 +36,7 @@ fn call(m: &mut emu_core::Machine, dll: &str, name: &str, args: &[u32]) -> u32 {
 fn right_and_middle_click_targets_fire() {
     std::env::remove_var("EMU_AUTOENTER");
     // Esquerdo no formato antigo (sem button), direito e meio no novo.
-    std::env::set_var(
-        "EMU_MOUSE_CLICK",
-        "100,200,1;300,200,1,0,1;500,200,1,0,2",
-    );
+    std::env::set_var("EMU_MOUSE_CLICK", "100,200,1;300,200,1,0,1;500,200,1,0,2");
     let mut m = emu_core::Machine::new().unwrap();
     m.mem
         .map_region(

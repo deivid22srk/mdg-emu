@@ -51,8 +51,7 @@ pub const CLSID_FILTER_GRAPH: [u8; 16] = [
 
 /// IID_IUnknown = {00000000-0000-0000-C000-000000000046}.
 pub const IID_IUNKNOWN: [u8; 16] = [
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x46,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
 
 /// IID_IFilterGraph = {56A8689F-0AD4-11CE-B03A-0020AF0BA770}.
@@ -107,8 +106,7 @@ pub const IID_IMEDIASEEKING: [u8; 16] = [
 
 /// IID_IMediaPosition = {56A868B2-0AD4-11CE-B03A-0020AF0BA770}.
 pub const IID_IMEDIAPOSITION: [u8; 16] = [
-    0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11, 0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7,
-    0x70,
+    0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11, 0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70,
 ];
 
 // ---- HRESULTs / eventos ----
@@ -429,12 +427,20 @@ pub fn create_filter_graph(ctx: &mut dyn HleContext) -> (Address, u32) {
     }
     if riid == IID_IGRAPHBUILDER || riid == IID_IUNKNOWN || riid == IID_IFILTERGRAPH {
         log("CoCreateInstance(CLSID_FilterGraph) -> IGraphBuilder (S_OK)");
-        (ctx.create_com("IGraphBuilder", IGRAPHBUILDER, &[0; 4]), S_OK)
+        (
+            ctx.create_com("IGraphBuilder", IGRAPHBUILDER, &[0; 4]),
+            S_OK,
+        )
     } else if riid == IID_IFILTERGRAPH2 {
         log("CoCreateInstance(CLSID_FilterGraph) -> IFilterGraph2 (S_OK)");
-        (ctx.create_com("IFilterGraph2", IFILTERGRAPH2, &[0; 4]), S_OK)
+        (
+            ctx.create_com("IFilterGraph2", IFILTERGRAPH2, &[0; 4]),
+            S_OK,
+        )
     } else {
-        log(&format!("CoCreateInstance(CLSID_FilterGraph) riid={riid:02x?} -> E_NOINTERFACE"));
+        log(&format!(
+            "CoCreateInstance(CLSID_FilterGraph) riid={riid:02x?} -> E_NOINTERFACE"
+        ));
         (0, E_NOINTERFACE)
     }
 }
@@ -485,12 +491,7 @@ pub fn dispatch(
 /// interfaces que o grafo expõe (`IMediaControl`, `IMediaEvent`,
 /// `IMediaEventEx`, `IVideoWindow`, `IBasicVideo`, `IMediaSeeking`).
 /// Qualquer outro `riid` devolve `E_NOINTERFACE` (e escreve 0 no `ppv`).
-fn query_interface(
-    m: &mut Machine,
-    kind: &str,
-    this: Address,
-    args: &[u32; 8],
-) -> EmuResult<u32> {
+fn query_interface(m: &mut Machine, kind: &str, this: Address, args: &[u32; 8]) -> EmuResult<u32> {
     let riid_ptr = args[0];
     let out = args[1];
     let mut guid = [0u8; 16];
@@ -565,7 +566,9 @@ fn query_interface(
     if out != 0 {
         m.memory_write_u32(out, 0)?;
     }
-    log(&format!("{kind}::QueryInterface riid={guid:02x?} -> E_NOINTERFACE"));
+    log(&format!(
+        "{kind}::QueryInterface riid={guid:02x?} -> E_NOINTERFACE"
+    ));
     Ok(E_NOINTERFACE)
 }
 
@@ -611,13 +614,13 @@ pub fn method_nargs(kind: &str, index: usize) -> u32 {
             _ => method_nargs("IGraphBuilder", index),
         },
         "IMediaControl" => match index {
-            3 => 1, // GetTypeInfoCount
-            4 => 3, // GetTypeInfo
-            5 => 5, // GetIDsOfNames
-            6 => 8, // Invoke
-            7 => 0, // Run
-            8 => 0, // Pause
-            9 => 0, // Stop
+            3 => 1,  // GetTypeInfoCount
+            4 => 3,  // GetTypeInfo
+            5 => 5,  // GetIDsOfNames
+            6 => 8,  // Invoke
+            7 => 0,  // Run
+            8 => 0,  // Pause
+            9 => 0,  // Stop
             10 => 2, // GetState
             11 => 1, // RenderFile
             12 => 2, // AddSourceFilter
@@ -627,13 +630,13 @@ pub fn method_nargs(kind: &str, index: usize) -> u32 {
             _ => 0,
         },
         "IMediaEvent" | "IMediaEventEx" => match index {
-            3 => 1, // GetTypeInfoCount
-            4 => 3, // GetTypeInfo
-            5 => 5, // GetIDsOfNames
-            6 => 8, // Invoke
-            7 => 1, // GetEventHandle
-            8 => 4, // GetEvent
-            9 => 2, // WaitForCompletion
+            3 => 1,  // GetTypeInfoCount
+            4 => 3,  // GetTypeInfo
+            5 => 5,  // GetIDsOfNames
+            6 => 8,  // Invoke
+            7 => 1,  // GetEventHandle
+            8 => 4,  // GetEvent
+            9 => 2,  // WaitForCompletion
             10 => 1, // CancelDefaultHandling
             11 => 1, // RestoreDefaultHandling
             12 => 3, // FreeEventParams
@@ -905,7 +908,10 @@ fn video_window(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) 
         3..=6 => idispatch(m, index, args),
         29 => {
             // put_Owner(hwnd): o jogo ancora o vídeo na janela dele.
-            log(&format!("IVideoWindow::put_Owner(hwnd=0x{:08x}) -> S_OK", args[0]));
+            log(&format!(
+                "IVideoWindow::put_Owner(hwnd=0x{:08x}) -> S_OK",
+                args[0]
+            ));
             Ok(S_OK)
         }
         39 => {
@@ -922,7 +928,7 @@ fn video_window(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) 
             write_zero_out(m, args[0]);
             Ok(S_OK)
         }
-        40 | 41 | 42 | 43 => {
+        40..=43 => {
             // GetWindowPosition / GetMinIdealImageSize /
             // GetMaxIdealImageSize / GetRestorePosition: 4 ou 2 outs, 0.
             for a in args.iter().take(4) {
@@ -1066,9 +1072,8 @@ fn dshow_f64_set(m: &mut Machine, this: Address, slot: usize, v: f64) {
 /// (OATRUE = -1), 11 canSeekBackward (OATRUE = -1).
 fn media_position(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<u32> {
     // Um REFTIME passado por valor na pilha ocupa 2 dwords (low, high).
-    let arg_f64 = |i: usize| -> f64 {
-        f64::from_bits((args[i] as u64) | ((args[i + 1] as u64) << 32))
-    };
+    let arg_f64 =
+        |i: usize| -> f64 { f64::from_bits((args[i] as u64) | ((args[i + 1] as u64) << 32)) };
     let write_f64 = |m: &mut Machine, addr: u32, v: f64| {
         if addr != 0 {
             let _ = m.memory_write_buf(addr, &v.to_le_bytes());
@@ -1162,18 +1167,54 @@ mod tests {
 
     #[test]
     fn guids_decodificam_certo() {
-        assert_eq!(guid_string(&CLSID_FILTER_GRAPH), "e436ebb3-524f-11ce-9f53-0020af0ba770");
-        assert_eq!(guid_string(&IID_IUNKNOWN), "00000000-0000-0000-c000-000000000046");
-        assert_eq!(guid_string(&IID_IFILTERGRAPH), "56a8689f-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IFILTERGRAPH2), "36b73882-c2c8-11cf-8b46-00805f6cef60");
-        assert_eq!(guid_string(&IID_IGRAPHBUILDER), "56a868a9-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIACONTROL), "56a868b1-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIAEVENT), "56a868b6-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIAEVENTEX), "56a868c0-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IVIDEOWINDOW), "56a868b4-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IBASICVIDEO), "56a868b5-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IBASICAUDIO), "56a868b3-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIASEEKING), "36b73880-c2c8-11cf-8b46-00805f6cef60");
+        assert_eq!(
+            guid_string(&CLSID_FILTER_GRAPH),
+            "e436ebb3-524f-11ce-9f53-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IUNKNOWN),
+            "00000000-0000-0000-c000-000000000046"
+        );
+        assert_eq!(
+            guid_string(&IID_IFILTERGRAPH),
+            "56a8689f-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IFILTERGRAPH2),
+            "36b73882-c2c8-11cf-8b46-00805f6cef60"
+        );
+        assert_eq!(
+            guid_string(&IID_IGRAPHBUILDER),
+            "56a868a9-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIACONTROL),
+            "56a868b1-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIAEVENT),
+            "56a868b6-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIAEVENTEX),
+            "56a868c0-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IVIDEOWINDOW),
+            "56a868b4-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IBASICVIDEO),
+            "56a868b5-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IBASICAUDIO),
+            "56a868b3-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIASEEKING),
+            "36b73880-c2c8-11cf-8b46-00805f6cef60"
+        );
         assert_eq!(
             guid_string(&IID_IMEDIAPOSITION),
             "56a868b2-0ad4-11ce-b03a-0020af0ba770"

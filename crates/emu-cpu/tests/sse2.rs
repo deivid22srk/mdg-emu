@@ -204,10 +204,7 @@ fn cmppd_e_cmpsd() {
         regs_with(xmm01(d2(1.0, 2.0), d2(1.0, 3.0)), [0; 8], 0),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0]
-    );
+    assert_eq!(regs.xmm[0], [0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0]);
     // cmppd UNORD com NaN no double alto.
     let code = [0x66, 0x0F, 0xC2, 0xC1, 0x03];
     let (regs, _) = run_seq(
@@ -226,10 +223,7 @@ fn cmppd_e_cmpsd() {
         1,
     );
     let hi = f64w(100.0);
-    assert_eq!(
-        regs.xmm[0],
-        [0xFFFF_FFFF, 0xFFFF_FFFF, hi[0], hi[1]]
-    );
+    assert_eq!(regs.xmm[0], [0xFFFF_FFFF, 0xFFFF_FFFF, hi[0], hi[1]]);
 }
 
 #[test]
@@ -255,10 +249,7 @@ fn cvtps2pd_e_cvtpd2ps() {
         regs_with(xmm01([0xDEAD_BEEF; 4], d2(1.5, -2.5)), [0; 8], 0),
         1,
     );
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(1.5), f32b(-2.5), 0, 0]
-    );
+    assert_eq!(regs.xmm[0], [f32b(1.5), f32b(-2.5), 0, 0]);
 }
 
 #[test]
@@ -268,11 +259,7 @@ fn cvtss2sd_e_cvtsd2ss() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01(d2(1.0, 100.0), [f32b(2.5), 0, 0, 0]),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01(d2(1.0, 100.0), [f32b(2.5), 0, 0, 0]), [0; 8], 0),
         1,
     );
     assert_eq!(regs.xmm[0], d2(2.5, 100.0));
@@ -283,18 +270,11 @@ fn cvtss2sd_e_cvtsd2ss() {
     let (regs, _) = run_seq(
         &code,
         &[],
-        regs_with(
-            xmm01(d2(1.0, 100.0), d2(2.5, 200.0)),
-            [0; 8],
-            0,
-        ),
+        regs_with(xmm01(d2(1.0, 100.0), d2(2.5, 200.0)), [0; 8], 0),
         1,
     );
     let hi = f64w(100.0);
-    assert_eq!(
-        regs.xmm[0],
-        [f32b(2.5), f64w(1.0)[1], hi[0], hi[1]]
-    );
+    assert_eq!(regs.xmm[0], [f32b(2.5), f64w(1.0)[1], hi[0], hi[1]]);
 }
 
 #[test]
@@ -327,10 +307,7 @@ fn cvtdq2ps_cvtps2dq_cvttps2dq() {
         &code,
         &[],
         regs_with(
-            xmm01(
-                [0; 4],
-                [f32b(1.5), f32b(2.5), f32b(f32::NAN), f32b(1.0e30)],
-            ),
+            xmm01([0; 4], [f32b(1.5), f32b(2.5), f32b(f32::NAN), f32b(1.0e30)]),
             [0; 8],
             0,
         ),
@@ -343,10 +320,7 @@ fn cvtdq2ps_cvtps2dq_cvttps2dq() {
         &code,
         &[],
         regs_with(
-            xmm01(
-                [0; 4],
-                [f32b(1.9), f32b(-1.9), f32b(2.5), f32b(-2.5)],
-            ),
+            xmm01([0; 4], [f32b(1.9), f32b(-1.9), f32b(2.5), f32b(-2.5)]),
             [0; 8],
             0,
         ),
@@ -404,7 +378,10 @@ fn pshufd_pshuflw_pshufhw() {
         &code,
         &[],
         regs_with(
-            xmm01([0x1111_2222, 0x3333_4444, 0xAAAA_BBBB, 0xCCCC_DDDD], [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888]),
+            xmm01(
+                [0x1111_2222, 0x3333_4444, 0xAAAA_BBBB, 0xCCCC_DDDD],
+                [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888],
+            ),
             [0; 8],
             0,
         ),
@@ -421,7 +398,10 @@ fn pshufd_pshuflw_pshufhw() {
         &code,
         &[],
         regs_with(
-            xmm01([0x1111_2222, 0x3333_4444, 0xAAAA_BBBB, 0xCCCC_DDDD], [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888]),
+            xmm01(
+                [0x1111_2222, 0x3333_4444, 0xAAAA_BBBB, 0xCCCC_DDDD],
+                [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888],
+            ),
             [0; 8],
             0,
         ),
@@ -531,12 +511,7 @@ fn lddqu_movq2dq_movdq2q() {
     let code = [0xF3, 0x0F, 0xD6, 0xC1];
     let mut mm = [0u64; 8];
     mm[1] = 0xDEAD_BEEF_CAFE_1234;
-    let (regs, _) = run_seq(
-        &code,
-        &[],
-        regs_with([[0xFFFF_FFFF; 4]; 8], mm, 0),
-        1,
-    );
+    let (regs, _) = run_seq(&code, &[], regs_with([[0xFFFF_FFFF; 4]; 8], mm, 0), 1);
     assert_eq!(regs.xmm[0], [0xCAFE_1234, 0xDEAD_BEEF, 0, 0]);
     // movdq2q mm0, xmm1 (F2 0F D6 C1): mm0 = baixo de xmm1.
     let code = [0xF2, 0x0F, 0xD6, 0xC1];
@@ -575,7 +550,11 @@ fn movd_xmm_gpr_corrige_bugs() {
     let (_, arena) = run_seq(
         &code,
         &[(0x2004, &[0xAA; 4])],
-        regs_with(xmm01([0x1234_5678, 0xAAAA_BBBB, 0, 0], [0; 4]), [0; 8], 0x2000),
+        regs_with(
+            xmm01([0x1234_5678, 0xAAAA_BBBB, 0, 0], [0; 4]),
+            [0; 8],
+            0x2000,
+        ),
         1,
     );
     assert_eq!(arena.read_u32(0x2000).unwrap(), 0x1234_5678);
@@ -630,7 +609,10 @@ fn movq_xmm_f3_7e() {
         [0xF2, 0x0F, 0x6E, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         [0xF3, 0x0F, 0x6E, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     ] {
-        assert!(emu_cpu::decode(&bytes, &regs).is_err(), "bytes {bytes:02X?}");
+        assert!(
+            emu_cpu::decode(&bytes, &regs).is_err(),
+            "bytes {bytes:02X?}"
+        );
     }
 }
 
@@ -643,12 +625,7 @@ fn fences_sao_noop() {
         0x0F, 0xAE, 0xF0, // mfence
         0x0F, 0xAE, 0xF8, // sfence
     ];
-    let (regs, _) = run_seq(
-        &code,
-        &[],
-        regs_with([[0; 4]; 8], [0; 8], 0),
-        3,
-    );
+    let (regs, _) = run_seq(&code, &[], regs_with([[0; 4]; 8], [0; 8], 0), 3);
     assert_eq!(regs.eip, 0x1000 + 9);
 }
 

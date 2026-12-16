@@ -7,7 +7,10 @@ fn probe_detail_tem_formato_e_reflete_a_sondagem() {
     // Antes do probe, o detalhe diz que ele ainda não rodou (ou o resultado
     // de um probe anterior, se outro teste já sondou — o detalhe é global).
     let before = emu_cpu_jit::jit::probe_detail();
-    assert!(before.starts_with("jit probe: "), "detalhe fora do formato: {before}");
+    assert!(
+        before.starts_with("jit probe: "),
+        "detalhe fora do formato: {before}"
+    );
 
     let ok = emu_cpu_jit::jit::probe_exec_support();
     let after = emu_cpu_jit::jit::probe_detail();

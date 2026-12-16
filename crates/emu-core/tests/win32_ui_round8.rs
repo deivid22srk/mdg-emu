@@ -216,10 +216,7 @@ fn load_icon_cursor_bitmap_cache_por_recurso() {
     let i2 = user32(&mut m, "LoadIconA", &[0x0040_0000, n2]);
     assert_ne!(i1, i2);
     // Mesmo nome, outro hInstance -> outro handle.
-    assert_ne!(
-        user32(&mut m, "LoadIconA", &[0x0040_1000, n1]),
-        i1
-    );
+    assert_ne!(user32(&mut m, "LoadIconA", &[0x0040_1000, n1]), i1);
     // Nome nulo: 0.
     assert_eq!(user32(&mut m, "LoadIconA", &[0x0040_0000, 0]), 0);
     // Cursor por id (MAKEINTRESOURCE): IDC_ARROW (32512).
@@ -252,10 +249,7 @@ fn message_box_a_botao_padrao_por_tipo() {
     assert_eq!(user32(&mut m, "MessageBoxA", &[0, text, cap, 2]), 3);
     // MB_YESNOCANCEL -> IDYES (6); DEFBUTTON3 -> IDCANCEL (2).
     assert_eq!(user32(&mut m, "MessageBoxA", &[0, text, cap, 3]), 6);
-    assert_eq!(
-        user32(&mut m, "MessageBoxA", &[0, text, cap, 3 | 0x200]),
-        2
-    );
+    assert_eq!(user32(&mut m, "MessageBoxA", &[0, text, cap, 3 | 0x200]), 2);
     // MB_YESNO -> IDYES (6); DEFBUTTON2 -> IDNO (7).
     assert_eq!(user32(&mut m, "MessageBoxA", &[0, text, cap, 4]), 6);
     assert_eq!(user32(&mut m, "MessageBoxA", &[0, text, cap, 4 | 0x100]), 7);
@@ -283,7 +277,7 @@ fn send_dlg_item_message_combo_estado() {
     // Combo vazio: count 0, cursel CB_ERR (-1).
     assert_eq!(dlg(&mut m, 0x146, 0, 0), 0); // CB_GETCOUNT
     assert_eq!(dlg(&mut m, 0x147, 0, 0), 0xFFFF_FFFF); // CB_GETCURSEL
-    // Adiciona dois itens (índices 0 e 1).
+                                                       // Adiciona dois itens (índices 0 e 1).
     assert_eq!(dlg(&mut m, 0x143, 0, s1), 0); // CB_ADDSTRING
     assert_eq!(dlg(&mut m, 0x143, 0, s2), 1);
     assert_eq!(dlg(&mut m, 0x146, 0, 0), 2);
@@ -296,7 +290,7 @@ fn send_dlg_item_message_combo_estado() {
     assert_eq!(read_cstr(&m, out), "640x480");
     assert_eq!(dlg(&mut m, 0x149, 1, 0), 7); // CB_GETLBTEXTLEN
     assert_eq!(dlg(&mut m, 0x148, 99, out), 0xFFFF_FFFF); // fora da faixa
-    // Seleção fora da faixa: CB_ERR, sem mudar.
+                                                          // Seleção fora da faixa: CB_ERR, sem mudar.
     assert_eq!(dlg(&mut m, 0x14E, 99, 0), 0xFFFF_FFFF);
     assert_eq!(dlg(&mut m, 0x147, 0, 0), 1);
     // Limpa: count 0, cursel -1.
@@ -341,23 +335,27 @@ fn send_dlg_item_message_check_e_edit() {
         1
     ); // WM_SETTEXT
     assert_eq!(
-        user32(&mut m, "SendDlgItemMessageA", &[hdlg, edit_id, 0x0D, 64, out]),
+        user32(
+            &mut m,
+            "SendDlgItemMessageA",
+            &[hdlg, edit_id, 0x0D, 64, out]
+        ),
         9
     ); // WM_GETTEXT
     assert_eq!(read_cstr(&m, out), "Jogador 1");
     // Buffer pequeno: trunca.
     assert_eq!(
-        user32(&mut m, "SendDlgItemMessageA", &[hdlg, edit_id, 0x0D, 5, out]),
+        user32(
+            &mut m,
+            "SendDlgItemMessageA",
+            &[hdlg, edit_id, 0x0D, 5, out]
+        ),
         4
     );
     assert_eq!(read_cstr(&m, out), "Joga");
     // Controles independentes (outro hDlg/id não vê este texto).
     assert_eq!(
-        user32(
-            &mut m,
-            "SendDlgItemMessageA",
-            &[hdlg, 2003, 0x0D, 64, out]
-        ),
+        user32(&mut m, "SendDlgItemMessageA", &[hdlg, 2003, 0x0D, 64, out]),
         0
     );
 }
@@ -391,10 +389,7 @@ fn set_focus_e_set_active_window_rastreiam() {
     // SetActiveWindow(0x1234): devolve a anterior (MAIN_HWND).
     assert_eq!(user32(&mut m, "SetActiveWindow", &[0x1234]), MAIN_HWND);
     assert_eq!(user32(&mut m, "GetActiveWindow", &[]), 0x1234);
-    assert_eq!(
-        user32(&mut m, "SetActiveWindow", &[MAIN_HWND]),
-        0x1234
-    );
+    assert_eq!(user32(&mut m, "SetActiveWindow", &[MAIN_HWND]), 0x1234);
     assert_eq!(user32(&mut m, "GetActiveWindow", &[]), MAIN_HWND);
     // HWND inválido ou nulo: 0, sem mudar.
     assert_eq!(user32(&mut m, "SetActiveWindow", &[0x9999]), 0);
@@ -415,10 +410,7 @@ fn change_display_settings_grava_modo_corrente() {
     m.mem.write_u32(mode + 0x70, 600).unwrap();
     m.mem.write_u32(mode + 0x78, 60).unwrap();
     // Aplica: 0 (DISP_CHANGE_SUCCESSFUL).
-    assert_eq!(
-        user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0]),
-        0
-    );
+    assert_eq!(user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0]), 0);
     // ENUM_CURRENT_SETTINGS devolve o modo aplicado.
     assert_eq!(
         user32(&mut m, "EnumDisplaySettingsA", &[0, 0xFFFF_FFFF, mode2]),
@@ -431,10 +423,7 @@ fn change_display_settings_grava_modo_corrente() {
     // CDS_TEST (0x2) não aplica: modo corrente continua 800x600.
     m.mem.write_u32(mode + 0x6c, 1024).unwrap();
     m.mem.write_u32(mode + 0x70, 768).unwrap();
-    assert_eq!(
-        user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0x2]),
-        0
-    );
+    assert_eq!(user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0x2]), 0);
     assert_eq!(
         user32(&mut m, "EnumDisplaySettingsA", &[0, 0xFFFF_FFFF, mode2]),
         1
@@ -442,10 +431,7 @@ fn change_display_settings_grava_modo_corrente() {
     assert_eq!(m.mem.read_u32(mode2 + 0x6c).unwrap(), 800);
     // Modo inválido (largura 0): DISP_CHANGE_BADMODE (1).
     m.mem.write_u32(mode + 0x6c, 0).unwrap();
-    assert_eq!(
-        user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0]),
-        1
-    );
+    assert_eq!(user32(&mut m, "ChangeDisplaySettingsA", &[mode, 0]), 1);
     // NULL restaura o padrão (1280x720).
     assert_eq!(user32(&mut m, "ChangeDisplaySettingsA", &[0, 0]), 0);
     assert_eq!(
@@ -466,7 +452,7 @@ fn begin_paint_aloca_dc_e_end_paint_libera() {
     assert!(hdc >= 0x0002_0000, "hdc={hdc:#x}");
     assert_eq!(m.mem.read_u32(paint).unwrap(), hdc); // PAINTSTRUCT.hdc
     assert_eq!(m.mem.read_u32(paint + 4).unwrap(), 1); // fErase
-    // O DC do paint aceita FillRect.
+                                                       // O DC do paint aceita FillRect.
     let rc = SCRATCH + 0x200;
     m.mem.write_u32(rc, 0).unwrap();
     m.mem.write_u32(rc + 4, 0).unwrap();

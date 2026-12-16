@@ -18,11 +18,7 @@
 use emu_api::cpu::{CpuBackend, Registers, StepResult};
 use emu_api::memory::GuestMemory;
 
-fn run_seq(
-    code: &[u8],
-    mut regs: Registers,
-    steps: usize,
-) -> Registers {
+fn run_seq(code: &[u8], mut regs: Registers, steps: usize) -> Registers {
     let mut arena = emu_mem::GuestArena::reserve().unwrap();
     arena
         .map_region(
@@ -69,11 +65,7 @@ fn pavgb_e_pavgw() {
     assert_eq!(regs.mm[0].to_le_bytes(), [150, 101, 0, 0, 0, 0, 0, 0]);
     // pavgw mm0, mm1 (0F E3 C1): words [0xFFFF, 0x0001] e [0x0001, 0xFFFF]
     // -> [0x8000, 0x8000].
-    let regs = run_seq(
-        &[0x0F, 0xE3, 0xC1],
-        regs_mm(0x0001_FFFF, 0xFFFF_0001),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xE3, 0xC1], regs_mm(0x0001_FFFF, 0xFFFF_0001), 1);
     assert_eq!(regs.mm[0], 0x8000_8000);
     // Forma 66 (128 bits): pavgb xmm0, xmm1 (66 0F E0 C1).
     let regs = run_seq(
@@ -93,24 +85,12 @@ fn psraw_psrad_reg_form() {
     assert_eq!(regs.mm[0], 0x0000_E000_0001_FFFE);
     // psrad mm0, mm1 (0F E2 C1): shift = 1.
     // dwords [-16, 0x7FFFFFFF] >> 1 -> [-8, 0x3FFFFFFF].
-    let regs = run_seq(
-        &[0x0F, 0xE2, 0xC1],
-        regs_mm(0x7FFF_FFFF_FFFF_FFF0, 1),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xE2, 0xC1], regs_mm(0x7FFF_FFFF_FFFF_FFF0, 1), 1);
     assert_eq!(regs.mm[0], 0x3FFF_FFFF_FFFF_FFF8);
     // psraw com count >= 16: tudo vira 0 (positivo) ou -1 (negativo).
-    let regs = run_seq(
-        &[0x0F, 0xE1, 0xC1],
-        regs_mm(0x7FFF_7FFF_7FFF_7FFF, 100),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xE1, 0xC1], regs_mm(0x7FFF_7FFF_7FFF_7FFF, 100), 1);
     assert_eq!(regs.mm[0], 0);
-    let regs = run_seq(
-        &[0x0F, 0xE1, 0xC1],
-        regs_mm(0x8000_8000_8000_8000, 100),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xE1, 0xC1], regs_mm(0x8000_8000_8000_8000, 100), 1);
     assert_eq!(regs.mm[0], 0xFFFF_FFFF_FFFF_FFFF);
 }
 
@@ -118,46 +98,22 @@ fn psraw_psrad_reg_form() {
 fn psrl_psll_reg_form() {
     // psrlw mm0, mm1 (0F D1 C1): shift = 4.
     // words [0x1234, 0xFFFF] >> 4 -> [0x0123, 0x0FFF].
-    let regs = run_seq(
-        &[0x0F, 0xD1, 0xC1],
-        regs_mm(0x0000_0000_FFFF_1234, 4),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xD1, 0xC1], regs_mm(0x0000_0000_FFFF_1234, 4), 1);
     assert_eq!(regs.mm[0], 0x0000_0000_0FFF_0123);
     // psrld mm0, mm1 (0F D2 C1): shift = 8.
-    let regs = run_seq(
-        &[0x0F, 0xD2, 0xC1],
-        regs_mm(0x1234_5678_9ABC_DEF0, 8),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xD2, 0xC1], regs_mm(0x1234_5678_9ABC_DEF0, 8), 1);
     assert_eq!(regs.mm[0], 0x0012_3456_009A_BCDE);
     // psrlq mm0, mm1 (0F D3 C1): shift = 32.
-    let regs = run_seq(
-        &[0x0F, 0xD3, 0xC1],
-        regs_mm(0xDEAD_BEEF_CAFE_1234, 32),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xD3, 0xC1], regs_mm(0xDEAD_BEEF_CAFE_1234, 32), 1);
     assert_eq!(regs.mm[0], 0x0000_0000_DEAD_BEEF);
     // psllw mm0, mm1 (0F F1 C1): shift = 4.
-    let regs = run_seq(
-        &[0x0F, 0xF1, 0xC1],
-        regs_mm(0x0000_0000_0001_1234, 4),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xF1, 0xC1], regs_mm(0x0000_0000_0001_1234, 4), 1);
     assert_eq!(regs.mm[0], 0x0000_0000_0010_2340);
     // pslld mm0, mm1 (0F F2 C1): shift = 16.
-    let regs = run_seq(
-        &[0x0F, 0xF2, 0xC1],
-        regs_mm(0x0000_1234_0000_5678, 16),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xF2, 0xC1], regs_mm(0x0000_1234_0000_5678, 16), 1);
     assert_eq!(regs.mm[0], 0x1234_0000_5678_0000);
     // psllq mm0, mm1 (0F F3 C1): shift = 8.
-    let regs = run_seq(
-        &[0x0F, 0xF3, 0xC1],
-        regs_mm(0x0000_0000_00FF_FF00, 8),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xF3, 0xC1], regs_mm(0x0000_0000_00FF_FF00, 8), 1);
     assert_eq!(regs.mm[0], 0x0000_0000_FFFF_0000);
 }
 
@@ -206,11 +162,7 @@ fn pmuludq() {
 fn pmovmskb_agora_decodifica() {
     // pmovmskb eax, mm0 (0F D7 C0): o decoder antigo retornava
     // `None` apesar de existir código de execução para `Movmsk`.
-    let regs = run_seq(
-        &[0x0F, 0xD7, 0xC0],
-        regs_mm(0x8080_8080_8080_8080, 0),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xD7, 0xC0], regs_mm(0x8080_8080_8080_8080, 0), 1);
     assert_eq!(regs.eax, 0xFF);
     let regs = run_seq(
         &[0x0F, 0xD7, 0xC0],
@@ -239,17 +191,9 @@ fn psubb_w_d_q_opcodes_corretos() {
     );
     assert_eq!(regs.mm[0], 0x0000_0000_0000_FFFF);
     // psubq: 0x10 - 0x20 = 0xFFFFFFFFFFFFFFF0.
-    let regs = run_seq(
-        &[0x0F, 0xFB, 0xC1],
-        regs_mm(0x10, 0x20),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xFB, 0xC1], regs_mm(0x10, 0x20), 1);
     assert_eq!(regs.mm[0], 0xFFFF_FFFF_FFFF_FFF0);
     // psubsb (0F E8) satura: [-128] - [1] -> [-128], não -129.
-    let regs = run_seq(
-        &[0x0F, 0xE8, 0xC1],
-        regs_mm(0x80, 0x01),
-        1,
-    );
+    let regs = run_seq(&[0x0F, 0xE8, 0xC1], regs_mm(0x80, 0x01), 1);
     assert_eq!(regs.mm[0], 0x80);
 }

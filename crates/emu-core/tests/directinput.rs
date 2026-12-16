@@ -114,12 +114,7 @@ fn read_instance(m: &emu_core::Machine, addr: u32) -> (u32, [u8; 16], u32, Strin
         }
         name.push(b);
     }
-    (
-        dw_size,
-        guid,
-        dev_type,
-        String::from_utf8(name).unwrap(),
-    )
+    (dw_size, guid, dev_type, String::from_utf8(name).unwrap())
 }
 
 fn count(m: &emu_core::Machine) -> u32 {
@@ -187,7 +182,7 @@ fn enum_devices_all_enumerates_three() {
     let (ret, _n) = enum_devices(&mut m, 0, CB_ADDR);
     assert_eq!(ret, 0);
     assert_eq!(count(&m), 3); // teclado + mouse + gamepad
-    // O último enumerado é o gamepad.
+                              // O último enumerado é o gamepad.
     let (_dw_size, _guid, dev_type, name) = read_instance(&m, last(&m));
     assert_eq!(dev_type, 0x15);
     assert_eq!(name, "Gamepad");
@@ -215,8 +210,7 @@ fn create_device(m: &mut emu_core::Machine, guid: &[u8; 16]) -> u32 {
 /// Lê o estado de um dispositivo (`GetDeviceState`) e devolve os bytes.
 fn get_device_state(m: &mut emu_core::Machine, this: u32, size: u32) -> Vec<u8> {
     let args: [u32; 8] = [size, STATE_ADDR, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(m, "IDirectInputDevice8", 9, this, &args).unwrap();
     assert_eq!(ret, 0); // DI_OK
     let mut buf = vec![0u8; size as usize];
     for (i, b) in buf.iter_mut().enumerate() {
@@ -301,9 +295,7 @@ fn get_device_state_keyboard_autoenter() {
     std::env::remove_var("EMU_AUTOENTER");
     // Sem a variável, a leitura de 256 bytes volta a zeros.
     for _ in 0..10 {
-        assert!(get_device_state(&mut m, mouse, 256)
-            .iter()
-            .all(|&b| b == 0));
+        assert!(get_device_state(&mut m, mouse, 256).iter().all(|&b| b == 0));
     }
 }
 
@@ -321,9 +313,9 @@ fn com_arg_counts_match_dinput_signatures() {
     let zero_args = [0u32; 8];
     let cases: &[(usize, &str, u32)] = &[
         // (índice, interface, args reais)
-        (3, "IDirectInputDevice8", 1),  // GetCapabilities(pCaps)
-        (4, "IDirectInputDevice8", 3),  // EnumObjects(callback, pvRef, flags)
-        (5, "IDirectInputDevice8", 2),  // GetProperty(rguid, pdiph) — era 3:
+        (3, "IDirectInputDevice8", 1), // GetCapabilities(pCaps)
+        (4, "IDirectInputDevice8", 3), // EnumObjects(callback, pvRef, flags)
+        (5, "IDirectInputDevice8", 2), // GetProperty(rguid, pdiph) — era 3:
         // o `dinput.h` tem só 2 params (o valor vai DENTRO do struct
         // `pdiph`); limpar 3 deslocava a pilha do guest. Simétrico ao
         // SetProperty (2).
@@ -357,10 +349,9 @@ fn com_arg_counts_match_dinput_signatures() {
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     for &(index, kind, expected) in cases {
         let this = if kind == "IDirectInput8" { 0 } else { dev };
-        let (_ret, n) =
-            emu_core::d3d8::dispatch(&mut m, kind, index, this, &zero_args).unwrap();
+        let (_ret, n) = emu_core::d3d8::dispatch(&mut m, kind, index, this, &zero_args).unwrap();
         assert_eq!(
-            n, expected as u32,
+            n, expected,
             "{kind}:{index} limpa {n} args, o real são {expected}"
         );
     }
@@ -397,7 +388,10 @@ fn run_control_panel_is_honest() {
         &[0, 0x1234, 0, 0, 0, 0, 0, 0],
     )
     .unwrap();
-    assert_eq!(ret, DIERR_INVALIDPARAM, "device RunControlPanel([0, 0x1234])");
+    assert_eq!(
+        ret, DIERR_INVALIDPARAM,
+        "device RunControlPanel([0, 0x1234])"
+    );
     assert_eq!(n, 2);
     // Objeto: flags 0 → DIERR_UNSUPPORTED; flags != 0 → DIERR_INVALIDPARAM.
     let (ret, n) = emu_core::d3d8::dispatch(
@@ -467,8 +461,7 @@ fn device_query_interface_aceita_iids_versionados() {
     m.memory_write_buf(GUID_ADDR, &unknown).unwrap();
     m.memory_write_u32(DEV_OUT_ADDR, 0xDEAD_BEEF).unwrap();
     let args: [u32; 8] = [GUID_ADDR, DEV_OUT_ADDR, 0, 0, 0, 0, 0, 0];
-    let (ret, _n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 0, dev, &args).unwrap();
+    let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 0, dev, &args).unwrap();
     assert_eq!(ret, 0x8000_4002, "QI desconhecido devia ser E_NOINTERFACE");
     assert_eq!(m.mem.read_u32(DEV_OUT_ADDR).unwrap(), 0);
 }
@@ -503,7 +496,11 @@ fn create_device_this(m: &mut emu_core::Machine, guid: &[u8; 16], this: u32) -> 
 fn enum_devices_di5_usa_esquema_pre_dx8() {
     let mut m = setup();
     let di5 = m
-        .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
+        .create_com_object(
+            "IDirectInput",
+            emu_core::IDIRECTINPUT,
+            vec![0x0500, 0, 0, 0],
+        )
         .unwrap();
     let (ret, _n) = enum_devices_this(&mut m, 3, CB_ADDR, di5);
     assert_eq!(ret, 0);
@@ -525,7 +522,11 @@ fn enum_devices_di5_usa_esquema_pre_dx8() {
 fn get_device_info_di5_usa_esquema_pre_dx8() {
     let mut m = setup();
     let di5 = m
-        .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
+        .create_com_object(
+            "IDirectInput",
+            emu_core::IDIRECTINPUT,
+            vec![0x0500, 0, 0, 0],
+        )
         .unwrap();
     let kbd = create_device_this(&mut m, &GUID_SYS_KEYBOARD, di5);
     m.memory_write_u32(STATE_ADDR, 580).unwrap();
@@ -552,5 +553,4 @@ fn enum_devices_di8_usa_esquema_di8() {
     assert_eq!(ret, 0);
     let (_s, _g, dev_type, _n) = read_instance(&m, last(&m));
     assert_eq!(dev_type, 0x13); // DI8DEVTYPE_KEYBOARD
-
 }

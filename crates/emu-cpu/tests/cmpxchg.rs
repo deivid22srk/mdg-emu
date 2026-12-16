@@ -231,6 +231,7 @@ fn cmpxchg8b_forma_invalida_e_ud() {
     assert!(emu_cpu::decode::insn_len(&[0x0F, 0xC7, 0x05, 0x00, 0x20, 0x00, 0x00]).is_err());
     // 0F C7 /1 com memória é válido (7 bytes).
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0xC7, 0x0D, 0x00, 0x20, 0x00, 0x00]).unwrap(), 7
+        emu_cpu::decode::insn_len(&[0x0F, 0xC7, 0x0D, 0x00, 0x20, 0x00, 0x00]).unwrap(),
+        7
     );
 }

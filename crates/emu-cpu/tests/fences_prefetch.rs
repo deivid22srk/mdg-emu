@@ -118,14 +118,17 @@ fn tamanhos_e_formas_invalidas() {
     assert_eq!(emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0xF0]).unwrap(), 3);
     // prefetch [disp32] = 7 bytes; com SIB+disp32 = 8 bytes.
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0x0D, 0x05, 0x00, 0x20, 0x00, 0x00]).unwrap(), 7
+        emu_cpu::decode::insn_len(&[0x0F, 0x0D, 0x05, 0x00, 0x20, 0x00, 0x00]).unwrap(),
+        7
     );
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0x0D, 0x04, 0x85, 0x00, 0x10, 0x00, 0x00]).unwrap(), 8
+        emu_cpu::decode::insn_len(&[0x0F, 0x0D, 0x04, 0x85, 0x00, 0x10, 0x00, 0x00]).unwrap(),
+        8
     );
     // clflush [disp32] = 7 bytes.
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0x3D, 0x00, 0x20, 0x00, 0x00]).unwrap(), 7
+        emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0x3D, 0x00, 0x20, 0x00, 0x00]).unwrap(),
+        7
     );
     // 0F AE /0-/3 com mod=3 é #UD; /5,/6 com memória é #UD.
     assert!(emu_cpu::decode::insn_len(&[0x0F, 0xAE, 0xC0]).is_err());

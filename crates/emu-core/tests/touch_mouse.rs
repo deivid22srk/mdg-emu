@@ -19,7 +19,6 @@
 //! função, sequencial, com `reset_all()` no início e no fim (mesmo padrão
 //! do `dinput_buffered.rs`).
 
-use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 use emu_input::{mouse_wheel, reset_all, set_display_size, set_mouse_button, set_mouse_pos};
 
@@ -128,10 +127,7 @@ fn mouse_host_entrega_move_botoes_roda_clip_ordenado() {
         .iter()
         .position(|&(msg, _, _)| msg == WM_LBUTTONUP)
         .expect("UP do clique rápido: {msgs:?}");
-    assert!(
-        down_i < up_i,
-        "DOWN deve vir antes do UP: {msgs:?}"
-    );
+    assert!(down_i < up_i, "DOWN deve vir antes do UP: {msgs:?}");
     assert_eq!(msgs[down_i].2, lp(120, 60), "DOWN no lParam da posição");
 
     // --- Duplo clique: dois downs dentro da janela de 500 ms virtual —

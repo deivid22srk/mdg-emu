@@ -729,25 +729,25 @@ impl Asm {
 
     /// `LDR Dt, [Xn, #imm]` (double, offset imediato, múltiplo de 8, 0..=2040).
     pub fn ldr_d(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 8 == 0 && imm <= 2040);
+        debug_assert!(imm.is_multiple_of(8) && imm <= 2040);
         self.emit(0xFD40_0000 | ((imm / 8) << 10) | (rn << 5) | rt);
     }
 
     /// `STR Dt, [Xn, #imm]` (double, offset imediato, múltiplo de 8, 0..=2040).
     pub fn str_d(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 8 == 0 && imm <= 2040);
+        debug_assert!(imm.is_multiple_of(8) && imm <= 2040);
         self.emit(0xFD00_0000 | ((imm / 8) << 10) | (rn << 5) | rt);
     }
 
     /// `LDR St, [Xn, #imm]` (float, offset imediato, múltiplo de 4, 0..=1020).
     pub fn ldr_s(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 4 == 0 && imm <= 1020);
+        debug_assert!(imm.is_multiple_of(4) && imm <= 1020);
         self.emit(0xBD40_0000 | ((imm / 4) << 10) | (rn << 5) | rt);
     }
 
     /// `STR St, [Xn, #imm]` (float, offset imediato, múltiplo de 4, 0..=1020).
     pub fn str_s(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 4 == 0 && imm <= 1020);
+        debug_assert!(imm.is_multiple_of(4) && imm <= 1020);
         self.emit(0xBD00_0000 | ((imm / 4) << 10) | (rn << 5) | rt);
     }
 
@@ -755,7 +755,7 @@ impl Asm {
     /// ATENÇÃO: `Ht` é o registrador FP/SIMD de meia precisão, NÃO o GPR
     /// `Wt` — para meia palavra de GPR use `ldrh_w` (0x79400000).
     pub fn ldr_h(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 2 == 0 && imm <= 510);
+        debug_assert!(imm.is_multiple_of(2) && imm <= 510);
         self.emit(0x7D40_0000 | ((imm / 2) << 10) | (rn << 5) | rt);
     }
 
@@ -763,7 +763,7 @@ impl Asm {
     /// ATENÇÃO: `Ht` é o registrador FP/SIMD de meia precisão, NÃO o GPR
     /// `Wt` — para meia palavra de GPR use `strh_w` (0x79000000).
     pub fn str_h(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 2 == 0 && imm <= 510);
+        debug_assert!(imm.is_multiple_of(2) && imm <= 510);
         self.emit(0x7D00_0000 | ((imm / 2) << 10) | (rn << 5) | rt);
     }
 
@@ -845,13 +845,13 @@ impl Asm {
 
     /// `LDR Qt, [Xn, #imm]` (imm múltiplo de 16, 0..=32760).
     pub fn ldr_q(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 16 == 0 && imm <= 32760);
+        debug_assert!(imm.is_multiple_of(16) && imm <= 32760);
         self.emit(0x3DC0_0000 | ((imm / 16) << 10) | (rn << 5) | rt);
     }
 
     /// `STR Qt, [Xn, #imm]` (imm múltiplo de 16, 0..=32760).
     pub fn str_q(&mut self, rt: u32, rn: u32, imm: u32) {
-        debug_assert!(imm % 16 == 0 && imm <= 32760);
+        debug_assert!(imm.is_multiple_of(16) && imm <= 32760);
         self.emit(0x3D80_0000 | ((imm / 16) << 10) | (rn << 5) | rt);
     }
 
@@ -1389,7 +1389,6 @@ impl Asm {
     pub fn mul_x(&mut self, rd: u32, rn: u32, rm: u32) {
         self.emit(0x9B00_7C00 | (rm << 16) | (rn << 5) | rd);
     }
-
 
     /// Lê as flags para `X12` (atalho usado pelo tradutor).
     pub fn mrs_nzcv_to_x12(&mut self) {

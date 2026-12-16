@@ -42,7 +42,10 @@ fn limiter_class(insn: &Insn) -> &'static str {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let path = args.get(1).map(|s| s.as_str()).unwrap_or("/tmp/game_text.bin");
+    let path = args
+        .get(1)
+        .map(|s| s.as_str())
+        .unwrap_or("/tmp/game_text.bin");
     let base: u32 = args
         .get(2)
         .map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap())
@@ -85,16 +88,12 @@ fn main() {
                 if blk.insn_count >= 64 {
                     *limiters.entry("cap-64").or_default() += 1;
                 } else if ctrl_end {
-                    *limiters
-                        .entry("control-transfer (incluido)")
-                        .or_default() += 1;
+                    *limiters.entry("control-transfer (incluido)").or_default() += 1;
                 } else if (blk.x86_len as usize) >= bytes.len() - offset {
                     *limiters.entry("fim-do-input").or_default() += 1;
                 } else {
                     match decode(&bytes[offset + blk.x86_len as usize..], &regs) {
-                        Ok((ins, _)) => {
-                            *limiters.entry(limiter_class(&ins)).or_default() += 1
-                        }
+                        Ok((ins, _)) => *limiters.entry(limiter_class(&ins)).or_default() += 1,
                         Err(_) => *limiters.entry("decode-error").or_default() += 1,
                     }
                 }

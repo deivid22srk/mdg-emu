@@ -50,7 +50,10 @@ fn rdtsc_e_monotonico() {
     let mut prev = run_rdtsc(&mut it);
     for _ in 0..10 {
         let t = run_rdtsc(&mut it);
-        assert!(t >= prev, "rdtsc nunca deve voltar: prev={prev:#x} t={t:#x}");
+        assert!(
+            t >= prev,
+            "rdtsc nunca deve voltar: prev={prev:#x} t={t:#x}"
+        );
         prev = t;
     }
 }

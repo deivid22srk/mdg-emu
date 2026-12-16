@@ -24,8 +24,9 @@
 //! - `hw_device_t` (LP64): tag@0, version@4, module@8, reserved@16 (96
 //!   bytes), close@112 — total 120 bytes.
 //! - `hwvulkan_device_t`: common (120) + Enumerate@120 + CreateInstance@128
-//!   + GetInstanceProcAddr@136 — total 144 bytes (o `malloc(144)` do
+//!   e GetInstanceProcAddr@136 — total 144 bytes (o `malloc(144)` do
 //!   `vk_android_hal_open` confirma).
+//!
 //! Atenção: NÃO usar a ordem de campos de cópias não oficiais — um commit
 //! conhecido (PocketLLM) lista GetInstanceProcAddr primeiro, o que está
 //! errado para este driver; o binário prova a ordem
@@ -156,9 +157,7 @@ pub fn load_custom_entry(path: &str) -> Result<ash::Entry, String> {
         }
         let hmi = libc::dlsym(handle, c"HMI".as_ptr());
         if hmi.is_null() {
-            falha!(format!(
-                "{path} não exporta HMI (não é um HAL Vulkan?)"
-            ));
+            falha!(format!("{path} não exporta HMI (não é um HAL Vulkan?)"));
         }
         let module = &*hmi.cast::<HwModule>();
         // Confere que o HMI é mesmo o módulo Vulkan antes de confiar nos

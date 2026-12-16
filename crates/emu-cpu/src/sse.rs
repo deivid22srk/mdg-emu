@@ -43,7 +43,10 @@ pub enum Sse {
         mem: Option<MemOperand>,
     },
     /// `movq m64, mm` (`0F 7F` **sem** prefixo `66`): store de 64 bits.
-    MovqStore { src: u8, mem: MemOperand },
+    MovqStore {
+        src: u8,
+        mem: MemOperand,
+    },
     /// `movss` load escalar (`F3 0F 10`): de memória zera as lanes altas;
     /// reg-reg preserva as lanes altas do destino.
     MovssLoad {
@@ -167,10 +170,16 @@ pub enum Sse {
     },
     /// `movd r/m32, mm` (`0F 7E` sem `66`): grava os 32 bits baixos
     /// do `mm` na memória.
-    MmxMovdStore { src: u8, mem: MemOperand },
+    MmxMovdStore {
+        src: u8,
+        mem: MemOperand,
+    },
     /// `movd r32, mm` (`0F 7E` sem `66`, mod=3): grava os 32 bits
     /// baixos do `mm` num registrador GPR.
-    MmxMovdToGpr { dst_gpr: u8, src: u8 },
+    MmxMovdToGpr {
+        dst_gpr: u8,
+        src: u8,
+    },
     /// `packsswb`/`packssdw`/`packuswb` (empacota com saturação).
     ///
     /// `op`: 0 = `packsswb` (16→8 com sinal), 1 = `packssdw`
@@ -626,34 +635,69 @@ fn wr_u(out: &mut [u8], i: usize, size: usize, v: u64) {
 /// `paddb/w/d/q` (com wrap).
 pub fn padd_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize) {
     let n = out.len() / size;
-    let mask = if size >= 8 { u64::MAX } else { (1u64 << (8 * size)) - 1 };
+    let mask = if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * size)) - 1
+    };
     for i in 0..n {
-        wr_u(out, i, size, (rd_u(a, i, size).wrapping_add(rd_u(b, i, size))) & mask);
+        wr_u(
+            out,
+            i,
+            size,
+            (rd_u(a, i, size).wrapping_add(rd_u(b, i, size))) & mask,
+        );
     }
 }
 
 /// `psubb/w/d/q` (com wrap).
 pub fn psub_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize) {
     let n = out.len() / size;
-    let mask = if size >= 8 { u64::MAX } else { (1u64 << (8 * size)) - 1 };
+    let mask = if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * size)) - 1
+    };
     for i in 0..n {
-        wr_u(out, i, size, (rd_u(a, i, size).wrapping_sub(rd_u(b, i, size))) & mask);
+        wr_u(
+            out,
+            i,
+            size,
+            (rd_u(a, i, size).wrapping_sub(rd_u(b, i, size))) & mask,
+        );
     }
 }
 
 /// `pcmpeqb/w/d` (todo 1s se igual, 0 se diferente).
 pub fn pcmpeq_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize) {
     let n = out.len() / size;
-    let ones = if size >= 8 { u64::MAX } else { (1u64 << (8 * size)) - 1 };
+    let ones = if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * size)) - 1
+    };
     for i in 0..n {
-        wr_u(out, i, size, if rd_u(a, i, size) == rd_u(b, i, size) { ones } else { 0 });
+        wr_u(
+            out,
+            i,
+            size,
+            if rd_u(a, i, size) == rd_u(b, i, size) {
+                ones
+            } else {
+                0
+            },
+        );
     }
 }
 
 /// `pcmpgtb/w/d` (maior-que, com sinal).
 pub fn pcmpgt_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize) {
     let n = out.len() / size;
-    let ones = if size >= 8 { u64::MAX } else { (1u64 << (8 * size)) - 1 };
+    let ones = if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * size)) - 1
+    };
     let sign = 1u64 << (8 * size - 1);
     for i in 0..n {
         let av = rd_u(a, i, size);
@@ -709,7 +753,11 @@ pub fn pack_bytes(out: &mut [u8], a: &[u8], b: &[u8], op: u8) {
         } else {
             raw as i64
         };
-        let sat = if signed { sat_i(v, to_bits) } else { sat_u(v, to_bits) };
+        let sat = if signed {
+            sat_i(v, to_bits)
+        } else {
+            sat_u(v, to_bits)
+        };
         wr_u(out, i, to, sat as u64);
     }
 }
@@ -725,12 +773,24 @@ pub fn psat_bytes(out: &mut [u8], a: &[u8], b: &[u8], size: usize, is_sub: bool,
         let bv = rd_u(b, i, size);
         let v = if signed {
             let sign = 1u64 << (bits - 1);
-            let ai = if av & sign != 0 { (av | (u64::MAX << bits)) as i64 } else { av as i64 };
-            let bi = if bv & sign != 0 { (bv | (u64::MAX << bits)) as i64 } else { bv as i64 };
+            let ai = if av & sign != 0 {
+                (av | (u64::MAX << bits)) as i64
+            } else {
+                av as i64
+            };
+            let bi = if bv & sign != 0 {
+                (bv | (u64::MAX << bits)) as i64
+            } else {
+                bv as i64
+            };
             let r = if is_sub { ai - bi } else { ai + bi };
             sat_i(r, bits) as u64
         } else {
-            let r = if is_sub { av as i64 - bv as i64 } else { av as i64 + bv as i64 };
+            let r = if is_sub {
+                av as i64 - bv as i64
+            } else {
+                av as i64 + bv as i64
+            };
             sat_u(r, bits) as u64
         };
         wr_u(out, i, size, v);
@@ -764,8 +824,8 @@ pub fn pmul_bytes(out: &mut [u8], a: &[u8], b: &[u8], kind: u8) {
         // pmaddwd: 4 words -> 2 dwords (MMX) / 8 words -> 4 dwords (SSE2).
         let n = out.len() / 4;
         for i in 0..n {
-            let p0 = (rd_u(a, 2 * i, 2) as u16 as i16 as i32)
-                * (rd_u(b, 2 * i, 2) as u16 as i16 as i32);
+            let p0 =
+                (rd_u(a, 2 * i, 2) as u16 as i16 as i32) * (rd_u(b, 2 * i, 2) as u16 as i16 as i32);
             let p1 = (rd_u(a, 2 * i + 1, 2) as u16 as i16 as i32)
                 * (rd_u(b, 2 * i + 1, 2) as u16 as i16 as i32);
             wr_u(out, i, 4, (p0.wrapping_add(p1)) as u32 as u64);
@@ -789,7 +849,11 @@ pub fn pmul_bytes(out: &mut [u8], a: &[u8], b: &[u8], kind: u8) {
 /// `pminub`/`pmaxub` (bytes sem sinal).
 pub fn pminmax_bytes(out: &mut [u8], a: &[u8], b: &[u8], is_max: bool) {
     for i in 0..out.len() {
-        out[i] = if is_max { a[i].max(b[i]) } else { a[i].min(b[i]) };
+        out[i] = if is_max {
+            a[i].max(b[i])
+        } else {
+            a[i].min(b[i])
+        };
     }
 }
 
@@ -875,8 +939,9 @@ pub fn cvt_f32_to_i32(v: f32, mxcsr: u32, trunc: bool) -> i32 {
 /// senão o menor. (O `f32::min` do Rust ignora NaN — errado aqui.)
 pub fn min_f32(a: f32, b: f32) -> f32 {
     if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
-        b
-    } else if b < a {
+        return b; // ±0.0 → b; NaN → b (o 2º operando)
+    }
+    if b < a {
         b
     } else {
         a
@@ -886,8 +951,9 @@ pub fn min_f32(a: f32, b: f32) -> f32 {
 /// `maxps`/`maxss` de um par (mesma regra do `min_f32`, com o maior).
 pub fn max_f32(a: f32, b: f32) -> f32 {
     if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
-        b
-    } else if a < b {
+        return b;
+    }
+    if a < b {
         b
     } else {
         a
@@ -897,8 +963,9 @@ pub fn max_f32(a: f32, b: f32) -> f32 {
 /// `minpd`/`minsd` de um par (regra idêntica à do `min_f32`).
 pub fn min_f64(a: f64, b: f64) -> f64 {
     if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
-        b
-    } else if b < a {
+        return b;
+    }
+    if b < a {
         b
     } else {
         a
@@ -908,8 +975,9 @@ pub fn min_f64(a: f64, b: f64) -> f64 {
 /// `maxpd`/`maxsd` de um par (regra idêntica à do `max_f32`).
 pub fn max_f64(a: f64, b: f64) -> f64 {
     if (a == 0.0 && b == 0.0) || a.is_nan() || b.is_nan() {
-        b
-    } else if a < b {
+        return b;
+    }
+    if a < b {
         b
     } else {
         a
@@ -919,7 +987,11 @@ pub fn max_f64(a: f64, b: f64) -> f64 {
 /// Predicado de `cmpps`/`cmpss`/`cmppd`/`cmpsd` (`imm & 7`):
 /// 0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD.
 /// As comparações do Rust já devolvem `false` com NaN para
-/// `==`/`<`/`<=` e `true` para `!=`, que é exatamente a tabela.
+/// `==`/`<`/`<=` e `true` para `!=`, que é exatamente a tabela. Os
+/// predicados 5/6 usam a forma negada DE PROPÓSITO: NLT/NLE são
+/// verdadeiros quando unordered (NaN) — a semântica Intel; um
+/// `partial_cmp` explícito não muda nada e só obscurece a tabela.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn cmp_pred_f32(a: f32, b: f32, pred: u8) -> bool {
     match pred & 7 {
         0 => a == b,
@@ -934,6 +1006,7 @@ pub fn cmp_pred_f32(a: f32, b: f32, pred: u8) -> bool {
 }
 
 /// Predicado de `cmppd`/`cmpsd` (mesma tabela do `cmp_pred_f32`).
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn cmp_pred_f64(a: f64, b: f64, pred: u8) -> bool {
     match pred & 7 {
         0 => a == b,
@@ -1013,19 +1086,31 @@ pub fn pshift_bytes(out: &mut [u8], a: &[u8], imm: u8, op: u8, size: usize) {
         let r = match op {
             0 => {
                 // psrl: lógico p/ direita; count >= bits -> 0.
-                if cnt >= bits { 0 } else { v >> cnt }
+                if cnt >= bits {
+                    0
+                } else {
+                    v >> cnt
+                }
             }
             1 => {
                 // psra: aritmético; count >= bits -> tudo 0 ou tudo 1.
                 if cnt >= bits {
                     if v & (1u64 << (bits - 1)) != 0 {
-                        if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+                        if bits >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << bits) - 1
+                        }
                     } else {
                         0
                     }
                 } else {
                     let sign = 1u64 << (bits - 1);
-                    let extended = if v & sign != 0 { v | (u64::MAX << bits) } else { v };
+                    let extended = if v & sign != 0 {
+                        v | (u64::MAX << bits)
+                    } else {
+                        v
+                    };
                     ((extended as i64) >> cnt) as u64
                 }
             }
@@ -1038,7 +1123,11 @@ pub fn pshift_bytes(out: &mut [u8], a: &[u8], imm: u8, op: u8, size: usize) {
                 }
             }
         };
-        let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let mask = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
         wr_u(out, i, size, r & mask);
     }
 }
@@ -1213,9 +1302,7 @@ fn f32_to_i32_sat(v: f32) -> u32 {
 pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
     use dnow::*;
     let lane = |v: u64, i: usize| f32::from_bits((v >> (32 * i)) as u32);
-    let pack2 = |x0: f32, x1: f32| -> u64 {
-        (x0.to_bits() as u64) | ((x1.to_bits() as u64) << 32)
-    };
+    let pack2 = |x0: f32, x1: f32| -> u64 { (x0.to_bits() as u64) | ((x1.to_bits() as u64) << 32) };
     let (a0, a1) = (pf_flush(lane(a, 0)), pf_flush(lane(a, 1)));
     let (b0, b1) = (pf_flush(lane(b, 0)), pf_flush(lane(b, 1)));
     match op {
@@ -1226,9 +1313,7 @@ pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
             let w2 = ((b >> 32) & 0xFFFF) as u16 as i16 as f32;
             pack2(w0, w2)
         }
-        PI2FD => {
-            pack2(b as u32 as i32 as f32, (b >> 32) as u32 as i32 as f32)
-        }
+        PI2FD => pack2(b as u32 as i32 as f32, (b >> 32) as u32 as i32 as f32),
         // Conversões float → inteiro (truncamento + saturação).
         PF2IW => {
             let w0 = f32_to_i16_sat(b0);
@@ -1276,16 +1361,40 @@ pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
         // Comparações: máscara 0xFFFFFFFF se verdadeiro, 0 se falso
         // (NaN → falso).
         PFCMPGE => pack2(
-            if a0 >= b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
-            if a1 >= b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a0 >= b0 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
+            if a1 >= b1 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
         ),
         PFCMPGT => pack2(
-            if a0 > b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
-            if a1 > b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a0 > b0 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
+            if a1 > b1 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
         ),
         PFCMPEQ => pack2(
-            if a0 == b0 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
-            if a1 == b1 { f32::from_bits(0xFFFF_FFFF) } else { 0.0 },
+            if a0 == b0 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
+            if a1 == b1 {
+                f32::from_bits(0xFFFF_FFFF)
+            } else {
+                0.0
+            },
         ),
         PFMIN => pack2(pf_min(a0, b0), pf_min(a1, b1)),
         PFMAX => pack2(pf_max(a0, b0), pf_max(a1, b1)),
@@ -1300,7 +1409,7 @@ pub fn dnow_op(op: u8, a: u64, b: u64) -> u64 {
             }
             out
         }
-        PSWAPD => (a << 32) | (a >> 32),
+        PSWAPD => a.rotate_right(32),
         PAVGUSB => {
             let mut out: u64 = 0;
             for i in 0..8 {

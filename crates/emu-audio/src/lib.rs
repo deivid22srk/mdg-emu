@@ -66,9 +66,13 @@ pub fn apply_pan(samples: &mut [i16], channels: u16, pan: i32) {
     } else {
         (1.0 - pan, 1.0)
     };
-    for frame in samples.chunks_exact_mut(2) {
-        frame[0] = (frame[0] as f32 * gl).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        frame[1] = (frame[1] as f32 * gr).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    for frame in samples.as_chunks_mut::<2>().0 {
+        frame[0] = (frame[0] as f32 * gl)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        frame[1] = (frame[1] as f32 * gr)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
     }
 }
 
@@ -117,8 +121,12 @@ pub fn place_mono_pan(sample: i16, pan: i32) -> (i16, i16) {
     } else {
         (1.0 - pan, 1.0)
     };
-    let l = (sample as f32 * gl).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-    let r = (sample as f32 * gr).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let l = (sample as f32 * gl)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let r = (sample as f32 * gr)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
     (l, r)
 }
 
@@ -372,6 +380,12 @@ impl Mixer {
     }
 }
 
+impl Default for Mixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 static GLOBAL_MIXER: Mutex<Mixer> = Mutex::new(Mixer {
     rate: 0,
     channels: 0,
@@ -612,7 +626,9 @@ fn wav_header(sample_rate: u32, channels: u16, data_bytes: u64) -> [u8; 44] {
     h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
     h[22..24].copy_from_slice(&channels.to_le_bytes());
     h[24..28].copy_from_slice(&sample_rate.to_le_bytes());
-    let byte_rate = sample_rate.saturating_mul(channels as u32).saturating_mul(2);
+    let byte_rate = sample_rate
+        .saturating_mul(channels as u32)
+        .saturating_mul(2);
     h[28..32].copy_from_slice(&byte_rate.to_le_bytes());
     h[32..34].copy_from_slice(&(channels.saturating_mul(2)).to_le_bytes());
     h[34..36].copy_from_slice(&16u16.to_le_bytes());
@@ -716,7 +732,13 @@ impl AudioSink for WavFileSink {
         let converted = if sample_rate == self.sample_rate && channels == self.channels {
             samples.to_vec()
         } else {
-            convert_format(samples, sample_rate, channels, self.sample_rate, self.channels)
+            convert_format(
+                samples,
+                sample_rate,
+                channels,
+                self.sample_rate,
+                self.channels,
+            )
         };
         if converted.is_empty() {
             return;
@@ -929,16 +951,10 @@ mod tests {
         // 4 Hz -> 2 Hz: pega frames 0 e 2.
         assert_eq!(resample_linear(&[0, 100, 200, 300], 1, 4, 2), vec![0, 200]);
         // 2 Hz -> 4 Hz: interpola e segura o último frame.
-        assert_eq!(
-            resample_linear(&[0, 100], 1, 2, 4),
-            vec![0, 50, 100, 100]
-        );
+        assert_eq!(resample_linear(&[0, 100], 1, 2, 4), vec![0, 50, 100, 100]);
         assert_eq!(resample_linear(&[9, 8], 1, 44100, 44100), vec![9, 8]);
 
-        assert_eq!(
-            convert_channels(&[5, -7], 1, 2),
-            vec![5, 5, -7, -7]
-        );
+        assert_eq!(convert_channels(&[5, -7], 1, 2), vec![5, 5, -7, -7]);
         assert_eq!(convert_channels(&[100, -100, 101, 100], 2, 1), vec![0, 100]);
         assert_eq!(convert_channels(&[1, 2, 3], 0, 2), Vec::<i16>::new());
 
@@ -984,13 +1000,18 @@ mod tests {
         assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().unwrap()), 1);
         assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 22050);
-        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 22050 * 4);
+        assert_eq!(
+            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            22050 * 4
+        );
         assert_eq!(u16::from_le_bytes(bytes[32..34].try_into().unwrap()), 4);
         assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
         assert_eq!(&bytes[36..40], b"data");
         assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 8);
         let samples: Vec<i16> = bytes[44..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(samples, vec![1000, -1000, 2000, -2000]);
@@ -1016,7 +1037,9 @@ mod tests {
         assert_eq!(bytes.len(), 44 + 3 * 4);
         assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 12);
         let samples: Vec<i16> = bytes[44..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(samples, vec![10, -10, 100, 100, 300, 300]);
@@ -1034,8 +1057,14 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Dois pushes idênticos no mesmo instante virtual (o caso do
         // Antz: o mesmo loop em 2 buffers) somam — não saem em sequência.
-        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
-        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
+        assert_eq!(
+            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            4
+        );
+        assert_eq!(
+            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            4
+        );
         // Nada drena antes do watermark.
         assert!(mixer_drain_until(1_000_000).is_none());
         // Drena os 4 frames somados (saturante: 2000+2000=4000, sem clip).
@@ -1078,10 +1107,7 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Primeiro push estéreo fixa o formato; um push mono com pan
         // total à esquerda só soa no canal esquerdo.
-        assert_eq!(
-            mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0),
-            2
-        );
+        assert_eq!(mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0), 2);
         assert_eq!(mixer_push(&[500, 500], 22050, 1, -10000, 0), 2);
         let (_, out) = mixer_drain_until(1_000_000).expect("dreno");
         // [1000+500, 1000+0, 1000+500, 1000+0]

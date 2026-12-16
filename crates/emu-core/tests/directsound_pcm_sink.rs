@@ -106,7 +106,16 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
         &mut m,
         11,
         buf,
-        [0, 4096, OUT_ADDR, OUT2_ADDR, OUT_ADDR + 8, OUT2_ADDR + 8, 0, 0],
+        [
+            0,
+            4096,
+            OUT_ADDR,
+            OUT2_ADDR,
+            OUT_ADDR + 8,
+            OUT2_ADDR + 8,
+            0,
+            0,
+        ],
     );
     assert_eq!((ret, n), (0, 7));
     let p1 = read_u32(&m, OUT_ADDR);
@@ -185,7 +194,16 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
         &mut m,
         11,
         loop_buf,
-        [0, 44100, OUT_ADDR, OUT2_ADDR, OUT_ADDR + 8, OUT2_ADDR + 8, 0, 0],
+        [
+            0,
+            44100,
+            OUT_ADDR,
+            OUT2_ADDR,
+            OUT_ADDR + 8,
+            OUT2_ADDR + 8,
+            0,
+            0,
+        ],
     );
     assert_eq!((ret, n), (0, 7));
     let p1 = read_u32(&m, OUT_ADDR);

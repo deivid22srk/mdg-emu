@@ -61,7 +61,10 @@ fn resume_push_com_pilha_invalida_decrementa_esp() {
     let (after, err) = step_once(&code, regs);
     assert!(err, "o push numa pilha inválida deve faltar");
     assert_eq!(after.esp, 0x20000 - 4, "o esp já foi decrementado no fault");
-    assert_eq!(after.eip, 0x1001, "o eip já avançou para a próxima instrução");
+    assert_eq!(
+        after.eip, 0x1001,
+        "o eip já avançou para a próxima instrução"
+    );
 }
 
 #[test]
@@ -75,7 +78,10 @@ fn resume_call_com_pilha_invalida_decrementa_esp() {
     let (after, err) = step_once(&code, regs);
     assert!(err);
     assert_eq!(after.esp, 0x20000 - 4);
-    assert_eq!(after.eip, 0x1005, "o call não desviou (o push faltou antes)");
+    assert_eq!(
+        after.eip, 0x1005,
+        "o call não desviou (o push faltou antes)"
+    );
 }
 
 #[test]
@@ -130,9 +136,7 @@ fn resume_add_mem_somente_leitura_falta_com_flags_novas() {
     let code = [0x01u8, 0x05, 0x00, 0x00, 0x02, 0x00]; // add [0x20000],eax
     let mut arena = arena_with(&code);
     // Região só de leitura em 0x20000 (com o valor 0).
-    arena
-        .map_region(0x20000, 0x1000, perms::READ)
-        .unwrap();
+    arena.map_region(0x20000, 0x1000, perms::READ).unwrap();
     let mut regs = Registers {
         eax: 0,
         eflags: 0,
@@ -154,8 +158,10 @@ fn resume_fld_mem_invalida_nao_empilha() {
     // antes de ler, a reexecução empilharia duas vezes.
     let code = [0xDDu8, 0x05, 0x00, 0x00, 0x00, 0x90];
     let mut arena = arena_with(&code);
-    let mut regs = Registers::default();
-    regs.eip = CODE;
+    let mut regs = Registers {
+        eip: CODE,
+        ..Registers::default()
+    };
     let mut interp = emu_cpu::Interpreter::new();
     let err = interp.step(&mut regs, &mut arena).is_err();
     assert!(err, "o fld de memória inválida deve faltar");
@@ -177,8 +183,10 @@ fn resume_fstp_mem_invalida_nao_desempilha() {
         .map_region(0x4000, 0x1000, perms::READ | perms::WRITE)
         .unwrap();
     arena.write(0x4000, &1.5f64.to_le_bytes()).unwrap();
-    let mut regs = Registers::default();
-    regs.eip = CODE;
+    let mut regs = Registers {
+        eip: CODE,
+        ..Registers::default()
+    };
     let mut interp = emu_cpu::Interpreter::new();
     // Passo 1: fld (ok).
     assert!(interp.step(&mut regs, &mut arena).is_ok());

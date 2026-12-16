@@ -55,9 +55,9 @@ fn create_window(m: &mut emu_core::Machine, parent: u32) -> u32 {
         "user32.dll",
         "CreateWindowExA",
         &[
-            0,            // exStyle
-            0,            // className (NULL)
-            0,            // windowName (NULL)
+            0,           // exStyle
+            0,           // className (NULL)
+            0,           // windowName (NULL)
             0x00CF_0000, // WS_OVERLAPPEDWINDOW
             0,
             0,
@@ -95,14 +95,24 @@ fn adjust_window_rect_expands_by_metrics() {
     // WS_OVERLAPPEDWINDOW: thick frame 4 + caption 24.
     write_rect(&mut m, SCRATCH, (10, 20, 110, 120));
     assert_eq!(
-        call(&mut m, "user32.dll", "AdjustWindowRect", &[SCRATCH, 0x00CF_0000, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "AdjustWindowRect",
+            &[SCRATCH, 0x00CF_0000, 0]
+        ),
         1
     );
     assert_eq!(read_rect(&m, SCRATCH), (6, -8, 114, 124));
     // WS_CAPTION só: borda 3 + caption 24; com menu, top -= 19.
     write_rect(&mut m, SCRATCH, (10, 20, 110, 120));
     assert_eq!(
-        call(&mut m, "user32.dll", "AdjustWindowRect", &[SCRATCH, 0x00C0_0000, 1]),
+        call(
+            &mut m,
+            "user32.dll",
+            "AdjustWindowRect",
+            &[SCRATCH, 0x00C0_0000, 1]
+        ),
         1
     );
     assert_eq!(read_rect(&m, SCRATCH), (7, -26, 113, 123));
@@ -120,7 +130,12 @@ fn adjust_window_rect_expands_by_metrics() {
     assert_eq!(read_rect(&m, SCRATCH), (5, -9, 115, 125));
     // Rect NULL devolve FALSE.
     assert_eq!(
-        call(&mut m, "user32.dll", "AdjustWindowRect", &[0, 0x00CF_0000, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "AdjustWindowRect",
+            &[0, 0x00CF_0000, 0]
+        ),
         0
     );
     // Métricas novas do GetSystemMetrics.
@@ -135,12 +150,18 @@ fn adjust_window_rect_expands_by_metrics() {
 fn get_parent_is_window_get_menu_get_dlg_item() {
     let mut m = new_machine();
     create_window(&mut m, 0x0002_0000);
-    assert_eq!(call(&mut m, "user32.dll", "GetParent", &[MAIN_HWND]), 0x0002_0000);
+    assert_eq!(
+        call(&mut m, "user32.dll", "GetParent", &[MAIN_HWND]),
+        0x0002_0000
+    );
     assert_eq!(call(&mut m, "user32.dll", "IsWindow", &[MAIN_HWND]), 1);
     assert_eq!(call(&mut m, "user32.dll", "IsWindow", &[0x0000_0001]), 1); // desktop
     assert_eq!(call(&mut m, "user32.dll", "IsWindow", &[0x0000_9999]), 0);
     assert_eq!(call(&mut m, "user32.dll", "GetMenu", &[MAIN_HWND]), 0);
-    assert_eq!(call(&mut m, "user32.dll", "GetDlgItem", &[MAIN_HWND, 101]), 0);
+    assert_eq!(
+        call(&mut m, "user32.dll", "GetDlgItem", &[MAIN_HWND, 101]),
+        0
+    );
     // Sem pai: janela de nível superior.
     create_window(&mut m, 0);
     assert_eq!(call(&mut m, "user32.dll", "GetParent", &[MAIN_HWND]), 0);
@@ -151,14 +172,26 @@ fn invalidate_validate_update_window_paint_cycle() {
     let mut m = new_machine();
     create_window(&mut m, 0);
     // InvalidateRect enfileira WM_PAINT (uma só vez).
-    assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]),
+        1
+    );
     assert_eq!(m.peek_msg(), Some((MAIN_HWND, 0x000F, 0, 0)));
-    assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]),
+        1
+    );
     assert_eq!(m.pop_msg(), Some((MAIN_HWND, 0x000F, 0, 0)));
     assert_eq!(m.peek_msg(), None);
     // ValidateRect limpa a região; o próximo InvalidateRect gera outro.
-    assert_eq!(call(&mut m, "user32.dll", "ValidateRect", &[MAIN_HWND, 0]), 1);
-    assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 0]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "ValidateRect", &[MAIN_HWND, 0]),
+        1
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 0]),
+        1
+    );
     assert_eq!(m.peek_msg(), Some((MAIN_HWND, 0x000F, 0, 0)));
     // BeginPaint valida (fErase=1, rcPaint = cliente) e devolve o HDC.
     // O valor exato depende da ordem dos testes no processo (o DC é
@@ -169,18 +202,24 @@ fn invalidate_validate_update_window_paint_cycle() {
     assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), hdc); // PAINTSTRUCT.hdc
     assert_eq!(m.mem.read_u32(SCRATCH + 4).unwrap(), 1); // fErase
     assert_eq!(read_rect(&m, SCRATCH + 8), (0, 0, 1024, 768));
-    assert_eq!(call(&mut m, "user32.dll", "EndPaint", &[MAIN_HWND, SCRATCH]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "EndPaint", &[MAIN_HWND, SCRATCH]),
+        1
+    );
     // UpdateWindow sem região inválida não envia nada; com região,
     // entrega WM_PAINT ao WndProc (aqui proc==0, sem efeito) e valida.
     assert_eq!(call(&mut m, "user32.dll", "UpdateWindow", &[MAIN_HWND]), 1);
     assert_eq!(m.peek_msg(), Some((MAIN_HWND, 0x000F, 0, 0))); // o da fila
     m.pop_msg();
-    assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]),
+        1
+    );
     m.pop_msg();
     assert_eq!(call(&mut m, "user32.dll", "UpdateWindow", &[MAIN_HWND]), 1);
     let _ = call(&mut m, "user32.dll", "BeginPaint", &[MAIN_HWND, SCRATCH]);
     assert_eq!(m.mem.read_u32(SCRATCH + 4).unwrap(), 0); // já validada
-    // hwnd NULL é FALSE.
+                                                         // hwnd NULL é FALSE.
     assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[0, 0, 1]), 0);
     assert_eq!(call(&mut m, "user32.dll", "ValidateRect", &[0, 0]), 0);
     assert_eq!(call(&mut m, "user32.dll", "UpdateWindow", &[0]), 0);
@@ -222,11 +261,23 @@ fn cursor_pos_cursor_counter_and_set_cursor() {
     assert_eq!(c, b.wrapping_sub(1));
     let d = call(&mut m, "user32.dll", "ShowCursor", &[0]);
     assert_eq!(d, c.wrapping_sub(1));
-    assert_eq!(call(&mut m, "user32.dll", "ShowCursor", &[1]), d.wrapping_add(1));
-    assert_eq!(call(&mut m, "user32.dll", "ShowCursor", &[1]), d.wrapping_add(2));
+    assert_eq!(
+        call(&mut m, "user32.dll", "ShowCursor", &[1]),
+        d.wrapping_add(1)
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "ShowCursor", &[1]),
+        d.wrapping_add(2)
+    );
     // SetCursor devolve o anterior; nasce com o cursor padrão.
-    assert_eq!(call(&mut m, "user32.dll", "SetCursor", &[0x0001_0005]), 0x0001_0002);
-    assert_eq!(call(&mut m, "user32.dll", "SetCursor", &[0x0001_0002]), 0x0001_0005);
+    assert_eq!(
+        call(&mut m, "user32.dll", "SetCursor", &[0x0001_0005]),
+        0x0001_0002
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "SetCursor", &[0x0001_0002]),
+        0x0001_0005
+    );
 }
 
 #[test]
@@ -234,19 +285,34 @@ fn capture_set_foreground_bring_to_top() {
     let mut m = new_machine();
     create_window(&mut m, 0);
     assert_eq!(call(&mut m, "user32.dll", "SetCapture", &[MAIN_HWND]), 0);
-    assert_eq!(call(&mut m, "user32.dll", "SetCapture", &[0x0002_0000]), MAIN_HWND);
+    assert_eq!(
+        call(&mut m, "user32.dll", "SetCapture", &[0x0002_0000]),
+        MAIN_HWND
+    );
     assert_eq!(call(&mut m, "user32.dll", "ReleaseCapture", &[]), 1);
     assert_eq!(call(&mut m, "user32.dll", "SetCapture", &[MAIN_HWND]), 0);
     assert_eq!(call(&mut m, "user32.dll", "ReleaseCapture", &[]), 1);
-    assert_eq!(call(&mut m, "user32.dll", "SetForegroundWindow", &[MAIN_HWND]), 1);
-    assert_eq!(call(&mut m, "user32.dll", "BringWindowToTop", &[MAIN_HWND]), 1);
+    assert_eq!(
+        call(&mut m, "user32.dll", "SetForegroundWindow", &[MAIN_HWND]),
+        1
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "BringWindowToTop", &[MAIN_HWND]),
+        1
+    );
     // ReleaseDC: GetDC aloca, ReleaseDC libera (1); de novo é 0
     // (round 8: o DC é real, não um handle fixo — o DC do BeginPaint
     // já foi liberado pelo EndPaint no teste do ciclo de paint).
     let hdc = call(&mut m, "user32.dll", "GetDC", &[MAIN_HWND]);
     assert!(hdc >= 0x0002_0000);
-    assert_eq!(call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]), 1);
-    assert_eq!(call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]), 0);
+    assert_eq!(
+        call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]),
+        1
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "ReleaseDC", &[MAIN_HWND, hdc]),
+        0
+    );
 }
 
 #[test]
@@ -254,23 +320,43 @@ fn system_parameters_info_table() {
     let mut m = new_machine();
     // SPI_GETBEEP (1) -> 1.
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[1, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[1, 0, SCRATCH, 0]
+        ),
         1
     );
     assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), 1);
     // SPI_SETKEYBOARDSPEED (11) -> 20; GET (10) lê de volta.
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[11, 0, 20, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[11, 0, 20, 0]
+        ),
         1
     );
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[10, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[10, 0, SCRATCH, 0]
+        ),
         1
     );
     assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), 20);
     // SPI_GETMOUSE (3): int[3] = 6, 10, 1.
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[3, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[3, 0, SCRATCH, 0]
+        ),
         1
     );
     assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), 6);
@@ -278,18 +364,33 @@ fn system_parameters_info_table() {
     assert_eq!(m.mem.read_u32(SCRATCH + 8).unwrap(), 1);
     // SPI_GETWORKAREA (48): RECT = tela cheia.
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[48, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[48, 0, SCRATCH, 0]
+        ),
         1
     );
     assert_eq!(read_rect(&m, SCRATCH), (0, 0, 1024, 768));
     // SPI_GETWHEELSCROLLLINES (104) -> 3; ação desconhecida -> 0.
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[104, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[104, 0, SCRATCH, 0]
+        ),
         1
     );
     assert_eq!(m.mem.read_u32(SCRATCH).unwrap(), 3);
     assert_eq!(
-        call(&mut m, "user32.dll", "SystemParametersInfoA", &[999, 0, SCRATCH, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "SystemParametersInfoA",
+            &[999, 0, SCRATCH, 0]
+        ),
         0
     );
 }
@@ -299,36 +400,74 @@ fn def_window_proc_handles_common_messages() {
     let mut m = new_machine();
     create_window(&mut m, 0);
     // WM_PAINT valida a região inválida.
-    assert_eq!(call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]), 1);
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x000F, 0, 0]),
+        call(&mut m, "user32.dll", "InvalidateRect", &[MAIN_HWND, 0, 1]),
+        1
+    );
+    assert_eq!(
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x000F, 0, 0]
+        ),
         0
     );
     let _ = call(&mut m, "user32.dll", "BeginPaint", &[MAIN_HWND, SCRATCH]);
     assert_eq!(m.mem.read_u32(SCRATCH + 4).unwrap(), 0); // fErase: já validada
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0014, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0014, 0, 0]
+        ),
         1
     ); // WM_ERASEBKGND
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0084, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0084, 0, 0]
+        ),
         1
     ); // WM_NCHITTEST -> HTCLIENT
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0011, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0011, 0, 0]
+        ),
         1
     ); // WM_QUERYENDSESSION
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0005, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0005, 0, 0]
+        ),
         0
     ); // WM_SIZE
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0400, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0400, 0, 0]
+        ),
         0
     ); // mensagem desconhecida
-    // WM_CLOSE destrói a janela (main_hwnd volta a 0).
+       // WM_CLOSE destrói a janela (main_hwnd volta a 0).
     assert_eq!(
-        call(&mut m, "user32.dll", "DefWindowProcA", &[MAIN_HWND, 0x0010, 0, 0]),
+        call(
+            &mut m,
+            "user32.dll",
+            "DefWindowProcA",
+            &[MAIN_HWND, 0x0010, 0, 0]
+        ),
         0
     );
     assert_eq!(m.main_hwnd(), 0);
@@ -338,23 +477,54 @@ fn def_window_proc_handles_common_messages() {
 fn wgl_pixel_format_mirrors_gdi32() {
     let mut m = new_machine();
     assert_eq!(
-        call(&mut m, "opengl32.dll", "wglChoosePixelFormat", &[0x0002_0000, SCRATCH]),
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglChoosePixelFormat",
+            &[0x0002_0000, SCRATCH]
+        ),
         1
     );
-    assert_eq!(call(&mut m, "opengl32.dll", "wglChoosePixelFormat", &[0, SCRATCH]), 0);
     assert_eq!(
-        call(&mut m, "opengl32.dll", "wglSetPixelFormat", &[0x0002_0000, 1, SCRATCH]),
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglChoosePixelFormat",
+            &[0, SCRATCH]
+        ),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglSetPixelFormat",
+            &[0x0002_0000, 1, SCRATCH]
+        ),
         1
     );
     assert_eq!(
-        call(&mut m, "opengl32.dll", "wglSetPixelFormat", &[0x0002_0000, 1, SCRATCH]),
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglSetPixelFormat",
+            &[0x0002_0000, 1, SCRATCH]
+        ),
         1
     ); // idempotente
     assert_eq!(
-        call(&mut m, "opengl32.dll", "wglSetPixelFormat", &[0x0002_0000, 2, SCRATCH]),
+        call(
+            &mut m,
+            "opengl32.dll",
+            "wglSetPixelFormat",
+            &[0x0002_0000, 2, SCRATCH]
+        ),
         0
     );
-    assert_eq!(call(&mut m, "opengl32.dll", "wglSwapBuffers", &[0x0002_0000]), 1);
+    assert_eq!(
+        call(&mut m, "opengl32.dll", "wglSwapBuffers", &[0x0002_0000]),
+        1
+    );
     assert_eq!(call(&mut m, "opengl32.dll", "wglSwapBuffers", &[0]), 0);
 }
 
@@ -408,31 +578,71 @@ fn wgl_context_lifecycle_is_exact_without_a_gl_backend() {
 #[test]
 fn get_stock_object_per_id_and_pixel_format() {
     let mut m = new_machine();
-    assert_eq!(call(&mut m, "user32.dll", "GetStockObject", &[0]), 0x0003_0000); // WHITE_BRUSH
-    assert_eq!(call(&mut m, "user32.dll", "GetStockObject", &[4]), 0x0003_0004); // BLACK_BRUSH
-    assert_eq!(call(&mut m, "user32.dll", "GetStockObject", &[17]), 0x0003_0011); // DEFAULT_GUI_FONT
+    assert_eq!(
+        call(&mut m, "user32.dll", "GetStockObject", &[0]),
+        0x0003_0000
+    ); // WHITE_BRUSH
+    assert_eq!(
+        call(&mut m, "user32.dll", "GetStockObject", &[4]),
+        0x0003_0004
+    ); // BLACK_BRUSH
+    assert_eq!(
+        call(&mut m, "user32.dll", "GetStockObject", &[17]),
+        0x0003_0011
+    ); // DEFAULT_GUI_FONT
     assert_eq!(call(&mut m, "user32.dll", "GetStockObject", &[20]), 0);
-    assert_eq!(call(&mut m, "gdi32.dll", "GetStockObject", &[6]), 0x0003_0006); // WHITE_PEN
-    // gdi32: Choose/SetPixelFormat/SwapBuffers.
     assert_eq!(
-        call(&mut m, "gdi32.dll", "ChoosePixelFormat", &[0x0002_0000, SCRATCH]),
+        call(&mut m, "gdi32.dll", "GetStockObject", &[6]),
+        0x0003_0006
+    ); // WHITE_PEN
+       // gdi32: Choose/SetPixelFormat/SwapBuffers.
+    assert_eq!(
+        call(
+            &mut m,
+            "gdi32.dll",
+            "ChoosePixelFormat",
+            &[0x0002_0000, SCRATCH]
+        ),
         1
     );
-    assert_eq!(call(&mut m, "gdi32.dll", "ChoosePixelFormat", &[0, SCRATCH]), 0);
     assert_eq!(
-        call(&mut m, "gdi32.dll", "SetPixelFormat", &[0x0002_0000, 1, SCRATCH]),
+        call(&mut m, "gdi32.dll", "ChoosePixelFormat", &[0, SCRATCH]),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut m,
+            "gdi32.dll",
+            "SetPixelFormat",
+            &[0x0002_0000, 1, SCRATCH]
+        ),
         1
     );
     assert_eq!(
-        call(&mut m, "gdi32.dll", "SetPixelFormat", &[0x0002_0000, 1, SCRATCH]),
+        call(
+            &mut m,
+            "gdi32.dll",
+            "SetPixelFormat",
+            &[0x0002_0000, 1, SCRATCH]
+        ),
         1
     ); // idempotente
     assert_eq!(
-        call(&mut m, "gdi32.dll", "SetPixelFormat", &[0x0002_0000, 2, SCRATCH]),
+        call(
+            &mut m,
+            "gdi32.dll",
+            "SetPixelFormat",
+            &[0x0002_0000, 2, SCRATCH]
+        ),
         0
     ); // só existe o índice 1
     assert_eq!(
-        call(&mut m, "gdi32.dll", "SetPixelFormat", &[0x0002_0001, 2, SCRATCH]),
+        call(
+            &mut m,
+            "gdi32.dll",
+            "SetPixelFormat",
+            &[0x0002_0001, 2, SCRATCH]
+        ),
         0
     );
     assert_eq!(call(&mut m, "gdi32.dll", "SwapBuffers", &[0x0002_0000]), 1);

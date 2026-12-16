@@ -183,7 +183,12 @@ fn scale_viewport_ext_ex_applies_ratio_and_returns_old() {
     let mut m = new_machine();
     let hdc = 0x2000_000C;
     let out = SCRATCH + 0x200;
-    call(&mut m, "gdi32.dll", "SetViewportExtEx", &[hdc, 200, 40, out]);
+    call(
+        &mut m,
+        "gdi32.dll",
+        "SetViewportExtEx",
+        &[hdc, 200, 40, out],
+    );
     let ret = call(
         &mut m,
         "gdi32.dll",

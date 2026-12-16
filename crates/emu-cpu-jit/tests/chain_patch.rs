@@ -40,9 +40,11 @@ fn elo_remendado_nao_rechama_resolvedor() {
     arena.write(0x1000, &code).unwrap();
     let mut jit = Jit::new();
     jit.set_enabled_raw(true);
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = 0x1000;
+    let mut regs = Registers {
+        esp: 0x2000,
+        eip: 0x1000,
+        ..Registers::default()
+    };
     let mut counts = Vec::new();
     let mut covereds = Vec::new();
     for _ in 0..5 {
@@ -52,8 +54,9 @@ fn elo_remendado_nao_rechama_resolvedor() {
         let mut bo = false;
         let base = arena.base() as *mut u8;
         // SAFETY: base é a memória do guest; JIT habilitado.
-        let ran =
-            unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(!bo, "bailout inesperado");
         counts.push(jit.resolve_stats().0);
@@ -99,8 +102,16 @@ fn elo_remendado_nao_rechama_resolvedor() {
     // Despacho 1: +2 resolves (B->A e A->B, lentos, remendam). Despachos
     // 2..4: +0 se os remendos valem na execucao (cadeia de ~1024 insn por
     // despacho, ~512 travessias de elo cada).
-    assert_eq!(counts[0], 1, "aquecimento: esperava 1 resolve, obteve {}", counts[0]);
-    assert_eq!(counts[1], 3, "aquecimento: esperava 3 resolves, obteve {}", counts[1]);
+    assert_eq!(
+        counts[0], 1,
+        "aquecimento: esperava 1 resolve, obteve {}",
+        counts[0]
+    );
+    assert_eq!(
+        counts[1], 3,
+        "aquecimento: esperava 3 resolves, obteve {}",
+        counts[1]
+    );
     assert!(
         covereds[1] >= 500,
         "cadeia curta demais no despacho 1: covered={}",
@@ -150,9 +161,11 @@ fn elo_remendado_linha() {
     arena.write(0x1000, &code).unwrap();
     let mut jit = Jit::new();
     jit.set_enabled_raw(true);
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = 0x1000;
+    let mut regs = Registers {
+        esp: 0x2000,
+        eip: 0x1000,
+        ..Registers::default()
+    };
     let mut counts = Vec::new();
     // Despachos 0..2: fluxo natural (compila A, depois B, depois C).
     // Despachos 3..5: volta o eip p/ A — ai os elos ja remendados sao
@@ -166,8 +179,9 @@ fn elo_remendado_linha() {
         let mut covered = 0u32;
         let mut bo = false;
         let base = arena.base() as *mut u8;
-        let ran =
-            unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(!bo, "bailout inesperado");
         counts.push(jit.resolve_stats().0);
@@ -206,7 +220,11 @@ fn elo_remendado_linha() {
     }
     // Despacho 3 remenda os 2 elos da linha (resolves 3->5; C->C ja foi
     // remendado no despacho 2); despachos 4..5: +0 se o remendo vale.
-    assert_eq!(counts[3], 5, "aquecimento: esperava 5 resolves, obteve {}", counts[3]);
+    assert_eq!(
+        counts[3], 5,
+        "aquecimento: esperava 5 resolves, obteve {}",
+        counts[3]
+    );
     for (i, c) in counts.iter().enumerate().skip(4) {
         assert_eq!(
             *c, counts[3],
@@ -245,9 +263,11 @@ fn elo_remendado_loop_proprio() {
     arena.write(0x1000, &code).unwrap();
     let mut jit = Jit::new();
     jit.set_enabled_raw(true);
-    let mut regs = Registers::default();
-    regs.esp = 0x2000;
-    regs.eip = 0x1000;
+    let mut regs = Registers {
+        esp: 0x2000,
+        eip: 0x1000,
+        ..Registers::default()
+    };
     let mut counts = Vec::new();
     for _ in 0..4 {
         let mut buf = [0u8; 64];
@@ -255,8 +275,9 @@ fn elo_remendado_loop_proprio() {
         let mut covered = 0u32;
         let mut bo = false;
         let base = arena.base() as *mut u8;
-        let ran =
-            unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0) }.unwrap();
+        let ran = jit
+            .try_run(&mut regs, base, &buf, &mut covered, &mut bo, 0)
+            .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(!bo, "bailout inesperado");
         counts.push(jit.resolve_stats().0);
@@ -271,7 +292,11 @@ fn elo_remendado_loop_proprio() {
     eprintln!("[chain_patch] self-loop resolve_calls: {counts:?}");
     // Despacho 0: 1 resolve (lento, remenda). Despachos 1..3: +0 se o
     // remendo vale na execucao.
-    assert_eq!(counts[0], 1, "aquecimento: esperava 1 resolve, obteve {}", counts[0]);
+    assert_eq!(
+        counts[0], 1,
+        "aquecimento: esperava 1 resolve, obteve {}",
+        counts[0]
+    );
     for (i, c) in counts.iter().enumerate().skip(1) {
         assert_eq!(
             *c, counts[0],

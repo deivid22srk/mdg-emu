@@ -24,8 +24,7 @@ const DSERR_INVALIDCALL: u32 = 0x8878_0032;
 const DSBPN_OFFSETSTOP: u32 = 0xFFFF_FFFF;
 
 const IID_DSNOTIFY: [u8; 16] = [
-    0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25,
-    0xCD, 0x16,
+    0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25, 0xCD, 0x16,
 ];
 
 fn setup() -> emu_core::Machine {
@@ -57,12 +56,7 @@ fn dsbuf(m: &mut emu_core::Machine, index: usize, this: u32, args: [u32; 8]) -> 
     emu_core::d3d8::dispatch(m, "IDirectSoundBuffer8", index, this, &args).unwrap()
 }
 
-fn notify_call(
-    m: &mut emu_core::Machine,
-    index: usize,
-    this: u32,
-    args: [u32; 8],
-) -> (u32, u32) {
+fn notify_call(m: &mut emu_core::Machine, index: usize, this: u32, args: [u32; 8]) -> (u32, u32) {
     emu_core::d3d8::dispatch(m, "IDirectSoundNotify8", index, this, &args).unwrap()
 }
 
@@ -95,7 +89,10 @@ fn qi_notify(m: &mut emu_core::Machine, buf: u32) -> u32 {
     m.memory_write_buf(GUID_ADDR, &IID_DSNOTIFY).unwrap();
     m.memory_write_u32(OUT_ADDR, 0).unwrap();
     let (ret, _) = dsbuf(m, 0, buf, [GUID_ADDR, OUT_ADDR, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(ret, 0, "QueryInterface(IDirectSoundNotify8) deve retornar S_OK");
+    assert_eq!(
+        ret, 0,
+        "QueryInterface(IDirectSoundNotify8) deve retornar S_OK"
+    );
     let notify = m.mem.read_u32(OUT_ADDR).unwrap();
     assert_ne!(notify, 0, "QueryInterface deve devolver um objeto");
     notify
@@ -106,11 +103,7 @@ fn read_u32(m: &emu_core::Machine, addr: u32) -> u32 {
 }
 
 /// Escreve `entries` em NOTIFY_ADDR e chama `SetNotificationPositions`.
-fn set_positions(
-    m: &mut emu_core::Machine,
-    notify: u32,
-    entries: &[(u32, u32)],
-) -> (u32, u32) {
+fn set_positions(m: &mut emu_core::Machine, notify: u32, entries: &[(u32, u32)]) -> (u32, u32) {
     let mut arr = [0u8; 32];
     for (i, (offset, event)) in entries.iter().enumerate() {
         arr[i * 8..i * 8 + 4].copy_from_slice(&offset.to_le_bytes());
@@ -225,7 +218,11 @@ fn dsnotify_offsetstop_no_stop() {
     let ev_pos = create_event(&mut m, true);
     let ev_stop = create_event(&mut m, true);
     assert_eq!(
-        set_positions(&mut m, notify, &[(22050, ev_pos), (DSBPN_OFFSETSTOP, ev_stop)]),
+        set_positions(
+            &mut m,
+            notify,
+            &[(22050, ev_pos), (DSBPN_OFFSETSTOP, ev_stop)]
+        ),
         (0, 2)
     );
 
@@ -241,7 +238,10 @@ fn dsnotify_offsetstop_no_stop() {
     // Um 2º Stop (já parado) não dispara de novo.
     m.reset_sync(ev_stop);
     stop(&mut m, buf);
-    assert!(!is_signaled(&m, ev_stop), "Stop sem transição não re-dispara");
+    assert!(
+        !is_signaled(&m, ev_stop),
+        "Stop sem transição não re-dispara"
+    );
 }
 
 #[test]
@@ -272,7 +272,10 @@ fn dsnotify_offsetstop_no_fim_sem_loop() {
     // Parado, o poll não re-dispara.
     m.reset_sync(ev_stop);
     advance_and_poll(&mut m, 100_000);
-    assert!(!is_signaled(&m, ev_stop), "OFFSETSTOP não re-dispara parado");
+    assert!(
+        !is_signaled(&m, ev_stop),
+        "OFFSETSTOP não re-dispara parado"
+    );
 }
 
 #[test]
@@ -438,7 +441,10 @@ fn dsnotify_reregistro_libera_copia_guest_antiga() {
     assert_eq!(set_positions(&mut m, notify, &[(11025, ev3)]), (0, 2));
     let block2 = m.com_data(notify, 1);
     assert_ne!(block2, 0, "re-registro guarda a cópia nova");
-    assert!(!m.is_live_alloc(block1), "cópia do 1º registro foi liberada");
+    assert!(
+        !m.is_live_alloc(block1),
+        "cópia do 1º registro foi liberada"
+    );
     assert!(m.is_live_alloc(block2), "cópia do re-registro está viva");
     assert_eq!(m.com_data(notify, 0), 1);
     assert_eq!(read_u32(&m, block2), 11025);
@@ -460,7 +466,10 @@ fn dsnotify_reregistro_libera_copia_guest_antiga() {
     );
     assert_eq!(m.com_data(notify, 0), 0);
     assert_eq!(m.com_data(notify, 1), 0, "slot da cópia zerado ao limpar");
-    assert!(!m.is_live_alloc(block2), "cópia do re-registro foi liberada");
+    assert!(
+        !m.is_live_alloc(block2),
+        "cópia do re-registro foi liberada"
+    );
 }
 
 #[test]
@@ -533,7 +542,7 @@ fn dsound_posicao_em_loop_volta_no_fim() {
     // inteiro escrito — cap == bytes é o default do Play estático.)
     advance_and_poll(&mut m, 300_000);
     // Write adiantado rate/50 do play: (8820 + 3528) % 44100 = 12348.
-    assert_eq!(get_position(&mut m, buf), (8820, (8820 + 176400 / 50) % 44100));
+    assert_eq!(get_position(&mut m, buf), (8820, (8820 + 176400 / 50)));
     assert_eq!(get_status(&mut m, buf), 0x3, "loop continua tocando");
 }
 

@@ -153,12 +153,14 @@ pub const IDIRECT3DSWAPCHAIN8: &[&str] = &[
 /// Layout real do `d3d8.h`: `IDirect3DBaseTexture8` (0–13: `GetDevice`,
 /// `SetPrivateData`, `GetPrivateData`, `FreePrivateData`, `SetPriority`,
 /// `GetPriority`, `PreLoad`, `GetType`, `SetLOD`, `GetLOD`, `GetLevelCount`)
-/// + `GetLevelDesc`, `GetCubeMapSurface`, `LockRect`, `UnlockRect`,
-/// `AddDirtyRect` (14–18). NÃO é o layout D3D9 nem o da superfície: uma
-/// versão anterior desta tabela tinha `GetContainer` no slot 7 e só 16
-/// entradas, o que deslocava todos os métodos — o jogo chamava
-/// `GetLevelCount` no slot 13 e caía no `LockRect` (args lixo, limpeza de
-/// pilha errada) e o `LockRect` real (slot 16) apontava para o terminador 0.
+/// mais `GetLevelDesc`, `GetCubeMapSurface`, `LockRect`, `UnlockRect` e
+/// `AddDirtyRect` (14–18).
+///
+/// NÃO é o layout D3D9 nem o da superfície: uma versão anterior desta
+/// tabela tinha `GetContainer` no slot 7 e só 16 entradas, o que
+/// deslocava todos os métodos — o jogo chamava `GetLevelCount` no slot 13
+/// e caía no `LockRect` (args lixo, limpeza de pilha errada) e o
+/// `LockRect` real (slot 16) apontava para o terminador 0.
 pub const IDIRECT3DCUBETEXTURE8: &[&str] = &[
     "QueryInterface",
     "AddRef",
@@ -233,7 +235,7 @@ pub const IDIRECT3DVOLUME8: &[&str] = &[
 /// `IDirect3DTexture8`.
 ///
 /// Layout real do `d3d8.h` (19 entradas): `IDirect3DBaseTexture8` (0–13)
-/// + `GetLevelDesc`, `GetSurfaceLevel`, `LockRect`, `UnlockRect`,
+/// mais `GetLevelDesc`, `GetSurfaceLevel`, `LockRect`, `UnlockRect` e
 /// `AddDirtyRect` (14–18). Ver o comentário de `IDIRECT3DCUBETEXTURE8`.
 pub const IDIRECT3DTEXTURE8: &[&str] = &[
     "QueryInterface",
@@ -260,7 +262,7 @@ pub const IDIRECT3DTEXTURE8: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        IDIRECT3DDEVICE8, IDIRECT3DSWAPCHAIN8, IDIRECT3DCUBETEXTURE8, IDIRECT3DTEXTURE8,
+        IDIRECT3DCUBETEXTURE8, IDIRECT3DDEVICE8, IDIRECT3DSWAPCHAIN8, IDIRECT3DTEXTURE8,
         IDIRECT3DVOLUME8, IDIRECT3DVOLUMETEXTURE8,
     };
 

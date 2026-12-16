@@ -179,7 +179,9 @@ fn read_u32_array(m: &Machine, addr: Address, n: usize) -> Option<Vec<u32>> {
         return None;
     }
     Some(
-        buf.chunks_exact(4)
+        buf.as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
     )
@@ -201,12 +203,7 @@ fn write_u32_array(m: &mut Machine, addr: Address, vals: &[u32]) -> EmuResult<()
 /// vertex shader termina em `D3DVSD_END` (0xFFFFFFFF) — ver o `d3d8types.h`
 /// (oráculo: `d3d8.h` oficial via renderdoc + `out/d3d8-original-findings.md`
 /// §11, e a página `vs_1_1` da Microsoft em `out/links-documentacao.md`).
-fn read_shader_tokens(
-    m: &Machine,
-    ptr: Address,
-    end_token: u32,
-    max: usize,
-) -> Option<Vec<u32>> {
+fn read_shader_tokens(m: &Machine, ptr: Address, end_token: u32, max: usize) -> Option<Vec<u32>> {
     if ptr == 0 {
         return None;
     }
@@ -274,8 +271,8 @@ fn fvf_from_vs_declaration(decl: &[u32]) -> u32 {
             6 => fvf |= 0x0080, // SPECULAR
             7..=14 => {
                 let coord = reg - 7;
-                fvf |= (coord as u32) << 8; // TEXn
-                // Tamanho da coordenada nos bits (16 + 2*coord).
+                fvf |= coord << 8; // TEXn
+                                   // Tamanho da coordenada nos bits (16 + 2*coord).
                 let size_bits = match dtype {
                     0 | 4 | 5 | 6 => 3, // 1 float/dword
                     1 | 7 => 0,         // 2 floats/dwords
@@ -335,75 +332,75 @@ fn get_shader_data(
 /// do D3D9.
 fn render_state_default(state: u32) -> u32 {
     match state {
-        7 => 1,   // D3DRS_ZENABLE = D3DZB_TRUE
-        8 => 3,   // D3DRS_FILLMODE = D3DFILL_SOLID
-        9 => 2,   // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
-        10 => 0,  // D3DRS_LINEPATTERN
-        14 => 1,  // D3DRS_ZWRITEENABLE = TRUE
-        15 => 0,  // D3DRS_ALPHATESTENABLE = FALSE
-        16 => 1,  // D3DRS_LASTPIXEL = TRUE
-        19 => 2,  // D3DRS_SRCBLEND = D3DBLEND_ONE
-        20 => 1,  // D3DRS_DESTBLEND = D3DBLEND_ZERO
-        22 => 3,  // D3DRS_CULLMODE = D3DCULL_CCW
-        23 => 4,  // D3DRS_ZFUNC = D3DCMP_LESSEQUAL
-        24 => 0,  // D3DRS_ALPHAREF
-        25 => 8,  // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
-        26 => 0,  // D3DRS_DITHERENABLE = FALSE
-        27 => 0,  // D3DRS_ALPHABLENDENABLE = FALSE
-        28 => 0,  // D3DRS_FOGENABLE = FALSE
-        29 => 0,  // D3DRS_SPECULARENABLE = FALSE
-        30 => 0,  // D3DRS_ZVISIBLE = FALSE
-        34 => 0,  // D3DRS_FOGCOLOR
-        35 => 0,  // D3DRS_FOGTABLEMODE = D3DFOG_NONE
-        36 => 0,  // D3DRS_FOGSTART (0.0f)
-        37 => 0x3f80_0000, // D3DRS_FOGEND (1.0f)
-        38 => 0x3f80_0000, // D3DRS_FOGDENSITY (1.0f)
-        40 => 0,  // D3DRS_EDGEANTIALIAS = FALSE
-        47 => 0,  // D3DRS_ZBIAS
-        48 => 0,  // D3DRS_RANGEFOGENABLE = FALSE
-        52 => 0,  // D3DRS_STENCILENABLE = FALSE
-        53 => 1,  // D3DRS_STENCILFAIL = D3DSTENCILOP_KEEP
-        54 => 1,  // D3DRS_STENCILZFAIL = KEEP
-        55 => 1,  // D3DRS_STENCILPASS = KEEP
-        56 => 8,  // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
-        57 => 0,  // D3DRS_STENCILREF
-        58 => 0xffff_ffff, // D3DRS_STENCILMASK
-        59 => 0xffff_ffff, // D3DRS_STENCILWRITEMASK
-        60 => 0xffff_ffff, // D3DRS_TEXTUREFACTOR (branco)
-        128..=135 => 0, // D3DRS_WRAP0..7
-        136 => 1, // D3DRS_CLIPPING = TRUE
-        137 => 1, // D3DRS_LIGHTING = TRUE
-        139 => 0, // D3DRS_AMBIENT
-        140 => 0, // D3DRS_FOGVERTEXMODE = D3DFOG_NONE
-        141 => 1, // D3DRS_COLORVERTEX = TRUE
-        142 => 1, // D3DRS_LOCALVIEWER = TRUE
-        143 => 0, // D3DRS_NORMALIZENORMALS = FALSE
-        145 => 1, // D3DRS_DIFFUSEMATERIALSOURCE = D3DMCS_COLOR1
-        146 => 2, // D3DRS_SPECULARMATERIALSOURCE = D3DMCS_COLOR2
-        147 => 0, // D3DRS_AMBIENTMATERIALSOURCE = D3DMCS_MATERIAL
-        148 => 0, // D3DRS_EMISSIVEMATERIALSOURCE = D3DMCS_MATERIAL
-        151 => 0, // D3DRS_VERTEXBLEND = D3DVBF_DISABLE
-        152 => 0, // D3DRS_CLIPPLANEENABLE
-        153 => 0, // D3DRS_SOFTWAREVERTEXPROCESSING = FALSE
+        7 => 1,             // D3DRS_ZENABLE = D3DZB_TRUE
+        8 => 3,             // D3DRS_FILLMODE = D3DFILL_SOLID
+        9 => 2,             // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
+        10 => 0,            // D3DRS_LINEPATTERN
+        14 => 1,            // D3DRS_ZWRITEENABLE = TRUE
+        15 => 0,            // D3DRS_ALPHATESTENABLE = FALSE
+        16 => 1,            // D3DRS_LASTPIXEL = TRUE
+        19 => 2,            // D3DRS_SRCBLEND = D3DBLEND_ONE
+        20 => 1,            // D3DRS_DESTBLEND = D3DBLEND_ZERO
+        22 => 3,            // D3DRS_CULLMODE = D3DCULL_CCW
+        23 => 4,            // D3DRS_ZFUNC = D3DCMP_LESSEQUAL
+        24 => 0,            // D3DRS_ALPHAREF
+        25 => 8,            // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
+        26 => 0,            // D3DRS_DITHERENABLE = FALSE
+        27 => 0,            // D3DRS_ALPHABLENDENABLE = FALSE
+        28 => 0,            // D3DRS_FOGENABLE = FALSE
+        29 => 0,            // D3DRS_SPECULARENABLE = FALSE
+        30 => 0,            // D3DRS_ZVISIBLE = FALSE
+        34 => 0,            // D3DRS_FOGCOLOR
+        35 => 0,            // D3DRS_FOGTABLEMODE = D3DFOG_NONE
+        36 => 0,            // D3DRS_FOGSTART (0.0f)
+        37 => 0x3f80_0000,  // D3DRS_FOGEND (1.0f)
+        38 => 0x3f80_0000,  // D3DRS_FOGDENSITY (1.0f)
+        40 => 0,            // D3DRS_EDGEANTIALIAS = FALSE
+        47 => 0,            // D3DRS_ZBIAS
+        48 => 0,            // D3DRS_RANGEFOGENABLE = FALSE
+        52 => 0,            // D3DRS_STENCILENABLE = FALSE
+        53 => 1,            // D3DRS_STENCILFAIL = D3DSTENCILOP_KEEP
+        54 => 1,            // D3DRS_STENCILZFAIL = KEEP
+        55 => 1,            // D3DRS_STENCILPASS = KEEP
+        56 => 8,            // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
+        57 => 0,            // D3DRS_STENCILREF
+        58 => 0xffff_ffff,  // D3DRS_STENCILMASK
+        59 => 0xffff_ffff,  // D3DRS_STENCILWRITEMASK
+        60 => 0xffff_ffff,  // D3DRS_TEXTUREFACTOR (branco)
+        128..=135 => 0,     // D3DRS_WRAP0..7
+        136 => 1,           // D3DRS_CLIPPING = TRUE
+        137 => 1,           // D3DRS_LIGHTING = TRUE
+        139 => 0,           // D3DRS_AMBIENT
+        140 => 0,           // D3DRS_FOGVERTEXMODE = D3DFOG_NONE
+        141 => 1,           // D3DRS_COLORVERTEX = TRUE
+        142 => 1,           // D3DRS_LOCALVIEWER = TRUE
+        143 => 0,           // D3DRS_NORMALIZENORMALS = FALSE
+        145 => 1,           // D3DRS_DIFFUSEMATERIALSOURCE = D3DMCS_COLOR1
+        146 => 2,           // D3DRS_SPECULARMATERIALSOURCE = D3DMCS_COLOR2
+        147 => 0,           // D3DRS_AMBIENTMATERIALSOURCE = D3DMCS_MATERIAL
+        148 => 0,           // D3DRS_EMISSIVEMATERIALSOURCE = D3DMCS_MATERIAL
+        151 => 0,           // D3DRS_VERTEXBLEND = D3DVBF_DISABLE
+        152 => 0,           // D3DRS_CLIPPLANEENABLE
+        153 => 0,           // D3DRS_SOFTWAREVERTEXPROCESSING = FALSE
         154 => 0x3f80_0000, // D3DRS_POINTSIZE (1.0f)
         155 => 0x3f80_0000, // D3DRS_POINTSIZE_MIN (1.0f)
-        156 => 0, // D3DRS_POINTSPRITEENABLE = FALSE
-        157 => 0, // D3DRS_POINTSCALEENABLE = FALSE
+        156 => 0,           // D3DRS_POINTSPRITEENABLE = FALSE
+        157 => 0,           // D3DRS_POINTSCALEENABLE = FALSE
         158 => 0x3f80_0000, // D3DRS_POINTSCALE_A (1.0f)
-        159 => 0, // D3DRS_POINTSCALE_B (0.0f)
-        160 => 0, // D3DRS_POINTSCALE_C (0.0f)
-        161 => 1, // D3DRS_MULTISAMPLEANTIALIAS = TRUE
+        159 => 0,           // D3DRS_POINTSCALE_B (0.0f)
+        160 => 0,           // D3DRS_POINTSCALE_C (0.0f)
+        161 => 1,           // D3DRS_MULTISAMPLEANTIALIAS = TRUE
         162 => 0xffff_ffff, // D3DRS_MULTISAMPLEMASK
-        163 => 0, // D3DRS_PATCHEDGESTYLE = D3DPATCHEDGE_DISCRETE
+        163 => 0,           // D3DRS_PATCHEDGESTYLE = D3DPATCHEDGE_DISCRETE
         164 => 0x3f80_0000, // D3DRS_PATCHSEGMENTS (1.0f)
-        165 => 0, // D3DRS_DEBUGMONITORTOKEN
+        165 => 0,           // D3DRS_DEBUGMONITORTOKEN
         166 => 0x4270_0000, // D3DRS_POINTSIZE_MAX (60.0f)
-        167 => 0, // D3DRS_INDEXEDVERTEXBLENDENABLE = FALSE
+        167 => 0,           // D3DRS_INDEXEDVERTEXBLENDENABLE = FALSE
         168 => 0x0000_000f, // D3DRS_COLORWRITEENABLE (todos)
-        170 => 0, // D3DRS_TWEENFACTOR (0.0f)
-        171 => 1, // D3DRS_BLENDOP = D3DBLENDOP_ADD
-        172 => 0, // D3DRS_POSITIONORDER
-        173 => 0, // D3DRS_NORMALORDER
+        170 => 0,           // D3DRS_TWEENFACTOR (0.0f)
+        171 => 1,           // D3DRS_BLENDOP = D3DBLENDOP_ADD
+        172 => 0,           // D3DRS_POSITIONORDER
+        173 => 0,           // D3DRS_NORMALORDER
         _ => 0,
     }
 }
@@ -454,11 +451,7 @@ fn tss_default(ty: u32) -> u32 {
 ///
 /// Segue o mesmo padrão do buffer de `LockRect`: aloca no heap do guest via
 /// [`Machine::guest_alloc`], que já mapeia a região como leitura/escrita.
-fn alloc_resource_buffer(
-    m: &mut Machine,
-    len: u32,
-    usage: BufferUsage,
-) -> (Address, u32, bool) {
+fn alloc_resource_buffer(m: &mut Machine, len: u32, usage: BufferUsage) -> (Address, u32, bool) {
     let size = len.max(4);
     let addr = m.guest_alloc(size, 16);
     let gpu = m
@@ -718,10 +711,22 @@ fn combined_transform(m: &Machine) -> [f32; 16] {
 /// textura sai direita.
 fn ortho_screen_to_ndc(w: f32, h: f32) -> [f32; 16] {
     [
-        2.0 / w, 0.0, 0.0, 0.0, //
-        0.0, 2.0 / h, 0.0, 0.0, //
-        0.0, 0.0, 1.0, 0.0, //
-        -1.0, -1.0, 0.0, 1.0,
+        2.0 / w,
+        0.0,
+        0.0,
+        0.0, //
+        0.0,
+        2.0 / h,
+        0.0,
+        0.0, //
+        0.0,
+        0.0,
+        1.0,
+        0.0, //
+        -1.0,
+        -1.0,
+        0.0,
+        1.0,
     ]
 }
 
@@ -829,16 +834,11 @@ fn xform_store(m: &mut Machine, slot: usize, mat: [f32; 16], state: u32) {
         1 => m.transform_view = mat,
         _ => m.transform_projection = mat,
     }
-    let changed = m.transform_logged[slot].map_or(true, |prev| prev != mat);
+    let changed = m.transform_logged[slot] != Some(mat);
     if changed && m.transform_log_lines < 40 {
         m.transform_logged[slot] = Some(mat);
         m.transform_log_lines += 1;
-        eprintln!(
-            "[xform] {}({}) {}",
-            XFORM_NAMES[slot],
-            state,
-            fmt_mat(&mat)
-        );
+        eprintln!("[xform] {}({}) {}", XFORM_NAMES[slot], state, fmt_mat(&mat));
     }
 }
 /// conteúdo do buffer no `Present`: reutilizar um único buffer faria
@@ -958,8 +958,7 @@ fn d3d_fmt_name(fmt: u32) -> &'static str {
 /// 36=`A16B16G16R16` tem 8. Depth: 70/73/80=2 bytes, 71/75/77/79=4.
 fn d3d_fmt_bpp(fmt: u32) -> u32 {
     match fmt {
-        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 65 | 67 | 71 | 75 | 77
-        | 79 => 4,
+        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 65 | 67 | 71 | 75 | 77 | 79 => 4,
         20 => 3,
         23 | 24 | 25 | 26 | 29 | 30 | 40 | 51 | 60 | 61 | 70 | 73 | 80 => 2,
         27 | 28 | 41 | 50 | 52 => 1,
@@ -994,7 +993,10 @@ fn d3d_fmt_to_texture_format(fmt: u32) -> Option<TextureFormat> {
 
 /// Dimensões do nível `level` de uma textura (`max(1, dim >> level)`).
 fn mip_dims(w: u32, h: u32, level: u32) -> (u32, u32) {
-    (w.checked_shr(level).unwrap_or(0).max(1), h.checked_shr(level).unwrap_or(0).max(1))
+    (
+        w.checked_shr(level).unwrap_or(0).max(1),
+        h.checked_shr(level).unwrap_or(0).max(1),
+    )
 }
 
 /// Contagem efetiva de níveis: `levels=0` no `CreateTexture` pede a cadeia
@@ -1215,7 +1217,11 @@ fn capture_state_block(m: &Machine, device: Address) -> StateBlock {
     with_dev_state(m, device, |st| {
         block.render_states = st.render_states.clone();
         block.tss = st.tss.clone();
-        block.material = if st.material_set { Some(st.material) } else { None };
+        block.material = if st.material_set {
+            Some(st.material)
+        } else {
+            None
+        };
         block.lights = st.lights.clone();
         block.clip_planes = st.clip_planes.clone();
         block.vs_constants = st.vs_constants.clone();
@@ -1565,11 +1571,7 @@ fn mip_offset_bytes_3d(w: u32, h: u32, depth: u32, bpp: u32, level: u32) -> u32 
     for l in 0..level {
         let (mw, mh) = mip_dims(w, h, l);
         let md = mip_depth(depth, l);
-        off = off.saturating_add(
-            mw.saturating_mul(mh)
-                .saturating_mul(md)
-                .saturating_mul(bpp),
-        );
+        off = off.saturating_add(mw.saturating_mul(mh).saturating_mul(md).saturating_mul(bpp));
     }
     off
 }
@@ -2115,7 +2117,12 @@ fn dev_type_for_version(kind: u32, version: u32) -> u32 {
 }
 
 /// Monta um `DIDEVICEINSTANCEA` (580 bytes) para um dispositivo.
-fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name: &str) -> [u8; 580] {
+fn did_instance(
+    guid: [u8; 16],
+    dev_type: u32,
+    instance_name: &str,
+    product_name: &str,
+) -> [u8; 580] {
     let mut buf = [0u8; 580];
     buf[0..4].copy_from_slice(&DIDEVICEINSTANCE_SIZE.to_le_bytes());
     buf[4..20].copy_from_slice(&guid);
@@ -2174,9 +2181,9 @@ fn didevcaps(kind: u32) -> [u8; 44] {
     put(12, axes); // dwAxes
     put(16, buttons); // dwButtons
     put(20, povs); // dwPOVs
-    // dwFFSamplePeriod (24), dwFFMinTimeResolution (28),
-    // dwFirmwareRevision (32), dwHardwareRevision (36),
-    // dwFFDriverVersion (40): zero (sem force feedback).
+                   // dwFFSamplePeriod (24), dwFFMinTimeResolution (28),
+                   // dwFirmwareRevision (32), dwHardwareRevision (36),
+                   // dwFFDriverVersion (40): zero (sem force feedback).
     buf
 }
 
@@ -2244,11 +2251,19 @@ const DIPROP_SATURATION: u32 = 6;
 const DIPROP_FFGAIN: u32 = 7;
 const DIPROP_FFLOAD: u32 = 8;
 const DIPROP_AUTOCENTER: u32 = 9;
+// Família `DIPROP_*` completa da API ( SetProperty/GetProperty conhecem
+// um subconjunto; os demais espelham dinput.h — não remover).
+#[allow(dead_code)]
 const DIPROP_CALIBRATIONMODE: u32 = 10;
+#[allow(dead_code)]
 const DIPROP_CALIBRATION: u32 = 11;
+#[allow(dead_code)]
 const DIPROP_GUIDANDPATH: u32 = 12;
+#[allow(dead_code)]
 const DIPROP_INSTANCENAME: u32 = 13;
+#[allow(dead_code)]
 const DIPROP_PRODUCTNAME: u32 = 14;
+#[allow(dead_code)]
 const DIPROP_JOYSTICKID: u32 = 15;
 const DIPROP_APPDATA: u32 = 22;
 
@@ -2445,6 +2460,7 @@ fn di_key_name(dik: u32) -> &'static str {
 ///   (`DIMOFS_BUTTON0`=12..19);
 /// - gamepad: 6 eixos absolutos (`DIJOFS_X`=0, `Y`=4, `Z`=8, `RX`=12,
 ///   `RY`=16, `RZ`=20) + 12 botões (`DIJOFS_BUTTON0`=48..59).
+///
 /// (`dwType` = tipo no byte baixo | instância no byte 8..15, como
 /// `DIDFT_MAKEINSTANCE(n)`.)
 fn di_objects(kind: u32) -> Vec<DiObject> {
@@ -2597,24 +2613,27 @@ fn diprop_default_dword(id: u32) -> Option<u32> {
         DIPROP_FFLOAD => Some(0),
         DIPROP_GRANULARITY => Some(1),
         DIPROP_APPDATA => Some(0),
-        DIPROP_AUTOCENTER => Some(1), // TRUE
+        DIPROP_AUTOCENTER => Some(1),      // TRUE
         DIPROP_CALIBRATIONMODE => Some(0), // DIPROPCALIBRATIONMODE_COOKED
         _ => None,
     }
 }
 
+/// Chave das propriedades DirectInput por dispositivo: `(this, prop_id, dwObj)`.
+type DiPropKey = (Address, u32, u32);
+/// Mapa compartilhado de propriedades DirectInput.
+type DiPropMap<V> = std::sync::LazyLock<std::sync::Mutex<HashMap<DiPropKey, V>>>;
+
 /// Propriedades DWORD guardadas por dispositivo (`SetProperty` /
 /// `GetProperty`): chave `(this, prop_id, dwObj)` — `dwObj` é 0 para
 /// `DIPH_DEVICE`, senão o objeto (offset ou `dwType`). Mesmo padrão de
 /// static do `ACQUIRED_DEVS`.
-static DI_PROPS_DWORD: std::sync::LazyLock<std::sync::Mutex<HashMap<(Address, u32, u32), u32>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_PROPS_DWORD: DiPropMap<u32> = DiPropMap::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Propriedades `DIPROP_RANGE` guardadas: chave `(this, prop_id, dwObj)`
 /// -> `(lMin, lMax)`.
-static DI_PROPS_RANGE: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<(Address, u32, u32), (i32, i32)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_PROPS_RANGE: DiPropMap<(i32, i32)> =
+    DiPropMap::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Um evento de input com buffer (`DIDEVICEOBJECTDATA`, `dinput.h`):
 /// `dwOfs` (offset no formato), `dwData` (valor), `dwTimeStamp` (ms desde
@@ -2636,14 +2655,12 @@ struct DiBufferState {
     overflowed: bool,
 }
 
-static DI_BUFFERS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, DiBufferState>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBufferState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Contador global de sequência dos eventos com buffer (Wine: global por
 /// objeto `dinput`, começa em 1).
-static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(1);
+static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Formato de dados guardado por `SetDataFormat`: `(dwDataSize, objetos)`,
 /// onde cada objeto é `(dwOfs, é botão, é eixo relativo)` — botão lê 1 byte,
@@ -2654,9 +2671,12 @@ static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
 /// offsets: o jogo pode passar o seu próprio `DIDATAFORMAT` (os `c_dfDI*`
 /// da `dinput8.dll` não são exportados como dados — ver
 /// `di_parse_data_format`).
-static DI_DATA_FORMATS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, (u32, Vec<(u32, bool, bool)>)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+/// Um objeto do `DIDATAFORMAT`: (dwOfs, é botão, é eixo relativo).
+type DiObjFmt = (u32, bool, bool);
+/// Formato de dados por dispositivo: (dwDataSize, objetos).
+type DiDataFormat = (u32, Vec<DiObjFmt>);
+static DI_DATA_FORMATS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiDataFormat>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Lê o valor de um objeto do formato no buffer de estado vivo: botão =
 /// 1 byte (`0x80` pressionado), eixo/POV = 4 bytes LE.
@@ -2746,9 +2766,7 @@ fn di_collect_from_state(
         // um toque rápido (down+up entre duas leituras) não deixa rastro
         // e o clique desapareceria; a roda viraria evento DUPLICADO (o
         // delta ±120 aparece no diff do eixo Z relativo E na borda).
-        if kind == INPUT_DEV_MOUSE
-            && (is_button || (is_rel && live_ofs == 8))
-        {
+        if kind == INPUT_DEV_MOUSE && (is_button || (is_rel && live_ofs == 8)) {
             continue;
         }
         // Eixo relativo: o valor lido É o delta (a baseline é sempre 0).
@@ -2771,22 +2789,19 @@ fn di_collect_from_state(
                 }
             }
         }
-        if new != old {
-            if bufsize > 0 {
-                let seq = DI_EVENT_SEQUENCE
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                st.queue.push_back(DiBufferedEvent {
-                    ofs: event_ofs,
-                    data: new,
-                    timestamp: ts,
-                    sequence: seq,
-                });
-                while st.queue.len() > bufsize {
-                    st.queue.pop_front();
-                    st.overflowed = true;
-                }
-                new_events += 1;
+        if new != old && bufsize > 0 {
+            let seq = DI_EVENT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            st.queue.push_back(DiBufferedEvent {
+                ofs: event_ofs,
+                data: new,
+                timestamp: ts,
+                sequence: seq,
+            });
+            while st.queue.len() > bufsize {
+                st.queue.pop_front();
+                st.overflowed = true;
             }
+            new_events += 1;
         }
     }
     st.last = state.to_vec();
@@ -2852,12 +2867,7 @@ fn di_collect_buffered(m: &mut Machine, this: Address) {
             _ => return,
         }
     } else {
-        match DI_DATA_FORMATS
-            .lock()
-            .unwrap()
-            .get(&this)
-            .map(|(s, _)| *s)
-        {
+        match DI_DATA_FORMATS.lock().unwrap().get(&this).map(|(s, _)| *s) {
             Some(s) => s,
             None => return,
         }
@@ -2901,10 +2911,7 @@ fn di_deliver_mouse_edges(m: &mut Machine, this: Address) {
             remap.clone()
         } else {
             match DI_DATA_FORMATS.lock().unwrap().get(&this) {
-                Some((_, objs)) => objs
-                    .iter()
-                    .map(|&(ofs, b, r)| (ofs, ofs, b, r))
-                    .collect(),
+                Some((_, objs)) => objs.iter().map(|&(ofs, b, r)| (ofs, ofs, b, r)).collect(),
                 None => return,
             }
         };
@@ -2975,10 +2982,7 @@ pub fn di_poll_buffered_devices(m: &mut Machine) {
 /// `dwSize` >= 24, `dwObjSize` == 16 (`DIOBJECTDATAFORMAT`), `dwNumObjs`
 /// <= 1024, `rgodf` legível. Devolve `(dwDataSize, objetos)` ou `None` se
 /// inválido (`DIERR_INVALIDPARAM` no chamador).
-fn di_parse_data_format(
-    m: &mut Machine,
-    fmt: Address,
-) -> Option<(u32, Vec<(u32, bool, bool)>)> {
+fn di_parse_data_format(m: &mut Machine, fmt: Address) -> Option<DiDataFormat> {
     let mut head = [0u8; 24];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -2995,8 +2999,7 @@ fn di_parse_data_format(
     let mut objects = Vec::with_capacity(dw_num_objs as usize);
     for i in 0..dw_num_objs {
         let mut entry = [0u8; 16];
-        if m
-            .memory_read_buf(rgodf.wrapping_add(i * 16), &mut entry)
+        if m.memory_read_buf(rgodf.wrapping_add(i * 16), &mut entry)
             .is_err()
         {
             return None;
@@ -3055,8 +3058,11 @@ fn di_apply_buffersize(this: Address, value: u32) {
 /// de 4 bytes por ação), mas o estado vivo é o padrão do tipo (256/20/272)
 /// — o `GetDeviceData` lê o estado vivo e traduz os offsets (ver
 /// `di_collect_buffered`).
+/// Entrada do remapeamento de ações: (offset no formato de ações,
+/// offset no estado vivo, é botão, é eixo relativo).
+type DiActionEntry = (u32, u32, bool, bool);
 static DI_ACTION_REMAP: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, Vec<(u32, u32, bool, bool)>>>,
+    std::sync::Mutex<HashMap<Address, Vec<DiActionEntry>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Uma ação de um `DIACTIONFORMAT` (`dinput.h`): `(dwObjID, dwFlags,
@@ -3068,10 +3074,7 @@ type DiAction = (u32, u32, [u8; 16]);
 /// 1024, `rgoAction` legível quando há ações. Devolve `(dwBufferSize,
 /// lAxisMin, lAxisMax, ações)` ou `None` se inválido
 /// (`DIERR_INVALIDPARAM` no chamador).
-fn di_parse_action_format(
-    m: &mut Machine,
-    fmt: Address,
-) -> Option<(u32, i32, i32, Vec<DiAction>)> {
+fn di_parse_action_format(m: &mut Machine, fmt: Address) -> Option<(u32, i32, i32, Vec<DiAction>)> {
     let mut head = [0u8; 72];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -3094,8 +3097,7 @@ fn di_parse_action_format(
     let mut actions = Vec::with_capacity(dw_num_actions as usize);
     for i in 0..dw_num_actions {
         let mut entry = [0u8; 40];
-        if m
-            .memory_read_buf(rgo_action.wrapping_add(i * DIACTION_SIZE), &mut entry)
+        if m.memory_read_buf(rgo_action.wrapping_add(i * DIACTION_SIZE), &mut entry)
             .is_err()
         {
             return None;
@@ -3121,8 +3123,7 @@ fn di_parse_action_format(
 /// `dwNumObjs == 0`). O nome de usuário não é guardado (`DIPROP_USERNAME`
 /// é string — `GetProperty` não a suporta).
 fn di_apply_action_map(m: &mut Machine, this: Address, fmt: Address) -> u32 {
-    let Some((buffer_size, axis_min, axis_max, actions)) = di_parse_action_format(m, fmt)
-    else {
+    let Some((buffer_size, axis_min, axis_max, actions)) = di_parse_action_format(m, fmt) else {
         return DIERR_INVALIDPARAM;
     };
     let kind = m.com_data(this, 0);
@@ -3343,7 +3344,13 @@ fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
 /// procura pelo offset no formato; `DIPH_BYID` (2) procura pelo
 /// `dwType`. `dwSize` do struct < 316 (e != 0) → `DIERR_INVALIDPARAM`;
 /// sem o objeto → `DIERR_OBJECTNOTFOUND`.
-fn di_get_object_info(m: &mut Machine, this: Address, out: Address, dw_obj: u32, dw_how: u32) -> u32 {
+fn di_get_object_info(
+    m: &mut Machine,
+    this: Address,
+    out: Address,
+    dw_obj: u32,
+    dw_how: u32,
+) -> u32 {
     let dw_size = match m.memory_read_u32(out) {
         Ok(v) => v,
         Err(_) => return DIERR_INVALIDPARAM,
@@ -3377,7 +3384,6 @@ fn di_get_object_info(m: &mut Machine, this: Address, out: Address, dw_obj: u32,
 /// "mudou" (`[dev0+0x4]` ficou 0). Por isso a validação atual pulsa TODAS
 /// as teclas: se algum DIK alimenta o botão 4 ou os bits de "mudou", ele
 /// aparece. Ver `getstate-findings.md`.
-
 /// Com `EMU_AUTOENTER`, o ENTER é reportado como pressionado em pulsos no
 /// `GetDeviceState` de 256 bytes (o estado do teclado), para o jogo sair do
 /// title pelo caminho DirectInput (o caminho principal — contorna os
@@ -3467,7 +3473,7 @@ fn idirect_input8(
             // dwFlags (args[3], ex. DIEDFL_ATTACHEDONLY): todos os nossos
             // dispositivos são "attached", então não há nada a filtrar.
             let want_keyboard = matches!(dev_class, 0 | 1 | 3);
-            let want_mouse = matches!(dev_class, 0 | 1 | 2);
+            let want_mouse = matches!(dev_class, 0..=2);
             let want_gamepad = matches!(dev_class, 0 | 1 | 4);
             if callback != 0 {
                 // A versão do DirectInput do cliente (guardada em
@@ -3476,7 +3482,12 @@ fn idirect_input8(
                 let version = m.com_data(this, 0);
                 let mut devices: Vec<([u8; 16], u32, &str, &str)> = Vec::new();
                 if want_keyboard {
-                    devices.push((GUID_SYS_KEYBOARD, INPUT_DEV_KEYBOARD, "Keyboard", "Keyboard"));
+                    devices.push((
+                        GUID_SYS_KEYBOARD,
+                        INPUT_DEV_KEYBOARD,
+                        "Keyboard",
+                        "Keyboard",
+                    ));
                 }
                 if want_mouse {
                     devices.push((GUID_SYS_MOUSE, INPUT_DEV_MOUSE, "Mouse", "Mouse"));
@@ -3532,7 +3543,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
         // `data[4]` e a versão em `data[5]`; a versão tem que ser
         // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
@@ -3544,7 +3555,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_INVALIDPARAM, 2))
             }
-        },
+        }
         // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
         // GUID (se `rguid != NULL`) ou por nome (`pszName`,
         // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
@@ -3821,8 +3832,7 @@ fn idirect_input_device8(
             }
             let want = m.memory_read_u32(pdw_in_out).unwrap_or(0) as usize;
             let n = want.min(total);
-            for i in 0..n {
-                let ev = &st.queue[i];
+            for (i, ev) in st.queue.iter().enumerate().take(n) {
                 let base = rgdod.wrapping_add((i as u32).wrapping_mul(cb_obj_data));
                 m.memory_write_u32(base, ev.ofs)?;
                 m.memory_write_u32(base + 4, ev.data)?;
@@ -3941,7 +3951,7 @@ fn idirect_input_device8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
@@ -4138,7 +4148,7 @@ fn iks_property_set(
     }
 }
 
-/// `IDirectSound3DListener8`: setters/getters 3D (no-op).
+// `IDirectSound3DListener8`: setters/getters 3D (no-op).
 // ---------------------------------------------------------------------------
 // DirectSound: armazenamento de estado (volume/pan/frequência/formato/caps/3D).
 //
@@ -4162,42 +4172,42 @@ const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
 const DSBUF_BYTES: usize = 3; // dwBufferBytes do DSBUFFERDESC
 const DSBUF_DESC_FLAGS: usize = 4; // dwFlags do DSBUFFERDESC
 const DSBUF_FMT_INIT: usize = 5; // 1 = formato armazenado nos slots 6..=10
-// Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
+                                 // Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
 const DSBUF_PLAYING: usize = 11; // 1 = Play chamado, Stop ainda não
 const DSBUF_LOOPING: usize = 12; // 1 = Play com DSBPLAY_LOOPING
 const DSBUF_POSITION: usize = 13; // cursor de reprodução (SetCurrentPosition)
 const DSBUF_LOCKED: usize = 14; // 1 = Lock pendente (Unlock ainda não chamado)
-// Slots 15..=17 (áudio): snapshot do PCM preenchido com o buffer parado
-// (Lock/Unlock antes do Play) e flag de streaming (Unlock durante o Play
-// já empurrou os chunks direto ao sink — o poll não deve repeti-los).
+                                // Slots 15..=17 (áudio): snapshot do PCM preenchido com o buffer parado
+                                // (Lock/Unlock antes do Play) e flag de streaming (Unlock durante o Play
+                                // já empurrou os chunks direto ao sink — o poll não deve repeti-los).
 const DSBUF_SNAPSHOT_PTR: usize = 15; // cópia guest do PCM (0 = sem snapshot)
 const DSBUF_SNAPSHOT_LEN: usize = 16; // bytes preenchidos no último Unlock parado
 const DSBUF_STREAMING: usize = 17; // 1 = pushes de Unlock-como-streaming ativos
-// Slots 18..=22 (áudio): cursor virtual de reprodução — bytes tocados
-// desde o `Play` (vpos) + âncora de relógio virtual. É ele que faz o
-// `GetCurrentPosition` avançar; vive no BUFFER (não no Notify) para que
-// buffers sem notificações registradas avancem do mesmo jeito. O cursor
-// visível (`DSBUF_POSITION`) é atualizado pelo poll a partir dele.
+                                   // Slots 18..=22 (áudio): cursor virtual de reprodução — bytes tocados
+                                   // desde o `Play` (vpos) + âncora de relógio virtual. É ele que faz o
+                                   // `GetCurrentPosition` avançar; vive no BUFFER (não no Notify) para que
+                                   // buffers sem notificações registradas avancem do mesmo jeito. O cursor
+                                   // visível (`DSBUF_POSITION`) é atualizado pelo poll a partir dele.
 const DSBUF_VPOS_LO: usize = 18; // cursor virtual: bytes tocados, low
 const DSBUF_VPOS_HI: usize = 19; // cursor virtual: bytes tocados, high
 const DSBUF_ANCHOR_LO: usize = 20; // now_micros() do último avanço, low
 const DSBUF_ANCHOR_HI: usize = 21; // now_micros() do último avanço, high
-// Slots 23..=24: teto de bytes escritos (write cursor acumulado).
-// O cursor de reprodução não pode passar do que o jogo escreveu: sob
-// relógio virtual (3B insn/s) a posição corria ordens de magnitude à
-// frente do decodificador streaming (Madagascar estacionava antes do
-// menu, fault de escrita em 0x3c00 = meia buffer). Unlock parado soma
-// até `dwBufferBytes` (pré-preenchimento); Unlock tocando soma sem
-// teto (streaming); Play sem pré-preenchimento assume buffer cheio.
+                                   // Slots 23..=24: teto de bytes escritos (write cursor acumulado).
+                                   // O cursor de reprodução não pode passar do que o jogo escreveu: sob
+                                   // relógio virtual (3B insn/s) a posição corria ordens de magnitude à
+                                   // frente do decodificador streaming (Madagascar estacionava antes do
+                                   // menu, fault de escrita em 0x3c00 = meia buffer). Unlock parado soma
+                                   // até `dwBufferBytes` (pré-preenchimento); Unlock tocando soma sem
+                                   // teto (streaming); Play sem pré-preenchimento assume buffer cheio.
 const DSBUF_WCAP_LO: usize = 23; // teto de bytes escritos, low
 const DSBUF_WCAP_HI: usize = 24; // teto de bytes escritos, high
 const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
-                                   // pode acontecer com `now_micros() == 0`
-                                   // — no início da execução ou em testes —
-                                   // e 0 é um instante válido, não "sem
-                                   // âncora"; sem o flag o 1º poll depois
-                                   // de um `Play` em t=0 re-ancoraria e
-                                   // perderia o tempo já tocado).
+                                  // pode acontecer com `now_micros() == 0`
+                                  // — no início da execução ou em testes —
+                                  // e 0 é um instante válido, não "sem
+                                  // âncora"; sem o flag o 1º poll depois
+                                  // de um `Play` em t=0 re-ancoraria e
+                                  // perderia o tempo já tocado).
 
 /// Teto de bytes PCM empurrados por reprodução/poll: protege host e guest
 /// de um `dwBufferBytes` lixo (ex.: buffer primário com tamanho absurdo).
@@ -4620,12 +4630,7 @@ fn dsbuf_read_guest(m: &mut Machine, ptr: Address, len: u32) -> Vec<u8> {
 /// Sem sink, não faz nada (áudio mudo, como antes). Devolve os frames
 /// aceitos na linha do tempo do mixer (ainda não emitidos ao sink: a
 /// emissão é do dreno, em `dsbuf_drain_mixer`).
-fn dsbuf_decode_and_push(
-    m: &mut Machine,
-    this: Address,
-    raw: &[u8],
-    start_us: u64,
-) -> u64 {
+fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8], start_us: u64) -> u64 {
     if raw.is_empty() || !emu_audio::has_global_sink() {
         return 0;
     }
@@ -4637,9 +4642,7 @@ fn dsbuf_decode_and_push(
     let decoded: Vec<i16> = match bits {
         16 => raw
             .chunks_exact(2 * ch)
-            .flat_map(|f| {
-                (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]))
-            })
+            .flat_map(|f| (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]])))
             .collect(),
         8 => raw
             .chunks_exact(ch)
@@ -4752,8 +4755,7 @@ fn dsbuf_trace_event(m: &Machine, this: Address, event: &str, extra: u32) {
 fn dsbuf_trace_push(virtual_us: u64, frames: u64, rate: u32, channels: u16) {
     use std::io::Write as _;
     use std::sync::{Mutex, OnceLock};
-    static TRACE: OnceLock<Mutex<Option<(std::time::Instant, std::fs::File)>>> =
-        OnceLock::new();
+    static TRACE: OnceLock<Mutex<Option<(std::time::Instant, std::fs::File)>>> = OnceLock::new();
     let cell = TRACE.get_or_init(|| {
         let opened = std::env::var("EMU_AUDIO_TRACE").ok().and_then(|p| {
             let p = p.trim().to_string();
@@ -4792,13 +4794,7 @@ fn dsbuf_snapshot_source(m: &Machine, this: Address) -> (Address, u32) {
 /// `SNAPSHOT_LEN` bytes). Começos além do preenchido não empurram nada.
 /// `start_us` é o instante virtual em que o trecho empurrado começa a
 /// tocar (o `Play` empurra a partir de `now`).
-fn dsbuf_push_range(
-    m: &mut Machine,
-    this: Address,
-    start: u32,
-    len: u32,
-    start_us: u64,
-) -> u64 {
+fn dsbuf_push_range(m: &mut Machine, this: Address, start: u32, len: u32, start_us: u64) -> u64 {
     let (base, avail) = dsbuf_snapshot_source(m, this);
     if base == 0 || start >= avail || len == 0 {
         return 0;
@@ -4869,6 +4865,8 @@ fn dsbuf_store_snapshot(
 /// fatia é posicionada no mixer pelo seu instante virtual
 /// (`start_us + (cur - from) / bytes_per_sec`) — sem isto o mixer somaria
 /// as voltas umas sobre as outras no mesmo instante.
+// Divisão com guarda `bytes_per_sec > 0` (checked_div não vê o guarda).
+#[allow(clippy::manual_checked_ops)]
 fn dsbuf_push_loop_passes(
     m: &mut Machine,
     this: Address,
@@ -4924,7 +4922,9 @@ fn dsnotify_read_entries(m: &mut Machine, this: Address) -> Vec<(u32, u32)> {
     if m.memory_read_buf(block, &mut buf).is_err() {
         return Vec::new();
     }
-    buf.chunks_exact(8)
+    buf.as_chunks::<8>()
+        .0
+        .iter()
         .map(|c| {
             (
                 u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
@@ -4941,8 +4941,7 @@ fn dsnotify_for_parent(m: &Machine, parent: Address) -> Vec<Address> {
         .objects
         .iter()
         .filter(|o| {
-            o.kind == "IDirectSoundNotify8"
-                && m.com.data(o.this, DSNOTIFY_PARENT) == parent
+            o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == parent
         })
         .map(|o| o.this)
         .collect()
@@ -5053,13 +5052,7 @@ fn dsnotify_fire_stop(m: &mut Machine, this: Address) {
 /// do buffer (loop): um offset dispara a cada volta que o cursor passa
 /// por ele. É o equivalente do `DSOUND_CheckEvent(dsb, playpos, len)` do
 /// Wine, que recebe o intervalo tocado e sinaliza os offsets dentro dele.
-fn dsnotify_fire_crossed(
-    m: &mut Machine,
-    this: Address,
-    from: u64,
-    to: u64,
-    buf_bytes: u32,
-) {
+fn dsnotify_fire_crossed(m: &mut Machine, this: Address, from: u64, to: u64, buf_bytes: u32) {
     if from >= to || buf_bytes == 0 {
         return;
     }
@@ -5331,7 +5324,7 @@ fn idirect_sound_notify8(
             } else {
                 0
             };
-            for chunk in buf.chunks_exact(8) {
+            for chunk in buf.as_chunks::<8>().0 {
                 let offset = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 let event = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                 if event == 0 {
@@ -5574,8 +5567,8 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
     ];
     // IDirectSoundNotify = {B0210783-89CD-11D0-AF08-00A0C925CD16}
     const IID_DSNOTIFY: [u8; 16] = [
-        0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25,
-        0xCD, 0x16,
+        0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25, 0xCD,
+        0x16,
     ];
     // IID do objeto EAX DirectSound = {651B9AD0-0FC7-4AA9-9538-D89931010741}
     const IID_EAX: [u8; 16] = [
@@ -5659,7 +5652,9 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
                 .com
                 .objects
                 .iter()
-                .find(|o| o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this)
+                .find(|o| {
+                    o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this
+                })
                 .map(|o| o.this)
             {
                 if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == existing) {
@@ -5821,16 +5816,16 @@ fn idirect_sound8(
             }
             let mut caps = [0u32; 24];
             caps[0] = 96; // dwSize
-            // Emulado (sem hardware): estéreo 16-bit, taxa contínua,
-            // driver emulado, secundários estéreo 16-bit.
+                          // Emulado (sem hardware): estéreo 16-bit, taxa contínua,
+                          // driver emulado, secundários estéreo 16-bit.
             caps[1] = 0x0000_0A3A; // dwFlags
             caps[2] = 8000; // dwMinSecondarySampleRate
             caps[3] = 48000; // dwMaxSecondarySampleRate
             caps[4] = 1; // dwPrimaryBuffers
-            // dwMaxHwMixing*/dwFreeHwMixing*/dwMaxHw3D*/dwFreeHw3D* = 0
-            // (sem mistura 3D/hardware); dwTotalHwMemBytes/dwFreeHwMemBytes/
-            // dwMaxContigFreeHwMemBytes/dwUnlockTransferRateHwBuffers/
-            // dwPlayCpu/dwReserved1/dwReserved2 = 0.
+                         // dwMaxHwMixing*/dwFreeHwMixing*/dwMaxHw3D*/dwFreeHw3D* = 0
+                         // (sem mistura 3D/hardware); dwTotalHwMemBytes/dwFreeHwMemBytes/
+                         // dwMaxContigFreeHwMemBytes/dwUnlockTransferRateHwBuffers/
+                         // dwPlayCpu/dwReserved1/dwReserved2 = 0.
             let mut buf = [0u8; 96];
             for (i, v) in caps.iter().enumerate() {
                 buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -5858,11 +5853,8 @@ fn idirect_sound8(
             data[DSBUF_STREAMING] = 0;
             data[DSBUF_WCAP_LO] = 0;
             data[DSBUF_WCAP_HI] = 0;
-            let buf = m.create_com_object(
-                "IDirectSoundBuffer8",
-                crate::IDIRECTSOUNDBUFFER8,
-                data,
-            )?;
+            let buf =
+                m.create_com_object("IDirectSoundBuffer8", crate::IDIRECTSOUNDBUFFER8, data)?;
             let (base, len) = dsbuf_snapshot_source(m, orig);
             if base != 0 && len > 0 {
                 dsbuf_store_snapshot(m, buf, base, len, 0, 0);
@@ -6338,7 +6330,7 @@ const D3D8_MODES: [(u32, u32); 8] = [
 /// Formatos de display/back buffer que o emulador aceita (o backend
 /// renderiza A8R8G8B8/X8R8G8B8/R5G6B5/X1R5G5B5/A1R5G5B5/A4R4G4B4).
 fn d3d_is_display_format(fmt: u32) -> bool {
-    matches!(fmt, 21 | 22 | 23 | 24 | 25 | 26)
+    matches!(fmt, 21..=26)
 }
 
 /// Formatos de textura que o backend aceita (ver
@@ -6346,7 +6338,20 @@ fn d3d_is_display_format(fmt: u32) -> bool {
 fn d3d_is_texture_format(fmt: u32) -> bool {
     matches!(
         fmt,
-        21 | 22 | 23 | 24 | 25 | 26 | 28 | 41 | 50 | 51 | 60 | 75 | 80 | 827611204 | 861165636
+        21 | 22
+            | 23
+            | 24
+            | 25
+            | 26
+            | 28
+            | 41
+            | 50
+            | 51
+            | 60
+            | 75
+            | 80
+            | 827611204
+            | 861165636
             | 894720068
     )
 }
@@ -6403,8 +6408,8 @@ fn idirect3d8(
                 m.memory_write_u32(out + 1044, 1)?;
                 // DeviceIdentifier: GUID fixo do dispositivo.
                 let guid: [u8; 16] = [
-                    0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x12, 0x34, 0x56, 0x78,
-                    0x9a, 0xbc, 0xde, 0xf0,
+                    0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x12, 0x34, 0x56, 0x78, 0x9a,
+                    0xbc, 0xde, 0xf0,
                 ];
                 let _ = m.memory_write_buf(out + 1048, &guid);
                 // WHQLLevel: 1 quando o driver é certificado; o flag
@@ -6464,9 +6469,8 @@ fn idirect3d8(
             let back_fmt = args[3];
             if adapter != 0 || adapter_fmt == 0 || back_fmt == 0 {
                 Ok((D3DERR_INVALIDCALL, 5))
-            } else if dev_type != 1 {
-                Ok((D3DERR_NOTAVAILABLE, 5))
-            } else if !d3d_is_display_format(adapter_fmt)
+            } else if dev_type != 1
+                || !d3d_is_display_format(adapter_fmt)
                 || !d3d_is_display_format(back_fmt)
             {
                 Ok((D3DERR_NOTAVAILABLE, 5))
@@ -6486,9 +6490,7 @@ fn idirect3d8(
             let fmt = args[5];
             if adapter != 0 || adapter_fmt == 0 || fmt == 0 {
                 Ok((D3DERR_INVALIDCALL, 6))
-            } else if dev_type != 1 {
-                Ok((D3DERR_NOTAVAILABLE, 6))
-            } else if !d3d_is_display_format(adapter_fmt) {
+            } else if dev_type != 1 || !d3d_is_display_format(adapter_fmt) {
                 Ok((D3DERR_NOTAVAILABLE, 6))
             } else {
                 // D3DUSAGE_DEPTHSTENCIL = 0x2, D3DUSAGE_RENDERTARGET = 0x1.
@@ -6522,9 +6524,7 @@ fn idirect3d8(
             let ms_type = args[4];
             if adapter != 0 || fmt == 0 {
                 Ok((D3DERR_INVALIDCALL, 5))
-            } else if dev_type != 1 {
-                Ok((D3DERR_NOTAVAILABLE, 5))
-            } else if !d3d_is_display_format(fmt) {
+            } else if dev_type != 1 || !d3d_is_display_format(fmt) {
                 Ok((D3DERR_NOTAVAILABLE, 5))
             } else if ms_type == 0 {
                 Ok((0, 5))
@@ -6667,17 +6667,15 @@ fn do_present(m: &mut Machine) {
     // (ret no topo da pilha) + contorno do frame handler. Ajuda a achar por
     // que o jogo para de apresentar (tela de loading do Madagascar).
     if std::env::var("EMU_PRESENT_RET").is_ok() {
-        let ret = m
-            .memory_read_u32(m.regs.esp)
-            .unwrap_or(0);
-        let hit = m
-            .present_ret_hist
-            .entry(ret)
-            .or_insert(0);
+        let ret = m.memory_read_u32(m.regs.esp).unwrap_or(0);
+        let hit = m.present_ret_hist.entry(ret).or_insert(0);
         *hit += 1;
         let n = *hit;
-        if n <= 4 || n % 500 == 0 {
-            eprintln!("[present] #{n} ret={ret:#010x} insn={} frames={}", m.instructions, m.frames);
+        if n <= 4 || n.is_multiple_of(500) {
+            eprintln!(
+                "[present] #{n} ret={ret:#010x} insn={} frames={}",
+                m.instructions, m.frames
+            );
         }
     }
     if let Some(gpu) = m.gpu.as_mut() {
@@ -6786,12 +6784,20 @@ fn d3d_process_vertices(
     let src_base = m.com_data(ss.vb, 0);
     let src_len = m.com_data(ss.vb, 1);
     let src_vb_fvf = m.com_data(ss.vb, 2);
-    let src_fvf = if src_vb_fvf != 0 { src_vb_fvf } else { m.current_fvf };
+    let src_fvf = if src_vb_fvf != 0 {
+        src_vb_fvf
+    } else {
+        m.current_fvf
+    };
     let src_pos = fvf_position_size(src_fvf);
     if src_pos == 0 || src_base == 0 {
         return D3DERR_INVALIDCALL;
     }
-    let src_stride = if ss.stride != 0 { ss.stride } else { fvf_vertex_size(src_fvf) };
+    let src_stride = if ss.stride != 0 {
+        ss.stride
+    } else {
+        fvf_vertex_size(src_fvf)
+    };
     if src_stride < src_pos {
         return D3DERR_INVALIDCALL;
     }
@@ -6894,6 +6900,9 @@ fn d3d_process_vertices(
 /// `HleContext::d3d_create_texture` (o dispatch COM do device não é
 /// alcançável de um handler HLE). Devolve o `this` da textura; escreve
 /// `*out` quando `out != 0` (incluindo o registro inline do RenderWare).
+// Assinatura espelha o `IDirect3DDevice8::CreateTexture` (7 args + ctx) —
+// largura fixa da API, não é reduzível.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn d3d_device_create_texture(
     m: &mut Machine,
     device: Address,
@@ -6913,7 +6922,10 @@ pub(crate) fn d3d_device_create_texture(
         Some(tf) => match m.gpu.as_mut().and_then(|g| {
             g.create_texture(TextureDesc {
                 format: tf,
-                extent: Extent2D { width: w, height: h },
+                extent: Extent2D {
+                    width: w,
+                    height: h,
+                },
                 levels,
                 usage: TextureUsage::Sampled,
                 faces: 1,
@@ -6962,7 +6974,9 @@ pub(crate) fn d3d_device_create_texture(
     let tex = m.create_com_object(
         "IDirect3DTexture8",
         emu_d3d8::IDIRECT3DTEXTURE8,
-        vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, device, 0, 0, 0, 0, pool, usage],
+        vec![
+            w, h, levels, fmt, gpu, has_gpu, bits, bits_size, device, 0, 0, 0, 0, pool, usage,
+        ],
     )?;
     if out != 0 {
         m.memory_write_u32(out, tex)?;
@@ -6985,7 +6999,11 @@ pub(crate) fn d3d_device_create_texture(
             // e uma cópia volta para o buffer da textura.
             let surf_bpp = bpp.max(1);
             let surf_size = width.saturating_mul(height).saturating_mul(surf_bpp);
-            let surf_bits = if surf_size > 0 { m.guest_alloc(surf_size, 16) } else { 0 };
+            let surf_bits = if surf_size > 0 {
+                m.guest_alloc(surf_size, 16)
+            } else {
+                0
+            };
             // Layout de `data` da superfície de textura:
             // `[0]`=w, `[1]`=h, `[2]`=textura pai, `[3]`=nível,
             // `[4]`=formato D3D, `[5]`=buffer de pixels,
@@ -7127,9 +7145,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
         // próximo GetRenderTarget volta ao back buffer implícito.
         14 => {
             let params = args[0];
-            if params == 0 {
-                Ok((D3DERR_INVALIDCALL, 1))
-            } else if has_default_pool_resource(m, this) {
+            if params == 0 || has_default_pool_resource(m, this) {
                 Ok((D3DERR_INVALIDCALL, 1))
             } else {
                 // D3DPRESENT_PARAMETERS: BackBufferWidth@0, Height@4,
@@ -7141,10 +7157,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     m.mem.read_u32(params + 8).unwrap_or(0),
                 );
                 let (cw, ch, cfmt) = backbuffer_dims(m, this);
-                let (nw, nh) = (
-                    if pw > 0 { pw } else { cw },
-                    if ph > 0 { ph } else { ch },
-                );
+                let (nw, nh) = (if pw > 0 { pw } else { cw }, if ph > 0 { ph } else { ch });
                 let nfmt = if pfmt != 0 { pfmt } else { cfmt };
                 let chain = m.com_data(this, 1);
                 if chain != 0 {
@@ -7222,8 +7235,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 m.memory_read_buf(ramp, &mut bytes)?;
                 with_dev_state(m, this, |st| {
                     for i in 0..768 {
-                        st.gamma[i] =
-                            u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+                        st.gamma[i] = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
                     }
                     st.gamma_set = true;
                 });
@@ -7268,7 +7280,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     out
                 );
             }
-            d3d_device_create_texture(m, this, args[0], args[1], args[2], args[3], args[4], args[5], out)?;
+            d3d_device_create_texture(
+                m, this, args[0], args[1], args[2], args[3], args[4], args[5], out,
+            )?;
             Ok((0, 7))
         }
         // CreateVolumeTexture(w, h, depth, levels, usage, format, pool, **tex)
@@ -7312,7 +7326,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 Some(tf) => match m.gpu.as_mut().and_then(|g| {
                     g.create_texture(TextureDesc {
                         format: tf,
-                        extent: Extent2D { width: w, height: h },
+                        extent: Extent2D {
+                            width: w,
+                            height: h,
+                        },
                         levels,
                         usage: TextureUsage::Sampled,
                         faces: 1,
@@ -7340,7 +7357,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let tex = m.create_com_object(
                 "IDirect3DVolumeTexture8",
                 emu_d3d8::IDIRECT3DVOLUMETEXTURE8,
-                vec![w, h, levels, fmt, gpu, has_gpu, bits, bits_size, this, depth, 0, 0, 0, args[6], args[4]],
+                vec![
+                    w, h, levels, fmt, gpu, has_gpu, bits, bits_size, this, depth, 0, 0, 0,
+                    args[6], args[4],
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
@@ -7380,7 +7400,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 Some(tf) => match m.gpu.as_mut().and_then(|g| {
                     g.create_texture(TextureDesc {
                         format: tf,
-                        extent: Extent2D { width: edge, height: edge },
+                        extent: Extent2D {
+                            width: edge,
+                            height: edge,
+                        },
                         levels,
                         usage: TextureUsage::Sampled,
                         faces: 6,
@@ -7404,7 +7427,10 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let tex = m.create_com_object(
                 "IDirect3DCubeTexture8",
                 emu_d3d8::IDIRECT3DCUBETEXTURE8,
-                vec![edge, edge, levels, fmt, gpu, has_gpu, bits, bits_size, this, 0, 0, 0, 0, args[4], args[2]],
+                vec![
+                    edge, edge, levels, fmt, gpu, has_gpu, bits, bits_size, this, 0, 0, 0, 0,
+                    args[4], args[2],
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, tex)?;
@@ -7426,7 +7452,20 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 // Layout: [0]=addr, [1]=len, [2]=fvf, [3]=gpu, [4]=has_gpu,
                 // [5]=device, [6]=head da lista de private data,
                 // [7]=prioridade, [8]=usage, [9]=pool.
-                vec![addr, len, fvf, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3], 0, 0],
+                vec![
+                    addr,
+                    len,
+                    fvf,
+                    gpu,
+                    if has_gpu { 1 } else { 0 },
+                    this,
+                    0,
+                    0,
+                    args[1],
+                    args[3],
+                    0,
+                    0,
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -7444,7 +7483,20 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 RESOURCE_BUFFER8_METHODS,
                 // Mesmo layout do vertex buffer; [7]=prioridade,
                 // [8]=usage, [9]=pool.
-                vec![addr, len, format, gpu, if has_gpu { 1 } else { 0 }, this, 0, 0, args[1], args[3], 0, 0],
+                vec![
+                    addr,
+                    len,
+                    format,
+                    gpu,
+                    if has_gpu { 1 } else { 0 },
+                    this,
+                    0,
+                    0,
+                    args[1],
+                    args[3],
+                    0,
+                    0,
+                ],
             )?;
             if out != 0 {
                 m.memory_write_u32(out, res)?;
@@ -7535,27 +7587,26 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                         let (sw, sh) = (m.com_data(src, 0), m.com_data(src, 1));
                         let src_pitch = {
                             let p = m.com_data(src, 7);
-                            if p != 0 { p } else { sw.saturating_mul(bpp) }
+                            if p != 0 {
+                                p
+                            } else {
+                                sw.saturating_mul(bpp)
+                            }
                         };
-                        let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> =
-                            Vec::new();
+                        let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> = Vec::new();
                         if src_rects == 0 || count == 0 {
                             pairs.push((0, 0, sw, sh, 0, 0));
                         } else {
                             for i in 0..count {
-                                let Some((l, t, r, b)) = read_guest_rect(
-                                    m,
-                                    src_rects.wrapping_add(i * 16),
-                                ) else {
+                                let Some((l, t, r, b)) =
+                                    read_guest_rect(m, src_rects.wrapping_add(i * 16))
+                                else {
                                     return Ok((D3DERR_INVALIDCALL, 5));
                                 };
                                 let (dx, dy) = if dst_rects == 0 {
                                     (0, 0)
                                 } else {
-                                    match read_guest_rect(
-                                        m,
-                                        dst_rects.wrapping_add(i * 16),
-                                    ) {
+                                    match read_guest_rect(m, dst_rects.wrapping_add(i * 16)) {
                                         Some((dl, dt, _, _)) => (dl, dt),
                                         None => {
                                             return Ok((D3DERR_INVALIDCALL, 5));
@@ -7571,29 +7622,24 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                             }
                             let w = r - l;
                             let h = b - t;
-                            if dx.checked_add(w).map_or(true, |x| x > dw)
-                                || dy.checked_add(h).map_or(true, |y| y > dh)
+                            if dx.checked_add(w).is_none_or(|x| x > dw)
+                                || dy.checked_add(h).is_none_or(|y| y > dh)
                             {
                                 return Ok((D3DERR_INVALIDCALL, 5));
                             }
                             // Lê o retângulo de origem (BGRA8, 4 B/px) e
                             // emite o blit para o RT corrente.
                             let row_bytes = (w as usize).saturating_mul(4);
-                            let mut data =
-                                vec![0u8; row_bytes.saturating_mul(h as usize)];
+                            let mut data = vec![0u8; row_bytes.saturating_mul(h as usize)];
                             let mut ok = true;
                             for y in 0..h as usize {
                                 let s = sbits
                                     .wrapping_add(
-                                        ((t as usize + y) as u32)
-                                            .saturating_mul(src_pitch),
+                                        ((t as usize + y) as u32).saturating_mul(src_pitch),
                                     )
                                     .wrapping_add(l.saturating_mul(4));
                                 if m.mem
-                                    .read(
-                                        s,
-                                        &mut data[y * row_bytes..(y + 1) * row_bytes],
-                                    )
+                                    .read(s, &mut data[y * row_bytes..(y + 1) * row_bytes])
                                     .is_err()
                                 {
                                     ok = false;
@@ -7627,11 +7673,19 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let (dw, dh) = (m.com_data(dst, 0), m.com_data(dst, 1));
             let src_pitch = {
                 let p = m.com_data(src, 7);
-                if p != 0 { p } else { sw.saturating_mul(bpp) }
+                if p != 0 {
+                    p
+                } else {
+                    sw.saturating_mul(bpp)
+                }
             };
             let dst_pitch = {
                 let p = m.com_data(dst, 7);
-                if p != 0 { p } else { dw.saturating_mul(bpp) }
+                if p != 0 {
+                    p
+                } else {
+                    dw.saturating_mul(bpp)
+                }
             };
             // Lista de rects: sem rects de origem -> a superfície inteira;
             // sem rects de destino -> (0,0) com o tamanho da origem.
@@ -7640,8 +7694,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 pairs.push((0, 0, sw, sh, 0, 0));
             } else {
                 for i in 0..count {
-                    let Some((l, t, r, b)) =
-                        read_guest_rect(m, src_rects.wrapping_add(i * 16))
+                    let Some((l, t, r, b)) = read_guest_rect(m, src_rects.wrapping_add(i * 16))
                     else {
                         return Ok((D3DERR_INVALIDCALL, 5));
                     };
@@ -7664,8 +7717,8 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 }
                 let w = r - l;
                 let h = b - t;
-                if dx.checked_add(w).map_or(true, |x| x > dw)
-                    || dy.checked_add(h).map_or(true, |y| y > dh)
+                if dx.checked_add(w).is_none_or(|x| x > dw)
+                    || dy.checked_add(h).is_none_or(|y| y > dh)
                 {
                     return Ok((D3DERR_INVALIDCALL, 5));
                 }
@@ -7724,7 +7777,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 submit_texture_upload(m, dst, 0, None);
             }
             Ok((0, 2))
-        },
+        }
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
         // Copia de verdade o front buffer (último frame apresentado, via
@@ -7897,8 +7950,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     }
                 }
             }
-            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1]))
-            {
+            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1])) {
                 xform_store(m, slot, mat, state);
             }
             Ok((0, 2))
@@ -7928,8 +7980,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 Some(2) => m.counters.set_transform_projection += 1,
                 _ => m.counters.set_transform_other += 1,
             }
-            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1]))
-            {
+            if let (Some(slot), Some(mat)) = (xform_slot(state), read_guest_matrix(m, args[1])) {
                 let cur = match slot {
                     0 => m.transform_world,
                     1 => m.transform_view,
@@ -7938,7 +7989,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 xform_store(m, slot, mat_mul(&cur, &mat), state);
             }
             Ok((0, 2))
-        },
+        }
         // SetViewport(pViewport): guarda o viewport (D3DVIEWPORT8: X, Y,
         // Width, Height, MinZ, MaxZ — 24 bytes). Antes era stub puro, e
         // o `GetViewport` também — o jogo (RenderWare) lia o viewport de
@@ -8013,9 +8064,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                         st.material
                     } else {
                         let mut m: [u32; 17] = [0; 17];
-                        for i in 0..8 {
-                            m[i] = 0x3f80_0000; // 1.0f (Diffuse + Ambient)
-                        }
+                        m[..8].fill(0x3f80_0000); // 1.0f (Diffuse + Ambient)
                         m
                     }
                 });
@@ -8032,11 +8081,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     with_dev_state(m, this, |st| {
                         let mut light = [0u32; 26];
                         light.copy_from_slice(&vals);
-                        let enabled = st
-                            .lights
-                            .get(&idx)
-                            .map(|(_, e)| *e)
-                            .unwrap_or(false);
+                        let enabled = st.lights.get(&idx).map(|(_, e)| *e).unwrap_or(false);
                         st.lights.insert(idx, (light, enabled));
                         if let Some(rec) = st.recording.as_mut() {
                             rec.lights.insert(idx, (light, enabled));
@@ -8406,7 +8451,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     });
                     // Propaga ao backend: texturas P8 já enviadas são
                     // reconvertidas com a paleta nova.
-                    if let (Some(gpu), Ok(pal)) = (m.gpu.as_mut(), <[u32; 256]>::try_from(vals.as_slice())) {
+                    if let (Some(gpu), Ok(pal)) =
+                        (m.gpu.as_mut(), <[u32; 256]>::try_from(vals.as_slice()))
+                    {
                         gpu.set_palette(pal);
                     }
                 }
@@ -8515,14 +8562,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let idx = st.next_shader_handle;
                 st.next_shader_handle += 1;
                 let handle = (idx << 1) | 1;
-                st.vs_shaders.insert(
-                    handle,
-                    VsShader {
-                        decl,
-                        func,
-                        fvf,
-                    },
-                );
+                st.vs_shaders.insert(handle, VsShader { decl, func, fvf });
                 handle
             });
             m.memory_write_u32(out, handle)?;
@@ -8635,11 +8675,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let vals: Vec<u32> = with_dev_state(m, this, |st| {
                     let mut v = Vec::with_capacity((count as usize) * 4);
                     for i in 0..count {
-                        let c = st
-                            .vs_constants
-                            .get(&(reg + i))
-                            .copied()
-                            .unwrap_or([0.0; 4]);
+                        let c = st.vs_constants.get(&(reg + i)).copied().unwrap_or([0.0; 4]);
                         for f in c {
                             v.push(f.to_bits());
                         }
@@ -8828,11 +8864,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let vals: Vec<u32> = with_dev_state(m, this, |st| {
                     let mut v = Vec::with_capacity((count as usize) * 4);
                     for i in 0..count {
-                        let c = st
-                            .ps_constants
-                            .get(&(reg + i))
-                            .copied()
-                            .unwrap_or([0.0; 4]);
+                        let c = st.ps_constants.get(&(reg + i)).copied().unwrap_or([0.0; 4]);
                         for f in c {
                             v.push(f.to_bits());
                         }
@@ -8877,13 +8909,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
 /// uma superfície: recorta para o tamanho dela, converte para o formato
 /// dela e escreve no buffer de pixels do guest (aloca-o se ainda não
 /// existir). Sem buffer ou formato sem conversão, não faz nada.
-fn copy_front_buffer_into_surface(
-    m: &mut Machine,
-    surf: Address,
-    px: &[u8],
-    dw: u32,
-    dh: u32,
-) {
+fn copy_front_buffer_into_surface(m: &mut Machine, surf: Address, px: &[u8], dw: u32, dh: u32) {
     let (w, h, fmt) = (
         m.com_data(surf, 0),
         m.com_data(surf, 1),
@@ -8947,8 +8973,7 @@ fn has_default_pool_resource(m: &Machine, device: Address) -> bool {
         let is_tex = o.kind == "IDirect3DTexture8"
             || o.kind == "IDirect3DVolumeTexture8"
             || o.kind == "IDirect3DCubeTexture8";
-        let is_buf =
-            o.kind == "IDirect3DVertexBuffer8" || o.kind == "IDirect3DIndexBuffer8";
+        let is_buf = o.kind == "IDirect3DVertexBuffer8" || o.kind == "IDirect3DIndexBuffer8";
         if is_tex {
             o.data.get(8).copied().unwrap_or(0) == device
                 && o.data.get(13).copied().unwrap_or(1) == 0
@@ -8994,9 +9019,7 @@ fn new_device_surface(
     with_bits: bool,
 ) -> EmuResult<Address> {
     let bits = if with_bits {
-        let size = w
-            .saturating_mul(h)
-            .saturating_mul(d3d_fmt_bpp(fmt).max(1));
+        let size = w.saturating_mul(h).saturating_mul(d3d_fmt_bpp(fmt).max(1));
         if size > 0 {
             m.guest_alloc(size, 16)
         } else {
@@ -9068,7 +9091,7 @@ fn surface8(
             if w > 0 && h > 0 {
                 let fmt = m.com_data(this, 4);
                 let bpp = d3d_fmt_bpp(fmt);
-                let _ = m.memory_write_buf(out, &vec![0u8; 32]);
+                let _ = m.memory_write_buf(out, &[0u8; 32]);
                 m.memory_write_u32(out, fmt)?;
                 m.memory_write_u32(out + 4, D3DRTYPE_SURFACE)?; // D3DRTYPE_SURFACE
                 m.memory_write_u32(out + 16, w.saturating_mul(h).saturating_mul(bpp))?;
@@ -9646,7 +9669,12 @@ fn emit_draw_resolved(
     // filtro pedido — POINT nos fundos 2D evita a costura de tile que
     // o LINEAR fixo produzia (bleeding com WRAP na borda).
     let sampler_state = with_dev_state(m, device, |st| {
-        let g = |ty: u32| st.tss.get(&(0, ty)).copied().unwrap_or_else(|| tss_default(ty));
+        let g = |ty: u32| {
+            st.tss
+                .get(&(0, ty))
+                .copied()
+                .unwrap_or_else(|| tss_default(ty))
+        };
         (g(16) & 0xFF) | ((g(17) & 0xFF) << 8) | ((g(13) & 0xFF) << 16) | ((g(14) & 0xFF) << 24)
     });
     let cmd = GpuCommand::Draw {
@@ -9764,15 +9792,13 @@ fn bspline_weights(n: u32, degree: u32, u: f32) -> Vec<f32> {
     // Nós clamped: [0; d+1] + [1..=n-d] + [n-d+1; d+1], normalizados.
     let span = (n as i32 - d as i32 + 1).max(1) as f32;
     let mut knots: Vec<f32> = Vec::with_capacity(n + d + 2);
-    for _ in 0..=d {
-        knots.push(0.0);
-    }
+    // Nós da B-spline: d+1 zeros, os internos, d+1 uns (clippy
+    // same_item_push: resize em vez de push repetido do mesmo valor).
+    knots.resize(d + 1, 0.0);
     for k in 1..=(n as i32 - d as i32) {
         knots.push(k as f32 / span);
     }
-    for _ in 0..=d {
-        knots.push(1.0);
-    }
+    knots.resize(knots.len() + d + 1, 1.0);
     fn basis(i: usize, p: usize, knots: &[f32], u: f32) -> f32 {
         if p == 0 {
             if knots[i] <= u && u < knots[i + 1] {
@@ -9830,9 +9856,9 @@ fn catmull_rom_piecewise_weights(count: usize, u: f32) -> Vec<f32> {
     let s = (x.floor() as usize).min(count - 4);
     let t = x - s as f32;
     let cw = catmull_rom_weights(t);
-    for k in 0..4 {
+    for (k, &weight) in cw.iter().enumerate() {
         let idx = (s + k).min(count - 1);
-        w[idx] += cw[k];
+        w[idx] += weight;
     }
     w
 }
@@ -9946,25 +9972,25 @@ fn eval_rect_patch(
         let pu0 = interp((u - e).max(0.0), v)?.pos;
         let pv1 = interp(u, (v + e).min(1.0))?.pos;
         let pv0 = interp(u, (v - e).max(0.0))?.pos;
-        let du = [
-            pu1[0] - pu0[0],
-            pu1[1] - pu0[1],
-            pu1[2] - pu0[2],
-        ];
-        let dv = [
-            pv1[0] - pv0[0],
-            pv1[1] - pv0[1],
-            pv1[2] - pv0[2],
-        ];
+        let du = [pu1[0] - pu0[0], pu1[1] - pu0[1], pu1[2] - pu0[2]];
+        let dv = [pv1[0] - pv0[0], pv1[1] - pv0[1], pv1[2] - pv0[2]];
         let n = [
             du[1] * dv[2] - du[2] * dv[1],
             du[2] * dv[0] - du[0] * dv[2],
             du[0] * dv[1] - du[1] * dv[0],
         ];
         let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        out.normal = if l < 1e-9 { [0.0, 0.0, 1.0] } else { [n[0] / l, n[1] / l, n[2] / l] };
+        out.normal = if l < 1e-9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [n[0] / l, n[1] / l, n[2] / l]
+        };
     } else {
-        out.normal = [out.normal[0] / nlen, out.normal[1] / nlen, out.normal[2] / nlen];
+        out.normal = [
+            out.normal[0] / nlen,
+            out.normal[1] / nlen,
+            out.normal[2] / nlen,
+        ];
     }
     Some(out)
 }
@@ -9980,7 +10006,8 @@ fn tri_patch_weights(degree: u32, u: f32, v: f32) -> Vec<f32> {
     for j in 0..=d {
         for i in 0..=(d - j) {
             let k = d - i - j;
-            let c = fact_f32(degree) / (fact_f32(i as u32) * fact_f32(j as u32) * fact_f32(k as u32));
+            let c =
+                fact_f32(degree) / (fact_f32(i as u32) * fact_f32(j as u32) * fact_f32(k as u32));
             let idx = j * (d + 1) - j * j.saturating_sub(1) / 2 + i;
             out[idx] = c * u.powi(i as i32) * v.powi(j as i32) * w.powi(k as i32);
         }
@@ -10039,9 +10066,17 @@ fn eval_tri_patch(ctrl: &[PatchVertex], degree: u32, u: f32, v: f32) -> Option<P
             du[0] * dv[1] - du[1] * dv[0],
         ];
         let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        out.normal = if l < 1e-9 { [0.0, 0.0, 1.0] } else { [n[0] / l, n[1] / l, n[2] / l] };
+        out.normal = if l < 1e-9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [n[0] / l, n[1] / l, n[2] / l]
+        };
     } else {
-        out.normal = [out.normal[0] / nlen, out.normal[1] / nlen, out.normal[2] / nlen];
+        out.normal = [
+            out.normal[0] / nlen,
+            out.normal[1] / nlen,
+            out.normal[2] / nlen,
+        ];
     }
     Some(out)
 }
@@ -10072,7 +10107,11 @@ fn fvf_component_offsets(fvf: u32) -> (usize, Option<usize>, Option<usize>, Opti
     if fvf & 0x080 != 0 {
         off += 4; // SPECULAR
     }
-    let uv = if (fvf >> 8) & 0xF >= 1 { Some(off) } else { None };
+    let uv = if (fvf >> 8) & 0xF >= 1 {
+        Some(off)
+    } else {
+        None
+    };
     (pos, normal, diffuse, uv)
 }
 
@@ -10088,9 +10127,7 @@ fn read_patch_control_vertex(
     let addr = bits.wrapping_add(index.wrapping_mul(stride));
     let mut buf = vec![0u8; stride as usize];
     m.mem.read(addr, &mut buf).ok()?;
-    let f = |o: usize| -> f32 {
-        f32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4]))
-    };
+    let f = |o: usize| -> f32 { f32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4])) };
     let mut v = PatchVertex {
         pos: [f(0), f(4), f(8)],
         ..Default::default()
@@ -10179,8 +10216,10 @@ fn draw_rect_patch(
     {
         return Ok((D3DERR_INVALIDCALL, 3));
     }
-    let f = |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
-    let u = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let f =
+        |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let u =
+        |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let su = patch_segments(f(&segs, 0));
     let sv = patch_segments(f(&segs, 1));
     let (off_w, off_h, nw, nh, stride_info, basis, degree) = (
@@ -10291,8 +10330,10 @@ fn draw_tri_patch(
     {
         return Ok((D3DERR_INVALIDCALL, 3));
     }
-    let f = |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
-    let u = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let f =
+        |b: &[u8], i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let u =
+        |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let nseg = patch_segments(f(&segs, 0));
     let (start, nverts, basis, degree) = (
         u(&info, 0) as usize,
@@ -10325,8 +10366,7 @@ fn draw_tri_patch(
     let _ = basis; // BSPLINE/INTERPOLATE triangular = Bézier (ver acima)
     let mut ctrl = Vec::with_capacity(nverts);
     for i in 0..nverts {
-        let Some(v) =
-            read_patch_control_vertex(m, bits, (start + i) as u32, ss.stride, offs)
+        let Some(v) = read_patch_control_vertex(m, bits, (start + i) as u32, ss.stride, offs)
         else {
             return Ok((D3DERR_INVALIDCALL, 3));
         };
@@ -10540,7 +10580,10 @@ mod patch_tests {
         // NORMAL@12 + DIFFUSE@24 + UV@28; 0x102: XYZ(12) + UV@12.
         // 0x112: XYZ(12) + NORMAL@12 + UV@24 (sem difusa).
         assert_eq!(fvf_component_offsets(0x144), (16, None, Some(16), Some(20)));
-        assert_eq!(fvf_component_offsets(0x152), (12, Some(12), Some(24), Some(28)));
+        assert_eq!(
+            fvf_component_offsets(0x152),
+            (12, Some(12), Some(24), Some(28))
+        );
         assert_eq!(fvf_component_offsets(0x102), (12, None, None, Some(12)));
         assert_eq!(fvf_component_offsets(0x112), (12, Some(12), None, Some(24)));
     }
@@ -10596,7 +10639,7 @@ fn emit_draw_up(
     // combinada em vigor. Isso decide se as posições UP já são espaço
     // de tela ou coordenadas de modelo 3D.
     let up_n = m.counters.draw_slot72 + m.counters.draw_slot73;
-    if up_n <= 3 || up_n % 500 == 0 {
+    if up_n <= 3 || up_n.is_multiple_of(500) {
         let mut head = [0u8; 28];
         let nhead = (stride as usize).min(28);
         let vok = p_vertex_data != 0
@@ -10841,16 +10884,13 @@ fn texture8(
             let bpp = d3d_fmt_bpp(fmt);
             let usage = m.com_data(this, TEX_USAGE);
             let pool = m.com_data(this, TEX_POOL);
-            let _ = m.memory_write_buf(out, &vec![0u8; 32]);
+            let _ = m.memory_write_buf(out, &[0u8; 32]);
             m.memory_write_u32(out, fmt)?;
             if m.com_kind(this).as_deref() == Some("IDirect3DVolumeTexture8") {
                 // D3DVOLUME_DESC: Format@0, Type@4=4, Usage@8, Pool@12,
                 // Size@16 (= W*H*D*bpp), Width@20, Height@24, Depth@28.
                 let md = mip_depth(m.com_data(this, TEX_DEPTH), level);
-                let size = mw
-                    .saturating_mul(mh)
-                    .saturating_mul(md)
-                    .saturating_mul(bpp);
+                let size = mw.saturating_mul(mh).saturating_mul(md).saturating_mul(bpp);
                 m.memory_write_u32(out + 4, D3DRTYPE_VOLUMETEXTURE)?;
                 m.memory_write_u32(out + 8, usage)?;
                 m.memory_write_u32(out + 12, pool)?;
@@ -10914,7 +10954,18 @@ fn texture8(
             let surf = m.create_com_object(
                 "IDirect3DSurface8",
                 emu_d3d8::IDIRECT3DSURFACE8,
-                vec![mw, mh, this, level, fmt, surf_bits, 0, 0, m.com_data(this, 8), 0],
+                vec![
+                    mw,
+                    mh,
+                    this,
+                    level,
+                    fmt,
+                    surf_bits,
+                    0,
+                    0,
+                    m.com_data(this, 8),
+                    0,
+                ],
             )?;
             m.memory_write_u32(out, surf)?;
             Ok((0, 2))
@@ -11036,9 +11087,8 @@ fn cube_texture8(
             let bits = m.com_data(this, 6);
             let surf_bits = if bits != 0 {
                 bits.wrapping_add(
-                    face.saturating_mul(chain).saturating_add(mip_offset_bytes(
-                        edge, edge, bpp, level,
-                    )),
+                    face.saturating_mul(chain)
+                        .saturating_add(mip_offset_bytes(edge, edge, bpp, level)),
                 )
             } else {
                 0
@@ -11086,9 +11136,8 @@ fn cube_texture8(
                 let bits = m.com_data(this, 6);
                 let pbits = if bits != 0 {
                     bits.wrapping_add(
-                        face.saturating_mul(chain).saturating_add(mip_offset_bytes(
-                            edge, edge, bpp, level,
-                        )),
+                        face.saturating_mul(chain)
+                            .saturating_add(mip_offset_bytes(edge, edge, bpp, level)),
                     )
                 } else {
                     0
@@ -11114,9 +11163,8 @@ fn cube_texture8(
             let bits = m.com_data(this, 6);
             let src = if bits != 0 {
                 bits.wrapping_add(
-                    face.saturating_mul(chain).saturating_add(mip_offset_bytes(
-                        edge, edge, bpp, level,
-                    )),
+                    face.saturating_mul(chain)
+                        .saturating_add(mip_offset_bytes(edge, edge, bpp, level)),
                 )
             } else {
                 0
@@ -11153,7 +11201,11 @@ fn volume_texture8(
             if out == 0 || level >= m.com_data(this, 2).max(1) {
                 return Ok((D3DERR_INVALIDCALL, 2));
             }
-            let (w, h, fmt) = (m.com_data(this, 0), m.com_data(this, 1), m.com_data(this, 3));
+            let (w, h, fmt) = (
+                m.com_data(this, 0),
+                m.com_data(this, 1),
+                m.com_data(this, 3),
+            );
             let depth = m.com_data(this, TEX_DEPTH);
             let (mw, mh) = mip_dims(w, h, level);
             let md = mip_depth(depth, level);
@@ -11169,7 +11221,18 @@ fn volume_texture8(
             let vol = m.create_com_object(
                 "IDirect3DVolume8",
                 emu_d3d8::IDIRECT3DVOLUME8,
-                vec![mw, mh, this, level, fmt, vol_bits, md, 0, m.com_data(this, 8), 0],
+                vec![
+                    mw,
+                    mh,
+                    this,
+                    level,
+                    fmt,
+                    vol_bits,
+                    md,
+                    0,
+                    m.com_data(this, 8),
+                    0,
+                ],
             )?;
             m.memory_write_u32(out, vol)?;
             Ok((0, 2))
@@ -11184,7 +11247,11 @@ fn volume_texture8(
             if out == 0 || level >= m.com_data(this, 2).max(1) {
                 return Ok((D3DERR_INVALIDCALL, 4));
             }
-            let (w, h, fmt) = (m.com_data(this, 0), m.com_data(this, 1), m.com_data(this, 3));
+            let (w, h, fmt) = (
+                m.com_data(this, 0),
+                m.com_data(this, 1),
+                m.com_data(this, 3),
+            );
             let depth = m.com_data(this, TEX_DEPTH);
             let (mw, mh) = mip_dims(w, h, level);
             let md = mip_depth(depth, level);
@@ -11235,7 +11302,11 @@ fn volume_texture8(
             if level >= m.com_data(this, 2).max(1) {
                 return Ok((D3DERR_INVALIDCALL, 1));
             }
-            let (w, h, fmt) = (m.com_data(this, 0), m.com_data(this, 1), m.com_data(this, 3));
+            let (w, h, fmt) = (
+                m.com_data(this, 0),
+                m.com_data(this, 1),
+                m.com_data(this, 3),
+            );
             let depth = m.com_data(this, TEX_DEPTH);
             let (mw, _mh) = mip_dims(w, h, level);
             let bpp = d3d_fmt_bpp(fmt).max(1);
@@ -11247,10 +11318,9 @@ fn volume_texture8(
                 0
             };
             let pbox = match m.tex_lock.filter(|(t, l, _, _)| *t == this && *l == level) {
-                Some((_, _, box_ptr, _)) => match read_guest_box(m, box_ptr) {
-                    Some((l, t, r, b, f, ba)) => Some((l, t, f, r, b, ba)),
-                    None => None,
-                },
+                Some((_, _, box_ptr, _)) => {
+                    read_guest_box(m, box_ptr).map(|(l, t, r, b, f, ba)| (l, t, f, r, b, ba))
+                }
                 None => None,
             };
             submit_texture_upload_box(m, this, level, base, pitch, pbox);
@@ -11272,12 +11342,7 @@ fn volume_texture8(
 /// pai, `[3]`=nível, `[4]`=fmt, `[5]`=bits (início do nível no buffer do
 /// pai), `[6]`=depth do nível, `[7]`=pBox do último `LockBox` (0 = nível
 /// inteiro), `[8]`=device, `[9]`=head da lista de private data.
-fn volume8(
-    m: &mut Machine,
-    index: usize,
-    this: Address,
-    args: &[u32; 8],
-) -> EmuResult<(u32, u32)> {
+fn volume8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
     match index {
         0 => query_interface(m, this, args), // QueryInterface
         1 => Ok((this, 0)),                  // AddRef
@@ -11321,7 +11386,7 @@ fn volume8(
             let bpp = d3d_fmt_bpp(fmt);
             let size = mw.saturating_mul(mh).saturating_mul(md).saturating_mul(bpp);
             let parent = m.com_data(this, 2);
-            let _ = m.memory_write_buf(out, &vec![0u8; 32]);
+            let _ = m.memory_write_buf(out, &[0u8; 32]);
             m.memory_write_u32(out, fmt)?;
             m.memory_write_u32(out + 4, D3DRTYPE_VOLUME)?;
             m.memory_write_u32(out + 8, m.com_data(parent, TEX_USAGE))?;
@@ -11380,10 +11445,8 @@ fn volume8(
             let bpp = d3d_fmt_bpp(m.com_data(this, 4)).max(1);
             let pitch = mw.saturating_mul(bpp);
             let base = m.com_data(this, 5);
-            let pbox = match read_guest_box(m, m.com_data(this, 7)) {
-                Some((l, t, r, b, f, ba)) => Some((l, t, f, r, b, ba)),
-                None => None,
-            };
+            let pbox = read_guest_box(m, m.com_data(this, 7))
+                .map(|(l, t, r, b, f, ba)| (l, t, f, r, b, ba));
             submit_texture_upload_box(m, parent, level, base, pitch, pbox);
             m.com_set_data(this, 7, 0);
             Ok((0, 0))
@@ -11443,10 +11506,7 @@ fn d3dx_buffer(
     }
 }
 
-fn d3dx_read_matrix(
-    ctx: &mut dyn emu_api::hle::HleContext,
-    ptr: u32,
-) -> EmuResult<[f32; 16]> {
+fn d3dx_read_matrix(ctx: &mut dyn emu_api::hle::HleContext, ptr: u32) -> EmuResult<[f32; 16]> {
     if ptr == 0 {
         return Err(EmuError::Internal("D3DX: ponteiro de matriz NULL".into()));
     }
@@ -11476,10 +11536,7 @@ fn d3dx_write_matrix(
 }
 
 /// Lê um `D3DXVECTOR3` (3 floats LE) da memória do guest.
-fn d3dx_read_vec3(
-    ctx: &mut dyn emu_api::hle::HleContext,
-    ptr: u32,
-) -> EmuResult<[f32; 3]> {
+fn d3dx_read_vec3(ctx: &mut dyn emu_api::hle::HleContext, ptr: u32) -> EmuResult<[f32; 3]> {
     if ptr == 0 {
         return Err(EmuError::Internal("D3DX: ponteiro de vetor NULL".into()));
     }
@@ -11574,9 +11631,18 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let x = norm3(cross3(up, z));
         let y = cross3(z, x);
         let m = [
-            x[0], y[0], z[0], 0.0, //
-            x[1], y[1], z[1], 0.0, //
-            x[2], y[2], z[2], 0.0, //
+            x[0],
+            y[0],
+            z[0],
+            0.0, //
+            x[1],
+            y[1],
+            z[1],
+            0.0, //
+            x[2],
+            y[2],
+            z[2],
+            0.0, //
             -dot3(x, eye),
             -dot3(y, eye),
             -dot3(z, eye),
@@ -11595,10 +11661,22 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let h = 1.0 / (fovy * 0.5).tan();
         let w = h / aspect;
         let m = [
-            w, 0.0, 0.0, 0.0, //
-            0.0, h, 0.0, 0.0, //
-            0.0, 0.0, zf / (zf - zn), 1.0, //
-            0.0, 0.0, -zn * zf / (zf - zn), 0.0,
+            w,
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            h,
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            zf / (zf - zn),
+            1.0, //
+            0.0,
+            0.0,
+            -zn * zf / (zf - zn),
+            0.0,
         ];
         d3dx_write_matrix(ctx, out, &m)?;
         Ok(out)
@@ -11613,9 +11691,18 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let zn = f32::from_bits(ctx.arg32(5)?);
         let zf = f32::from_bits(ctx.arg32(6)?);
         let m = [
-            2.0 / (r - l), 0.0, 0.0, 0.0, //
-            0.0, 2.0 / (t - b), 0.0, 0.0, //
-            0.0, 0.0, 1.0 / (zf - zn), 0.0, //
+            2.0 / (r - l),
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            2.0 / (t - b),
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            1.0 / (zf - zn),
+            0.0, //
             -(l + r) / (r - l),
             -(t + b) / (t - b),
             -zn / (zf - zn),
@@ -11689,7 +11776,15 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
             Some(img) => img,
             None => return Ok(D3DXERR_INVALIDDATA),
         };
-        let tex = match ctx.d3d_create_texture(device, image.width, image.height, 0, 0, image.format, 1) {
+        let tex = match ctx.d3d_create_texture(
+            device,
+            image.width,
+            image.height,
+            0,
+            0,
+            image.format,
+            1,
+        ) {
             Ok(t) => t,
             Err(_) => return Ok(D3DERR_INVALIDCALL),
         };
@@ -11824,12 +11919,7 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
             ctx.com_data(surface, 4),
             ctx.com_data(surface, 5),
         );
-        if sx + sw > image.width
-            || sy + sh > image.height
-            || sw > dw
-            || sh > dh
-            || dbits == 0
-        {
+        if sx + sw > image.width || sy + sh > image.height || sw > dw || sh > dh || dbits == 0 {
             return Ok(D3DXERR_INVALIDDATA);
         }
         let bpp = d3d_fmt_bpp(dfmt);
@@ -12115,20 +12205,19 @@ mod tests {
             m.memory_write_u32(desc + 8, 8).unwrap();
             m.memory_write_u32(desc + 16, fmt_addr).unwrap();
             let ds = m
-                .create_com_object("IDirectSound8", crate::IDIRECTSOUND8, vec![1, 0, 0x12, 0, 0, 0, 0, 0])
+                .create_com_object(
+                    "IDirectSound8",
+                    crate::IDIRECTSOUND8,
+                    vec![1, 0, 0x12, 0, 0, 0, 0, 0],
+                )
                 .unwrap();
             let (ret, _) = idirect_sound8(&mut m, 3, ds, &[desc, out, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
             let buf = m.memory_read_u32(out).unwrap();
             assert_ne!(buf, 0);
             // Lock -> escreve o PCM no bloco devolvido -> Unlock (parado).
-            let (ret, _) = idirect_sound_buffer8(
-                &mut m,
-                11,
-                buf,
-                &[0, 8, out, out + 4, 0, 0, 0, 0],
-            )
-            .unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 11, buf, &[0, 8, out, out + 4, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
             let lock_ptr = m.memory_read_u32(out).unwrap();
             assert_ne!(lock_ptr, 0);
@@ -12144,7 +12233,8 @@ mod tests {
             // Play (parado -> tocando): empurra os 4 frames, uma vez.
             // O Play só entra na linha do tempo do mixer; o dreno (até
             // "sempre", no teste) é o que empurra ao sink.
-            let (ret, _) = idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 12, buf, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
             dsbuf_drain_mixer(&mut m, u64::MAX);
             assert_eq!(m.audio_frames_pushed, 4);
@@ -12168,8 +12258,8 @@ mod tests {
             assert_eq!(m.audio_pushes, 2);
         });
         let sink = emu_audio::take_global_sink().expect("sink do teste");
-        if result.is_err() {
-            std::panic::resume_unwind(result.unwrap_err());
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
         }
         // Os frames conferem pelo contador do trait (amostras de outros
         // testes em paralelo só somariam; o exato está na máquina acima).
@@ -12207,19 +12297,18 @@ mod tests {
             m.memory_write_u32(desc + 8, 8).unwrap();
             m.memory_write_u32(desc + 16, fmt_addr).unwrap();
             let ds = m
-                .create_com_object("IDirectSound8", crate::IDIRECTSOUND8, vec![1, 0, 0x12, 0, 0, 0, 0, 0])
+                .create_com_object(
+                    "IDirectSound8",
+                    crate::IDIRECTSOUND8,
+                    vec![1, 0, 0x12, 0, 0, 0, 0, 0],
+                )
                 .unwrap();
             let (ret, _) = idirect_sound8(&mut m, 3, ds, &[desc, out, 0, 0, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
             let buf = m.memory_read_u32(out).unwrap();
             // Lock -> escreve o PCM -> Unlock (parado): snapshot no original.
-            let (ret, _) = idirect_sound_buffer8(
-                &mut m,
-                11,
-                buf,
-                &[0, 8, out, out + 4, 0, 0, 0, 0],
-            )
-            .unwrap();
+            let (ret, _) =
+                idirect_sound_buffer8(&mut m, 11, buf, &[0, 8, out, out + 4, 0, 0, 0, 0]).unwrap();
             assert_eq!(ret, 0);
             let lock_ptr = m.memory_read_u32(out).unwrap();
             let pcm: Vec<u8> = [1000i16, -1000, 2000, 0]
@@ -12277,8 +12366,8 @@ mod tests {
             assert_eq!(m.audio_pushes, 2);
         });
         let sink = emu_audio::take_global_sink().expect("sink do teste");
-        if result.is_err() {
-            std::panic::resume_unwind(result.unwrap_err());
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
         }
         assert!(sink.frames_pushed() >= 8);
     }

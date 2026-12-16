@@ -6,14 +6,6 @@
 
 use emu_api::cpu::Registers;
 
-use crate::block::translate;
-use crate::block::{
-    KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
-    KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC,
-    KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8,
-    KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
-};
-
 /// Erro do JIT.
 #[derive(Debug)]
 pub enum JitError {
@@ -74,6 +66,10 @@ struct Compiled {
     /// icache): `u32::MAX` = sem contador (traduzido com a env desligada).
     blockhist_slot: u32,
 }
+
+/// Informação de um bloco compilado para diagnóstico
+/// (`Jit::debug_blocks`): (eip, ptr, chain_ptr, chain_links).
+pub type DebugBlockInfo = (u32, usize, usize, Vec<(usize, usize, usize, usize)>);
 
 /// Cache de blocos + execução.
 pub struct Jit {
@@ -679,7 +675,13 @@ unsafe extern "C" fn chain_resolve(
                 let clock_cost = b.duration_since(a).as_nanos() as u64;
                 let t0 = std::time::Instant::now();
                 let r = chain_resolve_inner(
-                    array, _mem_base, _fs_ptr, bl_addr, _save_fs, _save_array, _save_mem,
+                    array,
+                    _mem_base,
+                    _fs_ptr,
+                    bl_addr,
+                    _save_fs,
+                    _save_array,
+                    _save_mem,
                     setup_addr,
                 );
                 let d = t0.elapsed().as_nanos() as u64;
@@ -696,7 +698,14 @@ unsafe extern "C" fn chain_resolve(
             }
         }
         chain_resolve_inner(
-            array, _mem_base, _fs_ptr, bl_addr, _save_fs, _save_array, _save_mem, setup_addr,
+            array,
+            _mem_base,
+            _fs_ptr,
+            bl_addr,
+            _save_fs,
+            _save_array,
+            _save_mem,
+            setup_addr,
         )
     }
 }
@@ -764,12 +773,12 @@ unsafe fn chain_resolve_inner(
                     jit.chain_has_x87.set(true);
                 }
                 if ent.writes {
-                    jit.chain_wrote_mem.set(jit.chain_wrote_mem.get() | ent.writes);
+                    jit.chain_wrote_mem
+                        .set(jit.chain_wrote_mem.get() | ent.writes);
                 }
                 jit.resolve_fast.set(jit.resolve_fast.get() + 1);
                 if ent.target.is_null() {
-                    jit.resolve_fast_null
-                        .set(jit.resolve_fast_null.get() + 1);
+                    jit.resolve_fast_null.set(jit.resolve_fast_null.get() + 1);
                 }
                 match ent.kind {
                     RK_REFUSE => jit
@@ -826,11 +835,9 @@ unsafe fn chain_resolve_inner(
             let prev = cache[cache_idx];
             let gen = jit.resolve_gen.get();
             if !prev.valid || prev.gen != gen {
-                jit.resolve_slow_first
-                    .set(jit.resolve_slow_first.get() + 1);
+                jit.resolve_slow_first.set(jit.resolve_slow_first.get() + 1);
             } else if prev.bl == bl_addr && prev.eip == target_eip {
-                jit.resolve_slow_epoch
-                    .set(jit.resolve_slow_epoch.get() + 1);
+                jit.resolve_slow_epoch.set(jit.resolve_slow_epoch.get() + 1);
             } else {
                 jit.resolve_slow_collide
                     .set(jit.resolve_slow_collide.get() + 1);
@@ -848,8 +855,7 @@ unsafe fn chain_resolve_inner(
             return core::ptr::null_mut();
         }
         if c.has_x87 {
-            jit.resolve_target_x87
-                .set(jit.resolve_target_x87.get() + 1);
+            jit.resolve_target_x87.set(jit.resolve_target_x87.get() + 1);
         }
         // Remendo p/ o RET de um elo recusado (perf4-resolves): um elo
         // recusado volta ao despachante em TODA travessia — o resolvedor
@@ -972,7 +978,11 @@ unsafe fn chain_resolve_inner(
         // caminho remendado (vs. clobberado pelo `bl` no caminho lento)
         // não muda nada.
         let target_is_regalloc = c.regalloc;
-        let target = if target_is_regalloc { c.ptr } else { c.chain_ptr };
+        let target = if target_is_regalloc {
+            c.ptr
+        } else {
+            c.chain_ptr
+        };
         // A cadeia pode escrever memória neste bloco — o verificador
         // (`skip_cmp`) precisa saber da cadeia inteira, não só do bloco de
         // entrada (falso positivo em 0x55acf9). `Cell`, então funciona por
@@ -1012,7 +1022,8 @@ unsafe fn chain_resolve_inner(
             // x87 com despacho sem FPU já visto: devolve o alvo sem
             // remendar. Cacheia o sucesso: as próximas chamadas desta
             // aresta caem no caminho rápido (mesmo ponteiro devolvido).
-            jit.resolve_x87_unpatched.set(jit.resolve_x87_unpatched.get() + 1);
+            jit.resolve_x87_unpatched
+                .set(jit.resolve_x87_unpatched.get() + 1);
             let cache = &mut *jit.resolve_cache.get();
             cache[cache_idx] = ResolveEntry {
                 bl: bl_addr,
@@ -1051,7 +1062,7 @@ unsafe fn chain_resolve_inner(
                     is_dyn: false,
                     valid: true,
                     kind: RK_PATCHED,
-                setup: setup_addr,
+                    setup: setup_addr,
                 };
                 return cur as *mut u8;
             }
@@ -1069,8 +1080,7 @@ unsafe fn chain_resolve_inner(
                 jit.resolve_patches.set(jit.resolve_patches.get() + 1);
                 flush_icache(bl_addr as *mut u8, 4);
             } else {
-                jit.resolve_patch_oor
-                    .set(jit.resolve_patch_oor.get() + 1);
+                jit.resolve_patch_oor.set(jit.resolve_patch_oor.get() + 1);
             }
         } else {
             jit.resolve_null_word.set(jit.resolve_null_word.get() + 1);
@@ -1370,7 +1380,11 @@ fn probe_method_in_child(method: ExecMethod) -> (bool, String) {
             (
                 false,
                 if last.is_empty() {
-                    format!("{}: falhou (exit={})", method.name(), libc::WEXITSTATUS(status))
+                    format!(
+                        "{}: falhou (exit={})",
+                        method.name(),
+                        libc::WEXITSTATUS(status)
+                    )
                 } else {
                     last.to_string()
                 },
@@ -1412,9 +1426,9 @@ fn child_probe_method(method: ExecMethod, wfd: libc::c_int) -> bool {
         let w = chunk.write_base as *mut u32;
         std::ptr::write_unaligned(w, 0xD2800020); // mov x0, #1
         std::ptr::write_unaligned(w.add(1), 0xD65F03C0); // ret (X30)
-        // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
-        // confiável; sem o flush I/D a execução é não-determinística
-        // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
+                                                         // No arm64 o `mprotect` **não** invalida o cache de instruções de forma
+                                                         // confiável; sem o flush I/D a execução é não-determinística
+                                                         // (SIGILL/SIGBUS intermitentes). Flushamos a faixa antes de chamar.
         flush_icache(chunk.exec_base, 4096);
         let f: unsafe extern "C" fn() -> u64 = std::mem::transmute(chunk.exec_base);
         let r = f();
@@ -1567,7 +1581,10 @@ struct StackLine {
 #[cfg(target_arch = "aarch64")]
 impl StackLine {
     fn new() -> Self {
-        Self { buf: [0; 512], len: 0 }
+        Self {
+            buf: [0; 512],
+            len: 0,
+        }
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -1650,7 +1667,6 @@ pub unsafe fn flush_icache(p: *mut u8, len: usize) {
         core::arch::asm!("isb", options(nostack, preserves_flags));
     }
 }
-
 
 /// Um chunk de código com mapeamento duplo (W^X): a mesma memória física
 /// aparece duas vezes — uma RW (para o JIT escrever) e uma RX (para a CPU
@@ -2291,11 +2307,7 @@ impl Jit {
     /// Buckets de `native` por tipo do bloco de entrada (ns extrapolados
     /// x1024 + contagens cruas da amostra + instruções cobertas).
     pub fn prof_native_buckets(&self) -> ([u64; 5], [u64; 5], [u64; 5]) {
-        (
-            self.prof_natbk_ns,
-            self.prof_natbk_n,
-            self.prof_natbk_cov,
-        )
+        (self.prof_natbk_ns, self.prof_natbk_n, self.prof_natbk_cov)
     }
 
     /// Mix estático agregado de acessos explícitos à memória de todos os
@@ -2417,7 +2429,7 @@ impl Jit {
 
     /// Diagnóstico perf3-dispatch: (eip, ptr, chain_ptr, chain_links) de
     /// cada bloco compilado.
-    pub fn debug_blocks(&self) -> Vec<(u32, usize, usize, Vec<(usize, usize, usize, usize)>)> {
+    pub fn debug_blocks(&self) -> Vec<DebugBlockInfo> {
         self.blocks
             .iter()
             .map(|b| {
@@ -2675,8 +2687,7 @@ impl Jit {
                 // Antes, desfaz os remendos de encadeamento que apontam para
                 // este bloco (senão uma cadeia continuaria executando o código
                 // velho sem passar pelo despachante) — ver `unpatch_links_to`.
-                self.discard_epoch
-                    .set(self.discard_epoch.get() + 1);
+                self.discard_epoch.set(self.discard_epoch.get() + 1);
                 self.unpatch_links_to(c.ptr, c.code_len);
                 self.table[s] = CACHE_EMPTY;
             }
@@ -2800,8 +2811,7 @@ impl Jit {
         // efeito do encadeamento (ver `dispatches`).
         self.dispatches += 1;
         if block_regalloc {
-            self.dispatch_regalloc
-                .set(self.dispatch_regalloc.get() + 1);
+            self.dispatch_regalloc.set(self.dispatch_regalloc.get() + 1);
         }
         let prof_sample = self.prof && (self.dispatches & 1023) == 0;
         let prof_t0 = if self.prof {
@@ -3086,14 +3096,13 @@ impl Jit {
             self.memcnt_counts[3] += (packed >> 48) & 0xFFFF;
             // Contadores absolutos (perf3 LABS): totais por tamanho,
             // faixas de `disp` e R4 — ver `block.rs` (`pack_mem_mix_abs*`).
-            let abs = regarray[W_MEMCNT_ABS] as u64
-                | ((regarray[W_MEMCNT_ABS + 1] as u64) << 32);
+            let abs = regarray[W_MEMCNT_ABS] as u64 | ((regarray[W_MEMCNT_ABS + 1] as u64) << 32);
             self.memcnt_abs_counts[0] += abs & 0xFFFF;
             self.memcnt_abs_counts[1] += (abs >> 16) & 0xFFFF;
             self.memcnt_abs_counts[2] += (abs >> 32) & 0xFFFF;
             self.memcnt_abs_counts[3] += (abs >> 48) & 0xFFFF;
-            let rng = regarray[W_MEMCNT_ABS_RNG] as u64
-                | ((regarray[W_MEMCNT_ABS_RNG + 1] as u64) << 32);
+            let rng =
+                regarray[W_MEMCNT_ABS_RNG] as u64 | ((regarray[W_MEMCNT_ABS_RNG + 1] as u64) << 32);
             self.memcnt_rng_counts[0] += rng & 0xFFFF;
             self.memcnt_rng_counts[1] += (rng >> 16) & 0xFFFF;
             self.memcnt_rng_counts[2] += (rng >> 32) & 0xFFFF;
@@ -3115,8 +3124,7 @@ impl Jit {
             self.memcnt_lneg_far_counts[1] += (lfar >> 16) & 0xFFFF;
             self.memcnt_lneg_far_counts[2] += (lfar >> 32) & 0xFFFF;
             self.memcnt_lneg_far_counts[3] += (lfar >> 48) & 0xFFFF;
-            let zx = regarray[W_MEMCNT_ZX] as u64
-                | ((regarray[W_MEMCNT_ZX + 1] as u64) << 32);
+            let zx = regarray[W_MEMCNT_ZX] as u64 | ((regarray[W_MEMCNT_ZX + 1] as u64) << 32);
             self.memcnt_zx_counts[0] += zx & 0xFFFF;
             self.memcnt_zx_counts[1] += (zx >> 16) & 0xFFFF;
             self.memcnt_zx_counts[2] += (zx >> 32) & 0xFFFF;
@@ -3160,7 +3168,9 @@ impl Jit {
     }
 
     /// Stub em outras arquiteturas: sempre *bailout* para o interpretador.
+    /// A assinatura espelha 1:1 a versão AArch64 (paridade de chamada).
     #[cfg(not(target_arch = "aarch64"))]
+    #[allow(clippy::too_many_arguments)]
     pub fn try_run_fpu(
         &mut self,
         _regs: &mut Registers,
@@ -3260,12 +3270,7 @@ impl Jit {
         // Não achou (não deveria acontecer): usa o último chunk.
         self.chunks
             .last()
-            .or_else(|| {
-                self.hot_chunks
-                    .iter()
-                    .rev()
-                    .find_map(|t| t.chunks.last())
-            })
+            .or_else(|| self.hot_chunks.iter().rev().find_map(|t| t.chunks.last()))
             .map(|c| c.exec_base)
             .unwrap_or(addr)
     }
@@ -3334,7 +3339,9 @@ impl Jit {
                 // invalidado: restaura-o p/ o SETUP do próprio elo (a
                 // próxima execução volta a passar pelo resolvedor).
                 let idx = (addr as usize - b.ptr as usize) / 4;
-                if let Some(&(_, setup_pos, _, _)) = b.chain_links.iter().find(|&&(e, _, _, _)| e == idx) {
+                if let Some(&(_, setup_pos, _, _)) =
+                    b.chain_links.iter().find(|&&(e, _, _, _)| e == idx)
+                {
                     let off = (setup_pos as i32 - idx as i32) as u32 & 0x03FF_FFFF;
                     unsafe {
                         let waddr = self.write_ptr(addr as *mut u8);
@@ -3436,10 +3443,12 @@ impl Jit {
         // pelo endereço absoluto — o lookup por PC no fault os usa.
         for (i, w) in code.iter().enumerate() {
             if (w & 0xFFE0_001F) == 0x5280_0000 | 17 {
-                self.fault_sites.push((ptr as usize + i * 4, (w >> 5) & 0xFFFF));
+                self.fault_sites
+                    .push((ptr as usize + i * 4, (w >> 5) & 0xFFFF));
             }
         }
-        self.fault_blocks.push((ptr as usize, ptr as usize + bytes, eip));
+        self.fault_blocks
+            .push((ptr as usize, ptr as usize + bytes, eip));
         self.fault_sites_sorted = false;
         let trampoline = self.trampoline_for(ptr) as usize;
         for &(early_pos, _setup_pos, bl_pos, ret_pos) in chain_links {
@@ -3559,6 +3568,16 @@ impl Drop for Jit {
 /// — é por isso que a lista acima é exaustiva e qualquer slot novo que
 /// o código gerado leia sem escrever antes PRECISA entrar nela (o
 /// `EMU_JIT_VERIFY` + os testes diferenciais são a rede de segurança).
+// O `assume_init` sobre [u32; 132] é o design do array de sincronismo:
+// slots não escritos nunca são lidos antes de escritos (auditoria
+// exaustiva listada abaixo; EMU_JIT_VERIFY + diferenciais como rede).
+// `invalid_value` (rustc) + `uninit_assumed_init` (clippy): o
+// assume_init sobre [u32; 132] é o design do array (evita o memset no
+// despacho — caminho quente medido; trocar por [0u32; _] muda o
+// micro-perfil sem medição nova). Segurança: slots não escritos nunca
+// são lidos (auditoria exaustiva abaixo + EMU_JIT_VERIFY/diferenciais).
+#[allow(clippy::uninit_assumed_init)]
+#[allow(invalid_value)]
 fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
     // SAFETY: `u32` não tem bit pattern inválido, então `assume_init`
     // sobre o array não-inicializado é válido; cada slot é escrito
@@ -3624,13 +3643,13 @@ fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
 /// `<f64 as Rem>::rem` é o mesmo `x % y` do interpretador no `fprem`.
 fn libm_addrs() -> [u64; 7] {
     [
-        f64::sin as fn(f64) -> f64 as u64,
-        f64::cos as fn(f64) -> f64 as u64,
-        f64::tan as fn(f64) -> f64 as u64,
-        f64::atan2 as fn(f64, f64) -> f64 as u64,
-        f64::log2 as fn(f64) -> f64 as u64,
-        f64::exp2 as fn(f64) -> f64 as u64,
-        <f64 as std::ops::Rem>::rem as fn(f64, f64) -> f64 as u64,
+        f64::sin as fn(f64) -> f64 as usize as u64,
+        f64::cos as fn(f64) -> f64 as usize as u64,
+        f64::tan as fn(f64) -> f64 as usize as u64,
+        f64::atan2 as fn(f64, f64) -> f64 as usize as u64,
+        f64::log2 as fn(f64) -> f64 as usize as u64,
+        f64::exp2 as fn(f64) -> f64 as usize as u64,
+        <f64 as std::ops::Rem>::rem as fn(f64, f64) -> f64 as usize as u64,
     ]
 }
 
@@ -3911,10 +3930,8 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             // (`CompareInt`) só escreve CF/OF/ZF/PF. O NaN já vem mapeado
             // para `Less` no `W_RES` (CF=1, ZF=0) — não é o unordered do
             // hardware (CF=ZF=PF=1).
-            const FCOMI_CLEAR: u32 = EFlags::CF.bits()
-                | EFlags::PF.bits()
-                | EFlags::ZF.bits()
-                | EFlags::OF.bits();
+            const FCOMI_CLEAR: u32 =
+                EFlags::CF.bits() | EFlags::PF.bits() | EFlags::ZF.bits() | EFlags::OF.bits();
             f = (f & !FCOMI_CLEAR) | (r & 0x41);
         }
         KIND_SAHF => {

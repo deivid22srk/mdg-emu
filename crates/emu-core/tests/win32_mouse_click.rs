@@ -62,12 +62,7 @@ fn new_machine() -> emu_core::Machine {
 /// Um `PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)`; devolve
 /// `Some((message, wparam, lparam))` quando a fila entregou algo.
 fn peek(m: &mut emu_core::Machine) -> Option<(u32, u32, u32)> {
-    let ret = call(
-        m,
-        "USER32.dll",
-        "PeekMessageA",
-        &[SCRATCH, 0, 0, 0, 1],
-    );
+    let ret = call(m, "USER32.dll", "PeekMessageA", &[SCRATCH, 0, 0, 0, 1]);
     if ret == 0 {
         return None;
     }
@@ -102,14 +97,17 @@ fn mouse_click_posts_move_down_up_in_order_with_right_lparam() {
     // A sequência MOVE → DOWN → UP aparece consecutiva ao menos uma vez
     // (o ciclo é de 32 Peeks; 100 chamadas cobrem 3 ciclos inteiros a
     // partir de qualquer deslocamento inicial do contador estático).
-    let triple = msgs.windows(3).any(|w| {
-        w[0].0 == 0x0200 && w[1].0 == 0x0201 && w[2].0 == 0x0202
-    });
+    let triple = msgs
+        .windows(3)
+        .any(|w| w[0].0 == 0x0200 && w[1].0 == 0x0201 && w[2].0 == 0x0202);
     assert!(triple, "sequência MOVE→DOWN→UP não apareceu em {msgs:?}");
     // lParam = (y << 16) | x: x=600=0x258, y=310=0x136 → 0x01360258.
     let lp = (310u32 << 16) | 600u32;
     assert_eq!(lp, 0x0136_0258);
-    let mv = msgs.iter().find(|m| m.0 == 0x0200).expect("sem WM_MOUSEMOVE");
+    let mv = msgs
+        .iter()
+        .find(|m| m.0 == 0x0200)
+        .expect("sem WM_MOUSEMOVE");
     assert_eq!(mv.1, 0, "MOVE com wParam != 0: {mv:?}");
     assert_eq!(mv.2, lp, "MOVE com lParam errado: {mv:?}");
     let down = msgs
@@ -118,7 +116,10 @@ fn mouse_click_posts_move_down_up_in_order_with_right_lparam() {
         .expect("sem WM_LBUTTONDOWN");
     assert_eq!(down.1, 1, "DOWN sem MK_LBUTTON: {down:?}");
     assert_eq!(down.2, lp, "DOWN com lParam errado: {down:?}");
-    let up = msgs.iter().find(|m| m.0 == 0x0202).expect("sem WM_LBUTTONUP");
+    let up = msgs
+        .iter()
+        .find(|m| m.0 == 0x0202)
+        .expect("sem WM_LBUTTONUP");
     assert_eq!(up.1, 0, "UP com wParam != 0: {up:?}");
     assert_eq!(up.2, lp, "UP com lParam errado: {up:?}");
     // O MOVE injetado moveu também a posição do cursor do sistema:

@@ -41,9 +41,7 @@ fn emissor_lsl_imm_codifica_ubfm_correto() {
 fn tradutor_jmp_rel32_termina_no_alvo() {
     use emu_cpu_jit::block::translate;
     // mov eax,1 ; jmp rel32 +5 -> 0x100F (next_eip 0x100A + 5)
-    let code = [
-        0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x05, 0x00, 0x00, 0x00,
-    ];
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x05, 0x00, 0x00, 0x00];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 2);
@@ -58,7 +56,10 @@ fn tradutor_jcc_rel32_entra_no_bloco() {
     let code = [0x39u8, 0xD8, 0x0F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 3, "cmp, je rel32 e nop devem ser traduzidos");
+    assert_eq!(
+        blk.insn_count, 3,
+        "cmp, je rel32 e nop devem ser traduzidos"
+    );
     assert_eq!(blk.x86_len, 9);
 }
 
@@ -292,7 +293,10 @@ fn tradutor_epilogo_e_stub_gravam_contagem_executada() {
     );
     // MOVZ W10, #2: só o KIND_SUB do `cmp` (o stub não usa mais MOVZ).
     assert_eq!(
-        blk.code.iter().filter(|&&w| w == (0x5280_0000 | (2 << 5) | 10)).count(),
+        blk.code
+            .iter()
+            .filter(|&&w| w == (0x5280_0000 | (2 << 5) | 10))
+            .count(),
         1,
         "KIND_SUB do cmp"
     );
@@ -361,7 +365,10 @@ fn tradutor_escrita_no_meio_do_bloco() {
     ];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
-    assert_eq!(blk.insn_count, 4, "a escrita não deve mais encerrar o bloco");
+    assert_eq!(
+        blk.insn_count, 4,
+        "a escrita não deve mais encerrar o bloco"
+    );
     assert_eq!(blk.x86_len, 13);
     assert!(blk.writes_mem);
 }
@@ -370,9 +377,7 @@ fn tradutor_escrita_no_meio_do_bloco() {
 fn tradutor_call_rel32_termina_no_alvo() {
     use emu_cpu_jit::block::translate;
     // mov eax,1 ; call rel32 +0 -> alvo 0x100A
-    let code = [
-        0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00,
-    ];
+    let code = [0xB8u8, 0x01, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 2);
@@ -413,7 +418,10 @@ fn tradutor_call_indireto_marca_writes_mem() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 1);
-    assert!(blk.writes_mem, "o call indireto empilha o endereço de retorno");
+    assert!(
+        blk.writes_mem,
+        "o call indireto empilha o endereço de retorno"
+    );
     assert!(blk.touches_mem);
 }
 
@@ -520,7 +528,7 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
     );
     // Valor empacotado (delta << 6) | count de cada acesso:
     // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2 → 450.
-    assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 17)));
+    assert!(blk.code.contains(&(0x5280_0000 | 17)));
     assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 17)));
     // STR W23, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
     // escreve mais a contagem aqui — ela vai empacotada no marcador).
@@ -878,7 +886,11 @@ fn tradutor_epilogo_de_jmp_emite_encadeamento() {
     // até ele) e `adr x7, ...` (X7 = endereço do SETUP).
     assert!(blk.code.contains(&0x9400_0000), "bl placeholder");
     assert!(blk.code.contains(&0xD61F_00E0), "br x7");
-    let has_adr = |rd: u32| blk.code.iter().any(|&w| (w & 0x9F00_0000) == 0x1000_0000 && (w & 31) == rd);
+    let has_adr = |rd: u32| {
+        blk.code
+            .iter()
+            .any(|&w| (w & 0x9F00_0000) == 0x1000_0000 && (w & 31) == rd)
+    };
     assert!(has_adr(3), "adr x3 (endereço do b antecipado)");
     assert!(has_adr(7), "adr x7 (endereço do SETUP)");
 }
@@ -893,7 +905,11 @@ fn tradutor_bloco_dinamico_encadeia_sem_remendar() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 1);
-    assert_eq!(blk.chain_links.len(), 1, "saída dinâmica encadeia via resolvedor");
+    assert_eq!(
+        blk.chain_links.len(),
+        1,
+        "saída dinâmica encadeia via resolvedor"
+    );
 }
 
 #[test]
@@ -1125,9 +1141,7 @@ fn tradutor_x87_fcomi_setcc_no_bloco() {
     use emu_cpu_jit::block::translate;
     // fld ; fld ; fcomi st(1) ; seta %al (0F 97 C0) ; nop
     // Sem o caminho `emit_fcomi_cond_bit`, o bloco quebra antes do `seta`.
-    let code = [
-        0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x97, 0xC0, 0x90,
-    ];
+    let code = [0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x97, 0xC0, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, true).expect("fcomi+seta deve traduzir");
     assert_eq!(blk.insn_count, 5);
@@ -1141,9 +1155,7 @@ fn tradutor_x87_fcomi_cmov_no_bloco() {
     use emu_cpu_jit::block::translate;
     // fld ; fld ; fcomi st(1) ; cmova %eax, %ebx (0F 47 C3) ; nop
     // Sem o caminho `emit_fcomi_cond_bit`, o bloco quebra antes do `cmova`.
-    let code = [
-        0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x47, 0xC3, 0x90,
-    ];
+    let code = [0xDDu8, 0x00, 0xDD, 0x00, 0xDB, 0xF1, 0x0F, 0x47, 0xC3, 0x90];
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, true).expect("fcomi+cmova deve traduzir");
     assert_eq!(blk.insn_count, 5);
@@ -1511,22 +1523,42 @@ fn tradutor_ldur_1_2_bytes() {
     let regs = Registers::default();
     // mov al, [ebp-4] ; ret — tem que usar LDURB (não o EA completo).
     let blk = translate(&[0x8Au8, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
-    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3840_0000), "LDURB ausente: {:08x?}", blk.code);
+    assert!(
+        blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3840_0000),
+        "LDURB ausente: {:08x?}",
+        blk.code
+    );
     assert_eq!(blk.mem_mix[2], 1, "L12ok");
     // mov [ebp-8], al ; ret — STURB.
     let blk = translate(&[0x88u8, 0x45, 0xF8, 0xC3], 0x1000, &regs, false).unwrap();
-    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3800_0000), "STURB ausente: {:08x?}", blk.code);
+    assert!(
+        blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x3800_0000),
+        "STURB ausente: {:08x?}",
+        blk.code
+    );
     assert_eq!(blk.mem_mix[6], 1, "S12ok");
     // mov ax, [ebp-4] ; ret — LDURH.
     let blk = translate(&[0x66u8, 0x8B, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
-    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7840_0000), "LDURH ausente: {:08x?}", blk.code);
+    assert!(
+        blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7840_0000),
+        "LDURH ausente: {:08x?}",
+        blk.code
+    );
     assert_eq!(blk.mem_mix[2], 1, "L12ok");
     // mov [ebp-4], ax ; ret — STURH.
     let blk = translate(&[0x66u8, 0x89, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
-    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7800_0000), "STURH ausente: {:08x?}", blk.code);
+    assert!(
+        blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0x7800_0000),
+        "STURH ausente: {:08x?}",
+        blk.code
+    );
     assert_eq!(blk.mem_mix[6], 1, "S12ok");
     // Controle: mov eax, [ebp-4] continua LDUR (palavra).
     let blk = translate(&[0x8Bu8, 0x45, 0xFC, 0xC3], 0x1000, &regs, false).unwrap();
-    assert!(blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0xB840_0000), "LDUR ausente: {:08x?}", blk.code);
+    assert!(
+        blk.code.iter().any(|w| (w & 0xFFC0_0000) == 0xB840_0000),
+        "LDUR ausente: {:08x?}",
+        blk.code
+    );
     assert_eq!(blk.mem_mix[0], 1, "L4ok");
 }

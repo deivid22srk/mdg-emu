@@ -165,10 +165,18 @@ fn punpckldq_e_punpckhdq_intercalam_dwords() {
 #[test]
 fn movd_mmx_carrega_e_grava_32_bits() {
     // movd mm0,eax (0F 6E, mod=3) — eax=0x12345678 -> mm0=0x12345678 (high zero)
-    let regs = run1(&[0x0f, 0x6e, modrm(0, 0)], &[(0, 0xFFFF_FFFF_FFFF_FFFF)], &[(0, 0x1234_5678)]);
+    let regs = run1(
+        &[0x0f, 0x6e, modrm(0, 0)],
+        &[(0, 0xFFFF_FFFF_FFFF_FFFF)],
+        &[(0, 0x1234_5678)],
+    );
     assert_eq!(regs.mm[0], 0x1234_5678);
     // movd eax,mm0 (0F 7E, mod=3) — mm0 low -> eax
-    let regs = run1(&[0x0f, 0x7e, modrm(0, 0)], &[(0, 0xAABB_CCDD_1122_3344)], &[]);
+    let regs = run1(
+        &[0x0f, 0x7e, modrm(0, 0)],
+        &[(0, 0xAABB_CCDD_1122_3344)],
+        &[],
+    );
     assert_eq!(regs.eax, 0x1122_3344);
 }
 
@@ -199,7 +207,10 @@ fn pxor_com_66_ainda_e_sse_128_bits() {
     regs.mm[0] = 0xDEAD_BEEF_CAFE_F00D;
     it.step(&mut regs, &mut arena).unwrap();
     assert_eq!(regs.xmm[0], [0xF0F0_F0F0, 0, 0, 0]);
-    assert_eq!(regs.mm[0], 0xDEAD_BEEF_CAFE_F00D, "pxor SSE não deve tocar mm");
+    assert_eq!(
+        regs.mm[0], 0xDEAD_BEEF_CAFE_F00D,
+        "pxor SSE não deve tocar mm"
+    );
 }
 
 #[test]
@@ -363,10 +374,7 @@ fn psat_mmx_satura() {
         ],
         &[],
     );
-    assert_eq!(
-        regs.mm[0].to_le_bytes(),
-        [255, 255, 0, 255, 0, 0, 0, 0]
-    );
+    assert_eq!(regs.mm[0].to_le_bytes(), [255, 255, 0, 255, 0, 0, 0, 0]);
     // psubusb mm0,mm1 (0F D8): [100, 0, 50, 0] - [200, 10, 60, 0] -> [0, 0, 0, 0]
     let regs = run1(
         &[0x0f, 0xd8, modrm(0, 1)],
@@ -388,10 +396,7 @@ fn psat_mmx_satura() {
         ],
         &[],
     );
-    assert_eq!(
-        regs.mm[0].to_le_bytes(),
-        [127, 0x80, 127, 0x80, 0, 0, 0, 0]
-    );
+    assert_eq!(regs.mm[0].to_le_bytes(), [127, 0x80, 127, 0x80, 0, 0, 0, 0]);
     // paddsw mm0,mm1 (0F ED): words [1000, -1000, 32767, -32768] +
     // [1000, -1000, 1, -1] -> [2000, -2000, 32767, -32768] (satura).
     let regs = run1(
@@ -416,10 +421,7 @@ fn psat_mmx_satura() {
         ],
         &[],
     );
-    assert_eq!(
-        regs.mm[0].to_le_bytes(),
-        [50, 0xCE, 126, 0x81, 0, 0, 0, 0]
-    );
+    assert_eq!(regs.mm[0].to_le_bytes(), [50, 0xCE, 126, 0x81, 0, 0, 0, 0]);
     // psubsw mm0,mm1 (0F E9): words [1000, -1000, 32767, -32768] -
     // [2000, -2000, 1, -1] -> [-1000, 1000, 32766, -32767].
     let regs = run1(
@@ -483,10 +485,7 @@ fn pminmax_e_psadbw_mmx() {
         ],
         &[],
     );
-    assert_eq!(
-        regs.mm[0].to_le_bytes(),
-        [10, 100, 30, 10, 0, 0, 0, 0]
-    );
+    assert_eq!(regs.mm[0].to_le_bytes(), [10, 100, 30, 10, 0, 0, 0, 0]);
     // pmaxub mm0,mm1 (0F DE)
     let regs = run1(
         &[0x0f, 0xde, modrm(0, 1)],
@@ -496,10 +495,7 @@ fn pminmax_e_psadbw_mmx() {
         ],
         &[],
     );
-    assert_eq!(
-        regs.mm[0].to_le_bytes(),
-        [20, 200, 30, 40, 0, 0, 0, 0]
-    );
+    assert_eq!(regs.mm[0].to_le_bytes(), [20, 200, 30, 40, 0, 0, 0, 0]);
     // psadbw mm0,mm1 (0F F6): |10-20|+|200-100|+|30-30|+|40-10| = 10+100+0+30 = 140
     let regs = run1(
         &[0x0f, 0xf6, modrm(0, 1)],

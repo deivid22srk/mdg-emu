@@ -39,12 +39,7 @@ fn double_args(v: f64) -> [u32; 8] {
     [bits as u32, (bits >> 32) as u32, 0, 0, 0, 0, 0, 0]
 }
 
-fn pos_call(
-    m: &mut emu_core::Machine,
-    this: u32,
-    index: usize,
-    args: [u32; 8],
-) -> (u32, u32) {
+fn pos_call(m: &mut emu_core::Machine, this: u32, index: usize, args: [u32; 8]) -> (u32, u32) {
     emu_core::directshow::dispatch(m, "IMediaPosition", index, this, &args).unwrap()
 }
 
@@ -94,7 +89,7 @@ fn media_position_defaults_e_round_trip() {
     let (ret, _) = pos_call(&mut m, pos, 17, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32(&m, OUT_ADDR), 0xFFFF_FFFF); // OATRUE
-    // put/get_CurrentPosition(5.0) — o double ocupa 2 dwords (nargs=2).
+                                                     // put/get_CurrentPosition(5.0) — o double ocupa 2 dwords (nargs=2).
     let (ret, nargs) = pos_call(&mut m, pos, 8, double_args(5.0));
     assert_eq!(ret, 0);
     assert_eq!(nargs, 2, "put_CurrentPosition limpa 2 dwords (double)");

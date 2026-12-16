@@ -56,12 +56,23 @@ fn movq_mmx_store_escreve_8_bytes() {
     ];
     let (mut arena, mut it, mut regs) = setup(&code);
     // Valor de 64 bits na origem e sentinela logo após o destino.
-    arena.write(0x2000, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+    arena
+        .write(0x2000, &0x1122_3344_5566_7788u64.to_le_bytes())
+        .unwrap();
     arena.write(0x3000, &0u64.to_le_bytes()).unwrap();
-    arena.write(0x3008, &0xAABB_CCDD_EEFF_0011u64.to_le_bytes()).unwrap();
+    arena
+        .write(0x3008, &0xAABB_CCDD_EEFF_0011u64.to_le_bytes())
+        .unwrap();
     step_n(&mut arena, &mut it, &mut regs, 2);
-    assert_eq!(regs.mm[0], 0x1122_3344_5566_7788, "mm0 deve ter o valor de 64 bits");
-    assert_eq!(read_u64(&arena, 0x3000), 0x1122_3344_5566_7788, "store deve copiar 8 bytes");
+    assert_eq!(
+        regs.mm[0], 0x1122_3344_5566_7788,
+        "mm0 deve ter o valor de 64 bits"
+    );
+    assert_eq!(
+        read_u64(&arena, 0x3000),
+        0x1122_3344_5566_7788,
+        "store deve copiar 8 bytes"
+    );
     assert_eq!(
         read_u64(&arena, 0x3008),
         0xAABB_CCDD_EEFF_0011,
@@ -77,10 +88,15 @@ fn movq_mmx_reg_reg_copia_64_bits() {
         0x0f, 0x6f, 0xc8, // movq mm1,mm0 (mod=11, reg=001, rm=000)
     ];
     let (mut arena, mut it, mut regs) = setup(&code);
-    arena.write(0x2000, &0xDEAD_BEEF_CAFE_F00Du64.to_le_bytes()).unwrap();
+    arena
+        .write(0x2000, &0xDEAD_BEEF_CAFE_F00Du64.to_le_bytes())
+        .unwrap();
     step_n(&mut arena, &mut it, &mut regs, 2);
     assert_eq!(regs.mm[0], 0xDEAD_BEEF_CAFE_F00D);
-    assert_eq!(regs.mm[1], 0xDEAD_BEEF_CAFE_F00D, "mm1 deve copiar mm0 (64 bits)");
+    assert_eq!(
+        regs.mm[1], 0xDEAD_BEEF_CAFE_F00D,
+        "mm1 deve copiar mm0 (64 bits)"
+    );
 }
 
 #[test]
@@ -92,11 +108,16 @@ fn movdqa_com_prefixo_66_ainda_e_128_bits() {
     ];
     let (mut arena, mut it, mut regs) = setup(&code);
     for i in 0..4u32 {
-        arena.write_u32(0x2000 + i * 4, 0x1111_1111 * (i + 1)).unwrap();
+        arena
+            .write_u32(0x2000 + i * 4, 0x1111_1111 * (i + 1))
+            .unwrap();
     }
     arena.write(0x3000, &[0u8; 16]).unwrap();
     step_n(&mut arena, &mut it, &mut regs, 2);
-    assert_eq!(regs.xmm[0], [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]);
+    assert_eq!(
+        regs.xmm[0],
+        [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
+    );
     for i in 0..4u32 {
         assert_eq!(
             arena.read_u32(0x3000 + i * 4).unwrap(),

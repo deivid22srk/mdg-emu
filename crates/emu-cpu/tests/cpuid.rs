@@ -35,10 +35,26 @@ fn run_cpuid(leaf: u32) -> Registers {
 fn cpuid_folha1_anuncia_mmx() {
     let regs = run_cpuid(1);
     // EDX bit 23 = MMX; bits 25/26 = SSE/SSE2; bit 15 = CMOV; bit 4 = TSC.
-    assert_ne!(regs.edx & (1 << 23), 0, "MMX (EDX bit 23) deve estar setado");
-    assert_ne!(regs.edx & (1 << 25), 0, "SSE (EDX bit 25) deve estar setado");
-    assert_ne!(regs.edx & (1 << 26), 0, "SSE2 (EDX bit 26) deve estar setado");
-    assert_ne!(regs.edx & (1 << 15), 0, "CMOV (EDX bit 15) deve estar setado");
+    assert_ne!(
+        regs.edx & (1 << 23),
+        0,
+        "MMX (EDX bit 23) deve estar setado"
+    );
+    assert_ne!(
+        regs.edx & (1 << 25),
+        0,
+        "SSE (EDX bit 25) deve estar setado"
+    );
+    assert_ne!(
+        regs.edx & (1 << 26),
+        0,
+        "SSE2 (EDX bit 26) deve estar setado"
+    );
+    assert_ne!(
+        regs.edx & (1 << 15),
+        0,
+        "CMOV (EDX bit 15) deve estar setado"
+    );
     assert_ne!(regs.edx & (1 << 4), 0, "TSC (EDX bit 4) deve estar setado");
 }
 

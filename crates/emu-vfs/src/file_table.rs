@@ -201,9 +201,7 @@ impl FileTable {
     /// só o disco intocado e falhava. `None` fora do modo ISO ou se o
     /// caminho não existir no overlay.
     fn overlay_resolve(&self, comps: &[String]) -> Option<PathBuf> {
-        if self.iso.is_none() {
-            return None;
-        }
+        self.iso.as_ref()?;
         let root = self.write_root.as_ref()?;
         let mut cur = root.clone();
         for comp in comps {
@@ -343,12 +341,10 @@ impl FileTable {
         let trace = std::env::var("EMU_FILE_TRACE").is_ok();
         // Escrita/criação: no ISO vai para o write_root; no host, o
         // comportamento antigo.
-        if write || create {
-            if self.iso.is_some() {
-                return self.open_for_write_iso(win_path, create, truncate, trace);
-            }
-            // (host: cai no fluxo abaixo, que já trata write/create)
+        if (write || create) && self.iso.is_some() {
+            return self.open_for_write_iso(win_path, create, truncate, trace);
         }
+        // (host: cai no fluxo abaixo, que já trata write/create)
         let resolved = match self.resolve_any(win_path) {
             Some(r) => r,
             None => {
@@ -474,7 +470,10 @@ impl FileTable {
             None => return 0,
         };
         if trace {
-            eprintln!("[file] open (escrita -> workdir) {win_path:?} -> {}", path.display());
+            eprintln!(
+                "[file] open (escrita -> workdir) {win_path:?} -> {}",
+                path.display()
+            );
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -648,10 +647,7 @@ impl FileTable {
             .unwrap_or_default();
         // No ISO, só vale o que está sob o diretório do exe (ver
         // `in_game_scope`): a raiz do disco traz redist de sistema.
-        let hits: Vec<Resolved> = hits
-            .into_iter()
-            .filter(|r| self.in_game_scope(r))
-            .collect();
+        let hits: Vec<Resolved> = hits.into_iter().filter(|r| self.in_game_scope(r)).collect();
         if hits.len() == 1 {
             Some(hits[0].clone())
         } else {
@@ -774,9 +770,7 @@ impl FileTable {
                         continue;
                     }
                     let lower_path = f.path.to_ascii_lowercase();
-                    let guest_rel = lower_path
-                        .strip_prefix(&exe_prefix)
-                        .unwrap_or(&lower_path);
+                    let guest_rel = lower_path.strip_prefix(&exe_prefix).unwrap_or(&lower_path);
                     if overlay_rel.contains(guest_rel) || overlay_rel.contains(&lower_path) {
                         continue;
                     }
@@ -980,11 +974,13 @@ impl FileTable {
             Resolved::Host(p) => {
                 let md = std::fs::metadata(&p).ok()?;
                 let size = md.len();
-                let attrs = self
-                    .attr_overrides
-                    .get(&p)
-                    .copied()
-                    .unwrap_or_else(|| if md.is_dir() { 0x10 } else { 0x80 });
+                let attrs = self.attr_overrides.get(&p).copied().unwrap_or_else(|| {
+                    if md.is_dir() {
+                        0x10
+                    } else {
+                        0x80
+                    }
+                });
                 Some((attrs, size as u32, (size >> 32) as u32))
             }
             Resolved::Iso(p) => {
@@ -993,7 +989,7 @@ impl FileTable {
                     .iso_attr_overrides
                     .get(&p.to_ascii_lowercase())
                     .copied()
-                    .unwrap_or_else(|| if f.is_dir { 0x10 } else { 0x80 });
+                    .unwrap_or(if f.is_dir { 0x10 } else { 0x80 });
                 Some((attrs, f.size as u32, (f.size >> 32) as u32))
             }
         }
@@ -1038,7 +1034,9 @@ impl FileTable {
     pub fn remove_dir(&self, win_path: &str) -> bool {
         if self.iso.is_some() {
             let comps = normalize_comps(win_path);
-            let Some(root) = self.write_root.as_ref() else { return false };
+            let Some(root) = self.write_root.as_ref() else {
+                return false;
+            };
             let mut cur = root.clone();
             for comp in &comps {
                 match resolve_case_insensitive(&cur, comp) {
@@ -1081,7 +1079,11 @@ impl FileTable {
                     }
                     if rel.is_empty() || self.iso.as_ref().is_some_and(|i| i.is_dir(&rel)) {
                         Some(rel)
-                    } else if self.iso.as_ref().is_some_and(|i| i.is_dir(&comps.join("/"))) {
+                    } else if self
+                        .iso
+                        .as_ref()
+                        .is_some_and(|i| i.is_dir(&comps.join("/")))
+                    {
                         Some(comps.join("/"))
                     } else {
                         None
@@ -1117,12 +1119,7 @@ impl FileTable {
             }
             if let (Some(iso), Some(iso_dir)) = (self.iso.as_ref(), &iso_dir) {
                 for f in iso.list_dir(iso_dir) {
-                    let name = f
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&f.path)
-                        .to_string();
+                    let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
                     if !wildcard_match(&file_mask, &name) {
                         continue;
                     }
@@ -1344,8 +1341,7 @@ mod tests {
 
     /// Raiz temporária de teste (removida no início e no fim).
     fn tmp_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir()
-            .join(format!("emu-vfs-test-{tag}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("emu-vfs-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -1485,7 +1481,12 @@ mod tests {
         let mut table = FileTable::new();
         table.set_root(root.clone());
         assert_eq!(
-            table.open("/antz_art/tracks/skatebrd/skatebd0.trk", false, false, false),
+            table.open(
+                "/antz_art/tracks/skatebrd/skatebd0.trk",
+                false,
+                false,
+                false
+            ),
             0
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1530,10 +1531,12 @@ mod tests {
         img[22 * sector..22 * sector + 4].copy_from_slice(b"MZ\x90\x00");
         img[23 * sector..23 * sector + 5].copy_from_slice(b"Hello");
         img[24 * sector..24 * sector + 4].copy_from_slice(b"OSR!");
-        let iso_path = std::env::temp_dir().join(format!("emu-table-iso-{tag}-{}.iso", std::process::id()));
+        let iso_path =
+            std::env::temp_dir().join(format!("emu-table-iso-{tag}-{}.iso", std::process::id()));
         let mut f = File::create(&iso_path).unwrap();
         f.write_all(&img).unwrap();
-        let work = std::env::temp_dir().join(format!("emu-table-work-{tag}-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("emu-table-work-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).unwrap();
         (iso_path, work)
@@ -1687,10 +1690,18 @@ mod tests {
         while let Some(e) = table.find_next(fh) {
             names.push(e.name.to_ascii_lowercase());
         }
-        assert!(names.contains(&"installed".to_string()), "overlay na enumeração: {names:?}");
-        assert!(names.contains(&"game.exe".to_string()), "disco na enumeração: {names:?}");
+        assert!(
+            names.contains(&"installed".to_string()),
+            "overlay na enumeração: {names:?}"
+        );
+        assert!(
+            names.contains(&"game.exe".to_string()),
+            "disco na enumeração: {names:?}"
+        );
         // E enumeração da subpasta só do overlay.
-        let (fh2, first2) = table.find_first("C:\\Installed\\*.*").expect("enumera overlay");
+        let (fh2, first2) = table
+            .find_first("C:\\Installed\\*.*")
+            .expect("enumera overlay");
         assert_eq!(first2.name.to_ascii_lowercase(), "game.dat");
         assert!(table.find_next(fh2).is_none());
         let _ = std::fs::remove_file(&iso_path);

@@ -85,5 +85,8 @@ fn late_click_gate_blocks_until_after_is_reached() {
     );
     // Sem DOWN postado, o botão segue solto.
     let lbutton = call(&mut m, "USER32.dll", "GetKeyState", &[0x01]);
-    assert_eq!(lbutton, 0, "VK_LBUTTON pressionado sem clique: {lbutton:#x}");
+    assert_eq!(
+        lbutton, 0,
+        "VK_LBUTTON pressionado sem clique: {lbutton:#x}"
+    );
 }

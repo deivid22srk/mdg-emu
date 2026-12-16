@@ -24,8 +24,8 @@ fn blk(code: &[u8]) -> emu_cpu_jit::block::Block {
 
 /// Os 12 baldes novos têm de ser 0 neste bloco.
 fn assert_no_lneg_buckets(b: &emu_cpu_jit::block::Block) {
-    for i in 28..=39 {
-        assert_eq!(b.mem_mix[i], 0, "balde {i} deve ser 0");
+    for (i, bucket) in b.mem_mix[28..=39].iter().enumerate() {
+        assert_eq!(*bucket, 0, "balde {} deve ser 0", i + 28);
     }
 }
 
@@ -164,8 +164,13 @@ fn tradutor_lneg_custo_por_acesso() {
         let marginal = pair.code.len() as i64 - single.code.len() as i64;
         let quad = blkn(insn, 4);
         let marginal4 = (quad.code.len() as i64 - single.code.len() as i64) / 3;
-        eprintln!("[lneg-mix] custo {name}: single={} pair={} quad={} marginal={}/acesso",
-            single.code.len(), pair.code.len(), quad.code.len(), marginal);
+        eprintln!(
+            "[lneg-mix] custo {name}: single={} pair={} quad={} marginal={}/acesso",
+            single.code.len(),
+            pair.code.len(),
+            quad.code.len(),
+            marginal
+        );
         assert_eq!(marginal, marginal4, "{name}: par e quadra divergem");
         // Custo esperado por acesso (base cacheada, dissecação do
         // `zz_dump` — inclui o marcador de fault (1 palavra, `mov

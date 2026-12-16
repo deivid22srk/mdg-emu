@@ -154,7 +154,7 @@ fn set_windows_hook_ex_a_installs_and_unhooks() {
         .unwrap();
     m.start(0x1000, 0x0030_0000);
     // Pilha: [ret][idHook][lpfn][hmod][dwThreadId]
-    let mut call = |m: &mut emu_core::Machine, name: &str, args: &[u32]| -> u32 {
+    let call = |m: &mut emu_core::Machine, name: &str, args: &[u32]| -> u32 {
         let mut sp = 0x0030_0000u32;
         for &v in args.iter().rev() {
             sp -= 4;
@@ -198,7 +198,15 @@ fn wsprintf_a_formats() {
     m.start(0x1000, 0x0030_0000);
     // Pilha: [ret][out][fmt][42]["hi"]['A'][7][0xAB]
     let mut sp = 0x0030_0000u32;
-    for v in [0xABu32, 7, b'A' as u32, 0x0030_1000, 42, 0x0030_1100, 0x0030_2000] {
+    for v in [
+        0xABu32,
+        7,
+        b'A' as u32,
+        0x0030_1000,
+        42,
+        0x0030_1100,
+        0x0030_2000,
+    ] {
         sp -= 4;
         m.mem.write_u32(sp, v).unwrap();
     }
@@ -435,7 +443,7 @@ fn dialog_box_param_a_headless() {
     let ret = f(&mut m).unwrap();
     assert_eq!(ret, 1);
     assert_eq!(m.mem.read_u32(0x0030_2F00).unwrap(), 0x111); // último = WM_COMMAND
-    // EndDialog registra o resultado para DialogBoxParamA devolver.
+                                                             // EndDialog registra o resultado para DialogBoxParamA devolver.
     let mut sp = 0x0030_0000u32;
     for v in [7u32, 0x0000_C002] {
         sp -= 4;
@@ -505,12 +513,8 @@ fn load_bitmap_a_cache_por_recurso() {
     // LoadBitmapA: mesmo recurso -> mesmo handle; outro recurso ->
     // outro handle (round 8: cache por (hInstance, nome)).
     let mut m = emu_core::Machine::new().unwrap();
-    let f = m
-        .hle
-        .resolve("user32.dll", "LoadBitmapA")
-        .unwrap()
-        .handler;
-    let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+    let f = m.hle.resolve("user32.dll", "LoadBitmapA").unwrap().handler;
+    let call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
         let mut sp = 0x0030_0000u32;
         for &v in args.iter().rev() {
             sp -= 4;
@@ -550,7 +554,7 @@ fn enable_window_tracks_state() {
         )
         .unwrap();
     m.start(0x1000, 0x0030_0000);
-    let mut call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
+    let call = |m: &mut emu_core::Machine, args: &[u32]| -> u32 {
         let mut sp = 0x0030_0000u32;
         for &v in args.iter().rev() {
             sp -= 4;
@@ -559,11 +563,7 @@ fn enable_window_tracks_state() {
         sp -= 4;
         m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
         m.regs.esp = sp;
-        let f = m
-            .hle
-            .resolve("user32.dll", "EnableWindow")
-            .unwrap()
-            .handler;
+        let f = m.hle.resolve("user32.dll", "EnableWindow").unwrap().handler;
         f(m).unwrap()
     };
     assert_eq!(call(&mut m, &[0x0001_0000, 1]), 1); // já habilitada
@@ -604,11 +604,7 @@ fn set_active_window_returns_main_hwnd() {
 #[test]
 fn get_focus_returns_main_hwnd() {
     let mut m = emu_core::Machine::new().unwrap();
-    let f = m
-        .hle
-        .resolve("user32.dll", "GetFocus")
-        .unwrap()
-        .handler;
+    let f = m.hle.resolve("user32.dll", "GetFocus").unwrap().handler;
     assert_eq!(f(&mut m).unwrap(), 0);
 }
 

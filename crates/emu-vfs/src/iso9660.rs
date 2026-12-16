@@ -82,7 +82,8 @@ pub struct CueTrack {
 impl IsoImage {
     /// Abre um `.iso` e indexa seu conteúdo.
     pub fn open(path: &Path) -> Result<IsoImage, String> {
-        let file = File::open(path).map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
+        let file =
+            File::open(path).map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
         let file_len = file
             .metadata()
             .map_err(|e| format!("não consegui ler metadados de {}: {e}", path.display()))?
@@ -114,11 +115,21 @@ impl IsoImage {
         let track = tracks
             .iter()
             .find(|t| t.mode.to_ascii_uppercase().starts_with("MODE"))
-            .ok_or_else(|| format!("o .cue {} não tem trilha de dados (MODE1/MODE2)", cue_path.display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "o .cue {} não tem trilha de dados (MODE1/MODE2)",
+                    cue_path.display()
+                )
+            })?;
         let (raw_size, data_offset) = mode_geometry(&track.mode)?;
         let cue_dir = cue_path.parent().unwrap_or_else(|| Path::new("."));
-        let bin_path = resolve_cue_file(cue_dir, &track.file)
-            .ok_or_else(|| format!("não consegui achar o .bin \"{}\" referenciado pelo .cue {}", track.file, cue_path.display()))?;
+        let bin_path = resolve_cue_file(cue_dir, &track.file).ok_or_else(|| {
+            format!(
+                "não consegui achar o .bin \"{}\" referenciado pelo .cue {}",
+                track.file,
+                cue_path.display()
+            )
+        })?;
         let file = File::open(&bin_path)
             .map_err(|e| format!("não consegui abrir {}: {e}", bin_path.display()))?;
         let raw_len = file
@@ -191,7 +202,8 @@ impl IsoImage {
     /// `.bin` sem `.cue`: assume MODE1/2352 começando no frame 0 (o caso
     /// comum dos rips antigos); confirma sondando o PVD no setor 16.
     fn open_bin_bare(path: &Path) -> Result<IsoImage, String> {
-        let file = File::open(path).map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
+        let file =
+            File::open(path).map_err(|e| format!("não consegui abrir {}: {e}", path.display()))?;
         let raw_len = file
             .metadata()
             .map_err(|e| format!("não consegui ler metadados de {}: {e}", path.display()))?
@@ -208,7 +220,10 @@ impl IsoImage {
             index: HashMap::new(),
         };
         img.parse().map_err(|e| {
-            format!("não consegui abrir {} como MODE1/2352 sem .cue: {e}", path.display())
+            format!(
+                "não consegui abrir {} como MODE1/2352 sem .cue: {e}",
+                path.display()
+            )
         })?;
         Ok(img)
     }
@@ -231,7 +246,11 @@ impl IsoImage {
 
     /// Soma dos tamanhos de todos os arquivos (para cálculo de espaço).
     pub fn total_file_bytes(&self) -> u64 {
-        self.files.iter().filter(|f| !f.is_dir).map(|f| f.size).sum()
+        self.files
+            .iter()
+            .filter(|f| !f.is_dir)
+            .map(|f| f.size)
+            .sum()
     }
 
     /// Procura um arquivo ou diretório por caminho (relativo, `/` ou `\`,
@@ -360,9 +379,11 @@ impl IsoImage {
         sorted.sort_by(|a, b| {
             let da = a.path.matches('/').count();
             let db = b.path.matches('/').count();
-            da.cmp(&db)
-                .then_with(|| b.size.cmp(&a.size))
-                .then_with(|| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()))
+            da.cmp(&db).then_with(|| b.size.cmp(&a.size)).then_with(|| {
+                a.path
+                    .to_ascii_lowercase()
+                    .cmp(&b.path.to_ascii_lowercase())
+            })
         });
         sorted.into_iter().next()
     }
@@ -413,9 +434,18 @@ impl IsoImage {
         cands.sort_by(|a, b| {
             rank(&a.path)
                 .cmp(&rank(&b.path))
-                .then_with(|| a.path.matches('/').count().cmp(&b.path.matches('/').count()))
+                .then_with(|| {
+                    a.path
+                        .matches('/')
+                        .count()
+                        .cmp(&b.path.matches('/').count())
+                })
                 .then_with(|| b.size.cmp(&a.size))
-                .then_with(|| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.path
+                        .to_ascii_lowercase()
+                        .cmp(&b.path.to_ascii_lowercase())
+                })
         });
         cands.into_iter().next()
     }
@@ -437,9 +467,8 @@ impl IsoImage {
             let sector = pos / SECTOR_SIZE;
             let within = pos % SECTOR_SIZE;
             let want = ((SECTOR_SIZE - within) as usize).min(len - done);
-            let raw_off = (self.start_frame + sector) * self.raw_sector_size
-                + self.data_offset
-                + within;
+            let raw_off =
+                (self.start_frame + sector) * self.raw_sector_size + self.data_offset + within;
             match self.file.read_at(&mut buf[done..done + want], raw_off) {
                 Ok(0) => return None,
                 Ok(n) => done += n,
@@ -494,11 +523,7 @@ impl IsoImage {
         }
         // Procura um SVD Joliet (tipo 2) até o terminador (tipo 255).
         let mut sector = PVD_SECTOR + 1;
-        loop {
-            let desc = match self.read_sector(sector) {
-                Ok(d) => d,
-                Err(_) => break,
-            };
+        while let Ok(desc) = self.read_sector(sector) {
             if desc[0] == 255 || desc[0] == 0 {
                 break;
             }
@@ -530,8 +555,7 @@ impl IsoImage {
                 .cmp(&b.path.to_ascii_lowercase())
         });
         for (i, f) in files.iter().enumerate() {
-            self.index
-                .insert(f.path.to_ascii_lowercase(), i);
+            self.index.insert(f.path.to_ascii_lowercase(), i);
         }
         self.files = files;
         Ok(())
@@ -671,23 +695,17 @@ pub fn parse_cue(text: &str) -> Result<Vec<CueTrack>, String> {
                 if idx == "01" {
                     t.start_frames = frames;
                     if pregap_len > 0 {
-                        t.pregap_start_frames =
-                            Some(frames.saturating_sub(pregap_len));
+                        t.pregap_start_frames = Some(frames.saturating_sub(pregap_len));
                     }
                 } else if idx == "00" {
                     t.pregap_start_frames = Some(frames);
                 }
             }
         } else if upper.starts_with("PREGAP ") {
-            pregap_len = line
-                .split_whitespace()
-                .nth(1)
-                .map(parse_msf)
-                .unwrap_or(0);
+            pregap_len = line.split_whitespace().nth(1).map(parse_msf).unwrap_or(0);
             if let Some(t) = cur.as_mut() {
                 if pregap_len > 0 {
-                    t.pregap_start_frames =
-                        Some(t.start_frames.saturating_sub(pregap_len));
+                    t.pregap_start_frames = Some(t.start_frames.saturating_sub(pregap_len));
                 }
             }
         }
@@ -782,7 +800,9 @@ fn u32_le(buf: &[u8], offset: usize) -> u32 {
 fn decode_name(raw: &[u8], joliet: bool) -> String {
     if joliet {
         let units: Vec<u16> = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
@@ -819,24 +839,92 @@ fn normalized(name: &str) -> String {
 /// Tokens de nome de arquivo que denunciam instalador/desinstalador
 /// (espelha `GameGrouping.EXCLUDE_TOKENS`).
 const EXCLUDE_TOKENS: &[&str] = &[
-    "setup", "install", "unins", "uninstall", "vcredist", "dxsetup", "dxweb", "directx",
-    "redist", "autorun", "launcher", "launch", "config", "graphicsetup", "update", "dx80",
-    "dx81", "dx90", "dx8", "dx9", "dxnt", "dxdiag", "dsetup", "cabpack", "oalinst",
-    "physx", "dotnet", "gfwlivesetup", "xna",
+    "setup",
+    "install",
+    "unins",
+    "uninstall",
+    "vcredist",
+    "dxsetup",
+    "dxweb",
+    "directx",
+    "redist",
+    "autorun",
+    "launcher",
+    "launch",
+    "config",
+    "graphicsetup",
+    "update",
+    "dx80",
+    "dx81",
+    "dx90",
+    "dx8",
+    "dx9",
+    "dxnt",
+    "dxdiag",
+    "dsetup",
+    "cabpack",
+    "oalinst",
+    "physx",
+    "dotnet",
+    "gfwlivesetup",
+    "xna",
 ];
 
 /// Pastas que só contêm instaladores/utilitários (espelha
 /// `GameGrouping.INSTALLER_FOLDERS`).
-const INSTALLER_FOLDERS: &[&str] = &["setup", "install", "installer", "redist", "vcredist", "dxsetup"];
+const INSTALLER_FOLDERS: &[&str] = &[
+    "setup",
+    "install",
+    "installer",
+    "redist",
+    "vcredist",
+    "dxsetup",
+];
 
 /// Pastas que guardam dados/ativos, não o jogo (espelha
 /// `GameGrouping.DATA_FOLDERS`).
 const DATA_FOLDERS: &[&str] = &[
-    "data", "assets", "resources", "content", "bin", "binaries", "files", "common",
-    "install", "installer", "setup", "build", "release", "debug", "temp", "tmp", "docs",
-    "doc", "movies", "music", "sound", "audio", "textures", "models", "levels", "save",
-    "saves", "config", "support", "extras", "bonus", "tools", "utils", "util", "editor",
-    "sdk", "directx", "directx8", "directx9", "redist", "vcredist",
+    "data",
+    "assets",
+    "resources",
+    "content",
+    "bin",
+    "binaries",
+    "files",
+    "common",
+    "install",
+    "installer",
+    "setup",
+    "build",
+    "release",
+    "debug",
+    "temp",
+    "tmp",
+    "docs",
+    "doc",
+    "movies",
+    "music",
+    "sound",
+    "audio",
+    "textures",
+    "models",
+    "levels",
+    "save",
+    "saves",
+    "config",
+    "support",
+    "extras",
+    "bonus",
+    "tools",
+    "utils",
+    "util",
+    "editor",
+    "sdk",
+    "directx",
+    "directx8",
+    "directx9",
+    "redist",
+    "vcredist",
 ];
 
 /// Um `.exe` é instalador/utilitário (não é jogo) quando o nome contém um
@@ -933,7 +1021,8 @@ mod tests {
         }
         let _ = pos;
         // Dados.
-        img[22 * SECTOR_SIZE as usize..22 * SECTOR_SIZE as usize + 4].copy_from_slice(b"MZ\x90\x00");
+        img[22 * SECTOR_SIZE as usize..22 * SECTOR_SIZE as usize + 4]
+            .copy_from_slice(b"MZ\x90\x00");
         img[23 * SECTOR_SIZE as usize..23 * SECTOR_SIZE as usize + 5].copy_from_slice(b"Hello");
         // Nome único por chamada (contador atômico): os testes rodam em
         // paralelo no mesmo processo (mesmo PID) e dois `build_test_iso`
@@ -953,7 +1042,14 @@ mod tests {
 
     /// Escreve um registro de diretório em `buf` no offset dado; devolve
     /// o tamanho do registro.
-    fn write_dir_record(buf: &mut [u8], at: usize, lba: u32, size: u32, flags: u8, name: &[u8]) -> usize {
+    fn write_dir_record(
+        buf: &mut [u8],
+        at: usize,
+        lba: u32,
+        size: u32,
+        flags: u8,
+        name: &[u8],
+    ) -> usize {
         let rec_len = 33 + name.len();
         buf[at] = rec_len as u8;
         buf[at + 2..at + 6].copy_from_slice(&lba.to_le_bytes());
@@ -1011,7 +1107,10 @@ mod tests {
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].path, "Data/Game.exe");
         // Seletor de exe do jogo: o único .exe é o Game.exe.
-        assert_eq!(img.game_exe().map(|f| f.path.as_str()), Some("Data/Game.exe"));
+        assert_eq!(
+            img.game_exe().map(|f| f.path.as_str()),
+            Some("Data/Game.exe")
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1035,7 +1134,10 @@ mod tests {
             lba: 0,
             is_dir: false,
         });
-        assert_eq!(img.game_exe().map(|f| f.path.as_str()), Some("Data/Game.exe"));
+        assert_eq!(
+            img.game_exe().map(|f| f.path.as_str()),
+            Some("Data/Game.exe")
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1069,22 +1171,39 @@ mod tests {
         let iso_path = build_test_iso(true);
         let logical = std::fs::read(&iso_path).unwrap();
         let _ = std::fs::remove_file(&iso_path);
-        let (raw_size, data_off) = if mode == "MODE2/2352" { (2352usize, 24usize) } else { (2352usize, 16usize) };
+        let (raw_size, data_off) = if mode == "MODE2/2352" {
+            (2352usize, 24usize)
+        } else {
+            (2352usize, 16usize)
+        };
         let mut raw = Vec::new();
-        for sector in logical.chunks_exact(2048) {
+        for sector in logical.as_chunks::<2048>().0 {
             let mut s = vec![0xEEu8; raw_size];
             s[data_off..data_off + 2048].copy_from_slice(sector);
             raw.extend_from_slice(&s);
         }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let bin = std::env::temp_dir().join(format!("emu-bincue-{}-{}-{}.bin", mode.replace('/', "_"), std::process::id(), n));
+        let bin = std::env::temp_dir().join(format!(
+            "emu-bincue-{}-{}-{}.bin",
+            mode.replace('/', "_"),
+            std::process::id(),
+            n
+        ));
         let cue = bin.with_extension("cue");
         std::fs::write(&bin, &raw).unwrap();
         // Nome em maiúsculas no .cue, minúsculo no disco: deve resolver
         // sem diferenciar caixa.
-        let bin_upper = bin.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
-        std::fs::write(&cue, format!("FILE \"{bin_upper}\" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n")).unwrap();
+        let bin_upper = bin
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_uppercase();
+        std::fs::write(
+            &cue,
+            format!("FILE \"{bin_upper}\" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n"),
+        )
+        .unwrap();
         (bin, cue)
     }
 
@@ -1098,7 +1217,10 @@ mod tests {
             assert_eq!(img.read_file("DATA/GAME.EXE").unwrap(), b"MZ\x90\x00");
             assert_eq!(img.read_file("Readme.txt").unwrap(), b"Hello");
             assert_eq!(img.list_dir("").len(), 2);
-            assert_eq!(img.game_exe().map(|f| f.path.as_str()), Some("Data/Game.exe"));
+            assert_eq!(
+                img.game_exe().map(|f| f.path.as_str()),
+                Some("Data/Game.exe")
+            );
         }
         let _ = std::fs::remove_file(&bin);
         let _ = std::fs::remove_file(&cue);
@@ -1131,10 +1253,28 @@ mod tests {
     fn setup_exe_prefere_raiz_e_setup() {
         let path = build_test_iso(true);
         let mut img = IsoImage::open(&path).unwrap();
-        img.files.push(IsoFile { path: "Setup/setup.exe".into(), size: 74_000_000, lba: 0, is_dir: false });
-        img.files.push(IsoFile { path: "DirectX/dxsetup.exe".into(), size: 33_000_000, lba: 0, is_dir: false });
-        assert_eq!(img.setup_exe().map(|f| f.path.as_str()), Some("Setup/setup.exe"));
-        img.files.push(IsoFile { path: "setup.exe".into(), size: 229_376, lba: 0, is_dir: false });
+        img.files.push(IsoFile {
+            path: "Setup/setup.exe".into(),
+            size: 74_000_000,
+            lba: 0,
+            is_dir: false,
+        });
+        img.files.push(IsoFile {
+            path: "DirectX/dxsetup.exe".into(),
+            size: 33_000_000,
+            lba: 0,
+            is_dir: false,
+        });
+        assert_eq!(
+            img.setup_exe().map(|f| f.path.as_str()),
+            Some("Setup/setup.exe")
+        );
+        img.files.push(IsoFile {
+            path: "setup.exe".into(),
+            size: 229_376,
+            lba: 0,
+            is_dir: false,
+        });
         assert_eq!(img.setup_exe().map(|f| f.path.as_str()), Some("setup.exe"));
         let _ = std::fs::remove_file(&path);
     }

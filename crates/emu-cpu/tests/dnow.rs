@@ -22,10 +22,7 @@ fn pack(lo: f32, hi: f32) -> u64 {
 }
 
 fn unpack(v: u64) -> (f32, f32) {
-    (
-        f32::from_bits(v as u32),
-        f32::from_bits((v >> 32) as u32),
-    )
+    (f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32))
 }
 
 struct Ctx {
@@ -285,7 +282,14 @@ fn conversoes_inteiro_float() {
     let mut ctx = setup();
     // PI2FD: 2× i32 -> 2× f32.
     assert_eq!(
-        run3dnow(&mut ctx, 0x0D, 0, 1, 0, (5u32 as u64) | ((-3i32 as u32 as u64) << 32)),
+        run3dnow(
+            &mut ctx,
+            0x0D,
+            0,
+            1,
+            0,
+            (5u32 as u64) | ((-3i32 as u32 as u64) << 32)
+        ),
         pack(5.0, -3.0)
     );
     // PI2FW: words 0 e 2 (low word de cada dword) -> f32.
@@ -303,7 +307,7 @@ fn conversoes_inteiro_float() {
     );
     assert_eq!(
         run3dnow(&mut ctx, 0x1D, 0, 1, 0, pack(f32::NAN, 0.5)),
-        (0x8000_0000u64) | ((0u64) << 32)
+        (0x8000_0000u64)
     );
     // PF2IW: truncamento + saturação em 16 bits (sign-extend).
     assert_eq!(
@@ -377,10 +381,7 @@ fn dnow_operando_memoria() {
     ctx.arena.write_u32(0x2004, f(3.0)).unwrap();
     ctx.regs.mm[0] = pack(1.0, 1.0);
     // pfadd mm0, [0x2000] (0F 0F 05 00 20 00 00 9E)
-    step(
-        &mut ctx,
-        &[0x0F, 0x0F, 0x05, 0x00, 0x20, 0x00, 0x00, 0x9E],
-    );
+    step(&mut ctx, &[0x0F, 0x0F, 0x05, 0x00, 0x20, 0x00, 0x00, 0x9E]);
     assert_eq!(ctx.regs.mm[0], pack(3.0, 4.0));
 }
 
@@ -390,11 +391,13 @@ fn dnow_sufixo_invalido_e_tamanho() {
     assert!(emu_cpu::decode::insn_len(&[0x0F, 0x0F, 0xC1, 0x00]).is_err());
     // pfadd mm0, mm1 = 4 bytes.
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0x0F, 0xC1, 0x9E]).unwrap(), 4
+        emu_cpu::decode::insn_len(&[0x0F, 0x0F, 0xC1, 0x9E]).unwrap(),
+        4
     );
     // pfadd mm0, [disp32] = 8 bytes.
     assert_eq!(
-        emu_cpu::decode::insn_len(&[0x0F, 0x0F, 0x05, 0x00, 0x20, 0x00, 0x00, 0x9E]).unwrap(), 8
+        emu_cpu::decode::insn_len(&[0x0F, 0x0F, 0x05, 0x00, 0x20, 0x00, 0x00, 0x9E]).unwrap(),
+        8
     );
     // FEMMS = 2 bytes.
     assert_eq!(emu_cpu::decode::insn_len(&[0x0F, 0x0E]).unwrap(), 2);

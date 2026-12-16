@@ -97,7 +97,10 @@ fn release_texture_frees_bits_and_reuses_block() {
     assert_eq!(release(&mut m, "IDirect3DTexture8", tex), 0);
     assert_eq!(m.com_data(tex, 6), 0, "bits zerados no Release");
     assert_eq!(m.com_data(tex, 7), 0, "tamanho zerado no Release");
-    assert!(!m.alloc_sizes.contains_key(&bits), "bloco devolvido à free-list");
+    assert!(
+        !m.alloc_sizes.contains_key(&bits),
+        "bloco devolvido à free-list"
+    );
 
     // O próximo CreateTexture do mesmo tamanho reutiliza o bloco.
     let tex2 = create_texture(&mut m, dev, 256, 256);
@@ -122,7 +125,10 @@ fn release_image_surface_frees_bits() {
     assert_eq!(m.alloc_sizes.get(&bits), Some(&1_920_000));
     assert_eq!(release(&mut m, "IDirect3DSurface8", surf), 0);
     assert_eq!(m.com_data(surf, 5), 0, "bits zerados no Release");
-    assert!(!m.alloc_sizes.contains_key(&bits), "bloco devolvido à free-list");
+    assert!(
+        !m.alloc_sizes.contains_key(&bits),
+        "bloco devolvido à free-list"
+    );
 
     let surf2 = create_image_surface(&mut m, dev, 800, 600);
     assert_eq!(m.com_data(surf2, 5), bits, "bloco reutilizado");

@@ -20,8 +20,7 @@ const DSERR_INVALIDPARAM: u32 = 0x8878_000A;
 const E_NOTIMPL: u32 = 0x8000_4001;
 
 const IID_IKSPROPERTYSET: [u8; 16] = [
-    0x30, 0xAC, 0xEF, 0x31, 0x5C, 0x51, 0xD0, 0x11, 0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE,
-    0x93,
+    0x30, 0xAC, 0xEF, 0x31, 0x5C, 0x51, 0xD0, 0x11, 0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE, 0x93,
 ];
 
 fn setup() -> emu_core::Machine {
@@ -101,7 +100,10 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     // --- IDirectSound8: Compact / Initialize / VerifyCertification ---
     assert_eq!(ds8(&mut m, 7, ds, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(ds8(&mut m, 10, ds, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
-    assert_eq!(ds8(&mut m, 10, ds, [GUID_ADDR, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(
+        ds8(&mut m, 10, ds, [GUID_ADDR, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 1)
+    );
     // VerifyCertification: driver emulado não é certificado → 0.
     assert_eq!(ds8(&mut m, 11, ds, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(read_u32(&m, OUT_ADDR), 0);
@@ -110,15 +112,21 @@ fn dsound_play_stop_position_lock_unlock_restore() {
 
     // --- GetStatus inicial: 0 (não tocando). NULL é INVALIDPARAM. ---
     assert_eq!(get_status(&mut m, buf), 0);
-    assert_eq!(dsbuf(&mut m, 9, buf, [0, 0, 0, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
+    assert_eq!(
+        dsbuf(&mut m, 9, buf, [0, 0, 0, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
 
     // --- Play / Stop como transição de estado ---
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
     assert_eq!(get_status(&mut m, buf), 0x1); // DSBSTATUS_PLAYING
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 1, 0, 0, 0, 0, 0]), (0, 3));
     assert_eq!(get_status(&mut m, buf), 0x3); // PLAYING | LOOPING
-    // Flags fora de DSBPLAY_* (0x3F) → INVALIDPARAM, estado inalterado.
-    assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0x40, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
+                                              // Flags fora de DSBPLAY_* (0x3F) → INVALIDPARAM, estado inalterado.
+    assert_eq!(
+        dsbuf(&mut m, 12, buf, [0, 0, 0x40, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
     assert_eq!(get_status(&mut m, buf), 0x3);
     assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(get_status(&mut m, buf), 0);
@@ -128,14 +136,20 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     assert_eq!(dsbuf(&mut m, 13, buf, [1000, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(get_position(&mut m, buf), (1000, 1000));
     // Posição >= dwBufferBytes (44100) → INVALIDPARAM.
-    assert_eq!(dsbuf(&mut m, 13, buf, [44100, 0, 0, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
+    assert_eq!(
+        dsbuf(&mut m, 13, buf, [44100, 0, 0, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
     assert_eq!(get_position(&mut m, buf), (1000, 1000));
     assert_eq!(dsbuf(&mut m, 13, buf, [44099, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
     // Play não reseta o cursor; Stop também não. Tocando, o write cursor
     // vem adiantado rate/50 com wrap: (44099 + 3528) % 44100 = 3527.
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
-    assert_eq!(get_position(&mut m, buf), (44099, (44099 + 176400 / 50) % 44100));
+    assert_eq!(
+        get_position(&mut m, buf),
+        (44099, (44099 + 176400 / 50) % 44100)
+    );
     assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
@@ -147,7 +161,16 @@ fn dsound_play_stop_position_lock_unlock_restore() {
         &mut m,
         11,
         buf,
-        [0, 4096, OUT_ADDR, OUT2_ADDR, OUT_ADDR + 8, OUT2_ADDR + 8, 0, 0],
+        [
+            0,
+            4096,
+            OUT_ADDR,
+            OUT2_ADDR,
+            OUT_ADDR + 8,
+            OUT2_ADDR + 8,
+            0,
+            0,
+        ],
     );
     assert_eq!((ret, n), (0, 7));
     let p1 = read_u32(&m, OUT_ADDR);
@@ -157,8 +180,14 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     assert_eq!(read_u32(&m, OUT2_ADDR + 8), 0); // s2 = 0
     assert_eq!(m.com_data(buf, 14), 1);
     // Unlock com ponteiro errado / bytes acima da capacidade → INVALIDPARAM.
-    assert_eq!(dsbuf(&mut m, 19, buf, [p1 + 4, 4096, 0, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
-    assert_eq!(dsbuf(&mut m, 19, buf, [p1, 4097, 0, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
+    assert_eq!(
+        dsbuf(&mut m, 19, buf, [p1 + 4, 4096, 0, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
+    assert_eq!(
+        dsbuf(&mut m, 19, buf, [p1, 4097, 0, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
     assert_eq!(m.com_data(buf, 14), 1); // continua travado após falha
     assert_eq!(dsbuf(&mut m, 19, buf, [p1, 4096, 0, 0, 0, 0, 0, 0]), (0, 4));
     assert_eq!(m.com_data(buf, 14), 0);
@@ -169,12 +198,21 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     // --- Initialize (buffer): desc NULL → INVALIDPARAM; desc válida
     // re-inicializa (dwBufferBytes passa a 22050). Arg count real = 2.
     let buf2 = create_buffer(&mut m, ds);
-    assert_eq!(dsbuf(&mut m, 10, buf2, [ds, 0, 0, 0, 0, 0, 0, 0]).0, DSERR_INVALIDPARAM);
+    assert_eq!(
+        dsbuf(&mut m, 10, buf2, [ds, 0, 0, 0, 0, 0, 0, 0]).0,
+        DSERR_INVALIDPARAM
+    );
     m.memory_write_u32(DESC_ADDR + 8, 22050).unwrap();
-    assert_eq!(dsbuf(&mut m, 10, buf2, [ds, DESC_ADDR, 0, 0, 0, 0, 0, 0]), (0, 2));
+    assert_eq!(
+        dsbuf(&mut m, 10, buf2, [ds, DESC_ADDR, 0, 0, 0, 0, 0, 0]),
+        (0, 2)
+    );
     // GetCaps devolve o novo tamanho.
     m.memory_write_u32(OUT_ADDR, 20).unwrap();
-    assert_eq!(dsbuf(&mut m, 3, buf2, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    assert_eq!(
+        dsbuf(&mut m, 3, buf2, [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 1)
+    );
     assert_eq!(read_u32(&m, OUT_ADDR + 8), 22050);
 
     // --- IKsPropertySet via QueryInterface ---

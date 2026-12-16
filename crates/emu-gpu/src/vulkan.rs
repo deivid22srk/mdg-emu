@@ -41,7 +41,11 @@ impl FreeListAllocator {
     fn new(capacity: u64) -> Self {
         Self {
             blocks: if capacity > 0 {
-                vec![FreeBlock { offset: 0, size: capacity, free: true }]
+                vec![FreeBlock {
+                    offset: 0,
+                    size: capacity,
+                    free: true,
+                }]
             } else {
                 Vec::new()
             },
@@ -77,11 +81,23 @@ impl FreeListAllocator {
             let old_off = self.blocks[i].offset;
             let mut parts: Vec<FreeBlock> = Vec::new();
             if start > old_off {
-                parts.push(FreeBlock { offset: old_off, size: start - old_off, free: true });
+                parts.push(FreeBlock {
+                    offset: old_off,
+                    size: start - old_off,
+                    free: true,
+                });
             }
-            parts.push(FreeBlock { offset: start, size, free: false });
+            parts.push(FreeBlock {
+                offset: start,
+                size,
+                free: false,
+            });
             if end < block_end {
-                parts.push(FreeBlock { offset: end, size: block_end - end, free: true });
+                parts.push(FreeBlock {
+                    offset: end,
+                    size: block_end - end,
+                    free: true,
+                });
             }
             let n_old = 1;
             let new_parts: Vec<FreeBlock> = parts;
@@ -122,10 +138,12 @@ impl FreeListAllocator {
 /// o fence do submit que os leu sinaliza (`wait_pending` recolhe
 /// `pending_frees`) — reaproveita a aposentadoria existente, adaptada:
 /// aqui a espera só acontece quando não há slot livre (wrap/anel cheio),
-/// nunca a cada upload.
+/// /// nunca a cada upload.
 struct StagingRing {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
+    /// Capacidade do anel; só leitura é no diagnóstico de upload.
+    #[allow(dead_code)]
     size: u64,
     /// Ponteiro do mapeamento persistente (como `scratch_mapped`: usize).
     mapped: usize,
@@ -137,8 +155,17 @@ struct StagingRing {
 /// Empréstimo de staging de um upload: slot do anel ou buffer dedicado
 /// (fallback quando o anel não pôde ser criado/crescer — caminho antigo).
 enum StagingLease {
-    Ring { offset: u64, size: u64 },
-    Owned { buffer: vk::Buffer, memory: vk::DeviceMemory, ptr: usize },
+    Ring {
+        offset: u64,
+        /// Tamanho do empréstimo; lido no diagnóstico/validação do anel.
+        #[allow(dead_code)]
+        size: u64,
+    },
+    Owned {
+        buffer: vk::Buffer,
+        memory: vk::DeviceMemory,
+        ptr: usize,
+    },
 }
 
 /// Um buffer real no device (host-visible, para `UpdateBuffer` copiar).
@@ -194,7 +221,7 @@ struct VkTexture {
     levels: u32,
     /// Dados-fonte retidos por (mip, layer) das texturas P8 — p/
     /// reconversão quando a paleta muda (`set_palette`). Só P8 2D/cubo.
-    host_p8: std::collections::HashMap<(u32, u32), (Vec<u8>, u32, Extent2D, (u32, u32))>,
+    host_p8: HostP8Map,
     /// Níveis pedidos no desc (1 = jogo só sobe o nível 0).
     desc_levels: u32,
     /// Cadeia mip gerada na CPU a partir do nível 0 (texturas de nível
@@ -402,8 +429,7 @@ fn bc_use_astc_caps(caps: &DeviceCapabilities) -> bool {
         && has(vk::Format::BC1_RGB_UNORM_BLOCK)
         && has(vk::Format::BC2_UNORM_BLOCK)
         && has(vk::Format::BC3_UNORM_BLOCK);
-    let astc_ok = caps.texture_compression_astc_ldr
-        && has(vk::Format::ASTC_4X4_UNORM_BLOCK);
+    let astc_ok = caps.texture_compression_astc_ldr && has(vk::Format::ASTC_4X4_UNORM_BLOCK);
     // Gancho de teste/debug (`EMU_FORCE_ASTC_BC=1`): força o caminho ASTC
     // mesmo em device com BCn, p/ validar os blocos em hardware real.
     let forced = std::env::var_os("EMU_FORCE_ASTC_BC").is_some();
@@ -457,6 +483,48 @@ const ASTC_FORMATS: &[vk::Format] = &[
 ];
 
 /// Backend Vulkan.
+/// Dados-fonte P8 retidos por (mip, layer) para reconversão de paleta.
+type HostP8Map = std::collections::HashMap<(u32, u32), (Vec<u8>, u32, Extent2D, (u32, u32))>;
+/// Snapshot de VB compartilhado por (buffer, offset, tamanho).
+type VbSnapshotMap = HashMap<GpuResource, HashMap<(u64, usize, usize), std::rc::Rc<Vec<u8>>>>;
+/// Chave local do cache de pipelines (10 campos — ver o comentário do
+/// campo `pipelines`; distinta do `PipelineKey` público do emu-api).
+type PipelineCacheKey = (
+    u32,
+    vk::PrimitiveTopology,
+    u32,
+    bool,
+    bool,
+    Blend,
+    Blend,
+    bool,
+    TextureKind,
+    u8,
+);
+/// Mapeamento persistente das arenas de scratch (2 slots).
+type ScratchMapped = [Option<(vk::DeviceMemory, usize)>; 2];
+/// Cache do scan de IB: (ib, first_index, count, formato, versão) → (min, max).
+type IbRangeKey = (GpuResource, u32, u32, u32, u64);
+/// Upload de textura decodificado/transcodificado: (bytes, pitch efetivo,
+/// nível BGRA-fonte da cadeia mip).
+type UploadDecode = (Vec<u8>, u32, Option<(Vec<u8>, u32)>);
+/// Draw preparado para a gravação do command buffer (detalhes no
+/// comentário do `let mut prepared` em `record_and_submit_frame`).
+type PreparedDraw = (
+    PendingDraw,
+    vk::Pipeline,
+    vk::Buffer,
+    vk::DeviceSize,
+    Option<vk::DescriptorSet>,
+    Option<vk::Pipeline>,
+    u32,
+    usize,
+    u8,
+    Option<(vk::DescriptorSet, u32)>,
+);
+/// Entradas P8 reconvertidas: ((mip, layer), bytes, pitch, extent, offset).
+type P8Entry = ((u32, u32), Vec<u8>, u32, Extent2D, (u32, u32));
+
 pub struct VulkanGpu {
     _entry: Entry,
     instance: Instance,
@@ -474,7 +542,7 @@ pub struct VulkanGpu {
     /// (`vb_versions`) incrementa a cada `UpdateBuffer`, que também
     /// derruba a entrada do cache. Teto de ~128 MiB: ao passar, limpa tudo
     /// (a próxima passada recopia sob demanda).
-    vb_snapshots: HashMap<GpuResource, HashMap<(u64, usize, usize), std::rc::Rc<Vec<u8>>>>,
+    vb_snapshots: VbSnapshotMap,
     vb_versions: HashMap<GpuResource, u64>,
     vb_snapshot_bytes: usize,
     /// Perfil opcional (`EMU_PROF=1`): tempos acumulados (ns) de snapshot de
@@ -654,27 +722,13 @@ pub struct VulkanGpu {
     /// Mapeamento persistente da arena de scratch corrente (memória → ptr):
     /// o `prepara_vertices` mapeava e desmapeava a arena a cada draw.
     /// Mapear uma vez por arena troca isso por uma comparação de handle.
-    scratch_mapped: [Option<(vk::DeviceMemory, usize)>; 2],
+    scratch_mapped: ScratchMapped,
     /// Cache do scan de IB do `draw_vb_range`: (ib, first_index, count,
     /// formato, versão) → (min_idx, max_idx) crus. Sem isto, todo draw
     /// indexado mapeava o IB e varria os índices outra vez.
-    ib_ranges: HashMap<(GpuResource, u32, u32, u32, u64), (i64, i64)>,
+    ib_ranges: HashMap<IbRangeKey, (i64, i64)>,
     /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
-    pipelines: HashMap<
-        (
-            u32,
-            vk::PrimitiveTopology,
-            u32,
-            bool,
-            bool,
-            Blend,
-            Blend,
-            bool,
-            TextureKind,
-            u8,
-        ),
-        vk::Pipeline,
-    >,
+    pipelines: HashMap<PipelineCacheKey, vk::Pipeline>,
     /// Draws ignorados por FVF não suportado (fora do conjunto
     /// 0x144/0x102/0x142/0x152/0x112/0x104).
     draws_skipped_fvf: u64,
@@ -909,8 +963,9 @@ impl VulkanGpu {
             }
         }
         let (physical, queue_family, device_name, driver_version, phys_api_version, vendor_id) =
-            chosen
-                .ok_or_else(|| EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into()))?;
+            chosen.ok_or_else(|| {
+                EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into())
+            })?;
         // Vulkan 1.1 estrito: `get_physical_device_features2`/`..._format_properties2`
         // são core em 1.1, mas chamar a 1.0 é UB (function pointers podem não
         // existir). Device < 1.1 é rejeitado com erro claro, sem degradar.
@@ -1693,7 +1748,9 @@ impl VulkanGpu {
                 cmd,
                 swap_image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] },
+                &vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 1.0],
+                },
                 &[range],
             );
             let blit = vk::ImageBlit::default()
@@ -1830,20 +1887,18 @@ impl VulkanGpu {
             // image é a superfície, ex. 2400x1080). Grava no `self.cmd` —
             // o submit com os semáforos abaixo o envia. No caminho mesclado
             // o cmd já está gravando (sem reset/begin/end aqui dentro).
-            let blit_res = self
-                .blit_to_swapchain(image, !merged)
-                .and_then(|()| {
-                    if merged {
-                        // SAFETY: cmd válido e gravando.
-                        unsafe {
-                            self.device
-                                .end_command_buffer(self.frame_cmds[self.frame_slot])
-                        }
-                            .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
-                    } else {
-                        Ok(())
+            let blit_res = self.blit_to_swapchain(image, !merged).and_then(|()| {
+                if merged {
+                    // SAFETY: cmd válido e gravando.
+                    unsafe {
+                        self.device
+                            .end_command_buffer(self.frame_cmds[self.frame_slot])
                     }
-                });
+                    .map_err(|e| EmuError::Gpu(format!("end_command_buffer: {e}")))
+                } else {
+                    Ok(())
+                }
+            });
             blit_res.map_err(|e| {
                 self.present_err_blit += 1;
                 self.set_present_err(format!("blit: {e}"));
@@ -1965,7 +2020,9 @@ impl VulkanGpu {
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
                     self.present_recreated += 1;
-                    self.set_present_err("acquire_next_image: OUT_OF_DATE (swapchain recriado)".into());
+                    self.set_present_err(
+                        "acquire_next_image: OUT_OF_DATE (swapchain recriado)".into(),
+                    );
                     let _ = self.recreate_swapchain();
                     // Tenta de novo com o swapchain novo.
                 }
@@ -2015,8 +2072,9 @@ impl VulkanGpu {
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
         self.frame_pending = false;
         // SAFETY: superfície e physical válidos.
-        let formats = unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
-            .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
+        let formats =
+            unsafe { sl.get_physical_device_surface_formats(self.physical, self.surface) }
+                .map_err(|e| EmuError::Gpu(format!("surface_formats: {e}")))?;
         let mut format = self.format;
         if let Some(f) = formats.iter().find(|f| {
             f.format == vk::Format::B8G8R8A8_UNORM
@@ -2027,12 +2085,14 @@ impl VulkanGpu {
             format = f.format;
         }
         // SAFETY: válidos.
-        let modes = unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
-            .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
+        let modes =
+            unsafe { sl.get_physical_device_surface_present_modes(self.physical, self.surface) }
+                .map_err(|e| EmuError::Gpu(format!("present_modes: {e}")))?;
         let present_mode = choose_present_mode(&modes);
         // SAFETY: válidos.
-        let caps = unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
-            .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
+        let caps =
+            unsafe { sl.get_physical_device_surface_capabilities(self.physical, self.surface) }
+                .map_err(|e| EmuError::Gpu(format!("surface_caps: {e}")))?;
         // Se o extent atual for indefinido, usa o último conhecido.
         let extent = choose_extent(&caps, self.swap_extent.width, self.swap_extent.height);
         let mut swap_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
@@ -2186,14 +2246,13 @@ impl VulkanGpu {
         // Slots do anel cuja leitura já terminou voltam ao free-list
         // (com coalescência) — é a aposentadoria por slot do anel.
         if let Some(ring) = &mut self.staging_ring {
-            let pending: Vec<u64> = ring.pending_frees.drain(..).collect();
+            let pending: Vec<u64> = std::mem::take(&mut ring.pending_frees);
             for off in pending {
                 ring.alloc.free(off);
             }
         }
         Ok(())
     }
-
 
     /// Espera só a fence do slot de frame (reuso do cmd/scratch dele).
     fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
@@ -2307,8 +2366,7 @@ impl VulkanGpu {
                 &self.instance,
                 self.physical,
                 req.memory_type_bits,
-                vk::MemoryPropertyFlags::HOST_VISIBLE
-                    | vk::MemoryPropertyFlags::HOST_COHERENT,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             )
         })?;
         let alloc = vk::MemoryAllocateInfo::default()
@@ -2442,9 +2500,9 @@ impl VulkanGpu {
             self.framebuffer = None;
         }
         let render_pass = self.render_pass(0)?;
-        let depth_view = self.depth_view.ok_or_else(|| {
-            EmuError::Gpu("framebuffer sem depth_view".to_string())
-        })?;
+        let depth_view = self
+            .depth_view
+            .ok_or_else(|| EmuError::Gpu("framebuffer sem depth_view".to_string()))?;
         let attachments = [self.rt_view, depth_view];
         let ci = vk::FramebufferCreateInfo::default()
             .render_pass(render_pass)
@@ -2506,15 +2564,14 @@ impl VulkanGpu {
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
-        let ci = vk::DescriptorSetLayoutCreateInfo::default()
-            .bindings(std::slice::from_ref(&binding));
+        let ci =
+            vk::DescriptorSetLayoutCreateInfo::default().bindings(std::slice::from_ref(&binding));
         // SAFETY: create_info válido.
         let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout: {e}")))?;
         self.descriptor_set_layout = Some(layout);
         Ok(layout)
     }
-
 
     /// Layout do set 1: binding 0 = UBO da world_view (vertex).
     fn ubo_set_layout(&mut self) -> EmuResult<vk::DescriptorSetLayout> {
@@ -2526,8 +2583,8 @@ impl VulkanGpu {
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::VERTEX);
-        let ci = vk::DescriptorSetLayoutCreateInfo::default()
-            .bindings(std::slice::from_ref(&binding));
+        let ci =
+            vk::DescriptorSetLayoutCreateInfo::default().bindings(std::slice::from_ref(&binding));
         // SAFETY: create_info válido.
         let layout = unsafe { self.device.create_descriptor_set_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_descriptor_set_layout(ubo): {e}")))?;
@@ -2588,11 +2645,7 @@ impl VulkanGpu {
     /// e devolve (set, offset) p/ amarrar no draw. Overflow no meio do
     /// frame aloca um UBO/set NOVOS (os binds já gravados seguem
     /// referenciando o antigo, aposentado após os fences).
-    fn ubo_write_wv(
-        &mut self,
-        slot: usize,
-        wv: &[f32; 16],
-    ) -> EmuResult<(vk::DescriptorSet, u32)> {
+    fn ubo_write_wv(&mut self, slot: usize, wv: &[f32; 16]) -> EmuResult<(vk::DescriptorSet, u32)> {
         let align = self.ubo_align.max(16);
         if self.ubo_slots[slot].is_empty() {
             self.ubo_new_alloc(slot, 1 << 20)?;
@@ -2735,11 +2788,7 @@ impl VulkanGpu {
                     self.descriptor_pool_new()?;
                     continue;
                 }
-                Err(e) => {
-                    return Err(EmuError::Gpu(format!(
-                        "allocate_descriptor_sets: {e}"
-                    )))
-                }
+                Err(e) => return Err(EmuError::Gpu(format!("allocate_descriptor_sets: {e}"))),
             };
             let set = sets[0];
             let image_info = vk::DescriptorImageInfo::default()
@@ -2837,7 +2886,11 @@ impl VulkanGpu {
                     .map_err(|e| EmuError::Gpu(format!("map_memory (staging): {e}")))?
             };
             gpu.staging_uploads_owned += 1;
-            Ok(StagingLease::Owned { buffer, memory, ptr: ptr as usize })
+            Ok(StagingLease::Owned {
+                buffer,
+                memory,
+                ptr: ptr as usize,
+            })
         };
         if self.staging_ring.is_none() {
             let want = RING_BASE.max(size.next_power_of_two());
@@ -2918,7 +2971,11 @@ impl VulkanGpu {
                     ring.pending_frees.push(offset);
                 }
             }
-            StagingLease::Owned { buffer, memory, ptr } => {
+            StagingLease::Owned {
+                buffer,
+                memory,
+                ptr,
+            } => {
                 // SAFETY: mapeamento nosso deste buffer dedicado.
                 unsafe { self.device.unmap_memory(memory) };
                 let _ = ptr;
@@ -2962,6 +3019,9 @@ impl VulkanGpu {
     /// transição de layout + `copy_buffer_to_image` + volta para
     /// `SHADER_READ_ONLY_OPTIMAL`. Ignora uploads de mip > 0 (as imagens
     /// têm 1 nível) e de texturas destruídas.
+    // Assinatura espelha a API do D3D8/argumentos do caminho do draw —
+    // largura fixa, não é reduzível.
+    #[allow(clippy::too_many_arguments)]
     fn update_texture(
         &mut self,
         texture: GpuResource,
@@ -2975,7 +3035,15 @@ impl VulkanGpu {
         extent_depth: u32,
     ) -> EmuResult<()> {
         self.update_texture_src(
-            texture, mip, offset, extent, data, row_pitch, layer, offset_z, extent_depth,
+            texture,
+            mip,
+            offset,
+            extent,
+            data,
+            row_pitch,
+            layer,
+            offset_z,
+            extent_depth,
             false,
         )
     }
@@ -3020,13 +3088,15 @@ impl VulkanGpu {
         // paleta mudar (`set_palette`).
         if format == TextureFormat::P8
             && kind != TextureKind::Volume
-            && self.textures.get(&texture).map(|tx| mip < tx.desc_levels).unwrap_or(false)
+            && self
+                .textures
+                .get(&texture)
+                .map(|tx| mip < tx.desc_levels)
+                .unwrap_or(false)
         {
             if let Some(texm) = self.textures.get_mut(&texture) {
-                texm.host_p8.insert(
-                    (mip, layer),
-                    (data.to_vec(), row_pitch, extent, offset),
-                );
+                texm.host_p8
+                    .insert((mip, layer), (data.to_vec(), row_pitch, extent, offset));
             }
         }
         // Face do cubo fora do alcance (o HLE valida 0..=5) ou fatias
@@ -3054,61 +3124,70 @@ impl VulkanGpu {
         // transcodificar nível a nível (custo: decode BC + downsamples +
         // 1 encode ASTC por nível ≈ +33% de blocos sobre o nível 0).
         let is_astc = vk_format == vk::Format::ASTC_4X4_UNORM_BLOCK;
-        let (bytes, eff_pitch, bgra_mip_src): (Vec<u8>, u32, Option<(Vec<u8>, u32)>) =
-            if is_astc && src_bgra_mip {
-                let b = crate::astc::transcode_bgra_image(
-                    data, row_pitch, extent.width, extent.height,
-                );
-                let p = crate::astc::astc_block_row_bytes(extent.width);
-                (b, p, None)
-            } else if is_astc {
-                let (b, p) = crate::astc::transcode_bc_image(
-                    format, data, row_pitch, extent.width, extent.height,
-                );
-                // Retém o nível 0 em BGRA só p/ a geração de mips abaixo.
-                let bgra = if mip == 0 {
-                    Some(convert_texture_bytes(
-                        format,
-                        data,
-                        row_pitch,
-                        extent.width,
-                        extent.height,
-                        None,
-                    ))
-                } else {
-                    None
-                };
-                (b, p, bgra)
-            } else if kind == TextureKind::Volume && slices > 1 {
-                let slice_in = (row_pitch as usize).saturating_mul(extent.height as usize);
-                let mut out = Vec::with_capacity(slice_in.saturating_mul(slices as usize));
-                let mut pitch = 0u32;
-                for z in 0..slices as usize {
-                    let start = z.saturating_mul(slice_in);
-                    let end = start.saturating_add(slice_in).min(data.len());
-                    let (b, p) = convert_texture_bytes(
-                        format,
-                        &data[start..end],
-                        row_pitch,
-                        extent.width,
-                        extent.height,
-                        if self.palette_set { Some(self.current_palette) } else { None },
-                    );
-                    pitch = p;
-                    out.extend_from_slice(&b);
-                }
-                (out, pitch, None)
-            } else {
-                let (b, p) = convert_texture_bytes(
+        let (bytes, eff_pitch, bgra_mip_src): UploadDecode = if is_astc && src_bgra_mip {
+            let b = crate::astc::transcode_bgra_image(data, row_pitch, extent.width, extent.height);
+            let p = crate::astc::astc_block_row_bytes(extent.width);
+            (b, p, None)
+        } else if is_astc {
+            let (b, p) = crate::astc::transcode_bc_image(
+                format,
+                data,
+                row_pitch,
+                extent.width,
+                extent.height,
+            );
+            // Retém o nível 0 em BGRA só p/ a geração de mips abaixo.
+            let bgra = if mip == 0 {
+                Some(convert_texture_bytes(
                     format,
                     data,
                     row_pitch,
                     extent.width,
                     extent.height,
-                    if self.palette_set { Some(self.current_palette) } else { None },
-                );
-                (b, p, None)
+                    None,
+                ))
+            } else {
+                None
             };
+            (b, p, bgra)
+        } else if kind == TextureKind::Volume && slices > 1 {
+            let slice_in = (row_pitch as usize).saturating_mul(extent.height as usize);
+            let mut out = Vec::with_capacity(slice_in.saturating_mul(slices as usize));
+            let mut pitch = 0u32;
+            for z in 0..slices as usize {
+                let start = z.saturating_mul(slice_in);
+                let end = start.saturating_add(slice_in).min(data.len());
+                let (b, p) = convert_texture_bytes(
+                    format,
+                    &data[start..end],
+                    row_pitch,
+                    extent.width,
+                    extent.height,
+                    if self.palette_set {
+                        Some(self.current_palette)
+                    } else {
+                        None
+                    },
+                );
+                pitch = p;
+                out.extend_from_slice(&b);
+            }
+            (out, pitch, None)
+        } else {
+            let (b, p) = convert_texture_bytes(
+                format,
+                data,
+                row_pitch,
+                extent.width,
+                extent.height,
+                if self.palette_set {
+                    Some(self.current_palette)
+                } else {
+                    None
+                },
+            );
+            (b, p, None)
+        };
         let bpp = texel_bytes(vk_format);
         if bpp == 0 || eff_pitch == 0 {
             return Ok(());
@@ -3117,10 +3196,7 @@ impl VulkanGpu {
         // como PPM (RGB + alfa em escala de cinza), uma vez por textura.
         // Temporário, só diagnóstico — p/ ver o texel real (ex.: a roda
         // é rosa no texel ou no difuso? a fumaça é branca com alfa?).
-        if mip == 0
-            && kind == TextureKind::TwoD
-            && !self.texdump_done.contains(&texture.0)
-        {
+        if mip == 0 && kind == TextureKind::TwoD && !self.texdump_done.contains(&texture.0) {
             if let Ok(dir) = std::env::var("EMU_TEXDUMP") {
                 let (px, pitch): (Vec<u8>, usize) = if is_astc {
                     match &bgra_mip_src {
@@ -3191,15 +3267,11 @@ impl VulkanGpu {
                             dir, texture.0, format, extent.width, extent.height
                         );
                         let mut f = Vec::new();
-                        f.extend_from_slice(
-                            format!("P6\n{} {}\n255\n", w, h).as_bytes(),
-                        );
+                        f.extend_from_slice(format!("P6\n{} {}\n255\n", w, h).as_bytes());
                         f.extend_from_slice(&rgb);
                         let _ = std::fs::write(format!("{base}_rgb.ppm"), &f);
                         let mut fa = Vec::new();
-                        fa.extend_from_slice(
-                            format!("P5\n{} {}\n255\n", w, h).as_bytes(),
-                        );
+                        fa.extend_from_slice(format!("P5\n{} {}\n255\n", w, h).as_bytes());
                         fa.extend_from_slice(&alpha);
                         let _ = std::fs::write(format!("{base}_a.ppm"), &fa);
                     }
@@ -3244,8 +3316,7 @@ impl VulkanGpu {
                 .get(&texture)
                 .map(|tx| tx.desc_levels <= 1 && !tx.mip_generated)
                 .unwrap_or(false)
-            && (vk_format == vk::Format::B8G8R8A8_UNORM
-                || (is_astc && bgra_mip_src.is_some()));
+            && (vk_format == vk::Format::B8G8R8A8_UNORM || (is_astc && bgra_mip_src.is_some()));
         let row_length0 = if is_astc { 0 } else { eff_pitch / bpp };
         let mut levels: Vec<LevelCopy> = Vec::new();
         if want_mips {
@@ -3369,7 +3440,11 @@ impl VulkanGpu {
                         y: l.dst_offset.1 as i32,
                         z: l.dst_z as i32,
                     })
-                    .image_extent(vk::Extent3D { width: l.w, height: l.h, depth: l.depth })
+                    .image_extent(vk::Extent3D {
+                        width: l.w,
+                        height: l.h,
+                        depth: l.depth,
+                    })
             })
             .collect();
         let res = self.record_one_time(|device, cmd| {
@@ -3587,7 +3662,10 @@ impl VulkanGpu {
     /// transformação é da GPU, nada a converter na CPU).
     fn upload_range_copy(&mut self, src_bytes: &[u8]) -> EmuResult<(vk::Buffer, vk::DeviceSize)> {
         let (buffer, memory, offset) = self.scratch_alloc(src_bytes.len() as vk::DeviceSize)?;
-        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot]
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3627,7 +3705,10 @@ impl VulkanGpu {
         let h = self.rt_extent.height as f32;
         // Mapeamento persistente da arena (uma vez por memória, não por
         // draw): o ponteiro base + offset do `scratch_alloc`.
-        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot]
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(0);
         let dst_base = self
             .scratch_write_ptr(memory, arena_size)
             .ok_or_else(|| EmuError::Gpu("map_memory (scratch)".into()))?;
@@ -3777,11 +3858,7 @@ impl VulkanGpu {
                     o.add(6).write(vv);
                 }
             } else if stride_in == 28 {
-                std::ptr::copy_nonoverlapping(
-                    src_ptr,
-                    dst_ptr,
-                    src_bytes.len(),
-                );
+                std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, src_bytes.len());
                 // Converte cada vértice in loco no scratch: (x, y) de tela
                 // para NDC, `rhw` para 1.0 e `z` para profundidade NDC.
                 let stride = stride as usize;
@@ -3881,9 +3958,8 @@ impl VulkanGpu {
             return Ok(m);
         }
         let words = spirv::modulated_cube_fs();
-        spirv::validate_module(&words).map_err(|e| {
-            EmuError::Gpu(format!("SPIR-V do FS cubo modulado inválido: {e}"))
-        })?;
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS cubo modulado inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
         self.fs_modulated_cube_module = Some(module);
         Ok(module)
@@ -3894,9 +3970,8 @@ impl VulkanGpu {
             return Ok(m);
         }
         let words = spirv::modulated_volume_fs();
-        spirv::validate_module(&words).map_err(|e| {
-            EmuError::Gpu(format!("SPIR-V do FS volume modulado inválido: {e}"))
-        })?;
+        spirv::validate_module(&words)
+            .map_err(|e| EmuError::Gpu(format!("SPIR-V do FS volume modulado inválido: {e}")))?;
         let module = create_shader_module(&self.device, &words)?;
         self.fs_modulated_volume_module = Some(module);
         Ok(module)
@@ -3941,8 +4016,17 @@ impl VulkanGpu {
         Ok(module)
     }
 
-    fn vs_xform_module(&mut self, with_col: bool, with_normal: bool, uv_dim: u32, push_wv: bool) -> EmuResult<vk::ShaderModule> {
-        if let Some(m) = self.vs_xform_modules.get(&(with_col, with_normal, uv_dim, push_wv)) {
+    fn vs_xform_module(
+        &mut self,
+        with_col: bool,
+        with_normal: bool,
+        uv_dim: u32,
+        push_wv: bool,
+    ) -> EmuResult<vk::ShaderModule> {
+        if let Some(m) = self
+            .vs_xform_modules
+            .get(&(with_col, with_normal, uv_dim, push_wv))
+        {
             return Ok(*m);
         }
         let words = spirv::transform_vs(with_col, with_normal, uv_dim, push_wv);
@@ -3975,6 +4059,9 @@ impl VulkanGpu {
     /// atributo de texcoord: cubos/volumes usam UV `vec3` (32 bytes de
     /// stride) e os shaders `passthrough_vs3`/`cube_fs`/`volume_fs`;
     /// 2D usa UV `vec2` (28 bytes) e `passthrough_vs`/`textured_fs`.
+    // Assinatura espelha a API do D3D8/argumentos do caminho do draw —
+    // largura fixa, não é reduzível.
+    #[allow(clippy::too_many_arguments)]
     fn pipeline_for(
         &mut self,
         fvf: u32,
@@ -4195,8 +4282,7 @@ impl VulkanGpu {
         let cb = vk::PipelineColorBlendStateCreateInfo::default()
             .attachments(std::slice::from_ref(&blend_attach));
         let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dyn_state =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
+        let dyn_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
         let ci = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
             .vertex_input_state(&vi)
@@ -4227,7 +4313,9 @@ impl VulkanGpu {
                 p
             }
             Err((_, e)) if cache != vk::PipelineCache::null() => {
-                eprintln!("[emu-gpu] create_graphics_pipelines com cache falhou ({e}); retry sem cache");
+                eprintln!(
+                    "[emu-gpu] create_graphics_pipelines com cache falhou ({e}); retry sem cache"
+                );
                 self.pipeline_cache = None;
                 // Não vazar o handle do cache rejeitado (o Drop só destrói
                 // o que restar no campo).
@@ -4361,7 +4449,9 @@ impl VulkanGpu {
         // scan do IB é cacheado por (ib, intervalo, formato, versão do IB)
         // com min/max dos índices CRUS — o `vertex_offset` entra depois,
         // fora da chave.
-        let Some(ibres) = ib else { return whole(vb_size) };
+        let Some(ibres) = ib else {
+            return whole(vb_size);
+        };
         let ib_version = *self.vb_versions.get(&ibres).unwrap_or(&0);
         let key = (ibres, first_index, vertex_count, index_format, ib_version);
         let (lo_raw, hi_raw) = if let Some(v) = self.ib_ranges.get(&key) {
@@ -4468,9 +4558,7 @@ impl VulkanGpu {
     /// na arena de scratch do frame. Devolve (pipeline difuso sem depth,
     /// buffer, offset, nº de vértices) para desenhar por cima dos draws.
     /// `None` se o pipeline não pôde ser criado (overlay é opcional).
-    fn prepare_fps_overlay(
-        &mut self,
-    ) -> Option<(vk::Pipeline, vk::Buffer, vk::DeviceSize, u32)> {
+    fn prepare_fps_overlay(&mut self) -> Option<(vk::Pipeline, vk::Buffer, vk::DeviceSize, u32)> {
         let pipeline = self
             .pipeline_for(
                 FVF_XYZRHW_DIFFUSE_TEX1,
@@ -4489,10 +4577,7 @@ impl VulkanGpu {
         let advance = 6.0 * scale;
         let text_w = advance * text.chars().count() as f32 - scale;
         let text_h = 7.0 * scale;
-        let (w, h) = (
-            self.rt_extent.width as f32,
-            self.rt_extent.height as f32,
-        );
+        let (w, h) = (self.rt_extent.width as f32, self.rt_extent.height as f32);
         let mut bytes: Vec<u8> = Vec::new();
         let quad = |x: f32, y: f32, qw: f32, qh: f32, color: u32, bytes: &mut Vec<u8>| {
             let ndc = |px: f32, py: f32| (px * 2.0 / w - 1.0, py * 2.0 / h - 1.0);
@@ -4510,7 +4595,14 @@ impl VulkanGpu {
             }
         };
         // Fundo.
-        quad(8.0, 8.0, text_w + pad * 2.0, text_h + pad * 2.0, 0xE6141414, &mut bytes);
+        quad(
+            8.0,
+            8.0,
+            text_w + pad * 2.0,
+            text_h + pad * 2.0,
+            0xE6141414,
+            &mut bytes,
+        );
         // Glifos.
         for (ci, ch) in text.chars().enumerate() {
             let glyph = fps_glyph(ch);
@@ -4533,7 +4625,10 @@ impl VulkanGpu {
         }
         let count = (bytes.len() / 28) as u32;
         let (buffer, memory, offset) = self.scratch_alloc(bytes.len() as vk::DeviceSize).ok()?;
-        let arena_size = self.scratch[self.frame_slot].as_ref().map(|s| s.size).unwrap_or(0);
+        let arena_size = self.scratch[self.frame_slot]
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(0);
         let base = self.scratch_write_ptr(memory, arena_size)?;
         // SAFETY: arena host-visible + coerente; intervalo recém-alocado.
         unsafe {
@@ -4543,12 +4638,7 @@ impl VulkanGpu {
         Some((pipeline, buffer, offset, count))
     }
 
-    fn update_buffer(
-        &mut self,
-        buffer: GpuResource,
-        offset: u64,
-        data: &[u8],
-    ) -> EmuResult<()> {
+    fn update_buffer(&mut self, buffer: GpuResource, offset: u64, data: &[u8]) -> EmuResult<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -4579,7 +4669,12 @@ impl VulkanGpu {
             } else {
                 let ptr = self
                     .device
-                    .map_memory(memory, offset, data.len() as u64, vk::MemoryMapFlags::empty())
+                    .map_memory(
+                        memory,
+                        offset,
+                        data.len() as u64,
+                        vk::MemoryMapFlags::empty(),
+                    )
                     .map_err(|e| EmuError::Gpu(format!("map_memory: {e}")))?;
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
                 self.device.unmap_memory(memory);
@@ -4604,6 +4699,7 @@ impl VulkanGpu {
     // - 2–3 frames em voo (hoje: 1 cmd/fence, espera no frame seguinte);
     // - compilar pipelines em threads separadas (hoje: síncrono no record);
     // - command buffers secundários / fusão além de draws consecutivos.
+    #[allow(clippy::manual_checked_ops)] // divisão guardada por `if n > 0`
     fn record_and_submit_frame(
         &mut self,
         load: bool,
@@ -4649,32 +4745,12 @@ impl VulkanGpu {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         self.frame_seq += 1;
-        let drawlog =
-            std::env::var_os("EMU_DRAWLOG").is_some() && self.frame_seq >= drawlog_from;
+        let drawlog = std::env::var_os("EMU_DRAWLOG").is_some() && self.frame_seq >= drawlog_from;
         // Resolve pipelines e vertex buffers antes de gravar (empréstimo
         // mutável); o registro depois só lê os valores resolvidos.
         // Cada draw tem seu vertex buffer pré-transformado (tela→NDC) na
         // arena de scratch — ver `prepara_vertices`.
-        let mut prepared: Vec<(
-            PendingDraw,
-            vk::Pipeline,
-            vk::Buffer,
-            vk::DeviceSize,
-            Option<vk::DescriptorSet>,
-            // Passe 2 do MODULATE (`difusa × texel` via blend DST_COLOR):
-            // só para draws texturizados com o blend do jogo desligado.
-            Option<vk::Pipeline>,
-            // Stride de saída do `prepara_vertices` (28/32) e bytes que a
-            // cópia deste draw ocupa na arena — p/ a fusão de draws
-            // consecutivos no registro (ver o loop de gravação).
-            u32,
-            usize,
-            // Variante do draw: 0 = CPU (`prepara_vertices`), 1 = VS de
-            // transformação, 2 = VS RHW (escala via push constants).
-            u8,
-            // UBO dinâmico da world_view (só variant 1): (set, offset).
-            Option<(vk::DescriptorSet, u32)>,
-        )> = Vec::with_capacity(draws.len());
+        let mut prepared: Vec<PreparedDraw> = Vec::with_capacity(draws.len());
         for d in draws {
             self.record_draws += 1;
             // A textura pode ter sido destruída depois do Draw: nesse caso
@@ -4700,9 +4776,9 @@ impl VulkanGpu {
                         Some(set) => Some(set),
                         None => {
                             let view = self.textures.get(&t).map(|tex| tex.view);
-                            match view.and_then(|v| {
-                                self.texture_descriptor_set(v, d.sampler_state).ok()
-                            }) {
+                            match view
+                                .and_then(|v| self.texture_descriptor_set(v, d.sampler_state).ok())
+                            {
                                 Some((set, pool)) => {
                                     if let Some(tex) = self.textures.get_mut(&t) {
                                         tex.descriptor_variants
@@ -4764,8 +4840,8 @@ impl VulkanGpu {
             // atributo vec3 leria o `x` do vértice seguinte como `w`,
             // então esses draws seguem no caminho CPU (que sintetiza
             // w=0, como antes).
-            let rhw_uv3_ok = tex.tex_dim() == 2
-                || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3);
+            let rhw_uv3_ok =
+                tex.tex_dim() == 2 || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3);
             let use_rhw = self.use_vs_transform
                 && d.transform.is_none()
                 && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
@@ -4785,12 +4861,12 @@ impl VulkanGpu {
                 (FVF_XYZRHW_DIFFUSE_TEX1, d.stride)
             } else {
                 match d.fvf & 0xFFFF {
-                FVF_XYZ_TEX1
-                | FVF_XYZ_DIFFUSE_TEX1
-                | FVF_XYZ_NORMAL_DIFFUSE_TEX1
-                | FVF_XYZ_NORMAL_TEX1
-                | FVF_XYZRHW_TEX1
-                | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
+                    FVF_XYZ_TEX1
+                    | FVF_XYZ_DIFFUSE_TEX1
+                    | FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                    | FVF_XYZ_NORMAL_TEX1
+                    | FVF_XYZRHW_TEX1
+                    | FVF_XYZRHW_DIFFUSE_TEX1 => (FVF_XYZRHW_DIFFUSE_TEX1, out_stride),
                     _ => (d.fvf, d.stride),
                 }
             };
@@ -4820,8 +4896,8 @@ impl VulkanGpu {
             // `d.fvf` original, no FVF base). Os draws 2D 0x144 e 0x104
             // (ambos XYZRHW, pré-transformados) seguem a ordem de
             // pintor, como antes.
-            let depth_test = (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1
-                && (d.fvf & 0xFFFF) != FVF_XYZRHW_TEX1;
+            let depth_test =
+                (d.fvf & 0xFFFF) != FVF_XYZRHW_DIFFUSE_TEX1 && (d.fvf & 0xFFFF) != FVF_XYZRHW_TEX1;
             // Medição do prof_pipeline cobre os dois pipelines do draw
             // (o principal E o do passe MODULATE, quando houver).
             let prof_pipe_t0 = if self.prof {
@@ -4855,7 +4931,12 @@ impl VulkanGpu {
                     (true, Blend::DstColor, Blend::Zero),
                     depth_test,
                     kind,
-                    variant | if self.use_push_wv && variant == 1 { 32 } else { 0 },
+                    variant
+                        | if self.use_push_wv && variant == 1 {
+                            32
+                        } else {
+                            0
+                        },
                 ) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -4876,7 +4957,11 @@ impl VulkanGpu {
                 kind,
                 variant
                     | if modulate_one_pass { 16 } else { 0 }
-                    | if self.use_push_wv && variant == 1 { 32 } else { 0 },
+                    | if self.use_push_wv && variant == 1 {
+                        32
+                    } else {
+                        0
+                    },
             );
             if let Some(t) = prof_pipe_t0 {
                 self.prof_pipeline_ns += t.elapsed().as_nanos() as u64;
@@ -5002,8 +5087,7 @@ impl VulkanGpu {
                             FVF_XYZ_NORMAL_DIFFUSE_TEX1 => Some(24),
                             _ => None,
                         };
-                        let (mut dmin, mut dmax) =
-                            ([255u32; 4], [0u32; 4]);
+                        let (mut dmin, mut dmax) = ([255u32; 4], [0u32; 4]);
                         let mut dif_n = 0usize;
                         if let Some(off) = dif_off {
                             let st = d.stride as usize;
@@ -5052,16 +5136,19 @@ impl VulkanGpu {
                                     let f = |o: usize| {
                                         f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]])
                                     };
-                                    for (k, val) in [f(0), f(4), f(uo), f(uo + 4)].iter().enumerate() {
+                                    for (k, val) in
+                                        [f(0), f(4), f(uo), f(uo + 4)].iter().enumerate()
+                                    {
                                         pmin[k] = pmin[k].min(*val);
                                         pmax[k] = pmax[k].max(*val);
                                     }
                                 }
                             }
                         }
-                        let tex_s = match d.texture.and_then(|t| {
-                            self.textures.get(&t).map(|tx| (tx.format, tx.extent))
-                        }) {
+                        let tex_s = match d
+                            .texture
+                            .and_then(|t| self.textures.get(&t).map(|tx| (tx.format, tx.extent)))
+                        {
                             Some((f, e)) => format!("{f:?} {}x{}", e.width, e.height),
                             None => "none".to_string(),
                         };
@@ -5101,7 +5188,7 @@ impl VulkanGpu {
                     eprintln!("[vulkan] draw ignorado: {e}");
                 }
             }
-        }        // Overlay de FPS sobre o frame (canto superior esquerdo).
+        } // Overlay de FPS sobre o frame (canto superior esquerdo).
         let fps_overlay = self.prepare_fps_overlay();
         let render_pass = self.render_pass(if load { 2 } else { 0 })?;
         let framebuffer = self.framebuffer()?;
@@ -5248,8 +5335,7 @@ impl VulkanGpu {
                     prep_bytes,
                     draw_kind,
                     ubo_info,
-                ) =
-                    &prepared[pi];
+                ) = &prepared[pi];
                 let mut run_end = pi + 1;
                 let mut total_count = d.vertex_count;
                 let mut run_bytes = *prep_bytes as u64;
@@ -5259,9 +5345,13 @@ impl VulkanGpu {
                 // vertex_offset; não-indexados são pixel-idênticos no A/B.
                 if modulate.is_none() && self.merge_draws && d.ib.is_none() && *draw_kind != 1 {
                     while run_end < prepared.len() {
-                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn, _ubon) =
-                            &prepared[run_end];
-                        if mn.is_some() || *kindn == 1 || *pn != *pipeline || sn != descriptor_set || *bn != *vb_buf {
+                        let (dn, pn, bn, on, sn, mn, _stn, bsn, kindn, _ubon) = &prepared[run_end];
+                        if mn.is_some()
+                            || *kindn == 1
+                            || *pn != *pipeline
+                            || sn != descriptor_set
+                            || *bn != *vb_buf
+                        {
                             break;
                         }
                         if *on != *vb_off + run_bytes {
@@ -5271,8 +5361,7 @@ impl VulkanGpu {
                             dn.ib == d.ib
                                 && dn.index_format == d.index_format
                                 && dn.first_index == d.first_index + total_count
-                                && dn.vertex_offset
-                                    + ((*on - *vb_off) / *prep_stride as u64) as i32
+                                && dn.vertex_offset + ((*on - *vb_off) / *prep_stride as u64) as i32
                                     == d.vertex_offset
                         } else {
                             dn.ib.is_none()
@@ -5366,9 +5455,10 @@ impl VulkanGpu {
                                     }
                                     words[32] = tci;
                                     words[33] = viewer;
-                                    let bytes = unsafe {
-                                        std::slice::from_raw_parts(words.as_ptr() as *const u8, 136)
-                                    };
+                                    let bytes = std::slice::from_raw_parts(
+                                        words.as_ptr() as *const u8,
+                                        136,
+                                    );
                                     device.cmd_push_constants(
                                         cmd,
                                         layout,
@@ -5383,9 +5473,8 @@ impl VulkanGpu {
                                     }
                                     words[16] = tci;
                                     words[17] = viewer;
-                                    let bytes = unsafe {
-                                        std::slice::from_raw_parts(words.as_ptr() as *const u8, 72)
-                                    };
+                                    let bytes =
+                                        std::slice::from_raw_parts(words.as_ptr() as *const u8, 72);
                                     device.cmd_push_constants(
                                         cmd,
                                         layout,
@@ -5408,9 +5497,7 @@ impl VulkanGpu {
                     if last_push != Some(key) {
                         if let Some(layout) = self.pipeline_layout {
                             let words = [sb.0.to_bits(), sb.1.to_bits(), 0, 0];
-                            let bytes = unsafe {
-                                std::slice::from_raw_parts(words.as_ptr() as *const u8, 16)
-                            };
+                            let bytes = std::slice::from_raw_parts(words.as_ptr() as *const u8, 16);
                             device.cmd_push_constants(
                                 cmd,
                                 layout,
@@ -5446,14 +5533,7 @@ impl VulkanGpu {
                         last_ib = Some((ib.buffer, ty));
                     }
                     self.draw_calls_rec += 1;
-                    device.cmd_draw_indexed(
-                        cmd,
-                        total_count,
-                        1,
-                        d.first_index,
-                        d.vertex_offset,
-                        0,
-                    );
+                    device.cmd_draw_indexed(cmd, total_count, 1, d.first_index, d.vertex_offset, 0);
                 } else {
                     self.draw_calls_rec += 1;
                     device.cmd_draw(cmd, total_count, 1, d.first_vertex, 0);
@@ -5616,19 +5696,45 @@ fn modulate_one_pass_eligible(
 
 fn fps_glyph(c: char) -> [u8; 7] {
     match c {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        'F' => [0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000, 0b10000],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000, 0b10000,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
         _ => [0; 7],
     }
 }
@@ -5721,10 +5827,7 @@ fn texture_vk_format(format: TextureFormat) -> (Option<vk::Format>, bool) {
 /// o upload transcodifica BCn→ASTC na CPU (`crate::astc`) em vez de
 /// decodificar para BGRA8. Com BCn presente o caminho é o histórico
 /// (decode BGRA), sem mudança.
-fn texture_vk_format_astc(
-    format: TextureFormat,
-    use_astc: bool,
-) -> (Option<vk::Format>, bool) {
+fn texture_vk_format_astc(format: TextureFormat, use_astc: bool) -> (Option<vk::Format>, bool) {
     use TextureFormat::*;
     match format {
         A8R8G8B8 | X8R8G8B8 => (Some(vk::Format::B8G8R8A8_UNORM), false),
@@ -5749,8 +5852,10 @@ fn texture_vk_format_astc(
 /// - `A8` → BGRA8 branco com alfa = valor; `L8` → BGRA8 (L,L,L,255);
 ///   `A8L8` → BGRA8 (L,L,L,A);
 /// - demais: os bytes vão como estão.
+///
 /// Downsample 2×2 (box) de BGRA8 com replicação de borda — p/ gerar a
 /// cadeia mip de texturas de nível único no primeiro upload.
+#[allow(clippy::manual_checked_ops)] // divisão guardada por `if n > 0`
 fn box_downsample_bgra(src: &[u8], pitch: u32, w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
     let (w, h, nw, nh) = (w as usize, h as usize, nw as usize, nh as usize);
     let sp = pitch as usize;
@@ -5774,6 +5879,8 @@ fn box_downsample_bgra(src: &[u8], pitch: u32, w: u32, h: u32, nw: u32, nh: u32)
             }
             let o = (y * nw + x) * 4;
             if n > 0 {
+                // O `if n > 0` acima é a checagem de divisão (o lint de
+                // checked_ops não vê o guarda externo — allow na função).
                 for c in 0..4 {
                     out[o + c] = (acc[c] / n) as u8;
                 }
@@ -5895,7 +6002,11 @@ fn convert_texture_bytes(
                     let (r, g, b) = match palette {
                         Some(pal) => {
                             let e = pal[idx as usize];
-                            ((e & 0xFF) as u8, ((e >> 8) & 0xFF) as u8, ((e >> 16) & 0xFF) as u8)
+                            (
+                                (e & 0xFF) as u8,
+                                ((e >> 8) & 0xFF) as u8,
+                                ((e >> 16) & 0xFF) as u8,
+                            )
                         }
                         None => (idx, idx, idx),
                     };
@@ -5948,8 +6059,8 @@ fn decode_dxt(
             let blk = &data[base..base + block_bytes];
             // Paleta de cores (RGB) e seus alphas por índice 0..4.
             let mut alphas = [255u8; 4];
-            let color_off;
-            if format == TextureFormat::Dxt3 {
+
+            let color_off = if format == TextureFormat::Dxt3 {
                 for i in 0..16 {
                     let byte = blk[i / 2];
                     let nib = if i % 2 == 0 { byte & 0xF } else { byte >> 4 };
@@ -5957,12 +6068,12 @@ fn decode_dxt(
                     let _ = nib;
                 }
                 // DXT3: alpha explícito por texel (tratado na escrita).
-                color_off = 8;
+                8
             } else if format == TextureFormat::Dxt5 {
-                color_off = 8;
+                8
             } else {
-                color_off = 0;
-            }
+                0
+            };
             let (c0, c1) = (
                 u16::from_le_bytes([blk[color_off], blk[color_off + 1]]),
                 u16::from_le_bytes([blk[color_off + 2], blk[color_off + 3]]),
@@ -6029,7 +6140,11 @@ fn decode_dxt(
                     let a = match format {
                         TextureFormat::Dxt3 => {
                             let byte = blk[texel / 2];
-                            let nib = if texel % 2 == 0 { byte & 0xF } else { byte >> 4 };
+                            let nib = if texel % 2 == 0 {
+                                byte & 0xF
+                            } else {
+                                byte >> 4
+                            };
                             nib * 17
                         }
                         TextureFormat::Dxt5 => {
@@ -6082,7 +6197,15 @@ impl GpuBackend for VulkanGpu {
             TextureKind::TwoD
         };
         if std::env::var_os("EMU_TEXLOG").is_some() {
-            eprintln!("[texlog] fmt={:?} {}x{} levels={} faces={} depth={}", desc.format, desc.extent.width, desc.extent.height, desc.levels, desc.faces, desc.depth);
+            eprintln!(
+                "[texlog] fmt={:?} {}x{} levels={} faces={} depth={}",
+                desc.format,
+                desc.extent.width,
+                desc.extent.height,
+                desc.levels,
+                desc.faces,
+                desc.depth
+            );
         }
         // DXT→ASTC só em 2D/cubo: bloco ASTC 2D não é válido em imagem 3D.
         let (vk_format, _) = texture_vk_format_astc(
@@ -6194,19 +6317,20 @@ impl GpuBackend for VulkanGpu {
                 return Err(e);
             }
         };
-        let (descriptor_set, descriptor_pool) = match self.texture_descriptor_set(view, SAMPLER_STATE_DEFAULT) {
-            Ok(x) => x,
-            Err(e) => {
-                // Sem leak (o vazamento original: pool cheio propagava Err
-                // com imagem+memória+view vivas para sempre).
-                unsafe {
-                    self.device.destroy_image_view(view, None);
-                    self.device.destroy_image(image, None);
-                    self.device.free_memory(memory, None);
+        let (descriptor_set, descriptor_pool) =
+            match self.texture_descriptor_set(view, SAMPLER_STATE_DEFAULT) {
+                Ok(x) => x,
+                Err(e) => {
+                    // Sem leak (o vazamento original: pool cheio propagava Err
+                    // com imagem+memória+view vivas para sempre).
+                    unsafe {
+                        self.device.destroy_image_view(view, None);
+                        self.device.destroy_image(image, None);
+                        self.device.free_memory(memory, None);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
         // Limpa a imagem para branco opaco e deixa em
         // `SHADER_READ_ONLY_OPTIMAL`: draws antes de qualquer upload
         // amostram branco (o visual difuso de antes é preservado).
@@ -6279,7 +6403,9 @@ impl GpuBackend for VulkanGpu {
         if let Err(e) = clear_res {
             // Sem leak também aqui: libera o set e destrói imagem/view/mem.
             unsafe {
-                let _ = self.device.free_descriptor_sets(descriptor_pool, &[descriptor_set]);
+                let _ = self
+                    .device
+                    .free_descriptor_sets(descriptor_pool, &[descriptor_set]);
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
@@ -6324,31 +6450,32 @@ impl GpuBackend for VulkanGpu {
             BufferUsage::Constant => vk::BufferUsageFlags::UNIFORM_BUFFER,
         } | vk::BufferUsageFlags::TRANSFER_DST;
         let size = desc.size.max(1);
-        let (buffer, memory) = create_host_buffer(
-            &self.instance,
-            &self.device,
-            self.physical,
-            size,
-            usage,
-        )?;
+        let (buffer, memory) =
+            create_host_buffer(&self.instance, &self.device, self.physical, size, usage)?;
         let r = GpuResource(self.next_id);
         self.next_id += 1;
         // Mapping persistente p/ Vertex/Index (snapshot/scan leem sem
         // map/unmap por chamada; Constant segue no caminho atual).
         let mapped_base = if matches!(desc.usage, BufferUsage::Vertex | BufferUsage::Index) {
             // SAFETY: memória host-visible recém-alocada, ainda sem uso.
-            unsafe { self.device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) }
-                .map(|p| p as usize)
-                .unwrap_or(0)
+            unsafe {
+                self.device
+                    .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+            }
+            .map(|p| p as usize)
+            .unwrap_or(0)
         } else {
             0
         };
-        self.buffers.insert(r, VkBuffer {
-            buffer,
-            memory,
-            size,
-            mapped_base,
-        });
+        self.buffers.insert(
+            r,
+            VkBuffer {
+                buffer,
+                memory,
+                size,
+                mapped_base,
+            },
+        );
         Ok(r)
     }
 
@@ -6449,7 +6576,10 @@ impl GpuBackend for VulkanGpu {
                     _ => {
                         let t = self.create_texture(TextureDesc {
                             format: TextureFormat::A8R8G8B8,
-                            extent: Extent2D { width: w, height: h },
+                            extent: Extent2D {
+                                width: w,
+                                height: h,
+                            },
                             levels: 1,
                             usage: emu_api::gpu::TextureUsage::Sampled,
                             faces: 1,
@@ -6460,9 +6590,18 @@ impl GpuBackend for VulkanGpu {
                     }
                 };
                 self.update_texture(
-                    tex, 0, (0, 0),
-                    Extent2D { width: w, height: h },
-                    &data, row_pitch, 0, 0, 1,
+                    tex,
+                    0,
+                    (0, 0),
+                    Extent2D {
+                        width: w,
+                        height: h,
+                    },
+                    &data,
+                    row_pitch,
+                    0,
+                    0,
+                    1,
                 )?;
                 // Quad triangle strip na ordem dos tiles do jogo
                 // (v0 = inferior-esquerdo, v1 = superior-esquerdo,
@@ -6510,7 +6649,7 @@ impl GpuBackend for VulkanGpu {
                     world_view: None,
                     texcoord_index: 0,
                     local_viewer: true,
-            sampler_state: SAMPLER_STATE_DEFAULT,
+                    sampler_state: SAMPLER_STATE_DEFAULT,
                     primitive: Primitive::TriangleStrip,
                     fvf: FVF_XYZRHW_TEX1,
                     stride: 24,
@@ -6677,6 +6816,7 @@ impl GpuBackend for VulkanGpu {
         }
     }
 
+    #[allow(clippy::manual_checked_ops)] // divisões guardadas por `if > 0` logo acima
     fn present_status(&self) -> Option<String> {
         if !self.has_surface {
             return None;
@@ -6759,10 +6899,8 @@ impl GpuBackend for VulkanGpu {
         }
         // Mesmo cálculo do init: LINEAR se o formato aceita como attachment.
         let fmt_props = unsafe {
-            self.instance.get_physical_device_format_properties(
-                self.physical,
-                vk::Format::B8G8R8A8_UNORM,
-            )
+            self.instance
+                .get_physical_device_format_properties(self.physical, vk::Format::B8G8R8A8_UNORM)
         };
         let rt_tiling = if fmt_props
             .linear_tiling_features
@@ -6817,12 +6955,18 @@ impl GpuBackend for VulkanGpu {
             // O flush carrega o depth (load=true): os valores de clear
             // são ignorados e o `depth_clear_pending` NÃO é consumido —
             // ele vale para o próximo `Present` com `load=false`.
-            self.record_and_submit_frame(load, ClearColor {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 1.0,
-            }, 1.0, 0, true)?;
+            self.record_and_submit_frame(
+                load,
+                ClearColor {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                1.0,
+                0,
+                true,
+            )?;
         } else {
             // Garante que o trabalho anterior terminou antes de copiar.
             // NÃO re-submete `self.cmd` aqui: ele pode conter comandos
@@ -6957,15 +7101,14 @@ impl GpuBackend for VulkanGpu {
             .map(|(r, _)| *r)
             .collect();
         for r in p8_textures {
-            let entries: Vec<((u32, u32), Vec<u8>, u32, Extent2D, (u32, u32))> =
-                match self.textures.get(&r) {
-                    Some(tex) => tex
-                        .host_p8
-                        .iter()
-                        .map(|(k, (d, p, e, o))| (*k, d.clone(), *p, *e, *o))
-                        .collect(),
-                    None => Vec::new(),
-                };
+            let entries: Vec<P8Entry> = match self.textures.get(&r) {
+                Some(tex) => tex
+                    .host_p8
+                    .iter()
+                    .map(|(k, (d, p, e, o))| (*k, d.clone(), *p, *e, *o))
+                    .collect(),
+                None => Vec::new(),
+            };
             for ((mip, layer), data, pitch, extent, offset) in entries {
                 let _ = self.update_texture(r, mip, offset, extent, &data, pitch, layer, 0, 1);
             }
@@ -7028,7 +7171,8 @@ impl Drop for VulkanGpu {
             // usado. Escrita via `.tmp` + rename (nunca um arquivo truncado
             // pela metade se o processo morrer no meio).
             if self.pipeline_cache_used {
-                if let (Some(cache), Some(path)) = (self.pipeline_cache, &self.pipeline_cache_path) {
+                if let (Some(cache), Some(path)) = (self.pipeline_cache, &self.pipeline_cache_path)
+                {
                     match self.device.get_pipeline_cache_data(cache) {
                         Ok(data) if !data.is_empty() => {
                             // Nome único por processo: duas instâncias com o
@@ -7119,8 +7263,10 @@ impl Drop for VulkanGpu {
             }
             for slot in 0..2 {
                 self.device.destroy_fence(self.frame_fences[slot], None);
-                self.device.destroy_semaphore(self.frame_image_available[slot], None);
-                self.device.destroy_semaphore(self.frame_render_finished[slot], None);
+                self.device
+                    .destroy_semaphore(self.frame_image_available[slot], None);
+                self.device
+                    .destroy_semaphore(self.frame_render_finished[slot], None);
             }
             for slot in 0..2 {
                 if let Some((mem, _)) = self.scratch_mapped[slot].take() {
@@ -7367,6 +7513,7 @@ fn reflection_vector(n_cam: [f32; 3], p_cam: [f32; 3], local_viewer: bool) -> [f
 /// - 3 (CAMERASPACEREFLECTIONVECTOR): `R = 2(N·E)N − E`.
 /// - 4 (SPHEREMAP): `(Nx/2 + 0.5, Ny/2 + 0.5, 0)` da normal em espaço
 ///   de câmera.
+///
 /// Sem normal ou sem `world_view`, os modos 1/3/4 caem para passthrough
 /// (o vértice não tem os dados para gerar a coord); o modo 2 sem
 /// `world_view` usa a posição do vértice. Modo desconhecido:
@@ -7443,7 +7590,15 @@ fn create_image_view(
     format: vk::Format,
     aspect: vk::ImageAspectFlags,
 ) -> EmuResult<vk::ImageView> {
-    create_image_view_typed(device, image, format, aspect, vk::ImageViewType::TYPE_2D, 1, 1)
+    create_image_view_typed(
+        device,
+        image,
+        format,
+        aspect,
+        vk::ImageViewType::TYPE_2D,
+        1,
+        1,
+    )
 }
 
 /// View de imagem com tipo e nº de layers explícitos: cubos usam
@@ -7589,7 +7744,10 @@ mod tests {
     #[test]
     fn format_vk_version_formata_major_minor_patch() {
         assert_eq!(format_vk_version(vk::make_api_version(0, 1, 3, 0)), "1.3.0");
-        assert_eq!(format_vk_version(vk::make_version(0, 65, 2)), "0.65.2");
+        assert_eq!(
+            format_vk_version(vk::make_api_version(0, 0, 65, 2)),
+            "0.65.2"
+        );
     }
 
     /// Desenha um triângulo branco (FVF 0x144) e confere que o readback
@@ -7657,7 +7815,9 @@ mod tests {
         gpu.submit(GpuCommand::Present).unwrap();
         let px = gpu.readback().unwrap();
         let nonblack = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
             .count();
         assert!(
@@ -7733,7 +7893,9 @@ mod tests {
         gpu.submit(GpuCommand::Present).unwrap();
         let px = gpu.readback().unwrap();
         let nonblack = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
             .count();
         assert!(
@@ -7809,7 +7971,7 @@ mod tests {
         let w = 320usize;
         let mut top = 0usize;
         let mut bottom = 0usize;
-        for (i, p) in px.chunks_exact(4).enumerate() {
+        for (i, p) in px.as_chunks::<4>().0.iter().enumerate() {
             if p[0] != 0 || p[1] != 0 || p[2] != 0 {
                 if (i / w) < 100 {
                     top += 1;
@@ -7848,7 +8010,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 2, height: 2 },
+                extent: Extent2D {
+                    width: 2,
+                    height: 2,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -7866,7 +8031,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 2, height: 2 },
+            extent: Extent2D {
+                width: 2,
+                height: 2,
+            },
             data: tex_data,
             row_pitch: 8,
             layer: 0,
@@ -7937,7 +8105,9 @@ mod tests {
         );
         // Os cantos do triângulo carregam as cores dos texels (não-brancos).
         let nonwhite = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| {
                 !(p[0] == 255 && p[1] == 255 && p[2] == 255)
                     && (p[0] != 0 || p[1] != 0 || p[2] != 0)
@@ -7974,7 +8144,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -7985,7 +8158,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
             row_pitch: 4,
             layer: 0,
@@ -8060,7 +8236,9 @@ mod tests {
             "centro do quad 0x102 deveria ser o texel vermelho, saiu BGRA=({b},{g},{r},{a})"
         );
         let nonblack = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
             .count();
         assert!(
@@ -8073,7 +8251,7 @@ mod tests {
     /// 1×1 vermelha: o centro do quad é o texel vermelho. Valida o
     /// caminho 0x104 de ponta a ponta — expansão 24→28 bytes em
     /// `prepara_vertices` (posição tela→NDC + difusa branca opaca
-    /// + UV nos floats 4,5) e pipeline 0x144 reutilizado. Regressão
+    /// e UV nos floats 4,5) e pipeline 0x144 reutilizado. Regressão
     /// do Bob Esponja: os 12 tiles do vídeo Bink usam este FVF e eram
     /// descartados com "FVF 0x0104 sem pipeline", deixando a tela
     /// preta apesar de draws>0. Ao contrário do 0x102, os vértices
@@ -8097,7 +8275,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8108,7 +8289,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0x00, 0x00, 0xFF, 0xFF], // vermelho
             row_pitch: 4,
             layer: 0,
@@ -8179,7 +8363,9 @@ mod tests {
             "centro do quad 0x104 deveria ser o texel vermelho, saiu BGRA=({b},{g},{r},{a})"
         );
         let nonblack = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
             .count();
         assert!(
@@ -8264,7 +8450,7 @@ mod tests {
     /// textura 1×1 branca e difusa verde: o centro do quad é verde
     /// (difusa × texel). Valida o caminho 0x142 de ponta a ponta —
     /// expansão 24→28 bytes em `prepara_vertices` (posição transformada
-    /// + difusa REAL preservada + UV), pipeline 0x144 reutilizado e o
+    /// mais difusa REAL preservada e UV), pipeline 0x144 reutilizado e o
     /// passe 2 do MODULATE (a difusa do 0x142 é real, ao contrário da
     /// do 0x102, então o passe 2 roda). Regressão do Antz: os draws
     /// 0x142 (geometria 3D) eram descartados com "FVF 0x0000" porque o
@@ -8289,7 +8475,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8300,7 +8489,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco
             row_pitch: 4,
             layer: 0,
@@ -8377,7 +8569,9 @@ mod tests {
             "centro do quad 0x142 deveria ser verde (difusa × texel branco), saiu BGRA=({b},{g},{r},{a})"
         );
         let nonblack = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
             .count();
         assert!(
@@ -8410,7 +8604,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::P8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8421,7 +8618,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![1u8],
             row_pitch: 1,
             layer: 0,
@@ -8476,7 +8676,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
-            sampler_state: SAMPLER_STATE_DEFAULT,
+                sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -8485,12 +8685,20 @@ mod tests {
             (px[i], px[i + 1], px[i + 2], px[i + 3])
         };
 
-        assert_eq!(draw_quad(&mut gpu), (0, 255, 0, 255), "P8 índice 1 = verde da paleta");
+        assert_eq!(
+            draw_quad(&mut gpu),
+            (0, 255, 0, 255),
+            "P8 índice 1 = verde da paleta"
+        );
         // Troca a paleta (sem novo upload): o backend reconverte.
         let mut pal2 = [0u32; 256];
         pal2[1] = 0x0000_00FF; // R=255
         gpu.set_palette(pal2);
-        assert_eq!(draw_quad(&mut gpu), (0, 0, 255, 255), "P8 reconvertido = vermelho");
+        assert_eq!(
+            draw_quad(&mut gpu),
+            (0, 0, 255, 255),
+            "P8 reconvertido = vermelho"
+        );
     }
 
     /// Textura cubo: direção (1,0,0) em todos os vértices amostra a face
@@ -8513,7 +8721,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 6,
@@ -8534,7 +8745,10 @@ mod tests {
                 texture: tex,
                 mip: 0,
                 offset: (0, 0),
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 data: px.to_vec(),
                 row_pitch: 4,
                 layer: face as u32,
@@ -8619,7 +8833,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8630,7 +8847,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0xFF, 0xFF, 0xFF, 0x80], // branco, alfa 128
             row_pitch: 4,
             layer: 0,
@@ -8721,7 +8941,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8732,7 +8955,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco
             row_pitch: 4,
             layer: 0,
@@ -8820,7 +9046,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8831,7 +9060,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![128, 128, 128, 0xFF], // cinza meio opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -8919,7 +9151,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -8930,7 +9165,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![128, 128, 128, 0xFF], // cinza meio opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -9023,7 +9261,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 1, height: 1 },
+                extent: Extent2D {
+                    width: 1,
+                    height: 1,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9034,7 +9275,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 1, height: 1 },
+            extent: Extent2D {
+                width: 1,
+                height: 1,
+            },
             data: vec![0xFF, 0xFF, 0xFF, 0xFF], // branco opaco (B,G,R,A)
             row_pitch: 4,
             layer: 0,
@@ -9187,7 +9431,7 @@ mod tests {
                 world_view: None,
                 texcoord_index: 0,
                 local_viewer: true,
-            sampler_state: SAMPLER_STATE_DEFAULT,
+                sampler_state: SAMPLER_STATE_DEFAULT,
             })
             .unwrap();
             gpu.submit(GpuCommand::Present).unwrap();
@@ -9330,13 +9574,9 @@ mod tests {
         assert!(converte);
         // 2x1: px0 = A=F R=8 G=4 B=0 (0xF840); px1 = A=0 R=0 G=0 B=F (0x000F).
         let data = [0x40u8, 0xF8, 0x0F, 0x00];
-        let (out, pitch) =
-            convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1, None);
+        let (out, pitch) = convert_texture_bytes(TextureFormat::A4R4G4B4, &data, 4, 2, 1, None);
         assert_eq!(pitch, 8);
-        assert_eq!(
-            out,
-            vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]
-        );
+        assert_eq!(out, vec![0x00, 0x44, 0x88, 0xFF, 0xFF, 0x00, 0x00, 0x00]);
     }
 
     /// DXT1 → ASTC 4×4 em device sem BCn (Mali/Turnip): cria textura DXT1
@@ -9358,13 +9598,19 @@ mod tests {
         .unwrap();
         gpu.init().unwrap();
         if !gpu.bc_use_astc() {
-            eprintln!("[astc-test] device com BCn ou sem ASTC4x4 — caminho ASTC não exercitado: {}", gpu.driver_status());
+            eprintln!(
+                "[astc-test] device com BCn ou sem ASTC4x4 — caminho ASTC não exercitado: {}",
+                gpu.driver_status()
+            );
             return;
         }
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::Dxt1,
-                extent: Extent2D { width: 4, height: 4 },
+                extent: Extent2D {
+                    width: 4,
+                    height: 4,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -9384,7 +9630,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 4, height: 4 },
+            extent: Extent2D {
+                width: 4,
+                height: 4,
+            },
             data: blk,
             row_pitch: 8,
             layer: 0,
@@ -9474,14 +9723,20 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::Dxt5,
-                extent: Extent2D { width: 4, height: 4 },
+                extent: Extent2D {
+                    width: 4,
+                    height: 4,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
                 depth: 1,
             })
             .unwrap();
-        assert_eq!(gpu.textures[&tex].vk_format, vk::Format::ASTC_4X4_UNORM_BLOCK);
+        assert_eq!(
+            gpu.textures[&tex].vk_format,
+            vk::Format::ASTC_4X4_UNORM_BLOCK
+        );
         // DXT5: alfa constante 128 (a0=a1, índices 0), cor verde 565.
         let mut blk = vec![0u8; 16];
         blk[0] = 128;
@@ -9492,7 +9747,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 4, height: 4 },
+            extent: Extent2D {
+                width: 4,
+                height: 4,
+            },
             data: blk,
             row_pitch: 16,
             layer: 0,
@@ -9521,8 +9779,12 @@ mod tests {
             data.extend_from_slice(&u.to_le_bytes());
             data.extend_from_slice(&v.to_le_bytes());
         }
-        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
-            .unwrap();
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
         gpu.submit(GpuCommand::Draw {
             vertex_buffer: vb,
             index_buffer: None,
@@ -9561,7 +9823,7 @@ mod tests {
         let (out, pitch) = convert_texture_bytes(TextureFormat::Dxt1, &blk, 8, 4, 4, None);
         assert_eq!(pitch, 16);
         assert_eq!(&out[0..4], &[0, 0, 255, 255]); // BGRA: vermelho opaco
-        // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
+                                                   // c0 <= c1 com índice 3 → transparente (BC1 1-bit alpha).
         let mut blk2 = vec![0u8; 8];
         blk2[0..2].copy_from_slice(&0x0000u16.to_le_bytes());
         blk2[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
@@ -9598,12 +9860,11 @@ mod tests {
         pal[1] = 0x0000_FF00; // G=255 (PALETTEENTRY: R|G<<8|B<<16)
         pal[2] = 0x00FF_0000; // B=255
         let data = [1u8, 2u8];
-        let (out, pitch) =
-            convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, Some(pal));
+        let (out, pitch) = convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, Some(pal));
         assert_eq!(pitch, 8);
         assert_eq!(&out[0..4], &[0, 255, 0, 255]); // BGRA do índice 1 (verde)
         assert_eq!(&out[4..8], &[255, 0, 0, 255]); // BGRA do índice 2 (azul)
-        // Sem paleta: cinza pelo índice.
+                                                   // Sem paleta: cinza pelo índice.
         let (out2, _) = convert_texture_bytes(TextureFormat::P8, &data, 2, 2, 1, None);
         assert_eq!(&out2[0..4], &[1, 1, 1, 255]);
     }
@@ -9687,7 +9948,9 @@ mod tests {
             [px[i], px[i + 1], px[i + 2]]
         };
         let nao_pretos = |px: &[u8]| -> usize {
-            px.chunks_exact(4)
+            px.as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
                 .count()
         };
@@ -9716,7 +9979,9 @@ mod tests {
         );
         // Fora da caixa do overlay (canto superior esquerdo), nada pintado.
         let fora_overlay = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(idx, p)| {
                 let (x, y) = ((idx % 320) as i32, (idx / 320) as i32);
@@ -9801,7 +10066,10 @@ mod tests {
             (0, 300, 800, 600)
         );
         // Mesmo aspecto: tela inteira.
-        assert_eq!(VulkanGpu::letterbox_rect(640, 480, 1280, 960), (0, 0, 1280, 960));
+        assert_eq!(
+            VulkanGpu::letterbox_rect(640, 480, 1280, 960),
+            (0, 0, 1280, 960)
+        );
         // Fonte degenerada: destino inteiro (blit antigo).
         assert_eq!(VulkanGpu::letterbox_rect(0, 0, 800, 600), (0, 0, 800, 600));
     }
@@ -10384,7 +10652,10 @@ mod tests {
         // Split: o resto continua alocável (first-fit cai no buraco de
         // alinhamento entre x e y, que o split preservou como bloco livre).
         let z = a.alloc(10, 1).unwrap();
-        assert!(z >= x + 100 && z < y, "z no buraco de alinhamento: z={z} x={x} y={y}");
+        assert!(
+            z >= x + 100 && z < y,
+            "z no buraco de alinhamento: z={z} x={x} y={y}"
+        );
         assert!(a.free(z));
         // Coalesce: liberar x+y vizinhos funde num bloco só.
         assert!(a.free(x));
@@ -10423,7 +10694,9 @@ mod tests {
     /// minificação (nível > 0) devolve a cor gerada — não o branco do clear.
     #[test]
     fn anel_reusa_sem_realocar_e_mip_gerado_amostra_cor() {
-        let Some(mut gpu) = headless_gpu() else { return };
+        let Some(mut gpu) = headless_gpu() else {
+            return;
+        };
         let solid = |w: u32, h: u32, bgra: [u8; 4]| -> Vec<u8> {
             let mut v = Vec::with_capacity((w * h * 4) as usize);
             for _ in 0..(w * h) {
@@ -10435,7 +10708,10 @@ mod tests {
         let tex = gpu
             .create_texture(TextureDesc {
                 format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                extent: Extent2D { width: 64, height: 64 },
+                extent: Extent2D {
+                    width: 64,
+                    height: 64,
+                },
                 levels: 1,
                 usage: emu_api::gpu::TextureUsage::Sampled,
                 faces: 1,
@@ -10446,7 +10722,10 @@ mod tests {
             texture: tex,
             mip: 0,
             offset: (0, 0),
-            extent: Extent2D { width: 64, height: 64 },
+            extent: Extent2D {
+                width: 64,
+                height: 64,
+            },
             data: solid(64, 64, [0, 0, 255, 255]), // vermelho BGRA
             row_pitch: 256,
             layer: 0,
@@ -10466,7 +10745,10 @@ mod tests {
             let t = gpu
                 .create_texture(TextureDesc {
                     format: emu_api::gpu::TextureFormat::A8R8G8B8,
-                    extent: Extent2D { width: 32, height: 32 },
+                    extent: Extent2D {
+                        width: 32,
+                        height: 32,
+                    },
                     levels: 1,
                     usage: emu_api::gpu::TextureUsage::Sampled,
                     faces: 1,
@@ -10477,7 +10759,10 @@ mod tests {
                 texture: t,
                 mip: 0,
                 offset: (0, 0),
-                extent: Extent2D { width: 32, height: 32 },
+                extent: Extent2D {
+                    width: 32,
+                    height: 32,
+                },
                 data: solid(32, 32, [0, 255, 0, 255]),
                 row_pitch: 128,
                 layer: 0,
@@ -10489,7 +10774,11 @@ mod tests {
         }
         assert_eq!(gpu.staging_ring_allocs, 1, "N uploads sem realocar o anel");
         assert!(gpu.staging_uploads_via_ring >= 17);
-        assert_eq!(gpu.descriptor_pools.len(), 1, "sets liberados no destroy reusam o pool");
+        assert_eq!(
+            gpu.descriptor_pools.len(),
+            1,
+            "sets liberados no destroy reusam o pool"
+        );
 
         // Triângulo minúsculo UV 0..1 sobre a textura 64² vermelha:
         // minificação ~3x => LOD>0 amostrando a cadeia gerada.
@@ -10514,8 +10803,12 @@ mod tests {
             data.extend_from_slice(&u.to_le_bytes());
             data.extend_from_slice(&v.to_le_bytes());
         }
-        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
-            .unwrap();
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
         gpu.submit(GpuCommand::Draw {
             vertex_buffer: vb,
             index_buffer: None,
