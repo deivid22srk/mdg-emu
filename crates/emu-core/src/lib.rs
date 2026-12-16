@@ -2886,6 +2886,28 @@ pub struct Machine {
     present_work_ema_micros: u64,
     /// Fim do último Present (pós-espera), para medir o trabalho.
     present_last_end: Option<std::time::Instant>,
+    /// Divisor do relógio determinístico (`instructions / clock_div`
+    /// micros). Padrão 3 (inalterado); `EMU_CLOCK_DIV=N` reproduz
+    /// regimes de ritmo do guest (ex.: 30 ≈ JIT do celular a ~30M
+    /// guest/s) sem recompilar — diagnóstico de pacing/espiral.
+    clock_div: u64,
+    /// Anti-espiral de timestep fixo: teto (micros) de quanto o
+    /// relógio do guest pode avançar entre dois Presents. `None` =
+    /// padrão do modo (100 ms no modo parede, desligado no
+    /// determinístico p/ os controles exatos); `EMU_ANTISPIRAL_MS`
+    /// força um valor (0 desliga em qualquer modo).
+    antispiral_cap_env: Option<u64>,
+    /// Instante do guest no último Present (âncora do teto);
+    /// `None` até o primeiro Present — antes dele não há teto
+    /// (boot/load sem apresentar não pode congelar timeouts).
+    antispiral_anchor_micros: Option<u64>,
+    /// Atraso absorvido pela dilatação: `now = raw - lag`, preso ao
+    /// teto `âncora + cap`. No Present o excesso vira lag (perdoado),
+    /// então o guest roda em câmera lenta quando não acompanha, em
+    /// vez de acumular dívida de acumulador sem fim (a espiral).
+    antispiral_lag_micros: u64,
+    /// Quantas vezes o teto mordeu (diagnóstico/medição da política).
+    pub antispiral_clamps: u64,
     /// Caminho do módulo principal.
     pub module_path: String,
     /// Módulos carregados dinamicamente (handle → nome).
@@ -3726,6 +3748,15 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        let clock_div: u64 = std::env::var("EMU_CLOCK_DIV")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&d| d > 0)
+            .unwrap_or(3);
+        let antispiral_cap_env: Option<u64> = std::env::var("EMU_ANTISPIRAL_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|ms| ms.saturating_mul(1000));
         Ok(Self {
             mem: GuestArena::reserve()?,
             regs: Registers::default(),
@@ -3819,6 +3850,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             present_next: None,
             present_work_ema_micros: 0,
             present_last_end: None,
+            clock_div,
+            antispiral_cap_env,
+            antispiral_anchor_micros: None,
+            antispiral_lag_micros: 0,
+            antispiral_clamps: 0,
             module_path: "C:\\game\\game.exe".to_string(),
             loaded_libs: std::collections::HashMap::new(),
             fault_eip: 0,
@@ -4564,6 +4600,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             return;
         }
         let now = self.now_micros();
+        // A dilatação reancora no próximo Present do novo modo; sem
+        // isto um lag/âncora velhos prenderiam o relógio trocado.
+        self.antispiral_anchor_micros = None;
+        self.antispiral_lag_micros = 0;
         if on {
             self.wall_anchor = Some((std::time::Instant::now(), now));
             self.wallclock = true;
@@ -4580,6 +4620,57 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// O relógio está ancorado no relógio de parede?
     pub fn wallclock(&self) -> bool {
         self.wallclock
+    }
+
+    /// Relógio bruto (sem a dilatação anti-espiral): parede ou
+    /// determinístico por instrução.
+    fn raw_now_micros(&self) -> u64 {
+        // Modo parede (Android/tempo-real): tempo real decorrido desde a
+        // âncora. GetTickCount, timeGetTime e QueryPerformanceCounter
+        // leem daqui, e o `rdtsc` já era de parede (3 GHz) — os quatro
+        // ficam consistentes entre si, como no hardware real.
+        if let Some((anchor, base)) = self.wall_anchor {
+            return base + anchor.elapsed().as_micros() as u64;
+        }
+        // Modo determinístico (headless): o relógio virtual avança com as
+        // instruções executadas (`instructions / clock_div` micros;
+        // padrão /3). Isso destrava waits por timeout (`Sleep`,
+        // `timeGetTime`) sem depender do relógio real.
+        self.clock_micros.max(self.instructions / self.clock_div)
+    }
+
+
+    /// Teto anti-espiral efetivo (micros; 0 = desligado): env força,
+    /// senão 100 ms no modo parede e desligado no determinístico
+    /// (controles headless exatos não mudam sem opt-in). 100 ms é o
+    /// clamp de delta usual (Unity `maximumDeltaTime`): ~6 passos de
+    /// 60 Hz de dívida máxima por frame — o acumulador drena em
+    /// poucos updates e o render volta, ao preço de câmera lenta
+    /// proporcional ao atraso (nunca dívida crescente).
+    fn antispiral_cap_micros(&self) -> u64 {
+        match self.antispiral_cap_env {
+            Some(cap) => cap,
+            None if self.wallclock => 100_000,
+            None => 0,
+        }
+    }
+
+    /// Registra um Present para a política anti-espiral: o excesso de
+    /// relógio além do teto vira lag perdoado e a âncora avança para
+    /// o instante do guest neste frame. Chamado de todo Present
+    /// (device e swapchain), em qualquer modo.
+    pub fn note_present(&mut self) {
+        let cap = self.antispiral_cap_micros();
+        if cap == 0 {
+            return;
+        }
+        let raw = self.raw_now_micros();
+        let guest = self.now_micros();
+        if raw.saturating_sub(self.antispiral_lag_micros) > guest {
+            self.antispiral_clamps += 1;
+        }
+        self.antispiral_lag_micros = raw.saturating_sub(guest);
+        self.antispiral_anchor_micros = Some(guest);
     }
 
     /// Ritma o Present no modo parede, só para quem apresenta mais
@@ -4748,7 +4839,19 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .map(|t| t.wait_deadline_micros)
                 .min()
             {
-                self.clock_micros = self.clock_micros.max(deadline);
+                // Tempo ocioso de verdade (ninguém pronta) não dilata:
+                // a deadline é o único progresso possível, então a
+                // âncora acompanha p/ o teto não prender o wake.
+                self.clock_micros = self
+                    .clock_micros
+                    .max(deadline.saturating_add(self.antispiral_lag_micros));
+                if let Some(anchor) = self.antispiral_anchor_micros {
+                    let cap = self.antispiral_cap_micros();
+                    if cap > 0 && deadline > anchor.saturating_add(cap) {
+                        self.antispiral_anchor_micros =
+                            Some(deadline.saturating_sub(cap));
+                    }
+                }
                 self.expire_due_deadlines();
                 for step in 1..=n {
                     let idx = (self.cur_thread + step) % n;
@@ -6968,7 +7071,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             .map(|t| (t, self.trap_hits))
             .unwrap_or((0, 0));
         eprintln!(
-            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={} svs={} upsub={} upnofvf={} upfb={} updrop={} upgrow={} stw={} stv={} stp={} sto={} tfl={} svp={} gvp={}",
+            "[status] insn={executed} thread={} eip={:#010x} esp={:#010x} frames={} clear={} present={} begin={} draws={} trap={:#010x}:{} dp70={} dp71={} dp72={} dp73={} emit={} dprim={} dstream={} dvb={} dnores={} dnogpu={} gpusub={} subnoib={} upbuf={} vbnz={} texc={} tlk={} tul={} gsl={} slk={} sul={} stex={} tss={} bl={} dtex={} tupl={} svs={} upsub={} upnofvf={} upfb={} updrop={} upgrow={} stw={} stv={} stp={} sto={} tfl={} svp={} gvp={} aclamp={}",
             self.cur_thread,
             t.regs.eip,
             t.regs.esp,
@@ -7017,6 +7120,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             self.counters.transform_fallback,
             self.counters.set_viewport,
             self.counters.get_viewport,
+            self.antispiral_clamps,
         );
         let a06c = self.mem.read_u32(dd.wrapping_add(0x6c)).unwrap_or(0);
         let a044 = self.mem.read_u32(dd.wrapping_add(0x44)).unwrap_or(0);
@@ -8664,18 +8768,34 @@ impl HleContext for Machine {
     }
 
     fn now_micros(&self) -> u64 {
-        // Modo parede (Android/tempo-real): tempo real decorrido desde a
-        // âncora. GetTickCount, timeGetTime e QueryPerformanceCounter
-        // leem daqui, e o `rdtsc` já era de parede (3 GHz) — os quatro
-        // ficam consistentes entre si, como no hardware real.
-        if let Some((anchor, base)) = self.wall_anchor {
-            return base + anchor.elapsed().as_micros() as u64;
+        let raw = self.raw_now_micros();
+        // Anti-espiral: depois do primeiro Present, o relógio do guest
+        // avança no máximo `cap` por frame apresentado. Se o update de
+        // passo fixo custa mais que o passo (Madagascar no JIT do
+        // celular: ~65 ms de update contra passo de 16,7 ms), sem teto
+        // o acumulador do jogo cresce sem fim e o render nunca volta;
+        // com teto o relógio segura, o acumulador drena em poucos
+        // updates e o jogo segue em câmera lenta — o mesmo que um
+        // clamp de delta faz num engine moderno. Monotônico: o teto só
+        // segura o avanço, nunca volta o relógio.
+        let guest = raw.saturating_sub(self.antispiral_lag_micros);
+        let cap = self.antispiral_cap_micros();
+        if cap > 0 {
+            if let Some(anchor) = self.antispiral_anchor_micros {
+                let ceiling = anchor.saturating_add(cap);
+                if guest > ceiling {
+                    // Vazamento lento além do teto (1/8 da taxa bruta):
+                    // um teto duro congelaria o relógio e um wait de
+                    // load baseado em tempo nunca expiraria sem
+                    // Present (medido: Madagascar preso em frames=2).
+                    // A 1/8, timeouts sempre expiram e o update de
+                    // passo fixo ainda drena: update de 65 ms brutos
+                    // avança ~8 ms do guest < passo de 16,7 ms.
+                    return ceiling + (guest - ceiling) / 8;
+                }
+            }
         }
-        // Modo determinístico (headless): o relógio virtual avança com as
-        // instruções executadas: ~3000 instruções por microssegundo
-        // (ordem de grandeza de um x86 rápido). Isso destrava waits por
-        // timeout (`Sleep`, `timeGetTime`) sem depender do relógio real.
-        self.clock_micros.max(self.instructions / 3)
+        guest
     }
 
     fn timer_set_event(&mut self, delay_ms: u32, callback: u32, user: u32, flags: u32) -> u32 {
@@ -9144,5 +9264,46 @@ mod wallclock_tests {
             t0.elapsed().as_millis() < 20,
             "jogo lento foi segurado pelo ritmo"
         );
+    }
+    /// Anti-espiral: teto de avanço por frame apresentado. Sem teto
+    /// (determinístico padrão) nada muda; com teto, um frame que
+    /// "custa" 10 s virtuais só avança o relógio do guest até o teto,
+    /// o excesso é perdoado no Present e o próximo frame avança do
+    /// ponto preso (câmera lenta, sem dívida e sem voltar o relógio).
+    #[test]
+    fn antispiral_teto_por_frame() {
+        let mut m = Machine::new().unwrap();
+        m.antispiral_cap_env = Some(100_000); // 100 ms
+        // Antes do primeiro Present não há teto (boot/load).
+        m.instructions = 30_000_000; // 10 s a /3
+        assert_eq!(m.now_micros(), 10_000_000);
+        m.note_present(); // arma a âncora em 10 s
+        assert_eq!(m.antispiral_clamps, 0);
+        // Frame caríssimo: +30 s brutos; guest avança o teto (100 ms)
+        // mais o vazamento de 1/8 sobre o excesso de 29,9 s.
+        m.instructions = 120_000_000;
+        assert_eq!(m.now_micros(), 13_837_500);
+        m.note_present(); // perdoa o excesso
+        assert_eq!(m.antispiral_clamps, 1);
+        assert_eq!(m.now_micros(), 13_837_500);
+        // Próximo frame barato (30 ms brutos): avança normal, sem
+        // salto para recuperar o tempo perdoado.
+        m.instructions = 120_090_000;
+        assert_eq!(m.now_micros(), 13_867_500);
+        m.note_present();
+        assert_eq!(m.antispiral_clamps, 1);
+    }
+
+    /// Padrões da política: determinístico desligado (controles
+    /// exatos), parede ligado a 100 ms, env 0 desliga até na parede.
+    #[test]
+    fn antispiral_padroes_por_modo() {
+        let mut m = Machine::new().unwrap();
+        m.antispiral_cap_env = None;
+        assert_eq!(m.antispiral_cap_micros(), 0);
+        m.set_wallclock(true);
+        assert_eq!(m.antispiral_cap_micros(), 100_000);
+        m.antispiral_cap_env = Some(0);
+        assert_eq!(m.antispiral_cap_micros(), 0);
     }
 }
