@@ -7,31 +7,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Gamepad
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberTopAppBarState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +36,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
@@ -52,6 +46,8 @@ import com.mdgemu.R
 import com.mdgemu.data.PhysicalGamepadMapping
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.ValueRow
+import com.mdgemu.ui.layout.MdgContentColumn
+import com.mdgemu.ui.layout.MdgScreenScaffold
 import com.mdgemu.ui.theme.spacing
 
 /**
@@ -100,30 +96,20 @@ fun PhysicalGamepadScreen(
     val activeId = settings.physicalGamepadActiveId
     val effectiveActiveId = if (activeId == -1) gamepads.firstOrNull()?.id else activeId
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(R.string.physical_gamepad_title),
-                        modifier = Modifier.semantics { heading() },
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
+    // Rodada 7 (C3-06): esqueleto da receita — barra pinned; os modificadores
+    // de captura de tecla (foco + onPreviewKeyEvent) vão junto do container
+    // de conteúdo, que continua rolando.
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+
+    MdgScreenScaffold(
+        title = stringResource(R.string.physical_gamepad_title),
+        onBack = onBack,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        Column(
+        MdgContentColumn(
+            inner = inner,
+            scrollBehavior = scrollBehavior,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(MaterialTheme.spacing.xl)
                 .focusRequester(focusRequester)
                 .focusable()
                 .onPreviewKeyEvent { event ->
@@ -227,7 +213,8 @@ fun PhysicalGamepadScreen(
                 }
                 Text(
                     text = stringResource(R.string.physical_gamepad_triggers_note),
-                    style = MaterialTheme.typography.bodySmall,
+                    // C3-05 (rodada 7): nota longa de apoio em bodyMedium.
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(
                         start = MaterialTheme.spacing.xl,
@@ -260,11 +247,11 @@ fun PhysicalGamepadScreen(
 
             OutlinedButton(
                 onClick = { viewModel.resetPhysicalGamepadMapping() },
-                modifier = Modifier.fillMaxWidth(),
+                // C3-03 (rodada 7): alvo de toque mínimo 48dp.
+                modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.touchTarget),
             ) {
                 Text(stringResource(R.string.physical_gamepad_reset))
             }
-            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }
@@ -279,11 +266,28 @@ private fun DeviceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // C3-02 (rodada 7): a fileira INTEIRA é o alvo de toque (mínimo
+            // 48dp) e funde rótulo + rádio no TalkBack — antes só o círculo
+            // do RadioButton era tocável e o rótulo ficava fora da árvore.
+            .heightIn(min = MaterialTheme.spacing.touchTarget)
+            .then(
+                if (onSelect != null) {
+                    Modifier
+                        .semantics(mergeDescendants = true) {}
+                        .selectable(
+                            selected = selected,
+                            onClick = onSelect,
+                            role = Role.RadioButton,
+                        )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = MaterialTheme.spacing.xl, vertical = MaterialTheme.spacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onSelect != null) {
-            RadioButton(selected = selected, onClick = onSelect)
+            RadioButton(selected = selected, onClick = null)
             Spacer(Modifier.width(MaterialTheme.spacing.md))
         } else {
             Icon(Icons.Filled.Gamepad, contentDescription = null)

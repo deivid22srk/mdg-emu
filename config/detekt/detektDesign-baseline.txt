@@ -40,7 +40,6 @@ app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	24.dp	1
 app/src/main/java/com/mdgemu/ui/screens/ConvertScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	220.dp	1
 app/src/main/java/com/mdgemu/ui/screens/DetailsScreen.kt	320.dp	1
-app/src/main/java/com/mdgemu/ui/screens/FoldersScreen.kt	840.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	48.dp	1
 app/src/main/java/com/mdgemu/ui/screens/GameScreen.kt	6.dp	1
 app/src/main/java/com/mdgemu/ui/screens/LibraryScreen.kt	132.dp	1

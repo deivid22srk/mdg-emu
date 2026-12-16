@@ -316,6 +316,7 @@
     <string name="game_settings_reset_confirm_title">Redefinir os ajustes deste jogo?</string>
     <string name="game_settings_reset_confirm_body">Os ajustes deste jogo voltam a seguir o global. Os ajustes globais não mudam.</string>
     <string name="game_settings_autosave">Salvo automaticamente.</string>
+    <string name="game_settings_missing_body">Nenhum jogo selecionado. Volte para a biblioteca e escolha um jogo para abrir os ajustes dele.</string>
     <string name="game_settings_cmdline">Linha de comando</string>
     <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
     <string name="game_settings_cmdline_label">Argumentos</string>
