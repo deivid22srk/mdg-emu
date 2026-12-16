@@ -529,7 +529,10 @@ internal fun DriverSection(
             )
             Text(
                 text = stringResource(R.string.settings_driver_summary),
-                style = MaterialTheme.typography.bodySmall,
+                // V2-01 do crítico (rodada 6): no drawer estreito, o
+                // corpo em bodySmall ficava denso demais; bodyMedium é o
+                // padrão M3 para texto de apoio.
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(MaterialTheme.spacing.md))
@@ -571,7 +574,9 @@ internal fun DriverSection(
             Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_driver_note),
-                style = MaterialTheme.typography.bodySmall,
+                // V2-01 do crítico (rodada 6): mesmo ajuste do resumo —
+                // o parágrafo longo a 12sp era ilegível no drawer.
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

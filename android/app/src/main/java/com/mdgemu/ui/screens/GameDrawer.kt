@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +52,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
@@ -156,7 +158,7 @@ fun GameDrawerSheet(
 
             Button(
                 onClick = onResume,
-                modifier = Modifier.fillMaxWidth().then(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
                     if (resumeFocusRequester != null) {
                         Modifier.focusRequester(resumeFocusRequester)
                     } else {
@@ -177,7 +179,9 @@ fun GameDrawerSheet(
                     onClick = onRestart,
                     enabled = game != null &&
                         (state is GameRuntimeState.Running || state is GameRuntimeState.Paused),
-                    modifier = Modifier.weight(1f),
+                    // V2-02 do crítico (rodada 6): alvo de toque mínimo de
+                    // 48dp também nos botões secundários do painel.
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     // Sem ícone: em botão de meia largura, ícone + rótulo
                     // elipsava ("Reini…" na gravação do dono — achado V-05
@@ -191,7 +195,7 @@ fun GameDrawerSheet(
                 }
                 OutlinedButton(
                     onClick = onExit,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.action_quit_game),

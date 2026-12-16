@@ -196,3 +196,14 @@ paisagem). Relatórios: `reports/rodada-5-critico.md`,
 **PENDENTE:** push + CI + APKs — o token de GitHub se perdeu na
 reciclagem do sandbox e não há credencial no ambiente. A rodada 6 exige
 nova gravação (checklist no relatório do criador).
+
+## Rodada 6 — concluída (verificação em vídeo da rodada 5)
+
+Gravação do dono no build da rodada 5 auditada: **8,8 REVISÃO
+NECESSÁRIA** (↑ de 8,4). V-01 (fim do fantasma), V-03 (CTA único),
+V-04 (back pinned) e V-05 ("Reiniciar" completo) RESOLVIDOS em vídeo;
+V-02 e V-06 corretos no código, sem cobertura na gravação. Achados
+menores V2-01 (tipografia do painel do driver) e V2-02 (alvos de 48dp)
+corrigidos nesta rodada. Relatórios: `reports/rodada-6-critico.md`,
+`reports/rodada-6-criador.md`. Próxima gravação: checklist no relatório
+do criador (Sobre, HUD rodando, Claro/AMOLED, paisagem, fontScale).
