@@ -139,12 +139,17 @@ fun MdgContentColumn(
     val base = Modifier
         .fillMaxSize()
         .padding(inner)
+    // R-02 do crítico (rodada 7): o parâmetro modifier agora É aplicado —
+    // antes era declarado e descartado, e o único chamador que o usava
+    // (captura de tecla do gamepad físico) ficava silenciosamente sem
+    // efeito, além de requestFocus num requester nunca anexado.
     Column(
         modifier = (if (scrollBehavior != null) {
             base.nestedScroll(scrollBehavior.nestedScrollConnection)
         } else {
             base
         })
+            .then(modifier)
             .mdgContentWidth()
             .verticalScroll(scroll)
             // Ritmo do conteúdo: topo curto (lg) para não criar zona morta
