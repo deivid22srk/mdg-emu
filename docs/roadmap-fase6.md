@@ -97,9 +97,45 @@ classe dos globais Win32 declarados na Fase 5): após um load,
 handles waveOut/MCI da trajetória descartada podem não corresponder
 ao estado restaurado.
 
+## Rodada 2 (crítico 7,8/10)
+
+- **Aridades stdcall completas, sem default**: tabelas nome+aridade
+  de TODOS os slots de `IDirectDraw`/`2`/`3`/`4`/`7` (23/24/25/28/30),
+  `IDirectDrawSurface7` (49), `IDirectDrawClipper` (9),
+  `IDirectDrawPalette` (7) e dos 4 kinds DirectMusic
+  (Performance8 53, Loader8 15, Segment8 31, AudioPath 7),
+  conferidas contra os headers mingw-w64 (`ddraw.h`/`dmusici.h`,
+  macros C + ajuste dos parâmetros de 64 bits). Corrigidos, entre
+  outros: `GetGDISurface` 3→1, `Flip` 1→2, `Stop` 5→4,
+  `ReferenceToMusicTime` 2→3, `SetDisplayMode` v1=3/v2+=5,
+  `WaitForVerticalBlank`=2 em todas, slots que faltavam/sobravam
+  (`RestoreDisplayMode`, `GetAvailableVidMem`, `StartModeTest`…,
+  superfície sem `StartSecureMode` inventado, clipper/palette com
+  vtable completa em vez de só IUnknown). Teste table-driven com
+  os valores esperados de todos os slots, incluindo a aridade que
+  o dispatch devolve p/ limpar a pilha.
+- **MCI IDs reais** (`mciapi.h`): `MCI_DEVTYPE_CD_AUDIO=516`,
+  `WAVEFORM_AUDIO=522`, `SEQUENCER=523`; de quebra `MCI_MODE_*`
+  (525/526/529), `MCI_INFO`/`MCI_GETDEVCAPS` e `MCIERR_*` que
+  também estavam trocados. Teste com as constantes reais via
+  `mciSendCommandA` + `MCI_OPEN_TYPE_ID`.
+- **waveOutPause sem vazar áudio**: amostras decodificadas ficam
+  retidas na fila do dispositivo e o poll só libera ao mixer a
+  parte já vencida (nunca pausado); write durante a pausa começa
+  no restart; reset descarta o retido.
+- **DirectShow**: `SetPositions` com clamp em [0, duração], seek
+  relativo/incremental e `ReturnTime`; `WaitForCompletion`
+  pausado consome o timeout finito no relógio virtual antes do
+  `E_ABORT` (timeout infinito pausado continua `E_ABORT` imediato,
+  parcial declarado); `put_CurrentPosition` clampado.
+- **Volume**: drive inexistente (fora de C:/D:) falha e raiz sem
+  `:`/sem barra final/com subpasta é rejeitada.
+- **README**: DirectMusic não é mais "missing" — caminho canônico
+  mínimo declarado, sem síntese MIDI/DLS.
+
 ## Validação
 
-- `cargo test --workspace`: 0 falhas (contagem no relatório da fase).
+- `cargo test --workspace`: 1112 passed, 0 falhas (rodada 2).
 - Controles headless 500M: Antz `-C2` = 886/16916, Batman = 102/700.
 - `python3 tools/progress.py --check`: ok (mapa regenerado).
 - Testes novos em `crates/emu-core/tests/roadmap_fase6.rs` (volume,

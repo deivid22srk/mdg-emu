@@ -74,7 +74,11 @@ map, per-method tables and counting rules):
 - **CPU:** 754/902 x86 encodings in the interpreter; the JIT covers ~99.7%
   of dynamically executed instructions in the test games
 - **Full official surface:** whole DLLs/components (DirectPlay,
-  DirectMusic, most of D3DX8, …) are still missing or minimal —
+  most of D3DX8, …) are still missing or minimal; DirectMusic has
+  the canonical path (Performance/Loader/Segment/AudioPath —
+  MIDI segments play silent for their real duration, no DLS
+  synthesis yet) and DirectDraw 1/2/3/4/7 device objects exist as
+  a documented stub —
   113/6850 of that full surface. This is where new contributors can
   have the most impact; see [CONTRIBUTING.md](CONTRIBUTING.md).
 

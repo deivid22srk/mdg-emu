@@ -1105,7 +1105,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `waveOutGetPosition` | ✅ | Real position from the virtual clock (TIME_MS/SAMPLES/BYTES) |
 | `waveOutGetVolume` | ✅ | Stored left/right volume |
 | `waveOutOpen` | ✅ | Opens the virtual device (PCM 8/16-bit validated, WAVE_FORMAT_QUERY honoured, second open without WAVE_ALLOWSYNC is MMSYSERR_ALLOCATED) |
-| `waveOutPause` | ✅ | Freezes position/queue at the virtual instant |
+| `waveOutPause` | ✅ | Freezes position/queue at the virtual instant; retained samples are not released to the mixer during the pause, and buffers written while paused start on restart |
 | `waveOutPrepareHeader` | ✅ | Sets WHDR_PREPARED |
 | `waveOutReset` | ✅ | Stops, completes queued buffers and zeroes position |
 | `waveOutRestart` | ✅ | Resumes, shifting the queue by the paused duration |
@@ -1113,7 +1113,7 @@ Every registered Win32 entry point, classified by reading its handler — not ju
 | `waveOutSetPlaybackRate` | ❌ | MMSYSERR_NOTSUPPORTED |
 | `waveOutSetVolume` | ✅ | Stored and applied to decoded samples |
 | `waveOutUnprepareHeader` | ✅ | Clears WHDR_PREPARED; WAVERR_STILLPLAYING while queued |
-| `waveOutWrite` | ✅ | Queues the buffer on the device timeline, decodes PCM and pushes to the global mixer at the virtual instant it plays; WHDR_DONE + MM_WOM_DONE callback when the virtual clock passes its end |
+| `waveOutWrite` | ✅ | Queues the buffer on the device timeline with decoded PCM retained in the device queue; the poll releases only the part already due to the global mixer (never while paused); WHDR_DONE + MM_WOM_DONE callback when the virtual clock passes its end |
 
 ### `oleaut32` (28 functions — 26 implemented, 2 partial, 0 stubs)
 
