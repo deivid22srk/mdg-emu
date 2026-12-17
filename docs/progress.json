@@ -106,16 +106,16 @@
       {
         "name": "kernel32",
         "total": 226,
-        "implemented": 215,
-        "partial": 9,
+        "implemented": 214,
+        "partial": 10,
         "stub": 2,
         "percent": 95
       },
       {
         "name": "user32",
-        "total": 192,
-        "implemented": 109,
-        "partial": 32,
+        "total": 194,
+        "implemented": 110,
+        "partial": 33,
         "stub": 51,
         "percent": 57
       },
@@ -233,9 +233,9 @@
       }
     ],
     "total": {
-      "total": 859,
+      "total": 861,
       "implemented": 631,
-      "partial": 124,
+      "partial": 126,
       "stub": 104,
       "percent": 73
     }
@@ -1101,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 848 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 850 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."
