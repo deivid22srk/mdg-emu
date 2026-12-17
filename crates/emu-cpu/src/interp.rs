@@ -1010,8 +1010,17 @@ impl Interpreter {
                 let sv = sign_extend(v, size) as u32;
                 Self::write_op(&dst, 4, sv, mem, regs)?;
             }
-            Insn::Int(3) | Insn::Int(0x2D) => {
-                // Breakpoint / convenção de syscall: para a execução.
+            Insn::Int(3) => {
+                // Breakpoint: EXCEPTION_BREAKPOINT p/ o SEH do guest
+                // (ACHADO-007; antes parava a emulação sem handler).
+                return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                    code: 0x8000_0003,
+                    address: 0,
+                    faulting_eip: regs.eip.wrapping_sub(1),
+                }));
+            }
+            Insn::Int(0x2D) => {
+                // Serviço de debug: convenção HleCall histórica.
                 return Ok(StepResult::HleCall);
             }
             Insn::Int(_) => {
@@ -1024,10 +1033,12 @@ impl Interpreter {
                 return Ok(StepResult::Exit(0));
             }
             Insn::Ud2 => {
-                return Ok(StepResult::Unimplemented {
-                    len: 2,
-                    bytes: [0; 15],
-                });
+                // #UD: EXCEPTION_ILLEGAL_INSTRUCTION p/ o SEH.
+                return Ok(StepResult::Raise(emu_api::cpu::Exception {
+                    code: 0xC000_001D,
+                    address: 0,
+                    faulting_eip: regs.eip.wrapping_sub(2),
+                }));
             }
             Insn::DivZero => {
                 return Ok(StepResult::Raise(emu_api::cpu::Exception {

@@ -2618,16 +2618,8 @@ pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
         "software\\empire interactive\\antz extreme racing\\cdroot",
         "C:\\",
     );
-    // A mesma chave pelo caminho que o jogo REALMENTE consulta: o leitor do
-    // Antz abre a chave em dois passos (`SOFTWARE\Empire Interactive` e
-    // depois `antz extreme racing`, aninhado ao handle anterior), e o HLE
-    // de registry trata opens aninhados como caminho absoluto (ignora o
-    // handle pai) — então a consulta cai em `antz extreme racing\cdroot`.
-    // Semear só o caminho completo não basta no runtime (o jogo pedia
-    // `c:\antzCDAUDIO\...` mesmo com o seed completo). O caminho completo
-    // fica semeado também para o caso de o HLE passar a resolver opens
-    // aninhados de forma relativa (semântica real do Win32).
-    set_sz(&mut r, "antz extreme racing\\cdroot", "C:\\");
+    // (Fase 2/ACHADO-037: opens aninhados agora concatenam o pai,
+    // então a seed duplicada `antz extreme racing\cdroot` saiu.)
     r
 }
 
@@ -3112,14 +3104,29 @@ pub struct Machine {
     /// `MapViewOfFile`, nunca snapshot no create: um mapping criado
     /// antes das escritas e visto depois precisa ver os dados novos).
     pub file_mappings: std::collections::HashMap<u32, u32>,
-    /// Views mapeadas: endereço no guest -> (mapping, tamanho).
-    pub file_views: Vec<(u32, u32, u32)>,
+    /// Views mapeadas vivas (ACHADO-036): sincronizadas com o arquivo
+    /// nas fronteiras de API (Read/Write/Unmap/Flush/Close).
+    pub file_views: Vec<FileView>,
+    /// Mappings anônimos (`CreateFileMappingA` com INVALID_HANDLE_VALUE):
+    /// handle -> backing store.
+    pub anon_mappings: std::collections::HashMap<u32, Vec<u8>>,
+    /// Tamanho declarado de cada mapping (0 = tamanho do arquivo).
+    pub mapping_sizes: std::collections::HashMap<u32, u64>,
+    /// Arquivos abertos via CreateFile: (handle, caminho normalizado,
+    /// access, share) — p/ ERROR_SHARING_VIOLATION (ACHADO-036).
+    pub open_file_shares: Vec<(u32, String, u32, u32)>,
     /// Próximo handle de mapping.
     pub next_mapping: u32,
     /// Registro virtual: `caminho\valor -> (tipo, bytes)`.
     pub registry: std::collections::HashMap<String, (u32, Vec<u8>)>,
     /// Handles de chave abertos: `(handle, caminho)`.
     pub registry_handles: Vec<(u32, String)>,
+    /// Chaves que existem (mesmo sem valores) — `RegOpenKey` de chave
+    /// ausente falha com ERROR_FILE_NOT_FOUND (ACHADO-037).
+    pub registry_keys: std::collections::HashSet<String>,
+    /// Arquivo de persistência do registro (None = volátil; definido
+    /// por `EMU_REGISTRY_FILE` ou `set_registry_path` no JNI).
+    pub registry_path: Option<std::path::PathBuf>,
     /// Próximo handle de registro.
     next_reg_handle: u32,
     /// Tamanho de cada alocação do guest (`endereço -> tamanho`).
@@ -3163,6 +3170,25 @@ pub struct Machine {
     sched_switches: u64,
     /// Próximo handle de thread.
     next_thread_handle: u32,
+    /// Próximo TID (a principal é 0x1238, histórico; workers sobem).
+    next_tid: u32,
+    /// CriticalSections vivas por endereço guest (ACHADO-033).
+    pub critical_sections: std::collections::HashMap<u32, CsState>,
+    /// Timers de user32 (`SetTimer`/`WM_TIMER`, ACHADO-034).
+    pub user_timers: Vec<UserTimer>,
+    /// Próximo id sintético de timer user32 (hwnd=0).
+    next_user_timer_id: u32,
+    /// Dona de cada hwnd: hwnd -> handle da thread criadora.
+    pub hwnd_owners: std::collections::HashMap<u32, u32>,
+    /// Vezes que o anti-deadlock acordou uma thread sem satisfazer o
+    /// wait (telemetria do ACHADO-033; logado sob EMU_TRACE).
+    pub anti_deadlock_wakes: u64,
+    /// Filtro de exceção não tratada (`SetUnhandledExceptionFilter`).
+    pub unhandled_filter: u32,
+    /// Guarda anti-loop de re-dispatch SEH: (eip, código, repetições).
+    seh_redispatch: (u32, u32, u32),
+    /// O próximo bloqueio de `advance_clock` é alertável (SleepEx).
+    next_sleep_alertable: bool,
     /// Timers multimídia ativos (`timeSetEvent`).
     timers: Vec<TimeEvent>,
     /// Próximo id de timer multimídia (começa em 1; 0 nunca é válido).
@@ -3456,6 +3482,104 @@ pub struct ThreadCtx {
     pub last_ran_at_switch: u64,
     /// TEB (Thread Environment Block) desta thread (`fs_base`).
     pub teb: Address,
+    /// TID único da thread (ACHADO-032; principal = 0x1238).
+    pub tid: u32,
+    /// Código de saída (`ExitThread`/`TerminateThread`/retorno).
+    pub exit_code: Option<u32>,
+    /// Prioridade Win32 (-15..=15); o escalonador pondera a fatia.
+    pub priority: i32,
+    /// Estado x87 próprio (ACHADO-020): salvo/restaurado no switch.
+    /// A thread em execução usa `Machine::interp.fpu` como cópia viva.
+    pub fpu: emu_cpu::x87::Fpu,
+    /// Fila de mensagens própria (ACHADO-034). A principal usa
+    /// `Machine::msg_queue` (compatibilidade com injeções internas);
+    /// esta fila é a das workers.
+    pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
+    /// APCs pendentes `(rotina, arg)` (ACHADO-033).
+    pub apc_queue: Vec<(u32, Vec<u32>)>,
+    /// Acordada de wait alertável por APC: entregar ao ser escalonada.
+    pub apc_pending_delivery: bool,
+    /// Conjunto de handles do wait corrente (WFMO); `wait_handle`
+    /// guarda o primeiro p/ compatibilidade com diagnósticos.
+    pub wait_handles: Vec<u32>,
+    /// Wait corrente é `bWaitAll`?
+    pub wait_all: bool,
+    /// Wait corrente é alertável (entrega APC)?
+    pub wait_alertable: bool,
+    /// Wait corrente também acorda por mensagem (MsgWait, máscara QS_*)?
+    pub wait_msg_mask: Option<u32>,
+    /// `GetMessage` bloqueado: (msg_ptr, hwnd, min, max) p/ preencher
+    /// a struct ao acordar.
+    pub pending_get_msg: Option<(u32, u32, u32, u32)>,
+    /// Endereço da CriticalSection em que está bloqueada, se houver.
+    pub cs_wait: Option<u32>,
+    /// Tamanho da pilha alocada (dwStackSize honrado).
+    pub stack_size: u32,
+}
+
+/// Estado de uma `CRITICAL_SECTION` viva (ACHADO-033).
+#[derive(Debug, Clone)]
+pub struct CsState {
+    /// TID da dona (`None` = livre).
+    pub owner: Option<u32>,
+    /// Contagem de recursão da dona.
+    pub recursion: u32,
+}
+
+/// Timer de user32 (`SetTimer`): posta `WM_TIMER` na fila da dona.
+#[derive(Debug, Clone)]
+pub struct UserTimer {
+    pub hwnd: u32,
+    pub id: u32,
+    pub elapse_ms: u32,
+    pub func: u32,
+    /// Handle da thread dona (0 = principal).
+    pub owner_thread: u32,
+    /// Próximo disparo (µs do relógio da máquina).
+    pub next_deadline_micros: u64,
+}
+
+/// View viva de file mapping (ACHADO-036).
+#[derive(Debug, Clone)]
+pub struct FileView {
+    pub addr: u32,
+    pub mapping: u32,
+    /// Handle de arquivo do VFS (0 = mapping anônimo).
+    pub file_handle: u32,
+    pub offset: u64,
+    pub len: u32,
+}
+
+impl ThreadCtx {
+    fn new(handle: u32, tid: u32, regs: emu_api::cpu::Registers, teb: Address) -> Self {
+        Self {
+            handle,
+            regs,
+            state: 0,
+            suspend_count: 0,
+            stack_base: 0,
+            sentinel: 0,
+            wait_handle: 0,
+            wait_deadline_micros: 0,
+            wait_blocked_at_switch: 0,
+            last_ran_at_switch: 0,
+            teb,
+            tid,
+            exit_code: None,
+            priority: 0,
+            fpu: emu_cpu::x87::Fpu::default(),
+            msg_queue: std::collections::VecDeque::new(),
+            apc_queue: Vec::new(),
+            apc_pending_delivery: false,
+            wait_handles: Vec::new(),
+            wait_all: false,
+            wait_alertable: false,
+            wait_msg_mask: None,
+            pending_get_msg: None,
+            cs_wait: None,
+            stack_size: 0,
+        }
+    }
 }
 
 /// Um objeto de sincronização com estado (semáforo/evento/mutex).
@@ -3471,6 +3595,15 @@ pub struct SyncObject {
     /// como `true` por `create_sync` (o comportamento histórico: o
     /// `CreateEventA` ignorava o `bManualReset`).
     pub manual_reset: bool,
+    /// Teto do semáforo (`lMaximumCount`; ACHADO-033).
+    pub max_count: i32,
+    /// Mutex: TID da dona (`None` = livre).
+    pub owner: Option<u32>,
+    /// Mutex: contagem de recursão da dona.
+    pub recursion: u32,
+    /// Mutex abandonado pela morte da dona: o próximo waiter recebe
+    /// `WAIT_ABANDONED` e vira dono.
+    pub abandoned: bool,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -3783,7 +3916,7 @@ impl Machine {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(|ms| ms.saturating_mul(1000));
-        Ok(Self {
+        let mut machine = Self {
             mem: GuestArena::reserve()?,
             regs: Registers::default(),
             hle: {
@@ -3942,10 +4075,18 @@ impl Machine {
             files: FileTable::new(),
             file_mappings: std::collections::HashMap::new(),
             file_views: Vec::new(),
+            anon_mappings: std::collections::HashMap::new(),
+            mapping_sizes: std::collections::HashMap::new(),
+            open_file_shares: Vec::new(),
             next_mapping: 0x4000,
             registry: seed_registry(),
             registry_handles: Vec::new(),
-            next_reg_handle: 0x8000_0001,
+            registry_keys: std::collections::HashSet::new(),
+            registry_path: std::env::var("EMU_REGISTRY_FILE")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            next_reg_handle: 0x7000_0000, // fora da faixa HKEY predefinida
             alloc_sizes: std::collections::HashMap::new(),
             free_blocks: std::collections::BTreeMap::new(),
             guest_call_depth: 0,
@@ -3964,6 +4105,15 @@ impl Machine {
             thread_yield: false,
             sched_switches: 0,
             next_thread_handle: 0x1000,
+            next_tid: 0x123C,
+            critical_sections: std::collections::HashMap::new(),
+            user_timers: Vec::new(),
+            next_user_timer_id: 1,
+            hwnd_owners: std::collections::HashMap::new(),
+            anti_deadlock_wakes: 0,
+            unhandled_filter: 0,
+            seh_redispatch: (0, 0, 0),
+            next_sleep_alertable: false,
             timers: Vec::new(),
             next_timer_id: 1,
             dsound_notify_last_poll: 0,
@@ -4008,7 +4158,9 @@ impl Machine {
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
             up_ib_next: 0,
-        })
+        };
+        machine.init_registry();
+        Ok(machine)
     }
 
     /// Informa se um nome de módulo é uma DLL do sistema (HLE) conhecida.
@@ -4457,9 +4609,8 @@ impl Machine {
     }
 
     /// Reserva uma pilha de thread numa região dedicada (0x0100_0000+).
-    fn alloc_thread_stack(&mut self) -> Address {
+    fn alloc_thread_stack_sized(&mut self, size: u32) -> Address {
         let stack = self.thread_stack_cursor;
-        let size = THREAD_STACK_SIZE;
         // Mapeia com folga acima do topo (o sentinela/arg ficam no topo exato).
         let _ = self.mem.map_region(
             stack,
@@ -4583,19 +4734,10 @@ impl Machine {
         }
         // Registra a thread principal no escalonador.
         self.threads.clear();
-        self.threads.push(ThreadCtx {
-            handle: 0,
-            regs: self.regs,
-            state: 0,
-            suspend_count: 0,
-            stack_base: 0,
-            sentinel: 0xDEAD_0000,
-            wait_handle: 0,
-            wait_deadline_micros: 0,
-            wait_blocked_at_switch: 0,
-            last_ran_at_switch: 0,
-            teb: self.teb_base,
-        });
+        let mut main_thread = ThreadCtx::new(0, 0x1238, self.regs, self.teb_base);
+        main_thread.sentinel = 0xDEAD_0000;
+        main_thread.fpu = self.interp.fpu.clone();
+        self.threads.push(main_thread);
         self.cur_thread = 0;
         self.thread_yield = false;
         // DllMain das DLLs do boot (DLL_PROCESS_ATTACH): as DLLs carregadas
@@ -4753,6 +4895,91 @@ impl Machine {
         self.present_last_end = Some(after);
     }
 
+    /// TID da thread corrente (0x1238 se ainda não há threads).
+    fn cur_tid(&self) -> u32 {
+        self.threads
+            .get(self.cur_thread)
+            .map(|t| t.tid)
+            .unwrap_or(0x1238)
+    }
+
+    /// Salva regs + FPU x87 da thread corrente no seu `ThreadCtx`
+    /// (ACHADO-020: a FPU é por thread, como no Windows).
+    fn save_cur_ctx(&mut self) {
+        if self.cur_thread < self.threads.len() {
+            self.threads[self.cur_thread].regs = self.regs;
+            self.threads[self.cur_thread].fpu = self.interp.fpu.clone();
+        }
+    }
+
+    /// Troca para a thread `idx` (regs + FPU restaurados).
+    fn switch_to(&mut self, idx: usize) {
+        self.cur_thread = idx;
+        self.regs = self.threads[idx].regs;
+        self.interp.fpu = self.threads[idx].fpu.clone();
+        self.sched_switches += 1;
+        self.threads[idx].last_ran_at_switch = self.sched_switches;
+    }
+
+    /// Próxima thread pronta: round-robin entre prioridades iguais
+    /// (comportamento histórico exato); com prioridades distintas a
+    /// maior vence, com guarda anti-starvation (1 em cada 8 trocas é
+    /// round-robin puro, então uma IDLE nunca morre de fome).
+    fn pick_next_ready(&self) -> Option<usize> {
+        let n = self.threads.len();
+        let ready: Vec<usize> = (1..=n)
+            .map(|step| (self.cur_thread + step) % n)
+            .filter(|&idx| {
+                self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0
+            })
+            .collect();
+        let first = *ready.first()?;
+        let max_prio = ready
+            .iter()
+            .map(|&idx| self.threads[idx].priority)
+            .max()
+            .unwrap_or(0);
+        let min_prio = ready
+            .iter()
+            .map(|&idx| self.threads[idx].priority)
+            .min()
+            .unwrap_or(0);
+        if max_prio == min_prio || self.sched_switches % 8 == 7 {
+            return Some(first);
+        }
+        ready
+            .into_iter()
+            .find(|&idx| self.threads[idx].priority == max_prio)
+    }
+
+    /// Limpa o estado de espera de uma thread acordada.
+    fn clear_wait(t: &mut ThreadCtx) {
+        t.state = 0;
+        t.wait_handle = 0;
+        t.wait_handles.clear();
+        t.wait_all = false;
+        t.wait_alertable = false;
+        t.wait_msg_mask = None;
+        t.wait_deadline_micros = 0;
+        t.cs_wait = None;
+        t.pending_get_msg = None;
+    }
+
+    /// Acorda a thread `idx` com o resultado de wait `result` em eax
+    /// (nos regs salvos; se ela é a corrente e única, nos vivos).
+    fn wake_thread_with(&mut self, idx: usize, result: u32) {
+        if idx >= self.threads.len() {
+            return;
+        }
+        Self::clear_wait(&mut self.threads[idx]);
+        self.threads[idx].regs.eax = result;
+        if idx == self.cur_thread {
+            // O contexto vivo é o dela: sem isto o save_cur_ctx do
+            // próximo switch sobrescreveria o resultado com o preset.
+            self.regs.eax = result;
+        }
+    }
+
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
     fn schedule_threads(&mut self) {
         // Caminho rápido (thread única, sem deadline, sem sentinela, sem
@@ -4773,6 +5000,16 @@ impl Machine {
         // antes do early return de `thread_yield`, para o timeout expirar
         // perto da deadline (e não só no fim da fatia de 20k instruções).
         self.expire_due_deadlines();
+        // Mensagens injetadas direto na fila (teclado/mouse/ativação)
+        // também acordam GetMessage/MsgWait bloqueados.
+        for idx in 0..self.threads.len() {
+            if self.threads[idx].state == 1
+                && (self.threads[idx].pending_get_msg.is_some()
+                    || self.threads[idx].wait_msg_mask.is_some())
+            {
+                self.wake_msg_waiters(idx);
+            }
+        }
         // Modo parede: ninguém pronta mas há deadline futura — espera o
         // tempo real chegar nela dormindo o host (fatias com teto total
         // de 250 ms por chamada, para o pause responder), em vez de
@@ -4816,8 +5053,13 @@ impl Machine {
         if self.cur_thread < self.threads.len() {
             // Se a thread atual retornou ao sentinela, marque como terminada.
             let sent = self.threads[self.cur_thread].sentinel;
-            if sent != 0 && self.regs.eip == sent {
-                self.threads[self.cur_thread].regs = self.regs;
+            if sent != 0 && self.regs.eip == sent && self.cur_thread != 0 {
+                self.save_cur_ctx();
+                // Retorno normal da worker: exit code = eax (convenção
+                // do ThreadProc), se ainda não houver um explícito.
+                if self.threads[self.cur_thread].exit_code.is_none() {
+                    self.threads[self.cur_thread].exit_code = Some(self.regs.eax);
+                }
                 let h = self.threads[self.cur_thread].handle;
                 self.thread_terminated(h);
                 // Força a troca imediata: sem isto o laço principal dá o
@@ -4829,7 +5071,7 @@ impl Machine {
                 // começar a rodar e morria aí (9 frames).
                 self.thread_yield = true;
             } else if self.threads.len() > 1 {
-                self.threads[self.cur_thread].regs = self.regs;
+                self.save_cur_ctx();
             }
         }
         if !self.thread_yield {
@@ -4838,18 +5080,22 @@ impl Machine {
         self.thread_yield = false;
         let n = self.threads.len();
         if n <= 1 {
+            // Thread única bloqueada: ninguém pode satisfazer o wait.
+            // Anti-deadlock honesto (ACHADO-033): acorda com
+            // WAIT_FAILED (não o WAIT_OBJECT_0 falso de antes), exceto
+            // Sleep/GetMessage/CS, que têm retorno próprio.
+            if n == 1 && self.threads[0].state == 1 {
+                self.anti_deadlock_wake(0);
+            }
             return;
         }
-        // Procura a próxima thread pronta (e não suspensa).
-        for step in 1..=n {
-            let idx = (self.cur_thread + step) % n;
-            if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
-                self.cur_thread = idx;
-                self.regs = self.threads[idx].regs;
-                // A thread começou a rodar agora (marca para o wake por
-                // timeout: ela teve sua vez desde qualquer bloqueio).
-                self.sched_switches += 1;
-                self.threads[idx].last_ran_at_switch = self.sched_switches;
+        if let Some(idx) = self.pick_next_ready() {
+            if idx != self.cur_thread || self.threads[idx].state == 0 {
+                // Se a escolhida é a própria atual e ela está pronta,
+                // continua nela sem custo de troca.
+                if idx != self.cur_thread {
+                    self.switch_to(idx);
+                }
                 return;
             }
         }
@@ -4878,34 +5124,74 @@ impl Machine {
                 if let Some(anchor) = self.antispiral_anchor_micros {
                     let cap = self.antispiral_cap_micros();
                     if cap > 0 && deadline > anchor.saturating_add(cap) {
-                        self.antispiral_anchor_micros = Some(deadline.saturating_sub(cap));
+                        self.antispiral_anchor_micros =
+                            Some(deadline.saturating_sub(cap));
                     }
                 }
                 self.expire_due_deadlines();
-                for step in 1..=n {
-                    let idx = (self.cur_thread + step) % n;
-                    if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
-                        self.cur_thread = idx;
-                        self.regs = self.threads[idx].regs;
-                        self.sched_switches += 1;
-                        self.threads[idx].last_ran_at_switch = self.sched_switches;
-                        return;
+                if let Some(idx) = self.pick_next_ready() {
+                    if idx != self.cur_thread {
+                        self.switch_to(idx);
                     }
+                    return;
                 }
             }
         }
-        // A atual está bloqueada e ninguém a pode satisfazer agora: acorda-a
-        // (evita deadlock em kernels onde a espera não é atendida).
-        self.threads[self.cur_thread].state = 0;
-        self.threads[self.cur_thread].wait_handle = 0;
-        self.threads[self.cur_thread].wait_deadline_micros = 0;
+        // A atual está bloqueada e ninguém a pode satisfazer agora:
+        // anti-deadlock (ACHADO-033) — acorda com WAIT_FAILED +
+        // telemetria, nunca com um WAIT_OBJECT_0 residual falso.
+        let cur = self.cur_thread;
+        self.anti_deadlock_wake(cur);
+    }
+
+    /// Anti-deadlock observável: acorda a thread bloqueada sem
+    /// satisfazer o objeto, mas com retorno honesto por tipo de espera:
+    /// wait de objeto → `WAIT_FAILED` (eax) + last_error; `GetMessage`
+    /// → WM_NULL sintético (retorno 1, struct preenchida); CS → segue
+    /// sem possuir (o Leave seguinte é ignorado); Sleep → segue.
+    fn anti_deadlock_wake(&mut self, idx: usize) {
+        if idx >= self.threads.len() || self.threads[idx].state != 1 {
+            return;
+        }
+        self.anti_deadlock_wakes += 1;
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!(
+                "[sched] anti-deadlock wake #{} thread={} wait={:#x} handles={:?}",
+                self.anti_deadlock_wakes,
+                self.threads[idx].tid,
+                self.threads[idx].wait_handle,
+                self.threads[idx].wait_handles
+            );
+        }
+        if let Some((msg_ptr, _hwnd, _min, _max)) = self.threads[idx].pending_get_msg {
+            let hwnd = self.main_hwnd;
+            if msg_ptr != 0 {
+                let _ = self.mem.write_u32(msg_ptr, hwnd);
+                let _ = self.mem.write_u32(msg_ptr + 4, 0); // WM_NULL
+                let _ = self.mem.write_u32(msg_ptr + 8, 0);
+                let _ = self.mem.write_u32(msg_ptr + 12, 0);
+                let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                let _ = self.mem.write_u32(msg_ptr + 24, 0);
+            }
+            self.wake_thread_with(idx, 1);
+            return;
+        }
+        let sleep_wait = self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE;
+        let cs_wait = self.threads[idx].cs_wait.is_some();
+        if sleep_wait || cs_wait {
+            Self::clear_wait(&mut self.threads[idx]);
+            return;
+        }
+        self.last_error = 6; // ERROR_INVALID_HANDLE (wait insatisfazível)
+        self.wake_thread_with(idx, 0xFFFF_FFFF); // WAIT_FAILED
     }
 
     /// Expira deadlines de waits com timeout finito já vencidas — mas só
     /// as que já "cederam a vez" (ver `deadline_may_expire`). A thread
     /// acordada volta com `eax = WAIT_TIMEOUT` (0x102) nos registradores
-    /// salvos: é o valor de retorno do `WaitForSingleObject` (o handler HLE
-    /// já tinha deixado `eax = 0` preparado; o timeout o sobrescreve).
+    /// salvos: é o valor de retorno do wait (o handler deixou o preset
+    /// WAIT_FAILED; o timeout o sobrescreve).
     fn expire_due_deadlines(&mut self) {
         let now = self.now_micros();
         let mut wake: Vec<usize> = Vec::new();
@@ -4919,23 +5205,19 @@ impl Machine {
             }
         }
         for i in wake {
-            // Quem bloqueou via `Sleep`/`select` (modo parede) mantém o
-            // eax que o handler preparou (Sleep é void, SleepEx já
-            // devolve 258, select devolve 0): WAIT_TIMEOUT é só para
-            // waits de verdade (WaitForSingleObject e afins).
+            // Quem bloqueou via `Sleep`/`select` mantém o eax que o
+            // handler preparou (Sleep é void, SleepEx já devolve 258,
+            // select devolve 0): WAIT_TIMEOUT é só para waits.
             let sleep_wait = self.threads[i].wait_handle == Self::SLEEP_WAIT_HANDLE;
-            let t = &mut self.threads[i];
-            t.state = 0;
-            t.wait_handle = 0;
-            t.wait_deadline_micros = 0;
-            if !sleep_wait {
-                t.regs.eax = 0x102; // WAIT_TIMEOUT
-                                    // Thread única: os regs vivos são `self.regs`, não os
-                                    // salvos — sem isto o WFSO com timeout devolveria
-                                    // WAIT_OBJECT_0 mesmo tendo esperado o tempo todo.
-                                    // Só no modo parede: no determinístico o comportamento
-                                    // atual é o que os controles de regressão conhecem.
-                if self.wallclock && i == self.cur_thread && self.threads.len() <= 1 {
+            if sleep_wait {
+                Self::clear_wait(&mut self.threads[i]);
+            } else {
+                // Thread única: os regs vivos são `self.regs` — sem
+                // isto o wait com timeout devolveria o preset mesmo
+                // tendo esperado o tempo todo (vale nos dois modos;
+                // o preset agora é WAIT_FAILED, não mais 0).
+                self.wake_thread_with(i, 0x102); // WAIT_TIMEOUT
+                if i == self.cur_thread && self.threads.len() <= 1 {
                     self.regs.eax = 0x102;
                 }
             }
@@ -5102,7 +5384,10 @@ impl Machine {
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
-        let mut slice = 0u64;
+        // Fatia do escalonador em INSTRUÇÕES guest executadas (não
+        // iterações de despacho — sob JIT uma iteração é uma cadeia
+        // inteira; ACHADO-020 THR-2).
+        let mut slice_start = 0u64;
         let mut last_status = 0u64;
         let mut last_di_poll = 0u64;
         let mut last_mouse_poll = 0u64;
@@ -5205,13 +5490,39 @@ impl Machine {
                     }
                 }
             }
-            // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
-            slice += 1;
-            if slice >= THREAD_SLICE && self.threads.len() > 1 {
-                slice = 0;
-                self.thread_yield = true;
+            // Time-slicing: cede a vez ao fim de cada fatia de
+            // instruções, ponderada pela prioridade da thread corrente
+            // (ACHADO-032: TIME_CRITICAL roda fatia maior, IDLE menor).
+            if self.threads.len() > 1 {
+                let prio = self
+                    .threads
+                    .get(self.cur_thread)
+                    .map(|t| t.priority)
+                    .unwrap_or(0);
+                let quantum =
+                    ((THREAD_SLICE as i64 * (20 + prio as i64)) / 20).max(1_000) as u64;
+                if executed.saturating_sub(slice_start) >= quantum {
+                    slice_start = executed;
+                    self.thread_yield = true;
+                }
             }
             self.schedule_threads();
+            // APC entregue ao acordar de wait alertável: roda na
+            // thread dona, num limite de instrução (ACHADO-033).
+            if self
+                .threads
+                .get(self.cur_thread)
+                .map(|t| t.apc_pending_delivery)
+                .unwrap_or(false)
+            {
+                self.threads[self.cur_thread].apc_pending_delivery = false;
+                self.deliver_apcs_now();
+            }
+            // Timers de user32 vencidos: posta WM_TIMER (coalesced)
+            // na fila da thread dona (ACHADO-034).
+            if !self.user_timers.is_empty() {
+                self.fire_user_timers();
+            }
             if let Some(t0) = seg_t0 {
                 self.prof_pre_schedcall_ns += t0.elapsed().as_nanos() as u64 * 1024;
             }
@@ -6145,11 +6456,31 @@ impl Machine {
                         self.prof_interp_glue_samples += 1;
                     }
                 }
+                Ok(StepResult::Raise(exc)) => {
+                    // Exceção de CPU (#DE/int3/#UD) -> SEH do guest
+                    // (ACHADO-007). Não tratada: processo termina com
+                    // o código da exceção, como no Windows.
+                    self.fault_eip = exc.faulting_eip;
+                    let info: &[u32] = if exc.code == 0xC000_0005 {
+                        &[0, exc.address]
+                    } else {
+                        &[]
+                    };
+                    if self.handle_cpu_exception(exc.code, info) {
+                        executed += 1;
+                        continue;
+                    }
+                    return Ok(StepResult::Exit(exc.code));
+                }
                 Ok(StepResult::HleCall) => {
-                    // `int3`/`int 0x2D`: sem convenção definida ainda.
-                    return Err(EmuError::Internal(
-                        "int3 encontrado sem handler (M3 não usa)".into(),
-                    ));
+                    // `int 0x2D` (serviço de debug): trata como
+                    // breakpoint p/ o SEH; sem handler, termina.
+                    self.fault_eip = self.regs.eip;
+                    if self.handle_cpu_exception(0x8000_0003, &[]) {
+                        executed += 1;
+                        continue;
+                    }
+                    return Ok(StepResult::Exit(0x8000_0003));
                 }
                 Ok(other) => {
                     if self.trace || self.hle_trace {
@@ -6268,14 +6599,19 @@ impl Machine {
                             );
                         }
                     }
-                    // Antes de desistir, tenta o despacho SEH (o Windows real
-                    // manteria o jogo vivo capturando o fault no `__try`).
-                    if std::env::var("EMU_SEH").is_ok()
-                        && matches!(e, EmuError::MemoryFault { .. })
-                        && self.dispatch_exception(0xC000_0005)
-                    {
-                        executed += 1;
-                        continue;
+                    // Despacho SEH sempre ligado (ACHADO-007: o gate
+                    // EMU_SEH nunca era setado no device). AV com
+                    // ExceptionInformation = [read/write/DEP, endereço].
+                    if let EmuError::MemoryFault { address, kind } = e {
+                        let kind_code = match kind {
+                            emu_api::error::MemAccess::Read => 0,
+                            emu_api::error::MemAccess::Write => 1,
+                            emu_api::error::MemAccess::Execute => 8,
+                        };
+                        if self.handle_cpu_exception(0xC000_0005, &[kind_code, address]) {
+                            executed += 1;
+                            continue;
+                        }
                     }
                     // Modo tolerante (`EMU_TOLERATE_FAULT`): pula a instrução que
                     // faltou e segue, simulando o `__except` do jogo.
@@ -7538,14 +7874,122 @@ impl Machine {
     }
 
     /// Abre (ou cria) uma chave de registro.
-    pub fn registry_open_impl(&mut self, path: &str, _create: bool) -> u32 {
-        // Reutiliza handle existente para o mesmo caminho.
-        if let Some((h, _)) = self.registry_handles.iter().find(|(_, p)| p == path) {
+    /// Inicializa chaves conhecidas a partir da seed e carrega a
+    /// persistência (se `registry_path` definido) por cima dela.
+    fn init_registry(&mut self) {
+        let keys: Vec<String> = self.registry.keys().cloned().collect();
+        for k in keys {
+            // chave do valor = caminho\valor; registra os prefixos.
+            if let Some(pos) = k.rfind('\\') {
+                self.registry_add_key(&k[..pos]);
+            }
+        }
+        self.registry_add_key("software");
+        if let Some(path) = self.registry_path.clone() {
+            self.registry_load(&path);
+        }
+    }
+
+    /// Define o arquivo de persistência e carrega o que houver nele
+    /// (JNI: diretório gravável do jogo; CLI: EMU_REGISTRY_FILE).
+    pub fn set_registry_path(&mut self, path: std::path::PathBuf) {
+        self.registry_load(&path);
+        self.registry_path = Some(path);
+    }
+
+    fn registry_add_key(&mut self, path: &str) {
+        let path = path.trim_matches('\\').to_ascii_lowercase();
+        if path.is_empty() {
+            return;
+        }
+        let mut cur = String::new();
+        for part in path.split('\\') {
+            if !cur.is_empty() {
+                cur.push('\\');
+            }
+            cur.push_str(part);
+            self.registry_keys.insert(cur.clone());
+        }
+    }
+
+    fn registry_key_exists(&self, path: &str) -> bool {
+        let path = path.trim_matches('\\').to_ascii_lowercase();
+        if path.is_empty() {
+            return true;
+        }
+        if self.registry_keys.contains(&path) {
+            return true;
+        }
+        // Valor ou subchave sob o caminho também prova existência.
+        let prefix = format!("{path}\\");
+        self.registry.keys().any(|k| k.starts_with(&prefix))
+            || self.registry_keys.iter().any(|k| k.starts_with(&prefix))
+    }
+
+    fn registry_load(&mut self, path: &std::path::Path) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts.as_slice() {
+                ["K", key] => self.registry_add_key(key),
+                ["V", key, ty, hex] => {
+                    let ty: u32 = ty.parse().unwrap_or(1);
+                    let bytes: Vec<u8> = (0..hex.len())
+                        .step_by(2)
+                        .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                        .collect();
+                    let key = key.to_ascii_lowercase();
+                    if let Some(pos) = key.rfind('\\') {
+                        self.registry_add_key(&key[..pos]);
+                    }
+                    self.registry.insert(key, (ty, bytes));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn registry_save(&self) {
+        let Some(path) = &self.registry_path else {
+            return;
+        };
+        let mut out = String::new();
+        let mut keys: Vec<&String> = self.registry_keys.iter().collect();
+        keys.sort();
+        for k in keys {
+            out.push_str(&format!("K\t{k}\n"));
+        }
+        let mut vals: Vec<(&String, &(u32, Vec<u8>))> = self.registry.iter().collect();
+        vals.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, (ty, bytes)) in vals {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            out.push_str(&format!("V\t{k}\t{ty}\t{hex}\n"));
+        }
+        // Escrita atômica simples: tmp + rename no mesmo diretório.
+        let tmp = path.with_extension("dat.tmp");
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// Abre uma chave: com `create=false`, chave ausente devolve 0
+    /// (o handler traduz para ERROR_FILE_NOT_FOUND — ACHADO-037).
+    pub fn registry_open_impl(&mut self, path: &str, create: bool) -> u32 {
+        let path = path.trim_matches('\\').to_ascii_lowercase();
+        if create {
+            self.registry_add_key(&path);
+            self.registry_save();
+        } else if !self.registry_key_exists(&path) {
+            return 0;
+        }
+        if let Some((h, _)) = self.registry_handles.iter().find(|(_, p)| *p == path) {
             return *h;
         }
         let h = self.next_reg_handle;
         self.next_reg_handle += 4;
-        self.registry_handles.push((h, path.to_string()));
+        self.registry_handles.push((h, path));
         h
     }
 
@@ -7566,6 +8010,12 @@ impl Machine {
     /// Tenta despachar uma exceção com `code` pelos handlers SEH instalados
     /// (cadeia `fs:[0]`). Devolve `true` se um handler capturou.
     fn dispatch_exception(&mut self, code: u32) -> bool {
+        self.dispatch_exception_info(code, &[])
+    }
+
+    /// Como `dispatch_exception`, com `ExceptionInformation` completo
+    /// no EXCEPTION_RECORD (ACHADO-007: AV leva [read/write, endereço]).
+    fn dispatch_exception_info(&mut self, code: u32, info: &[u32]) -> bool {
         let fsb = self.regs.fs_base;
         let mut seh = match self.mem.read_u32(fsb) {
             Ok(v) if v != 0xFFFF_FFFF && v != 0 => v,
@@ -7582,7 +8032,10 @@ impl Machine {
                 let _ = self.mem.write_u32(exc + 4, 0);
                 let _ = self.mem.write_u32(exc + 8, 0);
                 let _ = self.mem.write_u32(exc + 12, self.fault_eip);
-                let _ = self.mem.write_u32(exc + 16, 0);
+                let _ = self.mem.write_u32(exc + 16, info.len().min(15) as u32);
+                for (i, v) in info.iter().take(15).enumerate() {
+                    let _ = self.mem.write_u32(exc + 20 + (i as u32) * 4, *v);
+                }
                 // Zera o CONTEXT inteiro num unico write (179 writes de
                 // 4 bytes pagavam verificacao de pagina por palavra).
                 static ZEROS: [u8; 0x2cc] = [0u8; 0x2cc];
@@ -7669,6 +8122,62 @@ impl Machine {
         }
         false
     }
+
+    /// Caminho completo de uma exceção de CPU/memória (ACHADO-007):
+    /// cadeia SEH -> filtro unhandled -> não tratada (`false`).
+    /// Guarda anti-loop: o mesmo (eip, código) re-despachado >16×
+    /// seguidas sem progresso vira não tratada (filtro que devolve
+    /// CONTINUE_EXECUTION sem corrigir a causa).
+    fn handle_cpu_exception(&mut self, code: u32, info: &[u32]) -> bool {
+        let eip = self.fault_eip;
+        if self.seh_redispatch.0 == eip && self.seh_redispatch.1 == code {
+            self.seh_redispatch.2 += 1;
+            if self.seh_redispatch.2 > 16 {
+                if self.seh_trace {
+                    eprintln!("[seh] loop de re-dispatch em {eip:#x} code={code:#x}");
+                }
+                return false;
+            }
+        } else {
+            self.seh_redispatch = (eip, code, 1);
+        }
+        if self.dispatch_exception_info(code, info) {
+            return true;
+        }
+        // UnhandledExceptionFilter do guest, se instalado.
+        let filter = self.unhandled_filter;
+        if filter != 0 {
+            let base = self.regs.esp.wrapping_sub(0x800) & !0xF;
+            let exc = base;
+            let ctx = exc + 0x40;
+            let ptrs = ctx + 0x2cc;
+            let _ = self.mem.write_u32(exc, code);
+            let _ = self.mem.write_u32(exc + 4, 0);
+            let _ = self.mem.write_u32(exc + 8, 0);
+            let _ = self.mem.write_u32(exc + 12, self.fault_eip);
+            let _ = self.mem.write_u32(exc + 16, info.len().min(15) as u32);
+            for (i, v) in info.iter().take(15).enumerate() {
+                let _ = self.mem.write_u32(exc + 20 + (i as u32) * 4, *v);
+            }
+            static ZEROS: [u8; 0x2cc] = [0u8; 0x2cc];
+            let _ = self.mem.write(ctx, &ZEROS);
+            let _ = self.mem.write_u32(ctx + 0xB8, self.regs.eip);
+            let _ = self.mem.write_u32(ctx + 0xC4, self.regs.esp);
+            let _ = self.mem.write_u32(ptrs, exc);
+            let _ = self.mem.write_u32(ptrs + 4, ctx);
+            if let Ok(ret) = <Self as HleContext>::call_guest(self, filter, &[ptrs]) {
+                // EXCEPTION_CONTINUE_EXECUTION (-1): retoma.
+                if ret == 0xFFFF_FFFF {
+                    let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
+                    if new_eip != 0 {
+                        self.regs.eip = new_eip;
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 fn optional_dir(pe: &emu_pe::PeFile) -> EmuResult<usize> {
@@ -7690,6 +8199,388 @@ fn read_cstr(d: &[u8], o: usize) -> String {
     };
     let end = tail.iter().take(256).position(|&b| b == 0).unwrap_or(0);
     String::from_utf8_lossy(&tail[..end]).into_owned()
+}
+
+// ---- Fase 2: helpers internos (waits/sync/CS/APC/mensagens/timers) ----
+
+impl Machine {
+    /// O objeto está sinalizado para `tid`? (sem adquirir)
+    fn object_signaled(&self, handle: u32, tid: u32) -> bool {
+        if let Some(t) = self.threads.iter().find(|t| t.handle == handle) {
+            return t.state == 2;
+        }
+        if let Some(o) = self.sync_objects.iter().find(|o| o.handle == handle) {
+            return match o.kind {
+                0 => o.count > 0,
+                2 => o.owner.is_none() || o.owner == Some(tid),
+                _ => o.count != 0,
+            };
+        }
+        // Handle desconhecido (arquivo/COM/processo): sinalizado,
+        // compatibilidade histórica do WaitForSingleObject.
+        handle != 0
+    }
+
+    /// Adquire o objeto para `tid`: 0=ok, 1=ok abandonado, -1=não
+    /// sinalizado. Pressupõe `object_signaled` quando chamado em lote.
+    fn acquire_object(&mut self, handle: u32, tid: u32) -> i32 {
+        if self.threads.iter().any(|t| t.handle == handle) {
+            return if self.object_signaled(handle, tid) {
+                0
+            } else {
+                -1
+            };
+        }
+        let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) else {
+            return if handle != 0 { 0 } else { -1 };
+        };
+        match o.kind {
+            0 => {
+                if o.count > 0 {
+                    o.count -= 1;
+                    0
+                } else {
+                    -1
+                }
+            }
+            2 => {
+                if o.owner == Some(tid) {
+                    o.recursion += 1;
+                    0
+                } else if o.owner.is_none() {
+                    o.owner = Some(tid);
+                    o.recursion = 1;
+                    o.count = 0;
+                    if o.abandoned {
+                        o.abandoned = false;
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    -1
+                }
+            }
+            _ => {
+                if o.count != 0 {
+                    if !o.manual_reset {
+                        o.count = 0;
+                    }
+                    0
+                } else {
+                    -1
+                }
+            }
+        }
+    }
+
+    /// Avalia um wait (sem bloquear): `Some(resultado)` se satisfeito
+    /// (já adquirindo), `None` se deve bloquear/timeout.
+    fn try_satisfy_wait(
+        &mut self,
+        tid: u32,
+        handles: &[u32],
+        wait_all: bool,
+        msg_mask: Option<u32>,
+        queue: &std::collections::VecDeque<(u32, u32, u32, u32)>,
+    ) -> Option<u32> {
+        if let Some(mask) = msg_mask {
+            if queue.iter().any(|&(_, msg, _, _)| Self::msg_matches_qs(msg, mask)) {
+                return Some(handles.len() as u32); // WAIT_OBJECT_0 + n
+            }
+        }
+        if handles.is_empty() {
+            return None;
+        }
+        if wait_all {
+            if handles.iter().all(|&h| self.object_signaled(h, tid)) {
+                let mut abandoned = false;
+                for &h in handles {
+                    if self.acquire_object(h, tid) == 1 {
+                        abandoned = true;
+                    }
+                }
+                return Some(if abandoned { 0x80 } else { 0 });
+            }
+            return None;
+        }
+        for (i, &h) in handles.iter().enumerate() {
+            if self.object_signaled(h, tid) {
+                let r = self.acquire_object(h, tid);
+                if r >= 0 {
+                    return Some(if r == 1 {
+                        0x80 + i as u32 // WAIT_ABANDONED_0+i
+                    } else {
+                        i as u32 // WAIT_OBJECT_0+i
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Classe QS_* de uma mensagem casa com a máscara do MsgWait?
+    fn msg_matches_qs(msg: u32, mask: u32) -> bool {
+        if mask == 0 {
+            return false;
+        }
+        // QS_ALLINPUT = QS_INPUT | QS_POSTMESSAGE | QS_TIMER |
+        // QS_PAINT | QS_HOTKEY (0x04FF na prática dos jogos).
+        let class = match msg {
+            0x0100..=0x0108 => 0x0001, // QS_KEY
+            0x0200 => 0x0002,          // QS_MOUSEMOVE
+            0x0201..=0x020E => 0x0004, // QS_MOUSEBUTTON
+            0x0113 => 0x0010,          // QS_TIMER
+            0x000F => 0x0020,          // QS_PAINT
+            0x0312 => 0x0080,          // QS_HOTKEY
+            _ => 0x0008,               // QS_POSTMESSAGE
+        };
+        mask & class != 0 || mask & 0x0100 != 0 && class == 0x0008
+    }
+
+    /// Fila de mensagens de uma thread (principal = `msg_queue`).
+    fn queue_of(&self, idx: usize) -> &std::collections::VecDeque<(u32, u32, u32, u32)> {
+        if idx == 0 {
+            &self.msg_queue
+        } else {
+            &self.threads[idx].msg_queue
+        }
+    }
+
+    fn queue_of_mut(
+        &mut self,
+        idx: usize,
+    ) -> &mut std::collections::VecDeque<(u32, u32, u32, u32)> {
+        if idx == 0 {
+            &mut self.msg_queue
+        } else {
+            &mut self.threads[idx].msg_queue
+        }
+    }
+
+    /// Reavalia todas as threads bloqueadas em wait de objetos e
+    /// acorda as satisfeitas (adquirindo por elas). Chamado quando
+    /// algo sinaliza: release, pulse, término de thread, PostMessage.
+    fn wake_satisfied_waiters(&mut self) {
+        for idx in 0..self.threads.len() {
+            if self.threads[idx].state != 1
+                || self.threads[idx].cs_wait.is_some()
+                || self.threads[idx].pending_get_msg.is_some()
+                || self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE
+            {
+                continue;
+            }
+            let tid = self.threads[idx].tid;
+            let handles = self.threads[idx].wait_handles.clone();
+            let wait_all = self.threads[idx].wait_all;
+            let mask = self.threads[idx].wait_msg_mask;
+            if handles.is_empty() && mask.is_none() {
+                continue;
+            }
+            let queue = self.queue_of(idx).clone();
+            if let Some(result) = self.try_satisfy_wait(tid, &handles, wait_all, mask, &queue) {
+                self.wake_thread_with(idx, result);
+            }
+        }
+    }
+
+    /// Entrega os APCs da thread corrente agora (call_guest por APC).
+    fn deliver_apcs_now(&mut self) -> bool {
+        if self.cur_thread >= self.threads.len() {
+            return false;
+        }
+        let apcs = std::mem::take(&mut self.threads[self.cur_thread].apc_queue);
+        let ran = !apcs.is_empty();
+        for (routine, args) in apcs {
+            if routine != 0 {
+                let _ = <Self as HleContext>::call_guest(self, routine, &args);
+            }
+        }
+        ran
+    }
+
+    /// Acorda o primeiro waiter de uma CS liberada, transferindo a posse.
+    fn cs_wake_next(&mut self, addr: u32) {
+        let waiter = self
+            .threads
+            .iter()
+            .position(|t| t.state == 1 && t.cs_wait == Some(addr));
+        if let Some(idx) = waiter {
+            let tid = self.threads[idx].tid;
+            if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                if cs.owner.is_some() {
+                    return;
+                }
+                cs.owner = Some(tid);
+                cs.recursion = 1;
+            }
+            Self::clear_wait(&mut self.threads[idx]);
+        }
+    }
+
+    /// Dispara WM_TIMER vencidos (coalesced: no máx. 1 pendente por
+    /// (hwnd,id) na fila da dona; reagenda a partir de agora).
+    fn fire_user_timers(&mut self) {
+        let now = self.now_micros();
+        let mut due: Vec<(u32, u32, u32, u32)> = Vec::new(); // hwnd,id,func,owner
+        for t in self.user_timers.iter_mut() {
+            if now >= t.next_deadline_micros {
+                due.push((t.hwnd, t.id, t.func, t.owner_thread));
+                t.next_deadline_micros =
+                    now.saturating_add((t.elapse_ms.max(1) as u64) * 1000);
+            }
+        }
+        for (hwnd, id, func, owner) in due {
+            if func != 0 {
+                // TIMERPROC: chamado direto (stdcall hwnd,msg,id,time).
+                let _ = <Self as HleContext>::call_guest(
+                    self,
+                    func,
+                    &[hwnd, 0x0113, id, (now / 1000) as u32],
+                );
+                continue;
+            }
+            let idx = self
+                .threads
+                .iter()
+                .position(|t| t.handle == owner)
+                .unwrap_or(0);
+            let already = self
+                .queue_of(idx)
+                .iter()
+                .any(|&(h, m, wp, _)| h == hwnd && m == 0x0113 && wp == id);
+            if !already {
+                self.queue_of_mut(idx)
+                    .push_back((hwnd, 0x0113, id, 0));
+                self.wake_msg_waiters(idx);
+            }
+        }
+    }
+
+    /// Acorda waiters de mensagem (MsgWait/GetMessage) da thread `idx`
+    /// se a fila dela satisfaz o que esperam.
+    fn wake_msg_waiters(&mut self, idx: usize) {
+        if idx >= self.threads.len() || self.threads[idx].state != 1 {
+            return;
+        }
+        if let Some((msg_ptr, hwnd_filter, min, max)) = self.threads[idx].pending_get_msg {
+            if let Some(pos) = self
+                .queue_of(idx)
+                .iter()
+                .position(|&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd_filter, min, max))
+            {
+                let (hwnd, message, wparam, lparam) =
+                    self.queue_of_mut(idx).remove(pos).unwrap();
+                if msg_ptr != 0 {
+                    let _ = self.mem.write_u32(msg_ptr, hwnd);
+                    let _ = self.mem.write_u32(msg_ptr + 4, message);
+                    let _ = self.mem.write_u32(msg_ptr + 8, wparam);
+                    let _ = self.mem.write_u32(msg_ptr + 12, lparam);
+                    let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                    let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                    let _ = self.mem.write_u32(msg_ptr + 24, 0);
+                }
+                let result = if message == 0x0012 { 0 } else { 1 }; // WM_QUIT
+                self.wake_thread_with(idx, result);
+            }
+            return;
+        }
+        if self.threads[idx].wait_msg_mask.is_some() {
+            self.wake_satisfied_waiters();
+        }
+    }
+
+    /// Filtro de Peek/GetMessage: hwnd (0 = qualquer; -1 = só
+    /// thread-messages hwnd 0) e faixa [min,max] (0,0 = todas).
+    /// WM_QUIT ignora a faixa, como no Windows.
+    fn msg_filter_match(hwnd: u32, msg: u32, hwnd_filter: u32, min: u32, max: u32) -> bool {
+        if hwnd_filter == 0xFFFF_FFFF {
+            if hwnd != 0 {
+                return false;
+            }
+        } else if hwnd_filter != 0 && hwnd != hwnd_filter {
+            return false;
+        }
+        if msg == 0x0012 {
+            return true; // WM_QUIT
+        }
+        if min == 0 && max == 0 {
+            return true;
+        }
+        msg >= min && msg <= max
+    }
+
+    /// Posta na fila da thread dona do hwnd (ou principal) e acorda
+    /// quem esperava mensagem nela.
+    fn post_msg_routed(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
+        let owner = self.hwnd_owners.get(&hwnd).copied().unwrap_or(0);
+        let idx = self
+            .threads
+            .iter()
+            .position(|t| t.handle == owner)
+            .unwrap_or(0);
+        self.queue_of_mut(idx).push_back((hwnd, msg, wparam, lparam));
+        self.wake_msg_waiters(idx);
+    }
+}
+
+// ---- Fase 2: coerência de views de file mapping (ACHADO-036) ----
+
+impl Machine {
+    /// Propaga uma view para o backing (arquivo ou mapping anônimo).
+    fn sync_view_to_backing(&mut self, view: &FileView) {
+        let mut buf = vec![0u8; view.len as usize];
+        if self.mem.read(view.addr, &mut buf).is_err() {
+            return;
+        }
+        if view.file_handle != 0 {
+            let _ = self.files.write_at(view.file_handle, view.offset, &buf);
+            let _ = self.files.flush(view.file_handle);
+        } else if let Some(backing) = self.anon_mappings.get_mut(&view.mapping) {
+            let off = view.offset as usize;
+            if off < backing.len() {
+                let end = (off + buf.len()).min(backing.len());
+                backing[off..end].copy_from_slice(&buf[..end - off]);
+            }
+        }
+    }
+
+    /// Todas as views de um arquivo -> arquivo (antes de Read/Close).
+    fn sync_views_of_file(&mut self, handle: u32) {
+        let views: Vec<FileView> = self
+            .file_views
+            .iter()
+            .filter(|v| v.file_handle == handle)
+            .cloned()
+            .collect();
+        for v in &views {
+            self.sync_view_to_backing(v);
+        }
+    }
+
+    /// Arquivo -> views (depois de WriteFile no mesmo handle).
+    fn refresh_views_of_file(&mut self, handle: u32) {
+        let views: Vec<FileView> = self
+            .file_views
+            .iter()
+            .filter(|v| v.file_handle == handle)
+            .cloned()
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        let Some(data) = self.files.read_all(handle) else {
+            return;
+        };
+        for v in &views {
+            let off = v.offset as usize;
+            if off >= data.len() {
+                continue;
+            }
+            let end = (off + v.len as usize).min(data.len());
+            let _ = self.mem.write(v.addr, &data[off..end]);
+        }
+    }
 }
 
 impl HleContext for Machine {
@@ -7809,6 +8700,18 @@ impl HleContext for Machine {
         Machine::dispatch_exception(self, code)
     }
 
+    fn dispatch_exception_ex(&mut self, code: u32, info: &[u32]) -> bool {
+        self.handle_cpu_exception(code, info)
+    }
+
+    fn set_unhandled_filter(&mut self, filter: u32) -> u32 {
+        std::mem::replace(&mut self.unhandled_filter, filter)
+    }
+
+    fn unhandled_filter(&self) -> u32 {
+        self.unhandled_filter
+    }
+
     fn wndproc(&self) -> Address {
         self.wndproc
     }
@@ -7822,7 +8725,9 @@ impl HleContext for Machine {
     }
 
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
-        self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+        // Roteia para a fila da thread dona do hwnd (ACHADO-034);
+        // hwnd sem dona conhecida vai para a principal.
+        self.post_msg_routed(hwnd, msg, wparam, lparam);
     }
 
     fn cursor_pos(&self) -> Option<(i32, i32)> {
@@ -7834,13 +8739,124 @@ impl HleContext for Machine {
     }
 
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.pop_front()
+        let idx = self.cur_thread.min(self.threads.len().saturating_sub(1));
+        self.queue_of_mut(idx).pop_front()
     }
 
     /// Peek não-destrutivo O(1) (o default do trait drena e re-enfileira,
     /// O(n) por Peek — o loop do RenderWare dá Peek a cada frame).
     fn peek_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.front().copied()
+        self.queue_of(self.cur_thread).front().copied()
+    }
+
+    fn pop_msg_filtered(
+        &mut self,
+        hwnd: u32,
+        min: u32,
+        max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let idx = self.cur_thread;
+        let pos = self
+            .queue_of(idx)
+            .iter()
+            .position(|&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd, min, max))?;
+        self.queue_of_mut(idx).remove(pos)
+    }
+
+    fn peek_msg_filtered(
+        &mut self,
+        hwnd: u32,
+        min: u32,
+        max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        self.queue_of(self.cur_thread)
+            .iter()
+            .find(|&&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd, min, max))
+            .copied()
+    }
+
+    fn msg_queue_len(&self) -> usize {
+        self.queue_of(self.cur_thread).len()
+    }
+
+    fn block_for_message(&mut self, msg_ptr: u32, hwnd: u32, min: u32, max: u32) -> u32 {
+        // Thread única: ninguém pode postar — WM_NULL + yield, o
+        // comportamento histórico que mantém o loop do jogo vivo.
+        if self.threads.len() <= 1 {
+            if msg_ptr != 0 {
+                let main_hwnd = self.main_hwnd;
+                let _ = self.mem.write_u32(msg_ptr, main_hwnd);
+                let _ = self.mem.write_u32(msg_ptr + 4, 0); // WM_NULL
+                let _ = self.mem.write_u32(msg_ptr + 8, 0);
+                let _ = self.mem.write_u32(msg_ptr + 12, 0);
+                let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                let _ = self.mem.write_u32(msg_ptr + 24, 0);
+            }
+            self.thread_yield = true;
+            return 1;
+        }
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.pending_get_msg = Some((msg_ptr, hwnd, min, max));
+            t.wait_handle = 0;
+            t.wait_handles.clear();
+            t.wait_deadline_micros = 0;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.thread_yield = true;
+        1 // preset; wake preenche struct + retorno (0 se WM_QUIT)
+    }
+
+    fn set_user_timer(&mut self, hwnd: u32, id: u32, elapse_ms: u32, func: u32) -> u32 {
+        let owner = self.current_thread_handle();
+        let id = if id != 0 {
+            id
+        } else if hwnd != 0 {
+            // SetTimer com hwnd e id 0: o Windows usa o id dado (0 é
+            // válido com hwnd); mantemos 0 p/ o WM_TIMER casar.
+            0
+        } else {
+            let id = self.next_user_timer_id;
+            self.next_user_timer_id += 1;
+            id
+        };
+        let deadline = self
+            .now_micros()
+            .saturating_add((elapse_ms.max(1) as u64) * 1000);
+        if let Some(t) = self
+            .user_timers
+            .iter_mut()
+            .find(|t| t.hwnd == hwnd && t.id == id && t.owner_thread == owner)
+        {
+            t.elapse_ms = elapse_ms;
+            t.func = func;
+            t.next_deadline_micros = deadline;
+        } else {
+            self.user_timers.push(UserTimer {
+                hwnd,
+                id,
+                elapse_ms,
+                func,
+                owner_thread: owner,
+                next_deadline_micros: deadline,
+            });
+        }
+        id
+    }
+
+    fn kill_user_timer(&mut self, hwnd: u32, id: u32) -> bool {
+        let before = self.user_timers.len();
+        self.user_timers
+            .retain(|t| !(t.hwnd == hwnd && t.id == id));
+        self.user_timers.len() != before
+    }
+
+    fn register_hwnd_owner(&mut self, hwnd: u32) {
+        if hwnd != 0 {
+            let owner = self.current_thread_handle();
+            self.hwnd_owners.insert(hwnd, owner);
+        }
     }
 
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
@@ -7883,12 +8899,31 @@ impl HleContext for Machine {
     }
 
     fn spawn_thread(&mut self, entry: Address, arg: Address) -> Address {
+        self.spawn_thread_ex(entry, arg, 0, false).0
+    }
+
+    fn spawn_thread_ex(
+        &mut self,
+        entry: Address,
+        arg: Address,
+        stack_size: u32,
+        suspended: bool,
+    ) -> (Address, u32) {
         let handle = self.next_thread_handle;
         self.next_thread_handle += 4;
-        // Aloca uma pilha para a thread numa região própria (0x0100_0000),
-        // longe do heap (0x2000_0000) e da pilha principal (0x0020_0000).
-        let stack = self.alloc_thread_stack();
-        let stack_top = stack.wrapping_add(THREAD_STACK_SIZE);
+        let tid = self.next_tid;
+        self.next_tid += 4;
+        // dwStackSize honrado (ACHADO-032): mínimo de 64 KiB, alinhado
+        // a página, teto de 16 MiB (reserva razoável p/ engines).
+        let size = if stack_size == 0 {
+            THREAD_STACK_SIZE
+        } else {
+            stack_size
+                .clamp(64 * 1024, 16 * 1024 * 1024)
+                .next_multiple_of(0x1000)
+        };
+        let stack = self.alloc_thread_stack_sized(size);
+        let stack_top = stack.wrapping_add(size);
         // Sentinela de fim de thread (endereço especial detectado pelo escalonador).
         let sentinel: u32 = 0xDEAD_1000;
         // Layout da pilha como se o sistema tivesse feito `push arg; call entry`:
@@ -7898,7 +8933,9 @@ impl HleContext for Machine {
         let _ = self.mem.write_u32(stack_top.wrapping_sub(4), sentinel);
         // TEB próprio da thread: a cadeia SEH (`fs:[0]`) e `fs:[0x18]` são
         // por-thread; compartilhar um único TEB corrompe a SEH entre threads.
+        // [TEB+0x24] carrega o TID real desta thread.
         let teb = self.alloc_thread_teb();
+        let _ = self.mem.write_u32(teb + 0x24, tid);
         let mut regs = emu_api::cpu::Registers::default();
         regs.esp = stack_top.wrapping_sub(4);
         regs.ebp = regs.esp;
@@ -7906,20 +8943,116 @@ impl HleContext for Machine {
         regs.fs_base = teb;
         regs.fs = 0x3B;
         regs.cs = 0x1B;
-        self.threads.push(ThreadCtx {
-            handle,
-            regs,
-            state: 0,
-            suspend_count: 0,
-            stack_base: stack,
-            sentinel,
-            wait_handle: 0,
-            wait_deadline_micros: 0,
-            wait_blocked_at_switch: 0,
-            last_ran_at_switch: 0,
-            teb,
-        });
-        handle
+        let mut t = ThreadCtx::new(handle, tid, regs, teb);
+        t.stack_base = stack;
+        t.stack_size = size;
+        t.sentinel = sentinel;
+        if suspended {
+            // CREATE_SUSPENDED: nasce parada até ResumeThread.
+            t.suspend_count = 1;
+        }
+        self.threads.push(t);
+        (handle, tid)
+    }
+
+    fn current_thread_id(&self) -> u32 {
+        self.cur_tid()
+    }
+
+    fn current_thread_handle(&self) -> u32 {
+        self.threads
+            .get(self.cur_thread)
+            .map(|t| t.handle)
+            .unwrap_or(0)
+    }
+
+    fn thread_id_of(&self, handle: u32) -> Option<u32> {
+        if handle == 0xFFFF_FFFE {
+            return Some(self.cur_tid());
+        }
+        self.threads
+            .iter()
+            .find(|t| t.handle == handle)
+            .map(|t| t.tid)
+    }
+
+    fn exit_current_thread(&mut self, code: u32) {
+        // ExitThread termina SÓ a thread corrente (ACHADO-032). Se é a
+        // principal e não há outras, o processo acaba (como no
+        // Windows: a última thread saindo encerra o processo).
+        let idx = self.cur_thread;
+        if idx >= self.threads.len() {
+            self.exit_code = Some(code);
+            return;
+        }
+        self.threads[idx].exit_code = Some(code);
+        let handle = self.threads[idx].handle;
+        let others_alive = self
+            .threads
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != idx && t.state != 2);
+        self.thread_terminated(handle);
+        if !others_alive {
+            self.exit_code = Some(code);
+        }
+        self.thread_yield = true;
+    }
+
+    fn terminate_thread(&mut self, handle: u32, code: u32) -> bool {
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].exit_code = Some(code);
+        let h = self.threads[idx].handle;
+        let was_cur = idx == self.cur_thread;
+        self.thread_terminated(h);
+        if was_cur {
+            self.thread_yield = true;
+        }
+        true
+    }
+
+    fn thread_exit_code(&self, handle: u32) -> Option<Option<u32>> {
+        let t = if handle == 0xFFFF_FFFE {
+            self.threads.get(self.cur_thread)
+        } else {
+            self.threads.iter().find(|t| t.handle == handle)
+        }?;
+        if t.state == 2 {
+            Some(Some(t.exit_code.unwrap_or(0)))
+        } else {
+            Some(None)
+        }
+    }
+
+    fn set_thread_priority(&mut self, handle: u32, prio: i32) -> bool {
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].priority = prio.clamp(-15, 15);
+        true
+    }
+
+    fn get_thread_priority(&self, handle: u32) -> Option<i32> {
+        let t = if handle == 0xFFFF_FFFE {
+            self.threads.get(self.cur_thread)
+        } else {
+            self.threads.iter().find(|t| t.handle == handle)
+        }?;
+        Some(t.priority)
     }
 
     fn request_yield(&mut self) {
@@ -7927,13 +9060,7 @@ impl HleContext for Machine {
     }
 
     fn block_current_thread(&mut self, handle: u32) {
-        if let Some(t) = self.threads.get_mut(self.cur_thread) {
-            t.state = 1;
-            t.wait_handle = handle;
-            // Bloqueio sem timeout: não carrega deadline velha.
-            t.wait_deadline_micros = 0;
-        }
-        self.thread_yield = true;
+        self.block_current_thread_timeout(handle, 0xFFFF_FFFF);
     }
 
     fn block_current_thread_timeout(&mut self, handle: u32, timeout_ms: u32) {
@@ -7942,11 +9069,13 @@ impl HleContext for Machine {
         let deadline = if timeout_ms == 0xFFFF_FFFF {
             0
         } else {
-            self.now_micros().saturating_add(timeout_ms as u64 * 1000)
+            self.now_micros()
+                .saturating_add(timeout_ms as u64 * 1000)
         };
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
             t.wait_handle = handle;
+            t.wait_handles = vec![handle];
             t.wait_deadline_micros = deadline;
             t.wait_blocked_at_switch = self.sched_switches;
         }
@@ -7982,6 +9111,7 @@ impl HleContext for Machine {
                 let deadline = self.now_micros().saturating_add(micros);
                 if let Some(t) = self.threads.get_mut(self.cur_thread) {
                     t.state = 1;
+                    t.wait_alertable = self.next_sleep_alertable;
                     t.wait_handle = Self::SLEEP_WAIT_HANDLE;
                     t.wait_deadline_micros = deadline;
                     t.wait_blocked_at_switch = self.sched_switches;
@@ -8016,6 +9146,7 @@ impl HleContext for Machine {
             let deadline = self.now_micros().saturating_add(capped);
             if let Some(t) = self.threads.get_mut(self.cur_thread) {
                 t.state = 1;
+                t.wait_alertable = self.next_sleep_alertable;
                 t.wait_handle = Self::SLEEP_WAIT_HANDLE;
                 t.wait_deadline_micros = deadline;
                 t.wait_blocked_at_switch = self.sched_switches;
@@ -8026,6 +9157,9 @@ impl HleContext for Machine {
     }
 
     fn thread_state(&self, handle: u32) -> Option<u8> {
+        if handle == 0xFFFF_FFFE {
+            return self.threads.get(self.cur_thread).map(|t| t.state);
+        }
         self.threads
             .iter()
             .find(|t| t.handle == handle)
@@ -8033,24 +9167,46 @@ impl HleContext for Machine {
     }
 
     fn thread_terminated(&mut self, handle: u32) {
-        if let Some(t) = self.threads.iter_mut().find(|t| t.handle == handle) {
-            t.state = 2;
-        }
-        // Acorda quem esperava por ele.
-        let wake: Vec<u32> = self
+        let tid = self
             .threads
             .iter()
-            .filter(|t| t.state == 1 && t.wait_handle == handle)
-            .map(|t| t.handle)
-            .collect();
-        for h in wake {
-            if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                t.state = 0;
-                t.wait_handle = 0;
-                // Não está mais esperando: a deadline não vale mais.
-                t.wait_deadline_micros = 0;
+            .find(|t| t.handle == handle)
+            .map(|t| t.tid);
+        if let Some(t) = self.threads.iter_mut().find(|t| t.handle == handle) {
+            t.state = 2;
+            Self::clear_wait(t);
+            t.state = 2;
+        }
+        if let Some(tid) = tid {
+            // Mutexes da morta ficam abandonados (ACHADO-033): o
+            // próximo waiter recebe WAIT_ABANDONED e vira dono.
+            for o in self.sync_objects.iter_mut() {
+                if o.kind == 2 && o.owner == Some(tid) {
+                    o.owner = None;
+                    o.recursion = 0;
+                    o.count = 1;
+                    o.abandoned = true;
+                }
+            }
+            // CriticalSections da morta são liberadas e o primeiro
+            // waiter de cada uma assume (no Windows a CS de thread
+            // morta é comportamento indefinido; liberar é o útil).
+            let cs_addrs: Vec<u32> = self
+                .critical_sections
+                .iter()
+                .filter(|(_, cs)| cs.owner == Some(tid))
+                .map(|(a, _)| *a)
+                .collect();
+            for addr in cs_addrs {
+                if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                    cs.owner = None;
+                    cs.recursion = 0;
+                }
+                self.cs_wake_next(addr);
             }
         }
+        // Acorda quem esperava por ela (reavaliando o conjunto WFMO).
+        self.wake_satisfied_waiters();
     }
 
     fn suspend_thread(&mut self, handle: u32) -> u32 {
@@ -8096,16 +9252,21 @@ impl HleContext for Machine {
         prev
     }
 
-    fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32 {
+    fn create_sync(&mut self, kind: u8, initial: i32, max: i32) -> u32 {
         let handle = self.next_sync_handle;
         self.next_sync_handle += 4;
+        let max_count = if max > 0 { max } else { i32::MAX };
         self.sync_objects.push(SyncObject {
             handle,
             kind,
-            count: initial,
+            count: initial.clamp(0, max_count),
             // Eventos criados por aqui são manual-reset (o comportamento
             // histórico — ver `create_event` para o auto-reset).
             manual_reset: true,
+            max_count,
+            owner: None,
+            recursion: 0,
+            abandoned: false,
         });
         handle
     }
@@ -8116,8 +9277,33 @@ impl HleContext for Machine {
         self.sync_objects.push(SyncObject {
             handle,
             kind: 1,
-            count: initial,
+            count: if initial != 0 { 1 } else { 0 },
             manual_reset,
+            max_count: 1,
+            owner: None,
+            recursion: 0,
+            abandoned: false,
+        });
+        handle
+    }
+
+    fn create_mutex_owned(&mut self, initial_owner: bool) -> u32 {
+        let handle = self.next_sync_handle;
+        self.next_sync_handle += 4;
+        let (count, owner, recursion) = if initial_owner {
+            (0, Some(self.cur_tid()), 1)
+        } else {
+            (1, None, 0)
+        };
+        self.sync_objects.push(SyncObject {
+            handle,
+            kind: 2,
+            count,
+            manual_reset: true,
+            max_count: 1,
+            owner,
+            recursion,
+            abandoned: false,
         });
         handle
     }
@@ -8129,38 +9315,23 @@ impl HleContext for Machine {
             .map(|o| o.count)
     }
 
+    fn sync_kind(&self, handle: u32) -> Option<u8> {
+        self.sync_objects
+            .iter()
+            .find(|o| o.handle == handle)
+            .map(|o| o.kind)
+    }
+
     fn try_acquire_sync(&mut self, handle: u32) -> bool {
-        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
-            match o.kind {
-                // Semáforo e mutex: consomem uma unidade (ficam não sinalizados).
-                0 | 2 => {
-                    if o.count > 0 {
-                        o.count -= 1;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                // Evento manual-reset: sinalizado permanece sinalizado.
-                // Evento auto-reset: o sinal é consumido por quem adquire
-                // (um único waiter — como no Windows; sem isto o padrão
-                // de streaming do DirectSound, que usa eventos auto-reset,
-                // veria o mesmo disparo para sempre).
-                _ => {
-                    if o.count != 0 {
-                        if !o.manual_reset {
-                            o.count = 0;
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-            }
-        } else {
-            // Handle desconhecido (ex.: thread já terminada) = sinalizado.
-            true
+        self.try_acquire_sync_ex(handle) >= 0
+    }
+
+    fn try_acquire_sync_ex(&mut self, handle: u32) -> i32 {
+        if self.sync_count(handle).is_none() {
+            return -2;
         }
+        let tid = self.cur_tid();
+        self.acquire_object(handle, tid)
     }
 
     fn reset_sync(&mut self, handle: u32) -> bool {
@@ -8177,52 +9348,236 @@ impl HleContext for Machine {
     }
 
     fn release_sync(&mut self, handle: u32, n: i32) -> bool {
+        let Some(pos) = self.sync_objects.iter().position(|o| o.handle == handle) else {
+            return false;
+        };
+        match self.sync_objects[pos].kind {
+            0 => {
+                // Semáforo com teto (ACHADO-033): exceder o máximo
+                // falha sem mudar a contagem.
+                if n <= 0 {
+                    return false;
+                }
+                let o = &mut self.sync_objects[pos];
+                if o.count.saturating_add(n) > o.max_count {
+                    return false;
+                }
+                o.count += n;
+            }
+            2 => {
+                // Mutex: só a dona libera, uma recursão por vez.
+                let tid = self.cur_tid();
+                let o = &mut self.sync_objects[pos];
+                if o.owner != Some(tid) {
+                    return false;
+                }
+                o.recursion = o.recursion.saturating_sub(1);
+                if o.recursion == 0 {
+                    o.owner = None;
+                    o.count = 1;
+                }
+            }
+            _ => {
+                // Evento: sinaliza (auto-reset acorda um waiter via
+                // reavaliação, que consome o sinal ao adquirir).
+                self.sync_objects[pos].count = 1;
+            }
+        }
+        self.wake_satisfied_waiters();
+        true
+    }
+
+    fn pulse_event(&mut self, handle: u32) -> bool {
+        let Some(pos) = self.sync_objects.iter().position(|o| o.handle == handle) else {
+            return false;
+        };
+        if self.sync_objects[pos].kind != 1 {
+            return false;
+        }
+        // Sinaliza, acorda quem pode ser satisfeito e reseta na mesma
+        // operação: quem não acordou não vê sinal depois.
+        self.sync_objects[pos].count = 1;
+        self.wake_satisfied_waiters();
         if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
-            // Evento auto-reset: o sinal pertence a (no máximo) um waiter.
-            // Se há alguém bloqueado nele, acorda só o primeiro e consome
-            // o sinal (count = 0) — no modelo cooperativo, acordar É a
-            // aquisição: o `WaitForSingleObject` bloqueado já retornou
-            // `WAIT_OBJECT_0` quando bloqueou. Sem waiter, o sinal fica
-            // guardado (count = 1) até o próximo `Wait` consumir.
-            // (Manual-reset, semáforo e mutex mantêm o comportamento
-            // antigo: sinalizam e acordam todos os waiters.)
-            if o.kind == 1 && !o.manual_reset {
-                let waiter = self
-                    .threads
-                    .iter()
-                    .find(|t| t.state == 1 && t.wait_handle == handle)
-                    .map(|t| t.handle);
-                if let Some(h) = waiter {
-                    o.count = 0;
-                    if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                        t.state = 0;
-                        t.wait_handle = 0;
-                    }
-                } else {
-                    o.count = o.count.saturating_add(n.max(1));
-                }
-                return true;
-            }
-            o.count = o.count.saturating_add(n.max(1));
-            // Acorda threads bloqueadas neste handle.
-            let waiters: Vec<u32> = self
+            o.count = 0;
+        }
+        true
+    }
+
+    fn wait_for_objects(
+        &mut self,
+        handles: &[u32],
+        wait_all: bool,
+        timeout_ms: u32,
+        alertable: bool,
+        msg_wake_mask: Option<u32>,
+    ) -> u32 {
+        // Wait alertável com APC pendente: entrega e devolve
+        // WAIT_IO_COMPLETION (antes de testar os objetos).
+        if alertable
+            && self
                 .threads
-                .iter()
-                .filter(|t| t.state == 1 && t.wait_handle == handle)
-                .map(|t| t.handle)
-                .collect();
-            for h in waiters {
-                if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                    t.state = 0;
-                    t.wait_handle = 0;
-                    // Não está mais esperando: a deadline não vale mais.
-                    t.wait_deadline_micros = 0;
-                }
+                .get(self.cur_thread)
+                .map(|t| !t.apc_queue.is_empty())
+                .unwrap_or(false)
+        {
+            self.deliver_apcs_now();
+            return 0xC0; // WAIT_IO_COMPLETION
+        }
+        let tid = self.cur_tid();
+        let queue = self.queue_of(self.cur_thread).clone();
+        if let Some(result) =
+            self.try_satisfy_wait(tid, handles, wait_all, msg_wake_mask, &queue)
+        {
+            return result;
+        }
+        if timeout_ms == 0 {
+            return 0x102; // WAIT_TIMEOUT (poll)
+        }
+        // Bloqueia: preset WAIT_FAILED, corrigido ao acordar
+        // (sinalização, timeout ou anti-deadlock honesto).
+        let deadline = if timeout_ms == 0xFFFF_FFFF {
+            0
+        } else {
+            self.now_micros()
+                .saturating_add(timeout_ms as u64 * 1000)
+        };
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.wait_handle = handles.first().copied().unwrap_or(0);
+            t.wait_handles = handles.to_vec();
+            t.wait_all = wait_all;
+            t.wait_alertable = alertable;
+            t.wait_msg_mask = msg_wake_mask;
+            t.wait_deadline_micros = deadline;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.thread_yield = true;
+        0xFFFF_FFFF // WAIT_FAILED (preset)
+    }
+
+    fn queue_user_apc_args(&mut self, routine: u32, thread: u32, args: &[u32]) -> bool {
+        let idx = if thread == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == thread)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].apc_queue.push((routine, args.to_vec()));
+        // Se a alvo está em wait alertável, acorda com
+        // WAIT_IO_COMPLETION; a rotina roda quando ela for escalonada.
+        if self.threads[idx].state == 1 && self.threads[idx].wait_alertable {
+            self.threads[idx].apc_pending_delivery = true;
+            self.wake_thread_with(idx, 0xC0);
+        }
+        true
+    }
+
+    fn deliver_apcs(&mut self) -> bool {
+        self.deliver_apcs_now()
+    }
+
+    fn sleep_alertable(&mut self, timeout_ms: u32) -> u32 {
+        if self
+            .threads
+            .get(self.cur_thread)
+            .map(|t| !t.apc_queue.is_empty())
+            .unwrap_or(false)
+        {
+            self.deliver_apcs_now();
+            return 0xC0; // WAIT_IO_COMPLETION
+        }
+        if timeout_ms == 0 {
+            return 258; // WAIT_TIMEOUT
+        }
+        if timeout_ms == 0xFFFF_FFFF {
+            // Bloqueia até um APC chegar (preset WAIT_TIMEOUT p/ o
+            // anti-deadlock; o APC acorda com WAIT_IO_COMPLETION).
+            if let Some(t) = self.threads.get_mut(self.cur_thread) {
+                t.state = 1;
+                t.wait_handle = Self::SLEEP_WAIT_HANDLE;
+                t.wait_handles.clear();
+                t.wait_alertable = true;
+                t.wait_deadline_micros = 0;
+                t.wait_blocked_at_switch = self.sched_switches;
             }
+            self.thread_yield = true;
+            return 258;
+        }
+        self.next_sleep_alertable = true;
+        self.advance_clock(timeout_ms as u64 * 1000);
+        self.next_sleep_alertable = false;
+        self.request_yield();
+        258 // WAIT_TIMEOUT (APC no meio acorda com 0xC0 nos regs salvos)
+    }
+
+    fn cs_init(&mut self, addr: u32) {
+        self.critical_sections.insert(
+            addr,
+            CsState {
+                owner: None,
+                recursion: 0,
+            },
+        );
+    }
+
+    fn cs_try_enter(&mut self, addr: u32) -> bool {
+        let tid = self.cur_tid();
+        let cs = self.critical_sections.entry(addr).or_insert(CsState {
+            owner: None,
+            recursion: 0,
+        });
+        if cs.owner.is_none() || cs.owner == Some(tid) {
+            cs.owner = Some(tid);
+            cs.recursion += 1;
             true
         } else {
             false
         }
+    }
+
+    fn cs_enter(&mut self, addr: u32) {
+        if self.cs_try_enter(addr) {
+            return;
+        }
+        // Outra thread é dona: bloqueia até o Leave transferir a posse.
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.cs_wait = Some(addr);
+            t.wait_handle = 0;
+            t.wait_handles.clear();
+            t.wait_deadline_micros = 0;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.thread_yield = true;
+    }
+
+    fn cs_leave(&mut self, addr: u32) {
+        let tid = self.cur_tid();
+        let freed = if let Some(cs) = self.critical_sections.get_mut(&addr) {
+            if cs.owner != Some(tid) {
+                return; // Leave de não-dona: ignorado (anti-deadlock)
+            }
+            cs.recursion = cs.recursion.saturating_sub(1);
+            if cs.recursion == 0 {
+                cs.owner = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if freed {
+            self.cs_wake_next(addr);
+        }
+    }
+
+    fn cs_delete(&mut self, addr: u32) {
+        self.critical_sections.remove(&addr);
     }
 
     fn named_object_exists(&self, name: &str) -> bool {
@@ -8392,6 +9747,22 @@ impl HleContext for Machine {
                 }
                 match step_res {
                     Ok(StepResult::Continue) => {}
+                    Ok(StepResult::Raise(exc)) => {
+                        // SEH também dentro de call_guest (ACHADO-007).
+                        self.fault_eip = exc.faulting_eip;
+                        if !self.handle_cpu_exception(exc.code, &[]) {
+                            self.regs.eip = saved_eip;
+                            self.regs.esp = saved_esp;
+                            self.regs.ebp = saved_ebp;
+                            self.regs.ebx = saved_ebx;
+                            self.regs.esi = saved_esi;
+                            self.regs.edi = saved_edi;
+                            return Err(EmuError::Internal(format!(
+                                "exceção não tratada em call_guest: {:#010x}",
+                                exc.code
+                            )));
+                        }
+                    }
                     Ok(other) => {
                         self.regs.eip = saved_eip;
                         self.regs.esp = saved_esp;
@@ -8404,6 +9775,18 @@ impl HleContext for Machine {
                         )));
                     }
                     Err(e) => {
+                        // AV dentro da chamada: SEH antes de desistir.
+                        if let EmuError::MemoryFault { address, kind } = e {
+                            let kind_code = match kind {
+                                emu_api::error::MemAccess::Read => 0,
+                                emu_api::error::MemAccess::Write => 1,
+                                emu_api::error::MemAccess::Execute => 8,
+                            };
+                            self.fault_eip = cur_eip;
+                            if self.handle_cpu_exception(0xC000_0005, &[kind_code, address]) {
+                                continue;
+                            }
+                        }
                         // Diagnóstico: imprime o rastro de EIPs do render.
                         if std::env::var("EMU_GUEST_TRACE").is_ok() {
                             let n = self.recent_eips.len();
@@ -8473,76 +9856,220 @@ impl HleContext for Machine {
         }
         self.files.open(path, create, create, truncate)
     }
+
+    fn file_open_ex(
+        &mut self,
+        path: &str,
+        access: u32,
+        share: u32,
+        create: bool,
+        truncate: bool,
+    ) -> Result<u32, u32> {
+        // dwShareMode honesto (ACHADO-036): conflito com abertura
+        // existente do mesmo caminho -> ERROR_SHARING_VIOLATION (32).
+        let norm = path.replace('/', "\\").to_ascii_lowercase();
+        let want_read = access & 0x8000_0001 != 0;
+        let want_write = access & 0x4000_0002 != 0;
+        for (_, p, a, sh) in &self.open_file_shares {
+            if *p != norm {
+                continue;
+            }
+            let ex_read = a & 0x8000_0001 != 0;
+            let ex_write = a & 0x4000_0002 != 0;
+            // FILE_SHARE_READ=1, FILE_SHARE_WRITE=2.
+            if (ex_write && share & 2 == 0)
+                || (want_write && sh & 2 == 0)
+                || (ex_read && share & 1 == 0)
+                || (want_read && sh & 1 == 0)
+            {
+                return Err(32); // ERROR_SHARING_VIOLATION
+            }
+        }
+        // Ativação .stream também neste caminho (mesmo gatilho).
+        let h = self.file_open(path, create, truncate);
+        // file_open abre write=create; se pediram escrita sem criar
+        // (OPEN_EXISTING+GENERIC_WRITE) o handle acima veio só-leitura
+        // no host — reabre com escrita quando necessário.
+        let h = if want_write && !create {
+            if h != 0 {
+                self.files.close(h);
+            }
+            self.files.open(path, true, false, truncate)
+        } else {
+            h
+        };
+        if h == 0 {
+            return Err(2); // ERROR_FILE_NOT_FOUND
+        }
+        self.open_file_shares.push((h, norm, access, share));
+        Ok(h)
+    }
+
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
+        // Escritas na view aparecem no ReadFile (coerência).
+        self.sync_views_of_file(handle);
         self.files.read(handle, max)
     }
     fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
+        self.sync_views_of_file(handle);
         self.files.read_all(handle)
     }
     fn file_mapping_create(&mut self, handle: u32) -> u32 {
-        if self.files.read_all(handle).is_none() {
-            return 0;
-        }
-        let h = self.next_mapping;
-        self.next_mapping += 1;
-        self.file_mappings.insert(h, handle);
-        h
+        self.file_mapping_create_ex(handle, 0)
     }
-    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
-        let Some(handle) = self.file_mappings.get(&mapping).copied() else {
-            return 0;
-        };
+    fn file_mapping_create_ex(&mut self, handle: u32, size: u64) -> u32 {
+        let h = self.next_mapping;
+        if handle == 0xFFFF_FFFF {
+            // Mapping anônimo (pagefile): backing próprio.
+            if size == 0 || size > 512 * 1024 * 1024 {
+                return 0;
+            }
+            self.next_mapping += 1;
+            self.anon_mappings.insert(h, vec![0u8; size as usize]);
+            self.mapping_sizes.insert(h, size);
+            return h;
+        }
+        self.sync_views_of_file(handle);
         let Some(data) = self.files.read_all(handle) else {
             return 0;
         };
-        let off = offset as usize;
-        if off > data.len() {
+        let size = if size == 0 { data.len() as u64 } else { size };
+        if size > data.len() as u64 {
+            // Mapping maior que o arquivo estende o arquivo (Windows).
+            let _ = self.files.write_at(handle, size - 1, &[0]);
+        }
+        self.next_mapping += 1;
+        self.file_mappings.insert(h, handle);
+        self.mapping_sizes.insert(h, size);
+        h
+    }
+    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
+        self.file_mapping_view_ex(mapping, offset as u64, len as u64)
+    }
+    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64) -> u32 {
+        let (data, file_handle) = if let Some(handle) = self.file_mappings.get(&mapping).copied()
+        {
+            self.sync_views_of_file(handle);
+            match self.files.read_all(handle) {
+                Some(d) => (d, handle),
+                None => return 0,
+            }
+        } else if self.anon_mappings.contains_key(&mapping) {
+            // Views anônimas existentes propagam antes de reler.
+            let views: Vec<FileView> = self
+                .file_views
+                .iter()
+                .filter(|v| v.mapping == mapping)
+                .cloned()
+                .collect();
+            for v in &views {
+                self.sync_view_to_backing(v);
+            }
+            match self.anon_mappings.get(&mapping) {
+                Some(b) => (b.clone(), 0),
+                None => return 0,
+            }
+        } else {
+            return 0;
+        };
+        let map_size = self
+            .mapping_sizes
+            .get(&mapping)
+            .copied()
+            .unwrap_or(data.len() as u64);
+        if offset >= map_size && map_size != 0 {
             return 0;
         }
-        let end = if len == 0 {
-            data.len()
+        let view_len = if len == 0 {
+            map_size.saturating_sub(offset)
         } else {
-            (off + len as usize).min(data.len())
+            len
         };
-        let slice = data[off..end].to_vec();
-        let addr = self.guest_alloc(slice.len().max(1) as u32, 16);
+        if view_len == 0 || view_len > 512 * 1024 * 1024 {
+            return 0;
+        }
+        let addr = self.guest_alloc(view_len as u32, 16);
         if addr == 0 {
             return 0;
         }
-        if self.mem.write(addr, &slice).is_ok() {
-            self.file_views.push((addr, mapping, slice.len() as u32));
-            addr
-        } else {
-            0
+        let off = offset as usize;
+        let avail = data.len().saturating_sub(off).min(view_len as usize);
+        if avail > 0 && self.mem.write(addr, &data[off..off + avail]).is_err() {
+            self.guest_free(addr);
+            return 0;
         }
+        if (avail as u64) < view_len {
+            let zeros = vec![0u8; (view_len as usize) - avail];
+            let _ = self.mem.write(addr + avail as u32, &zeros);
+        }
+        self.file_views.push(FileView {
+            addr,
+            mapping,
+            file_handle,
+            offset,
+            len: view_len as u32,
+        });
+        addr
     }
     fn file_mapping_unview(&mut self, addr: u32) -> bool {
-        self.file_views.retain(|v| v.0 != addr);
+        let Some(pos) = self.file_views.iter().position(|v| v.addr == addr) else {
+            return false;
+        };
+        let view = self.file_views.remove(pos);
+        // Propaga e LIBERA a memória da view (antes vazava).
+        self.sync_view_to_backing(&view);
+        self.guest_free(addr);
+        true
+    }
+    fn file_mapping_flush_view(&mut self, addr: u32) -> bool {
+        let Some(view) = self.file_views.iter().find(|v| v.addr == addr).cloned() else {
+            return false;
+        };
+        self.sync_view_to_backing(&view);
         true
     }
     fn file_write(&mut self, handle: u32, data: &[u8]) -> usize {
-        self.files.write(handle, data).unwrap_or(0)
+        // View primeiro (não perder escrita da view), depois o
+        // WriteFile, e a view reflete o resultado.
+        self.sync_views_of_file(handle);
+        let n = self.files.write(handle, data).unwrap_or(0);
+        self.refresh_views_of_file(handle);
+        n
     }
     fn file_seek(&mut self, handle: u32, dist: i64, method: u32) -> Option<u32> {
         self.files.seek(handle, dist, method)
+    }
+    fn file_seek64(&mut self, handle: u32, dist: i64, method: u32) -> Option<u64> {
+        self.files.seek64(handle, dist, method)
     }
     fn file_tell(&mut self, handle: u32) -> Option<u32> {
         self.files.tell(handle)
     }
     fn file_size(&mut self, handle: u32) -> Option<u32> {
+        self.sync_views_of_file(handle);
         self.files.size(handle)
+    }
+    fn file_size64(&mut self, handle: u32) -> Option<u64> {
+        self.sync_views_of_file(handle);
+        self.files.size64(handle)
     }
     fn file_set_end(&mut self, handle: u32) -> bool {
         self.files.set_end(handle)
     }
     fn file_flush(&mut self, handle: u32) -> bool {
+        self.sync_views_of_file(handle);
         self.files.flush(handle)
     }
     fn file_close(&mut self, handle: u32) -> bool {
+        self.sync_views_of_file(handle);
+        self.open_file_shares.retain(|(h, _, _, _)| *h != handle);
         self.files.close(handle)
     }
     fn file_attributes(&self, path: &str) -> u32 {
         self.files.attributes(path)
+    }
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.files.exists(path)
     }
     fn file_metadata(&self, path: &str) -> Option<(u32, u32, u32)> {
         self.files.metadata_of(path)
@@ -8579,25 +10106,134 @@ impl HleContext for Machine {
     fn registry_close(&mut self, handle: u32) {
         self.registry_handles.retain(|(h, _)| *h != handle);
     }
-    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
-        let path = self
-            .registry_handles
-            .iter()
-            .find(|(h, _)| *h == handle)
-            .map(|(_, p)| p.clone())?;
-        let key = format!("{path}\\{}", name.to_ascii_lowercase());
-        self.registry.get(&key).cloned()
-    }
-    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
-        if let Some(path) = self
-            .registry_handles
+    fn registry_handle_path(&self, handle: u32) -> Option<String> {
+        self.registry_handles
             .iter()
             .find(|(h, _)| *h == handle)
             .map(|(_, p)| p.clone())
-        {
+    }
+    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
+        let path = self.registry_handle_path(handle)?;
+        let key = if name.is_empty() {
+            format!("{path}\\")
+        } else {
+            format!("{path}\\{}", name.to_ascii_lowercase())
+        };
+        self.registry.get(&key).cloned()
+    }
+    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
+        if let Some(path) = self.registry_handle_path(handle) {
+            self.registry_add_key(&path);
             let key = format!("{path}\\{}", name.to_ascii_lowercase());
             self.registry.insert(key, (ty, data));
+            self.registry_save();
         }
+    }
+    fn registry_enum_value(
+        &mut self,
+        handle: u32,
+        index: u32,
+    ) -> Option<(String, u32, Vec<u8>)> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = format!("{path}\\");
+        let mut vals: Vec<(String, u32, Vec<u8>)> = self
+            .registry
+            .iter()
+            .filter_map(|(k, (ty, data))| {
+                let rest = k.strip_prefix(&prefix)?;
+                // Valor direto da chave (sem subchave no meio).
+                if rest.contains('\\') {
+                    None
+                } else {
+                    Some((rest.to_string(), *ty, data.clone()))
+                }
+            })
+            .collect();
+        vals.sort_by(|a, b| a.0.cmp(&b.0));
+        vals.into_iter().nth(index as usize)
+    }
+    fn registry_enum_key(&mut self, handle: u32, index: u32) -> Option<String> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}\\")
+        };
+        let mut subs: Vec<String> = Vec::new();
+        for k in &self.registry_keys {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                if !rest.is_empty() {
+                    let first = rest.split('\\').next().unwrap_or(rest).to_string();
+                    if !subs.contains(&first) {
+                        subs.push(first);
+                    }
+                }
+            }
+        }
+        subs.sort();
+        subs.into_iter().nth(index as usize)
+    }
+    fn registry_delete_value(&mut self, handle: u32, name: &str) -> bool {
+        let Some(path) = self.registry_handle_path(handle) else {
+            return false;
+        };
+        let key = format!("{path}\\{}", name.to_ascii_lowercase());
+        let removed = self.registry.remove(&key).is_some();
+        if removed {
+            self.registry_save();
+        }
+        removed
+    }
+    fn registry_delete_key(&mut self, handle: u32, sub: &str) -> u32 {
+        let Some(path) = self.registry_handle_path(handle) else {
+            return 6; // ERROR_INVALID_HANDLE
+        };
+        let target = if sub.is_empty() {
+            path.clone()
+        } else if path.is_empty() {
+            sub.trim_matches('\\').to_ascii_lowercase()
+        } else {
+            format!("{path}\\{}", sub.trim_matches('\\').to_ascii_lowercase())
+        };
+        if !self.registry_key_exists(&target) {
+            return 2; // ERROR_FILE_NOT_FOUND
+        }
+        let prefix = format!("{target}\\");
+        // Com subchaves: ERROR_ACCESS_DENIED, como no Windows.
+        if self
+            .registry_keys
+            .iter()
+            .any(|k| k.starts_with(&prefix))
+        {
+            return 5;
+        }
+        self.registry.retain(|k, _| !k.starts_with(&prefix));
+        self.registry_keys.remove(&target);
+        self.registry_save();
+        0
+    }
+    fn registry_query_info(&mut self, handle: u32) -> Option<(u32, u32)> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = format!("{path}\\");
+        let mut subs: Vec<String> = Vec::new();
+        for k in &self.registry_keys {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                let first = rest.split('\\').next().unwrap_or(rest).to_string();
+                if !subs.contains(&first) {
+                    subs.push(first);
+                }
+            }
+        }
+        let values = self
+            .registry
+            .keys()
+            .filter(|k| {
+                k.strip_prefix(&prefix)
+                    .map(|rest| !rest.contains('\\'))
+                    .unwrap_or(false)
+            })
+            .count();
+        Some((subs.len() as u32, values as u32))
     }
 
     fn load_library(&mut self, name: &str) -> u32 {
