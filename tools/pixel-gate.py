@@ -192,7 +192,11 @@ def run_case(name, case, exe, emu, out_dir):
     shot = out_dir / f"{name}.png"
     log = out_dir / f"{name}.log"
     shot.unlink(missing_ok=True)
-    env = dict(os.environ)
+    # Nenhum EMU_* herdado pode vazar para o run: qualquer um deles
+    # (EMU_POKE, EMU_JIT, EMU_WINDOW, EMU_CMDLINE, ...) mudaria a
+    # receita determinística. Só entram os que o gate define e os
+    # que o próprio caso define no baseline.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMU_")}
     env.update(
         EMU_VULKAN="1",
         EMU_BUDGET=str(case["budget"]),
@@ -200,12 +204,6 @@ def run_case(name, case, exe, emu, out_dir):
         EMU_STATUS_EVERY=str(case.get("status_every", 50_000_000)),
     )
     env.update(case.get("env", {}))
-    # Variáveis que mudariam a receita determinística não podem vazar
-    # do ambiente de quem chama (exceto as que o próprio caso define).
-    for var in ("EMU_CMDLINE", "EMU_AUTOENTER", "EMU_MOUSE_SCRIPT",
-                "EMU_KEY_SCRIPT", "EMU_SCREENSHOT_EVERY"):
-        if var not in case.get("env", {}):
-            env.pop(var, None)
     print(f"== {name}: {exe} budget={case['budget']} env={case.get('env', {})} ==")
     with open(log, "wb") as fh:
         r = subprocess.run([str(emu), "run", str(exe)], cwd=ROOT, env=env,
@@ -250,6 +248,10 @@ def main():
     if args.check_image and len(args.case) > 1:
         print("erro: --check-image só com um --case", file=sys.stderr)
         return 2
+    if args.check_image and args.update_baseline:
+        print("erro: --check-image não atualiza baseline; rode o caso",
+              file=sys.stderr)
+        return 2
 
     if args.check_image:
         name = args.case[0]
@@ -267,6 +269,7 @@ def main():
         return 2
 
     all_ok = True
+    pending_updates = []
     for name in args.case:
         case = cases[name]
         exe = (args.exe or os.environ.get(f"PIXEL_GATE_{name.upper()}_EXE")
@@ -292,15 +295,25 @@ def main():
             print(f"baseline {name}: {case['nonblack_pct']:.2f}% -> {pct:.2f}%"
                   + "".join(f", {k} {case.get(k)} -> {counters[k]}"
                             for k in ("frames", "draws") if k in counters))
-            case["nonblack_pct"] = round(pct, 2)
-            for k in ("frames", "draws"):
-                if k in counters:
-                    case[k] = counters[k]
+            # Só aplica/grava no fim, se TODOS os casos mediram: um
+            # caso sem screenshot não pode deixar baseline parcial
+            # nem "atualizado" com sucesso.
+            pending_updates.append((case, pct, counters))
             continue
         all_ok = check_pct(name, case, pct) and all_ok
         all_ok = check_counters(name, case, counters) and all_ok
 
     if args.update_baseline:
+        if not all_ok:
+            print("erro: --update-baseline abortado: caso(s) sem "
+                  "screenshot; baseline NÃO foi alterado",
+                  file=sys.stderr)
+            return 1
+        for case, pct, counters in pending_updates:
+            case["nonblack_pct"] = round(pct, 2)
+            for k in ("frames", "draws"):
+                if k in counters:
+                    case[k] = counters[k]
         with open(BASELINE_PATH, "w", encoding="utf-8") as fh:
             json.dump(baseline, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
