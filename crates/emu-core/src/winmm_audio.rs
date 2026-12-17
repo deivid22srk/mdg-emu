@@ -26,7 +26,7 @@
 //! Fase 5): após um load, handles waveOut/MCI da trajetória
 //! descartada podem não corresponder ao estado restaurado.
 
-use emu_api::hle::{HleContext, MciDevice, WaveOutDevice};
+use emu_api::hle::{HleContext, MciDevice, WaveOutDevice, WavePending};
 use emu_api::EmuResult;
 
 use crate::Machine;
@@ -271,9 +271,13 @@ pub fn wave_out_unprepare_header(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 pub fn wave_out_write(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // waveOutWrite(hwo, pwh, cbwh): enfileira o buffer; ele toca na
-    // posição da fila (fim do buffer anterior ou agora, o que for
-    // depois) e o WHDR_DONE chega pelo `poll` no fim virtual dele.
+    // waveOutWrite(hwo, pwh, cbwh): enfileira o buffer com as
+    // amostras decodificadas RETIDAS na fila do dispositivo. Quem
+    // empurra ao mixer é o `poll`, só a parte já vencida na linha
+    // do tempo virtual e nunca durante pausa — empurrar tudo aqui
+    // (como antes) fazia o áudio tocar durante `waveOutPause` e
+    // buffers escritos na pausa soarem na hora errada, sem como
+    // recolher amostras já misturadas.
     let (hwo, pwh) = (ctx.arg32(0)?, ctx.arg32(1)?);
     if pwh == 0 {
         return Ok(INVALPARAM);
@@ -284,8 +288,23 @@ pub fn wave_out_write(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if hdr_flags & WHDR_PREPARED == 0 {
         return Ok(WAVERR_UNPREPARED);
     }
+    // Decodifica antes de emprestar o estado (precisa do formato).
+    let (channels, bits, volume) = {
+        let Some(dev) = wave_dev(ctx, hwo) else {
+            return Ok(INVALHANDLE);
+        };
+        (dev.channels, dev.bits, dev.volume)
+    };
+    let samples = if data_ptr != 0 && data_len > 0 {
+        let len = (data_len as usize).min(8 * 1024 * 1024);
+        let mut raw = vec![0u8; len];
+        let _ = ctx.memory_read_buf(data_ptr, &mut raw);
+        decode_pcm(&raw, channels, bits, volume)
+    } else {
+        Vec::new()
+    };
     let now = ctx.now_micros();
-    let (rate, channels, bits, volume, start_us, end_us) = {
+    {
         let Some(dev) = wave_dev(ctx, hwo) else {
             return Ok(INVALHANDLE);
         };
@@ -296,32 +315,36 @@ pub fn wave_out_write(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             0
         };
         let dur_us = frames.saturating_mul(1_000_000) / dev.rate.max(1) as u64;
-        let start = if dev.pause_start_us.is_some() {
-            dev.queued_until_us.max(now)
+        // Início na linha do tempo do dispositivo: fim da fila, ou
+        // agora se a fila esgotou. Pausado com fila vazia: congela
+        // no instante da pausa (o restart desloca p/ o instante da
+        // retomada) — nunca "agora", que já passou quando retomar.
+        let start = if dev.pending.is_empty() {
+            match dev.pause_start_us {
+                Some(pause_start) => pause_start,
+                None => now,
+            }
         } else {
             dev.queued_until_us.max(now)
         };
-        if dev.epoch_us.is_none() || start > dev.queued_until_us {
-            // Fila nova (a anterior esgotou): a posição recomeça aqui.
-            if dev.pending.is_empty() {
-                dev.epoch_us = Some(start);
+        if dev.pending.is_empty() {
+            // Fila nova: a posição recomeça aqui. Pausado, a época é
+            // recuada do total pausado p/ a posição ficar 0 na pausa.
+            dev.epoch_us = Some(start.saturating_sub(dev.paused_total_us));
+            if dev.pause_start_us.is_none() {
                 dev.paused_total_us = 0;
+                dev.epoch_us = Some(start);
             }
         }
         let end = start + dur_us;
         dev.queued_until_us = end;
-        dev.pending.push((pwh, end));
-        (dev.rate, dev.channels, dev.bits, dev.volume, start, end)
-    };
-    let _ = end_us;
-    if data_ptr != 0 && data_len > 0 && emu_audio::has_global_sink() {
-        let len = (data_len as usize).min(8 * 1024 * 1024);
-        let mut raw = vec![0u8; len];
-        let _ = ctx.memory_read_buf(data_ptr, &mut raw);
-        let samples = decode_pcm(&raw, channels, bits, volume);
-        if !samples.is_empty() {
-            emu_audio::mixer_push(&samples, rate, channels, 0, start_us);
-        }
+        dev.pending.push(WavePending {
+            hdr: pwh,
+            start_us: start,
+            end_us: end,
+            samples,
+            released_frames: 0,
+        });
     }
     ctx.memory_write_u32(pwh + 16, (hdr_flags | WHDR_INQUEUE) & !WHDR_DONE)?;
     Ok(NOERROR)
@@ -391,7 +414,8 @@ pub fn wave_out_restart(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         dev.paused_total_us += paused;
         dev.queued_until_us += paused;
         for p in dev.pending.iter_mut() {
-            p.1 += paused;
+            p.start_us += paused;
+            p.end_us += paused;
         }
     }
     Ok(NOERROR)
@@ -406,7 +430,11 @@ pub fn wave_out_reset(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(INVALHANDLE);
     };
     for p in dev.pending.iter_mut() {
-        p.1 = now;
+        p.end_us = now;
+        // Amostras ainda retidas são descartadas: reset silencia o
+        // que não tocou (só a parte já vencida e misturada soa).
+        p.samples.clear();
+        p.released_frames = 0;
     }
     dev.epoch_us = None;
     dev.queued_until_us = now;
@@ -464,16 +492,44 @@ pub fn wave_out_unsupported(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 pub fn poll(m: &mut Machine) {
     let now = m.now_micros();
     let mut done: Vec<(u32, u32, u32, u32, u32)> = Vec::new(); // (hdr, handle, cb, kind, instance)
+                                                               // Amostras vencidas a empurrar: (samples, rate, channels, start_us).
+    let mut release: Vec<(Vec<i16>, u32, u16, u64)> = Vec::new();
     for dev in m.winmm.wave.iter_mut() {
         if dev.pause_start_us.is_some() {
+            // Pausado: nada é liberado ao mixer nem concluído — o
+            // áudio retido na fila espera o restart.
             continue;
+        }
+        let ch = dev.channels.max(1) as usize;
+        for p in dev.pending.iter_mut() {
+            if p.samples.is_empty() || now <= p.start_us {
+                continue;
+            }
+            // Frames vencidos até agora (teto: o buffer inteiro).
+            let total_frames = p.samples.len() / ch;
+            let due_us = now.min(p.end_us).saturating_sub(p.start_us);
+            let due_frames =
+                ((due_us.saturating_mul(dev.rate as u64) / 1_000_000) as usize).min(total_frames);
+            if due_frames > p.released_frames {
+                let from = p.released_frames * ch;
+                let to = due_frames * ch;
+                let start_us = p.start_us
+                    + (p.released_frames as u64).saturating_mul(1_000_000) / dev.rate.max(1) as u64;
+                release.push((
+                    p.samples[from..to].to_vec(),
+                    dev.rate,
+                    dev.channels,
+                    start_us,
+                ));
+                p.released_frames = due_frames;
+            }
         }
         let mut i = 0;
         while i < dev.pending.len() {
-            if dev.pending[i].1 <= now {
-                let (hdr, _) = dev.pending.remove(i);
+            if dev.pending[i].end_us <= now {
+                let p = dev.pending.remove(i);
                 done.push((
-                    hdr,
+                    p.hdr,
                     dev.handle,
                     dev.callback,
                     dev.callback_kind,
@@ -482,6 +538,11 @@ pub fn poll(m: &mut Machine) {
             } else {
                 i += 1;
             }
+        }
+    }
+    if emu_audio::has_global_sink() {
+        for (samples, rate, channels, start_us) in release {
+            emu_audio::mixer_push(&samples, rate, channels, 0, start_us);
         }
     }
     for (hdr, handle, callback, kind, instance) in done {
@@ -517,15 +578,22 @@ pub fn poll(m: &mut Machine) {
 
 // ------------------------------------------------------------------- MCI
 
-const MCI_MODE_NOT_READY: u32 = 0x20A;
-const MCI_MODE_PAUSE: u32 = 0x20B;
-const MCI_MODE_PLAY: u32 = 0x20C;
-const MCI_MODE_STOP: u32 = 0x20D;
+// mciapi.h: MCI_MODE_* = MCI_STRING_OFFSET (512) + n. (Os valores
+// antigos, 0x20A..0x20D, eram na verdade os MCI_DEVTYPE_*.)
+const MCI_MODE_NOT_READY: u32 = 512 + 12; // 524
+const MCI_MODE_STOP: u32 = 512 + 13; // 525
+const MCI_MODE_PLAY: u32 = 512 + 14; // 526
+const MCI_MODE_PAUSE: u32 = 512 + 17; // 529
+
+// mciapi.h: MCI_DEVTYPE_* (lpstrDeviceType com MCI_OPEN_TYPE_ID).
+const MCI_DEVTYPE_CD_AUDIO: u32 = 516;
+const MCI_DEVTYPE_WAVEFORM_AUDIO: u32 = 522;
+const MCI_DEVTYPE_SEQUENCER: u32 = 523;
 
 const MCIERR_INVALID_DEVICE_ID: u32 = 257;
 const MCIERR_UNRECOGNIZED_KEYWORD: u32 = 259;
-const MCIERR_FILE_NOT_FOUND: u32 = 292;
-const MCIERR_DEVICE_NOT_READY: u32 = 289;
+const MCIERR_FILE_NOT_FOUND: u32 = 256 + 19; // MCIERR_BASE + 19
+const MCIERR_DEVICE_NOT_READY: u32 = 256 + 20; // MCIERR_BASE + 20
 
 fn mci_position_ms(dev: &MciDevice, now_us: u64) -> u64 {
     match dev.play_start_us {
@@ -881,8 +949,8 @@ pub fn mci_send_command_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     const MCI_SEEK: u32 = 0x807;
     const MCI_STOP: u32 = 0x808;
     const MCI_PAUSE: u32 = 0x809;
-    const MCI_INFO: u32 = 0x813;
-    const MCI_GETDEVCAPS: u32 = 0x812;
+    const MCI_INFO: u32 = 0x80A;
+    const MCI_GETDEVCAPS: u32 = 0x80B;
     const MCI_STATUS: u32 = 0x814;
     const MCI_SET: u32 = 0x80D;
     const MCI_RESUME: u32 = 0x855;
@@ -908,9 +976,9 @@ pub fn mci_send_command_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             // MCI_OPEN_TYPE_ID: lpstrDeviceType é um id numérico, não string.
             let ty = if flags & 0x1000 != 0 {
                 match ty_ptr {
-                    0x104 => "cdaudio".to_string(),   // MCI_DEVTYPE_CD_AUDIO
-                    0x105 => "waveaudio".to_string(), // MCI_DEVTYPE_WAVEFORM_AUDIO
-                    0x106 => "sequencer".to_string(), // MCI_DEVTYPE_SEQUENCER
+                    MCI_DEVTYPE_CD_AUDIO => "cdaudio".to_string(),
+                    MCI_DEVTYPE_WAVEFORM_AUDIO => "waveaudio".to_string(),
+                    MCI_DEVTYPE_SEQUENCER => "sequencer".to_string(),
                     _ => String::new(),
                 }
             } else {

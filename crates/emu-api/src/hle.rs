@@ -75,8 +75,28 @@ pub struct WaveOutDevice {
     /// Tempo total pausado dentro da fila atual (µs).
     pub paused_total_us: u64,
     pub pause_start_us: Option<u64>,
-    /// Buffers aguardando conclusão: `(endereço do WAVEHDR, fim em µs)`.
-    pub pending: Vec<(u32, u64)>,
+    /// Buffers aguardando conclusão, com as amostras decodificadas
+    /// retidas na fila do dispositivo: só a parte já vencida na
+    /// linha do tempo virtual é empurrada ao mixer (pelo `poll`), de
+    /// modo que `waveOutPause`/`waveOutReset` não deixam áudio já
+    /// misturado tocando durante a pausa.
+    pub pending: Vec<WavePending>,
+}
+
+/// Um `WAVEHDR` enfileirado no dispositivo waveOut virtual.
+#[derive(Debug, Clone, Default)]
+pub struct WavePending {
+    /// Endereço do `WAVEHDR` no guest.
+    pub hdr: u32,
+    /// Instante virtual (µs) em que o buffer começa a tocar.
+    pub start_us: u64,
+    /// Instante virtual (µs) em que o buffer termina.
+    pub end_us: u64,
+    /// Amostras PCM decodificadas (intercaladas), ainda não
+    /// empurradas ao mixer além de `released_frames`.
+    pub samples: Vec<i16>,
+    /// Frames já empurrados ao mixer.
+    pub released_frames: usize,
 }
 
 /// Estado de um dispositivo MCI aberto (`mciSendCommand/String`).

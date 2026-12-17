@@ -2052,24 +2052,38 @@ fn volume_serial(label: &str, fs: &str) -> u32 {
 /// (PVD do ISO9660 via `HleContext::volume_label`), (3) perfil de
 /// compatibilidade do jogo, (4) genérico (`GAME`). O drive D: é o
 /// CD-ROM virtual (`GetDriveTypeA` = DRIVE_CDROM, fs `CDFS`); os
-/// demais são fixos (`NTFS`). Raiz NULL = drive corrente (C:).
-/// Devolve `(label, fs, serial)` ou `None` para raiz inválida.
-fn volume_info(ctx: &dyn HleContext, root: Option<&str>) -> Option<(String, &'static str, u32)> {
+/// demais são fixos (`NTFS`). Raiz NULL = drive corrente (C:);
+/// raiz explícita tem de ser exatamente `X:\` de um drive que
+/// existe (C:/D:, os de `GetLogicalDrives`). Devolve
+/// `(label, fs, serial)` ou o `GetLastError` da falha.
+fn volume_info(
+    ctx: &dyn HleContext,
+    root: Option<&str>,
+) -> Result<(String, &'static str, u32), u32> {
+    // ERROR_INVALID_NAME = 123, ERROR_PATH_NOT_FOUND = 3.
     let drive = match root {
         None => b'C',
         Some(s) => {
-            let b = *s.as_bytes().first()?;
-            if !b.is_ascii_alphabetic() {
-                return None;
+            // Raiz de volume é exatamente "X:\\" (a barra final é
+            // exigida pela API): sem ':' ("D", "D\\"), sem barra
+            // ("D:") ou com subpasta ("D:\\pasta") é inválida.
+            let b = s.as_bytes();
+            let valid = b.len() == 3
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && (b[2] == b'\\' || b[2] == b'/');
+            if !valid {
+                return Err(123);
             }
-            // "D", "D:", "D:\" e "D:\pasta" valem; "DD..." não é raiz.
-            match s.as_bytes().get(1) {
-                None | Some(b':') | Some(b'\\') | Some(b'/') => {}
-                _ => return None,
-            }
-            b.to_ascii_uppercase()
+            b[0].to_ascii_uppercase()
         }
     };
+    // Só existem os drives que GetLogicalDrives anuncia: C: (fixo)
+    // e D: (CD-ROM virtual). Drive inexistente falha, não inventa
+    // um volume "GAME" para qualquer letra.
+    if drive != b'C' && drive != b'D' {
+        return Err(3);
+    }
     let is_cd = drive == b'D';
     let fs = if is_cd { "CDFS" } else { "NTFS" };
     let profile = compat_profile(&ctx.module_path());
@@ -2100,7 +2114,7 @@ fn volume_info(ctx: &dyn HleContext, root: Option<&str>) -> Option<(String, &'st
     } else {
         ("GAME".to_string(), volume_serial("GAME", fs))
     };
-    Some((label, fs, serial))
+    Ok((label, fs, serial))
 }
 
 fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2123,9 +2137,12 @@ fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         None
     };
-    let Some((name, fs, serial_v)) = volume_info(ctx, root_s.as_deref()) else {
-        ctx.set_last_error(123); // ERROR_INVALID_NAME
-        return Ok(0);
+    let (name, fs, serial_v) = match volume_info(ctx, root_s.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            ctx.set_last_error(e);
+            return Ok(0);
+        }
     };
     if vol_name != 0 && vol_name_size > 0 {
         let bytes = name.as_bytes();
@@ -2172,9 +2189,12 @@ fn get_volume_information_w(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     } else {
         None
     };
-    let Some((name, fs, serial_v)) = volume_info(ctx, root_s.as_deref()) else {
-        ctx.set_last_error(123); // ERROR_INVALID_NAME
-        return Ok(0);
+    let (name, fs, serial_v) = match volume_info(ctx, root_s.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            ctx.set_last_error(e);
+            return Ok(0);
+        }
     };
     let write_wide = |ctx: &mut dyn HleContext, dst: u32, size: u32, s: &str| -> EmuResult<()> {
         if dst == 0 || size == 0 {

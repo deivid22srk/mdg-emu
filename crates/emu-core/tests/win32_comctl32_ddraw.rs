@@ -211,11 +211,11 @@ fn ddraw7_metodos_minimos() {
     assert_eq!(dd(&mut m, "IDirectDraw7", 1, this, [0; 8]).0, 4);
     assert_eq!(dd(&mut m, "IDirectDraw7", 2, this, [0; 8]).0, 3);
 
-    // SetCooperativeLevel(hwnd, flags) -> DD_OK, 2 args, guarda os valores.
+    // SetCooperativeLevel(hwnd, flags) slot 20 -> DD_OK, 2 args.
     let (hr, n) = dd(
         &mut m,
         "IDirectDraw7",
-        21,
+        20,
         this,
         [0x1234, 0x11, 0, 0, 0, 0, 0, 0],
     );
@@ -260,11 +260,11 @@ fn ddraw7_metodos_minimos() {
     assert_ne!(surf, 0);
     let so = m.com.by_this(surf).unwrap();
     assert_eq!(so.kind, "IDirectDrawSurface7");
-    assert_eq!(so.methods.len(), 38);
+    assert_eq!(so.methods.len(), 49);
     assert_eq!(m.com.data(surf, 1), 640);
     assert_eq!(m.com.data(surf, 2), 480);
 
-    // Superfície: Flip/Blt/BltFast -> DD_OK com nargs corretos.
+    // Superfície: Flip (2 args)/Blt/BltFast -> DD_OK com nargs do header.
     assert_eq!(
         dd(
             &mut m,
@@ -273,7 +273,7 @@ fn ddraw7_metodos_minimos() {
             surf,
             [0, 0, 0, 0, 0, 0, 0, 0]
         ),
-        (0, 1)
+        (0, 2)
     );
     assert_eq!(
         dd(

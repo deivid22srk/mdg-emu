@@ -205,7 +205,8 @@ fn directdraw_qi_versoes_e_slots() {
     );
     let v1 = m.mem.read_u32(SCRATCH + 0x40).unwrap();
     assert_eq!(m.com.by_this(v1).unwrap().kind, "IDirectDraw");
-    // QI para 2 e 3: objetos com vtable de 23 slots.
+    // QI para 2/3/7: objetos com a vtable da versão (24/25/30 slots,
+    // ddraw.h do mingw).
     for (iid, kind) in [
         (emu_core::ddraw::IID_IDIRECTDRAW2, "IDirectDraw2"),
         (emu_core::ddraw::IID_IDIRECTDRAW3, "IDirectDraw3"),
@@ -226,11 +227,15 @@ fn directdraw_qi_versoes_e_slots() {
         assert_eq!(o.kind, kind);
         assert_eq!(
             o.methods.len(),
-            if kind == "IDirectDraw7" { 24 } else { 23 }
+            match kind {
+                "IDirectDraw2" => 24,
+                "IDirectDraw3" => 25,
+                _ => 30,
+            }
         );
     }
-    // SetDisplayMode no v2 (slot 21, 3 args) e WaitForVerticalBlank
-    // (slot 22, 1 arg) — aridades da versão antiga.
+    // SetDisplayMode no v2 (slot 21, 5 args do v2 em diante) e
+    // WaitForVerticalBlank (slot 22, 2 args em todas as versões).
     m.mem
         .write(SCRATCH, &emu_core::ddraw::IID_IDIRECTDRAW2)
         .unwrap();
@@ -251,13 +256,13 @@ fn directdraw_qi_versoes_e_slots() {
         &[800, 600, 16, 0, 0, 0, 0, 0],
     )
     .unwrap();
-    assert_eq!((hr, n), (0, 3));
+    assert_eq!((hr, n), (0, 5));
     // Estado partilhado com a raiz v1.
     assert_eq!(m.com.data(v1, 2), 800);
     let (hr, n) =
         emu_core::ddraw::dispatch(&mut m, "IDirectDraw2", 22, v2, &[1, 0, 0, 0, 0, 0, 0, 0])
             .unwrap();
-    assert_eq!((hr, n), (0, 1));
+    assert_eq!((hr, n), (0, 2));
     // CreateEx com IID do 3 cria direto o objeto 3; IID lixo falha.
     m.mem
         .write(SCRATCH, &emu_core::ddraw::IID_IDIRECTDRAW3)
@@ -705,4 +710,361 @@ fn directshow_duracao_real() {
     assert_eq!(hr, 0);
     assert_eq!(m.mem.read_u32(SCRATCH + 0x300).unwrap(), 1); // EC_COMPLETE
     let _ = std::fs::remove_dir_all(&dir);
+}
+#[rustfmt::skip]
+const DDRAW_ESPERADO: &[(&str, &[(&str, u32)])] = &[
+    ("IDirectDraw", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Compact", 0), ("CreateClipper", 3), ("CreatePalette", 4), ("CreateSurface", 3), ("DuplicateSurface", 2), ("EnumDisplayModes", 4), ("EnumSurfaces", 4), ("FlipToGDISurface", 0), ("GetCaps", 2), ("GetDisplayMode", 1), ("GetFourCCCodes", 2), ("GetGDISurface", 1), ("GetMonitorFrequency", 1), ("GetScanLine", 1), ("GetVerticalBlankStatus", 1), ("Initialize", 1), ("RestoreDisplayMode", 0), ("SetCooperativeLevel", 2), ("SetDisplayMode", 3), ("WaitForVerticalBlank", 2)]),
+    ("IDirectDraw2", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Compact", 0), ("CreateClipper", 3), ("CreatePalette", 4), ("CreateSurface", 3), ("DuplicateSurface", 2), ("EnumDisplayModes", 4), ("EnumSurfaces", 4), ("FlipToGDISurface", 0), ("GetCaps", 2), ("GetDisplayMode", 1), ("GetFourCCCodes", 2), ("GetGDISurface", 1), ("GetMonitorFrequency", 1), ("GetScanLine", 1), ("GetVerticalBlankStatus", 1), ("Initialize", 1), ("RestoreDisplayMode", 0), ("SetCooperativeLevel", 2), ("SetDisplayMode", 5), ("WaitForVerticalBlank", 2), ("GetAvailableVidMem", 3)]),
+    ("IDirectDraw3", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Compact", 0), ("CreateClipper", 3), ("CreatePalette", 4), ("CreateSurface", 3), ("DuplicateSurface", 2), ("EnumDisplayModes", 4), ("EnumSurfaces", 4), ("FlipToGDISurface", 0), ("GetCaps", 2), ("GetDisplayMode", 1), ("GetFourCCCodes", 2), ("GetGDISurface", 1), ("GetMonitorFrequency", 1), ("GetScanLine", 1), ("GetVerticalBlankStatus", 1), ("Initialize", 1), ("RestoreDisplayMode", 0), ("SetCooperativeLevel", 2), ("SetDisplayMode", 5), ("WaitForVerticalBlank", 2), ("GetAvailableVidMem", 3), ("GetSurfaceFromDC", 2)]),
+    ("IDirectDraw4", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Compact", 0), ("CreateClipper", 3), ("CreatePalette", 4), ("CreateSurface", 3), ("DuplicateSurface", 2), ("EnumDisplayModes", 4), ("EnumSurfaces", 4), ("FlipToGDISurface", 0), ("GetCaps", 2), ("GetDisplayMode", 1), ("GetFourCCCodes", 2), ("GetGDISurface", 1), ("GetMonitorFrequency", 1), ("GetScanLine", 1), ("GetVerticalBlankStatus", 1), ("Initialize", 1), ("RestoreDisplayMode", 0), ("SetCooperativeLevel", 2), ("SetDisplayMode", 5), ("WaitForVerticalBlank", 2), ("GetAvailableVidMem", 3), ("GetSurfaceFromDC", 2), ("RestoreAllSurfaces", 0), ("TestCooperativeLevel", 0), ("GetDeviceIdentifier", 2)]),
+    ("IDirectDraw7", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Compact", 0), ("CreateClipper", 3), ("CreatePalette", 4), ("CreateSurface", 3), ("DuplicateSurface", 2), ("EnumDisplayModes", 4), ("EnumSurfaces", 4), ("FlipToGDISurface", 0), ("GetCaps", 2), ("GetDisplayMode", 1), ("GetFourCCCodes", 2), ("GetGDISurface", 1), ("GetMonitorFrequency", 1), ("GetScanLine", 1), ("GetVerticalBlankStatus", 1), ("Initialize", 1), ("RestoreDisplayMode", 0), ("SetCooperativeLevel", 2), ("SetDisplayMode", 5), ("WaitForVerticalBlank", 2), ("GetAvailableVidMem", 3), ("GetSurfaceFromDC", 2), ("RestoreAllSurfaces", 0), ("TestCooperativeLevel", 0), ("GetDeviceIdentifier", 2), ("StartModeTest", 3), ("EvaluateMode", 2)]),
+    ("IDirectDrawSurface7", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("AddAttachedSurface", 1), ("AddOverlayDirtyRect", 1), ("Blt", 5), ("BltBatch", 3), ("BltFast", 5), ("DeleteAttachedSurface", 2), ("EnumAttachedSurfaces", 2), ("EnumOverlayZOrders", 3), ("Flip", 2), ("GetAttachedSurface", 2), ("GetBltStatus", 1), ("GetCaps", 1), ("GetClipper", 1), ("GetColorKey", 2), ("GetDC", 1), ("GetFlipStatus", 1), ("GetOverlayPosition", 2), ("GetPalette", 1), ("GetPixelFormat", 1), ("GetSurfaceDesc", 1), ("Initialize", 2), ("IsLost", 0), ("Lock", 4), ("ReleaseDC", 1), ("Restore", 0), ("SetClipper", 1), ("SetColorKey", 2), ("SetOverlayPosition", 2), ("SetPalette", 1), ("Unlock", 1), ("UpdateOverlay", 5), ("UpdateOverlayDisplay", 1), ("UpdateOverlayZOrder", 2), ("GetDDInterface", 1), ("PageLock", 1), ("PageUnlock", 1), ("SetSurfaceDesc", 2), ("SetPrivateData", 4), ("GetPrivateData", 3), ("FreePrivateData", 1), ("GetUniquenessValue", 1), ("ChangeUniquenessValue", 0), ("SetPriority", 1), ("GetPriority", 1), ("SetLOD", 1), ("GetLOD", 1)]),
+    ("IDirectDrawClipper", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("GetClipList", 3), ("GetHWnd", 1), ("Initialize", 2), ("IsClipListChanged", 1), ("SetClipList", 2), ("SetHWnd", 2)]),
+    ("IDirectDrawPalette", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("GetCaps", 1), ("GetEntries", 4), ("Initialize", 3), ("SetEntries", 4)]),
+];
+#[rustfmt::skip]
+const DMUSIC_ESPERADO: &[(&str, &[(&str, u32)])] = &[
+    ("IDirectMusicPerformance8", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("Init", 3), ("PlaySegment", 5), ("Stop", 4), ("GetSegmentState", 2), ("SetPrepareTime", 1), ("GetPrepareTime", 1), ("SetBumperLength", 1), ("GetBumperLength", 1), ("SendPMsg", 1), ("MusicToReferenceTime", 2), ("ReferenceToMusicTime", 3), ("IsPlaying", 2), ("GetTime", 2), ("AllocPMsg", 2), ("FreePMsg", 1), ("GetGraph", 1), ("SetGraph", 1), ("SetNotificationHandle", 3), ("GetNotificationPMsg", 1), ("AddNotificationType", 1), ("RemoveNotificationType", 1), ("AddPort", 1), ("RemovePort", 1), ("AssignPChannelBlock", 3), ("AssignPChannel", 4), ("PChannelInfo", 4), ("DownloadInstrument", 8), ("Invalidate", 2), ("GetParam", 6), ("SetParam", 5), ("GetGlobalParam", 3), ("SetGlobalParam", 3), ("GetLatencyTime", 1), ("GetQueueTime", 1), ("AdjustTime", 2), ("CloseDown", 0), ("GetResolvedTime", 4), ("MIDIToMusic", 5), ("MusicToMIDI", 5), ("TimeToRhythm", 6), ("RhythmToTime", 6), ("InitAudio", 7), ("PlaySegmentEx", 9), ("StopEx", 4), ("ClonePMsg", 2), ("CreateAudioPath", 3), ("CreateStandardAudioPath", 4), ("SetDefaultAudioPath", 1), ("GetDefaultAudioPath", 1), ("GetParamEx", 7)]),
+    ("IDirectMusicLoader8", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("GetObject", 3), ("SetObject", 1), ("SetSearchDirectory", 3), ("ScanDirectory", 3), ("CacheObject", 1), ("ReleaseObject", 1), ("ClearCache", 1), ("EnableCache", 2), ("EnumObject", 3), ("CollectGarbage", 0), ("ReleaseObjectByUnknown", 1), ("LoadObjectFromFile", 4)]),
+    ("IDirectMusicSegment8", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("GetLength", 1), ("SetLength", 1), ("GetRepeats", 1), ("SetRepeats", 1), ("GetDefaultResolution", 1), ("SetDefaultResolution", 1), ("GetTrack", 4), ("GetTrackGroup", 2), ("InsertTrack", 2), ("RemoveTrack", 1), ("InitPlay", 3), ("GetGraph", 1), ("SetGraph", 1), ("AddNotificationType", 1), ("RemoveNotificationType", 1), ("GetParam", 6), ("SetParam", 5), ("Clone", 3), ("SetStartPoint", 1), ("GetStartPoint", 1), ("SetLoopPoints", 2), ("GetLoopPoints", 2), ("SetPChannelsUsed", 2), ("SetTrackConfig", 5), ("GetAudioPathConfig", 1), ("Compose", 4), ("Download", 1), ("Unload", 1)]),
+    ("IDirectMusicAudioPath", &[("QueryInterface", 2), ("AddRef", 0), ("Release", 0), ("GetObjectInPath", 7), ("Activate", 1), ("SetVolume", 2), ("ConvertPChannel", 2)]),
+];
+
+// ------------------------------------------------------------------
+// Rodada 2 da Fase 6 (crítico 7,8/10): aridades stdcall completas
+// conferidas contra os headers mingw-w64, IDs MCI reais, pausa
+// waveOut sem vazar amostras, seek/espera DirectShow e volume.
+// ------------------------------------------------------------------
+
+/// Valores esperados extraídos dos headers mingw-w64 instalados
+/// (`ddraw.h`): macros C `IDirectDraw*_Metodo(p, ...)` — nome e nº
+/// de args sem o `this`, slot a slot.
+#[test]
+fn ddraw_aridades_todos_os_slots() {
+    let mut m = new_machine();
+    for (kind, esperado) in DDRAW_ESPERADO {
+        let (nomes, nargs) = emu_core::ddraw::table_for_kind(kind).unwrap();
+        assert_eq!(nomes.len(), esperado.len(), "{kind}: nº de slots");
+        assert_eq!(nargs.len(), esperado.len(), "{kind}: tabela de aridades");
+        for (i, (nome, n)) in esperado.iter().enumerate() {
+            assert_eq!(nomes[i], *nome, "{kind} slot {i}: nome");
+            assert_eq!(nargs[i], *n, "{kind}::{nome}: aridade");
+            assert_eq!(
+                emu_core::ddraw::method_nargs(kind, i),
+                Some(*n),
+                "{kind}::{nome}: method_nargs"
+            );
+            // O dispatch devolve a mesma aridade p/ limpar a pilha,
+            // implementado ou E_NOTIMPL (this=0/args=0: caminhos
+            // guardados devolvem erro, mas a aridade é a do slot).
+            let (_, limpa) = emu_core::ddraw::dispatch(&mut m, kind, i, 0, &[0; 8]).unwrap();
+            assert_eq!(limpa, *n, "{kind}::{nome}: dispatch limpa {n}");
+        }
+    }
+    // Os bloqueadores nomeados pelo crítico:
+    assert_eq!(emu_core::ddraw::method_nargs("IDirectDraw7", 14), Some(1)); // GetGDISurface
+    assert_eq!(
+        emu_core::ddraw::method_nargs("IDirectDrawSurface7", 11),
+        Some(2)
+    ); // Flip
+    assert_eq!(emu_core::ddraw::method_nargs("IDirectDraw", 21), Some(3)); // SetDisplayMode v1
+    assert_eq!(emu_core::ddraw::method_nargs("IDirectDraw2", 21), Some(5)); // v2+
+    assert_eq!(emu_core::ddraw::method_nargs("IDirectDraw", 22), Some(2)); // WaitForVerticalBlank
+}
+
+/// Idem para `dmusici.h`, com o ajuste dos parâmetros de 64 bits
+/// (`REFERENCE_TIME`/`__int64` = 2 slots): Stop=4,
+/// ReferenceToMusicTime=3, PlaySegment=5, PlaySegmentEx=9,
+/// StopEx=4, SetNotificationHandle=3, AdjustTime=2,
+/// GetResolvedTime=4.
+#[test]
+fn dmusic_aridades_todos_os_slots() {
+    let mut m = new_machine();
+    for (kind, esperado) in DMUSIC_ESPERADO {
+        let (nomes, nargs) = emu_core::dmusic::table_for_kind(kind).unwrap();
+        assert_eq!(nomes.len(), esperado.len(), "{kind}: nº de slots");
+        assert_eq!(nargs.len(), esperado.len(), "{kind}: tabela de aridades");
+        for (i, (nome, n)) in esperado.iter().enumerate() {
+            assert_eq!(nomes[i], *nome, "{kind} slot {i}: nome");
+            assert_eq!(nargs[i], *n, "{kind}::{nome}: aridade");
+            assert_eq!(
+                emu_core::dmusic::method_nargs(kind, i),
+                Some(*n),
+                "{kind}::{nome}: method_nargs"
+            );
+            let (_, limpa) = emu_core::dmusic::dispatch(&mut m, kind, i, 0, &[0; 8]).unwrap();
+            assert_eq!(limpa, *n, "{kind}::{nome}: dispatch limpa {n}");
+        }
+    }
+    assert_eq!(
+        emu_core::dmusic::method_nargs("IDirectMusicPerformance8", 5),
+        Some(4)
+    ); // Stop
+    assert_eq!(
+        emu_core::dmusic::method_nargs("IDirectMusicPerformance8", 13),
+        Some(3)
+    ); // ReferenceToMusicTime
+}
+
+#[test]
+fn mci_devtype_ids_e_mode_reais() {
+    // mciapi.h: MCI_DEVTYPE_CD_AUDIO=516, WAVEFORM_AUDIO=522,
+    // SEQUENCER=523; MCI_MODE_STOP=525, PLAY=526, PAUSE=529.
+    let dir = temp_game_dir(&[("musica.wav", make_wav(2000))]);
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    // MCI_OPEN_PARMS em SCRATCH+0x200: callback, wDeviceID,
+    // lpstrDeviceType, lpstrElementName, lpstrAlias.
+    let open_id = |m: &mut emu_core::Machine, devtype: u32, element: &str| -> (u32, u32) {
+        write_cstr(m, SCRATCH + 0x300, element);
+        for (off, v) in [(0, 0), (4, 0), (8, devtype), (12, SCRATCH + 0x300), (16, 0)] {
+            m.mem.write_u32(SCRATCH + 0x200 + off, v).unwrap();
+        }
+        // MCI_OPEN=0x803, MCI_OPEN_TYPE_ID=0x1000 | MCI_OPEN_ELEMENT=0x200.
+        let code = call(
+            m,
+            "winmm.dll",
+            "mciSendCommandA",
+            &[0, 0x803, 0x1200, SCRATCH + 0x200],
+        );
+        (code, m.mem.read_u32(SCRATCH + 0x204).unwrap())
+    };
+    let (code, wave_id) = open_id(&mut m, 522, "musica.wav");
+    assert_eq!(code, 0, "MCI_DEVTYPE_WAVEFORM_AUDIO=522 abre waveaudio");
+    assert_ne!(wave_id, 0);
+    let (code, seq_id) = open_id(&mut m, 523, "");
+    assert_eq!(code, 0, "MCI_DEVTYPE_SEQUENCER=523 abre sequencer");
+    let (code, cd_id) = open_id(&mut m, 516, "");
+    assert_eq!(code, 0, "MCI_DEVTYPE_CD_AUDIO=516 abre cdaudio");
+    // Status mode (MCI_STATUS=0x814, item MCI_STATUS_MODE=4).
+    let mode = |m: &mut emu_core::Machine, id: u32| -> u32 {
+        m.mem.write_u32(SCRATCH + 0x200, 0).unwrap();
+        m.mem.write_u32(SCRATCH + 0x204, 0).unwrap();
+        m.mem.write_u32(SCRATCH + 0x208, 4).unwrap();
+        m.mem.write_u32(SCRATCH + 0x20C, 0).unwrap();
+        assert_eq!(
+            call(
+                m,
+                "winmm.dll",
+                "mciSendCommandA",
+                &[id, 0x814, 0x100, SCRATCH + 0x200]
+            ),
+            0
+        );
+        m.mem.read_u32(SCRATCH + 0x204).unwrap()
+    };
+    assert_eq!(mode(&mut m, wave_id), 525, "MCI_MODE_STOP");
+    assert_eq!(
+        call(
+            &mut m,
+            "winmm.dll",
+            "mciSendCommandA",
+            &[wave_id, 0x806, 0, 0]
+        ),
+        0
+    ); // MCI_PLAY
+    assert_eq!(mode(&mut m, wave_id), 526, "MCI_MODE_PLAY");
+    assert_eq!(
+        call(
+            &mut m,
+            "winmm.dll",
+            "mciSendCommandA",
+            &[wave_id, 0x809, 0, 0]
+        ),
+        0
+    ); // MCI_PAUSE
+    assert_eq!(mode(&mut m, wave_id), 529, "MCI_MODE_PAUSE");
+    for id in [wave_id, seq_id, cd_id] {
+        assert_eq!(
+            call(&mut m, "winmm.dll", "mciSendCommandA", &[id, 0x804, 0, 0]),
+            0
+        ); // MCI_CLOSE
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn waveout_pause_nao_vaza_amostras() {
+    let mut m = new_machine();
+    let mut fmt = [0u8; 18];
+    fmt[0..2].copy_from_slice(&1u16.to_le_bytes());
+    fmt[2..4].copy_from_slice(&1u16.to_le_bytes());
+    fmt[4..8].copy_from_slice(&8000u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&2u16.to_le_bytes());
+    fmt[14..16].copy_from_slice(&16u16.to_le_bytes());
+    m.mem.write(SCRATCH, &fmt).unwrap();
+    assert_eq!(
+        call(
+            &mut m,
+            "winmm.dll",
+            "waveOutOpen",
+            &[SCRATCH + 0x100, 0xFFFF_FFFF, SCRATCH, 0, 0, 0]
+        ),
+        0
+    );
+    let hwo = m.mem.read_u32(SCRATCH + 0x100).unwrap();
+    // Dois WAVEHDRs de 1 s (16000 bytes @8000 Hz mono 16-bit).
+    for hdr in [SCRATCH + 0x200, SCRATCH + 0x240] {
+        m.mem.write_u32(hdr, SCRATCH + 0x1000).unwrap();
+        m.mem.write_u32(hdr + 4, 16000).unwrap();
+        assert_eq!(
+            call(&mut m, "winmm.dll", "waveOutPrepareHeader", &[hwo, hdr, 32]),
+            0
+        );
+    }
+    assert_eq!(
+        call(
+            &mut m,
+            "winmm.dll",
+            "waveOutWrite",
+            &[hwo, SCRATCH + 0x200, 32]
+        ),
+        0
+    );
+    // Pausa imediata: nada pode ser liberado ao mixer nem concluído,
+    // mesmo com o relógio virtual andando 2 s.
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutPause", &[hwo]), 0);
+    // Write durante a pausa também fica retido.
+    assert_eq!(
+        call(
+            &mut m,
+            "winmm.dll",
+            "waveOutWrite",
+            &[hwo, SCRATCH + 0x240, 32]
+        ),
+        0
+    );
+    m.clock_micros += 2_000_000;
+    emu_core::winmm_audio::poll(&mut m);
+    assert_eq!(m.winmm.wave[0].pending.len(), 2);
+    assert_eq!(m.winmm.wave[0].pending[0].released_frames, 0);
+    assert_eq!(m.winmm.wave[0].pending[1].released_frames, 0);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x210).unwrap() & 0x1, 0); // sem WHDR_DONE
+                                                                   // Posição congelada na pausa.
+    m.mem.write_u32(SCRATCH + 0x400, 1).unwrap();
+    call(
+        &mut m,
+        "winmm.dll",
+        "waveOutGetPosition",
+        &[hwo, SCRATCH + 0x400, 8],
+    );
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x404).unwrap(), 0);
+    // Restart: 500 ms depois, ~metade do 1º buffer liberada.
+    assert_eq!(call(&mut m, "winmm.dll", "waveOutRestart", &[hwo]), 0);
+    m.clock_micros += 500_000;
+    emu_core::winmm_audio::poll(&mut m);
+    let released = m.winmm.wave[0].pending[0].released_frames;
+    assert!(
+        (3000..=5000).contains(&released),
+        "frames liberados após restart+500ms: {released}"
+    );
+    assert_eq!(m.winmm.wave[0].pending[1].released_frames, 0);
+    // Mais 2 s: os dois buffers concluem.
+    m.clock_micros += 2_000_000;
+    emu_core::winmm_audio::poll(&mut m);
+    assert!(m.winmm.wave[0].pending.is_empty());
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x210).unwrap() & 0x1, 0x1);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x250).unwrap() & 0x1, 0x1);
+}
+
+#[test]
+fn volume_drive_inexistente_e_raiz_sem_dois_pontos() {
+    let mut m = new_machine();
+    let vol = |m: &mut emu_core::Machine, root: &str| -> u32 {
+        write_cstr(m, SCRATCH, root);
+        call(
+            m,
+            "kernel32.dll",
+            "GetVolumeInformationA",
+            &[SCRATCH, SCRATCH + 0x100, 64, 0, 0, 0, SCRATCH + 0x300, 64],
+        )
+    };
+    assert_eq!(vol(&mut m, "C:\\"), 1);
+    assert_eq!(vol(&mut m, "D:\\"), 1);
+    // Drive que não existe (GetLogicalDrives só anuncia C:/D:).
+    assert_eq!(vol(&mut m, "Z:\\"), 0);
+    assert_eq!(vol(&mut m, "E:\\"), 0);
+    // Raiz sem ':' / sem barra final / com subpasta: inválida.
+    assert_eq!(vol(&mut m, "D"), 0);
+    assert_eq!(vol(&mut m, "D:"), 0);
+    assert_eq!(vol(&mut m, "D\\"), 0);
+    assert_eq!(vol(&mut m, "D:\\pasta"), 0);
+    // NULL = drive corrente, continua válido.
+    assert_eq!(
+        call(
+            &mut m,
+            "kernel32.dll",
+            "GetVolumeInformationA",
+            &[0, SCRATCH + 0x100, 64, 0, 0, 0, 0, 0]
+        ),
+        1
+    );
+}
+
+#[test]
+fn directshow_setpositions_clamp_relativo_e_wait_pausado() {
+    let mut m = new_machine();
+    m.dshow.duration_ms = 2000;
+    m.dshow.base_ms = 500;
+    m.dshow.state = 1; // State_Paused
+    let ds = |m: &mut emu_core::Machine, kind: &str, idx: usize, args: [u32; 8]| {
+        emu_core::directshow::dispatch(m, kind, idx, 0, &args).unwrap()
+    };
+    let pos_ms = |m: &mut emu_core::Machine| -> u64 {
+        ds(
+            m,
+            "IMediaSeeking",
+            12,
+            [SCRATCH + 0x300, 0, 0, 0, 0, 0, 0, 0],
+        );
+        let mut b = [0u8; 8];
+        m.mem.read(SCRATCH + 0x300, &mut b).unwrap();
+        u64::from_le_bytes(b) / 10_000
+    };
+    let seek = |m: &mut emu_core::Machine, ms: i64, flags: u32| {
+        m.mem
+            .write(SCRATCH + 0x200, &(ms * 10_000).to_le_bytes())
+            .unwrap();
+        // SetPositions slot 14: (pCurrent, dwCurrentFlags, pStop, dwStopFlags)
+        ds(
+            m,
+            "IMediaSeeking",
+            14,
+            [SCRATCH + 0x200, flags, 0, 0, 0, 0, 0, 0],
+        );
+    };
+    // Absoluto além do fim: clamp na duração.
+    seek(&mut m, 5000, 1);
+    assert_eq!(pos_ms(&mut m), 2000);
+    // Relativo para trás a partir do fim.
+    seek(&mut m, -500, 2);
+    assert_eq!(pos_ms(&mut m), 1500);
+    // Relativo além do fim: clamp.
+    seek(&mut m, 10_000, 2);
+    assert_eq!(pos_ms(&mut m), 2000);
+    // Relativo antes do início: clamp em 0.
+    seek(&mut m, -10_000, 2);
+    assert_eq!(pos_ms(&mut m), 0);
+    // Absoluto normal + NoPositioning não move.
+    seek(&mut m, 100, 1);
+    assert_eq!(pos_ms(&mut m), 100);
+    seek(&mut m, 999, 0);
+    assert_eq!(pos_ms(&mut m), 100);
+    // WaitForCompletion pausado com timeout finito: consome o
+    // timeout no relógio virtual e devolve E_ABORT.
+    let antes = m.clock_micros;
+    let (hr, _) = ds(
+        &mut m,
+        "IMediaEvent",
+        9,
+        [300, SCRATCH + 0x300, 0, 0, 0, 0, 0, 0],
+    );
+    assert_eq!(hr, 0x8000_4004); // E_ABORT
+    assert!(
+        m.clock_micros >= antes + 300_000,
+        "espera pausada avançou {} µs",
+        m.clock_micros - antes
+    );
+    assert_eq!(pos_ms(&mut m), 100, "posição não anda pausado");
 }

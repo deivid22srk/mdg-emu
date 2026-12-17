@@ -71,6 +71,13 @@ const IID_AUDIOPATH: [u8; 16] = [
     0xF5, 0x31, 0x76, 0xC8, 0xBE, 0x23, 0x86, 0x49, 0x88, 0x36, 0x05, 0x83, 0x2F, 0xCC, 0x48, 0xF9,
 ];
 
+/// Vtables completas na ordem e com a aridade (slots de 32 bits sem
+/// o `this`) dos headers mingw-w64 `dmusici.h` (macros C
+/// `IDirectMusic*_Metodo(p, ...)` + ajuste dos parâmetros de 64
+/// bits: `REFERENCE_TIME`/`__int64` ocupam 2 slots -- ex. `Stop`
+/// tem 4, `ReferenceToMusicTime` tem 3, `PlaySegmentEx` tem 9).
+/// Sem default: todo slot tem nome e aridade explícitos, e o teste
+/// table-driven confere todos contra os valores do header.
 pub const IDIRECTMUSICPERFORMANCE8: &[&str] = &[
     "QueryInterface",
     "AddRef",
@@ -126,6 +133,10 @@ pub const IDIRECTMUSICPERFORMANCE8: &[&str] = &[
     "GetDefaultAudioPath",
     "GetParamEx",
 ];
+pub const IDIRECTMUSICPERFORMANCE8_NARGS: &[u32] = &[
+    2, 0, 0, 3, 5, 4, 2, 1, 1, 1, 1, 1, 2, 3, 2, 2, 2, 1, 1, 1, 3, 1, 1, 1, 1, 1, 3, 4, 4, 8, 2, 6,
+    5, 3, 3, 1, 1, 2, 0, 4, 5, 5, 6, 6, 7, 9, 4, 2, 3, 4, 1, 1, 7,
+];
 
 pub const IDIRECTMUSICLOADER8: &[&str] = &[
     "QueryInterface",
@@ -144,6 +155,7 @@ pub const IDIRECTMUSICLOADER8: &[&str] = &[
     "ReleaseObjectByUnknown",
     "LoadObjectFromFile",
 ];
+pub const IDIRECTMUSICLOADER8_NARGS: &[u32] = &[2, 0, 0, 3, 1, 3, 3, 1, 1, 1, 2, 3, 0, 1, 4];
 
 pub const IDIRECTMUSICSEGMENT8: &[&str] = &[
     "QueryInterface",
@@ -178,6 +190,9 @@ pub const IDIRECTMUSICSEGMENT8: &[&str] = &[
     "Download",
     "Unload",
 ];
+pub const IDIRECTMUSICSEGMENT8_NARGS: &[u32] = &[
+    2, 0, 0, 1, 1, 1, 1, 1, 1, 4, 2, 2, 1, 3, 1, 1, 1, 1, 6, 5, 3, 1, 1, 2, 2, 2, 5, 1, 4, 1, 1,
+];
 
 pub const IDIRECTMUSICAUDIOPATH: &[&str] = &[
     "QueryInterface",
@@ -188,73 +203,30 @@ pub const IDIRECTMUSICAUDIOPATH: &[&str] = &[
     "SetVolume",
     "ConvertPChannel",
 ];
+pub const IDIRECTMUSICAUDIOPATH_NARGS: &[u32] = &[2, 0, 0, 7, 1, 2, 2];
 
-/// Aridade (slots de 32 bits, sem o `this`) por método — a limpeza de
-/// pilha do `call_com` depende disto mesmo nos `E_NOTIMPL`.
-fn nargs(kind: &str, method: &str) -> u32 {
-    match (kind, method) {
-        (_, "QueryInterface") => 2,
-        (_, "AddRef") | (_, "Release") => 0,
-        ("IDirectMusicPerformance8", "Init") => 3,
-        ("IDirectMusicPerformance8", "PlaySegment") => 5, // seg,flags,rt(i64),ppState
-        ("IDirectMusicPerformance8", "Stop") => 5,
-        ("IDirectMusicPerformance8", "PlaySegmentEx") => 9,
-        ("IDirectMusicPerformance8", "StopEx") => 4, // obj,rt(i64),flags
-        ("IDirectMusicPerformance8", "InitAudio") => 7,
-        ("IDirectMusicPerformance8", "IsPlaying") => 2,
-        ("IDirectMusicPerformance8", "GetTime") => 2,
-        ("IDirectMusicPerformance8", "CloseDown") => 0,
-        ("IDirectMusicPerformance8", "CreateStandardAudioPath") => 4,
-        ("IDirectMusicPerformance8", "CreateAudioPath") => 3,
-        ("IDirectMusicPerformance8", "SetDefaultAudioPath") => 1,
-        ("IDirectMusicPerformance8", "GetDefaultAudioPath") => 1,
-        ("IDirectMusicPerformance8", "GetSegmentState") => 2,
-        ("IDirectMusicPerformance8", "SetPrepareTime") => 1,
-        ("IDirectMusicPerformance8", "GetPrepareTime") => 1,
-        ("IDirectMusicPerformance8", "SetBumperLength") => 1,
-        ("IDirectMusicPerformance8", "GetBumperLength") => 1,
-        ("IDirectMusicPerformance8", "MusicToReferenceTime") => 2,
-        ("IDirectMusicPerformance8", "ReferenceToMusicTime") => 2,
-        ("IDirectMusicPerformance8", "GetLatencyTime") => 1,
-        ("IDirectMusicPerformance8", "GetQueueTime") => 1,
-        ("IDirectMusicLoader8", "GetObject") => 3,
-        ("IDirectMusicLoader8", "SetObject") => 1,
-        ("IDirectMusicLoader8", "SetSearchDirectory") => 3,
-        ("IDirectMusicLoader8", "ScanDirectory") => 3,
-        ("IDirectMusicLoader8", "CacheObject") => 1,
-        ("IDirectMusicLoader8", "ReleaseObject") => 1,
-        ("IDirectMusicLoader8", "ClearCache") => 1,
-        ("IDirectMusicLoader8", "EnableCache") => 2,
-        ("IDirectMusicLoader8", "EnumObject") => 3,
-        ("IDirectMusicLoader8", "CollectGarbage") => 0,
-        ("IDirectMusicLoader8", "ReleaseObjectByUnknown") => 1,
-        ("IDirectMusicLoader8", "LoadObjectFromFile") => 4,
-        ("IDirectMusicSegment8", "GetLength") => 1,
-        ("IDirectMusicSegment8", "SetLength") => 1,
-        ("IDirectMusicSegment8", "GetRepeats") => 1,
-        ("IDirectMusicSegment8", "SetRepeats") => 1,
-        ("IDirectMusicSegment8", "Clone") => 3,
-        ("IDirectMusicSegment8", "SetStartPoint") => 1,
-        ("IDirectMusicSegment8", "GetStartPoint") => 1,
-        ("IDirectMusicSegment8", "SetLoopPoints") => 2,
-        ("IDirectMusicSegment8", "GetLoopPoints") => 2,
-        ("IDirectMusicSegment8", "Download") => 1,
-        ("IDirectMusicSegment8", "Unload") => 1,
-        ("IDirectMusicAudioPath", "GetObjectInPath") => 7,
-        ("IDirectMusicAudioPath", "Activate") => 1,
-        ("IDirectMusicAudioPath", "SetVolume") => 2,
-        ("IDirectMusicAudioPath", "ConvertPChannel") => 2,
-        _ => 1,
+/// `(nomes, aridades)` da vtable de um kind DirectMusic. `None` só
+/// para kind que não é DirectMusic (inalcançável pelo roteamento);
+/// dentro de um kind conhecido todo slot tem aridade explícita na
+/// tabela — não há default (um `_ => 1` corrompia a pilha de
+/// qualquer método fora da lista parcial).
+pub fn table_for_kind(kind: &str) -> Option<(&'static [&'static str], &'static [u32])> {
+    match kind {
+        "IDirectMusicPerformance8" => {
+            Some((IDIRECTMUSICPERFORMANCE8, IDIRECTMUSICPERFORMANCE8_NARGS))
+        }
+        "IDirectMusicLoader8" => Some((IDIRECTMUSICLOADER8, IDIRECTMUSICLOADER8_NARGS)),
+        "IDirectMusicSegment8" => Some((IDIRECTMUSICSEGMENT8, IDIRECTMUSICSEGMENT8_NARGS)),
+        "IDirectMusicAudioPath" => Some((IDIRECTMUSICAUDIOPATH, IDIRECTMUSICAUDIOPATH_NARGS)),
+        _ => None,
     }
 }
 
-fn table(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "IDirectMusicPerformance8" => IDIRECTMUSICPERFORMANCE8,
-        "IDirectMusicLoader8" => IDIRECTMUSICLOADER8,
-        "IDirectMusicSegment8" => IDIRECTMUSICSEGMENT8,
-        _ => IDIRECTMUSICAUDIOPATH,
-    }
+/// Aridade (slots sem o `this`) do slot `index` do kind — fonte
+/// única para a limpeza de pilha de TODOS os métodos, implementados
+/// ou `E_NOTIMPL`.
+pub fn method_nargs(kind: &str, index: usize) -> Option<u32> {
+    table_for_kind(kind)?.1.get(index).copied()
 }
 
 fn own_iids(kind: &str) -> &'static [[u8; 16]] {
@@ -262,7 +234,8 @@ fn own_iids(kind: &str) -> &'static [[u8; 16]] {
         "IDirectMusicPerformance8" => &[IID_PERFORMANCE8, IID_PERFORMANCE],
         "IDirectMusicLoader8" => &[IID_LOADER8],
         "IDirectMusicSegment8" => &[IID_SEGMENT8, IID_SEGMENT],
-        _ => &[IID_AUDIOPATH],
+        "IDirectMusicAudioPath" => &[IID_AUDIOPATH],
+        _ => &[],
     }
 }
 
@@ -392,10 +365,15 @@ pub fn dispatch(
     this: Address,
     args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
-    let Some(&method) = table(kind).get(index) else {
+    let Some((names, nargs_table)) = table_for_kind(kind) else {
+        // Kind que não é DirectMusic: inalcançável pelo roteamento.
         return Ok((E_NOTIMPL, 0));
     };
-    let n = nargs(kind, method);
+    let Some(&method) = names.get(index) else {
+        // Slot fora da vtable: inalcançável via thunk.
+        return Ok((E_NOTIMPL, 0));
+    };
+    let n = nargs_table[index];
     let result = match (kind, method) {
         (_, "QueryInterface") => {
             let mut guid = [0u8; 16];
@@ -495,6 +473,30 @@ pub fn dispatch(
                     m.com_set_data(this, 0, 0);
                     S_FALSE
                 }
+            }
+        }
+        ("IDirectMusicPerformance8", "MusicToReferenceTime") => {
+            // MusicToReferenceTime(mtTime, prtTime): 120 bpm ->
+            // 768 ticks = 500 ms; REFERENCE_TIME em 100 ns.
+            if args[1] == 0 {
+                E_POINTER
+            } else {
+                let rt = (args[0] as u64) * 500_000 / 768 * 10;
+                m.memory_write_u32(args[1], rt as u32)?;
+                m.memory_write_u32(args[1] + 4, (rt >> 32) as u32)?;
+                S_OK
+            }
+        }
+        ("IDirectMusicPerformance8", "ReferenceToMusicTime") => {
+            // ReferenceToMusicTime(rtTime: i64 em args[0..2], pmtTime):
+            // 3 slots de pilha, não 2.
+            if args[2] == 0 {
+                E_POINTER
+            } else {
+                let rt = (args[0] as u64) | ((args[1] as u64) << 32);
+                let mt = rt / 10 * 768 / 500_000;
+                m.memory_write_u32(args[2], mt as u32)?;
+                S_OK
             }
         }
         ("IDirectMusicPerformance8", "GetTime") => {

@@ -1005,15 +1005,26 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
             // devolve E_ABORT, como no Windows.
             let timeout_ms = args[0] as i32;
             let now = m.now_micros();
-            if !m.dshow.complete(now) && m.dshow.state == STATE_RUNNING {
-                let remaining_ms = m.dshow.duration_ms - m.dshow.position_ms(now);
-                let wait_ms = if timeout_ms < 0 {
-                    remaining_ms
-                } else {
-                    remaining_ms.min(timeout_ms as u64)
-                };
-                if wait_ms > 0 {
-                    m.advance_clock(wait_ms * 1000);
+            if !m.dshow.complete(now) {
+                if m.dshow.state == STATE_RUNNING {
+                    let remaining_ms = m.dshow.duration_ms - m.dshow.position_ms(now);
+                    let wait_ms = if timeout_ms < 0 {
+                        remaining_ms
+                    } else {
+                        remaining_ms.min(timeout_ms as u64)
+                    };
+                    if wait_ms > 0 {
+                        m.advance_clock(wait_ms * 1000);
+                    }
+                } else if timeout_ms > 0 {
+                    // Pausado/parado: a posição não anda, mas a espera
+                    // consome o timeout de verdade (relógio virtual
+                    // avança) antes do E_ABORT — devolver na hora
+                    // fazia loops de espera do guest girarem sem o
+                    // tempo passar. Timeout infinito pausado nunca
+                    // completaria: E_ABORT imediato em vez de travar
+                    // o emulador para sempre (parcial declarado).
+                    m.advance_clock(timeout_ms as u64 * 1000);
                 }
             }
             if m.dshow.complete(m.now_micros()) {
@@ -1203,17 +1214,38 @@ fn media_seeking(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8])
             Ok(S_OK)
         }
         14 => {
-            // SetPositions(pCurrent, dwCurrentFlags, pStop, dwStopFlags):
-            // AM_SEEKING_AbsolutePositioning = 1 nos flags baixos.
-            if args[0] != 0 && args[1] & 0xF == 1 {
+            // SetPositions(pCurrent, dwCurrentFlags, pStop, dwStopFlags).
+            // AM_SEEKING_* (strmif.h): PositioningBitsMask = 0x3;
+            // Absolute = 1, Relative = 2 (relativo à posição atual),
+            // Incremental = 3 (relativo ao fim/stop). O valor é
+            // REFERENCE_TIME com sinal; o resultado é clampado em
+            // [0, duração] — seek além do fim para no fim, não
+            // inventa posição além da mídia.
+            let mode = args[1] & 0x3;
+            if args[0] != 0 && mode != 0 {
                 let mut b = [0u8; 8];
                 if m.mem.read(args[0], &mut b).is_ok() {
-                    let rt = u64::from_le_bytes(b);
-                    m.dshow.base_ms = (rt / 10_000).min(duration.max(rt / 10_000));
+                    let delta_ms = i64::from_le_bytes(b) / 10_000;
+                    let target = match mode {
+                        1 => delta_ms,
+                        2 => position as i64 + delta_ms,
+                        _ => duration as i64 + delta_ms,
+                    };
+                    let clamped = if duration > 0 {
+                        target.clamp(0, duration as i64)
+                    } else {
+                        target.max(0)
+                    };
+                    m.dshow.base_ms = clamped as u64;
                     if m.dshow.state == STATE_RUNNING {
                         m.dshow.run_start_us = Some(now);
                     }
                     m.dshow.event_delivered = false;
+                    // AM_SEEKING_ReturnTime (0x8): devolve a posição
+                    // resultante no próprio pCurrent.
+                    if args[1] & 0x8 != 0 {
+                        write_rt(m, args[0], m.dshow.base_ms);
+                    }
                 }
             }
             Ok(S_OK)
@@ -1291,7 +1323,12 @@ fn media_position(m: &mut Machine, index: usize, this: Address, args: &[u32; 8])
             // put_CurrentPosition: seek na linha do tempo.
             let v = arg_f64(0);
             dshow_f64_set(m, this, 2, v);
-            m.dshow.base_ms = (v.max(0.0) * 1000.0) as u64;
+            let target_ms = (v.max(0.0) * 1000.0) as u64;
+            m.dshow.base_ms = if m.dshow.duration_ms > 0 {
+                target_ms.min(m.dshow.duration_ms)
+            } else {
+                target_ms
+            };
             if m.dshow.state == STATE_RUNNING {
                 m.dshow.run_start_us = Some(m.now_micros());
             }
