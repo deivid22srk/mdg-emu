@@ -1,6 +1,6 @@
 # Rodada 1 — CRÍTICO RIGOROSO (DirectInput real)
 
-SHA auditado: a43f7c4 (+ b8a55b3 corrige DI-01; + fix DI-06 na corrida de testes). CI: probe VERDE
+SHA auditado: a43f7c4 (+ b8a55b3 DI-01; + 17455eb DI-06; + 16812fe DI-07 — CI probe VERDE no run 50011390648). CI: probe VERDE
 (49934719009 — A1-A7/A9 no GitHub Actions), APK VERDE (49934717339).
 
 | ID | Sev | Achado | Correção exigida | Estado |
@@ -12,9 +12,9 @@ SHA auditado: a43f7c4 (+ b8a55b3 corrige DI-01; + fix DI-06 na corrida de testes
 | DI-04 | BAIXO | A9 é auto-medição do emulador (margem enorme: 0,002 ms vs alvo 16) | aceito | documentado |
 | DI-05 | BAIXO | 7 falhas dsound pré-existentes no base 4510e34 (provadas via worktree), fora do escopo | — | documentado |
 
-| DI-06 | ALTO | CI 49936607329: corrida entre testes do emu-input (statics globais + threads paralelas; o roundtrip restaurava Gamepad no meio do teste da ponte) | serializar o módulo de testes com MODE_TEST_LOCK | **CORRIGIDO** (18/18 × 5 runs locais; CI revalidando) |
+| DI-06 | ALTO | CI 49936607329: corrida entre testes do emu-input (statics globais + threads paralelas; o roundtrip restaurava Gamepad no meio do teste da ponte) | serializar o módulo de testes com MODE_TEST_LOCK | **CORRIGIDO** (18/18 × 5 runs locais; CI verde) |
 
-| DI-07 | ALTO | CI 50010038799: mesma corrida de statics no emu-core (DI_PROPS_*/fila keyed por endereços que colidem entre testes paralelos de um binário) | serializar os 6 binários de teste dinput com DI_TEST_LOCK | **CORRIGIDO** (todos os testes verdes ×3 locais; CI revalidando) |
+| DI-07 | ALTO | CI 50010038799: mesma corrida de statics no emu-core (DI_PROPS_*/fila keyed por endereços que colidem entre testes paralelos de um binário) | serializar os 6 binários de teste dinput com DI_TEST_LOCK | **CORRIGIDO** (6/6 binários ×3 locais; CI verde no 50011390648) |
 
 Notas: Fidelidade 8,7 · Isolamento teclado 8,5 · Corretude 8,4 ·
 Desempenho 9,0 · Compatibilidade 8,0 (A12 sem prova) · Testes 8,3 ·
