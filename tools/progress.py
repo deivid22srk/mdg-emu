@@ -1901,6 +1901,12 @@ D3DX_EXPORTS = [
 # ---------------------------------------------------------------------------
 # JIT coverage
 # ---------------------------------------------------------------------------
+# Roadmap Fase 4 (performance, branch roadmap/fase4): partials de
+# escopo declarados em docs/roadmap-fase4.md — regsync libm fora do
+# regsync mas sem tabela por chunk (017), VFS read_into nao feito
+# (051), BCn nativo nao feito, DXT segue decode CPU p/ BGRA (029),
+# inventario canonico/drift de docs nao feito (016), entradas
+# mortas de blocks retidas ate o teto duro (013).
 # The JIT (crates/emu-cpu-jit) translates x86 blocks to AArch64. supported()
 # in crates/emu-cpu-jit/src/block.rs lists what it translates; everything
 # else falls back to the interpreter. The dynamic shares below are measured
