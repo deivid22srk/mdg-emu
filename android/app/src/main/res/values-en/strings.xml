@@ -136,6 +136,14 @@
     <string name="drawer_restart_game">Restart</string>
     <string name="drawer_save_state">Save state</string>
     <string name="drawer_load_state">Load state</string>
+    <string name="drawer_save_pending">Saving state…</string>
+    <string name="drawer_load_pending">Loading state…</string>
+    <string name="drawer_save_done">State saved</string>
+    <string name="drawer_load_done">State loaded</string>
+    <string name="drawer_save_failed">Failed to save state</string>
+    <string name="drawer_load_failed">Failed to load state</string>
+    <string name="drawer_load_missing">No saved state yet</string>
+    <string name="drawer_save_refused">Could not queue (game not running?)</string>
     <string name="drawer_category_performance">Performance</string>
     <string name="drawer_category_controls">Controls</string>
     <string name="drawer_category_video">Video</string>

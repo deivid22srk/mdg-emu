@@ -505,9 +505,30 @@ fn queue_window(window: usize) {
         .unwrap_or_else(|e| e.into_inner())
         .replace(window);
     if let Some(old) = old {
-        if old != window {
-            release_window(old);
-        }
+        // Cada enfileiramento possui uma referência: mesmo com o
+        // mesmo ponteiro (surfaceChanged repetido adquire de novo),
+        // a pendente substituída tem que ser liberada — guardar só
+        // uma vazava uma referência por duplicata.
+        release_window(old);
+    }
+}
+
+/// Limpa pedidos pendentes de uma sessão que acabou (trim/save/
+/// resume/pausa): sem isto um trim ou save enfileirado no fim de uma
+/// sessão era aplicado na máquina da próxima, e o status ficava
+/// "pendente" para sempre. Save/load pendente vira "cancelado".
+fn clear_pending_requests() {
+    STATE.trim_level.store(-1, Ordering::SeqCst);
+    STATE.resume_reanchor.store(false, Ordering::SeqCst);
+    STATE.paused.store(false, Ordering::SeqCst);
+    let pending = STATE
+        .save_request
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if pending.is_some() {
+        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some("cancelado: sessão encerrada".to_string());
     }
 }
 
@@ -1155,19 +1176,19 @@ fn native_start_inner(
         &mut *STATE.window.lock().unwrap_or_else(|e| e.into_inner()),
         window,
     );
-    if old_applied != window {
-        release_window(old_applied);
-    }
+    // Referências possuídas distintas mesmo com o mesmo ponteiro:
+    // liberar a antiga sempre (a nova fica guardada em `window`).
+    release_window(old_applied);
     if let Some(pending) = STATE
         .pending_window
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
     {
-        if pending != window {
-            release_window(pending);
-        }
+        release_window(pending);
     }
+    // Pedidos da sessão anterior não vazam p/ esta máquina.
+    clear_pending_requests();
     STATE.fps_limit.store(fps, Ordering::SeqCst);
     STATE.width.store(width.max(0), Ordering::SeqCst);
     STATE.height.store(height.max(0), Ordering::SeqCst);
@@ -1362,6 +1383,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     {
         release_window(pending);
     }
+    clear_pending_requests();
     ok
 }
 
@@ -1670,6 +1692,9 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 
 fn Java_com_mdgemu_NativeBridge_nativeStop_inner(_env: JNIEnv, _this: JClass) {
     STATE.running.store(false, Ordering::SeqCst);
+    // Trim/save enfileirados não executam depois do stop nem vazam
+    // p/ a próxima sessão.
+    clear_pending_requests();
     // Libera o sink de áudio (fecha o stream AAudio no Android).
     uninstall_audio_sink();
     // A janela NÃO é zerada aqui: quem libera a referência é a
@@ -2053,7 +2078,24 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeTrimMemory(
     level: jint,
 ) {
     let _ = guarded("nativeTrimMemory", || {
-        STATE.trim_level.store(level.max(0), Ordering::SeqCst);
+        // Guarda o MAIOR nível pendente: um trim leve depois de um
+        // crítico não pode apagar o crítico antes de o loop aplicar.
+        let level = level.max(0);
+        let mut cur = STATE.trim_level.load(Ordering::SeqCst);
+        loop {
+            if level <= cur {
+                break;
+            }
+            match STATE.trim_level.compare_exchange(
+                cur,
+                level,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
     });
 }
 

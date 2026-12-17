@@ -144,6 +144,14 @@
     <string name="drawer_restart_game">Reiniciar</string>
     <string name="drawer_save_state">Salvar estado</string>
     <string name="drawer_load_state">Carregar estado</string>
+    <string name="drawer_save_pending">Salvando estado…</string>
+    <string name="drawer_load_pending">Carregando estado…</string>
+    <string name="drawer_save_done">Estado salvo</string>
+    <string name="drawer_load_done">Estado carregado</string>
+    <string name="drawer_save_failed">Falha ao salvar estado</string>
+    <string name="drawer_load_failed">Falha ao carregar estado</string>
+    <string name="drawer_load_missing">Nenhum estado salvo ainda</string>
+    <string name="drawer_save_refused">Não foi possível enfileirar (jogo parado?)</string>
     <string name="drawer_category_performance">Desempenho</string>
     <string name="drawer_category_controls">Controles</string>
     <string name="drawer_category_video">Vídeo</string>

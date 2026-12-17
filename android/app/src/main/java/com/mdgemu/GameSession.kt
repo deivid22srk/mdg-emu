@@ -67,6 +67,14 @@ class GameSession(private val appContext: android.content.Context) {
     var activeGame: GameEntry? by mutableStateOf(null)
         private set
 
+    /** Feedback visível do último save/load (drawer); null = nenhum. */
+    var saveFeedback: String? by mutableStateOf(null)
+        private set
+
+    /** O [saveFeedback] é um erro (cor de erro no drawer). */
+    var saveFeedbackError: Boolean by mutableStateOf(false)
+        private set
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicInteger(0)
     private val startRunnable = Runnable { maybeStartNow() }
@@ -172,6 +180,10 @@ class GameSession(private val appContext: android.content.Context) {
         val queued = runCatching {
             NativeBridge.nativeSaveState(file.absolutePath)
         }.getOrDefault(false)
+        saveFeedback = appContext.getString(
+            if (queued) R.string.drawer_save_pending else R.string.drawer_save_refused,
+        )
+        saveFeedbackError = !queued
         LogStore.log("game", "save state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
     }
 
@@ -179,12 +191,18 @@ class GameSession(private val appContext: android.content.Context) {
     fun loadState() {
         val file = saveStateFile() ?: return
         if (!file.isFile) {
+            saveFeedback = appContext.getString(R.string.drawer_load_missing)
+            saveFeedbackError = true
             LogStore.log("game", "load state: sem arquivo ${file.name}")
             return
         }
         val queued = runCatching {
             NativeBridge.nativeLoadState(file.absolutePath)
         }.getOrDefault(false)
+        saveFeedback = appContext.getString(
+            if (queued) R.string.drawer_load_pending else R.string.drawer_save_refused,
+        )
+        saveFeedbackError = !queued
         LogStore.log("game", "load state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
     }
 
@@ -316,6 +334,20 @@ class GameSession(private val appContext: android.content.Context) {
         if (saveStatus.isNotBlank() && saveStatus != "pendente" && saveStatus != lastSaveStatus) {
             lastSaveStatus = saveStatus
             LogStore.log("native", saveStatus)
+            // Feedback visível no drawer (antes só ia p/ o log): o
+            // status do núcleo é "save|load ok: ..." / "... falhou".
+            val failed = saveStatus.contains("falhou") ||
+                saveStatus.startsWith("cancelado")
+            saveFeedback = appContext.getString(
+                when {
+                    saveStatus.startsWith("save ok") -> R.string.drawer_save_done
+                    saveStatus.startsWith("load ok") -> R.string.drawer_load_done
+                    saveStatus.startsWith("save") -> R.string.drawer_save_failed
+                    saveStatus.startsWith("load") -> R.string.drawer_load_failed
+                    else -> R.string.drawer_save_failed
+                },
+            )
+            saveFeedbackError = failed
         }
         if (!jitStatusLogged) {
             val jit = runCatching { NativeBridge.nativeJitStatus() }.getOrDefault("")
@@ -329,10 +361,18 @@ class GameSession(private val appContext: android.content.Context) {
     private fun stopInternal() {
         generation.incrementAndGet()
         mainHandler.removeCallbacks(startRunnable)
+        // Teto TOTAL de join na thread principal: antes eram até
+        // ~5 s por thread (áudio + emulador = ~10 s na UI = ANR).
+        // Agora as duas dividem um orçamento só; thread que não
+        // morreu mantém a referência e bloqueia o próximo start
+        // (sem sobreposição), como antes.
+        val deadline = SystemClock.elapsedRealtime() + STOP_JOIN_BUDGET_MS
         // Para o dreno de áudio antes do núcleo (o `nativeStop` do Rust
         // fecha o stream; o dreno não deve mais ler depois disso).
+        // Interrupt acorda os sleeps do dreno (até 1 s no retry).
         audioDrainRunning.set(false)
-        joinSliced(audioDrainThread)
+        audioDrainThread?.interrupt()
+        joinSliced(audioDrainThread, minOf(deadline, SystemClock.elapsedRealtime() + 300))
         if (audioDrainThread?.isAlive != true) audioDrainThread = null
         audioPaused.set(false)
         val wasActive = state is GameRuntimeState.Running ||
@@ -344,7 +384,7 @@ class GameSession(private val appContext: android.content.Context) {
         if (wasActive || thread?.isAlive == true) {
             runCatching { NativeBridge.nativeStop() }
         }
-        joinSliced(thread)
+        joinSliced(thread, deadline)
         // Só solta a referência se morreu; viva, ela bloqueia o
         // próximo prepare/maybeStartNow (sem sobreposição).
         if (thread?.isAlive != true) thread = null
@@ -372,13 +412,17 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
-    /** Join em fatias de 100 ms até ~5 s; devolve sem matar a thread. */
-    private fun joinSliced(t: Thread?) {
+    /**
+     * Join em fatias de 100 ms até [deadlineMs] (elapsedRealtime);
+     * devolve sem matar a thread. O chamador divide um orçamento
+     * total entre as threads (ver [stopInternal]).
+     */
+    private fun joinSliced(t: Thread?, deadlineMs: Long) {
         if (t == null) return
-        var waited = 0L
-        while (t.isAlive && waited < 5_000L) {
-            t.join(100)
-            waited += 100
+        while (t.isAlive) {
+            val remaining = deadlineMs - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            t.join(minOf(100L, remaining))
         }
         if (t.isAlive) {
             LogStore.log("game", "thread ${t.name} ainda viva após join")
@@ -611,6 +655,8 @@ class GameSession(private val appContext: android.content.Context) {
 
     private companion object {
         const val START_DELAY_MS = 350L
+        /** Orçamento total de join no stop (UI; longe do ANR de 5 s). */
+        const val STOP_JOIN_BUDGET_MS = 1_500L
         /** Amostras (i16 estéreo intercalado) por `nativeAudioRead`. */
         const val PULL_CHUNK_SAMPLES = 2048
     }

@@ -238,6 +238,21 @@ fun GameDrawerSheet(
                     )
                 }
             }
+            // Resultado do save/load (antes só ia p/ o log).
+            session.saveFeedback?.let { feedback ->
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (session.saveFeedbackError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(
+                        top = MaterialTheme.spacing.xs,
+                    ),
+                )
+            }
 
             if (page != GameDrawerPage.List) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
