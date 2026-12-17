@@ -347,11 +347,7 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
     let col_loc = if with_normal { 2 } else { 1 };
     let uv_loc = if with_col {
-        if with_normal {
-            3
-        } else {
-            2
-        }
+        if with_normal { 3 } else { 2 }
     } else if with_normal {
         2
     } else {
@@ -2201,12 +2197,12 @@ mod tests {
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
             for with_normal in [true, false] {
-                for uv_dim in [2u32, 3] {
-                    let words = transform_vs(with_col, with_normal, uv_dim, false);
-                    validate_module(&words).unwrap();
-                    // OpMatrixTimesVector (145) presente.
-                    assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
-                }
+            for uv_dim in [2u32, 3] {
+            let words = transform_vs(with_col, with_normal, uv_dim, false);
+            validate_module(&words).unwrap();
+            // OpMatrixTimesVector (145) presente.
+            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+            }
             }
         }
     }
@@ -2276,10 +2272,7 @@ mod tests {
         for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
             validate_module(&words).unwrap();
             assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
-            assert!(
-                has(&words, op::F_MUL),
-                "MODULATE de 1 passe precisa de OpFMul"
-            );
+            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
         }
     }
 

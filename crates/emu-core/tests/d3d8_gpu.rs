@@ -321,8 +321,7 @@ fn d3d8_vertex_buffer_lock_escreve_e_unlock_faz_upload() {
 
     // Lock(0, 0, &ptr, 0) — devolve o ponteiro do buffer real.
     let args: [u32; 8] = [0, 0, lock_out, 0, 0, 0, 0, 0];
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 11, vb, &args).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 11, vb, &args).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 4);
     let ptr = m.mem.read_u32(lock_out).unwrap();
@@ -334,8 +333,7 @@ fn d3d8_vertex_buffer_lock_escreve_e_unlock_faz_upload() {
     }
 
     // Unlock() — deve emitir UpdateBuffer com os bytes reais.
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 12, vb, &[0u32; 8]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVertexBuffer8", 12, vb, &[0u32; 8]).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 0);
     let log = log.lock().unwrap();
@@ -346,10 +344,7 @@ fn d3d8_vertex_buffer_lock_escreve_e_unlock_faz_upload() {
     let (buffer, data) = upd.expect("Unlock deve emitir UpdateBuffer");
     assert_eq!(buffer, GpuResource(gpu_id));
     assert_eq!(data.len(), 16);
-    assert_eq!(
-        f32::from_bits(u32::from_le_bytes([data[0], data[1], data[2], data[3]])),
-        1.0
-    );
+    assert_eq!(f32::from_bits(u32::from_le_bytes([data[0], data[1], data[2], data[3]])), 1.0);
 }
 
 #[test]
@@ -462,11 +457,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
     assert_eq!(world_view, None);
     assert_eq!(texcoord_index, 0);
     assert!(local_viewer, "D3DRS_LOCALVIEWER default é TRUE");
-    assert_eq!(
-        sampler_state,
-        emu_api::gpu::SAMPLER_STATE_DEFAULT,
-        "MAG/MIN POINT + WRAP default"
-    );
+    assert_eq!(sampler_state, emu_api::gpu::SAMPLER_STATE_DEFAULT, "MAG/MIN POINT + WRAP default");
     assert_eq!(m.counters.draws, 1);
     assert_eq!(m.counters.primitives, 2);
 }
@@ -483,10 +474,7 @@ fn d3d8_draw_primitive_sem_stream_source_nao_emite() {
     assert_eq!(ret, 0);
     assert_eq!(n, 3, "contagem de limpeza não muda");
     assert!(
-        !log.lock()
-            .unwrap()
-            .iter()
-            .any(|c| matches!(c, GpuCommand::Draw { .. })),
+        !log.lock().unwrap().iter().any(|c| matches!(c, GpuCommand::Draw { .. })),
         "sem SetStreamSource não deve emitir Draw"
     );
     assert_eq!(m.counters.draws, 1, "contador ainda conta a chamada");
@@ -669,7 +657,8 @@ fn d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame() {
     // chamaria GetBackBuffer num ponteiro nulo quando 0x4e8c90 rodasse).
     let device = 0x1000_0000u32;
     let args: [u32; 8] = [0, out, 0, 0, 0, 0, 0, 0];
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 13, device, &args).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 13, device, &args).unwrap();
     assert_eq!(ret, 0, "CreateAdditionalSwapChain deve retornar D3D_OK");
     assert_eq!(n, 2, "CreateAdditionalSwapChain recebe dois argumentos");
     let chain = m.mem.read_u32(out).unwrap();
@@ -683,7 +672,8 @@ fn d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame() {
     // GetBackBuffer(0, 0, &surface) — 3 args, out em args[2].
     let out2 = out + 4;
     let gb: [u32; 8] = [0, 0, out2, 0, 0, 0, 0, 0];
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 4, chain, &gb).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 4, chain, &gb).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 3);
     let surf = m.mem.read_u32(out2).unwrap();
@@ -697,7 +687,8 @@ fn d3d8_create_additional_swap_chain_preenche_out_e_present_conta_frame() {
     let frames_before = m.frames;
     let present_before = m.counters.present;
     let pr: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 3, chain, &pr).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DSwapChain8", 3, chain, &pr).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 4, "Present da swap chain recebe quatro argumentos");
     assert_eq!(m.frames, frames_before + 1);
@@ -740,8 +731,14 @@ fn d3d8_create_cube_e_volume_texture_preenchem_o_out_param() {
     assert_eq!(ret, 0, "CreateVolumeTexture deve retornar D3D_OK");
     assert_eq!(n, 8, "CreateVolumeTexture recebe oito argumentos");
     let vol = m.mem.read_u32(out).unwrap();
-    assert_ne!(vol, 0, "CreateVolumeTexture deve preencher ppVolumeTexture");
-    assert_eq!(m.com_kind(vol).as_deref(), Some("IDirect3DVolumeTexture8"));
+    assert_ne!(
+        vol, 0,
+        "CreateVolumeTexture deve preencher ppVolumeTexture"
+    );
+    assert_eq!(
+        m.com_kind(vol).as_deref(),
+        Some("IDirect3DVolumeTexture8")
+    );
 
     // GetVolumeLevel(level, **volume) — slot 15 na vtable real (19
     // entradas) — 2 args, out em args[1].
@@ -944,13 +941,7 @@ fn d3d8_surface_lock_unlock_envia_update_texture() {
     assert_eq!(t, GpuResource(gpu_id));
     assert_eq!(mip, 0);
     assert_eq!(offset, (0, 0));
-    assert_eq!(
-        extent,
-        Extent2D {
-            width: 32,
-            height: 32
-        }
-    );
+    assert_eq!(extent, Extent2D { width: 32, height: 32 });
     assert_eq!(row_pitch, 128);
     assert_eq!(data.len(), 32 * 32 * 4);
     assert_eq!(
@@ -1275,7 +1266,8 @@ fn d3d8_set_transform_guarda_matriz_e_up_102_anexa_transform() {
     assert_eq!(m.counters.draw_up_submitted, 1, "UP 0x102 submetido");
     assert_eq!(m.counters.draw_up_no_fvf, 0);
 
-    let (transform, fvf, stride) = draw_transform(&log.lock().unwrap()).expect("deve emitir Draw");
+    let (transform, fvf, stride) =
+        draw_transform(&log.lock().unwrap()).expect("deve emitir Draw");
     assert_eq!(fvf, 0x102);
     assert_eq!(stride, 20);
     // Combinada = I × I × escala-2 = escala-2.
@@ -1324,10 +1316,7 @@ fn d3d8_set_transform_projecao_nao_finita_usa_fallback_orto() {
     let dp: [u32; 8] = [6, 2, verts, 20, 0, 0, 0, 0];
     emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 72, 0, &dp).unwrap();
     assert_eq!(m.counters.draw_up_submitted, 1);
-    assert_eq!(
-        m.counters.transform_fallback, 1,
-        "matriz inf/NaN usa o fallback"
-    );
+    assert_eq!(m.counters.transform_fallback, 1, "matriz inf/NaN usa o fallback");
 
     let (transform, fvf, _) = draw_transform(&log.lock().unwrap()).expect("deve emitir Draw");
     assert_eq!(fvf, 0x102);
@@ -1368,10 +1357,7 @@ fn d3d8_set_transform_projecao_nao_finita_usa_fallback_orto() {
     };
     let clip = apply(ortho, -0.5, 768.5, 0.0);
     assert!((clip[0] - -1.0).abs() < 0.01, "v0 em clip x ≈ -1: {clip:?}");
-    assert!(
-        (clip[1] - 1.0).abs() < 0.01,
-        "v0 em clip y ≈ +1 (topo D3D): {clip:?}"
-    );
+    assert!((clip[1] - 1.0).abs() < 0.01, "v0 em clip y ≈ +1 (topo D3D): {clip:?}");
     assert!((clip[3] - 1.0).abs() < 0.01, "v0 em clip w = 1: {clip:?}");
 }
 
@@ -1491,11 +1477,13 @@ fn d3d8_volume_texture_guarda_fmt_depth_pool_e_get_level_desc_e_volume_desc() {
     // Nível fora da cadeia -> INVALIDCALL; pDesc NULL -> INVALIDCALL.
     let bad_level: [u32; 8] = [1, desc, 0, 0, 0, 0, 0, 0];
     let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &bad_level).unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &bad_level)
+            .unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL, "GetLevelDesc nível inválido");
     let null_desc: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
     let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &null_desc).unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolumeTexture8", 14, vol, &null_desc)
+            .unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL, "GetLevelDesc pDesc NULL");
 }
 
@@ -1553,15 +1541,12 @@ fn d3d8_volume_texture_get_volume_level_lockbox_unlockbox() {
     assert_eq!(n, 3);
     assert_eq!(m.mem.read_u32(locked).unwrap(), 256, "RowPitch");
     assert_eq!(m.mem.read_u32(locked + 4).unwrap(), 16384, "SlicePitch");
-    assert_eq!(
-        m.mem.read_u32(locked + 8).unwrap(),
-        bits,
-        "pBits = início do nível"
-    );
+    assert_eq!(m.mem.read_u32(locked + 8).unwrap(), bits, "pBits = início do nível");
 
     // UnlockBox (slot 10) — S_OK.
     let ub: [u32; 8] = [0; 8];
-    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
+    let (ret, n) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 0);
 
@@ -1576,17 +1561,14 @@ fn d3d8_volume_texture_get_volume_level_lockbox_unlockbox() {
     let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(m.mem.read_u32(locked).unwrap(), 256, "RowPitch com caixa");
-    assert_eq!(
-        m.mem.read_u32(locked + 4).unwrap(),
-        16384,
-        "SlicePitch com caixa"
-    );
+    assert_eq!(m.mem.read_u32(locked + 4).unwrap(), 16384, "SlicePitch com caixa");
     assert_eq!(
         m.mem.read_u32(locked + 8).unwrap(),
         bits + 2 * 16384 + 4 * 256 + 8 * 4,
         "pBits = início da caixa"
     );
-    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 10, volume, &ub).unwrap();
     assert_eq!(ret, 0);
 
     // LockBox com caixa fora do nível (Right=65 > 64) -> INVALIDCALL.
@@ -1650,7 +1632,7 @@ fn d3d8_surface_getdesc_e_private_data_roundtrip() {
     }
     let data = out + 0x220;
     m.mem.write_u32(data, 0x4443_4241).unwrap(); // "ABCD" little-endian
-                                                 // SetPrivateData(refguid, pData, size, flags) — slot 4.
+    // SetPrivateData(refguid, pData, size, flags) — slot 4.
     let spd: [u32; 8] = [guid, data, 4, 0, 0, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 4, surf, &spd).unwrap();
     assert_eq!(ret, 0);
@@ -1725,13 +1707,15 @@ fn d3d8_texture_priority_lod_gettype_e_private_data() {
     assert_eq!(ret, 3, "GetLOD");
     // SetLOD(99) limita a levels-1 = 6.
     let sl_big: [u32; 8] = [99, 0, 0, 0, 0, 0, 0, 0];
-    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 11, tex, &sl_big).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 11, tex, &sl_big).unwrap();
     assert_eq!(ret, 6, "SetLOD limita a levels-1");
     // GetLevelDesc(0) da textura 2D continua sendo `D3DSURFACE_DESC`
     // (Type=3, Width@24, Height@28).
     let desc = out + 0x100;
     let gld: [u32; 8] = [0, desc, 0, 0, 0, 0, 0, 0];
-    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 14, tex, &gld).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 14, tex, &gld).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(m.mem.read_u32(desc + 4).unwrap(), 3, "Type = TEXTURE");
     assert_eq!(m.mem.read_u32(desc + 24).unwrap(), 64, "Width");
@@ -1877,7 +1861,8 @@ fn d3d8_get_adapter_identifier_descricao_em_512() {
     let out = 0x3000_0000;
     map_mem(&mut m, out, 0x1000);
     let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 5, 0, &[0, 0, out, 0, 0, 0, 0, 0]).unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 5, 0, &[0, 0, out, 0, 0, 0, 0, 0])
+            .unwrap();
     assert_eq!((ret, n), (0, 3));
     assert_eq!(read_cstr(&m, out, 512), "mdg-emu", "Driver em +0");
     assert_eq!(
@@ -1924,11 +1909,7 @@ fn d3d8_render_state_roundtrip_e_default() {
     for (state, want) in [(7, 1u32), (14, 1), (22, 3)] {
         let (ret, _) = dev_call(&mut m, 51, dev, &[state, out, 0, 0, 0, 0, 0, 0]);
         assert_eq!(ret, 0);
-        assert_eq!(
-            m.mem.read_u32(out).unwrap(),
-            want,
-            "default do estado {state}"
-        );
+        assert_eq!(m.mem.read_u32(out).unwrap(), want, "default do estado {state}");
     }
     // SetRenderState(22, NONE=1) -> GetRenderState(22) == 1.
     let (ret, n) = dev_call(&mut m, 50, dev, &[22, 1, 0, 0, 0, 0, 0, 0]);
@@ -1976,11 +1957,7 @@ fn d3d8_texture_get_set() {
     assert_eq!((ret, n), (0, 2));
     let (ret, _) = dev_call(&mut m, 60, dev, &[0, out, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
-    assert_eq!(
-        m.mem.read_u32(out).unwrap(),
-        tex,
-        "GetTexture devolve a textura"
-    );
+    assert_eq!(m.mem.read_u32(out).unwrap(), tex, "GetTexture devolve a textura");
     let (ret, _) = dev_call(&mut m, 60, dev, &[1, out, 0, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(m.mem.read_u32(out).unwrap(), 0, "stage 1 sem textura");
@@ -2440,9 +2417,11 @@ fn d3d8_copyrects_revived_texture() {
     assert_eq!(ret, 0);
     // Release (refcount 0) liberta os bits e invalida a filha; AddRef
     // revive o objeto — o jogo chama métodos em objetos já liberados.
-    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 2, tex, &[0; 8]).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 2, tex, &[0; 8]).unwrap();
     assert_eq!(ret, 0, "Release devolve o novo refcount");
-    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 1, tex, &[0; 8]).unwrap();
+    let (ret, _) =
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 1, tex, &[0; 8]).unwrap();
     assert_eq!(ret, 1, "AddRef revive");
     // CopyRects de só o retângulo (0,0,2,2): o resto do atlas tem que
     // ficar zerado (buffer revivido limpo), não com o padrão antigo.
@@ -2462,22 +2441,10 @@ fn d3d8_copyrects_revived_texture() {
     assert_eq!(
         read_u32s(&m, dbits, 16),
         [
-            0xAABB_CCDD,
-            0xAABB_CCDD,
-            0,
-            0,
-            0xAABB_CCDD,
-            0xAABB_CCDD,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+            0xAABB_CCDD, 0xAABB_CCDD, 0, 0,
+            0xAABB_CCDD, 0xAABB_CCDD, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
         ],
         "só o rect copiado; o resto zerado"
     );
@@ -2938,11 +2905,7 @@ fn d3d8_get_front_buffer_sem_frame_devolve_superficie_vazia() {
     )
     .unwrap();
     assert_eq!((ret, n), (0, 1));
-    assert_ne!(
-        m.mem.read_u32(out).unwrap(),
-        0,
-        "superfície criada mesmo sem pixels"
-    );
+    assert_ne!(m.mem.read_u32(out).unwrap(), 0, "superfície criada mesmo sem pixels");
 }
 
 /// Escreve D3DPRESENT_PARAMETERS em `addr`: w, h, fmt, count, ..., windowed.
@@ -2965,8 +2928,7 @@ fn d3d8_reset_null_e_pool_default_falham() {
 
     // pParams NULL -> D3DERR_INVALIDCALL.
     let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[0, 0, 0, 0, 0, 0, 0, 0])
-            .unwrap();
+        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     assert_eq!((ret, n), (D3DERR_INVALIDCALL, 1));
 
     // Textura DEFAULT (pool 0) viva no device impede o Reset.
@@ -2982,11 +2944,7 @@ fn d3d8_reset_null_e_pool_default_falham() {
     )
     .unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL, "DEFAULT vivo bloqueia o Reset");
-    assert_eq!(
-        m.display_size(),
-        (1024, 768),
-        "display não muda quando falha"
-    );
+    assert_eq!(m.display_size(), (1024, 768), "display não muda quando falha");
 
     // VB DEFAULT (pool 0) também bloqueia (máquina nova, sem textura).
     let mut m2 = emu_core::Machine::new().unwrap();
@@ -3072,8 +3030,7 @@ fn d3d8_cube_map_surface_valida_face_e_nivel() {
     // Face válida (5) e nível 0 passam.
     let out2 = out + 4;
     let ok: [u32; 8] = [5, 0, out2, 0, 0, 0, 0, 0];
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &ok).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DCubeTexture8", 15, cube, &ok).unwrap();
     assert_eq!((ret, n), (0, 3));
     assert_ne!(m.mem.read_u32(out2).unwrap(), 0);
 
