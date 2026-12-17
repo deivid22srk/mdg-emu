@@ -187,7 +187,6 @@
     <string name="control_element_type">Type</string>
     <string name="control_element_type_locked">The type cannot change after creation.</string>
     <string name="control_element_shape">Shape</string>
-    <string name="control_shape_circle">Circle</string>
     <string name="control_shape_round_rect">Rounded rectangle</string>
     <string name="control_element_scale">Scale</string>
     <string name="control_element_scale_value">Scale: %1$d%%</string>

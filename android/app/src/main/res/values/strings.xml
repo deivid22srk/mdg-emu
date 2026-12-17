@@ -196,7 +196,6 @@
     <string name="control_element_type">Tipo</string>
     <string name="control_element_type_locked">O tipo não muda depois de criado.</string>
     <string name="control_element_shape">Forma</string>
-    <string name="control_shape_circle">Círculo</string>
     <string name="control_shape_round_rect">Retângulo arredondado</string>
     <string name="control_element_scale">Escala</string>
     <string name="control_element_scale_value">Escala: %1$d%%</string>
