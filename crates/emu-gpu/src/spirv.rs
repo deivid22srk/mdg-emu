@@ -327,7 +327,9 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     let ptr_ubo = b.id();
     let ubo_var = b.id();
     let ptr_in_vec3 = b.id();
-    let ptr_in_vec2 = b.id();
+    // Ponteiro da UV: com uv_dim=3 ele É o ptr_in_vec3 (declarar
+    // outro OpTypePointer Input vec3 é SPIR-V inválido).
+    let ptr_in_uv = if uv_dim == 3 { ptr_in_vec3 } else { b.id() };
     let ptr_in_vec4 = b.id();
     let ptr_out_vec4 = b.id();
     let ptr_out_vec2 = b.id();
@@ -451,7 +453,9 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
     }
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec_uv]);
+    if uv_dim != 3 {
+        b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec2, storage::OUTPUT, vec_uv]);
@@ -493,7 +497,7 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     if with_col {
         b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
     }
-    b.instr(op::VARIABLE, &[ptr_in_vec2, in_uv, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_uv, in_uv, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
     b.instr(op::VARIABLE, &[ptr_out_vec2, out_uv, storage::OUTPUT]);
@@ -1151,12 +1155,18 @@ pub fn pass_fs(
     let bool_ty = b.id();
     let vec2 = b.id();
     let vec4 = b.id();
-    let vec_coord = b.id();
+    // coord_dim=2 reusa vec2/ptr_in_vec2: tipo duplicado é SPIR-V
+    // inválido (ver chain_fs).
+    let vec_coord = if coord_dim == 2 { vec2 } else { b.id() };
     let image = b.id();
     let sampled_image = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_coord = b.id();
     let ptr_in_vec2 = b.id();
+    let ptr_in_coord = if coord_dim == 2 {
+        ptr_in_vec2
+    } else {
+        b.id()
+    };
     let ptr_out_vec4 = b.id();
     let ptr_sampled = b.id();
     let fn_ty = b.id();
@@ -1190,12 +1200,16 @@ pub fn pass_fs(
     b.instr(op::TYPE_BOOL, &[bool_ty]);
     b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec_coord, float, coord_dim]);
+    if coord_dim != 2 {
+        b.instr(op::TYPE_VECTOR, &[vec_coord, float, coord_dim]);
+    }
     b.instr(op::TYPE_IMAGE, &[image, float, dim.max(1), 0, 0, 0, 1, 0]);
     b.instr(op::TYPE_SAMPLED_IMAGE, &[sampled_image, image]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_coord, storage::INPUT, vec_coord]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    if coord_dim != 2 {
+        b.instr(op::TYPE_POINTER, &[ptr_in_coord, storage::INPUT, vec_coord]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     b.instr(
         op::TYPE_POINTER,
@@ -1262,15 +1276,29 @@ pub fn passthrough_vs_ex(uv_dim: u32, extra_uvs: u8, specular: bool, point_size:
     let float = b.id();
     let vec3 = b.id();
     let vec4 = b.id();
-    let vec_uv = b.id();
+    // uv_dim 3/4 reusa vec3/vec4 (e os ponteiros): tipo duplicado é
+    // SPIR-V inválido (ver chain_fs).
+    let vec_uv = match uv_dim {
+        3 => vec3,
+        4 => vec4,
+        _ => b.id(),
+    };
     let ptr_in_f = b.id();
     let ptr_in_vec3 = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_uv = b.id();
+    let ptr_in_uv = match uv_dim {
+        3 => ptr_in_vec3,
+        4 => ptr_in_vec4,
+        _ => b.id(),
+    };
     let ptr_out_f = b.id();
     let ptr_out_vec3 = b.id();
     let ptr_out_vec4 = b.id();
-    let ptr_out_uv = b.id();
+    let ptr_out_uv = match uv_dim {
+        3 => ptr_out_vec3,
+        4 => ptr_out_vec4,
+        _ => b.id(),
+    };
     let fn_ty = b.id();
     let in_pos = b.id();
     let in_col = b.id();
@@ -1341,15 +1369,21 @@ pub fn passthrough_vs_ex(uv_dim: u32, extra_uvs: u8, specular: bool, point_size:
     b.instr(op::TYPE_FLOAT, &[float, 32]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec_uv, float, uv_dim]);
+    if uv_dim != 3 && uv_dim != 4 {
+        b.instr(op::TYPE_VECTOR, &[vec_uv, float, uv_dim]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_in_f, storage::INPUT, float]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
+    if uv_dim != 3 && uv_dim != 4 {
+        b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_out_f, storage::OUTPUT, float]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec3, storage::OUTPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_out_uv, storage::OUTPUT, vec_uv]);
+    if uv_dim != 3 && uv_dim != 4 {
+        b.instr(op::TYPE_POINTER, &[ptr_out_uv, storage::OUTPUT, vec_uv]);
+    }
     b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
@@ -1672,7 +1706,16 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     let vec2 = b.id();
     let vec3 = b.id();
     let vec4 = b.id();
-    let vec_uv0 = b.id();
+    // O UV0 reusa o tipo vetorial da sua dimensão: declarar um
+    // segundo `OpTypeVector float N` é SPIR-V inválido ("Duplicate
+    // non-aggregate type declarations", spirv-val) — o llvmpipe
+    // tolera, o Adreno rejeita o pipeline e o Present nunca sai
+    // (present_ok=0 nos dois jogos no celular, Fase 3).
+    let vec_uv0 = match spec.uv0_dim {
+        2 => vec2,
+        3 => vec3,
+        _ => vec4,
+    };
     // Tipos de imagem por dimensão presente.
     let mut image_ty = [0u32; 4];
     let mut sampled_ty = [0u32; 4];
@@ -1683,9 +1726,15 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
         }
     }
     let ptr_in_vec4 = b.id();
-    let ptr_in_uv0 = b.id();
     let ptr_in_vec3 = b.id();
     let ptr_in_vec2 = b.id();
+    // Idem p/ o ponteiro do UV0 (duplicar OpTypePointer também é
+    // inválido).
+    let ptr_in_uv0 = match spec.uv0_dim {
+        2 => ptr_in_vec2,
+        3 => ptr_in_vec3,
+        _ => ptr_in_vec4,
+    };
     let ptr_out_vec4 = b.id();
     let mut ptr_sampled = [0u32; 4];
     for dim in 1..=3usize {
@@ -1746,7 +1795,6 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
-    b.instr(op::TYPE_VECTOR, &[vec_uv0, float, spec.uv0_dim]);
     for dim in 1..=3usize {
         if image_ty[dim] != 0 {
             b.instr(
@@ -1757,7 +1805,6 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
         }
     }
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_in_uv0, storage::INPUT, vec_uv0]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
@@ -2056,6 +2103,13 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
     // id -> storage class das OpVariable; ids de interface dos OpEntryPoint.
     let mut vars: Vec<(u32, u32)> = Vec::new();
     let mut entry_interfaces: Vec<u32> = Vec::new();
+    // Tipos não-agregados já declarados: (opcode, operandos sem o id
+    // de resultado). Declarar o mesmo tipo duas vezes é SPIR-V
+    // inválido ("Duplicate non-aggregate type declarations",
+    // spirv-val) — o llvmpipe tolera e o Adreno rejeita o pipeline
+    // (foi o present_ok=0 da Fase 3 no celular: chain_fs declarava
+    // vec2 e um segundo OpTypeVector float 2 p/ o UV0).
+    let mut seen_types: Vec<(u16, Vec<u32>)> = Vec::new();
     let mut i = 5;
     let mut saw_entry_point = false;
     let mut in_function = false;
@@ -2124,6 +2178,29 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
             return Err(format!(
                 "declaração de módulo (opcode {opcode}) após OpFunction na palavra {i}"
             ));
+        }
+        if matches!(
+            opcode,
+            op::TYPE_VOID
+                | op::TYPE_BOOL
+                | op::TYPE_INT
+                | op::TYPE_FLOAT
+                | op::TYPE_VECTOR
+                | op::TYPE_MATRIX
+                | op::TYPE_IMAGE
+                | op::TYPE_SAMPLED_IMAGE
+                | op::TYPE_POINTER
+                | op::TYPE_FUNCTION
+        ) && wc >= 2
+        {
+            let key = (opcode, words[i + 2..i + wc].to_vec());
+            if seen_types.contains(&key) {
+                return Err(format!(
+                    "tipo duplicado (opcode {opcode}, operandos {:?}) na palavra {i}",
+                    key.1
+                ));
+            }
+            seen_types.push(key);
         }
         if opcode == op::FUNCTION {
             in_function = true;
@@ -2337,11 +2414,23 @@ mod tests {
             uv0_dim: 2,
         };
         validate_module(&chain_fs(&spec)).unwrap();
-        validate_module(&pass_fs(1, 0, 5, 0, false)).unwrap();
-        validate_module(&pass_fs(3, 0, 0, 0, false)).unwrap();
+        // Todas as dimensões de UV0: vec_uv0/ptr_in_uv0 reusam o
+        // tipo da dimensão (duplicar é SPIR-V inválido — present_ok=0
+        // no celular; validate_module rejeita tipo duplicado).
+        for uv0_dim in [2u32, 3, 4] {
+            let mut s = spec.clone();
+            s.uv0_dim = uv0_dim;
+            validate_module(&chain_fs(&s)).unwrap();
+        }
+        for dim in [0u32, 1, 2, 3] {
+            validate_module(&pass_fs(dim, 0, 5, 0, true)).unwrap();
+            validate_module(&pass_fs(dim, 1, 0, 0, false)).unwrap();
+        }
         validate_module(&diffuse_fs_atest(2, 128)).unwrap();
-        validate_module(&passthrough_vs_ex(2, 1, true, true)).unwrap();
-        validate_module(&passthrough_vs_ex(3, 0, false, true)).unwrap();
+        for uv_dim in [1u32, 2, 3, 4] {
+            validate_module(&passthrough_vs_ex(uv_dim, 1, true, true)).unwrap();
+            validate_module(&passthrough_vs_ex(uv_dim, 0, false, false)).unwrap();
+        }
         // OpKill presente só com alpha test.
         let has_kill = |w: &[u32]| w.iter().any(|x| x & 0xffff == op::KILL as u32);
         assert!(has_kill(&chain_fs(&spec)));

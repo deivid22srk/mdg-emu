@@ -1683,7 +1683,13 @@ impl VulkanGpu {
             // a world_view foi para o UBO dinâmico. 72 <= 128 (mínimo
             // garantido Vulkan 1.1), então o gate de 136 saiu — stock
             // Adreno (128) volta a usar o VS de transformação.
-            use_vs_transform: !device_name.to_lowercase().contains("llvmpipe")
+            // `EMU_FORCE_PHONE_GPU=1`: força os caminhos de GPU real
+            // (VS transform + FS modulate/chain) no llvmpipe, p/
+            // validar com validation layers o que só roda no celular
+            // (pixels saem errados no llvmpipe — aritmética float —
+            // mas criação de pipeline/uso Vulkan é exercida).
+            use_vs_transform: (!device_name.to_lowercase().contains("llvmpipe")
+                || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_VS").is_none(),
             use_push_wv: max_push >= 136
                 && !device_name.to_lowercase().contains("llvmpipe")
@@ -1692,7 +1698,8 @@ impl VulkanGpu {
             no_modulate: std::env::var_os("EMU_NO_MODULATE").is_some(),
             // Fora do llvmpipe o `OpFMul` do FS funciona (mesmo gate do VS);
             // lá o MODULATE segue em 2 passes (ver `record_and_submit_frame`).
-            use_modulate_fs: !device_name.to_lowercase().contains("llvmpipe")
+            use_modulate_fs: (!device_name.to_lowercase().contains("llvmpipe")
+                || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_MODULATE").is_none(),
             capabilities,
             device_name,
@@ -2584,6 +2591,9 @@ impl VulkanGpu {
             width: need.width.max(self.rt_extent.width),
             height: need.height.max(self.rt_extent.height),
         };
+        // O depth antigo pode estar num frame em voo: esperar antes
+        // de destruir (e a transição do novo usa o cmd de upload).
+        self.wait_pending()?;
         if let Some(view) = self.depth_view.take() {
             unsafe { self.device.destroy_image_view(view, None) };
         }
@@ -2657,6 +2667,47 @@ impl VulkanGpu {
         self.depth_memory = Some(memory);
         self.depth_view = Some(view);
         self.depth_extent = Some(want);
+        // Transição inicial UNDEFINED -> DEPTH_STENCIL_ATTACHMENT:
+        // os render passes declaram esse initial_layout, mas a
+        // imagem nasce UNDEFINED — sem a barreira o primeiro submit
+        // usa o anexo em layout errado (validation:
+        // InvalidImageLayout depth+stencil; no Adreno com D24S8 +
+        // stencil CLEAR/STORE da Fase 3 isso pode derrubar o device
+        // e o Present nunca sai, present_ok=0).
+        self.record_one_time(|device, cmd| {
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(aspect)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+            let barrier = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(range)
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_access_mask(
+                    vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                );
+            // SAFETY: cmd gravando, image válida.
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[barrier],
+                );
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
