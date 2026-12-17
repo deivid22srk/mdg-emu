@@ -6053,7 +6053,7 @@ impl VulkanGpu {
                 // (`transform=None`) já vem em coordenadas de tela —
                 // viewport inteiro para ele, como no D3D8.
                 let eff_vp = if d.transform.is_some() {
-                    d.viewport.unwrap_or(vp)
+                    scale_viewport_to_target(d.viewport.unwrap_or(vp), extent)
                 } else {
                     Viewport {
                         x: 0.0,
@@ -8435,6 +8435,32 @@ impl TexGen {
 /// Só cobre os FVFs suportados (0x102/0x142/0x152/0x112 e variantes
 /// com `D3DFVF_TEXCOORDSIZE*` no conjunto 0). `XYZRHW` (0x004) ocupa
 /// 4 floats; `XYZ` ocupa 3.
+/// Escala o viewport do jogo para o alvo quando ele é "tela cheia"
+/// numa resolução menor de mesmo aspecto (Antz: viewport 640×480,
+/// back buffer interno 1024×768; no celular a resolução interna é
+/// ainda maior e a geometria sumia num canto, sobrando só o clear).
+/// Sub-retângulo de aspecto diferente (passe de sombra 512×512 do
+/// Madagascar) é honrado como está. Viewport ancorado fora da origem
+/// também é honrado (recorte intencional).
+fn scale_viewport_to_target(vp: Viewport, extent: Extent2D) -> Viewport {
+    let (tw, th) = (extent.width as f32, extent.height as f32);
+    if vp.x == 0.0
+        && vp.y == 0.0
+        && vp.width > 0.0
+        && vp.height > 0.0
+        && (vp.width < tw || vp.height < th)
+        && (vp.width * th - vp.height * tw).abs() <= tw.max(th)
+    {
+        Viewport {
+            width: tw,
+            height: th,
+            ..vp
+        }
+    } else {
+        vp
+    }
+}
+
 /// `D3DRS_ZFUNC` (`D3DCMP_*`, bits 2–5 do `depth_state` empacotado)
 /// → `vk::CompareOp`. Valor desconhecido cai no default do D3D8
 /// (LESSEQUAL).
@@ -8792,6 +8818,31 @@ mod tests {
     fn format_vk_version_formata_major_minor_patch() {
         assert_eq!(format_vk_version(vk::make_api_version(0, 1, 3, 0)), "1.3.0");
         assert_eq!(format_vk_version(vk::make_version(0, 65, 2)), "0.65.2");
+    }
+
+    #[test]
+    fn scale_viewport_tela_cheia_mesmo_aspecto_escala_p_alvo() {
+        let target = Extent2D {
+            width: 1024,
+            height: 768,
+        };
+        let vp = |x, y, width, height| Viewport {
+            x,
+            y,
+            width,
+            height,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        // Antz: viewport 640×480 num alvo 1024×768 escala p/ o alvo.
+        let scaled = scale_viewport_to_target(vp(0.0, 0.0, 640.0, 480.0), target);
+        assert_eq!((scaled.width, scaled.height), (1024.0, 768.0));
+        // Passe de sombra 512×512 (aspecto diferente) é honrado.
+        let shadow = scale_viewport_to_target(vp(0.0, 0.0, 512.0, 512.0), target);
+        assert_eq!((shadow.width, shadow.height), (512.0, 512.0));
+        // Recorte ancorado fora da origem é honrado.
+        let crop = scale_viewport_to_target(vp(10.0, 0.0, 640.0, 480.0), target);
+        assert_eq!((crop.x, crop.width, crop.height), (10.0, 640.0, 480.0));
     }
 
     /// Desenha um triângulo branco (FVF 0x144) e confere que o readback

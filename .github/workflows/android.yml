@@ -233,9 +233,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "APK mais recente" --notes "Build automático do mdg-emu. Baixe o app-release.apk para testar no celular." --prerelease
-          gh release upload apk-latest "${{ steps.apk.outputs.path }}" --clobber
-          gh release upload apk-latest android/app/build/outputs/apk/debug/app-debug.apk --clobber
+          # Branch de teste publica no próprio release (apk-<branch>),
+          # sem tocar o apk-latest do master.
+          if [ "${{ github.ref_name }}" = "master" ] || [ "${{ github.ref_name }}" = "main" ]; then
+            TAG=apk-latest
+          else
+            TAG="apk-$(echo '${{ github.ref_name }}' | tr '/' '-')"
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "APK $TAG" --notes "Build automático do mdg-emu (${{ github.ref_name }}). Baixe o app-release.apk para testar no celular." --prerelease
+          gh release upload "$TAG" "${{ steps.apk.outputs.path }}" --clobber
+          gh release upload "$TAG" android/app/build/outputs/apk/debug/app-debug.apk --clobber
 
       - name: Publicar mapeamento do R8 (diagnóstico)
         if: always()
