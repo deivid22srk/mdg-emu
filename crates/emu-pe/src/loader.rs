@@ -55,10 +55,28 @@ impl PeLoader {
     /// `load_base` = onde a imagem será de fato carregada. Se diferente do
     /// `image_base` preferido, as relocações são aplicadas.
     pub fn map(&self, pe: &PeFile, load_base: Address) -> EmuResult<PeImage> {
+        // ACHADO-041: `size_of_image` é dado não confiável e alimenta
+        // um `vec![0; size]` — um PE malformado com 4 GiB declarados
+        // abortava por OOM. Teto generoso (os jogos da era têm dezenas
+        // de MiB; o espaço guest útil fica bem abaixo disso).
+        const MAX_IMAGE_SIZE: u32 = 512 * 1024 * 1024;
+        if pe.size_of_image > MAX_IMAGE_SIZE {
+            return Err(EmuError::Pe(format!(
+                "size_of_image implausível: {} bytes",
+                pe.size_of_image
+            )));
+        }
         let size = pe.size_of_image.max(1) as usize;
         let mut data = vec![0u8; size];
 
-        // Cabeçalhos.
+        // Cabeçalhos. ACHADO-041: `size_of_headers` maior que o arquivo
+        // é truncamento explícito (erro), não clamp silencioso nem
+        // fatia sem bounds (antes `pe.bytes[..headers]` panicava).
+        if pe.size_of_headers as usize > pe.bytes.len() {
+            return Err(EmuError::Pe(
+                "size_of_headers maior que o arquivo (truncado)".into(),
+            ));
+        }
         let headers = pe.size_of_headers.min(size as u32) as usize;
         data[..headers].copy_from_slice(&pe.bytes[..headers]);
 
@@ -110,9 +128,14 @@ impl PeLoader {
         }
 
         // Ajusta o cabeçalho para o novo image_base (o guest lê daqui).
+        // ACHADO-041: `e_lfanew` malformado apontando além da imagem
+        // panicava na fatia — agora é erro tipado.
         let e_lfanew = read_u32(&data, 0x3c)? as usize;
         let opt = e_lfanew + 24;
-        data[opt + 28..opt + 32].copy_from_slice(&load_base.to_le_bytes());
+        let image_base_field = data
+            .get_mut(opt + 28..opt + 32)
+            .ok_or_else(|| EmuError::Pe("e_lfanew fora da imagem".into()))?;
+        image_base_field.copy_from_slice(&load_base.to_le_bytes());
 
         let sections = pe
             .sections

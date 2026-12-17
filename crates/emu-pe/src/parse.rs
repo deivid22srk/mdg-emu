@@ -87,15 +87,23 @@ pub struct PeFile {
 
 impl PeFile {
     /// Converte RVA → offset no arquivo.
+    ///
+    /// ACHADO-041: o offset resultante é validado contra o tamanho do
+    /// arquivo — RVA dentro do span virtual da seção mas além do EOF
+    /// (seção truncada, `raw_offset` mentiroso, cauda BSS) devolve
+    /// `None`, e os chamadores já tratam `None` como erro tipado.
+    /// Antes o offset inválido alimentava fatias sem bounds e um PE
+    /// malformado panicava o loader em vez de falhar limpo.
     pub fn rva_to_offset(&self, rva: u32) -> Option<u32> {
         for s in &self.sections {
             let span = s.virtual_size.max(s.raw_size);
             if rva >= s.virtual_address && rva < s.virtual_address.saturating_add(span) {
-                return Some(s.raw_offset + (rva - s.virtual_address));
+                let off = s.raw_offset as u64 + (rva - s.virtual_address) as u64;
+                return (off < self.bytes.len() as u64).then_some(off as u32);
             }
         }
         // Cabeçalhos.
-        if rva < self.size_of_headers {
+        if rva < self.size_of_headers && (rva as usize) < self.bytes.len() {
             return Some(rva);
         }
         None
@@ -103,11 +111,11 @@ impl PeFile {
 
     /// Lê uma string C terminada em NUL no arquivo.
     fn cstr_at(&self, offset: usize, max: usize) -> Option<String> {
-        let end = self.bytes[offset..]
-            .iter()
-            .take(max)
-            .position(|&b| b == 0)?;
-        Some(String::from_utf8_lossy(&self.bytes[offset..offset + end]).into_owned())
+        // ACHADO-041: `get` em vez de fatia direta — offset além do
+        // EOF (derivado de RVA não confiável) é `None`, não panic.
+        let tail = self.bytes.get(offset..)?;
+        let end = tail.iter().take(max).position(|&b| b == 0)?;
+        Some(String::from_utf8_lossy(&tail[..end]).into_owned())
     }
 }
 
@@ -318,6 +326,13 @@ fn parse_exports(pe: &PeFile) -> Option<Vec<(String, u32)>> {
     }
     let exp_off = pe.rva_to_offset(exp_rva)? as usize;
     let num_names = u32_at(&pe.bytes, exp_off + 24)? as usize;
+    // ACHADO-041: `num_names` é dado não confiável e alimenta um
+    // `Vec::with_capacity` — um valor gigante abortava por OOM/capacity
+    // overflow. Cada nome exige ao menos uma entrada de 4 bytes no
+    // arquivo; acima disso o diretório é inválido.
+    if num_names > pe.bytes.len() / 4 + 1 {
+        return None;
+    }
     let names_rva = u32_at(&pe.bytes, exp_off + 32)?;
     let funcs_rva = u32_at(&pe.bytes, exp_off + 28)?;
     let ords_rva = u32_at(&pe.bytes, exp_off + 36)?;

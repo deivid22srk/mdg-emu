@@ -7683,8 +7683,13 @@ fn read_u32(d: &[u8], o: usize) -> EmuResult<u32> {
 }
 
 fn read_cstr(d: &[u8], o: usize) -> String {
-    let end = d[o..].iter().take(256).position(|&b| b == 0).unwrap_or(0);
-    String::from_utf8_lossy(&d[o..o + end]).into_owned()
+    // ACHADO-041: offset derivado de RVA não confiável — além do EOF
+    // devolve vazio (o chamador trata nome inválido), não panic.
+    let Some(tail) = d.get(o..) else {
+        return String::new();
+    };
+    let end = tail.iter().take(256).position(|&b| b == 0).unwrap_or(0);
+    String::from_utf8_lossy(&tail[..end]).into_owned()
 }
 
 impl HleContext for Machine {
