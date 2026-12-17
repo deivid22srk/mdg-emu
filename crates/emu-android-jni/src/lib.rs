@@ -1336,7 +1336,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 /// não produzia evidência nenhuma (rodada 3).
 #[link(name = "log")]
 extern "C" {
-    fn __android_log_print(prio: i32, tag: *const i8, fmt: *const i8, ...) -> i32;
+    fn __android_log_print(
+        prio: i32,
+        tag: *const std::os::raw::c_char,
+        fmt: *const std::os::raw::c_char,
+        ...
+    ) -> i32;
 }
 
 fn di_log(msg: &str) {
@@ -1379,7 +1384,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetPadOutputMode(
         emu_input::PadOutputMode::Gamepad
     };
     emu_input::set_pad_output_mode(mode);
-    di_log(&format!("pad output mode={} (0=gamepad 1=teclado/mouse)", mode));
+    di_log(&format!("pad output mode={:?} (0=gamepad 1=teclado/mouse)", mode));
 }
 
 /// `nativeInputFocusLost()`: foco perdido sem pausar (A10 da missão
