@@ -105,11 +105,19 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 171,
-        "implemented": 171,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "total": 218,
+        "implemented": 206,
+        "partial": 10,
+        "stub": 2,
+        "percent": 94
+      },
+      {
+        "name": "user32",
+        "total": 191,
+        "implemented": 105,
+        "partial": 34,
+        "stub": 52,
+        "percent": 55
       },
       {
         "name": "msvcrt",
@@ -120,12 +128,12 @@
         "percent": 100
       },
       {
-        "name": "user32",
-        "total": 83,
-        "implemented": 83,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "name": "gdi32",
+        "total": 107,
+        "implemented": 36,
+        "partial": 38,
+        "stub": 33,
+        "percent": 34
       },
       {
         "name": "wsock32",
@@ -137,19 +145,19 @@
       },
       {
         "name": "oleaut32",
-        "total": 18,
-        "implemented": 18,
-        "partial": 0,
+        "total": 28,
+        "implemented": 26,
+        "partial": 2,
         "stub": 0,
-        "percent": 100
+        "percent": 93
       },
       {
-        "name": "gdi32",
-        "total": 16,
-        "implemented": 16,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "name": "advapi32",
+        "total": 19,
+        "implemented": 9,
+        "partial": 7,
+        "stub": 3,
+        "percent": 47
       },
       {
         "name": "winmm",
@@ -160,6 +168,22 @@
         "percent": 100
       },
       {
+        "name": "ole32",
+        "total": 14,
+        "implemented": 10,
+        "partial": 1,
+        "stub": 3,
+        "percent": 71
+      },
+      {
+        "name": "msi",
+        "total": 10,
+        "implemented": 0,
+        "partial": 2,
+        "stub": 8,
+        "percent": 0
+      },
+      {
         "name": "opengl32",
         "total": 10,
         "implemented": 8,
@@ -168,27 +192,19 @@
         "percent": 80
       },
       {
-        "name": "ole32",
-        "total": 8,
-        "implemented": 8,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
-        "name": "advapi32",
-        "total": 7,
-        "implemented": 7,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
         "name": "ddraw",
         "total": 6,
         "implemented": 0,
         "partial": 6,
         "stub": 0,
+        "percent": 0
+      },
+      {
+        "name": "version",
+        "total": 6,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 6,
         "percent": 0
       },
       {
@@ -200,28 +216,28 @@
         "percent": 60
       },
       {
+        "name": "shell32",
+        "total": 5,
+        "implemented": 2,
+        "partial": 2,
+        "stub": 1,
+        "percent": 40
+      },
+      {
         "name": "dinput",
         "total": 2,
         "implemented": 2,
         "partial": 0,
         "stub": 0,
         "percent": 100
-      },
-      {
-        "name": "shell32",
-        "total": 1,
-        "implemented": 1,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
       }
     ],
     "total": {
-      "total": 545,
-      "implemented": 514,
-      "partial": 31,
-      "stub": 0,
-      "percent": 94
+      "total": 839,
+      "implemented": 604,
+      "partial": 127,
+      "stub": 108,
+      "percent": 72
     }
   },
   "directinput": {
@@ -442,7 +458,7 @@
   },
   "missing": {
     "total": 6850,
-    "implemented": 73,
+    "implemented": 85,
     "interfaces": [
       {
         "name": "DirectMusic",
@@ -456,11 +472,11 @@
       {
         "name": "DirectDraw",
         "total": 353,
-        "implemented": 6,
+        "implemented": 0,
         "partial": 0,
         "stub": 0,
-        "percent": 1,
-        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
+        "percent": 0,
+        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
       },
       {
         "name": "D3DX8 (full surface)",
@@ -510,11 +526,11 @@
       {
         "name": "oleaut32",
         "total": 418,
-        "implemented": 18,
+        "implemented": 26,
         "partial": 0,
         "stub": 0,
-        "percent": 4,
-        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString), VARIANT (Init/Clear/Copy) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."
+        "percent": 6,
+        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): 26 audited entry points done (incl. ordinal aliases) \u2014 BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString/ReAllocStringLen), VARIANT (Init/Clear/Copy; ChangeType/ChangeTypeEx partial, not counted) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."
       },
       {
         "name": "shlwapi",
@@ -541,7 +557,7 @@
         "partial": 0,
         "stub": 0,
         "percent": 0,
-        "note": "Windows Installer API. No game in the set imports it."
+        "note": "Windows Installer API. No game in the set imports it. Minimal module: 10 audited entry points, 0 done \u2014 MsiSetInternalUI/MsiCloseHandle are partial no-ops, the other 8 are honest error stubs (ERROR_UNKNOWN_PRODUCT/ERROR_INSTALL_FAILURE); there is no MSI engine."
       },
       {
         "name": "crypt32",
@@ -618,11 +634,11 @@
       {
         "name": "comctl32",
         "total": 114,
-        "implemented": 4,
+        "implemented": 3,
         "partial": 0,
         "stub": 0,
-        "percent": 3,
-        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): InitCommonControlsEx (name + ord#17), InitCommonControls, ImageList_Create/Destroy."
+        "percent": 2,
+        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): 3 done (InitCommonControlsEx by name + ord#17, InitCommonControls) + 2 partial (ImageList_Create/Destroy fake handles, not counted)."
       },
       {
         "name": "imagehlp",
@@ -672,11 +688,11 @@
       {
         "name": "wsock32",
         "total": 66,
-        "implemented": 33,
+        "implemented": 44,
         "partial": 0,
         "stub": 0,
-        "percent": 50,
-        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): WSAStartup/WSACleanup (+ord#115/#116), socket lifecycle with fake handles (no real transport), inet/htons family, gethostname, __WSAFDIsSet (ord#151) and ordinal aliases."
+        "percent": 66,
+        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): 44 audited entry points done (incl. ordinal aliases) \u2014 WSAStartup/WSACleanup, inet/htons family, gethostname, __WSAFDIsSet (ord#151), WSA*LastError; the 21 socket-lifecycle entries are partial (fake handles, no real transport) and not counted."
       },
       {
         "name": "glu32",
@@ -748,7 +764,7 @@
         "partial": 0,
         "stub": 0,
         "percent": 0,
-        "note": "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."
+        "note": "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it. Minimal module: 6 audited entry points (Size/A/W, GetFileVersionInfo A/W, VerQueryValue A/W), all stubs \u2014 no guest version resources are exposed, so callers see a file without VS_VERSIONINFO."
       },
       {
         "name": "riched20",
@@ -823,7 +839,7 @@
         "note": "DirectX diagnostics (DxDiag). No game in the set imports it."
       }
     ],
-    "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) \u2014 see MISSING in tools/progress.py."
+    "note": "Whole DLLs/components against their full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games). Most have no HLE module at all; a few (DirectDraw, OLEAUT32, COMCTL32, WSOCK32, MSI, VERSION) have minimal modules whose audited functions are counted in the Win32 section \u2014 see MISSING in tools/progress.py."
   },
   "cpu_instructions": {
     "total": {
@@ -1085,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 542 unique functions across 14 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 828 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."

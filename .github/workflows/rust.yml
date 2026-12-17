@@ -1,0 +1,126 @@
+# Rede de segurança Rust (ACHADO-047): até aqui nenhum workflow rodava
+# `cargo test --workspace` no branch principal — 10 testes falhando em
+# 4 suites passaram despercebidos no master (ACHADO-048).
+#
+# Dois jobs:
+#   1. rust-tests (BLOQUEANTE): `cargo check --workspace` (cobre os
+#      crates fora do fecho do app Android: emu-cli, stubs, xtask) +
+#      `cargo test --workspace --no-fail-fast`.
+#   2. rust-lint (NÃO-bloqueante por enquanto): `cargo fmt --check` +
+#      `cargo clippy --workspace --all-targets -- -D warnings`.
+#      Baseline medido em 2026-12-17 (master 77e8181): fmt com ~1221
+#      hunks de diff e clippy com ~331 warnings — zerar isso é um
+#      commit mecânico gigante (cargo fmt --all + clippy --fix) que
+#      conflita com todas as frentes paralelas abertas; ele precisa de
+#      janela coordenada própria. Até lá o job roda e publica o
+#      resultado sem travar o merge; quando o baseline zerar, remover
+#      o `continue-on-error` e ele vira gate.
+#
+# Os testes de execução JIT (MDG_JIT_EXEC) exigem host AArch64 e
+# continuam no jit-arm.yml; aqui rodam os demais (x86_64).
+
+name: Rust tests
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "tools/**"
+      # docs/** + README: o gate tools/progress.py --check vive neste
+      # workflow; sem estes paths uma mudanca so de docs (ex.: editar
+      # docs/progress.md na mao) nao disparava a verificacao.
+      - "docs/**"
+      - "README.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "tools/**"
+      # docs/** + README: o gate tools/progress.py --check vive neste
+      # workflow; sem estes paths uma mudanca so de docs (ex.: editar
+      # docs/progress.md na mao) nao disparava a verificacao.
+      - "docs/**"
+      - "README.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/rust.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-tests:
+    name: cargo check + test (workspace)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Toolchain fixada para casar com a usada no desenvolvimento local.
+      - name: Instalar Rust 1.100.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-tests
+
+      # lavapipe (Vulkan por software) para os testes que tocam o
+      # backend Vulkan headless (EMU_TEST_VULKAN em emu-core).
+      - name: Instalar Vulkan por software (lavapipe)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers
+
+      - name: cargo check --workspace
+        run: cargo check --workspace
+
+      # --no-fail-fast: diagnóstico completo numa passada só.
+      - name: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
+
+      # O mapa de progresso não pode dessincronizar do código em
+      # silêncio: o gerador recusa métodos sem classificação e o
+      # --check falha se docs/progress.* estiver defasado.
+      - name: Mapa de progresso em dia (tools/progress.py --check)
+        run: python3 tools/progress.py --check
+
+  rust-lint:
+    name: fmt + clippy (baseline, não-bloqueante)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Ver cabeçalho: baseline de fmt/clippy ainda não zerado.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.100.1 (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-lint
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy -D warnings
+        if: always()
+        run: cargo clippy --workspace --all-targets -- -D warnings

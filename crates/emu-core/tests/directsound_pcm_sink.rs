@@ -134,9 +134,9 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
 
     // --- A posição avança com o relógio virtual: 11610 us = 2048 bytes ---
     advance_and_poll(&mut m, 11_610);
-    assert_eq!(get_position(&mut m, buf), (2048, 2048));
+    assert_eq!(get_position(&mut m, buf), (2048, 5576));
     advance_and_poll(&mut m, 11_610);
-    assert_eq!(get_position(&mut m, buf), (4096, 4096));
+    assert_eq!(get_position(&mut m, buf), (4096, 7624));
 
     // --- Sem loop, o buffer para sozinho no fim (44100 bytes) ---
     advance_and_poll(&mut m, 300_000);
@@ -168,7 +168,7 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
     advance_and_poll(&mut m, 10_000);
-    assert_eq!(get_position(&mut m, buf), (1764, 1764));
+    assert_eq!(get_position(&mut m, buf), (1764, 5292));
     assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(get_position(&mut m, buf), (1764, 1764));
     advance_and_poll(&mut m, 100_000);
@@ -215,7 +215,7 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     for _ in 0..30 {
         advance_and_poll(&mut m, 10_000);
     }
-    assert_eq!(get_position(&mut m, loop_buf), (8820, 8820));
+    assert_eq!(get_position(&mut m, loop_buf), (8820, 12348));
     // O dreno do poll deixa ~10 ms (441 frames, 1 push) por drenar — o
     // flush completa a 2a volta antes de conferir.
     emu_core::d3d8::dsbuf_flush_mixer(&mut m);

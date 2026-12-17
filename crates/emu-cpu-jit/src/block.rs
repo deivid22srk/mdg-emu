@@ -132,11 +132,13 @@ const W_KIND: u32 = 10;
 const W_RES: u32 = 15;
 
 /// Slot 21 (`W_FLAG_SIZE`): tamanho do operando (1/2/4) do último
-/// flag-setter do despacho — lido por `flags_to_x86` (`jit.rs`) para
-/// passar o tamanho às funções de flags. 0 = 4 (nenhum flag-setter
-/// 8/16 bits escreveu ainda; o array é zerado a cada despacho em
-/// `regs_to_array`). TODO emissor que escreve `W_KIND` deve escrever
-/// este slot junto (ver `store_flag_size`), antes do `store_op`.
+/// flag-setter do despacho — lido (preguiçosamente, só nos braços que
+/// o usam) por `flags_to_x86` (`jit.rs`) para passar o tamanho às
+/// funções de flags. NÃO é zerado em `regs_to_array`: emissor cujo
+/// kind lê o slot deve escrevê-lo junto com o `W_KIND` (ver
+/// `store_flag_size`), antes do `store_op`; adc/sbb e add/sub de 8/16
+/// bits não o escrevem (o tamanho vem do kind) e os braços deles não
+/// o leem. Na leitura, 0 ou outro valor = 4 (defesa).
 const W_FLAG_SIZE: u32 = 21;
 
 /// Grava o tamanho do operando no slot 21 (`W_FLAG_SIZE`), logo após o
@@ -4748,8 +4750,8 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             // `sahf` é o último flag-setter (X_VAL ainda guarda AH & 0xD5).
             // Sem isto, um `cmpw` anterior seria reconstruído por cima do
             // slot 9 — o `jp` do `sin` do CRT lia PF=1 (Antz 500M: 265
-            // draws em vez de 266). O size 4 mantém o invariante (todo
-            // `W_KIND` vem com `W_FLAG_SIZE`).
+            // draws em vez de 266). O size 4 é só uniformidade — o braço
+            // `KIND_SAHF` não lê o slot (leitura preguiçosa).
             asm.str_w(X_VAL, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_SAHF);
             asm.str_w(X10, X0, W_KIND * 4);
@@ -6081,8 +6083,8 @@ fn emit_sse(asm: &mut Asm, s: &Sse) {
             asm.str_w(X10, X0, W_RES * 4);
             asm.mov_imm_w(X10, KIND_COMIS);
             asm.str_w(X10, X0, W_KIND * 4);
-            // Comis não usa tamanho nas flags, mas grava 4 para manter o
-            // invariante (todo `W_KIND` vem com `W_FLAG_SIZE`).
+            // Comis não usa tamanho nas flags; grava 4 só por
+            // uniformidade — o braço `KIND_COMIS` não lê o slot.
             store_flag_size(asm, 4);
         }
         // -- (e) conversões, Movmsk/Pextrw/Pinsrw --------------------

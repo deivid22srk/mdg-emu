@@ -134,7 +134,7 @@ fn dsound_play_stop_position_lock_unlock_restore() {
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
     // Play não reseta o cursor; Stop também não.
     assert_eq!(dsbuf(&mut m, 12, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 3));
-    assert_eq!(get_position(&mut m, buf), (44099, 44099));
+    assert_eq!(get_position(&mut m, buf), (44099, 3527));
     assert_eq!(dsbuf(&mut m, 18, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 0));
     assert_eq!(get_position(&mut m, buf), (44099, 44099));
     assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));

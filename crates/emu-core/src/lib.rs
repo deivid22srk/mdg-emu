@@ -2049,11 +2049,22 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         Ok(0) // S_OK
     }
     fn variant_change_type(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        variant_change_type_at(ctx, 3)
+    }
+    fn variant_change_type_ex(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+        // VariantChangeTypeEx(pvargDest, pvarSrc, lcid, wFlags, vt):
+        // o vt é o 5º arg (o lcid é ignorado — sem locales no emulador).
+        variant_change_type_at(ctx, 4)
+    }
+    fn variant_change_type_at(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        vt_arg: u32,
+    ) -> emu_api::EmuResult<u32> {
         // VariantChangeType(pvargDest, pvarSrc, wFlags, vt):
         // conversão mínima VT_I2/I4/R4/R8/BOOL<->, ->BSTR e BSTR->numérica.
         let dest = ctx.arg32(0)?;
         let src = ctx.arg32(1)?;
-        let vt = ctx.arg32(3)?;
+        let vt = ctx.arg32(vt_arg)?;
         if dest == 0 || src == 0 {
             return Ok(E_POINTER);
         }
@@ -2354,7 +2365,7 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
             f("SysAllocStringByteLen", 2, sys_alloc_string_byte_len),
             f("SysReAllocStringLen", 3, sys_realloc_string_len),
             f("VariantChangeType", 4, variant_change_type),
-            f("VariantChangeTypeEx", 5, variant_change_type),
+            f("VariantChangeTypeEx", 5, variant_change_type_ex),
             // Ordinais clássicos do OLEAUT32 (BSTR): o setup do Shrek 2
             // importa-os por ordinal (ord#4 = SysAllocStringLen).
             f("ord#2", 1, sys_alloc_string),

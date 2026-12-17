@@ -1,3 +1,8 @@
+> **Proveniência (2026-12-17, Fase 0 rodada 2):** recuperado do histórico
+> (`out/perf-notes.md` em `69b8440^`, removido na higiene de binários/`out/`
+> do 69b8440) e migrado para `docs/` — é registro de medições, não saída
+> gerada. Caminhos `out/...` citados abaixo são históricos.
+
 # Perf notes — Antz FPS no celular (2026-12-11)
 
 ## Diagnóstico inicial (antes de medir)

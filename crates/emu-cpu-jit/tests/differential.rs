@@ -1058,14 +1058,14 @@ fn diferencial_transcendentais() {
             0x00,
         ]
     };
-    let vals: [f32; 9] = [0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265, 100.0, 1e-6, -123.456];
+    let vals: [f32; 9] = [0.5, 1.0, -1.0, 0.0, 2.0, std::f32::consts::PI, 100.0, 1e-6, -123.456];
     for &x in &vals {
         check_transcendental(&one([0xD9, 0xFE]), &[(0x2000, x)], &[0x2004]); // fsin
         check_transcendental(&one([0xD9, 0xFF]), &[(0x2000, x)], &[0x2004]); // fcos
         check_transcendental(&one([0xD9, 0xF0]), &[(0x2000, x)], &[0x2004]); // f2xm1
     }
     // fptan: fstps [0x2004] = 1.0, fstps [0x2008] = tan.
-    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265] {
+    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, std::f32::consts::PI] {
         let code = [
             0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, // flds [0x2000]
             0xD9, 0xF2, // fptan
@@ -1075,7 +1075,7 @@ fn diferencial_transcendentais() {
         check_transcendental(&code, &[(0x2000, x)], &[0x2004, 0x2008]);
     }
     // fsincos: fstps [0x2004] = cos, fstps [0x2008] = sin.
-    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, 3.14159265] {
+    for &x in &[0.5, 1.0, -1.0, 0.0, 2.0, std::f32::consts::PI] {
         let code = [
             0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, // flds [0x2000]
             0xD9, 0xFB, // fsincos

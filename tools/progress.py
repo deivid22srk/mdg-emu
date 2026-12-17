@@ -69,9 +69,12 @@ DLL/component, counted from the Wine ``.spec`` export lists and the
 DirectX 8 SDK headers (see FULL_SURFACE_WIN32 / MISSING / the
 ``full_surface`` notes). The full-surface numbers are the honest
 denominator; the audited percentages are NOT "percent of Windows". A DLL
-with no HLE module at all (DirectDraw, DirectPlay, DirectMusic, OLEAUT32,
-COMCTL32, WSOCK32, ...) is invisible to the audited scope — it only
-appears in MISSING, with 0 implemented.
+with no HLE module at all (DirectPlay, DirectMusic, ...) is invisible
+to the audited scope — it only appears in MISSING, with 0 implemented.
+A few MISSING entries (DirectDraw, OLEAUT32, COMCTL32, WSOCK32, MSI,
+VERSION) have since gained minimal modules: their audited functions are
+counted in the Win32 section and the MISSING row keeps the full-surface
+denominator with the implemented count noted.
 
 The CPU section (CPU_INSTRUCTIONS) tracks the x86 opcode map, not an API:
 total = the complete researched ISA map (Intel SDM / Linux kernel
@@ -701,6 +704,53 @@ WIN32_DATA = {
         "GlobalReAlloc": _w("done", "Allocates a new block, copies the old contents and frees the old block (real Windows behaviour; the old block leaked before round 6)"),
         "GlobalSize": _w("done", "Returns the real size of the allocation (heap_size)"),
         "GlobalUnlock": _w("done", "Returns TRUE — unlocking a fixed pointer is a no-op that succeeds"),
+        "CopyFileA": _w("done", "Real copy through the VFS (guest_copy_file); bFailIfExists honoured with ERROR_FILE_EXISTS"),
+        "CopyFileW": _w("done", "Wide variant of CopyFileA, same VFS copy"),
+        "CreateDirectoryW": _w("done", "Creates the directory in the VFS (wide path)"),
+        "CreateProcessA": _w("stub", "FALSE + ERROR_NOT_SUPPORTED: the emulator runs one PE, no child processes"),
+        "DeleteFileW": _w("done", "Deletes through the VFS (wide path)"),
+        "DosDateTimeToFileTime": _w("done", "Real DOS date/time -> FILETIME conversion"),
+        "ExpandEnvironmentStringsA": _w("done", "Expands %VAR% from the virtual environment (case-insensitive); unknown variables stay literal, as on Windows"),
+        "ExpandEnvironmentStringsW": _w("partial", "Shares the ANSI handler: a wide source string is read as bytes, so expansion only sees the first character"),
+        "FileTimeToDosDateTime": _w("done", "Real FILETIME -> DOS date/time conversion"),
+        "FileTimeToLocalFileTime": _w("partial", "64-bit copy: local time == UTC in the emulator"),
+        "FindResourceA": _w("done", "Finds the resource in the mapped PE image; returns an HGLOBAL the LoadResource/SizeofResource pair resolves"),
+        "FormatMessageA": _w("stub", "Empty buffer and 0: no Windows message table; the caller uses its fallback text"),
+        "FreeResource": _w("done", "TRUE no-op: resource data lives in the mapped image, nothing to free"),
+        "GetDiskFreeSpaceA": _w("done", "Same host-derived cluster geometry as GetDiskFreeSpaceExA"),
+        "GetPrivateProfileSectionA": _w("done", "Returns every key=value of the section, NUL-separated with a double-NUL terminator, from the INI in the VFS"),
+        "GetShortPathNameA": _w("partial", "No 8.3 aliases in this VFS: returns the long path itself (truncated as needed) and the required length"),
+        "GetSystemDefaultLCID": _w("done", "Returns 0x0409 — the emulator's locale is en-US"),
+        "GlobalAddAtomA": _w("partial", "Synthetic monotonic atoms from 0xC000; the string is not stored, so GlobalGetAtomName cannot recover it"),
+        "GlobalDeleteAtom": _w("partial", "Returns 0 (success) as a no-op; atoms are never reclaimed"),
+        "GlobalHandle": _w("done", "Returns the pointer itself — the handle IS the pointer (GMEM_FIXED)"),
+        "GlobalMemoryStatus": _w("partial", "Fills MEMORYSTATUS with plausible XP values (plenty of RAM); not measured from the host"),
+        "IsValidCodePage": _w("done", "TRUE for the known code pages"),
+        "LoadLibraryExA": _w("done", "Loads a guest module or an HLE library like LoadLibraryA (dwFlags ignored)"),
+        "LoadLibraryExW": _w("done", "Wide variant of LoadLibraryExA"),
+        "LoadResource": _w("done", "Returns the real VA of the resource data in the mapped image"),
+        "LocalAlloc": _w("done", "Real guest_alloc; LMEM_ZEROINIT honoured"),
+        "LocalFileTimeToFileTime": _w("partial", "64-bit copy: local time == UTC in the emulator"),
+        "LocalFree": _w("done", "Frees the block; NULL on success"),
+        "LocalReAlloc": _w("done", "New block + copy + free, like HeapReAlloc"),
+        "LockResource": _w("done", "Returns the resource pointer (the LoadResource handle IS the pointer)"),
+        "MoveFileA": _w("done", "Copy + delete through the VFS; same-path move succeeds as a no-op"),
+        "MoveFileW": _w("done", "Wide variant of MoveFileA"),
+        "MulDiv": _w("done", "Real (a*b)/c with 64-bit intermediate; -1 on zero denominator"),
+        "OpenFile": _w("done", "Legacy HFILE open over the VFS with OFSTRUCT filled (OF_READ/WRITE/READWRITE/CREATE)"),
+        "RemoveDirectoryA": _w("done", "Removes the directory in the VFS; ERROR_PATH_NOT_FOUND when absent or non-empty"),
+        "RemoveDirectoryW": _w("done", "Wide variant of RemoveDirectoryA"),
+        "SearchPathA": _w("done", "Searches lpPath (;-separated) plus the emulator's default directories in the VFS"),
+        "SetFileTime": _w("partial", "TRUE no-op: file times are not observed by the guest"),
+        "SizeofResource": _w("done", "Real resource size from the mapped PE image"),
+        "SleepEx": _w("partial", "Advances the virtual clock and yields like Sleep; alertable/APC semantics are not modelled (always WAIT_TIMEOUT)"),
+        "VerLanguageNameA": _w("partial", "Always writes 'English' (en-US)"),
+        "_lclose": _w("done", "Closes the legacy HFILE; HFILE_ERROR on failure"),
+        "_lcreat": _w("done", "Creates/truncates through the VFS and returns an HFILE"),
+        "_llseek": _w("done", "Real seek on the VFS file; returns the new pointer or HFILE_ERROR"),
+        "_lopen": _w("done", "Legacy open (OF_READ/WRITE/READWRITE) over the VFS"),
+        "_lread": _w("done", "Real read from the VFS file; HFILE_ERROR on failure"),
+        "_lwrite": _w("done", "Real write to the VFS file; HFILE_ERROR on failure"),
         "HeapAlloc": _w("done", "Real allocation (guest_alloc, with free-list reuse of freed blocks); HEAP_ZERO_MEMORY honoured"),
         "HeapCreate": _w("done", "Returns a distinct handle per heap (tracked in HEAP_HANDLES); the memory pool is shared (guest_alloc). Before round 6 it returned the fixed process-heap handle 0x00A0_0000"),
         "HeapDestroy": _w("done", "Destroys a heap created by HeapCreate (removes the handle); the process heap cannot be destroyed (FALSE + ERROR_INVALID_PARAMETER); unknown handle is FALSE + ERROR_INVALID_HANDLE"),
@@ -863,6 +913,114 @@ WIN32_DATA = {
         "ValidateRect": _w("done", "Clears the invalid region (a WM_PAINT already queued stays in the queue, real behaviour)"),
         "wsprintfA": _w("done", "Real formatting (%s/%c/%d/%u/%x/%X, width, precision, padding) — byte-by-byte, no UTF-8 expansion"),
         "wsprintfW": _w("done", "Real wide formatting (%s wide / %S ANSI / %c / %C / %d / %i / %u / %x / %X, width, padding, %%) — mirror of wsprintfA over u16 units; returns the char count"),
+        "ActivateKeyboardLayout": _w("partial", "Returns the en-US layout handle 0x04090409; the requested layout is not activated"),
+        "AnsiNextA": _w("done", "Next-char pointer with simple DBCS lead-byte handling (alias of CharNextA)"),
+        "AnsiPrevA": _w("done", "Previous-char pointer, clamped at the string start (alias of CharPrevA)"),
+        "AppendMenuA": _w("stub", "TRUE no-op: menus are synthetic handles with no items"),
+        "CharLowerA": _w("partial", "Lowercases in place via the Buff core; the length comes from the second stack slot, so a plain CharLowerA(ptr) call depends on caller stack contents"),
+        "CharLowerBuffA": _w("done", "Real in-place ASCII lowercase of cch bytes (or the single char when the arg is not a pointer)"),
+        "CharNextA": _w("done", "Next-char pointer with simple DBCS lead-byte handling"),
+        "CharPrevA": _w("done", "Previous-char pointer, clamped at the string start"),
+        "CharUpperBuffA": _w("done", "Real in-place ASCII uppercase of cch bytes (or the single char)"),
+        "CheckMenuItem": _w("stub", "Returns 0; no menu state exists"),
+        "ClipCursor": _w("partial", "Stores the clip rectangle (NULL clears it) and returns TRUE; no real cursor is confined headless"),
+        "CloseClipboard": _w("stub", "TRUE no-op: no clipboard exists"),
+        "CopyIcon": _w("partial", "Returns the same icon handle; no copy is made"),
+        "CountClipboardFormats": _w("stub", "0: the clipboard is always empty"),
+        "CreateDialogIndirectParamA": _w("partial", "Calls the dialog proc with WM_INITDIALOG and returns the main HWND; no dialog window or controls are created"),
+        "CreateDialogParamA": _w("partial", "Same as CreateDialogIndirectParamA: WM_INITDIALOG to the proc, main HWND returned, no real dialog"),
+        "CreateIcon": _w("partial", "Synthetic icon handle; the bitmap data is discarded"),
+        "CreateMenu": _w("partial", "Synthetic menu handle (monotonic); items appended to it go nowhere"),
+        "CreatePopupMenu": _w("partial", "Synthetic menu handle, same as CreateMenu"),
+        "DefFrameProcA": _w("partial", "Falls through to DefWindowProc handling (WM_CLOSE/WM_PAINT); no MDI frame semantics"),
+        "DefMDIChildProcA": _w("partial", "Falls through to DefWindowProc handling; no MDI child semantics"),
+        "DeleteMenu": _w("stub", "TRUE no-op: menus hold no items"),
+        "DestroyCursor": _w("stub", "TRUE no-op: cursor handles are synthetic"),
+        "DestroyIcon": _w("stub", "TRUE no-op: icon handles are synthetic"),
+        "DestroyMenu": _w("stub", "TRUE no-op: menu handles are synthetic"),
+        "DrawEdge": _w("stub", "TRUE no-op: nothing is drawn"),
+        "DrawIcon": _w("stub", "TRUE no-op: nothing is drawn"),
+        "DrawIconEx": _w("stub", "TRUE no-op: nothing is drawn"),
+        "DrawMenuBar": _w("stub", "TRUE no-op: no menu bar is drawn"),
+        "DrawTextA": _w("partial", "DT_CALCRECT measures with virtual metrics (8px/char, 16px height); drawing itself is a no-op returning the height"),
+        "EmptyClipboard": _w("stub", "TRUE no-op: no clipboard exists"),
+        "EnableMenuItem": _w("stub", "Returns 0; no menu state exists"),
+        "EnumThreadWindows": _w("stub", "TRUE without ever calling the callback"),
+        "EnumWindows": _w("stub", "TRUE without ever calling the callback"),
+        "EqualRect": _w("done", "Real RECT comparison"),
+        "ExitWindowsEx": _w("stub", "TRUE no-op: nothing is shut down"),
+        "FrameRect": _w("stub", "TRUE no-op: nothing is drawn"),
+        "GetAncestor": _w("partial", "Returns the window handle itself for every ancestor flag"),
+        "GetCapture": _w("stub", "NULL: mouse capture is not modelled"),
+        "GetClassInfoA": _w("done", "Fills WNDCLASSA from the registered class; 0 when the class does not exist"),
+        "GetClassInfoExA": _w("done", "Fills WNDCLASSEXA (cbSize included) from the registered class"),
+        "GetClassNameA": _w("stub", "0 with no name written"),
+        "GetClipboardData": _w("stub", "NULL: the clipboard is always empty"),
+        "GetClipboardFormatNameA": _w("stub", "0: no clipboard formats are registered"),
+        "GetCursor": _w("partial", "Synthetic cursor handle"),
+        "GetDCEx": _w("partial", "Synthetic DC handle; drawing through it is a no-op"),
+        "GetDlgCtrlID": _w("stub", "0: no dialog controls exist"),
+        "GetDlgItemTextA": _w("stub", "Empty text, returns 0"),
+        "GetDoubleClickTime": _w("done", "500 ms, the Windows default"),
+        "GetIconInfo": _w("partial", "Zeroed ICONINFO with synthetic bitmap handles"),
+        "GetKeyNameTextA": _w("stub", "Empty name, returns 0"),
+        "GetKeyboardLayout": _w("done", "en-US layout handle 0x04090409"),
+        "GetKeyboardLayoutList": _w("done", "One layout (en-US)"),
+        "GetKeyboardType": _w("partial", "Fixed answers (type 1, subtype 0, 12 function keys)"),
+        "GetMenuItemCount": _w("partial", "0: synthetic menus hold no items"),
+        "GetMenuState": _w("stub", "-1 (item does not exist) for every query"),
+        "GetMenuStringA": _w("stub", "0 with no string written"),
+        "GetPropA": _w("done", "Real window-property map keyed by (hwnd, name)"),
+        "GetScrollInfo": _w("stub", "FALSE: no scroll bars exist"),
+        "GetScrollPos": _w("stub", "0: no scroll bars exist"),
+        "GetSubMenu": _w("partial", "Synthetic submenu handle"),
+        "GetSysColorBrush": _w("partial", "Synthetic brush handle per color index; nothing is painted with it"),
+        "GetSystemMenu": _w("partial", "Synthetic system-menu handle"),
+        "GetWindowDC": _w("partial", "Synthetic DC handle; drawing through it is a no-op"),
+        "GetWindowPlacement": _w("partial", "Fixed WINDOWPLACEMENT: normal window (showCmd=1), 1024x768 at (0,0)"),
+        "GetWindowRgn": _w("partial", "NULLREGION (1): no window region exists"),
+        "GetWindowTextLengthA": _w("done", "Real length of the tracked window title"),
+        "GetWindowThreadProcessId": _w("partial", "Thread id 1 and process id 1: one process, one main thread"),
+        "InflateRect": _w("done", "Real RECT inflation"),
+        "InsertMenuA": _w("stub", "TRUE no-op: menus hold no items"),
+        "InsertMenuItemA": _w("stub", "TRUE no-op: menus hold no items"),
+        "IntersectRect": _w("done", "Real RECT intersection; TRUE when non-empty"),
+        "IsClipboardFormatAvailable": _w("stub", "FALSE: the clipboard is always empty"),
+        "IsDialogMessageA": _w("stub", "FALSE: no dialog message translation"),
+        "IsRectEmpty": _w("done", "Real emptiness test"),
+        "IsWindowEnabled": _w("partial", "TRUE for any non-NULL hwnd; enable state is not tracked"),
+        "IsWindowVisible": _w("partial", "TRUE for any non-NULL hwnd; visibility is not tracked"),
+        "IsZoomed": _w("stub", "FALSE: windows are never maximized"),
+        "KillTimer": _w("stub", "TRUE no-op: SetTimer timers never fire, so there is nothing to kill"),
+        "LoadStringA": _w("stub", "Empty string, returns 0: string resources are not loaded"),
+        "LoadStringW": _w("stub", "Empty string, returns 0 (shares the ANSI handler)"),
+        "MsgWaitForMultipleObjects": _w("partial", "Returns WAIT_OBJECT_0 immediately without waiting on objects or the message queue"),
+        "OemToCharA": _w("partial", "Copies the string unchanged (OEM == ANSI here)"),
+        "OffsetRect": _w("done", "Real RECT offset"),
+        "OpenClipboard": _w("stub", "TRUE no-op: no clipboard exists"),
+        "RegisterClipboardFormatA": _w("partial", "Fixed atom 0xC000 for every format name"),
+        "RemoveMenu": _w("stub", "TRUE no-op: menus hold no items"),
+        "RemovePropA": _w("done", "Removes from the real window-property map and returns the previous value"),
+        "ScrollWindow": _w("stub", "TRUE no-op: nothing scrolls"),
+        "SetClipboardData": _w("partial", "Returns a synthetic handle and discards the data"),
+        "SetMenu": _w("stub", "TRUE no-op: no menu is attached"),
+        "SetPropA": _w("done", "Stores into the real window-property map"),
+        "SetScrollInfo": _w("stub", "TRUE no-op: no scroll bars exist"),
+        "SetScrollPos": _w("stub", "0: no scroll bars exist"),
+        "SetTimer": _w("partial", "Returns the requested/synthetic timer id, but WM_TIMER is never delivered by this path"),
+        "SetWindowPlacement": _w("stub", "TRUE no-op: placement is fixed"),
+        "SetWindowRgn": _w("stub", "TRUE no-op: no window region exists"),
+        "ShowOwnedPopups": _w("stub", "TRUE no-op: no popups exist"),
+        "SubtractRect": _w("partial", "Approximation: dst = src1 (no real region subtraction)"),
+        "ToAscii": _w("stub", "0: no key translation"),
+        "TrackPopupMenu": _w("stub", "TRUE no-op: no popup is shown and no command is returned"),
+        "TranslateMDISysAccel": _w("stub", "FALSE: no MDI accelerator translation"),
+        "UnionRect": _w("done", "Real RECT union"),
+        "UnregisterClassA": _w("done", "Removes the registered class; FALSE when it does not exist"),
+        "WaitForInputIdle": _w("partial", "Returns 0 immediately: no child process exists to wait for"),
+        "WaitMessage": _w("stub", "TRUE immediately without waiting for a message"),
+        "WinHelpA": _w("stub", "FALSE: no help system"),
+        "WindowFromPoint": _w("stub", "NULL for every point"),
     },
     "gdi32": {
         "ChoosePixelFormat": _w("done", "Returns 1 (the only virtual format) for a valid hdc/ppfd; 0 with a NULL hdc/ppfd"),
@@ -881,6 +1039,97 @@ WIN32_DATA = {
         "TextOutA": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
         "TextOutW": _w("done", "Headless no-op returning TRUE (no font rasterisation; text is not drawn)"),
         "SwapBuffers": _w("done", "Returns 1 — no GL context to swap (the D3D8 Present path does the real presenting); 0 with a NULL hdc"),
+        "AbortDoc": _w("stub", "Positive no-op: no print job exists"),
+        "AddFontResourceA": _w("partial", "Reports fonts added without loading any font file"),
+        "Arc": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "BitBlt": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "Chord": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "CombineRgn": _w("partial", "Returns a region type without combining any region"),
+        "CreateBitmap": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateBrushIndirect": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateCompatibleBitmap": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateCompatibleDC": _w("partial", "Synthetic DC handle with tracked state (colors, position, extents); no raster surface"),
+        "CreateDIBSection": _w("done", "Allocates the real bits buffer sized from BITMAPINFOHEADER and writes *ppvBits; the DIB can be selected into a DC"),
+        "CreateDIBitmap": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateFontA": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateFontIndirectA": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateHalftonePalette": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreatePalette": _w("done", "Stores the LOGPALETTE entries for GetPaletteEntries"),
+        "CreatePenIndirect": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateRectRgn": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateRectRgnIndirect": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "CreateSolidBrush": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "DeleteDC": _w("done", "Removes the DC from the tracked registries"),
+        "DeleteObject": _w("done", "Removes the object from the tracked registries"),
+        "Ellipse": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "EndDoc": _w("stub", "Positive no-op: no print job exists"),
+        "EndPage": _w("stub", "Positive no-op: no print job exists"),
+        "EnumFontFamiliesExA": _w("stub", "0 without calling the callback: no fonts are enumerated"),
+        "EnumFontsA": _w("stub", "0 without calling the callback: no fonts are enumerated"),
+        "ExcludeClipRect": _w("partial", "Returns SIMPLEREGION without changing any clip region"),
+        "ExtCreateRegion": _w("partial", "Synthetic GDI handle; the object contents are not modelled"),
+        "FloodFill": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "GetBitmapBits": _w("stub", "0: bitmap bits are not read back"),
+        "GetClipBox": _w("partial", "Full-screen rectangle, SIMPLEREGION"),
+        "GetCurrentPositionEx": _w("done", "Reports the tracked per-DC current position (MoveToEx state)"),
+        "GetDIBColorTable": _w("stub", "0 entries: no DIB color table is kept"),
+        "GetDIBits": _w("stub", "0 scan lines: DIB bits are not read back"),
+        "GetMapMode": _w("partial", "Always MM_TEXT (1); SetMapMode does not change it"),
+        "GetObjectA": _w("partial", "Zeroed structure of cbBuffer bytes; object fields are not reported"),
+        "GetObjectW": _w("partial", "Same zeroed structure as GetObjectA"),
+        "GetPaletteEntries": _w("done", "Returns the entries stored by CreatePalette"),
+        "GetPixel": _w("partial", "Fixed color; pixels are not read from a surface"),
+        "GetRegionData": _w("stub", "0: no region data exists"),
+        "GetSystemPaletteEntries": _w("partial", "Plausible gray ramp instead of the real static colors"),
+        "GetTextExtentI": _w("stub", "TRUE no-op without writing the extent"),
+        "GetViewportExtEx": _w("done", "Reports the tracked viewport extent"),
+        "GetViewportOrgEx": _w("done", "Reports the tracked viewport origin"),
+        "GetWindowExtEx": _w("done", "Reports the tracked window extent"),
+        "GetWindowOrgEx": _w("done", "Reports the tracked window origin"),
+        "IntersectClipRect": _w("partial", "Returns SIMPLEREGION without changing any clip region"),
+        "LineTo": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "MaskBlt": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "MoveToEx": _w("done", "Stores the per-DC current position and reports the previous one"),
+        "OffsetRgn": _w("partial", "Returns a region type without moving any region"),
+        "PatBlt": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "Pie": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "PolyPolygon": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "PolyPolyline": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "Polygon": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "Polyline": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "PtVisible": _w("partial", "Always TRUE"),
+        "RealizePalette": _w("partial", "Reports entries realized without a system palette"),
+        "RectVisible": _w("partial", "Always TRUE"),
+        "Rectangle": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "RemoveFontResourceA": _w("partial", "TRUE without unloading anything (no font was loaded)"),
+        "RestoreDC": _w("partial", "TRUE without restoring saved DC state"),
+        "RoundRect": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "SaveDC": _w("partial", "Returns a saved-state id without snapshotting DC state"),
+        "ScaleViewportExtEx": _w("done", "Scales the tracked viewport extent and reports the previous one"),
+        "ScaleWindowExtEx": _w("done", "Scales the tracked window extent and reports the previous one"),
+        "SelectObject": _w("partial", "Returns a synthetic previous object; selecting a DIB section into a DC does track the raster target"),
+        "SelectPalette": _w("partial", "Returns a synthetic previous palette handle"),
+        "SetBitmapBits": _w("stub", "0: bitmap bits are not written"),
+        "SetBkColor": _w("done", "Stores the DC background color and returns the previous one"),
+        "SetBkMode": _w("done", "Stores the DC background mode and returns the previous one"),
+        "SetDIBColorTable": _w("stub", "0 entries: no DIB color table is kept"),
+        "SetDIBits": _w("stub", "Positive no-op: DIB bits are discarded"),
+        "SetDIBitsToDevice": _w("stub", "Positive no-op: nothing reaches a device"),
+        "SetMapMode": _w("stub", "Positive no-op: the map mode stays MM_TEXT"),
+        "SetPixel": _w("partial", "Returns the color without plotting a pixel"),
+        "SetROP2": _w("partial", "Returns a previous mode without tracking raster-op state"),
+        "SetStretchBltMode": _w("partial", "Returns a previous mode without tracking stretch state"),
+        "SetTextAlign": _w("partial", "Returns the Windows default alignment (0); alignment state is not kept"),
+        "SetTextColor": _w("done", "Stores the DC text color and returns the previous one (glyph atlas color)"),
+        "SetViewportExtEx": _w("done", "Stores the viewport extent and reports the previous one"),
+        "SetViewportOrgEx": _w("done", "Stores the viewport origin and reports the previous one"),
+        "SetWindowExtEx": _w("done", "Stores the window extent and reports the previous one"),
+        "SetWindowOrgEx": _w("done", "Stores the window origin and reports the previous one"),
+        "StartDocA": _w("stub", "Positive no-op: no print job is started"),
+        "StartPage": _w("stub", "Positive no-op: no page is started"),
+        "StretchBlt": _w("stub", "TRUE no-op: no real DC raster, drawing is silent success"),
+        "TranslateCharsetInfo": _w("partial", "Fills CHARSETINFO with ANSI/CP1252 for every request"),
+        "UnrealizeObject": _w("partial", "TRUE no-op: palette realization is not modelled"),
     },
     "advapi32": {
         "RegCloseKey": _w("done", "Closes the key in the in-memory registry"),
@@ -890,6 +1139,18 @@ WIN32_DATA = {
         "RegOpenKeyExA": _w("done", "Same handler as RegOpenKeyA (reg_open_key_a)"),
         "RegQueryValueExA": _w("done", "Reads the value from the in-memory registry (type + bytes; ERROR_MORE_DATA if the buffer is too small)"),
         "RegSetValueExA": _w("done", "Writes the value into the in-memory registry"),
+        "RegQueryValueA": _w("done", "Reads the value from the in-memory registry without the type output (ERROR_MORE_DATA if the buffer is too small)"),
+        "RegDeleteValueA": _w("stub", "S_OK no-op: the virtual registry exposes no delete, the value stays"),
+        "RegDeleteKeyA": _w("stub", "S_OK no-op: the key is not deleted"),
+        "RegEnumValueA": _w("stub", "ERROR_NO_MORE_ITEMS always; enumeration is not exposed by the registry trait"),
+        "OpenProcessToken": _w("partial", "TRUE with a fake constant token handle; no real token object"),
+        "OpenThreadToken": _w("partial", "Same fake token handle as OpenProcessToken"),
+        "GetTokenInformation": _w("partial", "Reports a fixed 64-byte need and zeroes the buffer; no real token data by class"),
+        "LookupPrivilegeValueA": _w("partial", "TRUE with a fixed LUID (SeShutdownPrivilege) for any privilege name"),
+        "AdjustTokenPrivileges": _w("partial", "TRUE accepting everything (previous state zeroed); no real privileges exist"),
+        "AllocateAndInitializeSid": _w("partial", "Allocates a synthetic zeroed SID on the guest heap; the identifier authority and sub-authorities are not written into it"),
+        "EqualSid": _w("partial", "Pointer equality only; SID contents are not compared"),
+        "FreeSid": _w("done", "Frees the SID allocation (guest_free)"),
     },
     "msvcrt": {
         "_splitpath": _w("done", "Real path split (drive/dir/fname/ext per Wine msvcrt semantics; NULL outputs skipped)"),
@@ -1066,6 +1327,30 @@ WIN32_DATA = {
     },
     "shell32": {
         "SHGetFolderPathA": _w("done", "Writes a real path per CSIDL (Application Data / My Documents)"),
+        "SHGetSpecialFolderPathA": _w("partial", "TRUE with the exe directory for every CSIDL (the VFS resolves guest paths under the game root, so saves land beside the game and load finds them again); fCreate is ignored"),
+        "SHBrowseForFolderA": _w("stub", "NULL (user cancelled); no folder-picker UI exists"),
+        "SHGetMalloc": _w("done", "Returns the COM task allocator (IMalloc over the guest heap); E_POINTER on NULL ppMalloc"),
+        "SHGetPathFromIDListA": _w("partial", "TRUE with the drive root C:\\ for any PIDL; the item-id list is not parsed"),
+    },
+    "version": {
+        "GetFileVersionInfoSizeA": _w("stub", "0 with *lpdwHandle zeroed: no guest version resources are exposed (caller treats it as a file without VS_VERSIONINFO)"),
+        "GetFileVersionInfoSizeW": _w("stub", "Same handler as the A variant: size 0, no version info"),
+        "GetFileVersionInfoA": _w("stub", "FALSE; no version-info block is ever produced"),
+        "GetFileVersionInfoW": _w("stub", "Same handler as the A variant: FALSE"),
+        "VerQueryValueA": _w("stub", "FALSE; there is no version block to query"),
+        "VerQueryValueW": _w("stub", "Same handler as the A variant: FALSE"),
+    },
+    "msi": {
+        "MsiGetProductInfoA": _w("stub", "ERROR_UNKNOWN_PRODUCT (1605): no MSI product is ever installed"),
+        "MsiGetProductInfoW": _w("stub", "ERROR_UNKNOWN_PRODUCT (1605), same as the A variant"),
+        "MsiOpenDatabaseA": _w("stub", "ERROR_INSTALL_FAILURE (1603): no MSI engine"),
+        "MsiOpenDatabaseW": _w("stub", "ERROR_INSTALL_FAILURE (1603), same as the A variant"),
+        "MsiInstallProductA": _w("stub", "ERROR_INSTALL_FAILURE (1603): nothing is installed"),
+        "MsiInstallProductW": _w("stub", "ERROR_INSTALL_FAILURE (1603), same as the A variant"),
+        "MsiSetInternalUI": _w("partial", "Returns 0 (previous UI level) as a no-op; no installer UI exists"),
+        "MsiCloseHandle": _w("partial", "ERROR_SUCCESS no-op; no MSI handles ever exist to close"),
+        "MsiGetSummaryInformationA": _w("stub", "ERROR_INSTALL_FAILURE (1603)"),
+        "MsiSummaryInfoGetPropertyA": _w("stub", "ERROR_INSTALL_FAILURE (1603)"),
     },
     "ole32": {
         "CoCreateInstance": _w("done", "Real for CLSID_EAX (IKsPropertySet), CLSID_FilterGraph (DirectShow — the Antz cutscene works) and CLSID_DirectSound (IDirectSound8); pUnkOuter != 0 is CLASS_E_NOAGGREGATION, unknown CLSID is REGDB_E_CLASSNOTREG; riid is not validated (any interface requested from a known class returns the object)"),
@@ -1076,6 +1361,12 @@ WIN32_DATA = {
         "CoTaskMemRealloc": _w("done", "Real realloc on the guest heap (shares realloc_task with IMalloc::Realloc); NULL ptr behaves like Alloc, size 0 behaves like Free"),
         "CoUninitialize": _w("done", "Decrements the COM init count (saturates at 0)"),
         "StringFromGUID2": _w("done", "Formats the GUID as {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} (38 chars + NUL) in the caller's UTF-16 buffer; returns 39 on success, 0 when rguid/lpsz is NULL or cchMax < 39"),
+        "StringFromCLSID": _w("done", "Formats the CLSID as a wide {..} string allocated with guest_alloc (CoTaskMem); E_POINTER on NULL rclsid/lplpsz, E_OUTOFMEMORY when the allocation fails"),
+        "CoCreateGuid": _w("done", "Writes a pseudo-random GUID (sequence counter mixed with the tick count); E_POINTER on NULL pguid. Not RFC-4122 versioned, but unique per call"),
+        "GetRunningObjectTable": _w("stub", "No Running Object Table in the emulator: zeroes *pprot and returns CO_E_OBJNOTREGISTERED"),
+        "StgIsStorageFile": _w("partial", "S_OK when the file exists, STG_E_FILENOTFOUND otherwise; does not check the structured-storage (CFB) signature"),
+        "StgOpenStorage": _w("stub", "No structured-storage support: zeroes *ppstgOpen and returns STG_E_FILENOTFOUND"),
+        "CreateItemMoniker": _w("stub", "Zeroes *ppmk and returns E_NOTIMPL; no moniker objects exist"),
     },    "comctl32": {
         "InitCommonControlsEx": _w("done", "TRUE (classes are virtual; the Antz ordinal import ord#17 lands here)"),
         "ord#17": _w("done", "Alias of InitCommonControlsEx (same handler)"),
@@ -1177,6 +1468,16 @@ WIN32_DATA = {
         "SafeArrayAccessData": _w("done", "Returns the data pointer (with lock count)"),
         "SafeArrayUnaccessData": _w("done", "Decrements the lock count"),
         "SafeArrayPtrOfIndex": _w("done", "Element pointer for n-D index with bounds check"),
+        "SysReAllocStringLen": _w("done", "Reallocates the BSTR to the given length, copying the new content"),
+        "VariantChangeType": _w("partial", "Minimal conversions VT_I2/I4/R4/R8/BOOL <-> numeric, ->BSTR and BSTR->numeric; other VT pairs fall through as numeric casts, wFlags ignored"),
+        "VariantChangeTypeEx": _w("partial", "Same conversion core as VariantChangeType (vt read from the 5th arg); the lcid is ignored"),
+        "ord#2": _w("done", "Alias of SysAllocString (ordinal import)"),
+        "ord#3": _w("done", "Alias of SysReAllocString (ordinal import)"),
+        "ord#4": _w("done", "Alias of SysAllocStringLen (ordinal import)"),
+        "ord#5": _w("done", "Alias of SysFreeString (ordinal import)"),
+        "ord#6": _w("done", "Alias of SysStringLen (ordinal import)"),
+        "ord#7": _w("done", "Alias of SysStringByteLen (ordinal import)"),
+        "ord#8": _w("done", "Alias of SysAllocStringByteLen (ordinal import)"),
     },
 }
 
@@ -1478,24 +1779,32 @@ FULL_SURFACE_D3DX8 = {
     "note": "153 flat WINAPI exports + 158 COM methods. The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet.",
 }
 
-# MISSING — whole DLLs/components with NO HLE module at all (0 implemented,
-# except D3DX8, whose 12 audited exports are implemented).
+# MISSING — whole DLLs/components against their FULL official surface.
+# Most have no HLE module at all (0 implemented); the exceptions are
+# D3DX8 (12 audited exports implemented) and the minimal modules
+# (DirectDraw, oleaut32, comctl32, wsock32, msi, version). For those,
+# "implemented" MUST equal the audited Win32 section's done count for
+# the DLL (ordinal aliases included, partial/stub excluded — the same
+# convention as everywhere else in the map); check_missing_consistency
+# enforces it so this table cannot drift from the audited one again
+# (it did: oleaut32 said 18 vs 26 done, wsock32 33 vs 44, comctl32 4
+# vs 3 done + 2 partial, DirectDraw 6 vs 0 done + 6 partial).
 # Each entry: (name, full-surface total, implemented, note).
 # "Imported by the games" counts are the union over Madagascar (Game.exe +
 # binkw32.dll), Antz (antzextremeracing.exe + launch.exe + MSVBVM60.DLL)
 # and Batman (Batman.exe + all DLLs in Data/) — objdump -p, full lists.
 MISSING = [
     ("DirectMusic", 395, 0, "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."),
-    ("DirectDraw", 353, 6, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."),
+    ("DirectDraw", 353, 0, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."),
     ("D3DX8 (full surface)", 311, 12, "153 flat WINAPI exports + 158 COM methods (see FULL_SURFACE_D3DX8). The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet. No game in the set imports d3dx8.dll directly — but it is THE helper library for D3D8 games, so a 4th game very likely will."),
     ("DirectPlay", 247, 0, "229 COM methods (dplay.h v1-v4 145 + dplay8.h 84) + 18 flat exports (dplayx 11 + dplay 2 + dpnet 5). IMPORTED BY BATMAN: NetDll_vf.dll (by ordinal ord#4) — multiplayer/network."),
     ("msvbvm60", 635, 0, "VB6 runtime DLL. 635 exports measured from the real DLL shipped with Antz. IMPORTED BY ANTZ: launch.exe imports 88 functions. NOT implementable as HLE: the runtime needs forms/controls, BSTR/Variant and ~88 MSVBVM60 functions by name + 11 by ordinal, and it itself imports 688 functions (incl. 69 OLEAUT32). Decision: do not implement ThunRTMain (see out/validate-render/thunrtmain-findings.md); game_exe() hardening returns a clear error instead of picking launch.exe."),
     ("setupapi", 617, 0, "Device setup / INF / driver install API. No game in the set imports it."),
     ("rpcrt4", 532, 0, "RPC runtime (Rpc* calls, DCOM transport). No game in the set imports it directly; COM (ole32) sits on top of it."),
-    ("oleaut32", 418, 18, "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions — the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString), VARIANT (Init/Clear/Copy) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."),
+    ("oleaut32", 418, 26, "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions — the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): 26 audited entry points done (incl. ordinal aliases) — BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString/ReAllocStringLen), VARIANT (Init/Clear/Copy; ChangeType/ChangeTypeEx partial, not counted) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."),
     ("shlwapi", 364, 0, "Shell light-weight API (Path*, Str*, URL* helpers). No game in the set imports it; very common in Win32 programs."),
     ("netapi32", 300, 0, "Network management API (Net* — shares, users, servers). No game in the set imports it."),
-    ("msi", 296, 0, "Windows Installer API. No game in the set imports it."),
+    ("msi", 296, 0, "Windows Installer API. No game in the set imports it. Minimal module: 10 audited entry points, 0 done — MsiSetInternalUI/MsiCloseHandle are partial no-ops, the other 8 are honest error stubs (ERROR_UNKNOWN_PRODUCT/ERROR_INSTALL_FAILURE); there is no MSI engine."),
     ("crypt32", 246, 0, "CryptoAPI certificate/store functions. No game in the set imports it."),
     ("wininet", 231, 0, "Internet (HTTP/FTP) client API. No game in the set imports it."),
     ("dbghelp", 223, 0, "Debug symbols / minidump / stack-walk API. No game in the set imports it."),
@@ -1504,13 +1813,13 @@ MISSING = [
     ("imm32", 136, 0, "Input Method Manager (IME) API. No game in the set imports it."),
     ("ws2_32", 136, 0, "Winsock 2 (sockets, select, getaddrinfo). No game in the set imports it — Batman's networking goes through WSOCK32 (v1.1) instead. Any game with modern networking will import this."),
     ("wintrust", 127, 0, "Trust verification (WinVerifyTrust — signed code / Authenticode). No game in the set imports it."),
-    ("comctl32", 114, 4, "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): InitCommonControlsEx (name + ord#17), InitCommonControls, ImageList_Create/Destroy."),
+    ("comctl32", 114, 3, "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): 3 done (InitCommonControlsEx by name + ord#17, InitCommonControls) + 2 partial (ImageList_Create/Destroy fake handles, not counted)."),
     ("imagehlp", 109, 0, "Image Help (PE parsing, symbols, checksums). No game in the set imports it."),
     ("urlmon", 109, 0, "URL Moniker / async download API. No game in the set imports it."),
     ("secur32", 82, 0, "Security Support Provider Interface (SSPI). No game in the set imports it."),
     ("avifil32", 79, 0, "AVIFile API (AVIFileOpen, AVIStream*). No game in the set imports it."),
     ("uxtheme", 73, 0, "Visual Styles / theming API. No game in the set imports it."),
-    ("wsock32", 66, 33, "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): WSAStartup/WSACleanup (+ord#115/#116), socket lifecycle with fake handles (no real transport), inet/htons family, gethostname, __WSAFDIsSet (ord#151) and ordinal aliases."),
+    ("wsock32", 66, 44, "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): 44 audited entry points done (incl. ordinal aliases) — WSAStartup/WSACleanup, inet/htons family, gethostname, __WSAFDIsSet (ord#151), WSA*LastError; the 21 socket-lifecycle entries are partial (fake handles, no real transport) and not counted."),
     ("glu32", 53, 0, "OpenGL Utility Library. No game in the set imports it (Batman's osr_opengl_vf.dll does not import glu32; it loads OpenGL dynamically)."),
     ("msvfw32", 47, 0, "Video for Windows (capCreateCaptureWindow, DrawDib*). No game in the set imports it."),
     ("msacm32", 44, 0, "Audio Compression Manager (acm*). No game in the set imports it."),
@@ -1518,7 +1827,7 @@ MISSING = [
     ("comdlg32", 28, 0, "Common Dialogs (GetOpenFileName, GetSaveFileName, ChooseColor, PrintDlg). No game in the set imports it; a game path that opens a file dialog will call these."),
     ("psapi", 27, 0, "Process Status API (EnumProcesses, GetModuleFileNameEx). No game in the set imports it."),
     ("dciman32", 21, 0, "Display Control Interface Manager (DCIMAN — DirectDraw helper). No game in the set imports it."),
-    ("version", 16, 0, "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."),
+    ("version", 16, 0, "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it. Minimal module: 6 audited entry points (Size/A/W, GetFileVersionInfo A/W, VerQueryValue A/W), all stubs — no guest version resources are exposed, so callers see a file without VS_VERSIONINFO."),
     ("riched20", 9, 0, "Rich Edit control (RichEdit20). No game in the set imports it."),
     ("quartz", 9, 0, "DirectShow flat exports (DllGetClassObject etc. — the COM interfaces are counted in DirectShow). No game in the set imports quartz.dll directly; DirectShow is reached via CoCreateInstance."),
     ("d3dxof", 5, 0, "DirectX File (.x file) API. No game in the set imports it."),
@@ -2115,7 +2424,7 @@ def render_json(sections):
                 }
                 for name, total, impl, note in MISSING
             ],
-            "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) — see MISSING in tools/progress.py.",
+            "note": "Whole DLLs/components against their full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games). Most have no HLE module at all; a few (DirectDraw, OLEAUT32, COMCTL32, WSOCK32, MSI, VERSION) have minimal modules whose audited functions are counted in the Win32 section — see MISSING in tools/progress.py.",
         },
         "cpu_instructions": {
             "total": {
@@ -2398,19 +2707,22 @@ def render_md(sections):
     for name, note in D3DX_EXPORTS:
         lines.append(f"| `{name}` | {note} |")
     lines.append("")
-    lines.append("## Missing APIs (no HLE module at all)")
+    lines.append("## Missing APIs (full official surface)")
     lines.append("")
     missing_total = sum(total for _n, total, _i, _note in MISSING)
     missing_impl = sum(impl for _n, _t, impl, _note in MISSING)
     lines.append(
-        "Whole DLLs/components with **no HLE module at all**. Total = full "
-        "official surface (Wine `.spec` named exports / DirectX 8 SDK "
-        "headers), except `mfc42` (total = functions imported by the 3 "
-        "games — the full MFC surface is thousands of mangled C++ exports "
-        "and Wine does not implement it). These are invisible to the audited "
-        "percentages above: a DLL with no HLE module does not appear in the "
-        "Win32/DirectX sections, so '99% Win32' never meant '99% of "
-        "Windows'. The loader creates a thunk for any import and only fails "
+        "Whole DLLs/components against their **full official surface** "
+        "(Wine `.spec` named exports / DirectX 8 SDK headers), except "
+        "`mfc42` (total = functions imported by the 3 games — the full "
+        "MFC surface is thousands of mangled C++ exports and Wine does "
+        "not implement it). Most have no HLE module at all and are "
+        "invisible to the audited percentages above; a few rows "
+        "(DirectDraw, OLEAUT32, COMCTL32, WSOCK32, MSI, VERSION) have "
+        "minimal modules whose audited functions are counted in the "
+        "Win32 section — either way, the audited percentage never meant "
+        "'percent of Windows'. The loader creates a thunk for any import "
+        "and only fails "
         "when the game actually CALLS the missing function — so these are "
         "landmines, not dead code. 'Imported by the games' counts are the "
         "union over Madagascar (Game.exe + binkw32.dll), Antz "
@@ -2525,10 +2837,61 @@ def render_md(sections):
     return "\n".join(lines)
 
 
+# MISSING rows that already have a (minimal) HLE module: row name ->
+# audited DLL name. Their "implemented" must equal the audited done
+# count (see the MISSING header comment). D3DX8 is the odd one: its
+# module lives in crates/emu-core/src/d3d8.rs (outside the Win32 HLE
+# parse) and its audited scope is D3DX_EXPORTS, so
+# check_missing_consistency derives its done count from there and
+# cross-checks it against the registrations in d3d8_module().
+MISSING_WITH_MODULE = {
+    "DirectDraw": "ddraw",
+    "D3DX8 (full surface)": "d3dx8",
+    "oleaut32": "oleaut32",
+    "comctl32": "comctl32",
+    "wsock32": "wsock32",
+    "msi": "msi",
+    "version": "version",
+}
+
+
+def check_missing_consistency(win32_stats):
+    done = {s["name"]: s["implemented"] for s in win32_stats}
+    # D3DX8: audited IMPLEMENTED exports must be exactly the functions
+    # registered by d3dx8_module() in d3d8.rs — otherwise the audited
+    # count (and the MISSING row checked against it below) is stale.
+    d3dx_audited = {
+        name for name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
+    }
+    d3dx_registered = set(
+        re.findall(
+            r'dll:\s*"d3dx8\.dll",\s*name:\s*"([^"]+)"',
+            D3D8_RS.read_text(encoding="utf-8"),
+        )
+    )
+    if d3dx_registered != d3dx_audited:
+        raise SystemExit(
+            "D3DX8 audited exports drifted from d3dx8_module() in "
+            f"{D3D8_RS}: registered={sorted(d3dx_registered)} "
+            f"audited={sorted(d3dx_audited)} — update D3DX_EXPORTS "
+            "and the MISSING row"
+        )
+    done["d3dx8"] = len(d3dx_audited)
+    for name, _total, impl, _note in MISSING:
+        dll = MISSING_WITH_MODULE.get(name)
+        if dll is not None and impl != done.get(dll):
+            raise SystemExit(
+                f"MISSING {name}: implemented={impl} but the audited "
+                f"section counts {done.get(dll)} done for {dll} — "
+                "update the MISSING row (partial/stub do not count)"
+            )
+
+
 def main(argv):
     check = "--check" in argv
     d3d8_stats, d3d8_totals = compute_stats()
     (win32_stats, win32_totals), win32_dups = compute_win32_stats()
+    check_missing_consistency(win32_stats)
     di_stats, di_totals = compute_dinput_stats()
     ds_stats, ds_totals = compute_dsound_stats()
     sections = {
@@ -2612,6 +2975,14 @@ def main(argv):
     }
     if check:
         bad = [p for p, text in outputs.items() if not p.exists() or p.read_text(encoding="utf-8") != text]
+        # The README quotes the full-surface fraction by hand; verify it
+        # against the computed totals so it cannot go stale silently
+        # (it said 73/6850 after the table moved).
+        readme = OUT_DIR.parent / "README.md"
+        frac = f"{missing_totals['implemented']}/{missing_totals['total']}"
+        if not readme.exists() or frac not in readme.read_text(encoding="utf-8"):
+            bad.append(readme)
+            print(f"README.md does not quote the current full-surface fraction {frac}", file=sys.stderr)
         if bad:
             print("out of date: " + ", ".join(str(p) for p in bad), file=sys.stderr)
             print("run: python3 tools/progress.py", file=sys.stderr)

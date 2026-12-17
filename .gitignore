@@ -9,3 +9,8 @@ _emu/
 !android/app/src/main/res/mipmap-*/ic_launcher_round.png
 !android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
 /out
+# PEs de teste gerados de tests/src/ por tools/build-tests.sh
+# (política de binários: nenhum binário versionado além do
+# gradle-wrapper.jar; .pdb são símbolos de debug sem uso no repo).
+tests/*.exe
+tests/*.pdb

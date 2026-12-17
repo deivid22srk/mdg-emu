@@ -30,12 +30,36 @@ cd "$ROOT"
 
 GAME="${1:-}"
 BUDGET="${2:-300000000}"
-if [ -z "$GAME" ]; then
+if [ -z "$GAME" ] || [ "$#" -gt 2 ]; then
   echo "uso: tools/validate-render.sh <caminho/para/Game.exe> [orçamento]" >&2
   exit 2
 fi
 if [ ! -f "$GAME" ]; then
   echo "erro: Game.exe não encontrado: $GAME" >&2
+  exit 2
+fi
+# Orçamento é contagem de instruções: só dígitos, > 0. Sem isto um
+# valor como "500M" ou "-1" quebrava a aritmética abaixo com erro do
+# shell (e um "08" seria lido como octal inválido) depois do build.
+case "$BUDGET" in
+  ''|*[!0-9]*)
+    echo "erro: orçamento inválido: '$BUDGET' (esperado inteiro > 0, ex.: 500000000)" >&2
+    exit 2
+    ;;
+esac
+# Teto de comprimento (sem zeros à esquerda): a aritmética do bash é
+# int64 e um orçamento com dígitos demais estoura/wrapa nela (ex.:
+# 18446744073709551621 viraria um valor pequeno positivo e o run
+# pararia cedo sem erro). 18 dígitos < 2^63-1, sem overflow; os runs
+# reais ficam em ~10^11.
+BUDGET_TRIMMED="$(printf '%s' "$BUDGET" | sed 's/^0*//')"
+if [ "${#BUDGET_TRIMMED}" -gt 18 ]; then
+  echo "erro: orçamento inválido: '$BUDGET' (máximo 18 dígitos, ex.: 500000000)" >&2
+  exit 2
+fi
+BUDGET=$((10#$BUDGET))
+if [ "$BUDGET" -le 0 ]; then
+  echo "erro: orçamento inválido: '$BUDGET' (esperado inteiro > 0)" >&2
   exit 2
 fi
 
@@ -58,7 +82,14 @@ if [ "$BUDGET" -lt 500000000 ]; then
   STATUS_EVERY=$((BUDGET / 10))
   [ "$STATUS_EVERY" -lt 100000 ] && STATUS_EVERY=100000
 fi
+# Áudio: EMU_AUDIO_WAV instala o sink WAV + EMU_AUDIO_LOG imprime os
+# contadores — é o que permite o veredito AUDIO_OK/NOK abaixo. Nota:
+# com sink instalado o caminho de streaming do DirectSound é o de
+# produção (snapshot/push); contadores de controle medidos sem sink
+# podem diferir em jogos com streaming.
 EMU_VULKAN=1 \
+EMU_AUDIO_WAV="$OUT/audio.wav" \
+EMU_AUDIO_LOG=1 \
 EMU_BUDGET="$BUDGET" \
 EMU_TRAPS=0x4e9690,0x4e89b0,0x4e6050,0x4e6e48,0x4e667e \
 EMU_STATUS_EVERY="$STATUS_EVERY" \
@@ -88,6 +119,31 @@ BEGIN="$(echo "$LAST_STATUS" | sed -n 's/.*begin=\([0-9]*\).*/\1/p')"
 DRAWS="$(echo "$LAST_STATUS" | sed -n 's/.*draws=\([0-9]*\).*/\1/p')"
 echo "frames=${FRAMES:-?} clear=${CLEAR:-?} present=${PRESENT:-?} begin=${BEGIN:-?} draws=${DRAWS:-?}"
 
+# Áudio: frames empurrados ao sink + pico do WAV gravado.
+AUDIO_FRAMES="$(grep '\[audio\] frames_pushed=' "$LOG" | tail -1 | sed -n 's/.*frames_pushed=\([0-9]*\).*/\1/p')"
+AUDIO_PEAK="$(python3 - "$OUT/audio.wav" <<'PY'
+import sys, wave
+try:
+    w = wave.open(sys.argv[1])
+    frames = w.readframes(w.getnframes())
+    peak = 0
+    for i in range(0, len(frames) - 1, 2):
+        v = int.from_bytes(frames[i:i+2], "little", signed=True)
+        peak = max(peak, abs(v))
+    print(peak)
+except Exception:
+    print(0)
+PY
+)"
+if [ "${AUDIO_FRAMES:-0}" -gt 0 ] && [ "${AUDIO_PEAK:-0}" -gt 0 ]; then
+  AUDIO_VERDICT="AUDIO_OK frames=${AUDIO_FRAMES} peak=${AUDIO_PEAK}"
+elif [ "${AUDIO_FRAMES:-0}" -gt 0 ]; then
+  AUDIO_VERDICT="AUDIO_SILENCE frames=${AUDIO_FRAMES} peak=0 (empurrou só silêncio)"
+else
+  AUDIO_VERDICT="AUDIO_NOK frames=0 (nenhum frame chegou ao sink)"
+fi
+echo "áudio: $AUDIO_VERDICT"
+
 # Screenshot: existe? quantos % dos pixels não são pretos?
 if [ -f "$SCREENSHOT" ]; then
   python3 - "$SCREENSHOT" <<'PY'
@@ -110,6 +166,7 @@ fi
   echo "budget=$BUDGET"
   echo "emu_exit=$EMU_EXIT"
   echo "frames=${FRAMES:-?} clear=${CLEAR:-?} present=${PRESENT:-?} begin=${BEGIN:-?} draws=${DRAWS:-?}"
+  echo "audio=$AUDIO_VERDICT"
   echo "status=$LAST_STATUS"
 } > "$OUT/report.txt"
 

@@ -50,14 +50,14 @@ sdk.dir=/caminho/para/Android/Sdk
 
 | Componente | Versão | Observação |
 |---|---|---|
-| Gradle | 8.9 | `gradle/wrapper/gradle-wrapper.properties` |
-| Android Gradle Plugin | 8.7.3 | mínimo Gradle 8.9; suporta API 35 |
-| Kotlin | 2.0.21 | compatível com AGP 8.7.x |
-| compileSdk / targetSdk | 34 | exigência do projeto |
+| Gradle | 9.8.2 | `gradle/wrapper/gradle-wrapper.properties` |
+| Android Gradle Plugin | 9.5.3 | `android/build.gradle.kts` |
+| Kotlin | 2.2.21 | `android/build.gradle.kts` |
+| compileSdk / targetSdk | 37 / 36 | `android/app/build.gradle.kts` |
 | minSdk | 24 | Android 7.0+ |
-| NDK | 27.0.12077973 | padrão do AGP 8.7 |
-| Build Tools | 34.0.0 | padrão do AGP 8.7 |
-| JDK | 17 | exigido pelo AGP 8.x |
+| NDK | 27.0.12077973 | fixado no `app/build.gradle.kts` e no CI |
+| Build Tools | 37.0.0 | `android/app/build.gradle.kts` |
+| JDK | 17 | usado pelo CI (`android.yml`) |
 
 ---
 
@@ -167,10 +167,20 @@ ABIs têm `libemu.so` e lista só elas no APK — nada de ABI vazia.
 Sem chave, o `assembleRelease` produz um APK **não assinado**. Para assinar:
 
 - **Local:** copie `android/keystore.properties.example` para
-  `android/keystore.properties` e preencha. (O arquivo é ignorado pelo git.)
+  `android/keystore.properties` e preencha.
 - **CI:** configure os secrets:
   - `MDG_STORE_BASE64` — o `.jks` codificado em base64;
   - `MDG_STORE_PASSWORD`, `MDG_KEY_ALIAS`, `MDG_KEY_PASSWORD`.
+
+> **Estado atual (2026-12-17):** `android/keystore.properties` e
+> `android/keystore/mdg-release.jks` estão **versionados de propósito**
+> (assinatura fixa do projeto; o `android/.gitignore` os re-inclui) e é
+> com eles que o CI assina hoje — removê-los sem os secrets acima
+> configurados deixaria o APK de release sem assinatura. O
+> `loadSigningConfig()` dá precedência às variáveis de ambiente: com os
+> secrets configurados, o CI passa a assinar com eles e o keystore pode
+> sair do git (idealmente com rotação de chave, já que a atual está no
+> histórico).
 
 O `app/build.gradle.kts` lê essas variáveis e cria o `signingConfig` de release.
 
