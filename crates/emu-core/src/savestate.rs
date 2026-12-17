@@ -534,7 +534,18 @@ impl Machine {
         } else {
             self.wall_anchor = None;
             self.wall_paused_at = None;
-            self.clock_micros = self.clock_micros.max(s.now_micros);
+            // Determinístico→determinístico: restaura `clock_micros`
+            // EXATO. Dobrar o `now` nele (max) mudava a semântica do
+            // Sleep: contínuo, `clock_micros` fica abaixo de
+            // `instructions/3` e o `+= micros` do Sleep é absorvido
+            // pelo max; após o load ele nascia igual ao now e cada
+            // Sleep passava a adiantar o relógio de verdade —
+            // trajetória real divergia (Antz 400M: 823 frames
+            // contínuo vs 709 via save/load). Só quando o save era
+            // de parede o instante precisa ser dobrado.
+            if s.wallclock_saved {
+                self.clock_micros = self.clock_micros.max(s.now_micros);
+            }
         }
     }
 
@@ -1344,7 +1355,7 @@ fn decode_clock(payload: &[u8]) -> EmuResult<ClockState> {
         antispiral_clamps: r.read_u64()?,
     };
     r.finish("relógio")?;
-    let _ = (s.wallclock_saved, s.antispiral_lag_micros, s.antispiral_anchor_micros);
+    let _ = (s.antispiral_lag_micros, s.antispiral_anchor_micros);
     Ok(s)
 }
 

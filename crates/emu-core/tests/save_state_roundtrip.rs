@@ -511,3 +511,19 @@ fn globais_hle_e_tsc_restauram() {
         "tsc restaurado: {ticks}"
     );
 }
+
+#[test]
+fn relogio_deterministico_restaura_clock_exato() {
+    let _g = serial();
+    let mut m = machine_loop();
+    run_budget(&mut m, 3_000);
+    // No determinístico o now vem de instructions/3 e clock_micros
+    // pode estar abaixo dele; o load não pode dobrar o now no
+    // clock_micros (mudava a semântica do Sleep e a trajetória).
+    let (clock, now) = (m.clock_micros, m.now_micros());
+    let save = m.save_state().unwrap();
+    run_budget(&mut m, 3_000);
+    m.load_state(&save).unwrap();
+    assert_eq!(m.clock_micros, clock);
+    assert_eq!(m.now_micros(), now);
+}
