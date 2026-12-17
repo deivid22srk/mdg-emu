@@ -1,4 +1,4 @@
-//! DirectDraw mínimo (`ddraw.dll`, era DirectX 7).
+//! DirectDraw mínimo (`ddraw.dll`, era DirectX 5–7).
 //!
 //! Os jogos de teste importam as funções flat de `ddraw.dll`
 //! (`DirectDrawCreate`, `DirectDrawCreateEx`, `DirectDrawEnumerateExA` —
@@ -6,32 +6,40 @@
 //! abortava com `UnimplementedImport`. Este é um **stub aproximado**,
 //! documentado como tal:
 //!
-//! - `DirectDrawCreate`/`DirectDrawCreateEx` devolvem um objeto COM
-//!   `IDirectDraw7` mínimo (kind `"IDirectDraw7"`). O `lpGUID` é ignorado
-//!   (NULL ou qualquer GUID = display primário — só existe um).
-//! - Só alguns métodos têm semântica: `QueryInterface` (só `IID_IUnknown`
-//!   e `IID_IDirectDraw7`/`IID_IDirectDraw4`), `AddRef`/`Release`
-//!   (refcount v2, como no resto do emulador), `SetCooperativeLevel`,
-//!   `GetCaps` (estruturas zeradas + `dwSize`), `SetDisplayMode`,
-//!   `GetMonitorFrequency`, `GetScanLine`, `GetVerticalBlankStatus`,
-//!   `CreateSurface`/`DuplicateSurface` (superfície mínima),
-//!   `CreateClipper`/`CreatePalette` (objetos mínimos) e
-//!   `GetSurfaceFromDC`. O resto dos slots devolve `E_NOTIMPL`
-//!   (`0x80004001`) com a contagem de argumentos da assinatura real
-//!   quando conhecida — quem chama um método não implementado falha de
+//! - `DirectDrawCreate` devolve um objeto `IDirectDraw` (v1, como na
+//!   API real) e `DirectDrawCreateEx` o objeto da IID pedida
+//!   (`IDirectDraw`/`2`/`3`/`4`/`7`); IID desconhecida é
+//!   `E_NOINTERFACE`. O `QueryInterface` entre versões cria o objeto
+//!   da versão pedida com a **vtable daquela versão** (ACHADO-054,
+//!   Fase 6): os slots de `GetSurfaceFromDC` em diante deslocam entre
+//!   v1–3 e v4/7, e `SetDisplayMode`/`WaitForVerticalBlank` mudam de
+//!   aridade — aliasar a vtable do 7 para um chamador v2 chamaria o
+//!   método errado. As versões do mesmo device partilham o estado
+//!   (coop level/display mode) via objeto-raiz (`data[7]`).
+//! - Só alguns métodos têm semântica: `QueryInterface`, `AddRef`/
+//!   `Release` (refcount v2, como no resto do emulador),
+//!   `SetCooperativeLevel`, `GetCaps` (estruturas zeradas + `dwSize`),
+//!   `SetDisplayMode`, `GetMonitorFrequency`, `GetScanLine`,
+//!   `GetVerticalBlankStatus`, `CreateSurface`/`DuplicateSurface`
+//!   (superfície mínima), `CreateClipper`/`CreatePalette` (objetos
+//!   mínimos) e `GetSurfaceFromDC` (v4/7). O resto dos slots devolve
+//!   `E_NOTIMPL` (`0x80004001`) com a contagem de argumentos da
+//!   assinatura real — quem chama um método não implementado falha de
 //!   forma visível em vez de seguir com dados inventados.
 //! - A superfície (`IDirectDrawSurface7`) aceita `Flip`/`Blt`/`BltFast`
 //!   retornando `DD_OK` (nada é desenhado — o backend de vídeo é o D3D8)
 //!   e responde `GetCaps`/`GetPixelFormat`/`GetSurfaceDesc` com valores
 //!   básicos. `Lock` devolve `E_NOTIMPL` (não há framebuffer do guest
 //!   para expor; fingir um `lpSurface` com offset incerto seria pior).
+//!   QI da superfície para `IDirectDrawSurface`/`2`/`3`/`4` ainda é
+//!   `E_NOINTERFACE` (parcial declarado: as vtables antigas da
+//!   superfície têm inserções próprias e não foram modeladas).
 //! - Os `DirectDrawEnumerate*` chamam o callback **uma vez** para o
 //!   display primário virtual e devolvem `DD_OK`.
 //!
-//! Roteamento: o `call_com` em `lib.rs` desvia os kinds
-//! `"IDirectDraw7"`/`"IDirectDrawSurface7"`/`"IDirectDrawClipper"`/
-//! `"IDirectDrawPalette"` para cá (mesmo padrão do `IMalloc` em
-//! `imalloc.rs`); o `d3d8.rs` não foi tocado.
+//! Roteamento: o `call_com` em `lib.rs` desvia os kinds DirectDraw
+//! para cá (mesmo padrão do `IMalloc` em `imalloc.rs`); o `d3d8.rs`
+//! não foi tocado.
 
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
@@ -39,7 +47,37 @@ use emu_api::{Address, EmuResult};
 
 use crate::Machine;
 
-/// Métodos de `IDirectDraw7` na ordem da vtable (IUnknown + 21).
+/// Métodos de `IDirectDraw`/`IDirectDraw2`/`IDirectDraw3` na ordem da
+/// vtable (IUnknown + 20): sem `GetSurfaceFromDC` (entrou no v4), logo
+/// `GetVerticalBlankStatus` em diante fica um slot antes do v4/7.
+pub const IDIRECTDRAW: &[&str] = &[
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "Compact",
+    "CreateClipper",
+    "CreatePalette",
+    "CreateSurface",
+    "DuplicateSurface",
+    "EnumDisplayModes",
+    "EnumSurfaces",
+    "FlipToGDI",
+    "GetCaps",
+    "GetDisplayMode",
+    "GetFourCCCodes",
+    "GetGDISurface",
+    "GetMonitorFrequency",
+    "GetScanLine",
+    "GetVerticalBlankStatus",
+    "Initialize",
+    "RestoreAllSurfaces",
+    "SetCooperativeLevel",
+    "SetDisplayMode",
+    "WaitForVerticalBlank",
+];
+
+/// Métodos de `IDirectDraw4`/`IDirectDraw7` na ordem da vtable
+/// (IUnknown + 21; o 7 não acrescentou métodos ao device).
 pub const IDIRECTDRAW7: &[&str] = &[
     "QueryInterface",
     "AddRef",
@@ -118,20 +156,101 @@ pub const IDIRECTDRAWPALETTE: &[&str] = &["QueryInterface", "AddRef", "Release"]
 const IID_IUNKNOWN: [u8; 16] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
-/// IID_IDirectDraw7 = {15E65EC0-3B9C-11D2-B92F-00609794B28B} (bytes LE).
-pub const IID_IDIRECTDRAW7: [u8; 16] = [
-    0xC0, 0x5E, 0xE6, 0x15, 0x9C, 0x3B, 0xD2, 0x11, 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x94, 0xB2, 0x8B,
+/// IID_IDirectDraw = {6C14DB80-A733-11CE-A521-0020AF0BE560} (LE).
+pub const IID_IDIRECTDRAW: [u8; 16] = [
+    0x80, 0xDB, 0x14, 0x6C, 0x33, 0xA7, 0xCE, 0x11, 0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60,
 ];
-/// IID_IDirectDraw4 = {9C59509A-39BD-11D1-8C4A-00A0C9052843} (bytes LE).
-/// Aceito no objeto: a vtable 7 é prefixo-compatível para os slots que
-/// implementamos e jogos DX4/DX5 costumam pedir o 4 via QI.
-const IID_IDIRECTDRAW4: [u8; 16] = [
+/// IID_IDirectDraw2 = {B3A6F3E0-2B43-11CF-A2DE-00AA00B93356} (LE).
+pub const IID_IDIRECTDRAW2: [u8; 16] = [
+    0xE0, 0xF3, 0xA6, 0xB3, 0x43, 0x2B, 0xCF, 0x11, 0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56,
+];
+/// IID_IDirectDraw3 = {618F8AD4-8B7A-11D0-8FCC-00C04FD9189D} (LE).
+pub const IID_IDIRECTDRAW3: [u8; 16] = [
+    0xD4, 0x8A, 0x8F, 0x61, 0x7A, 0x8B, 0xD0, 0x11, 0x8F, 0xCC, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0x9D,
+];
+/// IID_IDirectDraw4 = {9C59509A-39BD-11D1-8C4A-00C04FD930C5} (LE).
+pub const IID_IDIRECTDRAW4: [u8; 16] = [
+    0x9A, 0x09, 0x59, 0x9C, 0xBD, 0x39, 0xD1, 0x11, 0x8C, 0x4A, 0x00, 0xC0, 0x4F, 0xD9, 0x30, 0xC5,
+];
+/// IID_IDirectDraw7 = {15E65EC0-3B9C-11D2-B92F-00609797EA5B} (LE).
+pub const IID_IDIRECTDRAW7: [u8; 16] = [
+    0xC0, 0x5E, 0xE6, 0x15, 0x9C, 0x3B, 0xD2, 0x11, 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B,
+];
+/// IID_IDirectDrawSurface7 = {06675A80-3B9B-11D2-B92F-00609797EA5B} (LE).
+pub const IID_IDIRECTDRAWSURFACE7: [u8; 16] = [
+    0x80, 0x5A, 0x67, 0x06, 0x9B, 0x3B, 0xD2, 0x11, 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B,
+];
+// GUIDs errados que este módulo aceitava antes da Fase 6 (caudas
+// trocadas). Continuam aceitos no QI para não quebrar quem quer que
+// tenha sido compilado contra eles; os canônicos acima são os reais.
+const IID_IDIRECTDRAW4_LEGACY: [u8; 16] = [
     0x9A, 0x09, 0x59, 0x9C, 0xBD, 0x39, 0xD1, 0x11, 0x8C, 0x4A, 0x00, 0xA0, 0xC9, 0x05, 0x28, 0x43,
 ];
-/// IID_IDirectDrawSurface7 = {06675A80-3B9C-11D2-B92F-00609794B28B} (LE).
-pub const IID_IDIRECTDRAWSURFACE7: [u8; 16] = [
+const IID_IDIRECTDRAW7_LEGACY: [u8; 16] = [
+    0xC0, 0x5E, 0xE6, 0x15, 0x9C, 0x3B, 0xD2, 0x11, 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x94, 0xB2, 0x8B,
+];
+const IID_IDIRECTDRAWSURFACE7_LEGACY: [u8; 16] = [
     0x80, 0x5A, 0x67, 0x06, 0x9C, 0x3B, 0xD2, 0x11, 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x94, 0xB2, 0x8B,
 ];
+
+/// `(kind, tabela)` do device para uma IID, se for uma versão
+/// conhecida de `IDirectDraw*` (ou `IUnknown`, que cai no v7).
+pub fn device_kind_for_iid(guid: &[u8; 16]) -> Option<(&'static str, &'static [&'static str])> {
+    match *guid {
+        g if g == IID_IDIRECTDRAW => Some(("IDirectDraw", IDIRECTDRAW)),
+        g if g == IID_IDIRECTDRAW2 => Some(("IDirectDraw2", IDIRECTDRAW)),
+        g if g == IID_IDIRECTDRAW3 => Some(("IDirectDraw3", IDIRECTDRAW)),
+        g if g == IID_IDIRECTDRAW4 || g == IID_IDIRECTDRAW4_LEGACY => {
+            Some(("IDirectDraw4", IDIRECTDRAW7))
+        }
+        g if g == IID_IDIRECTDRAW7 || g == IID_IDIRECTDRAW7_LEGACY => {
+            Some(("IDirectDraw7", IDIRECTDRAW7))
+        }
+        _ => None,
+    }
+}
+
+fn is_device_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "IDirectDraw" | "IDirectDraw2" | "IDirectDraw3" | "IDirectDraw4" | "IDirectDraw7"
+    )
+}
+
+/// Aridade (sem o `this`) dos métodos cuja assinatura muda entre
+/// versões: v1–3 `SetDisplayMode(w,h,bpp)`/`WaitForVerticalBlank(flags)`;
+/// v4/7 ganham `refresh/flags` e o `hEvent`.
+fn device_nargs(kind: &str, method: &str) -> u32 {
+    let old = matches!(kind, "IDirectDraw" | "IDirectDraw2" | "IDirectDraw3");
+    match method {
+        "QueryInterface" => 2,
+        "AddRef" | "Release" | "Compact" | "FlipToGDI" | "RestoreAllSurfaces" => 0,
+        "CreateClipper" | "CreateSurface" | "GetGDISurface" => 3,
+        "CreatePalette" | "EnumDisplayModes" | "EnumSurfaces" => 4,
+        "DuplicateSurface" | "GetCaps" | "GetFourCCCodes" | "SetCooperativeLevel" => 2,
+        "GetDisplayMode"
+        | "GetMonitorFrequency"
+        | "GetScanLine"
+        | "GetVerticalBlankStatus"
+        | "Initialize" => 1,
+        "GetSurfaceFromDC" => 2,
+        "SetDisplayMode" => {
+            if old {
+                3
+            } else {
+                5
+            }
+        }
+        "WaitForVerticalBlank" => {
+            if old {
+                1
+            } else {
+                2
+            }
+        }
+        _ => 0,
+    }
+}
 
 const S_OK: u32 = 0;
 const DD_OK: u32 = 0;
@@ -142,9 +261,21 @@ const E_POINTER: u32 = 0x8000_4003;
 /// Slots de `data` do `IDirectDraw7`: [0]=hwnd do SetCooperativeLevel,
 /// [1]=flags, [2]=largura do SetDisplayMode, [3]=altura, [4]=bpp.
 
-/// Cria um objeto `IDirectDraw7` no registro COM (display primário virtual).
+/// Cria o objeto do device na versão pedida (display primário
+/// virtual). `data[7]` guarda o objeto-raiz que partilha o estado
+/// entre versões (0 = ele próprio é a raiz).
+pub fn create_direct_draw_kind(
+    ctx: &mut dyn HleContext,
+    kind: &'static str,
+    methods: &'static [&'static str],
+) -> Address {
+    ctx.create_com(kind, methods, &[0; 8])
+}
+
+/// `DirectDrawCreate`: objeto `IDirectDraw` (v1), como na API real —
+/// quem quer v2/3/7 faz `QueryInterface`.
 pub fn create_direct_draw(ctx: &mut dyn HleContext) -> Address {
-    ctx.create_com("IDirectDraw7", IDIRECTDRAW7, &[0; 8])
+    create_direct_draw_kind(ctx, "IDirectDraw", IDIRECTDRAW)
 }
 
 /// Enumeração mínima de dispositivos DirectDraw: chama o callback uma
@@ -160,11 +291,7 @@ pub fn create_direct_draw(ctx: &mut dyn HleContext) -> Address {
 /// O retorno do callback segue o contrato real: `DDENUMRET_OK` (1)
 /// continua, `DDENUMRET_CANCEL` (0) para — com um só dispositivo só
 /// importa para não chamar duas vezes.
-pub fn enumerate(
-    ctx: &mut dyn HleContext,
-    wide: bool,
-    _ex: bool,
-) -> EmuResult<u32> {
+pub fn enumerate(ctx: &mut dyn HleContext, wide: bool, _ex: bool) -> EmuResult<u32> {
     let callback = ctx.arg32(0)?;
     let context = ctx.arg32(1)?;
     if callback == 0 {
@@ -201,36 +328,64 @@ fn write_wide(ctx: &mut dyn HleContext, s: &str) -> Address {
     addr
 }
 
-/// `IUnknown::QueryInterface` mínimo: aceita IUnknown + a IID primária
-/// do kind (e `riid == 0`, a leniência usada no resto do emulador);
-/// qualquer outra IID é `E_NOINTERFACE` com `*ppv = NULL`.
-fn query_interface(m: &mut Machine, kind: &str, this: Address, args: &[u32; 8]) -> EmuResult<(u32, u32)> {
+/// Objeto-raiz do device (partilha coop level/display mode entre as
+/// versões obtidas por QI): `data[7]` != 0 aponta para a raiz.
+fn device_root(m: &Machine, this: Address) -> Address {
+    let root = m.com.data(this, 7);
+    if root != 0 {
+        root
+    } else {
+        this
+    }
+}
+
+/// `IUnknown::QueryInterface`: no device, qualquer versão
+/// `IDirectDraw`/`2`/`3`/`4`/`7` é aceita e devolve um objeto com a
+/// vtable daquela versão ligado à mesma raiz (a própria versão e
+/// `IUnknown` devolvem `this`). Na superfície só
+/// `IDirectDrawSurface7` (as antigas são parcial declarado).
+/// `riid == 0` mantém a leniência do resto do emulador. Outra IID é
+/// `E_NOINTERFACE` com `*ppv = NULL`.
+fn query_interface(
+    m: &mut Machine,
+    kind: &str,
+    this: Address,
+    args: &[u32; 8],
+) -> EmuResult<(u32, u32)> {
     let riid = args[0];
     let out = args[1];
     let mut guid = [0u8; 16];
     if riid != 0 {
         let _ = m.mem.read(riid, &mut guid);
     }
-    let primary_ok = match kind {
-        "IDirectDraw7" => guid == IID_IDIRECTDRAW7 || guid == IID_IDIRECTDRAW4,
-        "IDirectDrawSurface7" => guid == IID_IDIRECTDRAWSURFACE7,
-        _ => false,
-    };
-    let accept = riid == 0 || guid == IID_IUNKNOWN || primary_ok;
-    if accept {
+    let self_ok = riid == 0
+        || guid == IID_IUNKNOWN
+        || (kind == "IDirectDrawSurface7"
+            && (guid == IID_IDIRECTDRAWSURFACE7 || guid == IID_IDIRECTDRAWSURFACE7_LEGACY))
+        || (is_device_kind(kind) && device_kind_for_iid(&guid).map(|(k, _)| k) == Some(kind));
+    if self_ok {
         if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == this) {
             o.refcount = o.refcount.saturating_add(1);
         }
         if out != 0 {
             m.memory_write_u32(out, this)?;
         }
-        Ok((S_OK, 2))
-    } else {
-        if out != 0 {
-            m.memory_write_u32(out, 0)?;
-        }
-        Ok((E_NOINTERFACE, 2))
+        return Ok((S_OK, 2));
     }
+    if is_device_kind(kind) {
+        if let Some((k, methods)) = device_kind_for_iid(&guid) {
+            let root = device_root(m, this);
+            let obj = m.create_com_object(k, methods, vec![0, 0, 0, 0, 0, 0, 0, root])?;
+            if out != 0 {
+                m.memory_write_u32(out, obj)?;
+            }
+            return Ok((S_OK, 2));
+        }
+    }
+    if out != 0 {
+        m.memory_write_u32(out, 0)?;
+    }
+    Ok((E_NOINTERFACE, 2))
 }
 
 /// Refcount v2 (espelho do handler central em `d3d8::dispatch` e do
@@ -283,145 +438,153 @@ pub fn dispatch(
         }
         _ => {}
     }
-    match kind {
-        "IDirectDraw7" => dispatch_ddraw7(m, index, this, args),
-        "IDirectDrawSurface7" => dispatch_surface7(m, index, this, args),
-        _ => Ok((E_NOTIMPL, 0)),
+    if is_device_kind(kind) {
+        dispatch_device(m, kind, index, this, args)
+    } else if kind == "IDirectDrawSurface7" {
+        dispatch_surface7(m, index, this, args)
+    } else {
+        Ok((E_NOTIMPL, 0))
     }
 }
 
-fn dispatch_ddraw7(
+/// Dispatch do device por **nome** do método: o mesmo método vive em
+/// slots diferentes no v1–3 e no v4/7 (ver `IDIRECTDRAW`), então o
+/// índice sozinho não identifica a operação.
+fn dispatch_device(
     m: &mut Machine,
+    kind: &str,
     index: usize,
     this: Address,
     args: &[u32; 8],
 ) -> EmuResult<(u32, u32)> {
-    match index {
+    let table: &[&str] = if matches!(kind, "IDirectDraw" | "IDirectDraw2" | "IDirectDraw3") {
+        IDIRECTDRAW
+    } else {
+        IDIRECTDRAW7
+    };
+    let Some(&method) = table.get(index) else {
+        return Ok((E_NOTIMPL, 0));
+    };
+    let nargs = device_nargs(kind, method);
+    let root = device_root(m, this);
+    let result = match method {
         // CreateClipper(dwFlags, ppClipper, pUnkOuter) -> objeto mínimo.
-        4 => {
+        "CreateClipper" => {
             let out = args[1];
             if out == 0 {
-                return Ok((E_POINTER, 3));
+                return Ok((E_POINTER, nargs));
             }
             let obj = m.create_com_object("IDirectDrawClipper", IDIRECTDRAWCLIPPER, vec![0; 4])?;
             m.memory_write_u32(out, obj)?;
-            Ok((DD_OK, 3))
+            DD_OK
         }
-        // CreatePalette(dwFlags, lpDDColorKey?, ppPalette, pUnkOuter): assinatura
-        // real (flags, GUID*, ppPalette, pUnk) = 4 args.
-        5 => {
+        // CreatePalette(dwFlags, lpColorTable, ppPalette, pUnkOuter).
+        "CreatePalette" => {
             let out = args[2];
             if out == 0 {
-                return Ok((E_POINTER, 4));
+                return Ok((E_POINTER, nargs));
             }
             let obj = m.create_com_object("IDirectDrawPalette", IDIRECTDRAWPALETTE, vec![0; 4])?;
             m.memory_write_u32(out, obj)?;
-            Ok((DD_OK, 4))
+            DD_OK
         }
         // CreateSurface(lpDesc, ppSurface, pUnkOuter)
-        6 => {
+        "CreateSurface" => {
             let out = args[1];
             if out == 0 {
-                return Ok((E_POINTER, 3));
+                return Ok((E_POINTER, nargs));
             }
-            let surf = create_surface(m, args[0], this)?;
+            let surf = create_surface(m, args[0], root)?;
             m.memory_write_u32(out, surf)?;
-            Ok((DD_OK, 3))
+            DD_OK
         }
         // DuplicateSurface(lpSurface, ppSurface)
-        7 => {
+        "DuplicateSurface" => {
             let src = args[0];
             let out = args[1];
             if out == 0 {
-                return Ok((E_POINTER, 2));
+                return Ok((E_POINTER, nargs));
             }
             let (w, h) = (m.com_data(src, 1), m.com_data(src, 2));
             let surf = m.create_com_object(
                 "IDirectDrawSurface7",
                 IDIRECTDRAWSURFACE7,
-                vec![this, w, h, 0, 0, 0, 0, 0],
+                vec![root, w, h, 0, 0, 0, 0, 0],
             )?;
             m.memory_write_u32(out, surf)?;
-            Ok((DD_OK, 2))
+            DD_OK
         }
         // GetCaps(lpDDCaps, lpDDHELCaps): zera os dois DDCAPS (108 bytes
         // cada) e carimba dwSize — caps "vazios" são o que o stub promete.
-        11 => {
+        "GetCaps" => {
             for &ptr in &[args[0], args[1]] {
                 if ptr != 0 {
                     let _ = m.memory_write_buf(ptr, &[0u8; 108]);
                     let _ = m.memory_write_u32(ptr, 108);
                 }
             }
-            Ok((DD_OK, 2))
+            DD_OK
         }
         // GetGDISurface(ppSurface): superfície primária mínima.
-        14 => {
+        "GetGDISurface" => {
             let out = args[0];
             if out == 0 {
-                return Ok((E_POINTER, 1));
+                return Ok((E_POINTER, nargs));
             }
-            let surf = create_surface(m, 0, this)?;
+            let surf = create_surface(m, 0, root)?;
             m.memory_write_u32(out, surf)?;
-            Ok((DD_OK, 1))
+            DD_OK
         }
         // GetMonitorFrequency(lpdwFrequency): 60 Hz fictício.
-        15 => {
+        "GetMonitorFrequency" => {
             if args[0] != 0 {
                 m.memory_write_u32(args[0], 60)?;
             }
-            Ok((DD_OK, 1))
+            DD_OK
         }
         // GetScanLine(lpdwScanLine): linha 0 (sempre no blank).
-        16 => {
+        "GetScanLine" => {
             if args[0] != 0 {
                 m.memory_write_u32(args[0], 0)?;
             }
-            Ok((DD_OK, 1))
+            DD_OK
         }
-        // GetSurfaceFromDC(hdc, ppSurface)
-        17 => {
+        // GetSurfaceFromDC(hdc, ppSurface) — só v4/7.
+        "GetSurfaceFromDC" => {
             let out = args[1];
             if out == 0 {
-                return Ok((E_POINTER, 2));
+                return Ok((E_POINTER, nargs));
             }
-            let surf = create_surface(m, 0, this)?;
+            let surf = create_surface(m, 0, root)?;
             m.memory_write_u32(out, surf)?;
-            Ok((DD_OK, 2))
+            DD_OK
         }
         // GetVerticalBlankStatus(lpbIsInVB)
-        18 => {
+        "GetVerticalBlankStatus" => {
             if args[0] != 0 {
                 m.memory_write_u32(args[0], 0)?;
             }
-            Ok((DD_OK, 1))
+            DD_OK
         }
-        // SetCooperativeLevel(hwnd, dwFlags)
-        21 => {
-            m.com_set_data(this, 0, args[0]);
-            m.com_set_data(this, 1, args[1]);
-            Ok((DD_OK, 2))
+        // SetCooperativeLevel(hwnd, dwFlags) — estado na raiz.
+        "SetCooperativeLevel" => {
+            m.com_set_data(root, 0, args[0]);
+            m.com_set_data(root, 1, args[1]);
+            DD_OK
         }
-        // SetDisplayMode(width, height, bpp, refresh, flags)
-        22 => {
-            m.com_set_data(this, 2, args[0]);
-            m.com_set_data(this, 3, args[1]);
-            m.com_set_data(this, 4, args[2]);
-            Ok((DD_OK, 5))
+        // SetDisplayMode(w, h, bpp[, refresh, flags]) — estado na raiz.
+        "SetDisplayMode" => {
+            m.com_set_data(root, 2, args[0]);
+            m.com_set_data(root, 3, args[1]);
+            m.com_set_data(root, 4, args[2]);
+            DD_OK
         }
-        // Slots restantes com assinatura conhecida: E_NOTIMPL com a
-        // contagem certa para não desbalancear a pilha do chamador.
-        3 => Ok((E_NOTIMPL, 0)),             // Compact()
-        8 => Ok((E_NOTIMPL, 4)),             // EnumDisplayModes(flags, desc, ctx, cb)
-        9 => Ok((E_NOTIMPL, 4)),             // EnumSurfaces(flags, desc, ctx, cb)
-        10 => Ok((E_NOTIMPL, 0)),            // FlipToGDI()
-        12 => Ok((E_NOTIMPL, 1)),            // GetDisplayMode(desc)
-        13 => Ok((E_NOTIMPL, 2)),            // GetFourCCCodes(count, codes)
-        19 => Ok((E_NOTIMPL, 1)),            // Initialize(guid)
-        20 => Ok((DD_OK, 0)),                // RestoreAllSurfaces() — nada a restaurar
-        23 => Ok((DD_OK, 0)),                // WaitForVerticalBlank() — retorno imediato
-        _ => Ok((E_NOTIMPL, 0)),
-    }
+        "RestoreAllSurfaces" | "WaitForVerticalBlank" => DD_OK,
+        // Compact/Enum*/FlipToGDI/GetDisplayMode/GetFourCCCodes/
+        // Initialize: E_NOTIMPL com a aridade real.
+        _ => E_NOTIMPL,
+    };
+    Ok((result, nargs))
 }
 
 fn dispatch_surface7(
