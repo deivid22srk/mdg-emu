@@ -105,8 +105,8 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 226,
-        "implemented": 214,
+        "total": 231,
+        "implemented": 219,
         "partial": 10,
         "stub": 2,
         "percent": 95
@@ -144,6 +144,14 @@
         "percent": 68
       },
       {
+        "name": "winmm",
+        "total": 40,
+        "implemented": 31,
+        "partial": 4,
+        "stub": 5,
+        "percent": 78
+      },
+      {
         "name": "oleaut32",
         "total": 28,
         "implemented": 26,
@@ -158,14 +166,6 @@
         "partial": 7,
         "stub": 0,
         "percent": 67
-      },
-      {
-        "name": "winmm",
-        "total": 15,
-        "implemented": 15,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
       },
       {
         "name": "ole32",
@@ -233,10 +233,10 @@
       }
     ],
     "total": {
-      "total": 861,
-      "implemented": 631,
-      "partial": 126,
-      "stub": 104,
+      "total": 891,
+      "implemented": 652,
+      "partial": 130,
+      "stub": 109,
       "percent": 73
     }
   },
@@ -458,16 +458,16 @@
   },
   "missing": {
     "total": 6850,
-    "implemented": 85,
+    "implemented": 113,
     "interfaces": [
       {
         "name": "DirectMusic",
         "total": 395,
-        "implemented": 0,
+        "implemented": 28,
         "partial": 0,
         "stub": 0,
-        "percent": 0,
-        "note": "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."
+        "percent": 7,
+        "note": "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). Canonical path implemented (Fase 6, ACHADO-054): Performance8 InitAudio/PlaySegmentEx/IsPlaying/StopEx, Loader8 LoadObjectFromFile (real file check, MIDI/WAV length), Segment8 length/repeats/Download, AudioPath volume/activate \u2014 28 methods; MIDI/DLS synthesis does not exist (segments play silent for their real duration, WAV segments sound through the mixer); composition/styles/scripts are E_NOTIMPL."
       },
       {
         "name": "DirectDraw",
@@ -476,7 +476,7 @@
         "partial": 0,
         "stub": 0,
         "percent": 0,
-        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
+        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module: the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + IDirectDraw/2/3/4/7 device objects with per-version vtables and cross-version QI (Fase 6) and a minimal Surface7 (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere; surface QI to pre-7 versions is E_NOINTERFACE)."
       },
       {
         "name": "D3DX8 (full surface)",
@@ -1101,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 850 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 880 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."
