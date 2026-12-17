@@ -2,7 +2,7 @@
 # `cargo test --workspace` no branch principal — 10 testes falhando em
 # 4 suites passaram despercebidos no master (ACHADO-048).
 #
-# Dois jobs:
+# Três jobs:
 #   1. rust-tests (BLOQUEANTE): `cargo check --workspace` (cobre os
 #      crates fora do fecho do app Android: emu-cli, stubs, xtask) +
 #      `cargo test --workspace --no-fail-fast`.
@@ -16,6 +16,13 @@
 #      resultado sem travar o merge; quando o baseline zerar, remover
 #      o `continue-on-error` e ele vira gate.
 #
+#   3. pixel-gate (BLOQUEANTE): caso versionado do gate de pixels
+#      (tools/pixel-gate.py --case pixeltest; PE gerado da fonte
+#      tests/src/pixeltest.c). Os casos com jogo real (Antz/Batman)
+#      não rodam no CI — arquivos de jogo não estão no repo — e são
+#      obrigatórios localmente antes de merge que toca vídeo
+#      (CONTRIBUTING.md).
+#
 # Os testes de execução JIT (MDG_JIT_EXEC) exigem host AArch64 e
 # continuam no jit-arm.yml; aqui rodam os demais (x86_64).
 
@@ -28,6 +35,7 @@ on:
       - "crates/**"
       - "xtask/**"
       - "tools/**"
+      - "tests/**"
       # docs/** + README: o gate tools/progress.py --check vive neste
       # workflow; sem estes paths uma mudanca so de docs (ex.: editar
       # docs/progress.md na mao) nao disparava a verificacao.
@@ -42,6 +50,7 @@ on:
       - "crates/**"
       - "xtask/**"
       - "tools/**"
+      - "tests/**"
       # docs/** + README: o gate tools/progress.py --check vive neste
       # workflow; sem estes paths uma mudanca so de docs (ex.: editar
       # docs/progress.md na mao) nao disparava a verificacao.
@@ -124,3 +133,43 @@ jobs:
       - name: cargo clippy -D warnings
         if: always()
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  pixel-gate:
+    name: gate de pixels (caso versionado)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.100.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pixel-gate
+
+      # lavapipe p/ o screenshot headless; mingw p/ gerar o PE de
+      # teste da fonte (tests/*.exe não são versionados).
+      - name: Instalar lavapipe + mingw i686
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers gcc-mingw-w64-i686
+
+      - name: Gerar PEs de teste da fonte
+        run: tools/build-tests.sh
+
+      - name: Gate de pixels (pixeltest ~50% não-pretos)
+        run: python3 tools/pixel-gate.py --case pixeltest
+
+      - name: Guardar screenshot/log do gate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixel-gate
+          path: out/pixel-gate/
+          if-no-files-found: ignore
