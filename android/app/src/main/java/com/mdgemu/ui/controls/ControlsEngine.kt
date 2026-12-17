@@ -134,6 +134,11 @@ class ControlsEngine(
             ControlElementType.D_PAD -> pressDpad(g, el, x, y)
             ControlElementType.STICK -> updateStick(g, el, x, y)
             ControlElementType.TRACKPAD -> {
+                // A base do gesto é o PONTO DE TOQUE (não o centro): o
+                // tap é medido por deslocamento do dedo, e um segundo
+                // dedo pousado fora do centro não pode cancelá-lo.
+                g.baseX = x
+                g.baseY = y
                 val second = gestures.values.count { it.elementId == el.id }
                 g.twoFinger = second >= 2
             }

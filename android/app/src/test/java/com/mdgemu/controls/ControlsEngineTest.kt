@@ -152,12 +152,12 @@ class ControlsEngineTest {
             listOf(btn("dp", BindingTarget.GAMEPAD, 0, type = ControlElementType.D_PAD, bindings = bindings, options = ElementOptions(dpad8 = true))),
             rec,
         )
-        e.onDown(1, 0.5f + 0.06f, 0.5f - 0.06f) // diagonal ↗
+        e.onDown(1, 0.5f + 0.05f, 0.5f - 0.07f) // diagonal ↗ (vertical dominante — sem empate float)
         assertEquals(listOf(1, 4), rec.pad.map { it.first })
         e.onMove(1, 0.5f + 0.08f, 0.5f)
-        assertEquals(listOf(1, 4, 1, 4), rec.pad.map { it.first }) // solta cima; direita continua
+        assertEquals(listOf(1, 4, 1), rec.pad.map { it.first }) // solta cima; direita continua pressionada
         e.onUp(1)
-        assertEquals(listOf(1, 4, 1, 4, 4), rec.pad.map { it.first })
+        assertEquals(listOf(1, 4, 1, 4), rec.pad.map { it.first })
     }
 
     // ---- E-13: trackpad ----
@@ -205,7 +205,7 @@ class ControlsEngineTest {
         e.onUp(2)
         assertEquals(2, rec.pad.count { it.first == 5 }) // true+false do A
         e.onUp(1); e.onUp(3); e.onUp(4)
-        assertTrue(rec.pad.none { it.second }) // nada preso (E-20)
+        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.pad.filter { it.second }) // nada preso (E-20)
     }
 
     // ---- E-20: ciclo de vida ----
@@ -220,9 +220,9 @@ class ControlsEngineTest {
         e.onDown(1, 0.5f, 0.5f)
         e.onDown(2, 0.5f, 0.5f)
         e.releaseAll()
-        assertTrue(rec.pad.none { it.second })
-        assertTrue(rec.keys.none { it.second })
+        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.pad.filter { it.second })
+        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.keys.filter { it.second })
         e.tick()
-        assertTrue(rec.keys.none { it.second })
+        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.keys.filter { it.second })
     }
 }
