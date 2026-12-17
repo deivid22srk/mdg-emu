@@ -390,13 +390,16 @@ const W_CF_IN: usize = 97;
 /// resolvedor não remenda o elo (`bl` continua passando por ele).
 const W_DYN_EXIT: usize = 45;
 /// Slot 21 do array (`W_FLAG_SIZE`, ver `block.rs`): tamanho do operando
-/// (1/2/4) do último flag-setter do despacho — escrito junto com o
-/// `W_KIND` por todo emissor de flags. 0 = 4 (defesa: nenhum flag-setter
-/// 8/16 bits escreveu ainda).
+/// (1/2/4) do último flag-setter do despacho — escrito pelos emissores
+/// cujos kinds leem o slot em `flags_to_x86` (adc/sbb e add/sub de 8/16
+/// bits não o escrevem: o tamanho vem do kind). Não é zerado na
+/// entrada; 0 ou outro valor = 4 na leitura (defesa).
 const W_FLAG_SIZE: usize = 21;
 /// Slot 10 do array (`W_KIND`, ver `block.rs`): kind do último
-/// flag-setter do despacho (0 = nenhum). O `run_block` só chama
-/// `flags_to_x86` quando é diferente de 0 — tem que começar zerado.
+/// flag-setter do despacho (0 = nenhum executou). O `run_block` chama
+/// `flags_to_x86` quando `sets_flags` do bloco de entrada é true OU o
+/// slot é != 0; com kind 0 a conversão é um no-op (retorno cedo, sem
+/// ler metadados) — tem que começar zerado.
 const W_KIND: usize = 10;
 /// Slot 13 do array (`W_FAULT_INFO`, ver `block.rs`): informação de
 /// fault empacotada (não é mais escrita pelo guarda — o valor vem do
@@ -3050,7 +3053,7 @@ impl Jit {
             None
         };
         // SAFETY: contrato de `array_to_regs` (slots escritos).
-            unsafe { array_to_regs(regptr, regs, slot(W_CHAIN_X87) & 2 != 0) };
+        unsafe { array_to_regs(regptr, regs, slot(W_CHAIN_X87) & 2 != 0) };
         if let Some(t) = regs_t0 {
             let ns = t.elapsed().as_nanos() as u64 * 1024;
             self.prof_regs_sync_ns += ns;
@@ -3528,12 +3531,18 @@ impl Drop for Jit {
 /// * 0..=9, 96, 99..=102, 104..=117: escritos abaixo, todo despacho
 ///   (GPRs/eip/eflags, MXCSR, ponteiros de staging XMM/MM, libm).
 /// * 18..=19: escritos pelo `run_block` (endereço do resolvedor).
-/// * 11, 12, 15, 21 (meta de flags): escritos INTEGRALMENTE pelo último
-///   flag-setter sempre que `W_KIND != 0` — auditados os ~20 emissores
-///   de `W_KIND` em `block.rs` (cada um escreve todos os slots que o
-///   seu kind lê em `flags_to_x86`; o DCE só pula a meta quando a
-///   próxima instrução a sobrescreve por inteiro); quando `W_KIND == 0`
-///   o `flags_to_x86` nem roda. 97 (`W_CF_IN`) é escrito
+/// * 11, 12, 15, 21 (meta de flags): NÃO zerados e nem sempre
+///   escritos — auditados os ~20 emissores de `W_KIND` em `block.rs`,
+///   cada um escreve só os slots que o seu kind lê em `flags_to_x86`,
+///   e a leitura lá é preguiçosa por braço (lógica/teste, COMIS/FCOMI,
+///   SAHF e POPF nunca escrevem 11/12; mul/imul de 1 operando nunca
+///   escrevem 15; adc/sbb e add/sub de 8/16 bits nunca escrevem 21).
+///   `W_KIND == 0` (nenhum setter executou — possível com o
+///   `sets_flags` do bloco de entrada, ex.: fault antes do setter)
+///   retorna cedo em `flags_to_x86`, sem ler meta alguma. O DCE só
+///   pula a meta de um setter quando a próxima instrução a sobrescreve
+///   (kind + os slots que o kind dela lê; ver
+///   `insn_overwrites_flag_meta`). 97 (`W_CF_IN`) é escrito
 ///   incondicionalmente pelo emissor adc/sbb antes de qualquer leitura.
 /// * 16, 17 (`W_FPU_HELPER`): escritos pelo `run_block` a cada despacho
 ///   (endereço do helper do sync lazy da FPU); o prólogo x87 os lê.
@@ -3758,73 +3767,88 @@ unsafe fn array_to_fpu(a: *const u32, fpu: &mut emu_cpu::x87::Fpu) {
 /// Calcula as flags x86 a partir do que o bloco devolveu, usando **as mesmas
 /// funções do interpretador** (garante igualdade exata).
 ///
-/// * `a[10]` = tipo: 1 add, 2 sub (inclui `cmp`), 3 lógica (inclui `test`),
-///   4 inc, 5 dec.
-/// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
+/// * `a[10]` = tipo (`KIND_*` em `block.rs`; 0 = nenhum flag-setter
+///   executou neste despacho).
+/// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado
+///   cru; `a[21]` = tamanho do operando (só os kinds sem tamanho fixo
+///   no nome o leem).
 #[cfg(target_arch = "aarch64")]
 /// # Safety
 /// `a` aponta para o array do despacho; lê o slot 10 (zerado na
-/// entrada) e, quando ele é != 0, os metadados que o último
-/// flag-setter escreveu integralmente (auditoria em `regs_to_array`).
+/// entrada) e, conforme o kind, só os metadados que o emissor desse
+/// kind escreveu (auditoria em `regs_to_array`).
 unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
     // SAFETY: ver contrato acima.
     let a = |i: usize| unsafe { a.add(i).read() };
     use emu_api::cpu::EFlags;
     use emu_cpu::flags::{set_add_sub_flags, set_imul_flags, set_logic_flags, set_shift_flags};
-    let mut f = old_flags;
     let kind = a(10);
-    let aa = a(11);
-    let bb = a(12);
-    let r = a(15);
-    // Tamanho do operando do último flag-setter (slot 21, escrito junto
-    // com o `W_KIND`); 0 ou outro valor = 4 (o comportamento antigo).
-    let size = match a(W_FLAG_SIZE) {
-        1 | 2 => a(W_FLAG_SIZE) as u8,
+    if kind == 0 {
+        // Nenhum flag-setter executou (o chamador chama mesmo assim
+        // quando `sets_flags` do bloco de entrada é true — ex.: fault
+        // antes do setter, ou setter num elo da cadeia não alcançado):
+        // as flags de entrada valem e nenhum metadado foi escrito.
+        return old_flags;
+    }
+    // Leituras preguiçosas: cada slot só é lido no braço que o usa.
+    // O array é `MaybeUninit` e nem todo emissor escreve todos os
+    // slots — lógica/teste, COMIS/FCOMI, SAHF e POPF não escrevem
+    // `W_OPA`/`W_OPB`; mul/imul de 1 operando não escrevem `W_RES`;
+    // adc/sbb e add/sub de 8/16 bits não escrevem `W_FLAG_SIZE` —
+    // ler um slot não-escrito seria UB, mesmo sem usar o valor.
+    let aa = || a(11);
+    let bb = || a(12);
+    let r = || a(15);
+    // Tamanho do operando do último flag-setter (slot 21); 0 ou outro
+    // valor = 4 (o comportamento antigo).
+    let size = || match a(W_FLAG_SIZE) {
+        v @ (1 | 2) => v as u8,
         _ => 4,
     };
+    let mut f = old_flags;
     match kind {
         KIND_ADD => {
-            set_add_sub_flags(&mut f, aa, bb, r, size, false);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), size(), false);
         }
         KIND_SUB => {
-            set_add_sub_flags(&mut f, aa, bb, r, size, true);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), size(), true);
         }
         // ALU de 8 bits: metadados sem deslocar, reconstrução com size=1.
         KIND_ADD8 => {
-            set_add_sub_flags(&mut f, aa, bb, r, 1, false);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 1, false);
         }
         KIND_SUB8 => {
-            set_add_sub_flags(&mut f, aa, bb, r, 1, true);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 1, true);
         }
         KIND_LOGIC => {
-            set_logic_flags(&mut f, r, size);
+            set_logic_flags(&mut f, r(), size());
         }
         KIND_LOGIC8 => {
-            set_logic_flags(&mut f, r, 1);
+            set_logic_flags(&mut f, r(), 1);
         }
         KIND_INC | KIND_DEC => {
             // inc/dec preservam CF.
             let cf = f & EFlags::CF.bits();
-            set_add_sub_flags(&mut f, aa, bb, r, size, kind == KIND_DEC);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), size(), kind == KIND_DEC);
             f = (f & !EFlags::CF.bits()) | cf;
         }
         KIND_INC8 | KIND_DEC8 => {
             let cf = f & EFlags::CF.bits();
-            set_add_sub_flags(&mut f, aa, bb, r, 1, kind == KIND_DEC8);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 1, kind == KIND_DEC8);
             f = (f & !EFlags::CF.bits()) | cf;
         }
         KIND_ADD16 => {
-            set_add_sub_flags(&mut f, aa, bb, r, 2, false);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 2, false);
         }
         KIND_SUB16 => {
-            set_add_sub_flags(&mut f, aa, bb, r, 2, true);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 2, true);
         }
         KIND_LOGIC16 => {
-            set_logic_flags(&mut f, r, 2);
+            set_logic_flags(&mut f, r(), 2);
         }
         KIND_INC16 | KIND_DEC16 => {
             let cf = f & EFlags::CF.bits();
-            set_add_sub_flags(&mut f, aa, bb, r, 2, kind == KIND_DEC16);
+            set_add_sub_flags(&mut f, aa(), bb(), r(), 2, kind == KIND_DEC16);
             f = (f & !EFlags::CF.bits()) | cf;
         }
         KIND_ADC | KIND_SBB | KIND_ADC8 | KIND_SBB8 | KIND_ADC16 | KIND_SBB16 => {
@@ -3846,9 +3870,9 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
                 _ => 0xFFFF_FFFF,
             };
             let sign: u64 = 1u64 << (size * 8 - 1);
-            let a_m = aa as u64 & mask;
-            let b_full = (bb as u64 & mask) + (a(W_CF_IN) as u64 & 1);
-            let r_m = r as u64 & mask;
+            let a_m = aa() as u64 & mask;
+            let b_full = (bb() as u64 & mask) + (a(W_CF_IN) as u64 & 1);
+            let r_m = r() as u64 & mask;
             let cf = if is_adc {
                 a_m + b_full > mask
             } else {
@@ -3893,23 +3917,24 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
         KIND_SHIFT_SHL | KIND_SHIFT_SHR | KIND_SHIFT_SAR => {
             // shift: `aa` = valor original, `bb` = contagem, `r` = resultado.
             let dir = (kind - KIND_SHIFT_SHL) as u8; // 0=shl, 1=shr, 2=sar
-            set_shift_flags(&mut f, aa, bb, r, size, dir);
+            set_shift_flags(&mut f, aa(), bb(), r(), size(), dir);
         }
         KIND_IMUL => {
             // imul: `aa`/`bb` = operandos; só CF/OF mudam. 2/3 operandos
             // sao sempre size4; o de 1 operando usa W_FLAG_SIZE (1/2):
             // overflow = produto nao cabe em i8/i16/i32 com sinal.
+            let size = size();
             let ovf = match size {
                 1 => {
-                    let p = (aa as u8 as i8 as i64) * (bb as u8 as i8 as i64);
+                    let p = (aa() as u8 as i8 as i64) * (bb() as u8 as i8 as i64);
                     p != p as i8 as i64
                 }
                 2 => {
-                    let p = (aa as u16 as i16 as i64) * (bb as u16 as i16 as i64);
+                    let p = (aa() as u16 as i16 as i64) * (bb() as u16 as i16 as i64);
                     p != p as i16 as i64
                 }
                 _ => {
-                    set_imul_flags(&mut f, aa, bb);
+                    set_imul_flags(&mut f, aa(), bb());
                     false
                 }
             };
@@ -3923,12 +3948,12 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
         }
         KIND_MUL => {
             // mul 1-operando: CF=OF=(produto nao cabe na largura).
-            let mask: u64 = match size {
+            let mask: u64 = match size() {
                 1 => 0xFF,
                 2 => 0xFFFF,
                 _ => 0xFFFF_FFFF,
             };
-            let ovf = (aa as u64 & mask) * (bb as u64 & mask) > mask;
+            let ovf = (aa() as u64 & mask) * (bb() as u64 & mask) > mask;
             if ovf {
                 f |= EFlags::CF.bits() | EFlags::OF.bits();
             } else {
@@ -3946,7 +3971,7 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
                 | EFlags::ZF.bits()
                 | EFlags::SF.bits()
                 | EFlags::OF.bits();
-            f = (f & !COMIS_CLEAR) | (r & 0x45);
+            f = (f & !COMIS_CLEAR) | (r() & 0x45);
         }
         KIND_FCOMI => {
             // fcomi/fucomi: `W_RES` guarda CF=1, ZF=64 já computados pelo
@@ -3959,7 +3984,7 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
                 | EFlags::PF.bits()
                 | EFlags::ZF.bits()
                 | EFlags::OF.bits();
-            f = (f & !FCOMI_CLEAR) | (r & 0x41);
+            f = (f & !FCOMI_CLEAR) | (r() & 0x41);
         }
         KIND_SAHF => {
             // sahf: `W_RES` guarda o byte baixo novo (AH & 0xD5) já
@@ -3969,17 +3994,17 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
             // Sem este braço, o `flags_to_x86` caía no default (`_ => {}`)
             // e mantinha as flags do flag-setter anterior (ex.: o `cmpw`
             // do `sin` do CRT, PF=1) por cima do slot 9 do `sahf`.
-            f = (f & !0xFF) | (r & 0xD5);
+            f = (f & !0xFF) | (r() & 0xD5);
         }
         KIND_POPF => {
             // popf: `W_RES` guarda o EFLAGS desempilhado. 32 bits:
             // o valor inteiro substitui as flags (o interpretador faz
             // `eflags = pop32()`). 16 bits (`W_FLAG_SIZE` == 2): só os
             // 16 bits baixos mudam (`eflags = (eflags & 0xFFFF0000) | v`).
-            if size == 2 {
-                f = (f & 0xFFFF_0000) | (r & 0xFFFF);
+            if size() == 2 {
+                f = (f & 0xFFFF_0000) | (r() & 0xFFFF);
             } else {
-                f = r;
+                f = r();
             }
         }
         _ => {}
