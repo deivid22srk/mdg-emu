@@ -160,9 +160,13 @@ impl GuestArena {
     pub unsafe fn write_u32_unchecked(&mut self, addr: Address, v: u32) {
         // SAFETY: garantido pelo chamador.
         unsafe { std::ptr::write_unaligned(self.host(addr) as *mut u32, v) }
-        let p = addr as usize / 4096;
-        if let Some(e) = self.write_epoch.get_mut(p) {
-            *e = e.wrapping_add(1);
+        // Bump das DUAS páginas se cruza a fronteira de 4 KiB
+        // (ACHADO-012: antes só a primeira).
+        for a in [addr, addr.wrapping_add(3)] {
+            let p = a as usize / 4096;
+            if let Some(e) = self.write_epoch.get_mut(p) {
+                *e = e.wrapping_add(1);
+            }
         }
     }
 

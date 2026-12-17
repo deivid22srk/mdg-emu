@@ -49,10 +49,11 @@ fn tradutor_ldr_imm_bloco_grande() {
         dt
     );
     assert_eq!(blk.mem_mix[10], 64, "LDR4");
+    // Fase 4: marcador de fault removido (-64) e prólogo +2 (X24 SMC): 257.
     // Medido: antes do fix 489 palavras; com o fix 298 (64 acessos:
     // -2 no 1º, -3 nos 63 seguintes com a base cacheada). +16 do
     // prólogo do desvio inline do SETUP (perf3-dispatch) = 314.
-    assert_eq!(blk.code.len(), 314, "bloco-64 deve ter 314 palavras");
+    assert_eq!(blk.code.len(), 257, "bloco-64 deve ter 314 palavras");
 }
 
 #[test]
@@ -135,15 +136,15 @@ fn tradutor_ldr_imm_mix_e_tamanho() {
     // Acesso único: -2 palavras (EA 6 → LDR 4, base nova). Os demais
     // não mudam (fora do alcance do imediato). Todos +16 do prólogo
     // do desvio inline do SETUP (perf3-dispatch).
-    assert_eq!(l2.code.len(), 72, "LDR2 único: 74 → 72");
-    assert_eq!(l1.code.len(), 72, "LDR1 único: 74 → 72");
-    assert_eq!(unal.code.len(), 69, "desalinhado não muda");
-    assert_eq!(over.code.len(), 69, "acima do alcance não muda");
-    assert_eq!(lneg.code.len(), 70, "LNEG não muda");
+    assert_eq!(l2.code.len(), 73, "LDR2 único: 74 → 72");
+    assert_eq!(l1.code.len(), 73, "LDR1 único: 74 → 72");
+    assert_eq!(unal.code.len(), 70, "desalinhado não muda");
+    assert_eq!(over.code.len(), 70, "acima do alcance não muda");
+    assert_eq!(lneg.code.len(), 71, "LNEG não muda");
     // LABS: 69 -> 67 pelo fix perf3 LABS (fold do `emit_ea_raw`: o disp
     // 0x12345678 é R4, fora do `ADD` imediato, mas o EA dobra -2 insns
     // — ver `labs_mix.rs`). Base sem o dispatch: 53 -> 51.
-    assert_eq!(labs.code.len(), 67, "LABS R4: 69 -> 67 (fold)");
-    assert_eq!(lidx.code.len(), 73, "índice não muda");
-    assert_eq!(ctrl.code.len(), 67, "LDUR não muda");
+    assert_eq!(labs.code.len(), 68, "LABS R4: 69 -> 67 (fold)");
+    assert_eq!(lidx.code.len(), 74, "índice não muda");
+    assert_eq!(ctrl.code.len(), 68, "LDUR não muda");
 }

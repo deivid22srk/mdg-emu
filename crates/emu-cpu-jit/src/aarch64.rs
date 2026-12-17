@@ -36,6 +36,9 @@ pub const X19: u32 = 19;
 pub const X20: u32 = 20;
 pub const X21: u32 = 21;
 pub const X22: u32 = 22;
+/// Base da tabela de épocas de escrita por página (SMC, Fase 4):
+/// callee-saved, salvo/restaurado no prólogo/RET do bloco.
+pub const X24: u32 = 24;
 pub const WZR: u32 = 31;
 pub const XZR: u32 = 31;
 
@@ -113,6 +116,14 @@ pub struct Asm {
     /// `Jit` num histograma e despejado como `[labsaddrs]` (top 20) sob
     /// `EMU_PROF`. Custo zero no caminho quente (só tradução).
     pub labs_addrs: Vec<u32>,
+    /// Sítios de fault deste bloco: `(posição em palavras, packed)`
+    /// onde `packed = (delta << 8) | count_before` (ver
+    /// `emit_fault_guard` em `block.rs`). Registrados na tradução
+    /// (Fase 4, ACHADO-017): antes o guarda emitia um marcador
+    /// `movz w17, #packed` por acesso à memória e o `compile`
+    /// varria o código procurando o padrão — 1 insn de host por
+    /// acesso, eliminada. O mapa host-PC→eip é este registro.
+    pub fault_sites: Vec<(usize, u32)>,
 }
 
 impl Default for Asm {
@@ -130,6 +141,7 @@ impl Asm {
             ea_index: None,
             mem_mix: [0; 40],
             labs_addrs: Vec::new(),
+            fault_sites: Vec::new(),
         }
     }
 
@@ -487,6 +499,48 @@ impl Asm {
     /// `STR Wt, [Xn, Xm]`.
     pub fn str_w_reg(&mut self, rt: u32, rn: u32, rm: u32) {
         self.emit(0xB820_6800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `LDR Wt, [Xn, Wm, UXTW #2]` (índice de tabela de u32).
+    /// Conferido contra `aarch64-linux-gnu-as` (Fase 4).
+    pub fn ldr_w_reg_uxtw2(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xB860_5800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `STR Wt, [Xn, Wm, UXTW #2]`.
+    pub fn str_w_reg_uxtw2(&mut self, rt: u32, rn: u32, rm: u32) {
+        self.emit(0xB820_5800 | (rm << 16) | (rn << 5) | rt);
+    }
+
+    /// `CBZ Xt, #off` (off em instruções; `patch_bcond` preenche).
+    pub fn cbz_x(&mut self, rt: u32, off_words: i32) {
+        let imm19 = (off_words as u32) & 0x7FFFF;
+        self.emit(0xB400_0000 | (imm19 << 5) | rt);
+    }
+
+    /// `REV Wd, Wn` (byte-swap de 32 bits).
+    pub fn rev_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x5AC0_0800 | (rn << 5) | rd);
+    }
+
+    /// `CLZ Wd, Wn` (zeros à esquerda).
+    pub fn clz_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x5AC0_1000 | (rn << 5) | rd);
+    }
+
+    /// `RBIT Wd, Wn` (inverte a ordem dos bits).
+    pub fn rbit_w(&mut self, rd: u32, rn: u32) {
+        self.emit(0x5AC0_0000 | (rn << 5) | rd);
+    }
+
+    /// `ROR Wd, Wn, Wm`.
+    pub fn ror_w_reg(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0x1AC0_2C00 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    /// `EXTR Wd, Wn, Wm, #lsb` (com Wn==Wm é `ROR Wd, Wn, #lsb`).
+    pub fn extr_w(&mut self, rd: u32, rn: u32, rm: u32, lsb: u32) {
+        self.emit(0x1380_0000 | (rm << 16) | ((lsb & 31) << 10) | (rn << 5) | rd);
     }
 
     /// `LDRB Wt, [Xn, Xm]`.

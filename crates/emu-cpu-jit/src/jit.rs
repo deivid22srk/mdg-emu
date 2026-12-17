@@ -8,10 +8,11 @@ use emu_api::cpu::Registers;
 
 use crate::block::translate;
 use crate::block::{
-    KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_COMIS, KIND_DEC,
-    KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16, KIND_INC8, KIND_LOGIC,
-    KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8,
-    KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR, KIND_SUB, KIND_SUB16, KIND_SUB8,
+    KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_BSF, KIND_BT,
+    KIND_COMIS, KIND_DEC, KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16,
+    KIND_INC8, KIND_LOGIC, KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_ROL, KIND_ROR,
+    KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR,
+    KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
 
 /// Erro do JIT.
@@ -43,6 +44,17 @@ struct Compiled {
     eip: u32,
     /// Época de escrita da página do código na compilação (auto-patch).
     page_epoch: u32,
+    /// Época da página SEGUINTE na compilação, se o bloco cruza a
+    /// fronteira de 4 KiB (`eip + x86_len` em outra página); `None`
+    /// se cabe numa página só. Revalidada junto da primeira em toda
+    /// visita (Fase 4, ACHADO-012: antes só a página de entrada era
+    /// checada e um patch na 2ª página executava código velho).
+    page_epoch2: Option<u32>,
+    /// Evictado/descartado (evicção incremental ou época, Fase 4):
+    /// fora da `table`, elos desfeitos, sítios de fault podados. O
+    /// código continua mapeado (chunks só liberam no teto duro)
+    /// mas nunca é alcançado.
+    dead: bool,
     /// Cache do `sets_flags` do bloco (para a conversão de flags no host).
     sets_flags: bool,
     /// Kind (`W_KIND`) da última instrução do bloco que mexeu em flags
@@ -234,6 +246,17 @@ pub struct Jit {
     /// Descartes de bloco por época (auto-patch) e elos desfeitos.
     discard_epoch: core::cell::Cell<u64>,
     unpatch_restored: core::cell::Cell<u64>,
+    /// Teto de blocos vivos (evicção incremental, Fase 4/ACHADO-013):
+    /// `MAX_BLOCKS` ou `EMU_JIT_MAX_BLOCKS` (testes/A/B).
+    max_blocks: usize,
+    /// Blocos compilados desde o último reset total: o teto duro
+    /// (2× `max_blocks`) libera os chunks via `invalidate` — é o que
+    /// limita a memória de código, já que a evicção parcial não
+    /// devolve chunks (bump allocator).
+    compiled_since_reset: u64,
+    /// Evicções parciais executadas e blocos evictados nelas.
+    evictions: u64,
+    evicted_blocks: u64,
     /// Despachos cujo bloco de entrada é regalloc.
     dispatch_regalloc: core::cell::Cell<u64>,
     /// Split amostrado (x1024, só com EMU_PROF) do regsync: entrada
@@ -444,7 +467,7 @@ const W_SAVED_MARK: usize = 46;
 /// Slots 126..=131: contadores dinâmicos LNEG/LPOS_NO (`EMU_MEMCNT`,
 /// perf4 LNEG — ver `W_MEMCNT_LNEG_FOLD`/`W_MEMCNT_LNEG_FAR`/
 /// `W_MEMCNT_ZX`): FOLD/FAR loads/stores + movzx/movsx.
-const REGARRAY_LEN: usize = 132;
+const REGARRAY_LEN: usize = 134;
 /// Slots 104..=117: endereços das funções libm usadas pelas transcendentais
 /// x87 (`emit_libm_call` em `block.rs`) e pelo `fprem` (`fmod`): sin, cos,
 /// tan, atan2, log2, exp2, fmod — cada uma um `u64` em 2 slots
@@ -484,6 +507,12 @@ const W_FPU_SYNCED: usize = 103;
 /// a cada despacho. Eram o LR salvo (`W_SAVED_LR`) no layout antigo do
 /// `emit_chain` e estavam mortos desde então. Deve bater com `block.rs`.
 const W_FPU_HELPER: usize = 16;
+/// Slots 132..=133 (`W_EPOCH_TABLE`, Fase 4/ACHADO-012): ponteiro p/ a
+/// tabela de épocas por página, gravado pelo `run_block` a cada
+/// despacho (0 sem tabela); o prólogo do bloco o carrega em X24 e os
+/// stores guest bumpam `epoch[ea>>12]` direto. Deve bater com
+/// `block.rs`.
+const W_EPOCH_TABLE: usize = 132;
 /// Slots 22..=37: os 8 registradores físicos da FPU, cada um um `f64` em 2
 /// slots little-endian (baixo em `22+2p`, alto em `23+2p`).
 const W_FPU_REGS: usize = 22;
@@ -591,6 +620,8 @@ struct ResolveEntry {
     bl: u64,
     eip: u32,
     epoch: u32,
+    /// Época da página seguinte à do alvo (blocos que cruzam 4 KiB).
+    epoch2: u32,
     gen: u64,
     target: *mut u8,
     writes: bool,
@@ -611,6 +642,7 @@ impl ResolveEntry {
         bl: 0,
         eip: 0,
         epoch: 0,
+        epoch2: 0,
         gen: 0,
         target: core::ptr::null_mut(),
         writes: false,
@@ -638,6 +670,9 @@ unsafe extern "C" fn fpu_sync_lazy(array: *mut u32) -> *mut u32 {
         if !CHAIN_FPU.is_null() {
             fpu_to_array(&*CHAIN_FPU, array);
         }
+        // Libm das transcendentais: só quem entra em x87 paga os 14
+        // stores (antes: todo despacho, via `regs_to_array`).
+        write_libm_slots(array);
         *array.add(W_FPU_SYNCED) = 1;
         array
     }
@@ -731,16 +766,9 @@ unsafe fn chain_resolve_inner(
         let target_eip = *array.add(8);
         // Época atual da página do alvo (0 sem tabela, nos testes) — usada
         // pelo cache abaixo e pela checagem de época do caminho lento.
-        let cur_epoch = if !jit.epoch_table.is_null() {
-            let page = target_eip as usize / 4096;
-            if page < jit.epoch_len {
-                *jit.epoch_table.add(page)
-            } else {
-                0
-            }
-        } else {
-            0
-        };
+        let cur_epoch = jit.epoch_at(target_eip as usize / 4096);
+        // Época da página seguinte (bloco-alvo pode cruzar 4 KiB).
+        let cur_epoch2 = jit.epoch_at(target_eip as usize / 4096 + 1);
         let cache_idx = (((bl_addr >> 2) as u32) ^ target_eip.rotate_left(17)) as usize & 4095;
         {
             let cache = &mut *jit.resolve_cache.get();
@@ -750,6 +778,7 @@ unsafe fn chain_resolve_inner(
                 && ent.bl == bl_addr
                 && ent.eip == target_eip
                 && ent.epoch == cur_epoch
+                && ent.epoch2 == cur_epoch2
             {
                 // Caminho rápido: recusa permanente, saída dinâmica
                 // repetida ou sucesso já validado pelo caminho lento
@@ -894,6 +923,7 @@ unsafe fn chain_resolve_inner(
                 bl: bl_addr,
                 eip: target_eip,
                 epoch: cur_epoch,
+                epoch2: cur_epoch2,
                 gen: jit.resolve_gen.get(),
                 target: core::ptr::null_mut(),
                 writes: false,
@@ -924,6 +954,8 @@ unsafe fn chain_resolve_inner(
             || c.first_flag_kind == KIND_INC
             || c.first_flag_kind == KIND_DEC
             || c.first_flag_kind == KIND_FCOMI
+            || c.first_flag_kind == KIND_BT
+            || c.first_flag_kind == KIND_BSF
         {
             jit.resolve_refuse_flagkind
                 .set(jit.resolve_refuse_flagkind.get() + 1);
@@ -943,7 +975,13 @@ unsafe fn chain_resolve_inner(
         // Época da página do alvo: se o jogo reescreveu o código desde a
         // compilação, o bloco está obsoleto (auto-patch). Sem tabela
         // (testes), pula a checagem — a arena é estática no teste.
-        if !jit.epoch_table.is_null() && cur_epoch != c.page_epoch {
+        if c.dead
+            || (!jit.epoch_table.is_null()
+                && (cur_epoch != c.page_epoch
+                    || c.page_epoch2.is_some_and(|e2| {
+                        jit.epoch_at((c.eip as usize + c.x86_len as usize - 1) / 4096) != e2
+                    })))
+        {
             jit.resolve_null_epoch.set(jit.resolve_null_epoch.get() + 1);
             return core::ptr::null_mut();
         }
@@ -994,6 +1032,7 @@ unsafe fn chain_resolve_inner(
                 bl: bl_addr,
                 eip: target_eip,
                 epoch: cur_epoch,
+                epoch2: cur_epoch2,
                 gen: jit.resolve_gen.get(),
                 target,
                 writes: c.writes_mem,
@@ -1021,6 +1060,7 @@ unsafe fn chain_resolve_inner(
                 bl: bl_addr,
                 eip: target_eip,
                 epoch: cur_epoch,
+                epoch2: cur_epoch2,
                 gen: jit.resolve_gen.get(),
                 target,
                 writes: c.writes_mem,
@@ -1047,6 +1087,7 @@ unsafe fn chain_resolve_inner(
                     bl: bl_addr,
                     eip: target_eip,
                     epoch: cur_epoch,
+                    epoch2: cur_epoch2,
                     gen: jit.resolve_gen.get(),
                     target: cur as *mut u8,
                     writes: c.writes_mem,
@@ -1086,6 +1127,7 @@ unsafe fn chain_resolve_inner(
             bl: bl_addr,
             eip: target_eip,
             epoch: cur_epoch,
+            epoch2: cur_epoch2,
             gen: jit.resolve_gen.get(),
             target,
             writes: c.writes_mem,
@@ -2079,6 +2121,14 @@ impl Jit {
             resolve_fast_bl_idx: core::cell::Cell::new(0),
             discard_epoch: core::cell::Cell::new(0),
             unpatch_restored: core::cell::Cell::new(0),
+            max_blocks: std::env::var("EMU_JIT_MAX_BLOCKS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&n| n >= 16)
+                .unwrap_or(MAX_BLOCKS),
+            compiled_since_reset: 0,
+            evictions: 0,
+            evicted_blocks: 0,
             dispatch_regalloc: core::cell::Cell::new(0),
             prof_regs_sync_entry_ns: 0,
             prof_regs_sync_exit_ns: 0,
@@ -2413,6 +2463,18 @@ impl Jit {
         (self.discard_epoch.get(), self.unpatch_restored.get())
     }
 
+    /// Evicção incremental (Fase 4): (evicções parciais, blocos
+    /// evictados, blocos vivos, blocos mortos retidos).
+    pub fn eviction_stats(&self) -> (u64, u64, usize, usize) {
+        let dead = self.blocks.iter().filter(|b| b.dead).count();
+        (
+            self.evictions,
+            self.evicted_blocks,
+            self.blocks.len() - dead,
+            dead,
+        )
+    }
+
     /// Split amostrado (x1024) do regsync: (entrada, saída) em ns.
     pub fn regsync_split(&self) -> (u64, u64) {
         (self.prof_regs_sync_entry_ns, self.prof_regs_sync_exit_ns)
@@ -2484,7 +2546,7 @@ impl Jit {
             return false;
         }
         let c = &self.blocks[cached as usize];
-        c.eip == eip && c.writes_mem
+        c.eip == eip && !c.dead && c.writes_mem
     }
 
     /// A cadeia executada pelo último `run_block` escreveu na memória do
@@ -2492,6 +2554,40 @@ impl Jit {
     /// campo.) Só é válido logo após um `try_run` que executou (`ran`).
     pub fn chain_wrote_mem(&self) -> bool {
         self.chain_wrote_mem.get()
+    }
+
+    /// Época atual da página `page` na tabela (0 sem tabela/fora).
+    #[cfg(target_arch = "aarch64")]
+    fn epoch_at(&self, page: usize) -> u32 {
+        if self.epoch_table.is_null() || page >= self.epoch_len {
+            0
+        } else {
+            // SAFETY: tabela estável pela vida do Machine (ver campo).
+            unsafe { *self.epoch_table.add(page) }
+        }
+    }
+
+    /// O bloco continua válido nas épocas atuais? (1ª página vs
+    /// `page_epoch` do chamador; 2ª página, se cruza, vs a tabela.)
+    fn epochs_valid(&self, c: &Compiled, page_epoch: u32) -> bool {
+        if c.dead || c.page_epoch != page_epoch {
+            return false;
+        }
+        match c.page_epoch2 {
+            None => true,
+            Some(e2) => {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    self.epoch_table.is_null()
+                        || self.epoch_at((c.eip as usize + c.x86_len as usize - 1) / 4096) == e2
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let _ = e2;
+                    true
+                }
+            }
+        }
     }
 
     /// O bloco em `eip` já está compilado e válido para esta `page_epoch`?
@@ -2505,7 +2601,7 @@ impl Jit {
             return false;
         }
         let c = &self.blocks[cached as usize];
-        c.eip == eip && c.page_epoch == page_epoch
+        c.eip == eip && self.epochs_valid(c, page_epoch)
     }
 
     /// Limpa o cache (invalidação: memória executável foi modificada).
@@ -2543,6 +2639,7 @@ impl Jit {
             b.fill(0);
         }
         self.blockhist_next = 0;
+        self.compiled_since_reset = 0;
         self.blocks.clear();
     }
 
@@ -2619,11 +2716,17 @@ impl Jit {
         if !self.enabled {
             return Ok(false);
         }
-        // Teto de memória: ao atingir `MAX_BLOCKS`, limpa o cache (libera os
-        // chunks e recompila sob demanda). Chamado entre blocos, antes de
-        // executar, então nenhum ponteiro de código está em uso.
-        if self.blocks.len() >= MAX_BLOCKS {
+        // Teto de memória (evicção incremental, Fase 4/ACHADO-013):
+        // ao atingir `max_blocks` vivos, evicta a metade mais antiga
+        // (ordem de compilação) em vez do reset total — o custo de
+        // recompilação se espalha e o conjunto quente recente fica.
+        // O teto duro (2× compilados desde o reset) libera os chunks
+        // via `invalidate`, limitando a memória de código. Chamado
+        // entre blocos, antes de executar: nenhum ponteiro em uso.
+        if self.compiled_since_reset >= 2 * self.max_blocks as u64 {
             self.invalidate();
+        } else if self.blocks.len() - self.dead_count() >= self.max_blocks {
+            self.evict_oldest_half();
         }
         // Acerto no cache: mesmo `eip` → executa sem re-traduzir.
         //
@@ -2641,7 +2744,7 @@ impl Jit {
                 // checagem o cache executaria código velho (fault em 0x5614e4).
                 // O contador é barato (uma leitura por acerto de cache) e só
                 // invalida quando a página realmente recebeu escrita.
-                if c.page_epoch == page_epoch {
+                if self.epochs_valid(c, page_epoch) {
                     // Bloco com x87 sem FPU disponível: não executa (o
                     // código gerado leria os slots da FPU, zerados) — o
                     // interpretador assume. Só acontece se o bloco foi
@@ -2678,10 +2781,15 @@ impl Jit {
                 // Antes, desfaz os remendos de encadeamento que apontam para
                 // este bloco (senão uma cadeia continuaria executando o código
                 // velho sem passar pelo despachante) — ver `unpatch_links_to`.
-                self.discard_epoch
-                    .set(self.discard_epoch.get() + 1);
-                self.unpatch_links_to(c.ptr, c.code_len);
+                self.discard_epoch.set(self.discard_epoch.get() + 1);
+                let (dptr, dlen) = (c.ptr, c.code_len);
+                self.unpatch_links_to(dptr, dlen);
                 self.table[s] = CACHE_EMPTY;
+                // Poda (ACHADO-013): marca morto e remove sítios/faixas
+                // de fault do bloco descartado (antes vazavam p/ sempre
+                // e o lookup de fault podia cair num sítio velho).
+                self.blocks[cached as usize].dead = true;
+                self.prune_fault_ranges(&[(dptr as usize, dptr as usize + dlen as usize)]);
             }
         }
         // Cache negativo: este `eip` já falhou na tradução nesta época de
@@ -2690,7 +2798,10 @@ impl Jit {
         // uma instrução não traduzível repetia a tradução inteira.
         let dead_key = page_epoch
             .wrapping_mul(2)
-            .wrapping_add(if fpu.is_some() { 1 } else { 0 });
+            .wrapping_add(if fpu.is_some() { 1 } else { 0 })
+            ^ self
+                .epoch_at(regs.eip as usize / 4096 + 1)
+                .wrapping_mul(0x9E37_79B1);
         if self.dead[s] == dead_key {
             return Ok(false);
         }
@@ -2745,6 +2856,7 @@ impl Jit {
             blk.mem_mix,
             &blk.labs_addrs,
             bh_slot,
+            &blk.fault_sites,
         )?;
         if let Some(t) = prof_t0 {
             self.prof_translate_ns += t.elapsed().as_nanos() as u64;
@@ -2892,6 +3004,11 @@ impl Jit {
         let fpu_helper_addr = fpu_sync_lazy as *const () as usize;
         put(W_FPU_HELPER, fpu_helper_addr as u32);
         put(W_FPU_HELPER + 1, (fpu_helper_addr >> 32) as u32);
+        // Base da tabela de épocas (SMC): o prólogo carrega em X24;
+        // 0 sem tabela (bump pula via cbz).
+        let epoch_addr = self.epoch_table as usize;
+        put(W_EPOCH_TABLE, epoch_addr as u32);
+        put(W_EPOCH_TABLE + 1, (epoch_addr >> 32) as u32);
         // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
         // (endereço da base de memória + `fs_base` do guest).
         let fs_ptr = unsafe { mem_base.add(regs.fs_base as usize) };
@@ -3018,8 +3135,8 @@ impl Jit {
                     Err(i) => self.fault_sites[i - 1].1,
                 }
             };
-            let delta = packed >> 6;
-            let count = packed & 63;
+            let delta = packed >> 8;
+            let count = packed & 255;
             // EIP da instrução que faltou: faixa do bloco pelo PC
             // (o slot 8 não acompanha mais os saltos remendados).
             let pc = unsafe { FAULT_PC } as usize;
@@ -3274,12 +3391,7 @@ impl Jit {
         // Não achou (não deveria acontecer): usa o último chunk.
         self.chunks
             .last()
-            .or_else(|| {
-                self.hot_chunks
-                    .iter()
-                    .rev()
-                    .find_map(|t| t.chunks.last())
-            })
+            .or_else(|| self.hot_chunks.iter().rev().find_map(|t| t.chunks.last()))
             .map(|c| c.exec_base)
             .unwrap_or(addr)
     }
@@ -3302,6 +3414,123 @@ impl Jit {
             }
         }
         exec
+    }
+
+    fn dead_count(&self) -> usize {
+        self.blocks.iter().filter(|b| b.dead).count()
+    }
+
+    /// Remove sítios/faixas de fault dentro das faixas mortas
+    /// (ordenadas, sem sobreposição) — poda do ACHADO-013.
+    fn prune_fault_ranges(&mut self, ranges: &[(usize, usize)]) {
+        if ranges.is_empty() {
+            return;
+        }
+        let inside = |addr: usize| {
+            ranges
+                .binary_search_by(|&(lo, hi)| {
+                    if addr < lo {
+                        core::cmp::Ordering::Greater
+                    } else if addr >= hi {
+                        core::cmp::Ordering::Less
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
+                })
+                .is_ok()
+        };
+        self.fault_sites.retain(|&(addr, _)| !inside(addr));
+        self.fault_blocks.retain(|&(lo, _, _)| !inside(lo));
+        self.fault_sites_sorted = false;
+    }
+
+    /// Evicção incremental (Fase 4, ACHADO-013): evicta a metade mais
+    /// antiga dos blocos vivos (ordem de compilação = ordem do Vec).
+    /// Limpa os slots da table, desfaz elos remendados p/ os evictados
+    /// num scan único pelos `chain_links` dos vivos (o
+    /// `unpatch_links_to` por bloco seria O(n²)), poda
+    /// fault_sites/fault_blocks e marca mortos. Preserva o cache
+    /// negativo (`dead`) e os chunks (liberados só no teto duro).
+    /// `resolve_gen` sobe: entradas cacheadas do resolvedor que
+    /// apontam p/ evictados morrem juntas.
+    #[cfg(target_arch = "aarch64")]
+    fn evict_oldest_half(&mut self) {
+        let live = self.blocks.len() - self.dead_count();
+        if live == 0 {
+            return;
+        }
+        let target = live / 2;
+        let mut evicted = 0usize;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for i in 0..self.blocks.len() {
+            if evicted >= target {
+                break;
+            }
+            if self.blocks[i].dead {
+                continue;
+            }
+            self.blocks[i].dead = true;
+            evicted += 1;
+            let b = &self.blocks[i];
+            ranges.push((b.ptr as usize, b.ptr as usize + b.code_len as usize));
+            let s = slot(b.eip);
+            if self.table[s] == i as u32 {
+                self.table[s] = CACHE_EMPTY;
+            }
+        }
+        if evicted == 0 {
+            return;
+        }
+        ranges.sort_unstable();
+        // Unpatch em lote: só o `b` antecipado de cada elo pode apontar
+        // p/ outro bloco; restaura p/ o SETUP do próprio elo.
+        let inside = |addr: usize| {
+            ranges
+                .binary_search_by(|&(lo, hi)| {
+                    if addr < lo {
+                        core::cmp::Ordering::Greater
+                    } else if addr >= hi {
+                        core::cmp::Ordering::Less
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
+                })
+                .is_ok()
+        };
+        let mut restored = 0usize;
+        for b in &self.blocks {
+            if b.dead {
+                continue;
+            }
+            for &(early_pos, setup_pos, _, _) in &b.chain_links {
+                // SAFETY: dentro do chunk do bloco vivo.
+                let addr = unsafe { (b.ptr as *const u32).add(early_pos) };
+                let w = unsafe { core::ptr::read_unaligned(addr) };
+                if (w >> 26) != 0b000101 {
+                    continue;
+                }
+                let off = ((w & 0x03FF_FFFF) as i32) << 6 >> 6;
+                let tgt = (addr as isize).wrapping_add((off as isize) * 4) as usize;
+                if inside(tgt) {
+                    let noff = (setup_pos as i32 - early_pos as i32) as u32 & 0x03FF_FFFF;
+                    unsafe {
+                        let waddr = self.write_ptr(addr as *mut u8);
+                        core::ptr::write_unaligned(waddr as *mut u32, 0x1400_0000u32 | noff);
+                        flush_icache(addr as *mut u8, 4);
+                    }
+                    restored += 1;
+                }
+            }
+        }
+        self.unpatch_restored
+            .set(self.unpatch_restored.get() + restored as u64);
+        // Remendos x87 dentro de blocos evictados: fora da lista
+        // (restaurá-los escreveria em código morto; inócuo mas sujo).
+        self.x87_patches.borrow_mut().retain(|&(bl, _)| !inside(bl));
+        self.prune_fault_ranges(&ranges);
+        self.resolve_gen.set(self.resolve_gen.get().wrapping_add(1));
+        self.evictions += 1;
+        self.evicted_blocks += evicted as u64;
     }
 
     /// Desfaz os remendos de encadeamento que apontam para o bloco em
@@ -3402,6 +3631,7 @@ impl Jit {
         mem_mix: [u64; 40],
         labs_addrs: &[u32],
         blockhist_slot: u32,
+        fault_sites: &[(usize, u32)],
     ) -> Result<usize, JitError> {
         let bytes = code.len() * 4;
         self.code_words_total += code.len() as u64;
@@ -3446,12 +3676,12 @@ impl Jit {
         // alcance (não acontece — mesmo chunk), o `bl` vira um `b` para o
         // `ret` da sequência e a aresta volta ao despachante (correto, só
         // sem encadear).
-        // Registra os sítios de fault (marcadores `movz w17, #packed`)
-        // pelo endereço absoluto — o lookup por PC no fault os usa.
-        for (i, w) in code.iter().enumerate() {
-            if (w & 0xFFE0_001F) == 0x5280_0000 | 17 {
-                self.fault_sites.push((ptr as usize + i * 4, (w >> 5) & 0xFFFF));
-            }
+        // Registra os sítios de fault pelo endereço absoluto — o
+        // lookup por PC no fault os usa. Vêm do tradutor (mapa
+        // host-PC→eip, Fase 4): sem marcador no código gerado e sem
+        // varredura do bloco aqui.
+        for &(pos, packed) in fault_sites {
+            self.fault_sites.push((ptr as usize + pos * 4, packed));
         }
         self.fault_blocks.push((ptr as usize, ptr as usize + bytes, eip));
         self.fault_sites_sorted = false;
@@ -3489,6 +3719,14 @@ impl Jit {
                 &code[..code.len().min(6)]
             );
         }
+        self.compiled_since_reset += 1;
+        let page_epoch2 = if x86_len > 0
+            && (eip as usize) / 4096 != (eip as usize + x86_len as usize - 1) / 4096
+        {
+            Some(self.epoch_at((eip as usize + x86_len as usize - 1) / 4096))
+        } else {
+            None
+        };
         self.blocks.push(Compiled {
             ptr,
             code_len: bytes as u32,
@@ -3498,6 +3736,8 @@ impl Jit {
             touches_mem,
             eip,
             page_epoch,
+            page_epoch2,
+            dead: false,
             sets_flags,
             last_flag_kind,
             first_flag_kind,
@@ -3636,15 +3876,23 @@ fn regs_to_array(regs: &Registers) -> core::mem::MaybeUninit<[u32; REGARRAY_LEN]
     // XMM/MMX: NÃO copiados aqui (sync lazy no prólogo do bloco SSE via
     // ponteiros de staging gravados pelo run_block). MXCSR segue sempre.
     put(W_MXCSR, regs.mxcsr);
-    // Endereços libm das transcendentais x87 (constantes do processo;
-    // 14 stores por despacho são desprezíveis). Ver `W_LIBM_*`.
-    let libm = libm_addrs();
-    for (i, addr) in libm.iter().enumerate() {
-        let slot = W_LIBM_SIN + 2 * i;
-        put(slot, *addr as u32);
-        put(slot + 1, (*addr >> 32) as u32);
-    }
+    // Endereços libm das transcendentais x87: NÃO são gravados aqui
+    // (Fase 4, ACHADO-017 — eram 14 stores por despacho, mesmo sem
+    // x87 nenhum). Quem grava é o `fpu_sync_lazy`, uma vez por
+    // despacho que de fato entra em bloco x87 (o único consumidor).
     a
+}
+
+/// Grava os endereços libm nos slots `W_LIBM_*` do array.
+fn write_libm_slots(array: *mut u32) {
+    for (i, addr) in libm_addrs().iter().enumerate() {
+        let slot = W_LIBM_SIN + 2 * i;
+        // SAFETY: slots dentro de REGARRAY_LEN; `array` é o do despacho.
+        unsafe {
+            array.add(slot).write(*addr as u32);
+            array.add(slot + 1).write((*addr >> 32) as u32);
+        }
+    }
 }
 
 /// Endereços das funções libm que o interpretador usa nas transcendentais
@@ -4006,6 +4254,20 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
             } else {
                 f = r();
             }
+        }
+        KIND_BT => {
+            // bt*: só CF muda (W_RES = 0/1).
+            f = (f & !EFlags::CF.bits()) | (r() & 1);
+        }
+        KIND_BSF => {
+            // bsf/bsr: só ZF muda (W_RES = 64 ou 0).
+            f = (f & !EFlags::ZF.bits()) | (r() & EFlags::ZF.bits());
+        }
+        KIND_ROL | KIND_ROR => {
+            // rol/ror: lógica do resultado + CF (OF=0 via lógica).
+            set_logic_flags(&mut f, r(), 4);
+            let cf = if kind == KIND_ROL { r() & 1 } else { r() >> 31 };
+            f = (f & !EFlags::CF.bits()) | cf;
         }
         _ => {}
     }
