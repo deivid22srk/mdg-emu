@@ -62,6 +62,69 @@ pub mod savestate;
 static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Globais de processo dos módulos HLE que o guest observa
+/// (`CoInitialize` S_OK/S_FALSE, `timeBeginPeriod`/`timeEndPeriod`,
+/// `WSAStartup`, GUIDs, formatos WGL). Viviam como `static` dentro
+/// das funções que montam os módulos — fora do alcance do savestate,
+/// então um load herdava os valores da trajetória descartada e a
+/// execução divergia da contínua (Fase 5, rodada 2). Agora são do
+/// crate e o componente de threads os grava/restaura
+/// (`hle_globals_snapshot`/`hle_globals_apply`).
+pub(crate) static COM_INIT_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(crate) static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(crate) static GUID_SEQ: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x9E37_79B9);
+/// Resolução de timer pedida (período -> nº de pedidos ativos).
+pub(crate) static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Formato de pixel escolhido por DC (`wglSetPixelFormat`).
+pub(crate) static WGL_PIXEL_FORMATS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Foto dos globais HLE acima (savestate).
+#[derive(Default)]
+pub(crate) struct HleGlobals {
+    pub com_init: u32,
+    pub wsa_init: u32,
+    pub guid_seq: u32,
+    pub timer_periods: Vec<(u32, u32)>,
+    pub wgl_pixel_formats: Vec<(u32, u32)>,
+}
+
+pub(crate) fn hle_globals_snapshot() -> HleGlobals {
+    use std::sync::atomic::Ordering::SeqCst;
+    HleGlobals {
+        com_init: COM_INIT_COUNT.load(SeqCst),
+        wsa_init: WSA_INIT_COUNT.load(SeqCst),
+        guid_seq: GUID_SEQ.load(SeqCst),
+        timer_periods: TIMER_PERIODS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect(),
+        wgl_pixel_formats: WGL_PIXEL_FORMATS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect(),
+    }
+}
+
+pub(crate) fn hle_globals_apply(g: HleGlobals) {
+    use std::sync::atomic::Ordering::SeqCst;
+    COM_INIT_COUNT.store(g.com_init, SeqCst);
+    WSA_INIT_COUNT.store(g.wsa_init, SeqCst);
+    GUID_SEQ.store(g.guid_seq, SeqCst);
+    *TIMER_PERIODS.lock().unwrap_or_else(|e| e.into_inner()) =
+        g.timer_periods.into_iter().collect();
+    *WGL_PIXEL_FORMATS.lock().unwrap_or_else(|e| e.into_inner()) =
+        g.wgl_pixel_formats.into_iter().collect();
+}
+
 /// `(hit, synth)` do `mmioOpenA` desde o boot.
 pub fn mmio_open_stats() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -153,10 +216,10 @@ pub fn d3d8d_module() -> emu_api::hle::HleModule {
 /// Módulo HLE mínimo de `ole32.dll` (COM básico).
 pub fn ole32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // Contador de inicializações COM (`CoInitialize`/`CoUninitialize`):
-    // o apartamento é virtual (nada é inicializado de verdade), mas o
-    // contador é real — o segundo `CoInitialize` devolve S_FALSE.
-    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Contador de inicializações COM: global do crate
+    // (`COM_INIT_COUNT`, entra no savestate) — o apartamento é
+    // virtual, mas o contador é real: o segundo `CoInitialize`
+    // devolve S_FALSE.
     fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let reserved = ctx.arg32(0)?;
         if reserved != 0 {
@@ -382,8 +445,6 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         if out == 0 {
             return Ok(0x8000_4003);
         }
-        static GUID_SEQ: std::sync::atomic::AtomicU32 =
-            std::sync::atomic::AtomicU32::new(0x9E37_79B9);
         let a = GUID_SEQ.fetch_add(0x85EB_CA6B, std::sync::atomic::Ordering::Relaxed);
         let b = (ctx.tick_count() ^ a.rotate_left(7)) as u32;
         let mut guid = [0u8; 16];
@@ -494,11 +555,9 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             None => Ok(97), // TIMERR_NOCANDO — nenhum pedido para esse período
         }
     }
-    // Resolução de timer pedida (período -> nº de pedidos ativos).
-    // A resolução efetiva é o menor período ativo; o timeGetTime já é em
-    // ms, então o valor só é estado (nenhum outro efeito observável).
-    static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    // Resolução de timer pedida: global do crate (`TIMER_PERIODS`,
+    // entra no savestate). A resolução efetiva é o menor período
+    // ativo; o timeGetTime já é em ms, então o valor só é estado.
     // timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent):
     // cria um timer multimídia e devolve um id != 0. O callback é
     // disparado do loop principal (`run` → `fire_due_timers`) quando o
@@ -1416,8 +1475,6 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     const WSAEWOULDBLOCK: u32 = 10035;
     const WSAHOST_NOT_FOUND: u32 = 11001;
     const WSAVERNOTSUPPORTED: u32 = 10092;
-    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
     fn wsa_inited() -> bool {
         WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
@@ -2466,11 +2523,9 @@ pub fn msi_module() -> emu_api::hle::HleModule {
 /// NULL — não há funções `gl*` reais para servir.
 pub fn opengl32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // Formato de pixel escolhido por DC (`wglSetPixelFormat`). Mapa
-    // próprio (o da gdi32 vive no `emu-win32-ui`); um DC só passa por
-    // aqui ou por lá, nunca pelos dois.
-    static WGL_PIXEL_FORMATS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    // Formato de pixel por DC: global do crate
+    // (`WGL_PIXEL_FORMATS`, entra no savestate). Mapa próprio (o da
+    // gdi32 vive no `emu-win32-ui`); um DC só passa por um dos dois.
     fn wgl_choose_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // Há um só formato virtual (índice 1); qualquer PFD válido casa
         // com ele. 0 com hdc/ppfd NULL.
@@ -3347,6 +3402,13 @@ pub struct Machine {
     pub up_ib_ring: [(Option<emu_api::gpu::GpuResource>, u64); 2],
     /// Próximo slot do anel de IBs temporários.
     pub up_ib_next: usize,
+    /// Ids GPU criados pelo último restore de savestate NESTE
+    /// backend. São os únicos que o próximo load pode destruir: os
+    /// ids gravados no arquivo são do backend da sessão do save e
+    /// podem colidir com recursos vivos deste backend (Fase 5,
+    /// rodada 2). Ids dos backends são monotônicos (nunca reusados),
+    /// então destruir um já liberado pelo guest é no-op seguro.
+    pub savestate_gpu_ids: Vec<u32>,
     /// Scratch reutilizável p/ compactar uploads de textura não
     /// contíguos (Fase 4, ACHADO-051): antes cada `UnlockRect` alocava
     /// um `Vec` novo do tamanho da textura. Capacidade retida é capada
@@ -4253,6 +4315,7 @@ impl Machine {
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
             up_ib_next: 0,
+            savestate_gpu_ids: Vec::new(),
             upload_scratch: Vec::new(),
         };
         machine.init_registry();
@@ -4879,6 +4942,7 @@ impl Machine {
         } else {
             self.clock_micros = self.clock_micros.max(now);
             self.wall_anchor = None;
+            self.wall_paused_at = None;
             self.wallclock = false;
             self.present_next = None;
             self.present_work_ema_micros = 0;
@@ -4894,6 +4958,15 @@ impl Machine {
     /// Relógio bruto (sem a dilatação anti-espiral): parede ou
     /// determinístico por instrução.
     fn raw_now_micros(&self) -> u64 {
+        // Pausado (drawer/background): o instante guest está
+        // congelado. Sem isto o relógio seguia avançando durante a
+        // pausa e um save feito no drawer gravava o tempo de pausa
+        // (e um load pausado retomava o avanço) — o salto que a
+        // rodada 2 da Fase 5 corrigiu. `+ lag` p/ `now_micros`
+        // (raw − lag) devolver exatamente o instante congelado.
+        if let Some(paused_at) = self.wall_paused_at {
+            return paused_at.saturating_add(self.antispiral_lag_micros);
+        }
         // Modo parede (Android/tempo-real): tempo real decorrido desde a
         // âncora. GetTickCount, timeGetTime e QueryPerformanceCounter
         // leem daqui, e o `rdtsc` já era de parede (3 GHz) — os quatro
@@ -11152,6 +11225,11 @@ impl HleContext for Machine {
     }
 
     fn now_micros(&self) -> u64 {
+        // Pausado: instante congelado, sem dilatação nem vazamento
+        // do teto anti-espiral (ver `raw_now_micros`).
+        if let Some(paused_at) = self.wall_paused_at {
+            return paused_at;
+        }
         let raw = self.raw_now_micros();
         // Anti-espiral: depois do primeiro Present, o relógio do guest
         // avança no máximo `cap` por frame apresentado. Se o update de

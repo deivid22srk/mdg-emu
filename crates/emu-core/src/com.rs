@@ -116,19 +116,32 @@ impl ComRegistry {
 /// Intern de strings do savestate: `kind`/`methods` são `&'static str`
 /// (tabelas do código); no load eles vêm do arquivo como `String`.
 /// Vazamos uma cópia por string DISTINTA já vista no processo (mapa
-/// global) — o conjunto é fechado (nomes de tipos/métodos COM), então
-/// loads repetidos não vazam de novo.
-pub fn intern(s: &str) -> &'static str {
-    static INTERNED: std::sync::LazyLock<
-        std::sync::Mutex<HashMap<String, &'static str>>,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+/// global) — o conjunto legítimo é fechado (nomes de tipos/métodos
+/// COM), então loads repetidos não vazam de novo. Com teto: um
+/// arquivo adulterado com milhões de strings distintas vazaria
+/// memória sem fim (o leak é irreversível); acima do teto devolve
+/// `None` e o load falha com erro tipado.
+pub fn try_intern(s: &str) -> Option<&'static str> {
+    /// Teto de strings distintas internadas no processo (o conjunto
+    /// real de kinds/métodos COM tem centenas).
+    const MAX_INTERNED: usize = 8192;
+    /// Teto de comprimento (nomes COM reais têm dezenas de bytes).
+    const MAX_LEN: usize = 256;
+    if s.len() > MAX_LEN {
+        return None;
+    }
+    static INTERNED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, &'static str>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
     let mut map = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(v) = map.get(s) {
-        return v;
+        return Some(v);
+    }
+    if map.len() >= MAX_INTERNED {
+        return None;
     }
     let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
     map.insert(s.to_string(), leaked);
-    leaked
+    Some(leaked)
 }
 
 impl ComRegistry {

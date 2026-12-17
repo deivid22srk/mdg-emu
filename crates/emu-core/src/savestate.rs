@@ -21,9 +21,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use emu_api::cpu::Registers;
-use emu_api::gpu::{Blend, ClearColor, GpuResource};
-use emu_api::hle::HleContext;
+use emu_api::gpu::{Blend, ClearColor};
 use emu_api::hle::HandleTag;
+use emu_api::hle::HleContext;
 use emu_api::snapshot::{Snapshot, SnapshotReader, SnapshotWriter};
 use emu_api::{Address, EmuError, EmuResult};
 use emu_state::{
@@ -32,7 +32,7 @@ use emu_state::{
     Deserializer, Serializer,
 };
 
-use crate::com::{intern, ComObject};
+use crate::com::{try_intern, ComObject};
 use crate::{
     CsState, FileView, GuestModule, IndexSource, Machine, RenderCounters, StreamSource,
     SyncObject, ThreadCtx, TimeEvent, TimerKind, UserTimer,
@@ -46,6 +46,17 @@ const COMP_VFS: u32 = 5;
 const COMP_D3D8: u32 = 6;
 const COMP_AUDIO_INPUT: u32 = 7;
 const COMP_VERSION: u32 = 1;
+
+/// Versão gravada por componente. CPU/threads/VFS estão na v2
+/// (rodada 2 da Fase 5: TSC, globais HLE, caminhos relativos); o
+/// load aceita v1 nesses três (sem TSC/globais; VFS absoluto
+/// validado) e só a v1 nos demais.
+fn comp_version(id: u32) -> u32 {
+    match id {
+        COMP_CPU | COMP_THREADS | COMP_VFS => 2,
+        _ => COMP_VERSION,
+    }
+}
 
 fn err(msg: impl Into<String>) -> EmuError {
     EmuError::Io(format!("savestate: {}", msg.into()))
@@ -161,7 +172,7 @@ impl Machine {
             .iter()
             .map(|(id, payload)| Component {
                 id: *id,
-                version: COMP_VERSION,
+                version: comp_version(*id),
                 payload,
             })
             .collect();
@@ -179,10 +190,29 @@ impl Machine {
             }
         }
         let tmp = path.with_extension("mgst.tmp");
-        std::fs::write(&tmp, &bytes)
-            .map_err(|e| err(format!("escrever {}: {e}", tmp.display())))?;
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)
+                .map_err(|e| err(format!("escrever {}: {e}", tmp.display())))?;
+            f.write_all(&bytes)
+                .map_err(|e| err(format!("escrever {}: {e}", tmp.display())))?;
+            // fsync antes do rename: sem ele um crash/queda de
+            // energia pode deixar o slot renomeado com conteúdo
+            // zerado/truncado (rename atômico não é durável).
+            f.sync_all()
+                .map_err(|e| err(format!("fsync {}: {e}", tmp.display())))?;
+        }
         std::fs::rename(&tmp, path)
             .map_err(|e| err(format!("renomear p/ {}: {e}", path.display())))?;
+        // fsync do diretório p/ o rename em si ser durável.
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(dir) = std::fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+            }
+        }
         Ok(())
     }
 
@@ -190,21 +220,42 @@ impl Machine {
     /// antes de aplicar; em erro a máquina não muda.
     pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
         let components = emu_state::unpack(data)?;
-        let get = |id: u32, name: &str| {
-            emu_state::require(&components, id, COMP_VERSION, name)
+        let get = |id: u32, name: &str| emu_state::require(&components, id, comp_version(id), name);
+        // Componentes com v1 aceita (saves da rodada 1): devolve
+        // payload + versão p/ o decode saber o que falta.
+        let get_v = |id: u32, name: &str| -> EmuResult<(&[u8], u32)> {
+            let c = components
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| err(format!("componente obrigatório ausente: {name} (id {id})")))?;
+            if c.version != 1 && c.version != comp_version(id) {
+                return Err(err(format!(
+                    "componente {name} na versão {} (esperada {}); \
+                     savestate de outra versão do emulador",
+                    c.version,
+                    comp_version(id)
+                )));
+            }
+            Ok((c.payload, c.version))
         };
-        // Decodifica todos os componentes primeiro.
+        // Decodifica e pré-valida TODOS os componentes primeiro
+        // (arena e payloads de áudio/input inclusos): payload
+        // adulterado com CRC recalculado falha aqui, com a máquina
+        // intacta — nada é aplicado pela metade.
         let memory = decode_memory(get(COMP_MEMORY, "memória")?)?;
-        let cpu = decode_cpu(get(COMP_CPU, "cpu")?)?;
+        let (cpu_payload, cpu_version) = get_v(COMP_CPU, "cpu")?;
+        let cpu = decode_cpu(cpu_payload, cpu_version)?;
         let clock = decode_clock(get(COMP_CLOCK, "relógio")?)?;
-        let threads = decode_threads(get(COMP_THREADS, "threads")?)?;
-        let vfs = decode_vfs(get(COMP_VFS, "vfs")?, self)?;
+        let (threads_payload, threads_version) = get_v(COMP_THREADS, "threads")?;
+        let threads = decode_threads(threads_payload, threads_version)?;
+        let (vfs_payload, vfs_version) = get_v(COMP_VFS, "vfs")?;
+        let vfs = decode_vfs(vfs_payload, self, vfs_version)?;
         let d3d8 = decode_d3d8(get(COMP_D3D8, "d3d8")?)?;
         let audio_input = decode_audio_input(get(COMP_AUDIO_INPUT, "áudio/input")?)?;
 
-        // Aplica na ordem do plano. A partir daqui nada falha (a
-        // memória já validou páginas/permissões; o VFS já reabriu os
-        // arquivos na decodificação — ver `decode_vfs`).
+        // Aplica na ordem do plano. A partir daqui nada falha (arena
+        // pré-validada na decodificação; o VFS já reabriu os
+        // arquivos — ver `decode_vfs`).
         self.apply_memory(memory)?;
         self.apply_cpu(cpu);
         self.apply_clock(clock);
@@ -414,15 +465,22 @@ impl Machine {
         let mut w = Serializer::new();
         self.regs.save(&mut w)?;
         self.interp.fpu.save(&mut w)?;
+        // v2: ticks do TSC (rdtsc). Sem isto o load zerava o
+        // contador e deltas guardados pelo guest saltavam.
+        w.write_u64(self.interp.tsc_ticks())?;
         Ok(w.into_bytes())
     }
 
     fn apply_cpu(&mut self, s: CpuState) {
         self.regs = s.regs;
         self.interp.fpu = s.fpu;
-        // TSC é de parede (rdtsc): reancora p/ não saltar com a pausa
-        // entre save e load (mesmo espírito do relógio).
-        self.interp.reset_tsc();
+        match s.tsc_ticks {
+            // Continua do valor do save: o tempo entre save e load
+            // não entra, e nenhum delta do guest salta.
+            Some(ticks) => self.interp.set_tsc_ticks(ticks),
+            // Save v1 (sem TSC): preserva os ticks correntes.
+            None => self.interp.reset_tsc(),
+        }
     }
 
     // --- 3. Relógio -----------------------------------------------------
@@ -465,13 +523,19 @@ impl Machine {
         // headless = determinístico); a âncora nasce no instante do
         // save. No determinístico, `clock_micros`/`instructions`
         // restaurados reproduzem o mesmo `now_micros`.
+        // Load durante a pausa (drawer) preserva a pausa: o relógio
+        // restaurado nasce congelado no instante do save e só anda
+        // no resume. Sem isto ele avançava durante o resto da pausa
+        // e o guest via o salto ao retomar.
+        let was_paused = self.wall_paused_at.is_some();
         if self.wallclock {
             self.wall_anchor = Some((std::time::Instant::now(), s.now_micros));
+            self.wall_paused_at = was_paused.then_some(s.now_micros);
         } else {
             self.wall_anchor = None;
+            self.wall_paused_at = None;
             self.clock_micros = self.clock_micros.max(s.now_micros);
         }
-        self.wall_paused_at = None;
     }
 
     // --- 4. Threads ------------------------------------------------------
@@ -558,6 +622,22 @@ impl Machine {
         w.write_u64(self.dsound_notify_last_poll)?;
         w.write_u64(self.audio_frames_pushed)?;
         w.write_u64(self.audio_pushes)?;
+        // v2: globais HLE de processo (COM/WSA/GUID/timer/WGL) —
+        // fora do save, o load herdava os da trajetória descartada.
+        let g = crate::hle_globals_snapshot();
+        w.write_u32(g.com_init)?;
+        w.write_u32(g.wsa_init)?;
+        w.write_u32(g.guid_seq)?;
+        write_count(&mut w, g.timer_periods.len())?;
+        for (period, n) in &g.timer_periods {
+            w.write_u32(*period)?;
+            w.write_u32(*n)?;
+        }
+        write_count(&mut w, g.wgl_pixel_formats.len())?;
+        for (dc, fmt) in &g.wgl_pixel_formats {
+            w.write_u32(*dc)?;
+            w.write_u32(*fmt)?;
+        }
         Ok(w.into_bytes())
     }
 
@@ -587,6 +667,9 @@ impl Machine {
         self.dsound_notify_last_poll = s.dsound_notify_last_poll;
         self.audio_frames_pushed = s.audio_frames_pushed;
         self.audio_pushes = s.audio_pushes;
+        if let Some(g) = s.hle_globals {
+            crate::hle_globals_apply(g);
+        }
     }
 
     // --- 5. VFS -----------------------------------------------------------
@@ -779,7 +862,13 @@ impl Machine {
         // usando os objetos ainda vivos), depois o registro COM novo.
         crate::d3d8::snapshot_globals_apply(self, s.globals);
         self.com.restore(s.objects, s.next_com_id);
-        self.render_target = s.render_target.map(GpuResource);
+        // O render_target gravado é um id cru do backend do save:
+        // restaurá-lo apontaria p/ um recurso alheio neste backend
+        // (colisão entre sessões). Remove — o próximo
+        // SetRenderTarget do guest redefine; até lá vale o back
+        // buffer. (O campo segue no formato p/ compatibilidade.)
+        let _ = s.render_target;
+        self.render_target = None;
         self.last_clear = s.last_clear;
         self.present_pending = s.present_pending;
         self.d3d8_lockrect_buffer = s.d3d8_lockrect_buffer;
@@ -832,9 +921,8 @@ impl Machine {
 
 impl Machine {
     fn apply_audio_input(&mut self, s: AudioInputState) {
-        // Mixer/input já foram validados na decodificação; aplicar é
-        // infalível na prática (mesmo payload, decodificação antes de
-        // tocar nos globais nos dois casos).
+        // Mixer/input pré-validados na decodificação com consumo
+        // exato: reaplicar o mesmo payload não pode falhar.
         let mut r = Deserializer::new(&s.mixer_payload);
         let _ = emu_audio::mixer_snapshot_load(&mut r);
         let mut r = Deserializer::new(&s.input_payload);
@@ -1156,10 +1244,16 @@ fn decode_memory(payload: &[u8]) -> EmuResult<MemoryState> {
     let pending_activate_done = read_bool(&mut r)?;
     let msg_queue = read_msg_queue(&mut r)?;
     r.finish("memória")?;
-    // Valida o payload da arena sem aplicar: decodifica num arena
-    // descartável? Isso custaria outra reserva de 4 GB. Em vez disso,
-    // a validação estrutural acontece no `load` da arena durante o
-    // apply — que é o primeiro passo e valida antes de desmapear.
+    // Pré-valida a arena na decodificação (estrutura completa, sem
+    // aplicar nem copiar conteúdo): payload adulterado com CRC
+    // recalculado falha aqui, antes de qualquer apply — inclusive
+    // sobra de bytes, que antes só era detectada depois de a arena
+    // viva já ter sido trocada.
+    {
+        let mut ar = Deserializer::new(&arena_payload);
+        emu_mem::GuestArena::validate_snapshot(&mut ar)?;
+        ar.finish("memória/arena")?;
+    }
     Ok(MemoryState {
         arena_payload,
         heap_cursor,
@@ -1193,16 +1287,27 @@ fn decode_memory(payload: &[u8]) -> EmuResult<MemoryState> {
 struct CpuState {
     regs: Registers,
     fpu: emu_cpu::x87::Fpu,
+    /// Ticks do TSC (v2); `None` em save v1.
+    tsc_ticks: Option<u64>,
 }
 
-fn decode_cpu(payload: &[u8]) -> EmuResult<CpuState> {
+fn decode_cpu(payload: &[u8], version: u32) -> EmuResult<CpuState> {
     let mut r = Deserializer::new(payload);
     let mut regs = Registers::default();
     regs.load(&mut r)?;
     let mut fpu = emu_cpu::x87::Fpu::default();
     fpu.load(&mut r)?;
+    let tsc_ticks = if version >= 2 {
+        Some(r.read_u64()?)
+    } else {
+        None
+    };
     r.finish("cpu")?;
-    Ok(CpuState { regs, fpu })
+    Ok(CpuState {
+        regs,
+        fpu,
+        tsc_ticks,
+    })
 }
 
 struct ClockState {
@@ -1269,9 +1374,11 @@ struct ThreadsState {
     dsound_notify_last_poll: u64,
     audio_frames_pushed: u64,
     audio_pushes: u64,
+    /// Globais HLE (v2); `None` em save v1 (mantém os correntes).
+    hle_globals: Option<crate::HleGlobals>,
 }
 
-fn decode_threads(payload: &[u8]) -> EmuResult<ThreadsState> {
+fn decode_threads(payload: &[u8], version: u32) -> EmuResult<ThreadsState> {
     let mut r = Deserializer::new(payload);
     let n = read_count(&mut r, 4096, "threads")?;
     if n == 0 {
@@ -1405,7 +1512,31 @@ fn decode_threads(payload: &[u8]) -> EmuResult<ThreadsState> {
         dsound_notify_last_poll: r.read_u64()?,
         audio_frames_pushed: r.read_u64()?,
         audio_pushes: r.read_u64()?,
+        hle_globals: None,
     };
+    let mut s = s;
+    if version >= 2 {
+        let com_init = r.read_u32()?;
+        let wsa_init = r.read_u32()?;
+        let guid_seq = r.read_u32()?;
+        let n = read_count(&mut r, 4096, "timer periods")?;
+        let mut timer_periods = Vec::with_capacity(n);
+        for _ in 0..n {
+            timer_periods.push((r.read_u32()?, r.read_u32()?));
+        }
+        let n = read_count(&mut r, 65536, "wgl pixel formats")?;
+        let mut wgl_pixel_formats = Vec::with_capacity(n);
+        for _ in 0..n {
+            wgl_pixel_formats.push((r.read_u32()?, r.read_u32()?));
+        }
+        s.hle_globals = Some(crate::HleGlobals {
+            com_init,
+            wsa_init,
+            guid_seq,
+            timer_periods,
+            wgl_pixel_formats,
+        });
+    }
     r.finish("threads")?;
     Ok(s)
 }
@@ -1432,7 +1563,7 @@ struct VfsState {
 /// Decodifica o VFS. O `FileTable` é restaurado numa cópia da tabela
 /// viva (mesma raiz/ISO) durante a decodificação — reabrir arquivo que
 /// sumiu falha aqui, antes de qualquer apply.
-fn decode_vfs(payload: &[u8], machine: &Machine) -> EmuResult<VfsState> {
+fn decode_vfs(payload: &[u8], machine: &Machine, version: u32) -> EmuResult<VfsState> {
     let mut r = Deserializer::new(payload);
     // Payload do FileTable prefixado por tamanho (ver save).
     let files_len = r.read_u32()? as usize;
@@ -1440,7 +1571,7 @@ fn decode_vfs(payload: &[u8], machine: &Machine) -> EmuResult<VfsState> {
     let mut files = machine.files.clone_shallow();
     {
         let mut fr = Deserializer::new(&files_payload);
-        files.load(&mut fr)?;
+        files.load_snapshot(&mut fr, version)?;
         fr.finish("vfs/files")?;
     }
     let n = read_count(&mut r, 65536, "file mappings")?;
@@ -1592,13 +1723,19 @@ fn decode_d3d8(payload: &[u8]) -> EmuResult<D3d8State> {
     let mut objects = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.read_u32()?;
-        let kind = intern(&read_str(&mut r)?);
+        let kind_str = read_str(&mut r)?;
+        let kind =
+            try_intern(&kind_str).ok_or_else(|| err(format!("kind COM recusado: {kind_str:?}")))?;
         let this = r.read_u32()?;
         let refcount = r.read_u32()?;
         let nm = read_count(&mut r, 4096, "métodos COM")?;
         let mut methods = Vec::with_capacity(nm);
         for _ in 0..nm {
-            methods.push(intern(&read_str(&mut r)?));
+            let method = read_str(&mut r)?;
+            methods.push(
+                try_intern(&method)
+                    .ok_or_else(|| err(format!("método COM recusado: {method:?}")))?,
+            );
         }
         let nd = read_count(&mut r, 4096, "dados COM")?;
         let mut data = Vec::with_capacity(nd);
@@ -1714,17 +1851,20 @@ fn decode_audio_input(payload: &[u8]) -> EmuResult<AudioInputState> {
     let has_down = read_bool(&mut r)?;
     let down = (r.read_u32()?, read_i32(&mut r)?, read_i32(&mut r)?);
     r.finish("áudio/input")?;
-    // Valida mixer/input decodificando p/ temporários (sem aplicar):
-    // mixer tem load transacional; input idem (decodifica antes).
-    // Para o input, validamos com um load num estado descartável não
-    // é possível (global) — a validação estrutural é o CRC do
-    // contêiner + os tetos do próprio `snapshot_load`, que decodifica
-    // tudo antes de tocar no global. Aplicar depois é seguro.
+    // Pré-valida mixer E input na decodificação (sem aplicar):
+    // payload adulterado com CRC recalculado falha aqui. Antes o
+    // input só era decodificado no apply, com o erro engolido e a
+    // máquina já mutada pelos componentes anteriores.
     {
         let mut mr = Deserializer::new(&mixer_payload);
         let mut tmp = emu_audio::Mixer::new();
         tmp.load(&mut mr)?;
         mr.finish("áudio/mixer")?;
+    }
+    {
+        let mut ir = Deserializer::new(&input_payload);
+        emu_input::snapshot_validate(&mut ir)?;
+        ir.finish("input")?;
     }
     Ok(AudioInputState {
         mixer_payload,

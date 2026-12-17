@@ -172,6 +172,12 @@ impl SnapshotReader for Deserializer<'_> {
         }
         Ok(self.take(len)?.to_vec())
     }
+    fn skip_bytes(&mut self, len: usize) -> EmuResult<()> {
+        if len > MAX_PAYLOAD {
+            return Err(err(format!("comprimento absurdo: {len}")));
+        }
+        self.take(len).map(|_| ())
+    }
 }
 
 // --- Helpers de escrita/leitura (sobre os traits) ---------------------------

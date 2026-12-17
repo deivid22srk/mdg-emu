@@ -260,3 +260,254 @@ fn arquivo_save_load() {
     // Arquivo ausente = erro tipado.
     assert!(m.load_state_from(&path).is_err());
 }
+
+/// Reempacota um savestate adulterando um componente (CRC
+/// recalculado pelo `pack`): é o arquivo que passa no contêiner e
+/// só pode ser barrado pela pré-validação do decode.
+fn tamper(save: &[u8], comp_id: u32, f: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let comps = emu_state::unpack(save).unwrap();
+    let payloads: Vec<(u32, u32, Vec<u8>)> = comps
+        .iter()
+        .map(|c| {
+            let mut payload = c.payload.to_vec();
+            if c.id == comp_id {
+                f(&mut payload);
+            }
+            (c.id, c.version, payload)
+        })
+        .collect();
+    let components: Vec<emu_state::Component<'_>> = payloads
+        .iter()
+        .map(|(id, version, payload)| emu_state::Component {
+            id: *id,
+            version: *version,
+            payload,
+        })
+        .collect();
+    emu_state::pack(&components).unwrap()
+}
+
+#[test]
+fn relogio_save_load_pausado_sem_salto() {
+    let _g = serial();
+    let mut m = machine_loop();
+    m.set_wallclock(true);
+    run_budget(&mut m, 1_000);
+    // Fluxo do drawer: pausa, espera (usuário no menu), salva.
+    m.pause_wallclock();
+    let t_pause = m.now_micros();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(m.now_micros(), t_pause, "relógio congelado na pausa");
+    let save = m.save_state().unwrap();
+    assert_eq!(m.now_micros(), t_pause, "save pausado não inclui a pausa");
+    // Espera mais e carrega ainda pausado: nasce congelado no
+    // instante do save e não anda até o resume.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    m.load_state(&save).unwrap();
+    assert_eq!(m.now_micros(), t_pause, "load pausado preserva a pausa");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(m.now_micros(), t_pause, "segue congelado após o load");
+    m.reanchor_wallclock();
+    let t_resume = m.now_micros();
+    assert!(
+        t_resume - t_pause < 20_000,
+        "resume sem salto: {} us",
+        t_resume - t_pause
+    );
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(m.now_micros() > t_resume, "relógio volta a andar");
+}
+
+#[test]
+fn payload_adulterado_crc_recalculado_sem_tocar_na_maquina() {
+    let _g = serial();
+    let mut m = machine_loop();
+    run_budget(&mut m, 2_000);
+    let save = m.save_state().unwrap();
+    run_budget(&mut m, 2_000);
+    let (eax, cnt, insn) = (m.regs.eax, counter(&m), m.instructions);
+
+    // Arena (comp 1): tipo de página inválido na primeira página.
+    let bad = tamper(&save, 1, |p| {
+        // [arena_len u32][count u32][idx u32][perm u8][epoch u32][kind u8]
+        p[17] = 9;
+    });
+    assert!(m.load_state(&bad).is_err(), "arena adulterada recusada");
+    // Arena com sobra de bytes (antes só falhava após trocar a arena).
+    let bad = tamper(&save, 1, |p| {
+        let arena_len = u32::from_le_bytes(p[0..4].try_into().unwrap());
+        p[0..4].copy_from_slice(&(arena_len + 1).to_le_bytes());
+        p.insert(4 + arena_len as usize, 0xAA);
+    });
+    assert!(m.load_state(&bad).is_err(), "arena com sobra recusada");
+    // Input (comp 7): payload de input truncado em 1 byte.
+    let bad = tamper(&save, 7, |p| {
+        let mixer_len = u32::from_le_bytes(p[0..4].try_into().unwrap()) as usize;
+        let at = 4 + mixer_len;
+        let input_len = u32::from_le_bytes(p[at..at + 4].try_into().unwrap());
+        p[at..at + 4].copy_from_slice(&(input_len - 1).to_le_bytes());
+        p.remove(at + 4 + (input_len as usize) - 1);
+    });
+    assert!(m.load_state(&bad).is_err(), "input adulterado recusado");
+
+    // Nada mudou em nenhum dos três casos.
+    assert_eq!(m.regs.eax, eax);
+    assert_eq!(counter(&m), cnt);
+    assert_eq!(m.instructions, insn);
+    m.load_state(&save).unwrap();
+    assert!(counter(&m) < cnt);
+}
+
+/// Backend que registra destroys (colisão de id entre sessões).
+struct RecordingGpu {
+    next: u32,
+    destroyed: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
+}
+
+impl emu_api::gpu::GpuBackend for RecordingGpu {
+    fn init(&mut self) -> emu_api::EmuResult<String> {
+        Ok("recording".into())
+    }
+    fn create_texture(
+        &mut self,
+        _desc: emu_api::gpu::TextureDesc,
+    ) -> emu_api::EmuResult<emu_api::gpu::GpuResource> {
+        let r = emu_api::gpu::GpuResource(self.next);
+        self.next += 1;
+        Ok(r)
+    }
+    fn create_buffer(
+        &mut self,
+        _desc: emu_api::gpu::BufferDesc,
+    ) -> emu_api::EmuResult<emu_api::gpu::GpuResource> {
+        let r = emu_api::gpu::GpuResource(self.next);
+        self.next += 1;
+        Ok(r)
+    }
+    fn create_pipeline(
+        &mut self,
+        _key: &emu_api::gpu::PipelineKey,
+    ) -> emu_api::EmuResult<emu_api::gpu::GpuPipeline> {
+        let p = emu_api::gpu::GpuPipeline(self.next);
+        self.next += 1;
+        Ok(p)
+    }
+    fn submit(&mut self, _cmd: emu_api::gpu::GpuCommand) -> emu_api::EmuResult<()> {
+        Ok(())
+    }
+    fn flush(&mut self) -> emu_api::EmuResult<()> {
+        Ok(())
+    }
+    fn resize(&mut self, _extent: emu_api::gpu::Extent2D) -> emu_api::EmuResult<()> {
+        Ok(())
+    }
+    fn readback(&mut self) -> emu_api::EmuResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn destroy(&mut self, res: emu_api::gpu::GpuResource) -> emu_api::EmuResult<()> {
+        self.destroyed.borrow_mut().push(res.0);
+        Ok(())
+    }
+    fn name(&self) -> &'static str {
+        "recording"
+    }
+}
+
+#[test]
+fn gpu_id_do_save_nao_destruido_neste_backend() {
+    let _g = serial();
+    let destroyed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut m = machine_loop();
+    let bits = m.guest_alloc(64, 16);
+    m.mem.write(bits, &[0xAB; 64]).unwrap();
+    // Backend atual já tem um recurso VIVO com id 777; o save traz
+    // uma textura cujo gpu id (da sessão do save) também é 777.
+    m.gpu = Some(Box::new(RecordingGpu {
+        next: 777,
+        destroyed: destroyed.clone(),
+    }));
+    let live = m
+        .gpu
+        .as_mut()
+        .unwrap()
+        .create_texture(emu_api::gpu::TextureDesc {
+            format: emu_api::gpu::TextureFormat::A8R8G8B8,
+            extent: emu_api::gpu::Extent2D {
+                width: 4,
+                height: 4,
+            },
+            levels: 1,
+            usage: emu_api::gpu::TextureUsage::Sampled,
+            faces: 1,
+            depth: 1,
+        })
+        .unwrap();
+    assert_eq!(live.0, 777);
+    let tex = m
+        .create_com_object(
+            "IDirect3DTexture8",
+            emu_d3d8::IDIRECT3DTEXTURE8,
+            vec![4, 4, 1, 21, 777, 1, bits, 64, 0, 0, 0, 0, 0, 1, 0],
+        )
+        .unwrap();
+    m.render_target = Some(emu_api::gpu::GpuResource(777));
+    let save = m.save_state().unwrap();
+
+    m.load_state(&save).unwrap();
+    assert!(
+        !destroyed.borrow().contains(&777),
+        "id gravado não pode ser destruído neste backend: {:?}",
+        destroyed.borrow()
+    );
+    let obj = m.com.by_this(tex).expect("textura restaurada");
+    assert_ne!(obj.data[4], 777, "gpu id recriado");
+    assert_eq!(m.render_target, None, "render_target cru removido");
+    let first_restored = obj.data[4];
+
+    // Segundo load: destrói o que o restore anterior criou (nosso),
+    // continua sem tocar no 777 vivo.
+    m.load_state(&save).unwrap();
+    assert!(destroyed.borrow().contains(&first_restored));
+    assert!(!destroyed.borrow().contains(&777));
+}
+
+/// Chama um handler HLE com os argumentos na pilha ([ret][args...]).
+fn call_hle(m: &mut emu_core::Machine, dll: &str, name: &str, args: &[u32]) -> u32 {
+    let mut sp = 0x0030_1800u32;
+    for &v in args.iter().rev() {
+        sp -= 4;
+        m.mem.write_u32(sp, v).unwrap();
+    }
+    sp -= 4;
+    m.mem.write_u32(sp, 0xDEAD_BEEF).unwrap();
+    m.regs.esp = sp;
+    let f = m.hle.resolve(dll, name).unwrap().handler;
+    f(m).unwrap()
+}
+
+#[test]
+fn globais_hle_e_tsc_restauram() {
+    let _g = serial();
+    let mut m = machine_loop();
+    // TIMER_PERIODS: período único do teste, limpo antes.
+    while call_hle(&mut m, "winmm.dll", "timeEndPeriod", &[37]) == 0 {}
+    assert_eq!(call_hle(&mut m, "winmm.dll", "timeBeginPeriod", &[37]), 0);
+    m.interp.set_tsc_ticks(123_456_789_000);
+    let save = m.save_state().unwrap();
+
+    // Trajetória descartada: encerra o período e mexe no TSC.
+    assert_eq!(call_hle(&mut m, "winmm.dll", "timeEndPeriod", &[37]), 0);
+    assert_eq!(call_hle(&mut m, "winmm.dll", "timeEndPeriod", &[37]), 97);
+    m.interp.set_tsc_ticks(999);
+
+    m.load_state(&save).unwrap();
+    // O período voltou (o load não herda o global descartado)...
+    assert_eq!(call_hle(&mut m, "winmm.dll", "timeEndPeriod", &[37]), 0);
+    assert_eq!(call_hle(&mut m, "winmm.dll", "timeEndPeriod", &[37]), 97);
+    // ...e o TSC continua do valor do save, sem zerar.
+    let ticks = m.interp.tsc_ticks();
+    assert!(
+        (123_456_789_000..123_456_789_000 + 3_000_000_000).contains(&ticks),
+        "tsc restaurado: {ticks}"
+    );
+}

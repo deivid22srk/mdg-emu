@@ -2677,9 +2677,8 @@ struct DiBufferState {
     overflowed: bool,
 }
 
-static DI_BUFFERS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, DiBufferState>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBufferState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Contador global de sequência dos eventos com buffer (Wine: global por
 /// objeto `dinput`, começa em 1).
@@ -3573,7 +3572,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
         // `data[4]` e a versão em `data[5]`; a versão tem que ser
         // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
@@ -3585,7 +3584,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_INVALIDPARAM, 2))
             }
-        },
+        }
         // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
         // GUID (se `rguid != NULL`) ou por nome (`pszName`,
         // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
@@ -3982,7 +3981,7 @@ fn idirect_input_device8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
@@ -4685,9 +4684,7 @@ fn dsbuf_decode_and_push(
     let decoded: Vec<i16> = match bits {
         16 => raw
             .chunks_exact(2 * ch)
-            .flat_map(|f| {
-                (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]))
-            })
+            .flat_map(|f| (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]])))
             .collect(),
         8 => raw
             .chunks_exact(ch)
@@ -5720,7 +5717,9 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
                 .com
                 .objects
                 .iter()
-                .find(|o| o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this)
+                .find(|o| {
+                    o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this
+                })
                 .map(|o| o.this)
             {
                 if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == existing) {
@@ -7846,7 +7845,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 submit_texture_upload(m, dst, 0, None);
             }
             Ok((0, 2))
-        },
+        }
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
         // Copia de verdade o front buffer (último frame apresentado, via
@@ -8060,7 +8059,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 xform_store(m, slot, mat_mul(&cur, &mat), state);
             }
             Ok((0, 2))
-        },
+        }
         // SetViewport(pViewport): guarda o viewport (D3DVIEWPORT8: X, Y,
         // Width, Height, MinZ, MaxZ — 24 bytes). Antes era stub puro, e
         // o `GetViewport` também — o jogo (RenderWare) lia o viewport de
@@ -9768,7 +9767,12 @@ fn emit_draw_resolved(
     // filtro pedido — POINT nos fundos 2D evita a costura de tile que
     // o LINEAR fixo produzia (bleeding com WRAP na borda).
     let sampler_state = with_dev_state(m, device, |st| {
-        let g = |ty: u32| st.tss.get(&(0, ty)).copied().unwrap_or_else(|| tss_default(ty));
+        let g = |ty: u32| {
+            st.tss
+                .get(&(0, ty))
+                .copied()
+                .unwrap_or_else(|| tss_default(ty))
+        };
         (g(16) & 0xFF) | ((g(17) & 0xFF) << 8) | ((g(13) & 0xFF) << 16) | ((g(14) & 0xFF) << 24)
     });
     let cmd = GpuCommand::Draw {
@@ -13047,11 +13051,26 @@ pub(crate) fn snapshot_globals_apply(old: &Machine, snap: GlobalsSnapshot) {
 
 /// Re-upload GPU pós-load (ACHADO-045): os `GpuResource` gravados nos
 /// slots COM são do backend da sessão do save. Recria cada textura/
-/// VB/IB no backend atual (destruindo o id antigo, que pode ser de
-/// outro recurso neste backend) e re-envia o conteúdo a partir dos
-/// buffers do guest (pixels/vértices vivem na memória restaurada).
-/// Sem GPU, zera os flags `has_gpu` — o caminho só-contadores segue.
+/// VB/IB no backend atual e re-envia o conteúdo a partir dos buffers
+/// do guest (pixels/vértices vivem na memória restaurada). O id
+/// gravado NUNCA é destruído neste backend: ele pode colidir com um
+/// recurso vivo daqui (sessões diferentes, ids monotônicos desde 1)
+/// — destruí-lo matava um recurso alheio (Fase 5, rodada 2). Os
+/// únicos destruídos são os ids que o restore anterior criou neste
+/// mesmo backend (`Machine::savestate_gpu_ids`); recursos da
+/// trajetória descartada criados pelo guest vazam até o fim da
+/// sessão (preço de não destruir id alheio). Sem GPU, zera os flags
+/// `has_gpu` — o caminho só-contadores segue.
 pub(crate) fn restore_gpu_resources(m: &mut Machine) {
+    // Destrói o que o restore anterior criou neste backend (ids
+    // nossos, nunca reusados) antes de recriar os do novo estado.
+    if let Some(gpu) = m.gpu.as_mut() {
+        for id in m.savestate_gpu_ids.drain(..) {
+            let _ = gpu.destroy(GpuResource(id));
+        }
+    } else {
+        m.savestate_gpu_ids.clear();
+    }
     // Anéis UP: recursos temporários do backend antigo; recriados sob
     // demanda no próximo draw UP.
     m.up_vb_ring = [(None, 0); 4];
@@ -13100,14 +13119,9 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                 if obj.data.len() < 15 {
                     continue;
                 }
-                let (w, h, levels, fmt) =
-                    (obj.data[0], obj.data[1], obj.data[2], obj.data[3]);
-                let (old_gpu, had_gpu) = (obj.data[4], obj.data[5]);
-                if had_gpu != 0 {
-                    if let Some(gpu) = m.gpu.as_mut() {
-                        let _ = gpu.destroy(GpuResource(old_gpu));
-                    }
-                }
+                let (w, h, levels, fmt) = (obj.data[0], obj.data[1], obj.data[2], obj.data[3]);
+                // `data[4]` é id do backend do save: não destruir
+                // aqui (colisão entre sessões) — só substituir.
                 let faces = if obj.kind == "IDirect3DCubeTexture8" {
                     6
                 } else {
@@ -13136,6 +13150,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                 });
                 match created {
                     Some(res) => {
+                        m.savestate_gpu_ids.push(res.0);
                         m.com_set_data(this, 4, res.0);
                         m.com_set_data(this, 5, 1);
                         // Re-envia todos os níveis/faces do buffer guest.
@@ -13196,12 +13211,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                     continue;
                 }
                 let (addr, len) = (obj.data[0], obj.data[1]);
-                let (old_gpu, had_gpu) = (obj.data[3], obj.data[4]);
-                if had_gpu != 0 {
-                    if let Some(gpu) = m.gpu.as_mut() {
-                        let _ = gpu.destroy(GpuResource(old_gpu));
-                    }
-                }
+                // Idem textura: id gravado não se destrói aqui.
                 let usage = if obj.kind == "IDirect3DVertexBuffer8" {
                     BufferUsage::Vertex
                 } else {
@@ -13217,6 +13227,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                 });
                 match created {
                     Some(res) => {
+                        m.savestate_gpu_ids.push(res.0);
                         m.com_set_data(this, 3, res.0);
                         m.com_set_data(this, 4, 1);
                         if addr != 0 && len > 0 {

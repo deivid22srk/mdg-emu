@@ -1105,11 +1105,13 @@ impl FileTable {
             Resolved::Host(p) => {
                 let md = std::fs::metadata(&p).ok()?;
                 let size = md.len();
-                let attrs = self
-                    .attr_overrides
-                    .get(&p)
-                    .copied()
-                    .unwrap_or_else(|| if md.is_dir() { 0x10 } else { 0x80 });
+                let attrs = self.attr_overrides.get(&p).copied().unwrap_or_else(|| {
+                    if md.is_dir() {
+                        0x10
+                    } else {
+                        0x80
+                    }
+                });
                 Some((attrs, size as u32, (size >> 32) as u32))
             }
             Resolved::Iso(p) => {
@@ -1163,7 +1165,9 @@ impl FileTable {
     pub fn remove_dir(&self, win_path: &str) -> bool {
         if self.iso.is_some() {
             let comps = normalize_comps(win_path);
-            let Some(root) = self.write_root.as_ref() else { return false };
+            let Some(root) = self.write_root.as_ref() else {
+                return false;
+            };
             let mut cur = root.clone();
             for comp in &comps {
                 match resolve_case_insensitive(&cur, comp) {
@@ -1821,17 +1825,284 @@ mod tests {
         let _ = std::fs::remove_file(&iso_path);
         let _ = std::fs::remove_dir_all(&work);
     }
+    /// Writer/reader mínimos p/ montar payload de savestate à mão.
+    struct VecWriter(Vec<u8>);
+    impl emu_api::snapshot::SnapshotWriter for VecWriter {
+        fn write_u8(&mut self, v: u8) -> emu_api::EmuResult<()> {
+            self.0.push(v);
+            Ok(())
+        }
+        fn write_u16(&mut self, v: u16) -> emu_api::EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_u32(&mut self, v: u32) -> emu_api::EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_u64(&mut self, v: u64) -> emu_api::EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_bytes(&mut self, v: &[u8]) -> emu_api::EmuResult<()> {
+            self.0.extend_from_slice(v);
+            Ok(())
+        }
+    }
+    struct SliceReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl emu_api::snapshot::SnapshotReader for SliceReader<'_> {
+        fn read_u8(&mut self) -> emu_api::EmuResult<u8> {
+            let v = *self
+                .data
+                .get(self.pos)
+                .ok_or_else(|| emu_api::EmuError::Io("truncado".into()))?;
+            self.pos += 1;
+            Ok(v)
+        }
+        fn read_u16(&mut self) -> emu_api::EmuResult<u16> {
+            Ok(u16::from_le_bytes(self.read_bytes(2)?.try_into().unwrap()))
+        }
+        fn read_u32(&mut self) -> emu_api::EmuResult<u32> {
+            Ok(u32::from_le_bytes(self.read_bytes(4)?.try_into().unwrap()))
+        }
+        fn read_u64(&mut self) -> emu_api::EmuResult<u64> {
+            Ok(u64::from_le_bytes(self.read_bytes(8)?.try_into().unwrap()))
+        }
+        fn read_bytes(&mut self, len: usize) -> emu_api::EmuResult<Vec<u8>> {
+            let end = self.pos + len;
+            let v = self
+                .data
+                .get(self.pos..end)
+                .ok_or_else(|| emu_api::EmuError::Io("truncado".into()))?
+                .to_vec();
+            self.pos = end;
+            Ok(v)
+        }
+    }
+
+    fn put_str(w: &mut VecWriter, s: &str) {
+        use emu_api::snapshot::SnapshotWriter;
+        w.write_u32(s.len() as u32).unwrap();
+        w.write_bytes(s.as_bytes()).unwrap();
+    }
+
+    /// Payload com 1 arquivo aberto (handle 0x2000) do tipo/caminho
+    /// dados, sem finds/overrides.
+    fn payload_one_file(kind: u8, path: &str, writable: bool) -> Vec<u8> {
+        use emu_api::snapshot::SnapshotWriter;
+        let mut w = VecWriter(Vec::new());
+        put_str(&mut w, "C:\\");
+        w.write_u32(0x2001).unwrap(); // next_handle
+        w.write_u32(1).unwrap(); // n_files
+        w.write_u32(0x2000).unwrap(); // handle
+        w.write_u32(1).unwrap(); // refs
+        w.write_u64(0).unwrap(); // pos
+        w.write_u8(kind).unwrap();
+        w.write_u8(writable as u8).unwrap();
+        put_str(&mut w, path);
+        w.write_u32(0).unwrap(); // finds
+        w.write_u32(0).unwrap(); // attr overrides
+        w.write_u32(0).unwrap(); // iso attr overrides
+        w.0
+    }
+
+    #[test]
+    fn savestate_caminho_fora_da_raiz_recusado() {
+        let root = tmp_root("fora");
+        write_file(&root.join("dados.bin"), "0123456789");
+        let mut table = FileTable::new();
+        table.set_root(root.clone());
+        // v1: absoluto fora da raiz (leitura E escrita) — recusado.
+        for writable in [false, true] {
+            let payload = payload_one_file(0, "/etc/passwd", writable);
+            let mut r = SliceReader {
+                data: &payload,
+                pos: 0,
+            };
+            assert!(
+                table.load_snapshot(&mut r, 1).is_err(),
+                "absoluto fora da raiz recusado (writable={writable})"
+            );
+        }
+        // v2: relativo escapando com `..` — recusado.
+        let payload = payload_one_file(2, "../fora.bin", true);
+        let mut r = SliceReader {
+            data: &payload,
+            pos: 0,
+        };
+        assert!(table.load_snapshot(&mut r, 2).is_err());
+        // Absoluto sob a raiz via `..` que volta p/ dentro: ok.
+        let inside = root.join("sub/../dados.bin");
+        let payload = payload_one_file(0, &inside.to_string_lossy(), false);
+        let mut r = SliceReader {
+            data: &payload,
+            pos: 0,
+        };
+        table.load_snapshot(&mut r, 1).unwrap();
+        assert_eq!(table.read(0x2000, 4).unwrap(), b"0123");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn savestate_relativo_resolve_na_raiz_nova() {
+        use emu_api::snapshot::Snapshot;
+        let root_a = tmp_root("rel-a");
+        let root_b = tmp_root("rel-b");
+        write_file(&root_a.join("dados.bin"), "AAAA");
+        write_file(&root_b.join("dados.bin"), "BBBB");
+        let mut table = FileTable::new();
+        table.set_root(root_a.clone());
+        let h = table.open("dados.bin", false, false, false);
+        assert_ne!(h, 0);
+        let mut w = VecWriter(Vec::new());
+        table.save(&mut w).unwrap();
+        // O payload não contém o caminho absoluto da raiz A.
+        let text = String::from_utf8_lossy(&w.0);
+        assert!(
+            !text.contains(&root_a.to_string_lossy().into_owned()),
+            "caminho gravado relativo: {text:?}"
+        );
+        // Load com a raiz B (jogo movido): abre o arquivo de B.
+        let mut table_b = FileTable::new();
+        table_b.set_root(root_b.clone());
+        let mut r = SliceReader { data: &w.0, pos: 0 };
+        table_b.load_snapshot(&mut r, 2).unwrap();
+        assert_eq!(table_b.read(h, 4).unwrap(), b"BBBB");
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
+}
+
+/// Normaliza um caminho do host lexicalmente (resolve `.`/`..` sem
+/// tocar no disco). `None` se um `..` escapa da raiz de um caminho
+/// relativo. Não resolve symlinks: um symlink dentro da raiz do jogo
+/// é do usuário que montou a pasta.
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir | Component::Prefix(_) => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    if out.has_root() {
+                        // `/..` == `/` lexicalmente.
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    Some(out)
+}
+
+/// `path` relativo a `root` (ambos normalizados), se estiver sob ela.
+fn rel_under(path: &Path, root: &Path) -> Option<PathBuf> {
+    let path = normalize_lexical(path)?;
+    let root = normalize_lexical(root)?;
+    path.strip_prefix(&root).ok().map(|r| r.to_path_buf())
+}
+
+/// Codifica um caminho do host p/ o savestate: relativo à raiz do
+/// jogo (tipo 2) ou ao write_root (tipo 3) quando possível — o
+/// arquivo sobrevive a trocar de aparelho/pasta — e absoluto (tipo
+/// 0) só quando está fora das duas raízes (o load valida).
+fn encode_host_path(
+    path: &Path,
+    game_root: Option<&Path>,
+    write_root: Option<&Path>,
+) -> (u8, String) {
+    if let Some(rel) = game_root.and_then(|r| rel_under(path, r)) {
+        return (2, rel.to_string_lossy().into_owned());
+    }
+    if let Some(rel) = write_root.and_then(|r| rel_under(path, r)) {
+        return (3, rel.to_string_lossy().into_owned());
+    }
+    (0, path.to_string_lossy().into_owned())
+}
+
+/// Decodifica/valida um caminho do host do savestate contra as
+/// raízes da sessão atual. Um arquivo adulterado NÃO reabre caminho
+/// arbitrário do host (leitura/escrita fora do jogo): absoluto só
+/// sob game_root/write_root; relativo é juntado à raiz e não pode
+/// escapar dela com `..`.
+fn decode_host_path(
+    kind: u8,
+    s: &str,
+    game_root: Option<&Path>,
+    write_root: Option<&Path>,
+) -> emu_api::EmuResult<PathBuf> {
+    let err = |msg: String| emu_api::EmuError::Io(format!("savestate: {msg}"));
+    match kind {
+        0 => {
+            let path = PathBuf::from(s);
+            if !path.is_absolute() {
+                return Err(err(format!("caminho do host não-absoluto: {s}")));
+            }
+            let norm = normalize_lexical(&path)
+                .ok_or_else(|| err(format!("caminho do host inválido: {s}")))?;
+            let under = [game_root, write_root]
+                .into_iter()
+                .flatten()
+                .any(|root| rel_under(&norm, root).is_some());
+            if !under {
+                return Err(err(format!("caminho fora da raiz do jogo recusado: {s}")));
+            }
+            Ok(norm)
+        }
+        2 | 3 => {
+            let root = if kind == 2 { game_root } else { write_root }
+                .ok_or_else(|| err("savestate com caminho relativo sem raiz montada".into()))?;
+            let rel = Path::new(s);
+            if rel.is_absolute() {
+                return Err(err(format!("caminho relativo absoluto recusado: {s}")));
+            }
+            let joined = normalize_lexical(&root.join(rel))
+                .ok_or_else(|| err(format!("caminho inválido: {s}")))?;
+            if rel_under(&joined, root).is_none() {
+                return Err(err(format!("caminho fora da raiz do jogo recusado: {s}")));
+            }
+            Ok(joined)
+        }
+        k => Err(err(format!("tipo de caminho inválido: {k}"))),
+    }
+}
+
+/// Valida um caminho dentro do ISO do savestate: relativo, sem `..`
+/// (a leitura é por lookup no ISO, mas o caminho gravado no handle
+/// reaberto não pode fingir sair do disco).
+fn validate_iso_path(s: &str) -> emu_api::EmuResult<()> {
+    if s.is_empty()
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || s.split(['/', '\\']).any(|c| c == "..")
+    {
+        return Err(emu_api::EmuError::Io(format!(
+            "savestate: caminho do ISO inválido: {s}"
+        )));
+    }
+    Ok(())
 }
 
 /// Savestate (ACHADO-045): cwd, próximo handle, arquivos abertos
 /// (handle, receita de reabertura, posição, refs), enumerações
 /// `FindFirst/Next` em curso e overrides de atributos. A raiz do jogo
-/// / ISO / write_root NÃO entram: são do host da sessão atual (o load
-/// acontece no mesmo jogo montado; gravar caminho absoluto do host
-/// quebraria o arquivo ao trocar de aparelho/pasta).
+/// / ISO / write_root NÃO entram: são do host da sessão atual.
+/// Caminhos do host são gravados relativos à raiz do jogo/write_root
+/// (tipos 2/3) e validados contra as raízes da sessão no load —
+/// absoluto fora das raízes é recusado (arquivo adulterado não
+/// reabre leitura/escrita arbitrária no host). Versão 2 do payload;
+/// a v1 (absoluto sem validação) ainda carrega, com a mesma
+/// validação aplicada.
 impl emu_api::snapshot::Snapshot for FileTable {
     fn snapshot_version(&self) -> u32 {
-        1
+        2
     }
 
     fn save(
@@ -1861,9 +2132,14 @@ impl emu_api::snapshot::Snapshot for FileTable {
             w.write_u64(pos)?;
             match &f.reopen {
                 Reopen::Host { path, writable } => {
-                    w.write_u8(0)?;
+                    let (kind, encoded) = encode_host_path(
+                        path,
+                        self.game_root.as_deref(),
+                        self.write_root.as_deref(),
+                    );
+                    w.write_u8(kind)?;
                     w.write_u8(*writable as u8)?;
-                    put_str(w, &path.to_string_lossy())?;
+                    put_str(w, &encoded)?;
                 }
                 Reopen::Iso { path } => {
                     w.write_u8(1)?;
@@ -1890,7 +2166,10 @@ impl emu_api::snapshot::Snapshot for FileTable {
         let mut attrs: Vec<(&PathBuf, &u32)> = self.attr_overrides.iter().collect();
         attrs.sort();
         for (path, v) in attrs {
-            put_str(w, &path.to_string_lossy())?;
+            let (kind, encoded) =
+                encode_host_path(path, self.game_root.as_deref(), self.write_root.as_deref());
+            w.write_u8(kind)?;
+            put_str(w, &encoded)?;
             w.write_u32(*v)?;
         }
         w.write_u32(self.iso_attr_overrides.len() as u32)?;
@@ -1904,9 +2183,19 @@ impl emu_api::snapshot::Snapshot for FileTable {
         Ok(())
     }
 
-    fn load(
+    fn load(&mut self, r: &mut dyn emu_api::snapshot::SnapshotReader) -> emu_api::EmuResult<()> {
+        self.load_snapshot(r, 2)
+    }
+}
+
+impl FileTable {
+    /// Load do savestate com versão do payload: v1 gravava caminho
+    /// absoluto do host sem validação; v2 grava relativo à raiz.
+    /// Nas duas, caminho fora de game_root/write_root é recusado.
+    pub fn load_snapshot(
         &mut self,
         r: &mut dyn emu_api::snapshot::SnapshotReader,
+        version: u32,
     ) -> emu_api::EmuResult<()> {
         fn get_str(
             r: &mut dyn emu_api::snapshot::SnapshotReader,
@@ -1918,9 +2207,8 @@ impl emu_api::snapshot::Snapshot for FileTable {
                 ));
             }
             let bytes = r.read_bytes(n as usize)?;
-            String::from_utf8(bytes).map_err(|_| {
-                emu_api::EmuError::Io("savestate: string do VFS não-UTF8".into())
-            })
+            String::from_utf8(bytes)
+                .map_err(|_| emu_api::EmuError::Io("savestate: string do VFS não-UTF8".into()))
         }
         fn count(
             r: &mut dyn emu_api::snapshot::SnapshotReader,
@@ -1953,11 +2241,29 @@ impl emu_api::snapshot::Snapshot for FileTable {
             let writable = r.read_u8()? != 0;
             let path = get_str(r)?;
             let reopen = match kind {
-                0 => Reopen::Host {
-                    path: PathBuf::from(path),
-                    writable,
-                },
-                1 => Reopen::Iso { path },
+                1 => {
+                    validate_iso_path(&path)?;
+                    Reopen::Iso { path }
+                }
+                // Host: 0 absoluto (validado sob as raízes), 2/3
+                // relativo a game_root/write_root (v2). Na v1 só o
+                // 0 existia — e agora também é validado.
+                0 | 2 | 3 => {
+                    if version < 2 && kind != 0 {
+                        return Err(emu_api::EmuError::Io(format!(
+                            "savestate: tipo de arquivo {kind} na versão {version}"
+                        )));
+                    }
+                    Reopen::Host {
+                        path: decode_host_path(
+                            kind,
+                            &path,
+                            self.game_root.as_deref(),
+                            self.write_root.as_deref(),
+                        )?,
+                        writable,
+                    }
+                }
                 k => {
                     return Err(emu_api::EmuError::Io(format!(
                         "savestate: tipo de arquivo inválido: {k}"
@@ -1996,16 +2302,33 @@ impl emu_api::snapshot::Snapshot for FileTable {
         let n_attrs = count(r, 65536, "attr overrides")?;
         let mut attr_overrides = HashMap::new();
         for _ in 0..n_attrs {
-            let path = get_str(r)?;
+            // v2: tipo + caminho codificado; v1: absoluto cru.
+            // Override fora das raízes é inerte (nunca casa com um
+            // caminho resolvido) — descarta em vez de recusar o load
+            // inteiro (jogo movido de pasta na v1).
+            let (kind, path) = if version >= 2 {
+                (r.read_u8()?, get_str(r)?)
+            } else {
+                (0, get_str(r)?)
+            };
             let v = r.read_u32()?;
-            attr_overrides.insert(PathBuf::from(path), v);
+            if let Ok(decoded) = decode_host_path(
+                kind,
+                &path,
+                self.game_root.as_deref(),
+                self.write_root.as_deref(),
+            ) {
+                attr_overrides.insert(decoded, v);
+            }
         }
         let n_iso_attrs = count(r, 65536, "iso attr overrides")?;
         let mut iso_attr_overrides = HashMap::new();
         for _ in 0..n_iso_attrs {
             let path = get_str(r)?;
             let v = r.read_u32()?;
-            iso_attr_overrides.insert(path, v);
+            if validate_iso_path(&path).is_ok() {
+                iso_attr_overrides.insert(path, v);
+            }
         }
 
         // Reabre tudo numa tabela temporária: se um arquivo sumiu do
