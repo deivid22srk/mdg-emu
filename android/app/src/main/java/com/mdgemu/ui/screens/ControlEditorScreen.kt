@@ -20,7 +20,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import com.mdgemu.ui.controls.ControlsEngine
+import com.mdgemu.ui.controls.EngineListener
+import com.mdgemu.ui.controls.ControlElementsLayer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -144,6 +154,38 @@ fun ControlEditorScreen(
     var gridOn by remember { mutableStateOf(true) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var resetDialogOpen by remember { mutableStateOf(false) }
+    // v2 (E-03..E-06): histórico de desfazer/refazer, elemento selecionado,
+    // modo Testar e diálogos de lista/painel de propriedades.
+    val history = remember { ControlHistory() }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var testMode by remember { mutableStateOf(false) }
+    var listOpen by remember { mutableStateOf(false) }
+    var propsFor by remember { mutableStateOf<String?>(null) }
+    var selectedMenuOpen by remember { mutableStateOf(false) }
+    val elementsById = remember(profile) { profile.elements.associateBy { it.id } }
+    val selected = selectedId?.let { elementsById[it] }
+
+    fun mutate(next: ControlProfile) {
+        history.record(profile)
+        onProfileChange(next)
+    }
+
+    fun undo() { history.undo(profile)?.let(onProfileChange) }
+    fun redo() { history.redo(profile)?.let(onProfileChange) }
+
+    fun duplicateSelected() {
+        val el = selected ?: return
+        val copy = el.copy(id = java.util.UUID.randomUUID().toString())
+        val moved = copy.movedBy(EDITOR_GRID_STEP, EDITOR_GRID_STEP).snapped()
+        mutate(profile.withAddedElement(moved))
+        selectedId = moved.id
+    }
+
+    fun deleteSelected() {
+        val el = selected ?: return
+        mutate(profile.withoutElement(el.id))
+        selectedId = null
+    }
     // Posições ao vivo durante o arraste (fração da tela), por elemento:
     // o perfil só é atualizado ao soltar (com snap), como no editor antigo.
     var dragPositions by remember { mutableStateOf<Map<String, Offset>>(emptyMap()) }
@@ -151,6 +193,9 @@ fun ControlEditorScreen(
     val typeButtonLabel = stringResource(R.string.control_type_button)
     val typeStickLabel = stringResource(R.string.control_type_stick)
     val typeDpadLabel = stringResource(R.string.control_type_dpad)
+    val typeRangeLabel = stringResource(R.string.control_type_range)
+    val typeTrackpadLabel = stringResource(R.string.control_type_trackpad)
+    val typeTriggerLabel = stringResource(R.string.control_type_trigger)
 
     Scaffold(
         modifier = modifier,
@@ -236,11 +281,95 @@ fun ControlEditorScreen(
                                         ControlElementType.D_PAD,
                                         typeDpadLabel,
                                     )
-                                    onProfileChange(profile.withAddedElement(element))
+                                    mutate(profile.withAddedElement(element))
                                     onOpenElement(element.id)
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text(typeRangeLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.RANGE_BUTTON,
+                                        typeRangeLabel,
+                                    )
+                                    mutate(profile.withAddedElement(element))
+                                    propsFor = element.id
+                                    selectedId = element.id
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(typeTrackpadLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.TRACKPAD,
+                                        typeTrackpadLabel,
+                                    )
+                                    mutate(profile.withAddedElement(element))
+                                    propsFor = element.id
+                                    selectedId = element.id
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(typeTriggerLabel) },
+                                onClick = {
+                                    addMenuOpen = false
+                                    val element = newControlElement(
+                                        ControlElementType.TRIGGER,
+                                        typeTriggerLabel,
+                                    )
+                                    mutate(profile.withAddedElement(element))
+                                    propsFor = element.id
+                                    selectedId = element.id
+                                },
+                            )
                         }
+                    }
+                    IconButton(onClick = ::undo, enabled = history.canUndo) {
+                        Text(
+                            text = "↶",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (history.canUndo) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(onClick = ::redo, enabled = history.canRedo) {
+                        Text(
+                            text = "↷",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (history.canRedo) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(onClick = { testMode = !testMode }) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (testMode) {
+                                    R.string.control_editor_test_exit
+                                } else {
+                                    R.string.control_editor_test_enter
+                                },
+                            ),
+                            tint = if (testMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(onClick = { listOpen = true }) {
+                        Text(
+                            text = "☰",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                     IconButton(onClick = { gridOn = !gridOn }) {
                         Icon(
@@ -265,6 +394,20 @@ fun ControlEditorScreen(
                             contentDescription = stringResource(R.string.action_reset),
                         )
                     }
+                    IconButton(
+                        onClick = { selectedMenuOpen = true },
+                        enabled = selected != null && !testMode,
+                    ) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = stringResource(R.string.control_editor_selected_menu),
+                            tint = if (selected != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 },
             )
         },
@@ -278,11 +421,49 @@ fun ControlEditorScreen(
         // ficavam sob os botões do sistema, parcialmente sem toque.
         // É só a reserva da barra: com navegação por gestos os insets
         // são zero e o canvas volta ao tamanho cheio, sem faixa vazia.
-        ControlEditorCanvas(
+        if (testMode) {
+            val testEngine = remember(profile) {
+                ControlsEngine(profile.elements, object : EngineListener {
+                    override fun onPadButton(code: Int, pressed: Boolean) {}
+                    override fun onPadAxis(stick: Int, x: Float, y: Float) {}
+                    override fun onKey(dik: Int, pressed: Boolean) {}
+                    override fun onMouseButton(code: Int, pressed: Boolean) {}
+                    override fun onMouseMove(dx: Int, dy: Int) {}
+                    override fun onMouseWheel(notches: Int) {}
+                })
+            }
+            DisposableEffect(testEngine) { onDispose { testEngine.releaseAll() } }
+            // E-05: toque dispara os bindings reais (visualmente), sem o
+            // jogo — o rastro do engine alimenta a legenda (poll 100 ms:
+            // o trace não é estado observável).
+            var lastTrace by remember(testEngine) { mutableStateOf<com.mdgemu.ui.controls.TriggeredBinding?>(null) }
+            LaunchedEffect(testEngine) {
+                while (true) {
+                    kotlinx.coroutines.delay(100)
+                    lastTrace = testEngine.trace.lastOrNull()
+                }
+            }
+            Column(Modifier.fillMaxSize().padding(inner).navigationBarsPadding()) {
+                Text(
+                    text = lastTrace?.let { testTraceLabel(it.label, it.target) }
+                        ?: stringResource(R.string.control_editor_test_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(8.dp),
+                )
+                ControlElementsLayer(
+                    elements = profile.elements,
+                    engine = testEngine,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else ControlEditorCanvas(
             profile = profile,
             dragPositions = dragPositions,
             gridOn = gridOn,
-            onOpenElement = onOpenElement,
+            onOpenElement = { id ->
+                selectedId = id
+                propsFor = id
+            },
             onDragElement = { id, dx, dy ->
                 val current = dragPositions[id] ?: Offset.Zero
                 dragPositions = dragPositions + (id to (current + Offset(dx, dy)))
@@ -310,6 +491,82 @@ fun ControlEditorScreen(
         )
     }
 
+    Box {
+        DropdownMenu(expanded = selectedMenuOpen, onDismissRequest = { selectedMenuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.control_editor_edit_details)) },
+                onClick = {
+                    selectedMenuOpen = false
+                    selected?.let { onOpenElement(it.id) }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.control_editor_duplicate)) },
+                onClick = {
+                    selectedMenuOpen = false
+                    duplicateSelected()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_remove)) },
+                onClick = {
+                    selectedMenuOpen = false
+                    deleteSelected()
+                },
+            )
+        }
+    }
+    if (listOpen) {
+        AlertDialog(
+            onDismissRequest = { listOpen = false },
+            title = { Text(stringResource(R.string.control_editor_element_list)) },
+            text = {
+                Column {
+                    profile.elements.forEach { el ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "${if (el.visible) "" else "* "}${el.label.ifBlank { el.id.take(6) }}",
+                                modifier = Modifier
+                                    .clickable {
+                                        listOpen = false
+                                        selectedId = el.id
+                                        propsFor = el.id
+                                    }
+                                    .padding(12.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { listOpen = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    propsFor?.let { id ->
+        val el = elementsById[id]
+        if (el != null) {
+            ElementPropertiesSheet(
+                element = el,
+                onSave = { next ->
+                    propsFor = null
+                    mutate(profile.withElement(next))
+                },
+                onDismiss = { propsFor = null },
+                onOpenFullEditor = {
+                    propsFor = null
+                    onOpenElement(id)
+                },
+            )
+        } else {
+            propsFor = null
+        }
+    }
     if (resetDialogOpen) {
         AlertDialog(
             onDismissRequest = { resetDialogOpen = false },

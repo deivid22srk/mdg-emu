@@ -534,4 +534,50 @@
     <string name="update_check">Verificar atualizações</string>
     <string name="update_up_to_date">Você já está na versão mais recente.</string>
     <string name="update_check_failed">Não foi possível verificar agora. Confira a conexão e tente de novo.</string>
+
+    <!-- Editor de controles v2 (missão Winlator; E-03..E-17) -->
+    <string name="action_remove">Remover</string>
+    <string name="control_editor_undo">Desfazer</string>
+    <string name="control_editor_redo">Refazer</string>
+    <string name="control_editor_test_enter">Testar</string>
+    <string name="control_editor_test_exit">Sair do modo Testar</string>
+    <string name="control_editor_test_hint">Toque nos elementos para testar as ligações.</string>
+    <string name="control_editor_test_hit">Acionado: %1$s (%2$s)</string>
+    <string name="control_editor_element_list">Lista de elementos</string>
+    <string name="control_editor_duplicate">Duplicar elemento</string>
+    <string name="control_editor_edit_details">Editar detalhes…</string>
+    <string name="control_editor_selected_menu">Elemento selecionado</string>
+    <string name="control_editor_open_full">Abrir editor completo</string>
+    <string name="control_type_range">Botão de faixa</string>
+    <string name="control_type_trackpad">Trackpad</string>
+    <string name="control_type_trigger">Gatilho</string>
+    <string name="control_shape_circle">Círculo</string>
+    <string name="control_shape_round">Arredondado</string>
+    <string name="control_shape_square">Quadrado</string>
+    <string name="control_shape_rect">Retângulo</string>
+    <string name="control_prop_x">Posição X</string>
+    <string name="control_prop_y">Posição Y</string>
+    <string name="control_prop_scale">Escala</string>
+    <string name="control_prop_opacity">Opacidade</string>
+    <string name="control_prop_toggle">Alternar (toggle)</string>
+    <string name="control_prop_hold">Segurar por</string>
+    <string name="control_prop_eight_dir">8 direções (diagonais)</string>
+    <string name="control_prop_floating">Analógico flutuante</string>
+    <string name="control_prop_digital">Saída digital (teclas)</string>
+    <string name="control_prop_deadzone">Zona morta</string>
+    <string name="control_prop_curve">Curva</string>
+    <string name="control_prop_tap_click">Toque = clique</string>
+    <string name="control_prop_two_finger">2 dedos = clique direito</string>
+    <string name="control_prop_sensitivity">Sensibilidade</string>
+    <string name="control_prop_bindings">Ligações</string>
+    <string name="control_binding_add">Adicionar ligação</string>
+    <string name="control_binding_combo_hint">Ligações disparam juntas (combo). Máximo de 8 por elemento.</string>
+    <string name="control_binding_pick">Escolher ligação</string>
+    <string name="binding_cat_keyboard">Teclado</string>
+    <string name="binding_cat_mouse">Mouse</string>
+    <string name="binding_cat_gamepad">Gamepad</string>
+    <string name="binding_cat_recent">Recentes</string>
+    <string name="binding_search">Buscar…</string>
+    <string name="binding_capture">Capturar do teclado/controle</string>
+    <string name="binding_capture_on">Aperte uma tecla ou botão…</string>
 </resources>

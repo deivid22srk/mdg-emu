@@ -133,9 +133,9 @@ fun templateProfile(templateId: String, name: String): ControlProfile? {
                 element("xb-rt", ControlElementType.TRIGGER, 0.82f, 0.10f, "RT", listOf(binding(pad, 16, "RT"))),
                 element("xb-start", ControlElementType.BUTTON, 0.55f, 0.30f, "▶", listOf(binding(pad, 9, "START"))),
                 element("xb-back", ControlElementType.BUTTON, 0.45f, 0.30f, "◀", listOf(binding(pad, 10, "BACK"))),
-                element("xb-ls", ControlElementType.STICK, 0.15f, 0.70f, "L", emptyList(), options = ElementOptions(deadzone = 0.15f)),
-                element("xb-rs", ControlElementType.STICK, 0.62f, 0.82f, "R", emptyList()),
-                element("xb-dp", ControlElementType.D_PAD, 0.35f, 0.75f, "", emptyList(), options = ElementOptions(dpad8 = true)),
+                element("xb-ls", ControlElementType.STICK, 0.15f, 0.70f, "L", emptyList(), scale = 2.16f, options = ElementOptions(deadzone = 0.15f)),
+                element("xb-rs", ControlElementType.STICK, 0.62f, 0.82f, "R", emptyList(), scale = 2.16f),
+                element("xb-dp", ControlElementType.D_PAD, 0.35f, 0.75f, "", emptyList(), scale = 3f, options = ElementOptions(dpad8 = true)),
             ),
         )
         ProfileTemplateIds.FPS -> ControlProfile(
@@ -151,7 +151,7 @@ fun templateProfile(templateId: String, name: String): ControlProfile? {
                 element("fps-sp", ControlElementType.BUTTON, 0.30f, 0.90f, "SHIFT", listOf(binding(kb, 0x2A, "LSHIFT")), shape = ControlElementShape.RECT),
                 element("fps-c", ControlElementType.BUTTON, 0.40f, 0.90f, "CTRL", listOf(binding(kb, 0x1D, "LCTRL")), shape = ControlElementShape.RECT),
                 element("fps-sp1", ControlElementType.BUTTON, 0.72f, 0.88f, "ESPAÇO", listOf(binding(kb, 0x39, "SPACE")), shape = ControlElementShape.RECT),
-                element("fps-look", ControlElementType.TRACKPAD, 0.58f, 0.55f, "OLHAR", emptyList(), scale = 1.6f),
+                element("fps-look", ControlElementType.TRACKPAD, 0.58f, 0.55f, "OLHAR", emptyList(), scale = 4f),
                 element("fps-1", ControlElementType.BUTTON, 0.50f, 0.72f, "1", listOf(binding(kb, 0x02, "1"))),
                 element("fps-2", ControlElementType.BUTTON, 0.58f, 0.72f, "2", listOf(binding(kb, 0x03, "2"))),
             ),
@@ -159,7 +159,7 @@ fun templateProfile(templateId: String, name: String): ControlProfile? {
         ProfileTemplateIds.RTS -> ControlProfile(
             id = ProfileTemplateIds.RTS, name = name, mode = ControlMode.KEYBOARD, version = 2,
             elements = listOf(
-                element("rts-look", ControlElementType.TRACKPAD, 0.30f, 0.55f, "CÂMERA", emptyList(), scale = 2.2f),
+                element("rts-look", ControlElementType.TRACKPAD, 0.30f, 0.55f, "CÂMERA", emptyList(), scale = 4f),
                 element("rts-lmb", ControlElementType.BUTTON, 0.75f, 0.80f, "SELEC", listOf(binding(mouse, 0, "LMB"))),
                 element("rts-rmb", ControlElementType.BUTTON, 0.90f, 0.80f, "MOVER", listOf(binding(mouse, 1, "RMB"))),
                 element("rts-1", ControlElementType.BUTTON, 0.62f, 0.62f, "1", listOf(binding(kb, 0x02, "1"))),
@@ -186,7 +186,7 @@ fun templateProfile(templateId: String, name: String): ControlProfile? {
                 element("dp-dp", ControlElementType.D_PAD, 0.15f, 0.75f, "", listOf(
                     binding(kb, 0xC8, "UP"), binding(kb, 0xD0, "DOWN"),
                     binding(kb, 0xCB, "LEFT"), binding(kb, 0xCD, "RIGHT"),
-                ), scale = 1.6f, options = ElementOptions(dpad8 = true)),
+                ), scale = 3f, options = ElementOptions(dpad8 = true)),
                 element("dp-a", ControlElementType.BUTTON, 0.82f, 0.78f, "A", listOf(binding(kb, 0x1C, "ENTER")), scale = 1.3f),
                 element("dp-b", ControlElementType.BUTTON, 0.92f, 0.66f, "B", listOf(binding(kb, 0x0E, "BKSP"))),
             ),

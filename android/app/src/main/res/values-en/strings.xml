@@ -516,4 +516,50 @@
     <string name="update_check">Check for updates</string>
     <string name="update_up_to_date">You are on the latest version.</string>
     <string name="update_check_failed">Could not check right now. Check your connection and try again.</string>
+
+    <!-- Controls editor v2 (Winlator-level mission; E-03..E-17) -->
+    <string name="action_remove">Remove</string>
+    <string name="control_editor_undo">Undo</string>
+    <string name="control_editor_redo">Redo</string>
+    <string name="control_editor_test_enter">Test</string>
+    <string name="control_editor_test_exit">Exit test mode</string>
+    <string name="control_editor_test_hint">Tap the elements to test their bindings.</string>
+    <string name="control_editor_test_hit">Triggered: %1$s (%2$s)</string>
+    <string name="control_editor_element_list">Element list</string>
+    <string name="control_editor_duplicate">Duplicate element</string>
+    <string name="control_editor_edit_details">Edit details…</string>
+    <string name="control_editor_selected_menu">Selected element</string>
+    <string name="control_editor_open_full">Open full editor</string>
+    <string name="control_type_range">Range button</string>
+    <string name="control_type_trackpad">Trackpad</string>
+    <string name="control_type_trigger">Trigger</string>
+    <string name="control_shape_circle">Circle</string>
+    <string name="control_shape_round">Rounded</string>
+    <string name="control_shape_square">Square</string>
+    <string name="control_shape_rect">Rectangle</string>
+    <string name="control_prop_x">X position</string>
+    <string name="control_prop_y">Y position</string>
+    <string name="control_prop_scale">Scale</string>
+    <string name="control_prop_opacity">Opacity</string>
+    <string name="control_prop_toggle">Toggle</string>
+    <string name="control_prop_hold">Hold for</string>
+    <string name="control_prop_eight_dir">8 directions (diagonals)</string>
+    <string name="control_prop_floating">Floating stick</string>
+    <string name="control_prop_digital">Digital output (keys)</string>
+    <string name="control_prop_deadzone">Deadzone</string>
+    <string name="control_prop_curve">Curve</string>
+    <string name="control_prop_tap_click">Tap = click</string>
+    <string name="control_prop_two_finger">2 fingers = right click</string>
+    <string name="control_prop_sensitivity">Sensitivity</string>
+    <string name="control_prop_bindings">Bindings</string>
+    <string name="control_binding_add">Add binding</string>
+    <string name="control_binding_combo_hint">Bindings fire together (combo). Up to 8 per element.</string>
+    <string name="control_binding_pick">Pick binding</string>
+    <string name="binding_cat_keyboard">Keyboard</string>
+    <string name="binding_cat_mouse">Mouse</string>
+    <string name="binding_cat_gamepad">Gamepad</string>
+    <string name="binding_cat_recent">Recent</string>
+    <string name="binding_search">Search…</string>
+    <string name="binding_capture">Capture from keyboard/controller</string>
+    <string name="binding_capture_on">Press a key or button…</string>
 </resources>

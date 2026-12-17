@@ -70,6 +70,9 @@ import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.DEFAULT_GAMEPAD_PROFILE_ID
+import com.mdgemu.data.DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID
+import com.mdgemu.data.DEFAULT_KEYBOARD_PROFILE_ID
 import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
@@ -80,6 +83,9 @@ import com.mdgemu.ui.components.KeyboardAsGamepadMapper
 import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
 import com.mdgemu.ui.components.TouchMouseOverlay
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
+import com.mdgemu.ui.controls.ControlElementsLayer
+import com.mdgemu.ui.controls.ControlsEngine
+import com.mdgemu.ui.controls.EngineListener
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
 import kotlinx.coroutines.delay
@@ -365,7 +371,58 @@ fun GameScreen(
             if (settings.touchControlsEnabled &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
-                if (effective.controlMode == ControlMode.KEYBOARD) {
+                // Renderer único (E-01, ADR D4): perfil CUSTOMIZADO com
+                // elementos visíveis desenha no MESMO composable do editor.
+                // Perfis default seguem no overlay legado (caminho provado
+                // — sem regressão; ver relatório da rodada 1).
+                val profileElements = run {
+                    val p = effective.controlProfile
+                    val isDefault = p.id == DEFAULT_GAMEPAD_PROFILE_ID ||
+                        p.id == DEFAULT_KEYBOARD_PROFILE_ID ||
+                        p.id == DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID
+                    if (!isDefault && p.elements.any { it.visible }) p.elements else null
+                }
+                if (profileElements != null) {
+                    val engineListener = remember(viewModel) {
+                        object : EngineListener {
+                            override fun onPadButton(code: Int, pressed: Boolean) =
+                                viewModel.sendTouchInput(code, pressed)
+
+                            override fun onPadAxis(stick: Int, x: Float, y: Float) =
+                                viewModel.sendTouchAxis(stick, x, y)
+
+                            override fun onKey(dik: Int, pressed: Boolean) =
+                                viewModel.sendKey(dik, pressed)
+
+                            override fun onMouseButton(code: Int, pressed: Boolean) =
+                                viewModel.sendTouchMouseButton(code, pressed)
+
+                            override fun onMouseMove(dx: Int, dy: Int) =
+                                viewModel.sendTouchMouseMove(dx, dy)
+
+                            override fun onMouseWheel(notches: Int) =
+                                viewModel.sendTouchMouseWheel(notches)
+                        }
+                    }
+                    val engine = remember(profileElements) {
+                        ControlsEngine(profileElements, engineListener)
+                    }
+                    DisposableEffect(engine) { onDispose { engine.releaseAll() } }
+                    // Holds agendados (holdMs > 0): tick leve a cada 50 ms.
+                    LaunchedEffect(engine) {
+                        while (true) {
+                            kotlinx.coroutines.delay(50)
+                            engine.tick()
+                        }
+                    }
+                    ControlElementsLayer(
+                        elements = profileElements,
+                        engine = engine,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                } else if (effective.controlMode == ControlMode.KEYBOARD) {
                     // Teclado virtual fica: o gamepad físico não digita.
                     VirtualKeyboardOverlay(
                         layout = effective.keyboardLayout,
