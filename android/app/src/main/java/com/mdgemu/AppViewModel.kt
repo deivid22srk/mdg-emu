@@ -16,6 +16,8 @@ import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.isDefaultControlProfileId
+import com.mdgemu.data.sanitizeImportedProfile
+import com.mdgemu.data.exportProfileJson
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.GameOverrides
 import com.mdgemu.data.GameLibraryRepository
@@ -972,7 +974,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * ganha id novo; nome repetido ganha " (cópia)".
      */
     suspend fun importProfile(json: String): Boolean {
-        val imported = decodeControlProfile(json) ?: return false
+        // D6: validação estrita na entrada (tamanho, degradação de tipos
+        // desconhecidos, clamps, migração v1→v2) — nunca lança.
+        val imported = sanitizeImportedProfile(json) ?: return false
         val updated = importProfileInto(controlProfiles.value, imported)
         updated.lastOrNull()?.let { settingsRepo.saveControlProfile(it) }
         LogStore.log("profiles", "importado ${imported.name}")
@@ -982,7 +986,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Um perfil como JSON (o arquivo do exportar); `null` se não existe. */
     fun exportProfile(profileId: String): String? =
         controlProfiles.value.firstOrNull { it.id == profileId }
-            ?.let(::encodeControlProfile)
+            ?.let(::exportProfileJson)
 
     /**
      * Define o perfil ativo: com [gameKey], vale só para esse jogo;

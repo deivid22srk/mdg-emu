@@ -562,4 +562,10 @@
     <string name="binding_search">Search…</string>
     <string name="binding_capture">Capture from keyboard/controller</string>
     <string name="binding_capture_on">Press a key or button…</string>
+    <string name="profiles_template_xbox">Template: Xbox-style gamepad</string>
+    <string name="profiles_template_fps">Template: FPS (keyboard + mouse)</string>
+    <string name="profiles_template_rts">Template: RTS (camera + groups)</string>
+    <string name="profiles_template_platformer">Template: 2D platformer</string>
+    <string name="profiles_template_dpad">Template: D-pad + 2 buttons only</string>
+    <string name="control_editor_mixed_profile">Mixed profile (gamepad + explicit keyboard/mouse)</string>
 </resources>

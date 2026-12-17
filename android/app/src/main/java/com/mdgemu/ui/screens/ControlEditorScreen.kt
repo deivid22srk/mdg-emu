@@ -71,6 +71,7 @@ import com.mdgemu.data.ControlElement
 import com.mdgemu.data.ControlElementShape
 import com.mdgemu.data.ControlElementType
 import com.mdgemu.data.ControlProfile
+import com.mdgemu.data.isMixedTargets
 import com.mdgemu.ui.components.ControlKeyMetrics
 import com.mdgemu.ui.components.MOVE_PAD_STEP
 import com.mdgemu.ui.theme.spacing
@@ -196,6 +197,7 @@ fun ControlEditorScreen(
     val typeRangeLabel = stringResource(R.string.control_type_range)
     val typeTrackpadLabel = stringResource(R.string.control_type_trackpad)
     val typeTriggerLabel = stringResource(R.string.control_type_trigger)
+    val mixedLabel = stringResource(R.string.control_editor_mixed_profile)
 
     Scaffold(
         modifier = modifier,
@@ -221,12 +223,26 @@ fun ControlEditorScreen(
                 // status bar + navegação só na horizontal — a barra se
                 // protege da navegação lateral por conta própria.
                 title = {
-                    Text(
-                        text = profile.name,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = profile.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        // E-21: perfil misto (gamepad + teclado/mouse
+                        // explícitos) é permitido e SINALIZADO.
+                        if (profile.isMixedTargets()) {
+                            Text(
+                                text = "⚠",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.semantics {
+                                    contentDescription = mixedLabel
+                                },
+                            )
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {

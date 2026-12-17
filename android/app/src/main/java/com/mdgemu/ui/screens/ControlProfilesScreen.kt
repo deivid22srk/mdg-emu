@@ -60,6 +60,8 @@ import com.mdgemu.R
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.defaultProfileFor
+import com.mdgemu.data.ProfileTemplateIds
+import com.mdgemu.data.templateProfile
 import com.mdgemu.data.isDefaultControlProfileId
 import com.mdgemu.ui.layout.MdgScreenScaffold
 import com.mdgemu.ui.layout.mdgContentWidth
@@ -181,6 +183,17 @@ fun ControlProfilesScreen(
             modifier = Modifier.padding(inner).mdgContentWidth(),
         )
     }
+}
+
+/** Nome localizado de um modelo pronto (E-07). */
+@Composable
+internal fun templateName(templateId: String): String = when (templateId) {
+    ProfileTemplateIds.XBOX -> stringResource(R.string.profiles_template_xbox)
+    ProfileTemplateIds.FPS -> stringResource(R.string.profiles_template_fps)
+    ProfileTemplateIds.RTS -> stringResource(R.string.profiles_template_rts)
+    ProfileTemplateIds.PLATFORMER -> stringResource(R.string.profiles_template_platformer)
+    ProfileTemplateIds.DPAD_ONLY -> stringResource(R.string.profiles_template_dpad)
+    else -> templateId
 }
 
 /** Rótulo falado/visível de um modo de controle. */
@@ -602,6 +615,24 @@ private fun CreateProfileDialog(
                         RadioButton(selected = sourceId == null, onClick = null)
                         Text(stringResource(R.string.profiles_from_default))
                     }
+                    // Modelos prontos (E-07): 5 perfis base gerados
+                    // (ProfileTemplateIds), nome localizado aqui.
+                    ProfileTemplateIds.ALL.forEach { tpl ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = MaterialTheme.spacing.touchTarget)
+                                .semantics(mergeDescendants = true) {}
+                                .selectable(
+                                    selected = sourceId == "tpl:$tpl",
+                                    onClick = { sourceId = "tpl:$tpl" },
+                                ),
+                        ) {
+                            RadioButton(selected = sourceId == "tpl:$tpl", onClick = null)
+                            Text(templateName(tpl))
+                        }
+                    }
                     profiles.filterNot { isDefaultControlProfileId(it.id) }.forEach { base ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -629,10 +660,13 @@ private fun CreateProfileDialog(
             TextButton(
                 enabled = name.isNotBlank(),
                 onClick = {
+                    val tplId = sourceId?.takeIf { it.startsWith("tpl:") }?.removePrefix("tpl:")
+                    val template = tplId?.let { templateProfile(it, name.trim()) }
                     onConfirm(
                         name.trim(),
                         mode,
-                        sourceId?.let { id -> profiles.firstOrNull { it.id == id } }
+                        template
+                            ?: sourceId?.let { id -> profiles.firstOrNull { it.id == id } }
                             ?: defaultProfileFor(mode),
                     )
                 },
