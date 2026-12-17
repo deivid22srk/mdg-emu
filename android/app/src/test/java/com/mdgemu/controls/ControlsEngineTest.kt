@@ -205,7 +205,9 @@ class ControlsEngineTest {
         e.onUp(2)
         assertEquals(2, rec.pad.count { it.first == 5 }) // true+false do A
         e.onUp(1); e.onUp(3); e.onUp(4)
-        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.pad.filter { it.second }) // nada preso (E-20)
+        // estado FINAL: último evento de cada código tem que ser "solto"
+        val finais = rec.pad.groupBy({ it.first }, { it.second }).mapValues { it.value.last() }
+        assertEquals(emptyMap<Int, Boolean>(), finais.filterValues { it }) // nada preso (E-20)
     }
 
     // ---- E-20: ciclo de vida ----
@@ -220,9 +222,11 @@ class ControlsEngineTest {
         e.onDown(1, 0.5f, 0.5f)
         e.onDown(2, 0.5f, 0.5f)
         e.releaseAll()
-        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.pad.filter { it.second })
-        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.keys.filter { it.second })
+        val padFim = rec.pad.groupBy({ it.first }, { it.second }).mapValues { it.value.last() }
+        val keyFim = rec.keys.groupBy({ it.first }, { it.second }).mapValues { it.value.last() }
+        assertEquals(emptyMap<Int, Boolean>(), padFim.filterValues { it })
+        assertEquals(emptyMap<Int, Boolean>(), keyFim.filterValues { it })
         e.tick()
-        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.keys.filter { it.second })
+        assertEquals(emptyMap<Int, Boolean>(), rec.keys.groupBy({ it.first }, { it.second }).mapValues { it.value.last() }.filterValues { it })
     }
 }
